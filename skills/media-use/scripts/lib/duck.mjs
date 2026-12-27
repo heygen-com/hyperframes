@@ -4,8 +4,9 @@ import { wordListsFromMediaMeta } from "./words.mjs";
 export function speechSpans(meta, { mergeGap = 0.6, offsets, sequential = false, gap = 0 } = {}) {
   const merge = Number(mergeGap);
   const lists = wordListsFromMediaMeta(meta);
+  if (lists.every((words) => words.length === 0)) return [];
   const voices = Array.isArray(meta?.voices) ? meta.voices : [];
-  if (lists.filter((words) => words.length > 0).length > 1 && !offsets && !sequential) {
+  if (lists.length > 1 && !offsets && !sequential) {
     throw new Error(
       "audio_meta has multiple voice lines with file-relative times; pass --sequential or --offsets so spans land at composition time",
     );
@@ -39,19 +40,26 @@ export function duckKeyframes(
 ) {
   const base = finiteOr(baseVolume, 1);
   const ducked = round3(base * finiteOr(duck, 0.25));
+  const attackSeconds = finiteOr(attack, 0.15);
+  const releaseSeconds = finiteOr(release, 0.4);
   const keyframes = [];
-  for (const span of spans) {
+  spans.forEach((span, i) => {
+    const start = Math.max(0, finiteOr(span.start, 0));
+    const end = Math.max(start, finiteOr(span.end, 0));
+    // A ramp ends where the next one begins: one still running there would undo the next.
+    const gap = Math.max(0, finiteOr(spans[i + 1]?.start, Infinity) - end);
+    const restored = gap < releaseSeconds ? gap / releaseSeconds : 1;
     keyframes.push({
-      time: round3(Math.max(0, finiteOr(span.start, 0))),
+      time: round3(start),
       volume: ducked,
-      duration: round3(finiteOr(attack, 0.15)),
+      duration: round3(Math.min(attackSeconds, end - start)),
     });
     keyframes.push({
-      time: round3(Math.max(0, finiteOr(span.end, 0))),
-      volume: round3(base),
-      duration: round3(finiteOr(release, 0.4)),
+      time: round3(end),
+      volume: round3(ducked + (base - ducked) * restored),
+      duration: round3(releaseSeconds * restored),
     });
-  }
+  });
   return keyframes.sort((a, b) => a.time - b.time);
 }
 
@@ -63,11 +71,27 @@ export function duckLane(keyframes, { clipStart = 0, baseVolume = 1 } = {}) {
     if (t > points.at(-1).t) points.push({ t: round3(t), v });
   };
   for (const kf of keyframes) {
-    const t = Math.max(0, kf.time - start);
+    const t = Math.max(0, kf.time);
     push(t, points.at(-1).v);
     push(t + kf.duration, kf.volume);
   }
-  return { version: 1, lanes: [{ target: "volume", points }] };
+
+  const next = points.findIndex((point) => point.t > start);
+  const before = points[next - 1] ?? points.at(-1);
+  const after = points[next];
+  const initial =
+    next === 0
+      ? points[0].v
+      : after
+        ? before.v + ((after.v - before.v) * (start - before.t)) / (after.t - before.t)
+        : before.v;
+  const localPoints = [
+    { t: 0, v: initial },
+    ...points
+      .filter((point) => point.t > start)
+      .map((point) => ({ t: round3(point.t - start), v: point.v })),
+  ];
+  return { version: 1, lanes: [{ target: "volume", points: localPoints }] };
 }
 
 function mergeIntervals(intervals, mergeGap) {

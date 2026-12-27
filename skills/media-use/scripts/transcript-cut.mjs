@@ -1,13 +1,30 @@
 #!/usr/bin/env node
 
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import "./lib/windows-exe-search.mjs";
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { compileCutList } from "./lib/cutlist.mjs";
+import { compileCutPlan } from "./lib/cutlist.mjs";
+import {
+  assertLiteralMediaPath,
+  partsListInput,
+  selfContainedInput,
+} from "./lib/literal-media-input.mjs";
+import { ownFolder } from "./lib/manifest.mjs";
 import { fadeFilterFor } from "./lib/transcriptCutFade.mjs";
 import { track } from "./lib/telemetry.mjs";
+import { terminalText } from "./lib/terminal-text.mjs";
 
 const { values: args } = parseArgs({
   options: {
@@ -42,7 +59,7 @@ Options:
   --cut-silence       Remove inter-word gaps longer than this many seconds
   --keep              Inverse mode: direct kept ranges, mutually exclusive with removal
   --copy              Use stream copy for faster, keyframe-snapped cuts
-  --plan              Print kept segment JSON and exit without ffmpeg
+  --plan              Print kept segments using the recording length when available
   --out               Output file
   --json              Output JSON status
   --help, -h          Show this help`);
@@ -50,7 +67,7 @@ Options:
 }
 
 try {
-  run();
+  await run();
   await track("media_use_transcript_cut", {
     mode: args.plan ? "plan" : "encode",
     remove_fillers: !!args["remove-fillers"],
@@ -60,14 +77,32 @@ try {
   });
 } catch (err) {
   if (args.json) console.log(JSON.stringify({ ok: false, error: err.message }));
-  else console.error(`error: ${err.message}`);
+  else console.error(`error: ${err.message}`.split("\n").map(terminalText).join("\n"));
   process.exit(1);
 }
 
-function run() {
+async function run() {
   if (!args.transcript) throw new Error("--transcript is required");
   const transcript = JSON.parse(readFileSync(resolve(args.transcript), "utf8"));
-  const segments = compileCutList(transcript, {
+  if (!args.plan && (!args.input || !args.out))
+    throw new Error("--input and --out are required unless --plan is set");
+  const inputPath = args.input ? resolve(args.input) : undefined;
+  const outPath = args.plan ? undefined : resolve(args.out);
+  if (inputPath) assertLiteralMediaPath(inputPath);
+  if (outPath) assertLiteralMediaPath(outPath);
+  // The last word can end before the recording. A transcript-only plan has no source to probe.
+  const probe =
+    !args.plan || (inputPath && statSync(inputPath, { throwIfNoEntry: false })?.isFile());
+  if (inputPath && !probe)
+    console.error("note: --input unavailable. Planning from requested times and transcript only.");
+  const audioOnly = args.out && isAudioOnly(args.out, args.copy);
+  const recording = probe ? await readRecording(inputPath, audioOnly) : undefined;
+  const {
+    duration: totalSeconds,
+    segments,
+    warning,
+  } = compileCutPlan(transcript, {
+    recording,
     remove: args.remove,
     removeWords: args["remove-words"],
     removeFillers: args["remove-fillers"],
@@ -75,23 +110,31 @@ function run() {
     keep: args.keep,
   });
 
+  if (warning) console.error(`warning: ${warning}`);
   if (args.plan) {
     console.log(JSON.stringify(segments));
     return;
   }
 
-  if (!args.input || !args.out)
-    throw new Error("--input and --out are required unless --plan is set");
   if (segments.length === 0) throw new Error("cut list has no kept segments");
-
-  const inputPath = resolve(args.input);
-  const outPath = resolve(args.out);
-  mkdirSync(dirname(outPath), { recursive: true });
+  // An --out inside the project (the folder this runs in) is written only into its real folders.
+  const rel = relative(process.cwd(), dirname(outPath));
+  const outsideProject = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  if (outsideProject) mkdirSync(dirname(outPath), { recursive: true });
+  else ownFolder(process.cwd(), rel);
   const tmpDir = mkdtempSync(join(tmpdir(), "media-use-cut-"));
+  // The encode lands in a new private folder beside --out, so nothing already next to it is written through.
+  let outDir = null;
   const keptSeconds = sumDurations(segments);
-  const totalSeconds = probeDuration(inputPath);
 
   try {
+    // Each part is read back only as the container it was written in: --copy keeps the input's packets as they
+    // came, so any other reader could take a part for a list of other files.
+    const part = args.copy
+      ? copyPart(outPath)
+      : isAudioOnly(outPath)
+        ? { ext: ".wav", reader: "wav" }
+        : { ext: ".mov", reader: "mov" };
     const parts = segments.map((segment, index) => {
       // Intermediates carry PCM audio, not the final codec. Encoding each
       // segment to a lossy codec separately makes the encoder pad every segment
@@ -101,8 +144,7 @@ function run() {
       // The video container is .mov, not .mkv: ffmpeg writes Matroska
       // timestamps in whole milliseconds, which moves frames off the source's
       // frame grid, and the concat copy below carries that into the output.
-      const ext = args.copy ? extname(outPath) || ".mp4" : isAudioOnly(outPath) ? ".wav" : ".mov";
-      const out = join(tmpDir, `segment-${String(index).padStart(4, "0")}${ext}`);
+      const out = join(tmpDir, `segment-${String(index).padStart(4, "0")}${part.ext}`);
       // --copy stays fade-free (stream copy cannot filter). A segment's true
       // start/end (index 0's start, the last segment's end) borders nothing
       // kept, so only an interior splice edge gets a ramp.
@@ -120,9 +162,10 @@ function run() {
       listPath,
       parts.map((part) => `file '${escapeConcatPath(part)}'`).join("\n") + "\n",
     );
-    // Encode to a sibling temp (same extension so ffmpeg picks the right muxer),
+    // Encode to a temp beside --out (same extension so ffmpeg picks the right muxer),
     // then atomic-rename so a SIGKILL mid-encode can't leave a truncated outPath.
-    const tmpOut = `${outPath}.part${extname(outPath) || ".mp4"}`;
+    outDir = mkdtempSync(join(dirname(outPath), ".media-use-cut-"));
+    const tmpOut = join(outDir, `out${extname(outPath) || ".mp4"}`);
     // --copy already produced final-codec segments, so concat can stream-copy.
     // Otherwise the PCM intermediates are encoded here, once, for the whole file.
     const concatCodecs = args.copy
@@ -132,7 +175,7 @@ function run() {
         : ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"];
     execFileSync(
       "ffmpeg",
-      ["-y", "-f", "concat", "-safe", "0", "-i", listPath, ...concatCodecs, tmpOut],
+      ["-y", ...partsListInput(listPath, part.reader), ...concatCodecs, tmpOut],
       {
         stdio: "ignore",
       },
@@ -140,6 +183,7 @@ function run() {
     renameSync(tmpOut, outPath);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
   }
 
   // Stream copy can only cut on keyframes; on sparse-keyframe footage the snap
@@ -147,7 +191,8 @@ function run() {
   // the stderr warning (human) and the --json result (pipelines).
   let copyDrift = null;
   if (args.copy) {
-    const outSeconds = probeDuration(outPath);
+    const outSeconds = Number(probeFields(outPath, "format=duration").format.duration);
+    if (!(outSeconds > 0)) throw new Error(`could not probe duration: ${outPath}`);
     if (Math.abs(outSeconds - keptSeconds) > 1) {
       copyDrift = { produced_s: round3(outSeconds), expected_s: round3(keptSeconds) };
       if (!args.json) {
@@ -174,17 +219,20 @@ function run() {
   }
 
   console.log(
-    `cut ${inputPath} -> ${outPath} (${segments.length} segments, ${fmt(keptSeconds)}s kept of ${fmt(
-      totalSeconds,
-    )}s)`,
+    terminalText(
+      `cut ${inputPath} -> ${outPath} (${segments.length} segments, ${fmt(keptSeconds)}s kept of ${fmt(
+        totalSeconds,
+      )}s)`,
+    ),
   );
-  console.log(`next: resolve --from ${outPath} --type <type>`);
+  console.log("next: resolve --from <that output> --type <type>");
 }
 
 function cutSegment(inputPath, segment, outPath, copy, fade) {
   const argv = [
     "-y",
     "-nostdin",
+    ...selfContainedInput(inputPath),
     "-ss",
     seekTime(segment.start),
     "-i",
@@ -215,10 +263,55 @@ function cutSegment(inputPath, segment, outPath, copy, fade) {
   execFileSync("ffmpeg", argv, { stdio: "ignore" });
 }
 
+// The reader of a --copy part in --out's own container; a container with no reader listed here is copied as .mov.
+function copyPart(outPath) {
+  const readers = {
+    ".mp4": "mov",
+    ".mov": "mov",
+    ".m4a": "mov",
+    ".3gp": "mov",
+    ".mkv": "matroska",
+    ".webm": "matroska",
+    ".mka": "matroska",
+    ".wav": "wav",
+    ".flac": "flac",
+    ".mp3": "mp3",
+    ".aac": "aac",
+    ".ogg": "ogg",
+    ".oga": "ogg",
+    ".opus": "ogg",
+    ".ts": "mpegts",
+    ".m2ts": "mpegts",
+    ".mts": "mpegts",
+    ".mpg": "mpeg",
+    ".mpeg": "mpeg",
+    ".avi": "avi",
+    ".flv": "flv",
+    ".mxf": "mxf",
+    ".asf": "asf",
+    ".wmv": "asf",
+    ".wma": "asf",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".caf": "caf",
+    ".ac3": "ac3",
+    ".wv": "wv",
+    ".au": "au",
+  };
+  const ext = extname(outPath).toLowerCase();
+  const reader = readers[ext];
+  return reader ? { ext, reader } : { ext: ".mov", reader: "mov" };
+}
+
 // Codec set per output container. Audio-only outputs must not get the
 // video-centric aac/x264 set (aac inside .wav breaks timing entirely).
-function isAudioOnly(filePath) {
-  return [".wav", ".mp3", ".m4a", ".aac", ".flac"].includes(extname(filePath).toLowerCase());
+function isAudioOnly(filePath, copy = false) {
+  const ext = extname(filePath).toLowerCase();
+  if ([".wav", ".mp3", ".m4a", ".aac", ".flac"].includes(ext)) return true;
+  return (
+    copy &&
+    [".opus", ".oga", ".mka", ".wma", ".aif", ".aiff", ".caf", ".ac3", ".wv", ".au"].includes(ext)
+  );
 }
 
 function encodeArgsFor(ext) {
@@ -240,25 +333,125 @@ function encodeArgsFor(ext) {
   ];
 }
 
-function probeDuration(filePath) {
-  const raw = execFileSync(
-    "ffprobe",
-    [
-      "-v",
-      "error",
-      "-show_entries",
-      "format=duration",
-      "-of",
-      "default=noprint_wrappers=1:nokey=1",
-      "--",
-      filePath,
-    ],
-    { encoding: "utf8" },
+function probeFields(filePath, fields) {
+  return JSON.parse(
+    execFileSync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        ...selfContainedInput(filePath),
+        "-show_entries",
+        fields,
+        "-of",
+        "json",
+        "--",
+        filePath,
+      ],
+      { encoding: "utf8" },
+    ),
   );
-  const duration = Number(raw.trim());
-  if (!Number.isFinite(duration) || duration <= 0)
-    throw new Error(`could not probe duration: ${filePath}`);
-  return duration;
+}
+
+async function readRecording(filePath, audioOnly) {
+  let metadata;
+  try {
+    metadata = probeFields(
+      filePath,
+      "format=duration,start_time:stream=index,codec_type,start_time,duration",
+    );
+  } catch (error) {
+    if (!args.plan) throw error;
+    return { uncertain: true };
+  }
+  const { format, streams } = metadata;
+  if (audioOnly && !streams.some((stream) => stream.codec_type === "audio"))
+    throw new Error("recording has no decodable audio");
+
+  // Let ffmpeg select the same tracks as the cut. framecrc streams timestamps
+  // and sample counts without buffering the recording or writing another file.
+  const child = spawn(
+    "ffmpeg",
+    [
+      "-nostdin",
+      "-v",
+      "level+info",
+      "-nostats",
+      "-hide_banner",
+      "-threads",
+      "2",
+      ...selfContainedInput(filePath),
+      "-i",
+      filePath,
+      "-sn",
+      "-dn",
+      ...(audioOnly
+        ? ["-vn"]
+        : ["-c:v", "wrapped_avframe", "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000"]),
+      "-c:a",
+      "pcm_s16le",
+      "-f",
+      "framecrc",
+      "-",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  // Use the input IDs ffmpeg actually selected. Output IDs alone start over at zero.
+  const selected = new Map();
+  let uncertain = false;
+  createInterface({ input: child.stderr }).on("line", (line) => {
+    const level = /^(?:\[[^\]]+\] )?\[(panic|fatal|error|warning)\]/.exec(line)?.[1];
+    if (level && (level !== "warning" || /corrupt input packet|packet corrupt/i.test(line))) {
+      uncertain = true;
+    }
+    const map = /^\[info\]\s+Stream #0:(\d+) -> #0:(\d+)\b/.exec(line);
+    if (map) selected.set(Number(map[2]), Number(map[1]));
+  });
+  const frames = new Map();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line.startsWith("#")) {
+      const timeBase = /^#tb (\d+): (\d+)\/(\d+)/.exec(line);
+      if (timeBase)
+        frames.set(Number(timeBase[1]), {
+          tick: Number(timeBase[2]) / Number(timeBase[3]),
+          end: 0,
+          span: 0,
+        });
+      return;
+    }
+    const [index, , pts, span] = line.split(",", 4).map(Number);
+    const frame = frames.get(index);
+    if (!frame || !Number.isFinite(pts + span)) return;
+    frame.end = Math.max(frame.end, pts + span);
+    frame.span = Math.max(frame.span, span);
+  });
+  const status = await new Promise((resolve) => {
+    child.once("error", () => resolve(null));
+    child.once("close", resolve);
+  });
+
+  let duration = 0;
+  let speechEnd;
+  for (const [index, frame] of frames) {
+    const stream = streams.find((s) => s.index === selected.get(index));
+    if (!stream || !frame.end) {
+      uncertain = true;
+      continue;
+    }
+    const decoded = Math.round(frame.end * frame.tick * 1e6) / 1e6;
+    const span = frame.span * frame.tick;
+    const offset = (Number(stream.start_time) || 0) - (Number(format.start_time) || 0);
+    const declared = Number(stream.duration) + offset;
+    // Use a nearby track end to trim encoder padding. Other tracks may run longer.
+    const end =
+      declared > 0 && decoded >= declared && decoded - declared <= span ? declared : decoded;
+    if (declared > 0 && Math.abs(decoded - declared) > span + 0.1) uncertain = true;
+    if (stream.codec_type === "audio") speechEnd = end;
+    duration = Math.max(duration, end);
+  }
+  const reported = Number(format.duration);
+  if (reported > 0 && duration > reported + 0.1) uncertain = true;
+  return { duration, speechEnd, reported, uncertain: uncertain || status !== 0 || !duration };
 }
 
 function escapeConcatPath(filePath) {

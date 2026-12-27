@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const baseConfig = {
   telemetryEnabled: true,
@@ -14,12 +14,14 @@ async function loadTelemetryCommand(options?: {
   configEnabled?: boolean;
   devMode?: boolean;
   apiKey?: string;
+  commandCount?: unknown;
 }) {
   const config = {
     ...baseConfig,
     telemetryEnabled: options?.configEnabled ?? true,
+    ...(options?.commandCount === undefined ? {} : { commandCount: options.commandCount }),
   };
-  const writeConfigWithResult = vi.fn(() =>
+  const setTelemetryChoice = vi.fn(() =>
     options?.writeSucceeds === false
       ? { ok: false as const, error: "EACCES: permission denied" }
       : { ok: true as const },
@@ -32,7 +34,7 @@ async function loadTelemetryCommand(options?: {
       throw new Error("telemetry commands must bypass stale cached config");
     },
     readConfigFresh: () => ({ ...config }),
-    writeConfigWithResult,
+    setTelemetryChoice,
   }));
   vi.doMock("../utils/env.js", () => ({
     isDevMode: () => options?.devMode ?? false,
@@ -43,16 +45,17 @@ async function loadTelemetryCommand(options?: {
     POSTHOG_API_KEY: options?.apiKey ?? "phc_test",
   }));
   const module = await import("./telemetry.js");
-  return { command: module.default, writeConfigWithResult };
+  return { command: module.default, setTelemetryChoice };
 }
 
 async function runSubcommand(
   command: Awaited<ReturnType<typeof loadTelemetryCommand>>["command"],
   subcommand: string,
+  json = false,
 ): Promise<void> {
   await command.run?.({
-    args: { subcommand },
-    rawArgs: [subcommand],
+    args: { subcommand, json },
+    rawArgs: json ? [subcommand, "--json"] : [subcommand],
     cmd: command,
   } as never);
 }
@@ -60,35 +63,77 @@ async function runSubcommand(
 async function runWithCapturedOutput(
   command: Awaited<ReturnType<typeof loadTelemetryCommand>>["command"],
   subcommand: string,
+  json = false,
 ): Promise<string> {
   const lines: string[] = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
   });
-  await runSubcommand(command, subcommand);
+  await runSubcommand(command, subcommand, json);
   return lines.join("\n");
 }
 
 describe("telemetry command", () => {
+  beforeEach(() => {
+    delete process.env["HYPERFRAMES_NO_TELEMETRY"];
+    delete process.env["DO_NOT_TRACK"];
+  });
   afterEach(() => {
     vi.doUnmock("../telemetry/config.js");
     vi.doUnmock("../utils/env.js");
     vi.doUnmock("../telemetry/transport.js");
     vi.restoreAllMocks();
     vi.resetModules();
+    vi.unstubAllEnvs();
     delete process.env["HYPERFRAMES_NO_TELEMETRY"];
     delete process.env["DO_NOT_TRACK"];
   });
 
-  it("persists disable from a fresh config snapshot", async () => {
-    const { command, writeConfigWithResult } = await loadTelemetryCommand();
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  it("asks for a yes in a consent region, and enable and disable record the answer", async () => {
+    vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", "consent");
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
+    expect(JSON.parse(await runWithCapturedOutput(command, "status", true))).toMatchObject({
+      enabled: false,
+      source: "consent_required",
+      hint: expect.stringContaining("hyperframes telemetry enable"),
+    });
 
+    await runSubcommand(command, "enable");
     await runSubcommand(command, "disable");
+    expect(setTelemetryChoice.mock.calls).toEqual([[true], [false]]);
+  });
 
-    expect(writeConfigWithResult).toHaveBeenCalledWith(
-      expect.objectContaining({ telemetryEnabled: false }),
-    );
+  it.each([
+    { configEnabled: true, enabled: true, source: "config" },
+    { configEnabled: false, enabled: false, source: "config" },
+    { env: "HYPERFRAMES_NO_TELEMETRY", enabled: false, source: "HYPERFRAMES_NO_TELEMETRY" },
+    { env: "DO_NOT_TRACK", enabled: false, source: "DO_NOT_TRACK" },
+    { devMode: true, enabled: false, source: "dev_mode" },
+    { apiKey: "disabled", enabled: false, source: "telemetry_disabled_build" },
+  ])("reports JSON status from $source with enabled=$enabled", async (options) => {
+    if (options.env) process.env[options.env] = "1";
+    const { command, setTelemetryChoice } = await loadTelemetryCommand(options);
+
+    const output = await runWithCapturedOutput(command, "status", true);
+
+    expect(JSON.parse(output)).toEqual({
+      enabled: options.enabled,
+      source: options.source,
+      configPath: "/test/.hyperframes/config.json",
+      statePath: "/test/.local/state/hyperframes/install-state.json",
+      commandCount: 7,
+    });
+    expect(setTelemetryChoice).not.toHaveBeenCalled();
+  });
+
+  it.each(["enable", "disable", ""])("rejects JSON for telemetry %s", async (subcommand) => {
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
+
+    await expect(runSubcommand(command, subcommand, true)).rejects.toMatchObject({
+      name: "CliUsageError",
+      message: "--json is only supported for telemetry status",
+    });
+    expect(setTelemetryChoice).not.toHaveBeenCalled();
   });
 
   it("fails instead of claiming success when the preference cannot be persisted", async () => {
@@ -145,5 +190,53 @@ describe("telemetry command", () => {
     const output = await runWithCapturedOutput(command, "status");
     expect(output).toContain("disabled");
     expect(output).toContain("telemetry_disabled_build");
+  });
+});
+
+describe("telemetry lines for people", () => {
+  const ESC = String.fromCharCode(27);
+  const ODD = `od${ESC}[2Jd\x07`;
+  const SHOWN = "od\\x1b[2Jd\\x07";
+
+  afterEach(() => {
+    vi.doUnmock("../telemetry/config.js");
+    vi.doUnmock("../utils/env.js");
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  function capture(): string[] {
+    const said: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      said.push(args.map(String).join(" "));
+    });
+    return said;
+  }
+
+  // fails without the fix: the word is repeated as it was typed.
+  it("shows control characters in an unknown subcommand as text", async () => {
+    const { command } = await loadTelemetryCommand();
+    const said = capture();
+    await expect(runSubcommand(command, ODD)).rejects.toThrow();
+    expect(said.join("\n")).toContain(SHOWN);
+    expect(said.join("\n")).not.toContain("\x07");
+  });
+
+  // fails without the fix: the reason the file could not be written is printed as it arrived.
+  it("shows control characters in a failed save as text", async () => {
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
+    setTelemetryChoice.mockReturnValue({ ok: false, error: `EACCES ${ODD}` } as never);
+    const said = capture();
+    await expect(runSubcommand(command, "disable")).rejects.toThrow();
+    expect(said.join("\n")).toContain(`EACCES ${SHOWN}`);
+    expect(said.join("\n")).not.toContain("\x07");
+  });
+
+  // fails without the fix: a count that is not a number in the settings file was printed as stored.
+  it("shows control characters in the tracked command count as text", async () => {
+    const { command } = await loadTelemetryCommand({ commandCount: "12\u0007" });
+    const output = await runWithCapturedOutput(command, "status");
+    expect(output).toContain("12\\x07");
+    expect(output).not.toContain("\u0007");
   });
 });

@@ -1,3 +1,6 @@
+import { hasFrameLocation } from "@hyperframes/core";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
+
 export type CaptureFailureKind =
   | "cancelled"
   | "transient_browser"
@@ -5,7 +8,8 @@ export type CaptureFailureKind =
   | "memory_exhaustion"
   | "verification"
   | "authoring"
-  | "io";
+  | "io"
+  | "unknown";
 
 export interface CaptureWorkerDiagnostic {
   workerId: number;
@@ -19,12 +23,22 @@ export class CaptureFailure extends Error {
   readonly kind: CaptureFailureKind;
   readonly cause: unknown;
   readonly workerDiagnostics: readonly CaptureWorkerDiagnostic[];
+  readonly pageErrorLines: readonly string[];
+  readonly sessionModes: readonly string[];
+  readonly frameModes: readonly string[];
+  readonly launchModes: readonly string[];
+  readonly pageBusy: boolean;
 
   constructor(input: {
     kind: CaptureFailureKind;
     message: string;
     cause?: unknown;
     workerDiagnostics?: readonly CaptureWorkerDiagnostic[];
+    pageErrorLines?: readonly string[];
+    sessionModes?: readonly string[];
+    frameModes?: readonly string[];
+    launchModes?: readonly string[];
+    pageBusy?: boolean;
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -35,9 +49,21 @@ export class CaptureFailure extends Error {
         Object.freeze({ ...diagnostic, lines: Object.freeze([...diagnostic.lines]) }),
       ),
     );
+    this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
+    this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
+    this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
+    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
+
+// CDP can refuse a capture call outright with this exact wording; timed-out
+// variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
+// Anchored to this literal reason (not just the CDP method) so an unrelated,
+// genuinely deterministic Page.captureScreenshot error isn't swept in too.
+const TRANSIENT_SCREENSHOT_REFUSAL_PATTERN =
+  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i;
 
 const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Navigating frame was detached/i,
@@ -52,11 +78,10 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /ECONNREFUSED/i,
   /net::ERR_NETWORK_CHANGED/i,
   /Composition has zero duration[\s\S]*Runtime ready: false/,
-  // CDP can refuse a capture call outright with this exact wording; timed-out
-  // variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
-  // Anchored to this literal reason (not just the CDP method) so an unrelated,
-  // genuinely deterministic Page.captureScreenshot error isn't swept in too.
-  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i,
+  /Composition setup did not finish/,
+  /window\.__hf not ready after \d+ms/,
+  /net::ERR_INSUFFICIENT_RESOURCES/,
+  TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];
 
 const PROTOCOL_TIMEOUT_PATTERNS = [
@@ -80,6 +105,8 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /Protocol error \(HeadlessExperimental\.beginFrame\): Out of memory\b/i,
+  /capture memory limit reached/i,
 ];
 
 // Bun/JSC reports oversized allocations as the bare string "Out of memory".
@@ -88,6 +115,8 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
 const BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE = /^out of memory\.?$/i;
 const BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE = /\bworker \d+: out of memory\.?(?:;|$)/i;
 
+const WINDOWS_MEMORY_EXHAUSTION = /paging file is too small/i;
+
 const VERIFICATION_ERROR_PATTERNS = [
   /DrawElementVerificationError/i,
   /drawElement self-verify/i,
@@ -95,12 +124,36 @@ const VERIFICATION_ERROR_PATTERNS = [
   /blank drawElement frame/i,
 ];
 
+const RUNTIME_STARTUP_PREFIX = "HyperFrames runtime failed:";
+const THROWN_AT_PREFIX = "[thrown at:";
+const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
+const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
+
+export function isCompositionScriptStartupError(message: string): boolean {
+  const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
+  if (startupAt < 0) return false;
+  const lineEnd = message.indexOf("\n", startupAt);
+  const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
+  const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
+  if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
+  const closeAt = startupLine.lastIndexOf("]");
+  if (closeAt <= thrownAt + THROWN_AT_PREFIX.length) return false;
+  const frames = startupLine
+    .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
+    .split(" <- ")
+    .map((frame) => frame.trim());
+  const firstLocatedFrame = frames.find(hasFrameLocation) ?? "";
+  if (!firstLocatedFrame || RUNTIME_FRAME_TOKEN.test(firstLocatedFrame)) return false;
+  return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
+}
+
 const AUTHORING_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: true/i,
   /data-duration/i,
   /No root \[data-composition-id\]/i,
   /failed to parse/i,
   /unparseable/i,
+  /script kept the page busy/i,
 ];
 
 function messageOf(error: unknown): string {
@@ -133,6 +186,8 @@ function hasIoOperationFailure(message: string): boolean {
  */
 const BROKEN_PIPE_MESSAGE = /\bwrite (?:EPIPE|EOF|ECONNRESET)\b/;
 
+const EXTRACTOR_DISK_FULL_WORDS = /The disk filled up/i;
+
 function ioError(error: unknown, message: string): boolean {
   const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
   return (
@@ -143,8 +198,51 @@ function ioError(error: unknown, message: string): boolean {
       ),
     ) ||
     BROKEN_PIPE_MESSAGE.test(message) ||
+    EXTRACTOR_DISK_FULL_WORDS.test(message) ||
     hasIoOperationFailure(message)
   );
+}
+
+const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: string) => boolean])[] =
+  [
+    [
+      "memory_exhaustion",
+      (message) =>
+        BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE.test(message.trim()) ||
+        BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE.test(message) ||
+        matchesAny(message, MEMORY_EXHAUSTION_ERROR_PATTERNS),
+    ],
+    ["verification", (message) => matchesAny(message, VERIFICATION_ERROR_PATTERNS)],
+    ["protocol_timeout", (message) => matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)],
+    ["transient_browser", (message) => matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)],
+    [
+      "authoring",
+      (message) =>
+        matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
+    ],
+    ["memory_exhaustion", (message) => WINDOWS_MEMORY_EXHAUSTION.test(message)],
+  ];
+
+export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  for (let at = error, depth = 0; at !== undefined && depth < 8; depth++) {
+    if (at === signal.reason) return true;
+    at = at instanceof Error ? at.cause : undefined;
+  }
+  return false;
+}
+
+function classifyKind(
+  error: unknown,
+  message: string,
+  signal: AbortSignal | undefined,
+): CaptureFailureKind {
+  if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
+    return "cancelled";
+  }
+  const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
+  if (rule) return rule[0];
+  return ioError(error, message) ? "io" : "unknown";
 }
 
 export function classifyCaptureFailure(
@@ -152,44 +250,41 @@ export function classifyCaptureFailure(
   options: {
     signal?: AbortSignal;
     workerDiagnostics?: readonly CaptureWorkerDiagnostic[];
+    pageErrorLines?: readonly string[];
   } = {},
 ): CaptureFailure {
-  if (error instanceof CaptureFailure && !options.workerDiagnostics && !options.signal?.aborted) {
-    return error;
+  const prior = error instanceof CaptureFailure ? error : undefined;
+  if (prior && !(options.workerDiagnostics || options.pageErrorLines || options.signal?.aborted)) {
+    return prior;
   }
   const message = messageOf(error);
-  let kind: CaptureFailureKind;
-  if (options.signal?.aborted || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
-    kind = "cancelled";
-  } else if (
-    BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE.test(message.trim()) ||
-    BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE.test(message) ||
-    matchesAny(message, MEMORY_EXHAUSTION_ERROR_PATTERNS)
-  ) {
-    kind = "memory_exhaustion";
-  } else if (matchesAny(message, VERIFICATION_ERROR_PATTERNS)) {
-    kind = "verification";
-  } else if (matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)) {
-    kind = "protocol_timeout";
-  } else if (matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)) {
-    kind = "transient_browser";
-  } else if (matchesAny(message, AUTHORING_ERROR_PATTERNS)) {
-    kind = "authoring";
-  } else {
-    kind = ioError(error, message) ? "io" : "authoring";
-  }
+  const kind = classifyKind(error, message, options.signal);
   return new CaptureFailure({
     kind,
     message,
     cause: error,
-    workerDiagnostics:
-      options.workerDiagnostics ??
-      (error instanceof CaptureFailure ? error.workerDiagnostics : undefined),
+    workerDiagnostics: options.workerDiagnostics ?? prior?.workerDiagnostics,
+    pageErrorLines: options.pageErrorLines ?? prior?.pageErrorLines,
   });
+}
+
+const pageBusyOf = (kind: CaptureFailureKind, cause: unknown) =>
+  kind !== "cancelled" && isPageBusyOnly(cause);
+
+export function isPageBusyOnly(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (at instanceof PageScriptBusyError) return true;
+    if (at instanceof CaptureFailure) return at.pageBusy;
+  }
+  return false;
 }
 
 export function isTransientBrowserError(error: unknown): boolean {
   return classifyCaptureFailure(error).kind === "transient_browser";
+}
+
+export function isTransientScreenshotRefusal(error: unknown): boolean {
+  return TRANSIENT_SCREENSHOT_REFUSAL_PATTERN.test(messageOf(error));
 }
 
 export function isMemoryExhaustionError(error: unknown): boolean {

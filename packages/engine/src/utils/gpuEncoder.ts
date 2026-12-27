@@ -10,6 +10,7 @@ import { spawn } from "child_process";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
+import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 export type ConcreteGpuEncoder = "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf";
 export type GpuEncoder = ConcreteGpuEncoder | null;
@@ -61,9 +62,24 @@ export async function selectUsableGpuEncoder(
   return null;
 }
 
-export async function detectGpuEncoder(): Promise<GpuEncoder> {
-  const ffmpeg = spawn(getFfmpegBinary(), ["-encoders"], {
-    stdio: ["pipe", "pipe", "pipe"],
+/** ffmpeg's stdout, or null when it did not exit cleanly within the deadline. */
+function ffmpegStdout(
+  args: string[],
+  deadlineMs: number,
+  terminationGraceMs?: number,
+): Promise<string | null> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    ffmpegStdoutOnce(args, deadlineMs, terminationGraceMs),
+  );
+}
+
+async function ffmpegStdoutOnce(
+  args: string[],
+  deadlineMs: number,
+  terminationGraceMs?: number,
+): Promise<string | null> {
+  const ffmpeg = spawn(getFfmpegBinary(), args, {
+    stdio: ["ignore", "pipe", "pipe"],
     // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
     windowsHide: true,
   });
@@ -73,20 +89,67 @@ export async function detectGpuEncoder(): Promise<GpuEncoder> {
     stdout += data.toString();
   });
   const outcome = await new ManagedChildProcess(ffmpeg, {
-    deadlineAtMs: Date.now() + 30_000,
+    deadlineAtMs: Date.now() + deadlineMs,
+    terminationGraceMs,
   }).wait();
-  if (outcome.reason !== "exit" || outcome.exitCode !== 0) return null;
+  return outcome.reason === "exit" && outcome.exitCode === 0 ? stdout : null;
+}
+
+export async function detectGpuEncoder(): Promise<GpuEncoder> {
+  const stdout = await ffmpegStdout(["-encoders"], 30_000);
+  if (stdout === null) return null;
   const candidates = getCompiledGpuEncoders(stdout);
   return selectUsableGpuEncoder(candidates, canUseGpuEncoder).catch(() => null);
 }
 
-let cachedGpuEncoder: GpuEncoder | undefined = undefined;
+let cachedGpuEncoder: Promise<GpuEncoder> | undefined = undefined;
 
-export async function getCachedGpuEncoder(): Promise<GpuEncoder> {
-  if (cachedGpuEncoder === undefined) {
-    cachedGpuEncoder = await detectGpuEncoder();
-  }
+export function getCachedGpuEncoder(): Promise<GpuEncoder> {
+  cachedGpuEncoder ??= detectGpuEncoder().catch((error: unknown) => {
+    // A lock that outlasted the retries says nothing about the GPU, so the next render asks again.
+    cachedGpuEncoder = undefined;
+    throw error;
+  });
   return cachedGpuEncoder;
+}
+
+const paddedToEven = (side: number) => side + (side % 2);
+
+type Opens = (encoder: ConcreteGpuEncoder, args: string[]) => Promise<boolean>;
+
+/** Which sizes a GPU encoder opens depends on the card: each encoder, codec and size already tried. */
+const opensAtSize = new Map<string, Promise<boolean>>();
+
+/** A GPU render's encoder: none when this machine's will not open its frames, so it encodes with libx264. */
+export async function gpuEncoderFor(
+  frame: { codec?: string; width: number; height: number; pixelFormat?: string },
+  cached: () => Promise<GpuEncoder> = getCachedGpuEncoder,
+  opens: Opens = canOpen,
+): Promise<GpuEncoder> {
+  const encoder = await cached();
+  const codec = frame.codec ?? "h264";
+  if (!encoder || (codec !== "h264" && codec !== "h265")) return encoder;
+  const size = { width: paddedToEven(frame.width), height: paddedToEven(frame.height) };
+  const pixelFormat = frame.pixelFormat ?? "yuv420p";
+  const key = `${encoder}:${codec}:${size.width}x${size.height}:${pixelFormat}`;
+  let opened = opensAtSize.get(key);
+  if (!opened) {
+    const named = `${getGpuEncoderName(encoder, codec)} did not open ${size.width}x${size.height} ${pixelFormat}`;
+    opened = opens(encoder, getProbeArgs(encoder, size, codec, pixelFormat))
+      .catch(() => false)
+      .then((yes) => {
+        if (!yes)
+          console.warn(`[gpuEncoder] ${named}; encoding with ${getGpuEncoderName(null, codec)}`);
+        return yes;
+      });
+    opensAtSize.set(key, opened);
+  }
+  return (await opened) ? encoder : null;
+}
+
+export function resetCachedGpuEncoder() {
+  cachedGpuEncoder = undefined;
+  opensAtSize.clear();
 }
 
 export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): string {
@@ -104,6 +167,24 @@ export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): 
       return codec === "h264" ? "h264_amf" : "hevc_amf";
     default:
       return codec === "h264" ? "libx264" : "libx265";
+  }
+}
+
+/** nvenc, qsv and vaapi read 0 as "not set" and take their own default, so 0 is sent as 1. */
+export function gpuQualityArgs(
+  encoder: Exclude<ConcreteGpuEncoder, "videotoolbox">,
+  quality: number,
+): string[] {
+  const best = String(Math.max(1, quality));
+  switch (encoder) {
+    case "nvenc":
+      return ["-cq", best];
+    case "qsv":
+      return ["-global_quality", best];
+    case "vaapi":
+      return ["-qp", best];
+    case "amf":
+      return ["-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality)];
   }
 }
 
@@ -137,7 +218,12 @@ export function buildVideoToolboxRateControlArgs(input: {
 const GPU_PROBE_WIDTH = 320;
 const GPU_PROBE_HEIGHT = 240;
 
-export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
+export function getProbeArgs(
+  encoder: ConcreteGpuEncoder,
+  size = { width: GPU_PROBE_WIDTH, height: GPU_PROBE_HEIGHT },
+  codec: "h264" | "h265" = "h264",
+  pixelFormat?: string,
+): string[] {
   const args = [
     "-hide_banner",
     "-loglevel",
@@ -145,7 +231,7 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
     "-f",
     "lavfi",
     "-i",
-    `color=size=${GPU_PROBE_WIDTH}x${GPU_PROBE_HEIGHT}:rate=1:duration=1`,
+    `color=size=${size.width}x${size.height}:rate=1:duration=1`,
     "-frames:v",
     "1",
     "-an",
@@ -155,13 +241,14 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
     args.push("-vaapi_device", "/dev/dri/renderD128", "-vf", "format=nv12,hwupload");
   }
 
-  args.push("-c:v", getGpuEncoderName(encoder, "h264"));
+  if (pixelFormat && encoder !== "vaapi") args.push("-pix_fmt", pixelFormat);
+  args.push("-c:v", getGpuEncoderName(encoder, codec));
 
   if (encoder === "videotoolbox") {
     args.push(
       ...buildVideoToolboxRateControlArgs({
-        width: GPU_PROBE_WIDTH,
-        height: GPU_PROBE_HEIGHT,
+        width: size.width,
+        height: size.height,
         fps: 1,
         quality: 23,
       }),
@@ -171,13 +258,22 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
   if (encoder === "amf") {
     args.push("-rc", "cqp", "-qp_i", "28", "-qp_p", "28");
   }
+  if (codec === "h264" && encoder !== "videotoolbox") args.push("-bf", "0");
 
   args.push("-f", "null", "-");
   return args;
 }
 
-async function canUseGpuEncoder(encoder: ConcreteGpuEncoder): Promise<boolean> {
-  const ffmpeg = spawn(getFfmpegBinary(), getProbeArgs(encoder), {
+function canUseGpuEncoder(encoder: ConcreteGpuEncoder): Promise<boolean> {
+  return canOpen(encoder, getProbeArgs(encoder));
+}
+
+function canOpen(encoder: ConcreteGpuEncoder, args: string[]): Promise<boolean> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () => canOpenOnce(encoder, args));
+}
+
+async function canOpenOnce(encoder: ConcreteGpuEncoder, args: string[]): Promise<boolean> {
+  const ffmpeg = spawn(getFfmpegBinary(), args, {
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
@@ -263,9 +359,15 @@ const QSV_PRESET_MAP: Record<string, string> = {
  * - `videotoolbox`, `vaapi`, `amf`, `null`: no remap (they either ignore
  *   `-preset` entirely or accept the libx264 vocabulary).
  */
-export function mapPresetForGpuEncoder(encoder: GpuEncoder, preset: string): string {
+export function mapPresetForGpuEncoder(
+  encoder: GpuEncoder,
+  preset: string,
+  nvencPresets?: ReadonlySet<string>,
+): string {
   switch (encoder) {
     case "nvenc":
+      if (nvencPresets && nvencPresets.size > 0 && !nvencPresets.has("p4"))
+        return legacyNvencPreset(preset, nvencPresets);
       if (/^p[1-7]$/.test(preset)) return preset;
       return NVENC_PRESET_MAP[preset] ?? "p4";
     case "qsv":
@@ -273,4 +375,59 @@ export function mapPresetForGpuEncoder(encoder: GpuEncoder, preset: string): str
     default:
       return preset;
   }
+}
+
+// Builds on an older NVENC SDK list `default slow medium fast hp hq ...` and reject p1..p7.
+const LEGACY_NVENC_PRESET_MAP: Record<string, string> = {
+  ultrafast: "hp",
+  superfast: "hp",
+  veryfast: "hp",
+  faster: "fast",
+  fast: "fast",
+  medium: "medium",
+  slow: "slow",
+  slower: "slow",
+  veryslow: "slow",
+  placebo: "slow",
+};
+
+function legacyNvencPreset(preset: string, accepted: ReadonlySet<string>): string {
+  if (accepted.has(preset) && !/^p[1-7]$/.test(preset)) return preset;
+  const mapped = LEGACY_NVENC_PRESET_MAP[preset] ?? "medium";
+  return accepted.has(mapped) ? mapped : "default";
+}
+
+/** The names an encoder lists under its `-preset` option in `ffmpeg -h encoder=<name>`. */
+export function parseEncoderPresetNames(helpText: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  let inPreset = false;
+  for (const line of helpText.split(/\r?\n/)) {
+    if (/^\s{1,3}-\S/.test(line)) {
+      inPreset = /^\s{1,3}-preset\s/.test(line);
+      continue;
+    }
+    const entry = inPreset ? /^\s{4,}([a-z][a-z0-9_]*)\s+-?\d+\s+[E.]\S{3}/.exec(line) : null;
+    if (entry) names.add(entry[1]!);
+  }
+  return names;
+}
+
+let cachedNvencPresets: Promise<ReadonlySet<string>> | undefined = undefined;
+
+/** The presets this ffmpeg's h264_nvenc takes; empty when it cannot be read, which keeps the pN names. */
+export function getCachedNvencPresets(): Promise<ReadonlySet<string>> {
+  cachedNvencPresets ??= readNvencPresets();
+  return cachedNvencPresets;
+}
+
+async function readNvencPresets(): Promise<ReadonlySet<string>> {
+  const help = await ffmpegStdout(
+    ["-hide_banner", "-h", "encoder=h264_nvenc"],
+    GPU_PROBE_TIMEOUT_MS,
+    GPU_PROBE_KILL_GRACE_MS,
+  ).catch((error: unknown) => {
+    if (isSpawnLockExhausted(error)) cachedNvencPresets = undefined;
+    return null;
+  });
+  return help === null ? new Set() : parseEncoderPresetNames(help);
 }

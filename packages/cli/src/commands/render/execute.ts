@@ -1,7 +1,8 @@
 // fallow-ignore-file code-duplication
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { CanvasResolution, OutputResolutionIssueKind } from "@hyperframes/core";
+import { PRORES_PROFILES, directorySizeBytes, resolveExtractCacheDir } from "@hyperframes/engine";
 import { c } from "../../ui/colors.js";
 import { errorBox, formatBytes } from "../../ui/format.js";
 import { formatLintStartupMessage } from "../../utils/lintFormat.js";
@@ -12,17 +13,20 @@ import {
   type ProjectLintResult,
 } from "../../utils/lintProject.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
-import { failCommand, setCommandExitCode } from "../../utils/commandResult.js";
+import { makeOutputFolder } from "../../utils/outputFolder.js";
+import { CliRuntimeError, failCommand, setCommandExitCode } from "../../utils/commandResult.js";
 import {
   reportVariableIssues,
   resolveVariablesArg,
   validateVariablesAgainstProject,
 } from "../../utils/variables.js";
 import { trackRenderPreflightRejected } from "../../telemetry/events.js";
+import { renderMachineResult } from "../../ui/renderResult.js";
 import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "./plan.js";
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
+import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -41,11 +45,12 @@ export interface RenderExecutionDependencies {
   renderDocker: RenderExecutor;
   renderLocal: RenderExecutor;
   checkResolution: ResolutionPreflight;
+  acquireRenderSlot?: (plan: RenderPlan, signal?: AbortSignal) => Promise<() => void>;
 }
 
 // Exported only through render.ts so command tests can lock the user-facing guidance.
-export function renderLintContinuationHint(strictErrors: boolean): string {
-  return strictErrors
+export function renderLintContinuationHint(lintErrors: number): string {
+  return lintErrors === 0
     ? "  Continuing render despite lint warnings. Use --strict-all to block warnings."
     : "  Continuing render despite lint issues. Use --strict to block errors.";
 }
@@ -70,7 +75,7 @@ export async function executeRenderPlan(
 ): Promise<void> {
   assertRenderActive(cancellation);
   applyRenderEnvironment(plan);
-  if (!plan.batchPath) mkdirSync(renderOutputDirectory(plan), { recursive: true });
+  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
 
   let batchModule: typeof import("../batchRender.js") | undefined;
   let preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined;
@@ -90,16 +95,43 @@ export async function executeRenderPlan(
     }
   }
 
+  const variables = plan.batchPath
+    ? undefined
+    : resolveVariablesArg(plan.variablesArg, plan.variablesFileArg);
+  await runRenderLint(plan, lintProject, cancellation?.signal);
+  assertRenderActive(cancellation);
   if (!plan.useDocker) await refuseLowDiskBeforeBrowserDownload(plan);
   const browserPath = plan.useDocker
     ? undefined
     : await ensureRenderBrowser(plan, cancellation?.signal);
   assertRenderActive(cancellation);
-  await runRenderLint(plan, lintProject, cancellation?.signal);
-  assertRenderActive(cancellation);
   await runResolutionPreflight(plan, dependencies.checkResolution);
   assertRenderActive(cancellation);
 
+  const releaseSlot = await dependencies.acquireRenderSlot?.(plan, cancellation?.signal);
+  try {
+    assertRenderActive(cancellation);
+    await executeHeldRender(plan, browserPath, variables, dependencies, cancellation, {
+      batchModule,
+      preparedBatch,
+    });
+  } finally {
+    releaseSlot?.();
+  }
+}
+
+async function executeHeldRender(
+  plan: RenderPlan,
+  browserPath: string | undefined,
+  variables: RenderOptions["variables"],
+  dependencies: RenderExecutionDependencies,
+  cancellation: RenderCancellationScope | undefined,
+  batch: {
+    batchModule?: typeof import("../batchRender.js");
+    preparedBatch?: import("../batchRender.js").PreparedBatchRender;
+  },
+): Promise<void> {
+  const { batchModule, preparedBatch } = batch;
   if (plan.batchPath && batchModule && preparedBatch) {
     await executeBatchRender(
       plan,
@@ -112,15 +144,24 @@ export async function executeRenderPlan(
     return;
   }
 
-  const variables = resolveVariablesArg(plan.variablesArg, plan.variablesFileArg);
-  if (variables && Object.keys(variables).length > 0) {
-    const issues = validateVariablesAgainstProject(plan.renderTarget, variables);
-    reportVariableIssues(issues, { strict: plan.strictVariables, quiet: plan.quiet });
-  }
-
+  reportSingleRenderNotes(plan, variables);
   const options = renderOptionsFromPlan(plan, browserPath, variables);
   const execute = plan.useDocker ? dependencies.renderDocker : dependencies.renderLocal;
-  await execute(plan.project.dir, plan.outputPath, options, cancellation);
+  const result = await execute(plan.project.dir, plan.outputPath, options, cancellation);
+  renderMachineResult(result, plan.effectiveQuiet);
+}
+
+function reportSingleRenderNotes(plan: RenderPlan, variables: RenderOptions["variables"]): void {
+  if (variables && Object.keys(variables).length > 0) {
+    const issues = validateVariablesAgainstProject(plan.renderTarget, variables);
+    reportVariableIssues(issues, { strict: plan.strictVariables, quiet: plan.effectiveQuiet });
+  }
+
+  if (plan.proresProfile && !PRORES_PROFILES[plan.proresProfile].alpha && !plan.effectiveQuiet) {
+    console.log(
+      c.dim(`ProRes ${plan.proresProfile} has no alpha channel: transparent areas render black.`),
+    );
+  }
 }
 
 /**
@@ -152,15 +193,24 @@ export function renderOptionsFromPlan(
     crf: plan.crf,
     vp9CpuUsed: plan.vp9CpuUsed,
     videoBitrate: plan.videoBitrate,
+    keyframeIntervalSeconds: plan.keyframeIntervalSeconds,
+    range: plan.range,
+    proresProfile: plan.proresProfile,
+    maxBitrate: plan.maxBitrate,
+    bufferSize: plan.bufferSize,
     videoFrameFormat: plan.videoFrameFormat,
+    chromaSubsampling: plan.chromaSubsampling,
     pageMotionBlur: plan.pageMotionBlur,
-    quiet: plan.quiet,
+    quiet: plan.effectiveQuiet,
     browserPath,
     debug: plan.debug,
     resumeSegments: plan.resumeSegments,
     keepSegments: plan.keepSegments,
     bestEffort: plan.bestEffort,
+    includeOutsideScripts: plan.includeOutsideScripts,
+    refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     variables,
+    strictVariables: plan.strictVariables,
     entryFile: plan.entryFile,
     outputResolution: plan.outputResolution,
     outputResolutionAspectAgnostic: plan.outputResolutionAspectAgnostic,
@@ -187,10 +237,34 @@ async function refuseLowDiskBeforeBrowserDownload(plan: RenderPlan): Promise<voi
   const { checkDisk } = await import("../../browser/preflight.js");
   await (await import("../../browser/manager.js")).sweepKilledInstalls();
   const paths = new Set([tmpdir(), renderOutputDirectory(plan)]);
-  const low = [...paths].map((path) => checkDisk(path)).filter((outcome) => !outcome.ok);
+  const low = [...paths]
+    .map((path) => ({ path, check: checkDisk(path) }))
+    .filter(({ check }) => !check.ok);
   if (low.length === 0) return;
-  for (const check of low) errorBox(check.title ?? "Low disk space", check.detail, check.hint);
+  for (const { path, check } of low) {
+    const hint = [check.hint, extractCacheHint(path)].filter(Boolean).join(" ");
+    errorBox(check.title ?? "Low disk space", check.detail, hint);
+  }
   failCommand();
+}
+
+function extractCacheHint(lowPath: string): string | undefined {
+  const { dir } = resolveExtractCacheDir();
+  if (!dir || !existsSync(dir) || !onSameVolume(dir, lowPath)) return undefined;
+  const bytes = directorySizeBytes(dir);
+  if (bytes === 0) return undefined;
+  return (
+    `The extracted-frame cache holds ${formatBytes(bytes)} at ${dir}; ` +
+    "`npx hyperframes clean` removes what no render used in the last hour."
+  );
+}
+
+function onSameVolume(a: string, b: string): boolean {
+  try {
+    return statSync(a).dev === statSync(b).dev;
+  } catch {
+    return false;
+  }
 }
 
 async function ensureRenderBrowser(plan: RenderPlan, signal?: AbortSignal): Promise<string> {
@@ -206,7 +280,7 @@ async function ensureRenderBrowser(plan: RenderPlan, signal?: AbortSignal): Prom
     if (plan.effectiveQuiet) {
       return (await ensureBrowser({ preferManagedChrome: true, signal })).executablePath;
     }
-    const clack = await import("@clack/prompts");
+    const clack = await import("../../ui/prompts.js");
     browserSpinner = clack.spinner();
     browserSpinner.start("Checking browser...");
     const info = await ensureBrowser({
@@ -230,7 +304,7 @@ async function ensureRenderBrowser(plan: RenderPlan, signal?: AbortSignal): Prom
       normalizeErrorMessage(error),
       "Run: npx hyperframes browser ensure",
     );
-    failCommand();
+    failCommand(1, undefined, "chrome_not_found");
   }
 }
 
@@ -257,10 +331,10 @@ export async function runRenderLint(
   );
   presentRenderLintFindings(lintResult, plan.effectiveQuiet, plan.lintVerbose || willAbort);
   if (willAbort) {
-    presentRenderLintAbort(plan, definitiveEntryMismatch);
-    failCommand();
+    const message = presentRenderLintAbort(lintResult, definitiveEntryMismatch);
+    throw new CliRuntimeError(message, { presented: true });
   }
-  presentRenderLintContinuation(plan);
+  presentRenderLintContinuation(plan, lintResult.totalErrors);
 }
 
 async function runRenderLintInOwnedProcess(
@@ -292,22 +366,23 @@ function presentRenderLintFindings(
     console.log(line);
 }
 
-function presentRenderLintAbort(plan: RenderPlan, definitiveEntryMismatch: boolean): void {
-  if (plan.effectiveQuiet) return;
-  console.log("");
-  console.log(
-    c.error(
-      definitiveEntryMismatch
-        ? "  Aborting render because the default index.html entry is blank."
-        : `  Aborting render due to lint issues (${plan.strictAll ? "--strict-all" : "--strict"} mode).`,
-    ),
-  );
-  console.log("");
+function presentRenderLintAbort(
+  lintResult: ProjectLintResult,
+  definitiveEntryMismatch: boolean,
+): string {
+  const counts = `${lintResult.totalErrors} error(s), ${lintResult.totalWarnings} warning(s)`;
+  const findings = lintResult.results.flatMap((entry) => entry.result.findings);
+  const first = findings.find((finding) => finding.severity === "error") ?? findings[0];
+  const message = definitiveEntryMismatch
+    ? "Cannot render: the default index.html entry is blank."
+    : `Cannot render: ${counts}. ${first ? `${first.code}: ${first.message}` : "Fix the project lint issues."} Run hyperframes lint for details.`;
+  errorBox(message);
+  return message;
 }
 
-function presentRenderLintContinuation(plan: RenderPlan): void {
+function presentRenderLintContinuation(plan: RenderPlan, lintErrors: number): void {
   if (plan.effectiveQuiet) return;
-  console.log(c.dim(renderLintContinuationHint(plan.strictErrors)));
+  console.log(c.dim(renderLintContinuationHint(lintErrors)));
   console.log("");
 }
 
@@ -357,7 +432,13 @@ export function batchRowRenderOptions(
     crf: plan.crf,
     vp9CpuUsed: plan.vp9CpuUsed,
     videoBitrate: plan.videoBitrate,
+    keyframeIntervalSeconds: plan.keyframeIntervalSeconds,
+    range: plan.range,
+    proresProfile: plan.proresProfile,
+    maxBitrate: plan.maxBitrate,
+    bufferSize: plan.bufferSize,
     videoFrameFormat: plan.videoFrameFormat,
+    chromaSubsampling: plan.chromaSubsampling,
     pageMotionBlur: plan.pageMotionBlur,
     quiet: batchQuiet,
     browserPath,
@@ -372,12 +453,19 @@ export function batchRowRenderOptions(
     resumeSegments: plan.resumeSegments,
     keepSegments: plan.keepSegments,
     bestEffort: plan.bestEffort,
+    includeOutsideScripts: plan.includeOutsideScripts,
+    strictVariables: plan.strictVariables,
+    refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     exitAfterComplete: false,
     throwOnError: true,
     skipFeedback: true,
     desktopHint: false,
     manageDeParallelRouterBreaker: plan.batchConcurrency <= 1,
   };
+}
+
+function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
+  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
 }
 
 async function executeBatchRender(
@@ -390,6 +478,7 @@ async function executeBatchRender(
 ): Promise<void> {
   const batchQuiet = plan.quiet || plan.batchJson;
   const renderOptionsBase = batchRowRenderOptions(plan, browserPath);
+  renderOptionsBase.refuseOutsideFiles ??= !outsideAssetsAllowedOnceForEveryRow(plan);
   const manifest = await batchModule.runBatchRender({
     prepared: preparedBatch,
     concurrency: plan.batchConcurrency,

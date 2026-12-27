@@ -6,7 +6,8 @@ import {
 
 describe("timeline viewport budgets", () => {
   it("owns the agreed direct-scroll, DOM, media, and measurement ceilings", () => {
-    expect(TIMELINE_VIEWPORT_BUDGETS).toMatchObject({
+    const defaults = resolveTimelineViewportBudgets();
+    expect(defaults).toMatchObject({
       directScrollSafetyPx: 8_000_000,
       rowOverscanPerSide: 2,
       timeOverscanViewportRatio: 0.25,
@@ -15,6 +16,7 @@ describe("timeline viewport budgets", () => {
       maxMountedClipRootsPerRow: 128,
       maxMountedTimelineDescendants: 5_000,
       thumbnailCacheBytes: 64 * 1024 * 1024,
+      sharedFrameCacheBytes: 32 * 1024 * 1024,
       waveformCacheBytes: 16 * 1024 * 1024,
       interactionP95Ms: 50,
       constrainedInteractionP95Ms: 75,
@@ -31,6 +33,7 @@ describe("timeline viewport budgets", () => {
       requiredPassingRuns: 4,
     });
     expect(Object.isFrozen(TIMELINE_VIEWPORT_BUDGETS)).toBe(true);
+    expect(Object.isFrozen(defaults)).toBe(true);
   });
 
   it("creates an immutable test override without changing production defaults", () => {

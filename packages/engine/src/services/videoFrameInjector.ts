@@ -11,12 +11,18 @@ import { type Page } from "puppeteer-core";
 import { promises as fs } from "fs";
 import { type FrameLookupTable } from "./videoFrameExtractor.js";
 import { touchCacheDir } from "./extractionCache.js";
-import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
+import {
+  type InjectedVideo,
+  injectVideoFramesBatch,
+  syncVideoFrameVisibility,
+} from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
   HF_COLOR_GRADING_ATTR,
   HF_COLOR_GRADING_CANVAS_ID_PREFIX,
+  HF_COLOR_GROUP_ATTR,
+  HF_COLOR_GROUP_TAG,
   RENDER_FRAME_ID_PREFIX,
   RENDER_FRAME_ID_SUFFIX,
   renderFrameIdForRenderId,
@@ -205,7 +211,7 @@ export function createVideoFrameInjector(
   }
 
   // fallow-ignore-next-line complexity
-  return async (page: Page, time: number, heldVideoTime?: number) => {
+  const inject: BeforeCaptureHook = async (page: Page, time: number, heldVideoTime?: number) => {
     for (const cacheDir of frameLookup.frameDirs()) renewCacheLease(cacheDir);
     const activePayloads = frameLookup.getActiveFramePayloads(time);
     if (heldVideoTime !== undefined) {
@@ -215,14 +221,19 @@ export function createVideoFrameInjector(
     }
 
     const updates: Array<{ videoId: string; dataUri: string; frameIndex: number }> = [];
+    const restyleIds: string[] = [];
     const activeIds = new Set<string>();
+    const isBlurSubSample = heldVideoTime !== undefined && heldVideoTime !== time;
     if (activePayloads.size > 0) {
       const pendingReads: Array<Promise<{ videoId: string; dataUri: string; frameIndex: number }>> =
         [];
       for (const [videoId, payload] of activePayloads) {
         activeIds.add(videoId);
         const lastFrameIndex = lastInjectedFrameByVideo.get(videoId);
-        if (lastFrameIndex === payload.frameIndex) continue;
+        if (lastFrameIndex === payload.frameIndex) {
+          if (!isBlurSubSample) restyleIds.push(videoId);
+          continue;
+        }
         pendingReads.push(
           frameCache
             .get(payload.framePath)
@@ -238,18 +249,16 @@ export function createVideoFrameInjector(
       }
     }
 
-    await syncVideoFrameVisibility(page, Array.from(activeIds));
-    if (updates.length > 0) {
-      // Only record cache entries for videos the page actually painted.
-      // injectVideoFramesBatch skips any video whose visual ancestor is
-      // hidden (sub-comp host out-of-window) and returns the subset of ids
-      // it really wrote — recording the rest would short-circuit the next
-      // call at the same frameIndex and leave the host's first visible
-      // frame blank.
+    const activeVideoIds = Array.from(activeIds);
+    if (updates.length > 0 || restyleIds.length > 0) {
+      // Only record cache entries for videos the page actually painted; hidden
+      // hosts are skipped so the first visible frame is not short-circuited.
       const injectedIds = new Set(
         await injectVideoFramesBatch(
           page,
           updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
+          restyleIds,
+          { activeVideoIds, reseekGpuTime: time },
         ),
       );
       for (const update of updates) {
@@ -257,19 +266,11 @@ export function createVideoFrameInjector(
           lastInjectedFrameByVideo.set(update.videoId, update.frameIndex);
         }
       }
-      if (injectedIds.size > 0) {
-        // GPU compositions (WebGL / WebGPU) that sample these videos as
-        // textures already rendered once on the pre-injection seek, reading a
-        // stale/black frame. Now that the decoded `__render_frame__` images are
-        // in the DOM, re-render the GPU adapters at the same time so they
-        // re-upload their video textures from the correct frame. No-op in
-        // compositions without a GPU adapter.
-        await page.evaluate((t: number) => {
-          (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(t);
-        }, time);
-      }
+    } else {
+      await syncVideoFrameVisibility(page, activeVideoIds);
     }
   };
+  return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
 }
 
 // ── HDR compositing utilities ─────────────────────────────────────────────────
@@ -350,29 +351,166 @@ export interface ShownBox {
 
 /**
  * Seeks to each of `times`; returns each video's largest drawn box in device pixels. Videos that are
- * graded, sampled by a canvas, `object-fit: none | scale-down` or never laid out get none (full size).
+ * graded (directly or through a grade group), sampled by a canvas, `object-fit: none | scale-down` or never laid out get none (full size).
  */
 export async function measureVideoShownBoxes(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
 ): Promise<Map<string, ShownBox>> {
-  if (videoIds.length === 0 || times.length === 0) return new Map();
-  const boxes = await page.evaluate(
+  const ranges = await measureVideoShownBoxRanges(page, videoIds, times);
+  return new Map(Array.from(ranges, ([id, range]) => [id, range.largest]));
+}
+
+export interface ShownBoxRange {
+  largest: ShownBox;
+  /** The smallest box it is laid out at; equal to `largest` when the video never moves or resizes. */
+  smallest: ShownBox;
+}
+
+/** As `measureVideoShownBoxes`, with each video's smallest laid-out box beside its largest. */
+export async function measureVideoShownBoxRanges(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+  onMeasured?: (done: number, total: number) => void,
+): Promise<Map<string, ShownBoxRange>> {
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times, onMeasured);
+  if (seen.everyFullSize) return new Map();
+  const fullSize = new Set(seen.fullSize);
+  return new Map(
+    seen.boxes
+      .filter(([id, box]) => !fullSize.has(id) && box.largest.width > 0 && box.largest.height > 0)
+      .map(([id, box]) => [id, { largest: box.largest, smallest: box.smallest ?? box.largest }]),
+  );
+}
+
+/** What one pass over some of a render's frames saw; `mergeVideoShownBoxParts` joins the passes. */
+export interface ShownBoxPart {
+  /** Each video's largest laid-out box over these frames, zero when it was never laid out. */
+  largest: [string, ShownBox][];
+  /** Videos that keep their full size. */
+  fullSize: string[];
+  /** A canvas could sample any video (or the page cannot be seeked), so every video keeps full size. */
+  everyFullSize: boolean;
+}
+
+/** As `measureVideoShownBoxes` for a share of the frames, so several pages can split one pass. */
+export async function measureVideoShownBoxPart(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<ShownBoxPart> {
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  return {
+    largest: seen.boxes.map(([id, box]) => [id, box.largest]),
+    fullSize: seen.fullSize,
+    everyFullSize: seen.everyFullSize,
+  };
+}
+
+/** The boxes one pass over all the parts' frames would have measured. */
+export function mergeVideoShownBoxParts(parts: readonly ShownBoxPart[]): Map<string, ShownBox> {
+  const merged = new Map<string, ShownBox>();
+  if (parts.some((part) => part.everyFullSize)) return merged;
+  const fullSize = new Set(parts.flatMap((part) => part.fullSize));
+  for (const [id, box] of parts.flatMap((part) => part.largest)) {
+    if (fullSize.has(id)) continue;
+    const largest = merged.get(id) ?? { width: 0, height: 0 };
+    largest.width = Math.max(largest.width, box.width);
+    largest.height = Math.max(largest.height, box.height);
+    merged.set(id, largest);
+  }
+  for (const [id, box] of merged) if (box.width <= 0 || box.height <= 0) merged.delete(id);
+  return merged;
+}
+
+interface SeenVideoBoxes {
+  boxes: [string, { largest: ShownBox; smallest: ShownBox | null }][];
+  fullSize: string[];
+  everyFullSize: boolean;
+}
+
+/** One browser call that lasts too long fails, and this may seek a whole film: so it takes many of about a second. */
+async function seekAndMeasureVideoBoxes(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+  onMeasured: (done: number, total: number) => void = () => {},
+): Promise<SeenVideoBoxes> {
+  const boxes = new Map<string, { largest: ShownBox; smallest: ShownBox | null }>();
+  const fullSize = new Set<string>();
+  for (let measured = 0; videoIds.length > 0 && measured < times.length; ) {
+    const seen = await measureVideoBoxesForATurn(page, videoIds, times.slice(measured));
+    if (seen.everyFullSize) return { boxes: [], fullSize: [], everyFullSize: true };
+    for (const id of seen.fullSize) fullSize.add(id);
+    for (const [id, box] of seen.boxes) boxes.set(id, joinBoxes(boxes.get(id), box));
+    measured += seen.measured;
+    onMeasured(measured, times.length);
+  }
+  return { boxes: [...boxes], fullSize: [...fullSize], everyFullSize: false };
+}
+
+function joinBoxes(
+  before: { largest: ShownBox; smallest: ShownBox | null } | undefined,
+  now: { largest: ShownBox; smallest: ShownBox | null },
+) {
+  if (!before) return now;
+  const pick = (choose: typeof Math.max, a: ShownBox, b: ShownBox): ShownBox => ({
+    width: choose(a.width, b.width),
+    height: choose(a.height, b.height),
+  });
+  return {
+    largest: pick(Math.max, before.largest, now.largest),
+    smallest:
+      before.smallest && now.smallest
+        ? pick(Math.min, before.smallest, now.smallest)
+        : (before.smallest ?? now.smallest),
+  };
+}
+
+const MEASURE_TURN_MS = 1_000;
+
+async function measureVideoBoxesForATurn(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<SeenVideoBoxes & { measured: number }> {
+  return page.evaluate(
     async (
       ids: string[],
       seekTimes: number[],
       gradingAttr: string,
       gradingCanvasPrefix: string,
+      groupAttr: string,
+      groupTag: string,
+      turnMs: number,
     ) => {
+      // The render holds the page's clocks still; an event's own time stamp runs on.
+      const now = () => new Event("turn").timeStamp;
+      const startedAt = now();
+      let measured = 0;
       const hf = (window as Window & { __hf?: { seek?: (t: number) => void } }).__hf;
-      if (typeof hf?.seek !== "function") return [];
+      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true, measured };
+      if (typeof hf?.seek !== "function") return everyFullSize;
       const waitForSeek = (window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> })
         .__hfWaitForSeekCompletion;
       const largest = new Map<string, ShownBox>();
+      const smallest = new Map<string, ShownBox>();
       const fullSize = new Set<string>();
+      const gradedThroughGroup = (video: Element): boolean => {
+        const groupId = video.getAttribute(groupAttr);
+        if (!groupId) return false;
+        // the member's own composition first: ids are unique only per composition file
+        const scope = video.closest("[data-composition-id]");
+        const group =
+          (scope &&
+            Array.from(scope.getElementsByTagName(groupTag)).find((g) => g.id === groupId)) ||
+          document.getElementById(groupId);
+        return group?.localName === groupTag && group.hasAttribute(gradingAttr);
+      };
       const keepsFullSize = (video: Element): boolean => {
-        if (video.hasAttribute(gradingAttr)) return true;
+        if (video.hasAttribute(gradingAttr) || gradedThroughGroup(video)) return true;
         const fit = window.getComputedStyle(video).objectFit;
         return fit === "none" || fit === "scale-down";
       };
@@ -383,10 +521,18 @@ export async function measureVideoShownBoxes(
           return;
         }
         const rect = video.getBoundingClientRect();
+        const width = rect.width * window.devicePixelRatio;
+        const height = rect.height * window.devicePixelRatio;
         const box = largest.get(id) ?? { width: 0, height: 0 };
-        box.width = Math.max(box.width, rect.width * window.devicePixelRatio);
-        box.height = Math.max(box.height, rect.height * window.devicePixelRatio);
+        box.width = Math.max(box.width, width);
+        box.height = Math.max(box.height, height);
         largest.set(id, box);
+        // A video outside its own clip window is not laid out (0x0); that is not a smaller box.
+        if (width === 0 || height === 0) return;
+        const least = smallest.get(id) ?? { width, height };
+        least.width = Math.min(least.width, width);
+        least.height = Math.min(least.height, height);
+        smallest.set(id, least);
       };
       const pageHasCanvas = (): boolean =>
         Array.from(document.querySelectorAll("canvas")).some(
@@ -396,19 +542,31 @@ export async function measureVideoShownBoxes(
         hf.seek(t);
         await waitForSeek?.();
         // A canvas could sample any video, so every video keeps full size.
-        if (pageHasCanvas()) return [];
+        if (pageHasCanvas()) return everyFullSize;
         for (const id of ids) measure(id);
+        measured += 1;
+        if (now() - startedAt >= turnMs) break;
       }
-      return Array.from(largest).filter(
-        ([id, box]) => !fullSize.has(id) && box.width > 0 && box.height > 0,
-      );
+      return {
+        boxes: Array.from(largest).map(
+          ([id, box]): [string, { largest: ShownBox; smallest: ShownBox | null }] => [
+            id,
+            { largest: box, smallest: smallest.get(id) ?? null },
+          ],
+        ),
+        fullSize: Array.from(fullSize),
+        everyFullSize: false,
+        measured,
+      };
     },
     [...videoIds],
     [...times],
     HF_COLOR_GRADING_ATTR,
     HF_COLOR_GRADING_CANVAS_ID_PREFIX,
+    HF_COLOR_GROUP_ATTR,
+    HF_COLOR_GROUP_TAG,
+    MEASURE_TURN_MS,
   );
-  return new Map(boxes);
 }
 
 /**
@@ -488,6 +646,8 @@ export interface ElementStackingInfo {
    */
   renderFrameVisible: boolean;
   isHdr: boolean;
+  /** Native media can paint even when the injector hides its video element. */
+  hdrPaintable?: boolean;
   transform: string; // CSS transform matrix string, e.g. "matrix(1,0,0,1,0,0)" or "none"
   borderRadius: [number, number, number, number]; // [tl, tr, br, bl] in CSS px from nearest clipping ancestor
   /**
@@ -509,6 +669,8 @@ export interface ElementStackingInfo {
    * clipping ancestor was found — render at full element bounds.
    */
   clipRect: { x: number; y: number; width: number; height: number } | null;
+  /** An HDR element whose own or an ancestor's clip-path or mask-image shapes what shows of it. */
+  clipOrMask?: boolean;
 }
 
 /**
@@ -519,17 +681,33 @@ export interface ElementStackingInfo {
  * can determine z-ordering between DOM content and HDR video/image elements.
  *
  * @param nativeHdrIds Combined set of HDR-tagged element IDs (videos AND images).
+ * @param extraIds Ids of elements to list as well when they carry no `data-start`,
+ *   such as the scenes a shader transition names. Each element is listed once.
  */
 export async function queryElementStacking(
   page: Page,
   nativeHdrIds: Set<string>,
+  extraIds: readonly string[] = [],
 ): Promise<ElementStackingInfo[]> {
   const hdrIds = Array.from(nativeHdrIds);
   return page.evaluate(
     // fallow-ignore-next-line complexity
-    (hdrIdList: string[], prefix: string, suffix: string): ElementStackingInfo[] => {
+    (
+      hdrIdList: string[],
+      prefix: string,
+      suffix: string,
+      extraIdList: readonly string[],
+    ): ElementStackingInfo[] => {
       const hdrSet = new Set(hdrIdList);
-      const elements = document.querySelectorAll("[data-start]");
+      const elements = Array.from(document.querySelectorAll("[data-start]"));
+      const listed = new Set(elements);
+      for (const extraId of extraIdList) {
+        const extra = document.getElementById(extraId);
+        if (extra && !listed.has(extra)) {
+          listed.add(extra);
+          elements.push(extra);
+        }
+      }
       const results: ElementStackingInfo[] = [];
 
       // Walk up the DOM to find the effective z-index from the nearest
@@ -767,6 +945,26 @@ export async function queryElementStacking(
         );
       }
 
+      function canHoldNativeFrame(el: Element, rect: DOMRect): boolean {
+        if (!(el instanceof HTMLVideoElement) || rect.width <= 0 || rect.height <= 0) return false;
+        return (
+          (el as InjectedVideo).__hfHostVisible === true &&
+          !!el.parentElement &&
+          window.getComputedStyle(el.parentElement).visibility === "visible"
+        );
+      }
+
+      function isClippedOrMasked(node: Element): boolean {
+        for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
+          const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
+            webkitMaskImage?: string;
+          };
+          const mask = cs.maskImage || cs.webkitMaskImage || "none";
+          if ((cs.clipPath && cs.clipPath !== "none") || mask !== "none") return true;
+        }
+        return false;
+      }
+
       for (const el of elements) {
         // Report the render id so callers can match these back to the media list.
         // `||`, not `??`: `__hfMediaId` yields "" for an element with neither id.
@@ -801,7 +999,11 @@ export async function queryElementStacking(
           opacity,
           visible,
           renderFrameVisible,
-          isHdr: hdrSet.has(id),
+          isHdr: isHdrEl,
+          ...(isHdrEl && {
+            hdrPaintable: visible || renderFrameVisible || canHoldNativeFrame(el, rect),
+          }),
+          clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
           // elements, the element-level transform is sufficient for reference.
@@ -820,5 +1022,6 @@ export async function queryElementStacking(
     hdrIds,
     RENDER_FRAME_ID_PREFIX,
     RENDER_FRAME_ID_SUFFIX,
+    extraIds,
   );
 }

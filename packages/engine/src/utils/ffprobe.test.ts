@@ -1,11 +1,16 @@
-// fallow-ignore-file code-duplication
 import { EventEmitter } from "events";
 import { spawnSync } from "child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { basename, resolve } from "path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractMediaMetadata, extractPngMetadataFromBuffer, parseFrameRate } from "./ffprobe.js";
+import { basename, join, resolve } from "path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  extractMediaMetadata,
+  extractPngMetadataFromBuffer,
+  formatFfmpegSeconds,
+  parseFrameRate,
+  probeImageColorSpaceFast,
+} from "./ffprobe.js";
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -55,6 +60,12 @@ function buildMinimalPng(options?: {
     : buildPngWithChunks([ihdr, cicp, idat, iend]);
 }
 
+// A module a test mocks stays mocked until unmocked, so any later test that imports ffprobe.js would get it.
+afterEach(() => {
+  vi.resetModules();
+  for (const mod of ["child_process", "fs", "node:zlib"]) vi.doUnmock(mod);
+});
+
 describe("extractMediaMetadata", () => {
   it("reads HDR PNG cICP metadata when ffprobe color fields are absent", async () => {
     const fixturePath = resolve(
@@ -72,11 +83,60 @@ describe("extractMediaMetadata", () => {
   });
 });
 
-describe("extractMediaMetadata nb_frames duration cross-check", () => {
-  afterEach(() => {
+describe("a phone clip's display size", () => {
+  async function probed(stream: Record<string, unknown>) {
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "video",
+              codec_name: "hevc",
+              width: 1920,
+              height: 1080,
+              r_frame_rate: "30/1",
+              avg_frame_rate: "30/1",
+              ...stream,
+            },
+          ],
+          format: { duration: "3" },
+        }),
+      },
+    ]);
     vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractMediaMetadata: mocked, displaySize } = await import("./ffprobe.js");
+    const dir = mkdtempSync(`${tmpdir()}/hf-turned-`);
+    try {
+      writeFileSync(`${dir}/clip.mov`, "");
+      return displaySize(await mocked(`${dir}/clip.mov`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("is portrait for an iPhone clip stored landscape with a -90 display matrix", async () => {
+    const shown = await probed({ side_data_list: [{ rotation: -90 }] });
+    expect(shown).toEqual({ width: 1080, height: 1920 });
   });
 
+  it("reads an older muxer's rotate tag, and keeps a half turn's size", async () => {
+    expect(await probed({ tags: { rotate: "270" } })).toEqual({ width: 1080, height: 1920 });
+    expect(await probed({ side_data_list: [{ rotation: 180 }] })).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  it("widens anamorphic pixels, then turns, as Chrome lays the element out", async () => {
+    const shown = await probed({ sample_aspect_ratio: "4:3", side_data_list: [{ rotation: 90 }] });
+    expect(shown).toEqual({ width: 1080, height: 2560 });
+  });
+});
+
+describe("extractMediaMetadata nb_frames duration cross-check", () => {
   it("never reads a non-PNG video's bytes looking for PNG colour metadata", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -279,13 +339,158 @@ describe("extractPngMetadataFromBuffer", () => {
       height: 1,
     });
   });
+
+  it("stops walking SDR PNGs at IDAT without validating IDAT payload bytes", () => {
+    const ihdr = pngChunk("IHDR", [0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0]);
+    const truncatedIdatHeader = Buffer.from([0, 0x0f, 0xff, 0xff, 73, 68, 65, 84]);
+    const buf = Buffer.concat([buildPngWithChunks([ihdr]), truncatedIdatHeader]);
+    expect(extractPngMetadataFromBuffer(buf)).toEqual({
+      width: 4,
+      height: 2,
+      colorSpace: null,
+    });
+  });
+});
+
+describe("probeImageColorSpaceFast", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("detects HDR PQ PNG cICP from header without spawning ffprobe", async () => {
+    const fixturePath = resolve(
+      __dirname,
+      "../../../producer/tests/hdr-regression/src/hdr-photo-pq.png",
+    );
+    expect(await probeImageColorSpaceFast(fixturePath)).toEqual({
+      handled: true,
+      colorSpace: {
+        colorPrimaries: "bt2020",
+        colorTransfer: "smpte2084",
+        colorSpace: "gbr",
+      },
+    });
+  });
+
+  it("handles SDR PNGs (including >16 KiB pre-IDAT chunks) and known SDR image formats", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-probe-"));
+    tempDirs.push(dir);
+
+    const ihdr = pngChunk("IHDR", [0, 0, 0, 10, 0, 0, 0, 10, 8, 2, 0, 0, 0]);
+    const bigText = pngChunk("tEXt", new Array(20_000).fill(65));
+    const cicp = pngChunk("cICP", [9, 18, 0, 1]);
+    const idat = pngChunk("IDAT", [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    const iend = pngChunk("IEND", []);
+
+    const sdrPng = join(dir, "sdr.png");
+    writeFileSync(sdrPng, buildPngWithChunks([ihdr, bigText, idat, iend]));
+    expect(await probeImageColorSpaceFast(sdrPng)).toEqual({ handled: true, colorSpace: null });
+
+    const hlgAfterBigText = join(dir, "hlg.png");
+    writeFileSync(hlgAfterBigText, buildPngWithChunks([ihdr, bigText, cicp, idat, iend]));
+    expect(await probeImageColorSpaceFast(hlgAfterBigText)).toEqual({
+      handled: true,
+      colorSpace: {
+        colorPrimaries: "bt2020",
+        colorTransfer: "arib-std-b67",
+        colorSpace: "gbr",
+      },
+    });
+
+    const jpg = join(dir, "photo.jpg");
+    writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]));
+    expect(await probeImageColorSpaceFast(jpg)).toEqual({ handled: true, colorSpace: null });
+
+    const webp = join(dir, "photo.webp");
+    writeFileSync(webp, Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 "));
+    expect(await probeImageColorSpaceFast(webp)).toEqual({ handled: true, colorSpace: null });
+
+    const gif = join(dir, "anim.gif");
+    writeFileSync(gif, Buffer.from("GIF89a\x01\x00\x01\x00"));
+    expect(await probeImageColorSpaceFast(gif)).toEqual({ handled: true, colorSpace: null });
+
+    const svg = join(dir, "icon.svg");
+    writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+    expect(await probeImageColorSpaceFast(svg)).toEqual({ handled: true, colorSpace: null });
+  });
+
+  it("defers AVIF, corrupt PNGs, empty files, and missing paths to ffprobe", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-fallback-"));
+    tempDirs.push(dir);
+
+    const avif = join(dir, "hdr.avif");
+    writeFileSync(avif, Buffer.from("\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"));
+    expect(await probeImageColorSpaceFast(avif)).toEqual({ handled: false });
+
+    const empty = join(dir, "empty.png");
+    writeFileSync(empty, Buffer.alloc(0));
+    expect(await probeImageColorSpaceFast(empty)).toEqual({ handled: false });
+
+    const badPng = join(dir, "bad.png");
+    writeFileSync(badPng, buildMinimalPng({ invalidCrc: true }));
+    expect(await probeImageColorSpaceFast(badPng)).toEqual({ handled: false });
+
+    expect(await probeImageColorSpaceFast(join(dir, "missing.png"))).toEqual({ handled: false });
+  });
 });
 
 describe("probeMediaProfile", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
+  const audioPacket = {
+    kind: "exit" as const,
+    code: 0,
+    stdout: JSON.stringify({ packets: [{ size: "128" }] }),
+  };
+
+  it.each([
+    { format_name: "tty", codec_name: "ansi" },
+    { format_name: "bin", codec_name: "bintext" },
+    { format_name: "xbin", codec_name: "xbin" },
+    { format_name: "idf", codec_name: "idf" },
+    { format_name: "tty", codec_name: undefined },
+  ])(
+    "refuses a text file ffmpeg reads as $format_name video",
+    async ({ format_name, codec_name }) => {
+      const outcome = {
+        kind: "exit" as const,
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name }],
+          format: { format_name },
+        }),
+      };
+      const { spawn } = createSpawnSpy([outcome, outcome]);
+      vi.resetModules();
+      vi.doMock("child_process", () => ({ spawn }));
+      const { probeMediaProfile, extractMediaMetadata } = await import("./ffprobe.js");
+      const { NotMediaPayloadError } = await import("./notMediaPayload.js");
+
+      await expect(probeMediaProfile("/tmp/notes-profile")).rejects.toBeInstanceOf(
+        NotMediaPayloadError,
+      );
+      await expect(extractMediaMetadata("/tmp/notes-meta")).rejects.toThrow(/text file/);
+    },
+  );
+
+  it.skipIf(spawnSync("ffprobe", ["-version"]).status !== 0)(
+    "refuses a real .asc or .nfo text file named as media",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("child_process");
+      const dir = mkdtempSync(resolve(tmpdir(), "hf-text-art-"));
+      const { probeMediaProfile, extractMediaMetadata } = await import("./ffprobe.js");
+      try {
+        for (const name of ["notes.asc", "notes.nfo"]) {
+          const path = resolve(dir, name);
+          writeFileSync(path, "API_TOKEN=not-for-the-frame\nhello\n");
+          await expect(probeMediaProfile(path)).rejects.toThrow(/text file/);
+          await expect(extractMediaMetadata(path)).rejects.toThrow(/text file/);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("classifies still, moving, audio-only, and mixed streams from probe data", async () => {
     const { spawn } = createSpawnSpy([
@@ -313,14 +518,16 @@ describe("probeMediaProfile", () => {
           format: { format_name: "mp3" },
         }),
       },
+      audioPacket,
       {
         kind: "exit",
         code: 0,
         stdout: JSON.stringify({
-          streams: [{ codec_type: "video" }, { codec_type: "audio" }],
+          streams: [{ codec_type: "video" }, { codec_type: "audio", codec_name: "opus" }],
           format: { format_name: "matroska,webm" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
@@ -360,11 +567,12 @@ describe("probeMediaProfile", () => {
         stdout: JSON.stringify({
           streams: [
             { codec_type: "video", disposition: { attached_pic: 1 } },
-            { codec_type: "audio" },
+            { codec_type: "audio", codec_name: "mp3" },
           ],
           format: { format_name: "mp3" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
@@ -419,7 +627,9 @@ describe("probeMediaProfile", () => {
         format: { format_name: "aac" },
       }),
     };
-    const { spawn, calls } = createSpawnSpy([outcome]);
+    const { spawn, calls } = createSpawnSpy(
+      Array.from({ length: 130 }, () => [outcome, audioPacket]).flat(),
+    );
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
     vi.doMock("fs", async () => {
@@ -440,11 +650,11 @@ describe("probeMediaProfile", () => {
       // A hit refreshes the entry, so the 129th insert evicts `second`, not `first`.
       await probeMediaProfile(first!);
       await probeMediaProfile(rest.at(-1)!);
-      expect(calls).toHaveLength(129);
+      expect(calls).toHaveLength(129 * 2);
       await probeMediaProfile(first!);
-      expect(calls).toHaveLength(129);
+      expect(calls).toHaveLength(129 * 2);
       await probeMediaProfile(second!);
-      expect(calls).toHaveLength(130);
+      expect(calls).toHaveLength(130 * 2);
     } finally {
       vi.doUnmock("fs");
     }
@@ -485,6 +695,112 @@ describe("probeMediaProfile", () => {
     }
   });
 
+  const remoteTrack = {
+    kind: "exit" as const,
+    code: 0,
+    stdout: JSON.stringify({
+      streams: [
+        { codec_type: "video", codec_name: "h264" },
+        { codec_type: "audio", codec_name: "aac" },
+      ],
+      format: { duration: "12" },
+    }),
+  };
+  const emptyTrack = { kind: "exit" as const, code: 0, stdout: '{"packets":[]}' };
+
+  it("uses stream metadata alone for a URL even if a packet read would drop", async () => {
+    const { spawn, calls } = createSpawnSpy([
+      remoteTrack,
+      {
+        ...emptyTrack,
+        stderr: "[http @ 0x1] Stream ends prematurely at 30000, should be 100000\nRead error\n",
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
+    const url = "http://media.example/interrupted.mp4";
+    declareContentAddressedUrl(url, "b".repeat(64));
+    await expect(probeMediaProfile(url)).resolves.toMatchObject({ hasAudioStream: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    { kind: "exit" as const, code: 1, stderr: "read failed" },
+    { kind: "exit" as const, code: 0, stdout: "{}" },
+    { kind: "exit" as const, code: 0, stdout: "{" },
+  ])("retries an inconclusive packet read ($stdout, exit $code)", async (outcome) => {
+    const { spawn } = createSpawnSpy([remoteTrack, outcome, emptyTrack]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const path = resolve(__dirname, "ffprobe.test.ts");
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasAudioStream: true });
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasUndecodableAudio: true });
+  });
+
+  it.each(["0", "48000"])("checks the selected track for packets at %s Hz", async (rate) => {
+    const streams = [
+      { codec_type: "audio" },
+      { codec_type: "audio", codec_name: "aac", nb_frames: "131", sample_rate: rate },
+    ];
+    const { spawn, calls } = createSpawnSpy(
+      [{ streams, format: { duration: "12" } }, { packets: [] }].map((result) => ({
+        kind: "exit" as const,
+        code: 0,
+        stdout: JSON.stringify(result),
+      })),
+    );
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const path = resolve(__dirname, "ffprobe.test.ts");
+    const profile = await probeMediaProfile(path);
+    expect(profile).toMatchObject({ hasAudioStream: false, hasUndecodableAudio: true });
+    expect(calls[1]?.args).toContain("a:1");
+    await expect(probeMediaProfile(path)).resolves.toEqual(profile);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("tells a sound track ffmpeg cannot decode from no sound track", async () => {
+    const video = { codec_type: "video", codec_name: "h264" };
+    const answers = [[video], [video, { codec_type: "audio" }]].map((streams) => ({
+      kind: "exit" as const,
+      code: 0,
+      stdout: JSON.stringify({ streams, format: { format_name: "mov,mp4" } }),
+    }));
+    const { spawn } = createSpawnSpy(answers);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const none = await probeMediaProfile("http://media.example/silent");
+    const unreadable = await probeMediaProfile("http://media.example/spatial");
+    expect([none.hasAudioStream, none.hasUndecodableAudio]).toEqual([false, undefined]);
+    expect([unreadable.hasAudioStream, unreadable.hasUndecodableAudio]).toEqual([false, true]);
+  });
+
+  it("classifies AVIF read at a URL from the brand ffprobe reports", async () => {
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "av1" }],
+          format: {
+            format_name: "mov,mp4,m4a,3gp,3g2,mj2",
+            tags: { major_brand: "avif", compatible_brands: "avifmif1miafMA1B" },
+          },
+        }),
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    await expect(probeMediaProfile("http://media.example/still")).resolves.toMatchObject({
+      visualKind: "still",
+    });
+  });
+
   it("uses any non-attached video stream when cover art precedes moving video", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -494,11 +810,12 @@ describe("probeMediaProfile", () => {
           streams: [
             { codec_type: "video", disposition: { attached_pic: 1 } },
             { codec_type: "video", codec_name: "h264" },
-            { codec_type: "audio" },
+            { codec_type: "audio", codec_name: "mp3" },
           ],
           format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
@@ -624,11 +941,6 @@ function createSpawnSpy(outcomes: SpawnOutcome[]): {
 }
 
 describe("media metadata cache invalidation", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("refreshes video metadata after an in-place file change", async () => {
     const dir = mkdtempSync(resolve(tmpdir(), "hf-video-metadata-change-"));
     const file = resolve(dir, "video.mp4");
@@ -827,8 +1139,11 @@ describe("media metadata cache invalidation", () => {
     const { extractMediaMetadata } = await import("./ffprobe.js");
     try {
       const failed = expect(extractMediaMetadata(file)).rejects.toThrow(/code 1/);
+      // Each probe first walks the file for a playlist leaving its folder, so it spawns a tick later.
+      await vi.waitFor(() => expect(processes).toHaveLength(1));
       writeFileSync(file, "updated file with different dimensions");
       const replacement = extractMediaMetadata(file);
+      await vi.waitFor(() => expect(processes).toHaveLength(2));
       processes[0]?.emit("close", 1);
       await failed;
       const shared = extractMediaMetadata(file);
@@ -890,8 +1205,6 @@ describe("ffprobe missing-binary fallback", () => {
   }
 
   afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
     if (originalFfprobePath === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
     else process.env.HYPERFRAMES_FFPROBE_PATH = originalFfprobePath;
     if (originalPath === undefined) delete process.env.PATH;
@@ -1071,6 +1384,33 @@ describe("ffprobe missing-binary fallback", () => {
     expect(calls).toHaveLength(2);
   });
 
+  // fails without the fix: extractMediaMetadata took no signal, so its probe ran to the end after a cancel.
+  it("extractMediaMetadata stops on a cancel raised while it probes", async () => {
+    const controller = new AbortController();
+    const { spawn: baseSpawn, calls } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "h264", width: 16, height: 16 }],
+          format: { duration: "1" },
+        }),
+      },
+    ]);
+    const spawn = (command: string, args: readonly string[]) => {
+      controller.abort(new Error("render cancelled"));
+      return baseSpawn(command, args);
+    };
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+
+    const { extractMediaMetadata } = await import("./ffprobe.js");
+    await expect(
+      extractMediaMetadata("/tmp/aborted.video", { signal: controller.signal }),
+    ).rejects.toThrow("render cancelled");
+    expect(calls).toHaveLength(1);
+  });
+
   it("extractMediaMetadata falls back to PNG cICP metadata when ffprobe is missing", async () => {
     const { spawn, calls } = createSpawnSpy([{ kind: "missing" }]);
     hidePathBinaries();
@@ -1201,6 +1541,39 @@ describe("ffprobe missing-binary fallback", () => {
 
     expect(meta.videoCodec).toBe("vp9");
     expect(meta.hasAlpha).toBe(true);
+  });
+
+  it("leaves alphaPlaneDecoded absent when the untagged VP9 decode probe fails", async () => {
+    const { spawn, calls } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "video",
+              codec_name: "vp9",
+              width: 320,
+              height: 180,
+              r_frame_rate: "30/1",
+              avg_frame_rate: "30/1",
+              pix_fmt: "yuv420p",
+            },
+          ],
+          format: { duration: "1.5" },
+        }),
+      },
+      { kind: "exit", code: 1, stderr: "decoder failed" },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+
+    const { extractMediaMetadata: extractMediaMetadataMocked } = await import("./ffprobe.js");
+    const meta = await extractMediaMetadataMocked("/tmp/probe-fails.webm");
+
+    expect(calls[1]?.args).toEqual(expect.arrayContaining(["-c:v", "libvpx-vp9"]));
+    expect(meta.hasAlpha).toBe(false);
+    expect("alphaPlaneDecoded" in meta).toBe(false);
   });
 
   it("extractMediaMetadata rethrows ffprobe-missing error for non-image files without fallback", async () => {
@@ -1452,11 +1825,6 @@ describe("ffprobe missing-binary fallback", () => {
 });
 
 describe("ffprobe option separator", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("places -- before the file path so paths starting with - are not parsed as options", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -1692,11 +2060,6 @@ describe("PNG chunk walk — integrity of the fallback itself", () => {
 });
 
 describe("crc32 works on every runtime the package declares", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("node:zlib");
-  });
-
   /** Load ffprobe.ts as it would evaluate on Node 22.0/22.1. */
   async function loadWithoutNativeCrc32() {
     const actual = await vi.importActual<typeof import("node:zlib")>("node:zlib");
@@ -1733,11 +2096,6 @@ describe("crc32 works on every runtime the package declares", () => {
 });
 
 describe("audio duration decode probe never fails the call and needs no profile allowlist", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   const aacStream = (profile?: string) =>
     JSON.stringify({
       streams: [
@@ -1919,11 +2277,6 @@ describe.skipIf(!HAS_FFPROBE)(
 );
 
 describe("final video frame timestamp probes", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("normalizes absolute frame PTS by the selected video stream start", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -1983,7 +2336,7 @@ describe("final video frame timestamp probes", () => {
     expect(calls[1]?.args).not.toContain("-read_intervals");
   });
 
-  it("does not share a caller-cancellable probe across render consumers", async () => {
+  it("shares one probe across render consumers, and stopping one render leaves the other's probe running", async () => {
     type KillableFakeProc = FakeProc & { kill: (signal?: NodeJS.Signals) => boolean };
     const processes: KillableFakeProc[] = [];
     const spawn = () => {
@@ -2010,20 +2363,21 @@ describe("final video frame timestamp probes", () => {
       metadata,
       firstController.signal,
     );
+    // Each probe walks its file before it spawns; wait so the first probe owns processes[0].
+    await vi.waitFor(() => expect(processes).toHaveLength(1));
     const second = extractFinalVideoFrameTimestamp(
       "/tmp/shared-source.mp4",
       metadata,
       secondController.signal,
     );
-    expect(processes).toHaveLength(2);
 
     firstController.abort();
-    await expect(first).rejects.toThrow(/ffprobe abort/);
-    expect(processes[0]?.kill).toHaveBeenCalledWith("SIGTERM");
-    expect(processes[1]?.kill).not.toHaveBeenCalled();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(processes).toHaveLength(1);
+    expect(processes[0]?.kill).not.toHaveBeenCalled();
 
-    processes[1]?.stdout.emit("data", Buffer.from("2.000000\n"));
-    processes[1]?.emit("close", 0, null);
+    processes[0]?.stdout.emit("data", Buffer.from("2.000000\n"));
+    processes[0]?.emit("close", 0, null);
     await expect(second).resolves.toBe(2);
 
     expect(secondController.signal.aborted).toBe(false);
@@ -2069,11 +2423,6 @@ describe("final video frame timestamp probes", () => {
 });
 
 describe("runFfprobe process and stream handling", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   // Regression: `--` protects "-intro.mp4" but not a path of exactly "-",
   // which ffprobe rewrites to fd: AFTER option parsing and then reads stdin.
   // With stdin left as an unwritten pipe the probe hung for the full 30s
@@ -2134,5 +2483,341 @@ describe("runFfprobe process and stream handling", () => {
     await expect(extractMediaMetadata("/tmp/unbounded-output.mov")).rejects.toThrow(
       /exceeded 8000000 characters/,
     );
+  });
+});
+
+describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files", () => {
+  let dir: string;
+  const encode = (name: string, args: string[], color = "red@0.5"): string => {
+    const out = join(dir, name);
+    const res = spawnSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      `color=c=${color}:s=64x64:d=1,format=rgba`,
+      ...args,
+      "-y",
+      out,
+    ]);
+    expect(res.status).toBe(0);
+    return out;
+  };
+  let alpha: string;
+  let alphaVp8: string;
+  let opaqueVp9: string;
+  let opaqueVp8: string;
+  let mpeg4: string;
+  // Chrome's MediaRecorder writes alpha_mode=1 on every VP8/VP9 WebM, opaque or not.
+  const chromeTag = ["-metadata:s:v:0", "alpha_mode=1"];
+  let taggedOpaqueVp9: string;
+  let taggedOpaqueVp8: string;
+  let alphaStartingOpaque: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
+    alpha = encode("alpha.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"]);
+    // libvpx refuses transparency with its default alt-ref frames.
+    alphaVp8 = encode("alpha-vp8.webm", [
+      "-c:v",
+      "libvpx",
+      "-auto-alt-ref",
+      "0",
+      "-pix_fmt",
+      "yuva420p",
+    ]);
+    opaqueVp9 = encode("opaque-vp9.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"]);
+    opaqueVp8 = encode("opaque-vp8.webm", ["-c:v", "libvpx", "-pix_fmt", "yuv420p"]);
+    mpeg4 = encode("opaque.mp4", ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"]);
+    taggedOpaqueVp9 = encode("tagged-opaque-vp9.webm", [
+      "-c:v",
+      "libvpx-vp9",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    taggedOpaqueVp8 = encode("tagged-opaque-vp8.webm", [
+      "-c:v",
+      "libvpx",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    alphaStartingOpaque = encode(
+      "alpha-starting-opaque.webm",
+      ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"],
+      "red",
+    );
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("probeDecodedAlphaPlane sees the alpha plane only in the alpha stream", async () => {
+    const { probeDecodedAlphaPlane } = await import("./ffprobe.js");
+    expect(await probeDecodedAlphaPlane(alpha, "libvpx-vp9")).toBe(true);
+    expect(await probeDecodedAlphaPlane(alphaVp8, "libvpx")).toBe(true);
+    expect(await probeDecodedAlphaPlane(opaqueVp9, "libvpx-vp9")).toBe(false);
+    expect(await probeDecodedAlphaPlane(opaqueVp8, "libvpx")).toBe(false);
+    expect(await probeDecodedAlphaPlane(join(dir, "missing.webm"), "libvpx-vp9")).toBeUndefined();
+  });
+
+  it("extractMediaMetadata records whether VP8/VP9 decodes an alpha plane, tagged or not", async () => {
+    const { extractMediaMetadata } = await import("./ffprobe.js");
+    const vp9 = await extractMediaMetadata(opaqueVp9);
+    expect(vp9).toMatchObject({ videoCodec: "vp9", hasAlpha: false, alphaPlaneDecoded: false });
+    const vp8 = await extractMediaMetadata(opaqueVp8);
+    expect(vp8).toMatchObject({ videoCodec: "vp8", hasAlpha: false, alphaPlaneDecoded: false });
+    expect(await extractMediaMetadata(alpha)).toMatchObject({
+      hasAlpha: true,
+      alphaPlaneDecoded: true,
+    });
+    const other = await extractMediaMetadata(mpeg4);
+    expect(other.videoCodec).toBe("mpeg4");
+    expect("alphaPlaneDecoded" in other).toBe(false);
+  });
+
+  it("extracts a tagged VP8/VP9 clip as JPEG only when it decodes with no alpha plane", async () => {
+    const { extractMediaMetadata } = await import("./ffprobe.js");
+    const { resolveFrameFormat } = await import("../services/videoFrameExtractor.js");
+    const formatOf = async (file: string) => {
+      const meta = await extractMediaMetadata(file);
+      expect(meta.hasAlpha).toBe(true);
+      return resolveFrameFormat(meta);
+    };
+    expect(await formatOf(taggedOpaqueVp9)).toBe("jpg");
+    expect(await formatOf(taggedOpaqueVp8)).toBe("jpg");
+    expect(await formatOf(alpha)).toBe("png");
+    expect(await formatOf(alphaVp8)).toBe("png");
+    // Its first frames are fully opaque, but the alpha plane is there for the frames after them.
+    expect(await formatOf(alphaStartingOpaque)).toBe("png");
+  });
+});
+
+describe("formatFfmpegSeconds", () => {
+  it("never writes an exponent, which ffmpeg and ffprobe reject", () => {
+    expect(formatFfmpegSeconds(8.881784197001252e-16)).toBe("0");
+    expect(formatFfmpegSeconds(-8.881784197001252e-16)).toBe("0");
+    expect(formatFfmpegSeconds(1.5e-7)).toBe("0");
+  });
+
+  it("keeps ordinary times exactly as String() writes them", () => {
+    expect(formatFfmpegSeconds(1.35)).toBe("1.35");
+    expect(formatFfmpegSeconds(4.666666666666667)).toBe("4.666666666666667");
+    expect(formatFfmpegSeconds(0)).toBe("0");
+  });
+});
+
+describe("the audio tail probe's read interval", () => {
+  it("starts at a plain decimal when the duration is a hair over one second", async () => {
+    const probe = {
+      kind: "exit" as const,
+      code: 0,
+      stdout: JSON.stringify({
+        streams: [
+          {
+            codec_type: "audio",
+            codec_name: "aac",
+            sample_rate: "48000",
+            channels: 2,
+            start_time: "0.000000",
+            duration: "1.000001",
+          },
+        ],
+        format: {
+          format_name: "mov,mp4,m4a,3gp,3g2,mj2",
+          start_time: "0.000000",
+          duration: "1.000001",
+        },
+      }),
+    };
+    const { spawn, calls } = createSpawnSpy([probe, { kind: "exit", code: 0, stdout: "" }]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractAudioMetadata } = await import("./ffprobe.js");
+    await extractAudioMetadata("/probe-tail/asset.m4a");
+    const intervals = calls.flatMap((call) => {
+      const at = call.args.indexOf("-read_intervals");
+      return at === -1 ? [] : [call.args[at + 1]!];
+    });
+    expect(intervals.length).toBeGreaterThan(0);
+    for (const interval of intervals) expect(interval.split("%")[0]).toMatch(/^\d+(\.\d+)?$/);
+  });
+});
+
+describe("a video whose headers state no duration", () => {
+  it("is measured from its packets, so a recorder's WebM or Matroska is not refused", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "hf-no-duration-"));
+    const file = resolve(dir, "recording.mkv");
+    writeFileSync(file, "x");
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", width: 32, height: 24, avg_frame_rate: "10/1" }],
+          format: {},
+        }),
+      },
+      {
+        kind: "exit",
+        code: 0,
+        stdout: "0.000000,0.100000\n2.800000,0.100000\n2.700000,0.100000\n",
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractMediaMetadata: mocked, resolvePlayableVideoDuration } =
+      await import("./ffprobe.js");
+    try {
+      const metadata = await mocked(file);
+      expect(resolvePlayableVideoDuration(metadata)).toBeCloseTo(2.9);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      vi.resetModules();
+      vi.doUnmock("child_process");
+    }
+  });
+
+  it("ignores the half line a long film's output is cut at, and counts a packet with no stated duration as one frame", async () => {
+    const file = resolve(mkdtempSync(resolve(tmpdir(), "hf-no-duration-long-")), "long.mkv");
+    writeFileSync(file, "x");
+    const packets = (n: number) =>
+      Array.from({ length: n }, (_, i) => `${(i / 30).toFixed(6)},N/A`).join("\n") + "\n";
+    // The cut must land just after a decimal point, so its leftover digits read as a huge time.
+    let frames = 5000;
+    while (packets(frames).at(-(64 * 1024) - 1) !== ".") frames++;
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", width: 32, height: 24, avg_frame_rate: "30/1" }],
+          format: {},
+        }),
+      },
+      { kind: "exit", code: 0, stdout: packets(frames) },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractMediaMetadata: mocked, resolvePlayableVideoDuration } =
+      await import("./ffprobe.js");
+    try {
+      expect(resolvePlayableVideoDuration(await mocked(file))).toBeCloseTo(frames / 30, 1);
+    } finally {
+      vi.resetModules();
+      vi.doUnmock("child_process");
+    }
+  });
+});
+
+describe("extractAudioMetadata local PCM WAV fast path", () => {
+  it("reads intact PCM WAV headers without spawning ffprobe, and falls back when byteRate is misstated", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "hf-wav-fast-probe-"));
+    const intactPath = resolve(dir, "intact.wav");
+    const badRatePath = resolve(dir, "bad-rate.wav");
+    const dataBytes = 48_000 * 2;
+    const wav = Buffer.alloc(44 + dataBytes);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(36 + dataBytes, 4);
+    wav.write("WAVE", 8, "ascii");
+    wav.write("fmt ", 12, "ascii");
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48_000, 24);
+    wav.writeUInt32LE(96_000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36, "ascii");
+    wav.writeUInt32LE(dataBytes, 40);
+    writeFileSync(intactPath, wav);
+
+    const badWav = Buffer.from(wav);
+    badWav.writeUInt32LE(192_000, 28);
+    writeFileSync(badRatePath, badWav);
+
+    const { spawn, calls } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "audio",
+              codec_name: "pcm_s16le",
+              sample_rate: "48000",
+              channels: 1,
+              bits_per_sample: 16,
+              bit_rate: "1536000",
+              duration: "0.500000",
+            },
+          ],
+          format: { duration: "0.500000", bit_rate: "1536000" },
+        }),
+      },
+      NO_DECODED_FRAMES,
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractAudioMetadata: mocked } = await import("./ffprobe.js");
+    try {
+      const intact = await mocked(intactPath);
+      expect(calls).toHaveLength(0);
+      expect(intact).toMatchObject({
+        durationSeconds: 1,
+        streamDurationSeconds: 1,
+        sampleRate: 48_000,
+        channels: 1,
+        audioCodec: "pcm_s16le",
+        misstatedByteRate: false,
+        audioStream: 0,
+      });
+
+      const bad = await mocked(badRatePath);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(bad.misstatedByteRate).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      vi.resetModules();
+      vi.doUnmock("child_process");
+    }
+  });
+});
+
+describe("metadata probe cache AsyncLocalStorage retention", () => {
+  it("drops settled probe promises so cached metadata does not retain the caller AsyncLocalStorage store", async () => {
+    const { AsyncLocalStorage } = await import("node:async_hooks");
+    const { setFlagsFromString } = await import("node:v8");
+    const { runInNewContext } = await import("node:vm");
+    const { readMetadataCache, writeMetadataCache } = await import("./ffprobe.js");
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+
+    const als = new AsyncLocalStorage<{ marker: string }>();
+    const cache = new Map<
+      string,
+      Parameters<typeof writeMetadataCache<{ duration: number }>>[0] extends Map<string, infer V>
+        ? V
+        : never
+    >();
+
+    let storeRef!: WeakRef<{ marker: string }>;
+    const populate = async () => {
+      const store = { marker: "render-job-context" };
+      storeRef = new WeakRef(store);
+      await als.run(store, async () => {
+        const probe = Promise.resolve({ duration: 12.5 });
+        writeMetadataCache(cache, "/tmp/clip.mp4", "id-1", probe);
+        await probe;
+      });
+    };
+    await populate();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+
+    expect(storeRef.deref()).toBeUndefined();
+    expect(await readMetadataCache(cache, "/tmp/clip.mp4", "id-1")).toEqual({ duration: 12.5 });
   });
 });

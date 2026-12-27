@@ -1,3 +1,5 @@
+import { templateContent } from "./subCompositionValidity.js";
+
 // Non-editable / non-visual elements that should never receive a stable id.
 export const EXCLUDED_TAGS = new Set([
   "script",
@@ -8,6 +10,12 @@ export const EXCLUDED_TAGS = new Set([
   "noscript",
   "base",
 ]);
+
+export const isNonContentElement = (el: { tagName: string }): boolean =>
+  EXCLUDED_TAGS.has(el.tagName.toLowerCase());
+
+const isEmptyTagOfAnEarlierSave = (el: Element): boolean =>
+  /^(?:head|body)$/i.test(el.tagName) && !el.attributes.length && !el.firstChild;
 
 // 32-bit FNV-1a. Pure, deterministic, no crypto, no Math.random.
 function fnv1a(str: string): number {
@@ -30,17 +38,25 @@ function toHfId(hash: number): string {
   return `hf-${four}`;
 }
 
+// Per set, each key's last dup: ids only join a set, so every slot below it is still taken.
+const lastDup = new WeakMap<Set<string>, Map<string, number>>();
+
 // Element's own direct text (TEXT_NODE children), not descendants'.
 function ownText(el: Element): string {
   let text = "";
-  el.childNodes.forEach((n) => {
+  for (let n = el.firstChild; n; n = n.nextSibling) {
     if (n.nodeType === 3) text += (n as Text).nodeValue ?? "";
-  });
+  }
   return text.trim();
 }
 
 function getContractAttribute(el: Element, name: string): string | null {
-  return Array.from(el.attributes).find((attr) => attr.name.toLowerCase() === name)?.value ?? null;
+  const attrs = el.attributes;
+  for (let i = 0; i < attrs.length; i++) {
+    const attr = attrs[i]!;
+    if (attr.name.toLowerCase() === name) return attr.value;
+  }
+  return null;
 }
 
 function contentKey(el: Element): string {
@@ -48,12 +64,15 @@ function contentKey(el: Element): string {
   // Canonicalize only the hash input; retain actual SVG attribute spelling.
   // Exclude all data-hf-* attrs (ids, studio state) — they must not influence the hash.
   // Use \x00 / \x01 separators (invalid in HTML attrs) to prevent ambiguous serialization.
-  const attrs = Array.from(el.attributes)
-    .filter((a) => !a.name.toLowerCase().startsWith("data-hf-"))
-    .map((a) => `${a.name.toLowerCase()}\x00${a.value}`)
-    .sort()
-    .join("\x01");
-  return `${el.tagName.toLowerCase()}|${attrs}|${ownText(el)}`;
+  const attrs = el.attributes;
+  const parts: string[] = [];
+  for (let i = 0; i < attrs.length; i++) {
+    const attr = attrs[i]!;
+    const lower = attr.name.toLowerCase();
+    if (!lower.startsWith("data-hf-")) parts.push(`${lower}\x00${attr.value}`);
+  }
+  if (parts.length > 1) parts.sort();
+  return `${el.tagName.toLowerCase()}|${parts.join("\x01")}|${ownText(el)}`;
 }
 
 /**
@@ -69,6 +88,12 @@ function contentKey(el: Element): string {
  * twin added or removed), so a save carrying an id served before the edit misses or hits the other
  * twin until the watcher reloads the preview.
  */
+// Past 10,000 twins the 4-char window is crowded: widen the id with the dup counter, still checked against the set.
+function dupId(key: string, dup: number): string {
+  if (dup > 10000) return `hf-${(fnv1a(key) >>> 0).toString(36)}-${dup}`;
+  return toHfId(fnv1a(dup ? `${key}#${dup}` : key));
+}
+
 // WIRE CONTRACT: id minting is content-keyed (FNV1a of tag, sorted attrs, own text). R7's
 // preview route relies on mintHfId producing identical ids across mint contexts
 // (served copy vs. the source a save parses) — see preview.test.ts
@@ -78,20 +103,12 @@ function contentKey(el: Element): string {
 // drag-to-edit targeting.
 export function mintHfId(el: Element, assigned: Set<string>): string {
   const key = contentKey(el);
-  let id = toHfId(fnv1a(key));
-  let dup = 0;
-  while (assigned.has(id)) {
-    dup += 1;
-    // Graceful fallback instead of a hard throw: rehashing only fails to find a
-    // free 4-char slot in a pathological document (~1.6M identical elements).
-    // Rather than crash the whole parse, widen the id with the dup counter —
-    // still deterministic and unique, just longer than the 4-char norm.
-    if (dup > 10000) {
-      id = `hf-${(fnv1a(key) >>> 0).toString(36)}-${dup}`;
-      break;
-    }
-    id = toHfId(fnv1a(`${key}#${dup}`));
-  }
+  const twins = lastDup.get(assigned) ?? new Map<string, number>();
+  lastDup.set(assigned, twins);
+  let dup = twins.get(key) ?? 0;
+  let id = dupId(key, dup);
+  while (assigned.has(id)) id = dupId(key, ++dup);
+  twins.set(key, dup);
   assigned.add(id);
   return id;
 }
@@ -109,18 +126,16 @@ export function mintHfId(el: Element, assigned: Set<string>): string {
  * a clone-source by the presence of a direct `[data-composition-id]` child.
  */
 export function getChildElements(parent: Element): Element[] {
-  const directChildren = Array.from(parent.children);
-  if (directChildren.length || parent.tagName.toLowerCase() !== "template") return directChildren;
-  const content = (parent as HTMLTemplateElement).content;
-  if (content?.children.length) return Array.from(content.children);
-  return directChildren;
+  const children = childElementsOf(parent);
+  return children.length > 0 ? Array.from(children) : [];
 }
 
 export function isCompositionTemplate(el: Element): boolean {
-  if (el.tagName.toLowerCase() !== "template") return false;
+  if (el.tagName.length !== 8 || el.tagName.toLowerCase() !== "template") return false;
   if (getContractAttribute(el, "data-composition-id") !== null) return true;
-  for (const child of getChildElements(el)) {
-    if (getContractAttribute(child, "data-composition-id") !== null) return true;
+  const children = childElementsOf(el);
+  for (let i = 0; i < children.length; i++) {
+    if (getContractAttribute(children[i]!, "data-composition-id") !== null) return true;
   }
   return false;
 }
@@ -140,8 +155,10 @@ export function walkCompositionDescendants(
   if (!rootElement) return;
 
   const walk = (parent: Element): void => {
-    for (const child of getChildElements(parent)) {
-      const isTemplate = child.tagName.toLowerCase() === "template";
+    const children = childElementsOf(parent);
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      const isTemplate = child.tagName.length === 8 && child.tagName.toLowerCase() === "template";
       if (isTemplate && !isCompositionTemplate(child)) continue;
       visit(child);
       walk(child);
@@ -151,16 +168,72 @@ export function walkCompositionDescendants(
   walk(rootElement);
 }
 
+/** Every element of the file in document order: under each top element of an unfinished page, and in every template.
+ * `editable`: under `scope`, and not in a plain template's content. A scope outside the file is walked after it. */
+function walkFile(
+  document: Document,
+  scope: Element | null,
+  visit: (el: Element, editable: boolean) => void,
+): void {
+  const waiting: Element[] = [];
+  const inScope: boolean[] = [];
+  const add = (children: ArrayLike<Element>, editable: boolean): void => {
+    for (let i = children.length - 1; i >= 0; i--) {
+      waiting.push(children[i]!);
+      inScope.push(editable);
+    }
+  };
+  let hasMetScope = !scope;
+  const walk = (): void => {
+    for (let el = waiting.pop(); el; el = waiting.pop()) {
+      const isTemplate = el.tagName.length === 8 && el.tagName.toLowerCase() === "template";
+      const editable = inScope.pop()! && (!isTemplate || isCompositionTemplate(el));
+      visit(el, editable);
+      if (el === scope) hasMetScope = true;
+      add(childElementsOf(el), editable || el === scope);
+    }
+  };
+  add(document.children, false);
+  walk();
+  if (hasMetScope || !scope) return;
+  add(childElementsOf(scope), true);
+  walk();
+}
+
+/** Every data-hf-id in the file. */
+export function hfIdsOf(document: Document): Set<string> {
+  const ids = new Set<string>();
+  walkFile(document, null, (el) => {
+    const id = getContractAttribute(el, "data-hf-id");
+    if (id) ids.add(id);
+  });
+  return ids;
+}
+
 // Internal DOM-only assignment: callers retain their parser and document identity.
-export function assignHfIds(body: Element): void {
+export function assignHfIds(scope: Element, document: Document = scope.ownerDocument): void {
   const assigned = new Set<string>();
-  walkCompositionDescendants(body, (el) => {
+  const missing: Element[] = [];
+  walkFile(document, scope, (el, editable) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
+    else if (editable && !isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el))
+      missing.push(el);
   });
-  walkCompositionDescendants(body, (el) => {
-    if (EXCLUDED_TAGS.has(el.tagName.toLowerCase())) return;
-    if (getContractAttribute(el, "data-hf-id")) return;
+  for (let i = 0; i < missing.length; i++) {
+    const el = missing[i]!;
     el.setAttribute("data-hf-id", mintHfId(el, assigned));
-  });
+  }
+}
+
+const EMPTY_CHILDREN: readonly Element[] = [];
+
+function childElementsOf(parent: Element): ArrayLike<Element> {
+  const direct = parent.children;
+  if (direct.length > 0) return direct;
+  if (parent.tagName.length === 8 && parent.tagName.toLowerCase() === "template") {
+    const content = templateContent(parent);
+    if (content && content.children.length > 0) return content.children;
+  }
+  return EMPTY_CHILDREN;
 }

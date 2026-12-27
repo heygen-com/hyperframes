@@ -10,11 +10,21 @@
  * has in memory.
  */
 
+import type { LinkedFileUse } from "../../distributed/linkedFiles.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import type { Fps } from "@hyperframes/core";
+import {
+  REFERENCE_BACKGROUND_FIELD,
+  referenceBackgroundResult,
+  type CaptureOverrides,
+  type CapturePlan,
+  type ReferenceBackgroundResult,
+  type ProresProfile,
+} from "@hyperframes/engine";
 import type { RenderRequestOptions } from "../../../renderRequest.js";
+import type { TransitionRange } from "../../hdrCompositor.js";
 import { PLAN_PROTOCOL_V1 } from "../../distributed/planProtocol.js";
 import {
   canonicalJsonStringify,
@@ -34,6 +44,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   useLayeredHdrComposite: boolean;
+  transitionFrames?: Array<Pick<TransitionRange, "startFrame" | "endFrame">>;
   /** Hard-pinned to "software" in v1 distributed renders. */
   browserGpuMode: "software";
   warmupTicks: number;
@@ -53,9 +64,13 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   quality: "draft" | "standard" | "high";
   ffmpegVersion: string;
+  proresProfile?: ProresProfile;
   preset: string;
   crf?: number;
   bitrate?: string;
+  maxBitrate?: string;
+  bufferSize?: string;
+  keyframeIntervalFrames?: number;
   /**
    * VP9-only: new WebM plans persist the resolved libvpx-vp9 `-cpu-used`
    * value so distributed workers reproduce the controller's speed/quality
@@ -64,6 +79,12 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    * replay those with the historical distributed VP9 value.
    */
   vp9CpuUsed?: number;
+  windowsBeginFrame?: true;
+  setupChecked?: true;
+  /** Every capture setting as the controller resolved it; workers take it whole. */
+  capturePlan?: CapturePlan;
+  useDrawElement?: boolean;
+  captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;
@@ -100,7 +121,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   separateAudio?: true;
 }
 
-export interface CompositionMetadataJson {
+export interface CompositionMetadataJson extends Partial<ReferenceBackgroundResult> {
   durationSeconds: number;
   width: number;
   height: number;
@@ -115,6 +136,7 @@ export interface ChunkSliceJson {
   startFrame: number;
   /** Exclusive upper bound — chunk workers iterate frames in `[startFrame, endFrame)`. */
   endFrame: number;
+  captureCost?: number;
 }
 
 /**
@@ -280,6 +302,7 @@ export interface PlanRemoteFile {
   readonly path: string;
   readonly sha256: string;
   readonly sizeBytes: number;
+  readonly linkedUse?: LinkedFileUse;
 }
 
 const PLAN_REMOTE_FILES_RELATIVE_PATH = "meta/remote-files.json";
@@ -408,6 +431,7 @@ export async function freezePlan(input: FreezePlanInput): Promise<FreezePlanResu
   });
 
   const planJson = {
+    ...referenceBackgroundResult(composition[REFERENCE_BACKGROUND_FIELD]),
     protocol: PLAN_PROTOCOL_V1,
     planHash,
     producerVersion,

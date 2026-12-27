@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../player";
 import { buildAtomicCutIntents, runAtomicCutTransaction } from "./razorSplitTransaction";
 import { consumeStudioWriteToken, resetStudioWriteTokens } from "./studioFileVersion";
+import { UUID_PATTERN } from "./trackedClaim.testUtils";
 
 const element = (over: Partial<TimelineElement> = {}): TimelineElement => ({
   id: "clip",
@@ -33,7 +34,8 @@ describe("buildAtomicCutIntents", () => {
 
     expect(intents).toHaveLength(1);
     expect(intents[0].targets).toHaveLength(2);
-    expect(intents[0].targets.map((target) => target.originalId)).toEqual(["host-a", "host-b"]);
+    expect(intents[0].targets.map((cut) => cut.target.id)).toEqual(["host-a", "host-b"]);
+    expect(intents[0].targets.some((cut) => "originalId" in cut)).toBe(false);
   });
 
   it("carries the element's authored track onto the cut target, so both split halves stay pinned to it server-side", () => {
@@ -134,6 +136,7 @@ describe("runAtomicCutTransaction", () => {
     expect(recordEdit).toHaveBeenCalledWith({
       label: "Split timeline clip",
       files: { "index.html": { before: "before", after: "after" } },
+      editIds: [expect.stringMatching(UUID_PATTERN)],
     });
     expect(observe).toHaveBeenCalledWith("index.html", '"v1"');
     expect(synchronize).toHaveBeenCalledTimes(1);

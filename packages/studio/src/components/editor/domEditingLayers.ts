@@ -1,5 +1,7 @@
-import { PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
-import { knownSourceAnswer, probeSourceElement, type ProbeTarget } from "./probeSourceElement";
+import { keptChild, shownChildNames } from "@hyperframes/core/rich-text-sanitize";
+import { around } from "./unlistedChildren";
+import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
+import { existsInSourceFile } from "./probeSourceElement";
 import { isAudibleVideoNode } from "../../player/lib/timelineElementHelpers";
 import type { PatchOperation } from "../../utils/sourcePatcher";
 import {
@@ -7,7 +9,12 @@ import {
   resolveEditingSections,
   type EditableElementFacts,
 } from "@hyperframes/core/editing";
-import { groupScopedLayerRoots, resolveGroupCapture } from "./domEditingGroups";
+import { groupScopedLayerRoots } from "./domEditingGroups";
+import {
+  chainLocked,
+  selectionTargetIndex,
+  type SelectionChainReader,
+} from "./domEditSelectionRules";
 import type {
   DomEditCapabilities,
   DomEditContextOptions,
@@ -18,7 +25,6 @@ import type {
 import {
   buildElementLabel,
   buildStableSelector,
-  findClosestByAttribute,
   getCuratedComputedStyles,
   getDataAttributes,
   getInlineStyles,
@@ -27,11 +33,7 @@ import {
   isEditableTextLeaf,
   isHtmlElement,
 } from "./domEditingDom";
-import {
-  findElementForSelection,
-  getSelectionCandidate,
-  isDomLayerElement,
-} from "./domEditingElement";
+import { findElementForSelection, isDomLayerElement } from "./domEditingElement";
 import { isCompositionRootLayer } from "./domEditingRootLayer";
 import { withSelectorIndexPass } from "../../utils/sourceScopedSelectorIndex";
 import { type DomEditLayerWalkCache, readDomEditLayerWalkEntry } from "./domEditLayerWalkCache";
@@ -56,14 +58,21 @@ function getTextFieldLabel(
   return `Text ${index + 1}`;
 }
 
-const NOT_COPIED_ATTRS = new Set<string>(["style", ...PREVIEW_ONLY_ATTRS]);
+const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
+
+const wholeInlineStyle = (el: HTMLElement) => ({
+  ...Object.fromEntries(
+    Array.from(el.style, (property) => [property, el.style.getPropertyValue(property)]),
+  ),
+  ...getInlineStyles(el),
+});
 
 function buildTextField(
   el: HTMLElement,
   index: number,
   total: number,
   source: "self" | "child",
-  sourceChildIndex?: number,
+  name?: string,
 ): DomEditTextField {
   const tagName = el.tagName.toLowerCase();
   const key = el.getAttribute("data-hf-text-key") ?? `${source}:${index}:${tagName}`;
@@ -78,10 +87,13 @@ function buildTextField(
         name: attribute.name,
         value: attribute.value,
       })),
-    inlineStyles: getInlineStyles(el),
+    inlineStyles: wholeInlineStyle(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null ? {} : { sourceChildIndex }),
+    ...(source === "child" && {
+      sourceChildIndex: sameTagChildIndex(el),
+      untouched: keptChild(name) ?? undefined,
+    }),
   };
 }
 
@@ -90,6 +102,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
+    const names = shownChildNames(el);
     const hasMixedContent = Array.from(el.childNodes).some(
       (node) => node.nodeType === 3 && node.textContent?.trim(),
     );
@@ -110,21 +123,24 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             inlineStyles: {},
             computedStyles: {},
             source: "text-node",
+            ...around(node, names),
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
-          fields.push(
-            buildTextField(node, childIdx, childElements.length, "child", sameTagChildIndex(node)),
-          );
+          fields.push({
+            ...buildTextField(node, childIdx, childElements.length, "child", names.get(node)),
+            ...around(node, names),
+          });
           childIdx++;
         }
       }
       return fields;
     }
 
-    return childElements.map((child, index) =>
-      buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-    );
+    return childElements.map((child, index) => ({
+      ...buildTextField(child, index, childElements.length, "child", names.get(child)),
+      ...around(child, names),
+    }));
   }
 
   if (isEditableTextLeaf(el)) {
@@ -134,34 +150,8 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   return [];
 }
 
-function escapeHtmlText(value: string): string {
+export function escapeHtmlText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function serializeTextFieldStyle(field: DomEditTextField): string {
-  const entries = Object.entries(field.inlineStyles).filter(([, value]) => Boolean(value));
-  if (entries.length === 0) return "";
-  return entries.map(([key, value]) => `${key}: ${value}`).join("; ");
-}
-
-export function serializeDomEditTextFields(fields: DomEditTextField[]): string {
-  return fields
-    .filter((field) => field.source === "child" || field.source === "text-node")
-    .map((field) => {
-      if (field.source === "text-node") {
-        return escapeHtmlText(field.value);
-      }
-      const attrs = [
-        ...field.attributes.filter((attribute) => attribute.name !== "data-hf-text-key"),
-        { name: "data-hf-text-key", value: field.key },
-      ]
-        .map((attribute) => ` ${attribute.name}="${attribute.value.replace(/"/g, "&quot;")}"`)
-        .join("");
-      const style = serializeTextFieldStyle(field);
-      const styleAttr = style ? ` style="${style.replace(/"/g, "&quot;")}"` : "";
-      return `<${field.tagName}${attrs}${styleAttr}>${escapeHtmlText(field.value)}</${field.tagName}>`;
-    })
-    .join("");
 }
 
 export function buildDefaultDomEditTextField(base?: Partial<DomEditTextField>): DomEditTextField {
@@ -185,6 +175,7 @@ export function buildDefaultDomEditTextField(base?: Partial<DomEditTextField>): 
 export interface DomEditChildLocator {
   childSelector: string;
   childIndex: number;
+  childCount?: number;
 }
 
 export function buildTextFieldChildLocator(
@@ -200,13 +191,23 @@ export function buildTextFieldChildLocator(
   // closed instead so the caller falls back to the unsupported-structure path.
   if (field.sourceChildIndex == null) return null;
 
+  const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
+  if (hfId && field.untouched && !/["\\]/.test(hfId)) {
+    const [, at = "0", count = "1"] = /:(\d+):(\d+)(?::half)?"/.exec(field.untouched) ?? [];
+    return {
+      childSelector: `:scope > [data-hf-id="${hfId}"]`,
+      childIndex: Number(at),
+      childCount: Number(count),
+    };
+  }
+
   return {
     childSelector: `:scope > ${field.tagName}`,
     childIndex: field.sourceChildIndex,
   };
 }
 
-function capabilityFacts(geometry: {
+export function capabilityFacts(geometry: {
   hasStableTarget: boolean;
   tag: string;
   inlineStyles: Record<string, string>;
@@ -248,7 +249,7 @@ export function domEditSelectionToFacts(
     hasEditableText: selection.textFields.length > 0,
     hasTimingStart: selection.dataAttributes.start != null,
     animationCount,
-    hasAudio: isAudibleVideoNode(selection.element),
+    hasAudio: selection.hasAudio ?? isAudibleVideoNode(selection.element),
   };
 }
 
@@ -296,99 +297,94 @@ export async function resolveDomEditSelection(
 ): Promise<DomEditSelection | null> {
   if (!startEl) return null;
   const doc = startEl.ownerDocument;
-
-  let capture = options.exactTarget
-    ? ({ kind: "unit", element: startEl } as const)
-    : resolveGroupCapture(startEl, options.activeGroupElement ?? null);
-  if (capture.kind === "out-of-scope") {
-    // Drill-in is non-sticky: clicking/hovering OUTSIDE the drilled-into group
-    // exits it and resolves the target normally, rather than selecting nothing
-    // (which felt like "can't select anything" once you'd drilled in).
-    capture = resolveGroupCapture(startEl, null);
-  }
-  let current: HTMLElement | null =
-    capture.kind === "unit" ? capture.element : getSelectionCandidate(startEl, options);
-  while (current && current !== doc.body && current !== doc.documentElement) {
-    const selector = buildStableSelector(current);
-    const hfId = readHfId(current);
-    if (!selector && !hfId) {
-      current = current.parentElement;
-      continue;
-    }
-
-    const { sourceFile, compositionPath } = getSourceFileForElement(
-      current,
-      options.activeCompositionPath,
-    );
-    const selectorIndex = selector
-      ? getSelectorIndex(doc, current, selector, sourceFile, options.activeCompositionPath)
-      : undefined;
-    const compositionSrc =
-      current.getAttribute("data-composition-src") ??
-      current.getAttribute("data-composition-file") ??
-      undefined;
-    const inlineStyles = getInlineStyles(current);
-    const computedStyles = getCuratedComputedStyles(current);
-    const isCompositionRoot =
-      (current.hasAttribute("data-composition-id") && !compositionSrc) ||
-      isCompositionRootLayer(current, doc, computedStyles);
-    const textFields = collectDomEditTextFields(current);
-    const isInsideLocked = Boolean(findClosestByAttribute(current, ["data-timeline-locked"]));
-    const probeTarget: ProbeTarget = {};
-    if (current.id) probeTarget.id = current.id;
-    if (hfId) probeTarget.hfId = hfId;
-    if (selector) probeTarget.selector = selector;
-    if (selectorIndex != null) probeTarget.selectorIndex = selectorIndex;
-    let existsInSource = knownSourceAnswer(options.previous, current, sourceFile, probeTarget);
-    const probe = existsInSource === undefined && !options.skipSourceProbe;
-    if (probe && options.projectId && (current.id || selector || hfId)) {
-      existsInSource = await probeSourceElement(options.projectId, sourceFile, probeTarget);
-    }
-    const capabilities = resolveEditingAffordances(
-      capabilityFacts({
-        hasStableTarget: Boolean(selector || hfId),
-        tag: current.tagName.toLowerCase(),
-        inlineStyles,
-        computedStyles,
-        isCompositionHost: Boolean(compositionSrc),
-        isCompositionRoot,
-        isInsideLockedComposition: isInsideLocked,
-        isMasterView: options.isMasterView,
-        existsInSource: existsInSource ?? true,
-      }),
-    ).capabilities;
-    const rect = current.getBoundingClientRect();
-
-    return {
-      element: current,
-      id: current.id || undefined,
-      hfId,
-      selector,
-      selectorIndex,
-      sourceFile,
-      compositionPath,
-      compositionSrc,
-      isCompositionHost: Boolean(compositionSrc),
-      isInsideLockedComposition: isInsideLocked,
-      label: buildElementLabel(current),
-      tagName: current.tagName.toLowerCase(),
-      boundingBox: {
-        x: rect.left,
-        y: rect.top,
-        width: rect.width,
-        height: rect.height,
-      },
-      textContent: current.textContent?.trim() || null,
-      dataAttributes: getDataAttributes(current),
+  const chain: HTMLElement[] = [];
+  for (let node: HTMLElement | null = startEl; node; node = node.parentElement) chain.push(node);
+  const read = liveChainReader(doc);
+  const active = options.activeGroupElement ?? null;
+  const index = selectionTargetIndex(chain, read, {
+    exactTarget: options.exactTarget,
+    preferClipAncestor: options.preferClipAncestor,
+    activeGroupIndex: active ? chain.indexOf(active) : null,
+  });
+  if (index === null) return null;
+  const current = chain[index]!;
+  const selector = buildStableSelector(current);
+  const hfId = readHfId(current);
+  const { sourceFile, compositionPath } = getSourceFileForElement(
+    current,
+    options.activeCompositionPath,
+  );
+  const selectorIndex = selector
+    ? getSelectorIndex(doc, current, selector, sourceFile, options.activeCompositionPath)
+    : undefined;
+  const compositionSrc =
+    current.getAttribute("data-composition-src") ??
+    current.getAttribute("data-composition-file") ??
+    undefined;
+  const inlineStyles = getInlineStyles(current);
+  const computedStyles = getCuratedComputedStyles(current);
+  const isCompositionRoot =
+    (current.hasAttribute("data-composition-id") && !compositionSrc) ||
+    isCompositionRootLayer(current, doc, computedStyles);
+  const textFields = collectDomEditTextFields(current);
+  const isInsideLocked = chainLocked(chain, read, index);
+  const existsInSource = await existsInSourceFile(
+    options.previous,
+    current,
+    sourceFile,
+    { id: current.id, hfId, selector, selectorIndex },
+    options,
+  );
+  const capabilities = resolveEditingAffordances(
+    capabilityFacts({
+      hasStableTarget: Boolean(selector || hfId),
+      tag: current.tagName.toLowerCase(),
       inlineStyles,
       computedStyles,
-      textFields,
-      capabilities,
-      existsInSource,
-    };
-  }
+      isCompositionHost: Boolean(compositionSrc),
+      isCompositionRoot,
+      isInsideLockedComposition: isInsideLocked,
+      isMasterView: options.isMasterView,
+      existsInSource: existsInSource ?? true,
+    }),
+  ).capabilities;
+  const rect = current.getBoundingClientRect();
 
-  return null;
+  return {
+    element: current,
+    id: current.id || undefined,
+    hfId,
+    selector,
+    selectorIndex,
+    sourceFile,
+    compositionPath,
+    compositionSrc,
+    isCompositionHost: Boolean(compositionSrc),
+    isInsideLockedComposition: isInsideLocked,
+    label: buildElementLabel(current),
+    tagName: current.tagName.toLowerCase(),
+    boundingBox: {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    },
+    textContent: current.textContent?.trim() || null,
+    dataAttributes: getDataAttributes(current),
+    inlineStyles,
+    computedStyles,
+    textFields,
+    capabilities,
+    existsInSource,
+  };
+}
+
+function liveChainReader(doc: Document): SelectionChainReader<HTMLElement> {
+  return {
+    attr: (el, name) => el.getAttribute(name),
+    selector: buildStableSelector,
+    isDocumentRoot: (el) => el === doc.body || el === doc.documentElement,
+  };
 }
 
 export async function refreshDomEditSelection(
@@ -454,7 +450,7 @@ export function collectDomEditLayerItems(
   const items: DomEditLayerItem[] = [];
   // fallow-ignore-next-line complexity
   const visit = (el: HTMLElement, depth: number) => {
-    if (items.length >= maxItems) return;
+    if (items.length >= maxItems || isClipHiddenByRuntime(el)) return;
 
     const entry = readDomEditLayerWalkEntry(el, options.activeCompositionPath, cache);
     if (entry) {
@@ -487,10 +483,11 @@ export function collectDomEditLayerItems(
   // card or tile class. The walk is one synchronous read of a document it does
   // not mutate, so one index per selector serves the whole of it. The pass lives
   // here rather than in each caller because this function owns the loop.
-  withSelectorIndexPass(root.ownerDocument, () => {
+  const walkRoots = () => {
     // Drilled into a group → show only its members; otherwise the whole tree.
     for (const el of groupScopedLayerRoots(root, options.activeGroupElement ?? null)) visit(el, 0);
-  });
+  };
+  withSelectorIndexPass(root.ownerDocument, walkRoots, cache?.selectorIndex);
   return items;
 }
 

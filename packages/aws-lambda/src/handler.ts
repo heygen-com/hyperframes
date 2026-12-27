@@ -11,30 +11,35 @@
  * primitive → S3 upload → return small JSON result.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { GetAccountSettingsCommand, LambdaClient } from "@aws-sdk/client-lambda";
+import { extname, join } from "node:path";
+import { GetAccountSettingsCommand, InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { S3Client } from "@aws-sdk/client-s3";
 import {
   assemble,
+  assertChunkCount,
+  assertChunksShareCaptureMode,
+  assertPrefixFitsObjectKeys,
+  audioObjectUri,
+  CHUNK_RECORD_VERSION,
+  chunkReceiptUris,
+  receiptCaptureMode,
+  uploadUnderNewChunkKey,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
   stitchesSeparateAudio,
-  type AssembleResult,
   type ChunkRenderer,
   type ChunkResult,
   type DistributedRenderConfig,
   DEFAULT_MAX_PARALLEL_CHUNKS,
   listPlanV2ArtifactsForTarget,
   materializePlanV2Target,
-  plan,
   isPlanAudioArtifactPath,
   PLAN_AUDIO_RELATIVE_PATH,
   resolvePlanAudioPath,
   planV2WithPublisher,
-  type PlanResult,
   isPlanV2DeferredSourceArtifact,
   type PlanV2Artifact,
   type PlanV2Manifest,
@@ -44,7 +49,7 @@ import {
   renderChunk,
 } from "@hyperframes/producer/distributed";
 import { resolveChromeExecutablePath } from "./chromium.js";
-import { stitchMp4InS3 } from "./s3Stitch.js";
+import { type StitchHelper, sendRangeParts, stitchMp4InS3 } from "./s3Stitch.js";
 import { type DistributedFormat, formatExtension } from "./formatExtension.js";
 import type {
   AssembleEvent,
@@ -55,12 +60,11 @@ import type {
   LambdaEvent,
   LambdaResult,
   PlanEvent,
-  PlanV2Event,
   PlanLambdaResult,
   RenderChunkEvent,
-  RenderChunkV2Event,
   RenderChunkLambdaResult,
-  AssembleV2Event,
+  StitchPartsEvent,
+  StitchPartsLambdaResult,
 } from "./events.js";
 import {
   downloadS3ObjectToFile,
@@ -71,6 +75,7 @@ import {
   tarDirectory,
   untarDirectory,
   uploadFileToS3,
+  isS3PreconditionFailed,
 } from "./s3Transport.js";
 import { S3PlanV2ArtifactPublisher } from "./s3PlanV2Publisher.js";
 import { downloadSiteFiles, isSiteManifestUri } from "./siteManifest.js";
@@ -98,7 +103,6 @@ export interface HandlerDeps {
   /** Reads the account's concurrency when the render does not set one. */
   lambda?: LambdaClient;
   primitives?: {
-    plan: typeof plan;
     planV2WithPublisher?: typeof planV2WithPublisher;
     buildPlanAudio?: typeof buildPlanAudio;
     renderChunk: ChunkRenderer;
@@ -115,14 +119,30 @@ export interface HandlerDeps {
   getRemainingTimeInMillis?: () => number;
 }
 
+const MIN_BILLED_MS = 1;
+
 /**
  * Lambda entry. Step Functions sometimes wraps the event in
  * `{ Payload: ... }` or `{ Input: ... }` depending on the state machine
  * shape; unwrap until we hit a discriminated event.
  */
 export async function handler(event: LambdaEvent, deps?: HandlerDeps): Promise<LambdaResult> {
-  const unwrapped = unwrapEvent(event);
-  validatePlanProtocolShape(unwrapped);
+  if ((event as { Action?: unknown }).Action === "warm") {
+    const started = Date.now();
+    primeRuntimeEnv();
+    await ensureChromePath(deps);
+    return {
+      Action: "warm",
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
+      DurationMs: Math.max(MIN_BILLED_MS, Date.now() - started),
+    };
+  }
+  if ((event as { Action?: unknown }).Action === "stitchParts") {
+    return await handleStitchParts(event as StitchPartsEvent, deps);
+  }
+  const request = unwrapEvent(event);
+  validatePlanProtocolShape(request);
+  const unwrapped = withChunkUris(request);
   validateEventS3Uris(unwrapped);
   primeRuntimeEnv();
   // Single structured boot log line — CloudWatch Logs Insights queries
@@ -179,7 +199,6 @@ function normalizeTerminalErrorName(error: unknown): void {
   const candidate = error as { code?: unknown; name?: string };
   if (
     candidate.code === "PLAN_PROTOCOL_UNSUPPORTED" ||
-    candidate.code === "PLAN_TOO_LARGE" ||
     candidate.code === "PLAN_V2_INTEGRITY_UNRECOVERABLE" ||
     candidate.code === "FONT_FETCH_FAILED" ||
     candidate.code === "FONT_FETCH_UNAVAILABLE" ||
@@ -188,7 +207,10 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
     candidate.code === "FORMAT_NOT_SUPPORTED_IN_DISTRIBUTED" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED" ||
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }
@@ -202,6 +224,28 @@ function normalizeTerminalErrorName(error: unknown): void {
 // machine; 4 levels is 2× headroom for unusual Map / Wait state
 // configurations and prevents infinite loops on malformed input.
 const MAX_ENVELOPE_DEPTH = 4;
+
+/** An assemble event with the chunk list its checked records name. */
+type ResolvedAssembleEvent = AssembleEvent & { ChunkS3Uris: string[] };
+type HandlerEvent = PlanEvent | AudioEvent | RenderChunkEvent | ResolvedAssembleEvent;
+
+function withChunkUris(
+  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
+): HandlerEvent {
+  if (event.Action !== "assemble") return event;
+  const ChunkS3Uris = chunkReceiptUris({
+    receipts: event.ChunkResults,
+    uriField: "ChunkS3Uri",
+    scheme: "s3",
+    given: event.ChunkS3Uris,
+    prefix: event.ChunkOutputS3Prefix,
+    format: event.Format,
+  });
+  return {
+    ...event,
+    ChunkS3Uris,
+  };
+}
 
 export function unwrapEvent(
   event: LambdaEvent,
@@ -241,26 +285,21 @@ function validatePlanProtocolShape(
 ): void {
   const raw = event as unknown as Record<string, unknown>;
   const protocol = raw.PlanProtocol;
-  if (protocol !== undefined && protocol !== "v1" && protocol !== "v2") {
+  if (protocol !== undefined && protocol !== "v2") {
     const error = new Error(
-      `[handler] unsupported PlanProtocol ${JSON.stringify(protocol)}; expected "v1", "v2", or absent`,
+      `[handler] unsupported PlanProtocol ${JSON.stringify(protocol)}; expected "v2" or absent`,
     );
     error.name = "PLAN_PROTOCOL_UNSUPPORTED";
     throw error;
   }
   if (event.Action === "plan" || event.Action === "audio") return;
 
-  const effectiveProtocol = protocol ?? "v2";
   const hasV1Locator = typeof raw.PlanS3Uri === "string";
   const hasV2Manifest = typeof raw.PlanV2ManifestS3Uri === "string";
   const hasV2Prefix = typeof raw.PlanV2ArtifactS3Prefix === "string";
-  const valid =
-    effectiveProtocol === "v2"
-      ? !hasV1Locator && hasV2Manifest && hasV2Prefix
-      : hasV1Locator && !hasV2Manifest && !hasV2Prefix;
-  if (!valid) {
+  if (hasV1Locator || !hasV2Manifest || !hasV2Prefix) {
     const error = new Error(
-      `[handler] ${effectiveProtocol} ${event.Action} event has mixed or missing plan locators`,
+      `[handler] v2 ${event.Action} event has mixed or missing plan locators`,
     );
     error.name = "PLAN_PROTOCOL_UNSUPPORTED";
     throw error;
@@ -287,15 +326,13 @@ function logEvent(payload: Record<string, unknown>): void {
  */
 // Keep event variants together so logs share one redaction and summarization boundary.
 // fallow-ignore-next-line complexity
-function summarizeEvent(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): Record<string, unknown> {
+function summarizeEvent(event: HandlerEvent): Record<string, unknown> {
   switch (event.Action) {
     case "plan":
       return {
         projectS3Uri: event.ProjectS3Uri,
         planOutputS3Prefix: event.PlanOutputS3Prefix,
-        planProtocol: event.PlanProtocol ?? "v2",
+        planProtocol: "v2",
         format: event.Config.format,
         fps: event.Config.fps,
       };
@@ -308,19 +345,15 @@ function summarizeEvent(
       };
     case "renderChunk":
       return {
-        planProtocol: event.PlanProtocol ?? "v2",
-        ...(event.PlanProtocol !== "v1"
-          ? { planV2ManifestS3Uri: event.PlanV2ManifestS3Uri }
-          : { planS3Uri: event.PlanS3Uri }),
+        planProtocol: "v2",
+        planV2ManifestS3Uri: event.PlanV2ManifestS3Uri,
         chunkIndex: event.ChunkIndex,
         format: event.Format,
       };
     case "assemble":
       return {
-        planProtocol: event.PlanProtocol ?? "v2",
-        ...(event.PlanProtocol !== "v1"
-          ? { planV2ManifestS3Uri: event.PlanV2ManifestS3Uri }
-          : { planS3Uri: event.PlanS3Uri }),
+        planProtocol: "v2",
+        planV2ManifestS3Uri: event.PlanV2ManifestS3Uri,
         chunkCount: event.ChunkS3Uris.length,
         hasAudio: event.AudioS3Uri !== null,
         outputS3Uri: event.OutputS3Uri,
@@ -329,20 +362,35 @@ function summarizeEvent(
   }
 }
 
-/**
- * Lambda sets `TMPDIR` to `/tmp` already, but the bundled binaries (Chrome
- * + ffmpeg) live alongside the handler at `/var/task/bin/`. Add that to
- * PATH the first time the handler runs so spawn("ffmpeg", …) inside the
- * OSS primitives resolves to the bundled binary.
- */
 let runtimeEnvPrimed = false;
 function primeRuntimeEnv(): void {
+  restrictPageNetworkByDefault();
   if (runtimeEnvPrimed) return;
   runtimeEnvPrimed = true;
-  const taskRoot = process.env.LAMBDA_TASK_ROOT ?? "/var/task";
+  useBundledBinaries(process.env.LAMBDA_TASK_ROOT ?? "/var/task");
+}
+
+function restrictPageNetworkByDefault(env: NodeJS.ProcessEnv = process.env): void {
+  if (!env.PRODUCER_RESTRICT_PAGE_NETWORK?.trim()) env.PRODUCER_RESTRICT_PAGE_NETWORK = "true";
+}
+
+const BUNDLED_FF_BINARIES = [
+  ["ffmpeg", "HYPERFRAMES_FFMPEG_PATH"],
+  ["ffprobe", "HYPERFRAMES_FFPROBE_PATH"],
+] as const;
+
+/**
+ * The bundled binaries live in `<task root>/bin`. The task root is Lambda's working directory,
+ * which FFmpeg discovery never takes a program from, so ffmpeg and ffprobe are named by path.
+ * An override already set wins.
+ */
+export function useBundledBinaries(taskRoot: string, env: NodeJS.ProcessEnv = process.env): void {
   const bin = join(taskRoot, "bin");
-  if (existsSync(bin)) {
-    process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+  if (!existsSync(bin)) return;
+  env.PATH = `${bin}:${env.PATH ?? ""}`;
+  for (const [name, setting] of BUNDLED_FF_BINARIES) {
+    const binary = join(bin, name);
+    if (!env[setting]?.trim() && existsSync(binary)) env[setting] = binary;
   }
 }
 
@@ -371,10 +419,16 @@ async function resolveWorkerConcurrency(event: PlanEvent, deps?: HandlerDeps): P
   }
 }
 
+/** The stack's reserved concurrency (on the function that runs the chunks), if it sets one. */
+function reservedConcurrency(): number | undefined {
+  const reserved = Number(process.env.HYPERFRAMES_LAMBDA_RESERVED_CONCURRENCY);
+  return reserved > 0 ? reserved : undefined;
+}
+
 /** The function's reserved concurrency, else its share of the account's unreserved pool. */
 async function functionConcurrency(lambda = new LambdaClient({})): Promise<number> {
-  const reserved = Number(process.env.HYPERFRAMES_LAMBDA_RESERVED_CONCURRENCY);
-  if (reserved > 0) return reserved;
+  const reserved = reservedConcurrency();
+  if (reserved) return reserved;
   const { AccountLimit } = await lambda.send(new GetAccountSettingsCommand({}));
   const unreserved = AccountLimit?.UnreservedConcurrentExecutions;
   if (unreserved === undefined) throw new Error("no UnreservedConcurrentExecutions in the reply");
@@ -396,71 +450,6 @@ async function planConfig(
     config.workerTimeoutSeconds = Math.ceil(remainingMs / 1000);
   }
   return config;
-}
-
-// The v1 handler owns one transactional download, plan, archive, upload, and cleanup lifecycle.
-// fallow-ignore-next-line complexity
-async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanLambdaResult> {
-  if (event.PlanProtocol !== "v1") {
-    return handlePlanV2(event, deps);
-  }
-  const started = Date.now();
-  const config = await planConfig(event, deps);
-  const s3 = deps?.s3 ?? getS3Client();
-  const primitive = deps?.primitives?.plan ?? plan;
-  await ensureChromePath(deps);
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-lambda-plan-"));
-  const planDir = join(work, "plan");
-
-  try {
-    const { projectDir } = await fetchProject(s3, event.ProjectS3Uri, work);
-
-    // Same chunk layout as v2, so both protocols produce the same chunks and output.
-    const result: PlanResult = await primitive(projectDir, config, planDir, {
-      chunksCarryAudio: true,
-    });
-
-    // Upload the planDir as a single tarball. Step Functions cannot pass
-    // a directory-shaped artifact between states; we serialize and rely on
-    // the consumer (renderChunk / assemble) to untar. Audio is co-located
-    // alongside the plan so RenderChunk doesn't have to pull the whole
-    // plan tarball when audio isn't relevant to the chunk.
-    const planTar = join(work, "plan.tar.gz");
-    await tarDirectory(planDir, planTar);
-    const planTarUri = `${trimTrailingSlash(event.PlanOutputS3Prefix)}/plan.tar.gz`;
-    const audioPath = join(planDir, PLAN_AUDIO_RELATIVE_PATH);
-    const hasAudio = existsSync(audioPath) && statSync(audioPath).size > 0;
-    const audioUri = hasAudio
-      ? `${trimTrailingSlash(event.PlanOutputS3Prefix)}/${PLAN_AUDIO_RELATIVE_PATH}`
-      : null;
-    // Plan and audio are independent S3 PUTs; run them in parallel so
-    // the response returns as soon as the slower of the two completes.
-    await Promise.all([
-      uploadFileToS3(s3, planTar, planTarUri, "application/gzip"),
-      hasAudio && audioUri ? uploadFileToS3(s3, audioPath, audioUri, "audio/aac") : null,
-    ]);
-
-    return {
-      Action: "plan",
-      PlanS3Uri: planTarUri,
-      PlanHash: result.planHash,
-      ChunkCount: result.chunkCount,
-      MaxChunkConcurrency: Math.min(config.workerConcurrency, result.chunkCount),
-      TotalFrames: result.totalFrames,
-      Fps: result.fps,
-      Width: result.width,
-      Height: result.height,
-      Format: result.format,
-      HasAudio: audioUri !== null,
-      AudioS3Uri: audioUri,
-      FfmpegVersion: result.ffmpegVersion,
-      ProducerVersion: result.producerVersion,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
 }
 
 /**
@@ -491,10 +480,11 @@ async function fetchProject(
 // Plan v2 orchestration is kept as one transactional boundary: stage, CAS upload,
 // and manifest-last publication must stay ordered and fail together.
 // fallow-ignore-next-line complexity
-async function handlePlanV2(
-  event: PlanV2Event,
-  deps?: HandlerDeps,
-): Promise<Extract<PlanLambdaResult, { PlanProtocol: "v2" }>> {
+async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanLambdaResult> {
+  assertPrefixFitsObjectKeys(event.PlanOutputS3Prefix, event.Config.format, {
+    field: "PlanOutputS3Prefix",
+    name: "S3_KEY_TOO_LONG",
+  });
   const started = Date.now();
   const config = await planConfig(event, deps);
   const s3 = deps?.s3 ?? getS3Client();
@@ -566,7 +556,7 @@ async function handleAudio(event: AudioEvent, deps?: HandlerDeps): Promise<Audio
     AudioS3Uri: null,
     DurationMs: Date.now() - started,
   });
-  // The plan mixed it (non-mp4, cfr): the assembler reads it from the manifest.
+  // The plan mixed it (png-sequence, cfr): the assembler reads it from the manifest.
   if (!plansSeparateAudio(event.Config, { deferAudio: true })) return none();
   const s3 = deps?.s3 ?? getS3Client();
   await ensureChromePath(deps);
@@ -579,7 +569,7 @@ async function handleAudio(event: AudioEvent, deps?: HandlerDeps): Promise<Audio
       remoteFiles,
     });
     if (!hasAudio) return none();
-    const audioUri = `${trimTrailingSlash(event.PlanOutputS3Prefix)}/audio/${PLAN_AUDIO_RELATIVE_PATH}`;
+    const audioUri = audioObjectUri(event.PlanOutputS3Prefix);
     await uploadFileToS3(s3, audioPath, audioUri, "audio/mp4");
     return {
       Action: "audio",
@@ -605,83 +595,19 @@ function lambdaMaxCaptureWorkers(): number | undefined {
   return Math.max(1, Math.min(byMemory, availableParallelism() - 1));
 }
 
+// The v2 chunk handler deliberately keeps download, verified materialization,
+// render, and upload in one lifecycle so cleanup and errors remain atomic.
+// fallow-ignore-next-line complexity
 async function handleRenderChunk(
   event: RenderChunkEvent,
   deps?: HandlerDeps,
 ): Promise<RenderChunkLambdaResult> {
-  if (event.PlanProtocol !== "v1") {
-    return handleRenderChunkV2(event, deps);
-  }
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.renderChunk ?? renderChunk;
+  const chromeStarted = Date.now();
   await ensureChromePath(deps);
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-lambda-chunk-"));
-  const planTar = join(work, "plan.tar.gz");
-  const planDir = join(work, "plan");
-
-  try {
-    await downloadS3ObjectToFile(s3, event.PlanS3Uri, planTar);
-    await untarDirectory(planTar, planDir);
-
-    // Verify the plan's hash matches what Step Functions told us to render.
-    // The producer's renderChunk re-checks internally (defense-in-depth),
-    // but doing it here at the handler boundary lets us fail before paying
-    // the Chrome-launch + render cost on a misrouted chunk. Throws a
-    // typed PLAN_HASH_MISMATCH that Step Functions can route as
-    // non-retryable.
-    verifyPlanHash(planDir, event.PlanHash);
-
-    const chunkOutputBase = join(
-      work,
-      event.Format === "png-sequence"
-        ? `chunk-${pad(event.ChunkIndex)}`
-        : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
-    );
-
-    const result: ChunkResult = await primitive(planDir, event.ChunkIndex, chunkOutputBase, {
-      maxCaptureWorkers: lambdaMaxCaptureWorkers(),
-    });
-    logEvent({
-      event: "chunk_capture",
-      chunkIndex: event.ChunkIndex,
-      workers: result.workers,
-      captureMode: result.captureMode,
-    });
-
-    const chunkUri = await uploadChunkOutput(
-      s3,
-      result,
-      event.ChunkOutputS3Prefix,
-      event.ChunkIndex,
-    );
-
-    return {
-      Action: "renderChunk",
-      ChunkS3Uri: chunkUri,
-      ChunkIndex: event.ChunkIndex,
-      Sha256: result.sha256,
-      FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
-}
-
-// The v2 chunk handler deliberately keeps download, verified materialization,
-// render, and upload in one lifecycle so cleanup and errors remain atomic.
-// fallow-ignore-next-line complexity
-async function handleRenderChunkV2(
-  event: RenderChunkV2Event,
-  deps?: HandlerDeps,
-): Promise<RenderChunkLambdaResult> {
-  const started = Date.now();
-  const s3 = deps?.s3 ?? getS3Client();
-  const primitive = deps?.primitives?.renderChunk ?? renderChunk;
-  await ensureChromePath(deps);
+  const chromeMs = Date.now() - chromeStarted;
   const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-lambda-chunk-v2-"));
   try {
     const { planDir } = await downloadAndMaterializePlanV2(
@@ -696,123 +622,79 @@ async function handleRenderChunkV2(
         ? `chunk-${pad(event.ChunkIndex)}`
         : `chunk-${pad(event.ChunkIndex)}${formatExtension(event.Format)}`,
     );
+    const primitiveStarted = Date.now();
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase, {
       maxCaptureWorkers: lambdaMaxCaptureWorkers(),
+      interleaveCapture: true,
     });
     logEvent({
       event: "chunk_capture",
       chunkIndex: event.ChunkIndex,
       workers: result.workers,
       captureMode: result.captureMode,
+      ...chunkStageTimings(result, primitiveStarted - started, chromeMs),
     });
-    const chunkUri = await uploadChunkOutput(
-      s3,
-      result,
-      event.ChunkOutputS3Prefix,
-      event.ChunkIndex,
+    const captureMode = receiptCaptureMode(result.captureMode);
+    const source = await chunkUploadSource(result);
+    const { attempt, uri: chunkUri } = await uploadUnderNewChunkKey(
+      { prefix: event.ChunkOutputS3Prefix, chunkIndex: event.ChunkIndex, format: event.Format },
+      (uri) => uploadFileToS3(s3, source.path, uri, source.contentType, { createOnly: true }),
+      isS3PreconditionFailed,
     );
     return {
       Action: "renderChunk",
       ChunkS3Uri: chunkUri,
       ChunkIndex: event.ChunkIndex,
+      Attempt: attempt,
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
-      CaptureMode: result.captureMode,
+      CaptureMode: captureMode,
+      LaunchCaptureMode: result.launchCaptureMode ?? null,
       DurationMs: Date.now() - started,
+      ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
   } finally {
     cleanupDir(work);
   }
 }
 
-async function uploadChunkOutput(
-  s3: S3Client,
+function chunkStageTimings(result: ChunkResult, setupMs: number, chromeMs: number) {
+  const { planHashMs, sessionBootMs, captureStageMs, encodeStageMs, durationMs } = result;
+  return {
+    setupMs,
+    chromeMs,
+    planHashMs,
+    sessionBootMs,
+    captureStageMs,
+    encodeStageMs,
+    durationMs,
+  };
+}
+
+async function chunkUploadSource(
   result: ChunkResult,
-  prefix: string,
-  chunkIndex: number,
-): Promise<string> {
-  const trimmed = trimTrailingSlash(prefix);
-  if (result.outputKind === "file") {
-    const ext = result.outputPath.slice(result.outputPath.lastIndexOf("."));
-    const uri = `${trimmed}/chunks/${pad(chunkIndex)}${ext}`;
-    await uploadFileToS3(s3, result.outputPath, uri);
-    return uri;
-  }
-  // frame-dir: upload as a tarball so a single S3 object represents the chunk.
-  // Assemble's png-sequence path expects a directory per chunk; it untars on
-  // its end.
+): Promise<{ path: string; contentType?: string }> {
+  if (result.outputKind === "file") return { path: result.outputPath };
+  // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  const uri = `${trimmed}/chunks/${pad(chunkIndex)}.tar.gz`;
-  await uploadFileToS3(s3, tarball, uri, "application/gzip");
-  return uri;
+  return { path: tarball, contentType: "application/gzip" };
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
 
-async function handleAssemble(
-  event: AssembleEvent,
-  deps?: HandlerDeps,
-): Promise<AssembleLambdaResult> {
-  if (event.PlanProtocol !== "v1") {
-    return handleAssembleV2(event, deps);
-  }
-  const started = Date.now();
-  const s3 = deps?.s3 ?? getS3Client();
-  const primitive = deps?.primitives?.assemble ?? assemble;
-
-  const work = mkdtempSync(join(deps?.tmpRoot ?? tmpdir(), "hf-lambda-assemble-"));
-  const planTar = join(work, "plan.tar.gz");
-  const planDir = join(work, "plan");
-
-  try {
-    await downloadS3ObjectToFile(s3, event.PlanS3Uri, planTar);
-    await untarDirectory(planTar, planDir);
-
-    const chunkPaths = await downloadChunkObjects(s3, event.ChunkS3Uris, work, event.Format);
-
-    let audioPath: string | null = null;
-    if (event.AudioS3Uri) {
-      audioPath = resolvePlanAudioPath(planDir) ?? join(planDir, PLAN_AUDIO_RELATIVE_PATH);
-      await downloadS3ObjectToFile(s3, event.AudioS3Uri, audioPath);
-    }
-
-    const finalOutput =
-      event.Format === "png-sequence"
-        ? join(work, "output-frames")
-        : join(work, `output${formatExtension(event.Format)}`);
-
-    const result: AssembleResult = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
-      cfr: event.Cfr === true,
-    });
-
-    if (event.Format === "png-sequence") {
-      const tarball = `${finalOutput}.tar.gz`;
-      await tarDirectory(finalOutput, tarball);
-      await uploadFileToS3(s3, tarball, event.OutputS3Uri, "application/gzip");
-    } else {
-      await uploadFileToS3(s3, finalOutput, event.OutputS3Uri);
-    }
-
-    return {
-      Action: "assemble",
-      OutputS3Uri: event.OutputS3Uri,
-      FramesEncoded: result.framesEncoded,
-      FileSize: result.fileSize,
-      DurationMs: Date.now() - started,
-    };
-  } finally {
-    cleanupDir(work);
-  }
-}
-
 // Assembly mirrors the chunk lifecycle while adding assembler-only artifacts;
 // keeping the steps local makes its temporary-storage ownership explicit.
 // fallow-ignore-next-line complexity
-async function handleAssembleV2(
-  event: AssembleV2Event,
+async function handleAssemble(
+  event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
+  const chunkCaptureModes = event.ChunkResults?.map((chunk) => chunk.CaptureMode);
+  const chunkLaunchModes = event.ChunkResults?.map((chunk) => chunk.LaunchCaptureMode);
+  assertChunksShareCaptureMode(chunkCaptureModes, event.ChunkS3Uris.length, {
+    launchModes: chunkLaunchModes,
+  });
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -824,6 +706,7 @@ async function handleAssembleV2(
       { role: "assembler" },
       work,
     );
+    assertChunkCount(event.ChunkS3Uris.length, manifest.chunkCount);
     // Only a plan that left its audio to the audio task takes it by URI; any other v2 plan ships it.
     if (event.AudioS3Uri !== null && !stitchesSeparateAudio(planDir)) {
       const error = new Error("[handler] v2 assemble audio must be materialized from the manifest");
@@ -831,11 +714,15 @@ async function handleAssembleV2(
       throw error;
     }
     if (chunksAreStitchedMp4(planDir, event.Cfr === true)) {
-      return await stitchChunksInS3(s3, event, manifest, started);
+      return await stitchChunksInS3(s3, event, manifest, started, deps?.lambda);
     }
     // `downloadAndMaterializePlanV2` materializes atomically. Audio is
-    // assembler-only and lives at the familiar v1-compatible location.
-    const audioPath = resolvePlanAudioPath(planDir);
+    // assembler-only and lives at the producer's materialized audio location.
+    let audioPath = resolvePlanAudioPath(planDir);
+    if (event.AudioS3Uri !== null) {
+      audioPath = join(planDir, PLAN_AUDIO_RELATIVE_PATH);
+      await downloadS3ObjectToFile(s3, event.AudioS3Uri, audioPath);
+    }
     const chunksStarted = Date.now();
     const chunkPaths = await downloadChunkObjects(s3, event.ChunkS3Uris, work, event.Format);
     const chunksMs = Date.now() - chunksStarted;
@@ -845,6 +732,8 @@ async function handleAssembleV2(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes,
+      chunkLaunchModes,
     });
     const uploadStarted = Date.now();
     if (event.Format === "png-sequence") {
@@ -872,21 +761,17 @@ async function handleAssembleV2(
     cleanupDir(work);
   }
 }
-
 async function stitchChunksInS3(
   s3: S3Client,
-  event: AssembleV2Event,
+  event: ResolvedAssembleEvent,
   plan: PlanV2Manifest,
   started: number,
+  lambda?: LambdaClient,
 ): Promise<AssembleLambdaResult> {
-  if (event.ChunkS3Uris.length !== plan.chunkCount) {
-    throw new Error(
-      `[handler] ${event.ChunkS3Uris.length} chunk URIs for a plan of ${plan.chunkCount} chunks`,
-    );
-  }
   const stitchStarted = Date.now();
   const stitched = await stitchMp4InS3(s3, event.ChunkS3Uris, event.OutputS3Uri, {
     audioUri: event.AudioS3Uri ?? undefined,
+    helper: stitchHelper(lambda),
   });
   logEvent({
     event: "assemble_stages",
@@ -895,6 +780,8 @@ async function stitchChunksInS3(
     stitchMs: Date.now() - stitchStarted,
     parts: stitched.parts,
     downloadedBytes: stitched.downloadedBytes,
+    helpers: stitched.helpers,
+    helperFallbacks: stitched.helperFallbacks,
   });
   return {
     Action: "assemble",
@@ -1021,7 +908,8 @@ async function downloadChunkObjects(
         throw new Error(`[handler] chunk URI at index ${i} is empty`);
       }
       const { key } = parseS3Uri(uri);
-      const localPath = join(chunksDir, basename(key));
+      const ext = key.endsWith(".tar.gz") ? ".tar.gz" : extname(key);
+      const localPath = join(chunksDir, `chunk-${pad(i)}${ext}`);
       await downloadS3ObjectToFile(s3, uri, localPath);
       if (format === "png-sequence") {
         const dirPath = join(chunksDir, `frames-${pad(i)}`);
@@ -1040,27 +928,69 @@ async function downloadChunkObjects(
 /** Collect every S3 URI that the handler will touch for a given event. */
 // This is an exhaustive event-union projection used only for safe log summaries.
 // fallow-ignore-next-line complexity
-function getEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): string[] {
+function getEventS3Uris(event: HandlerEvent): string[] {
   switch (event.Action) {
     case "plan":
     case "audio":
       return [event.ProjectS3Uri, event.PlanOutputS3Prefix];
     case "renderChunk":
-      return event.PlanProtocol !== "v1"
-        ? [event.PlanV2ManifestS3Uri, event.PlanV2ArtifactS3Prefix, event.ChunkOutputS3Prefix]
-        : [event.PlanS3Uri, event.ChunkOutputS3Prefix];
+      return [event.PlanV2ManifestS3Uri, event.PlanV2ArtifactS3Prefix, event.ChunkOutputS3Prefix];
     case "assemble":
       return [
-        ...(event.PlanProtocol !== "v1"
-          ? [event.PlanV2ManifestS3Uri, event.PlanV2ArtifactS3Prefix]
-          : [event.PlanS3Uri]),
+        event.PlanV2ManifestS3Uri,
+        event.PlanV2ArtifactS3Prefix,
         ...event.ChunkS3Uris,
         event.OutputS3Uri,
         event.AudioS3Uri,
       ].filter((u): u is string => u != null);
   }
+}
+
+/**
+ * Parts S3 cannot copy go to the function the stack names: it just ran the chunks, so it is warm,
+ * and each invocation brings its own network link.
+ */
+export function stitchHelper(lambda?: LambdaClient): StitchHelper | undefined {
+  const functionName = process.env.HYPERFRAMES_STITCH_FUNCTION?.trim();
+  if (!functionName) return undefined;
+  const client = lambda ?? new LambdaClient({});
+  // This assemble may hold one slot of the reservation itself.
+  const reserved = reservedConcurrency();
+  const maxInvocations = reserved ? Math.max(1, reserved - 1) : Infinity;
+  const send: StitchHelper["send"] = async (target, parts) => {
+    const event: StitchPartsEvent = { Action: "stitchParts", ...target, Parts: parts };
+    const response = await client.send(
+      new InvokeCommand({ FunctionName: functionName, Payload: JSON.stringify(event) }),
+    );
+    const body = JSON.parse(
+      new TextDecoder().decode(response.Payload),
+    ) as StitchPartsLambdaResult & {
+      errorMessage?: string;
+      errorType?: string;
+    };
+    if (response.FunctionError) {
+      const error = new Error(
+        `[handler] stitchParts on ${functionName} failed: ${body.errorMessage ?? response.FunctionError}`,
+      );
+      if (body.errorType) error.name = body.errorType;
+      throw error;
+    }
+    return body.ETags;
+  };
+  return { send, maxInvocations };
+}
+
+async function handleStitchParts(
+  event: StitchPartsEvent,
+  deps?: HandlerDeps,
+): Promise<StitchPartsLambdaResult> {
+  const { Bucket, Key, UploadId, Parts } = event;
+  assertAllowedBuckets([
+    `s3://${Bucket}/${Key}`,
+    ...Parts.flatMap((part) => part.ranges.map((r) => r.uri)),
+  ]);
+  const ETags = await sendRangeParts(deps?.s3 ?? getS3Client(), { Bucket, Key, UploadId }, Parts);
+  return { Action: "stitchParts", ETags };
 }
 
 /**
@@ -1071,13 +1001,15 @@ function getEventS3Uris(
  * Skipped when `HYPERFRAMES_RENDER_BUCKET` is unset so existing deployments
  * without the env var continue to work.
  */
-function validateEventS3Uris(
-  event: PlanEvent | AudioEvent | RenderChunkEvent | AssembleEvent,
-): void {
+function validateEventS3Uris(event: HandlerEvent): void {
+  assertAllowedBuckets(getEventS3Uris(event));
+}
+
+function assertAllowedBuckets(uris: Iterable<string>): void {
   const allowedBucket = process.env.HYPERFRAMES_RENDER_BUCKET?.trim();
   if (!allowedBucket) return;
 
-  for (const uri of getEventS3Uris(event)) {
+  for (const uri of uris) {
     const { bucket } = parseS3Uri(uri);
     if (bucket !== allowedBucket) {
       const err = new Error(
@@ -1104,36 +1036,5 @@ function cleanupDir(dir: string): void {
     rmSync(dir, { recursive: true, force: true });
   } catch {
     // Best-effort — leak is preferable to crashing on success path.
-  }
-}
-
-/**
- * Read the untarred planDir's `plan.json` and assert its `planHash`
- * matches what the Step Functions event claims. Throws on mismatch with
- * a typed `PLAN_HASH_MISMATCH` error name so the state machine's typed
- * non-retryable list routes it correctly.
- *
- * This is defense-in-depth — the producer's `renderChunk` does the same
- * check internally — but performing it here lets us fail before paying
- * the Chrome-launch + per-frame capture cost on a misrouted chunk.
- */
-function verifyPlanHash(planDir: string, expected: string): void {
-  const planJsonPath = join(planDir, "plan.json");
-  let parsed: { planHash?: unknown };
-  try {
-    parsed = JSON.parse(readFileSync(planJsonPath, "utf-8")) as { planHash?: unknown };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const error = new Error(`PLAN_HASH_MISMATCH: failed to read ${planJsonPath}: ${msg}`);
-    error.name = "PLAN_HASH_MISMATCH";
-    throw error;
-  }
-  const actual = parsed.planHash;
-  if (typeof actual !== "string" || actual !== expected) {
-    const error = new Error(
-      `PLAN_HASH_MISMATCH: event PlanHash=${expected} did not match plan.json planHash=${String(actual)}`,
-    );
-    error.name = "PLAN_HASH_MISMATCH";
-    throw error;
   }
 }

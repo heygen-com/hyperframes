@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
-import type { TimelineElement } from "../store/playerStore";
+import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import type { DraggedClipState } from "./useTimelineClipDrag";
 import {
   commitDraggedClipMove,
@@ -1181,10 +1181,33 @@ describe("commitDraggedClipMove", () => {
       expect(zKey).toBe(moveKey);
     });
 
+    it("a move down that raises several clips sends them in one call under the move's key, so one undo restores all", async () => {
+      // Page order morning, midday, caption, all at z 0; midday drops to a new row under morning.
+      const elements = [el("morning", 2, 0, 5), el("midday", 1, 3, 5), el("caption", 0, 0, 10)];
+      const onMoveElements = vi.fn();
+      const onStackingPatches = vi.fn();
+      commitDraggedClipMove(drag(elements[1], { previewStart: 3, previewTrack: 3, insertRow: 3 }), {
+        elements,
+        trackOrder: [0, 1, 2],
+        updateElement: vi.fn(),
+        onMoveElement: vi.fn(),
+        onMoveElements,
+        readZIndex: () => 0,
+        onStackingPatches,
+      });
+      await flushMicrotasks();
+      expect(onStackingPatches).toHaveBeenCalledTimes(1);
+      expect(onStackingPatches.mock.calls[0][0]).toEqual([
+        { key: "morning", zIndex: 1 },
+        { key: "caption", zIndex: 2 },
+      ]);
+      expect(onStackingPatches.mock.calls[0][1]).toBe(onMoveElements.mock.calls[0][1]);
+    });
+
     it("distinct gestures get distinct keys (independent moves never cross-merge)", async () => {
       const { onMoveElements: first } = commitLaneChange(overlapping());
       const { onMoveElements: second } = commitLaneChange(overlapping());
-      await flushMicrotasks();
+      await vi.waitFor(() => expect(second).toHaveBeenCalled());
       expect(first.mock.calls[0][1]).not.toBe(second.mock.calls[0][1]);
     });
 
@@ -1626,5 +1649,91 @@ describe("persistMoveEdits convergence", () => {
     await expect(persisted).resolves.toBe(true);
     expect([liveTrack, liveAuthoredTrack]).toEqual([0, 0]);
     expect(updateElement).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("commitDraggedClipMove: drop onto main-track clips", () => {
+  const elements = [el("a", 0, 0, 2), el("b", 0, 2, 2), el("c", 0, 4, 2)];
+  // The full main track sends the dragged clip back to its own start.
+  const backHome = { ...drag(elements[2]!, { previewStart: 4, previewTrack: 0 }), aimStart: 0 };
+
+  it("inserts the clip and moves the others right when drops insert", () => {
+    const onDropRefused = vi.fn();
+    const { onMoveElements } = runClipMove(backHome, {
+      elements,
+      trackOrder: [0],
+      insertOnClipDrop: true,
+      onDropRefused,
+    });
+    const [edits] = onMoveElements.mock.calls[0] as [TimelineMoveEdit[]];
+    expect(editMap(edits)).toEqual({
+      c: { start: 0, track: 0 },
+      a: { start: 2, track: 0 },
+      b: { start: 4, track: 0 },
+    });
+    expect(onDropRefused).not.toHaveBeenCalled();
+  });
+
+  it("moves nothing and says why when drops do not insert", () => {
+    const onDropRefused = vi.fn();
+    const { onMoveElement, onMoveElements } = runClipMove(backHome, {
+      elements,
+      trackOrder: [0],
+      onDropRefused,
+    });
+    expect(onMoveElement).not.toHaveBeenCalled();
+    expect(onMoveElements).not.toHaveBeenCalled();
+    expect(onDropRefused).toHaveBeenCalledWith(elements[2]);
+  });
+
+  it("says nothing when the clip was put back where it was", () => {
+    const onDropRefused = vi.fn();
+    runClipMove({ ...backHome, aimStart: 4 }, { elements, trackOrder: [0], onDropRefused });
+    expect(onDropRefused).not.toHaveBeenCalled();
+  });
+});
+
+// A delete still saving rippled C from 4 to 2; C is dragged to 2.5; the refused delete's rollback moves C
+// back by its ripple to 4.5, and then the drag is refused too.
+describe("a refused drag after an earlier edit's rollback moved its clip", () => {
+  const startOf = (id: string) =>
+    usePlayerStore.getState().elements.find((e) => e.id === id)?.start;
+  function setUp() {
+    const store = usePlayerStore.getState();
+    store.setElements([el("a", 0, 0, 2), el("c", 0, 2, 2)]);
+    let refuse: (error: Error) => void = () => {};
+    const save = new Promise<void>((_, fail) => (refuse = fail));
+    const deps = {
+      elements: usePlayerStore.getState().elements,
+      trackOrder: [0],
+      updateElement: store.updateElement,
+    };
+    const rollBackRipple = () => store.updateElement("c", { start: startOf("c")! + 2 });
+    return { c: deps.elements[1]!, save, refuse, deps, rollBackRipple };
+  }
+
+  // fails without the fix: C went back to its rippled 2, on top of the restored B.
+  it("takes back only its own shift on the single-clip path", async () => {
+    const { c, save, refuse, deps, rollBackRipple } = setUp();
+    commitDraggedClipMove(drag(c, { previewStart: 2.5, previewTrack: 0 }), {
+      ...deps,
+      onMoveElement: () => save,
+    });
+    rollBackRipple();
+    refuse(new Error("lands on B"));
+    await flushMicrotasks();
+    expect(startOf("c")).toBe(4);
+  });
+
+  it("takes back only its own shift on the multi-clip path", async () => {
+    const { c, save, refuse, deps, rollBackRipple } = setUp();
+    const moved = persistMoveEdits([{ element: c, updates: { start: 2.5, track: 0 } }], {
+      ...deps,
+      onMoveElements: () => save,
+    });
+    rollBackRipple();
+    refuse(new Error("lands on B"));
+    await expect(moved).resolves.toBe(false);
+    expect(startOf("c")).toBe(4);
   });
 });

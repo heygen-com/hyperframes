@@ -7,14 +7,22 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>World Map</h1>
+  <p>Animated world choropleth with country-by-country reveal, tooltip labels, and rotating globe inset — D3 Natural Earth projection</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-world-map&amp;prompt=Make%20a%20video%20with%20the%20World%20Map%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/blocks/world-map.json"
   compositionId="world-map"
   compositionSrc="compositions/world-map.html"
   title="World Map"
-  description="Animated world choropleth with country-by-country reveal, tooltip labels, and rotating globe inset — D3 Natural Earth projection"
   variables={[]}
-  meta={{"duration":14,"width":1920,"height":1080,"category":"Data","badge":"Stable","codeLines":435}}
+  meta={{"duration":14,"width":1920,"height":1080,"category":"Data","badge":"Stable","codeLines":439}}
   attribution={{"path":"registry/blocks/world-map","tags":["data","map","geography","world","choropleth"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/blocks/world-map/world-map.html"
@@ -36,7 +44,11 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       rel="stylesheet"
     />
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+    <script
+      src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"
+      integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i"
+      crossorigin="anonymous"
+    ></script>
     <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
     <style>
       * {
@@ -303,7 +315,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         var tooltipEl = document.querySelector("#world-map .tooltip");
 
         /* Fetch topology and render countries */
-        d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json").then(
+        d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json").then(
           function (world) {
             var countries = topojson.feature(world, world.objects.countries).features;
 
@@ -470,7 +482,9 @@ That writes one file: `compositions/world-map.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Add it to your video
 
@@ -498,9 +512,7 @@ Tagged `data` `map` `geography` `world` `choropleth`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

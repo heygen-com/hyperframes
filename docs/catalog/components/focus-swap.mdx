@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>Focus Swap</h1>
+  <p>Moves attention between two side-by-side cards as one recedes with scale, blur, and dimming while the other advances to full focus.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-focus-swap&amp;prompt=Make%20a%20video%20with%20the%20Focus%20Swap%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/components/focus-swap.json"
   compositionId="focus-swap"
   compositionSrc="compositions/components/focus-swap.html"
   title="Focus Swap"
-  description="Moves attention between two side-by-side cards as one recedes with scale, blur, and dimming while the other advances to full focus."
   variables={[{"id":"focus","type":"enum","role":"motion","label":"Final focus","description":"Card that ends sharp, full-size, and fully opaque.","default":"b","options":[{"value":"a","label":"Card A"},{"value":"b","label":"Card B"}]},{"id":"blurPx","type":"number","role":"style","label":"Unfocused blur","description":"Blur applied to the card outside the viewer focus.","default":6,"min":0,"max":20,"step":1,"unit":"px"},{"id":"dim","type":"number","role":"style","label":"Unfocused opacity","description":"Opacity of the card outside the viewer focus.","default":0.5,"min":0,"max":1,"step":0.05}]}
   meta={{"category":"Product Demo","badge":"Stable","codeLines":281}}
   attribution={{"path":"registry/components/focus-swap","tags":["effect","ui-props","focus","blur","attention","demonstrate"]}}
@@ -89,9 +97,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             container-type: size;
             isolation: isolate;
             overflow: hidden;
-            background: var(--bg);
-            color: var(--fg);
-            font-family: var(--font-body);
+            background: var(--bg, #070a12);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
           }
 
           .fs-clip {
@@ -121,15 +129,15 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             justify-content: space-between;
             padding: 5cqh 3.2cqw;
             overflow: hidden;
-            border: 0.16cqw solid var(--border);
-            border-radius: var(--radius);
-            background: var(--surface);
-            box-shadow: 0 2.2cqh 5cqh color-mix(in srgb, var(--bg) 72%, transparent);
+            border: 0.16cqw solid var(--border, #34405a);
+            border-radius: var(--radius, 22px);
+            background: var(--surface, #151c2c);
+            box-shadow: 0 2.2cqh 5cqh color-mix(in srgb, var(--bg, #070a12) 72%, transparent);
             transform-origin: center;
             will-change: transform, filter, opacity;
             /* Both cards are the same placeholder material. Which one holds
                attention is said by blur, scale, and opacity, never by hue. */
-            --fs-card-accent: color-mix(in srgb, var(--fg) 72%, var(--surface));
+            --fs-card-accent: color-mix(in srgb, var(--fg, #f8fafc) 72%, var(--surface, #151c2c));
           }
 
           .fs-card::before {
@@ -144,7 +152,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: var(--space-2);
+            gap: var(--space-2, 16px);
           }
 
           .fs-card-letter {
@@ -153,16 +161,16 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             width: 5cqw;
             aspect-ratio: 1;
             border-radius: 50%;
-            background: color-mix(in srgb, var(--fg) 13%, var(--surface));
-            color: var(--fg);
-            font-family: var(--font-mono);
+            background: color-mix(in srgb, var(--fg, #f8fafc) 13%, var(--surface, #151c2c));
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
             font-size: 2.3cqw;
             font-weight: 700;
           }
 
           .fs-status {
-            color: var(--muted);
-            font-family: var(--font-mono);
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
             font-size: 1.25cqw;
             letter-spacing: 0.12em;
             text-transform: uppercase;
@@ -170,12 +178,12 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
           .fs-copy {
             display: grid;
-            gap: var(--space-1);
+            gap: var(--space-1, 8px);
           }
 
           .fs-title {
-            color: var(--fg);
-            font-family: var(--font-display);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
             font-size: 3.4cqw;
             font-weight: 680;
             line-height: 1;
@@ -183,7 +191,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           }
 
           .fs-detail {
-            color: var(--muted);
+            color: var(--muted, #94a3b8);
             font-size: 1.45cqw;
             line-height: 1.35;
           }
@@ -191,8 +199,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           .fs-meter {
             height: 1.1cqh;
             overflow: hidden;
-            border-radius: var(--radius);
-            background: color-mix(in srgb, var(--border) 60%, transparent);
+            border-radius: var(--radius, 22px);
+            background: color-mix(in srgb, var(--border, #34405a) 60%, transparent);
           }
 
           .fs-meter-fill {
@@ -316,7 +324,9 @@ That writes one file: `compositions/components/focus-swap.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Paste it into your composition
 
@@ -354,9 +364,7 @@ Tagged `effect` `ui-props` `focus` `blur` `attention` `demonstrate`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

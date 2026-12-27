@@ -82,7 +82,13 @@ import { runExtractVideosStage } from "./extractVideosStage.js";
 async function runStage(
   compositionDuration: number,
   materializeSymlinks: boolean,
-  options: { source?: string; log?: ProducerLogger; extraVideos?: VideoElement[] } = {},
+  options: {
+    source?: string;
+    log?: ProducerLogger;
+    extraVideos?: VideoElement[];
+    hdrMode?: "auto" | "force-hdr" | "force-sdr";
+    format?: "mp4" | "webm" | "mov";
+  } = {},
 ): Promise<VideoElement[]> {
   const composition = {
     duration: compositionDuration,
@@ -109,7 +115,8 @@ async function runStage(
     job: createRenderJob({
       fps: { num: 30, den: 1 },
       quality: "standard",
-      hdrMode: "force-sdr",
+      hdrMode: options.hdrMode ?? "force-sdr",
+      format: options.format,
     }),
     cfg: resolveConfig(),
     log: options.log,
@@ -154,7 +161,22 @@ describe.each([
     expect(toneMapHdrToSdrCalls).toEqual([true]);
   });
 
-  it("drops clips starting at or after the end before extraction, keeping natural-length ones", async () => {
+  it.each([
+    ["auto", "mp4", false],
+    ["auto", "webm", true],
+    ["force-hdr", "mov", true],
+  ] as const)(
+    "tone maps HDR sources in %s mode to %s output: %s",
+    async (hdrMode, format, want) => {
+      toneMapHdrToSdrCalls.splice(0);
+
+      await runStage(2, materializeSymlinks, { hdrMode, format });
+
+      expect(toneMapHdrToSdrCalls).toEqual([want]);
+    },
+  );
+
+  it("drops clips starting after the last frame before extraction, keeping natural-length ones", async () => {
     requestedVideoIds.splice(0);
     const outside = (id: string, start: number, end: number): VideoElement => ({
       id,
@@ -169,13 +191,14 @@ describe.each([
     const videos = await runStage(2, materializeSymlinks, {
       extraVideos: [
         outside("after-end", 2, 4),
-        outside("just-before-end", 1.99, 0),
+        outside("after-last-frame", 1.99, 0),
+        outside("on-last-frame", 1.96, 0),
         outside("natural-length", 0, 0),
         outside("negative-natural-length", -1, 0),
       ],
     });
 
-    const kept = ["root-video", "just-before-end", "natural-length", "negative-natural-length"];
+    const kept = ["root-video", "on-last-frame", "natural-length", "negative-natural-length"];
     expect(requestedVideoIds).toEqual([kept]);
     expect(videos.map((v) => v.id)).toEqual(kept);
   });

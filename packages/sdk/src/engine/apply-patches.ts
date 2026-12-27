@@ -8,24 +8,30 @@
  * unknown paths are silently ignored, matching the JsonPatchOp contract.
  */
 
-import type { JsonPatchOp, OverrideSet } from "../types.js";
+import type { EditOp, JsonPatchOp, OverrideSet } from "../types.js";
 import type { ParsedDocument } from "./model.js";
 import {
   findById,
   findRoot,
+  scopedIdForElement,
   declarationElement,
+  isStylePropertyName,
+  variableCssValue,
+  keepsVariableStyleBoundary,
   setElementStyles,
   setOwnText,
-  setGsapScript,
+  gsapScriptOfHost,
   setStyleSheet,
 } from "./model.js";
 import { keyToPath, stylePath } from "./patches.js";
+import { scriptLooksUp } from "./scriptLookups.js";
 import {
   writeVariableDefault,
   clearVariableDefault,
   writeVariableDeclaration,
   removeVariableDeclarationEntry,
 } from "./variableModel.js";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 function isRawDeclarationEntry(value: unknown): value is { id: string } & Record<string, unknown> {
   return (
@@ -54,6 +60,7 @@ interface ParsedPath {
   id?: string;
   prop?: string;
   field?: string;
+  scriptHost?: string | null;
 }
 
 // fallow-ignore-next-line complexity
@@ -90,7 +97,9 @@ function parsePath(path: string): ParsedPath | null {
   const metaM = /^\/metadata\/(.+)$/.exec(path);
   if (metaM) return { type: "metadata", field: metaM[1] };
 
-  if (path === "/script/gsap") return { type: "script" };
+  if (path === "/script/gsap") return { type: "script", scriptHost: null };
+  const scriptM = /^\/script\/gsap\/(.+)$/.exec(path);
+  if (scriptM) return { type: "script", scriptHost: scriptM[1]! };
   if (path === "/style/css") return { type: "stylesheet" };
 
   return null;
@@ -116,15 +125,73 @@ function applyVariableDefault(declEl: Element | null, id: string, newDefault: un
 
 // ─── Patch application ───────────────────────────────────────────────────────
 
+function isStaleVariableMirror(overrides: OverrideSet, prop: string, value: unknown): boolean {
+  if (!prop.startsWith("--") || typeof value !== "string") return false;
+  const id = prop.slice(2);
+  const declaration = overrides[`varDecl.${id}`];
+  const current = overrides[`var.${id}`];
+  if (current === undefined && !isRawDeclarationEntry(declaration)) return false;
+  // Hosts folding patches may still have an older copy after the words change.
+  if (!keepsVariableStyleBoundary(value)) return true;
+  const matches =
+    current === value || (isRawDeclarationEntry(declaration) && declaration.default === value);
+  return matches && variableCssValue(value) === null;
+}
+
+// A host can sync its original override set again after open. Ignore the
+// stale text copy without discarding other properties in the same edit.
+export function syncedStyleOp(
+  parsed: ParsedDocument,
+  overrides: OverrideSet,
+  op: Extract<EditOp, { type: "setStyle" }>,
+): EditOp | null {
+  const targets = Array.isArray(op.target) ? op.target : [op.target];
+  const rootId = findRoot(parsed.document)?.getAttribute("data-hf-id");
+  if (targets.length !== 1 || targets[0] !== rootId) return op;
+  const entries = Object.entries(op.styles).filter(
+    ([prop, value]) => !isStaleVariableMirror(overrides, prop, value),
+  );
+  return entries.length ? { ...op, styles: Object.fromEntries(entries) } : null;
+}
+
+// Keep the session and iframe replay in sync on open.
+function normalizeVariableMirrors(rootId: string | null, overrides: OverrideSet): OverrideSet {
+  const normalized = { ...overrides };
+  if (!rootId) return normalized;
+  const prefix = `${rootId}.style.`;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (key.startsWith(prefix) && isStaleVariableMirror(overrides, key.slice(prefix.length), value))
+      normalized[key] = null;
+  }
+  return normalized;
+}
+
+// Some saves only carry the variable override. Rebuild its CSS mirror
+// using the same rule as direct edits so CSS bindings survive reopening.
+function variableMirrorPatch(
+  rootId: string | null,
+  key: string,
+  value: OverrideSet[string],
+): JsonPatchOp | null {
+  if (!rootId || !key.startsWith("var.") || (value !== null && typeof value === "object"))
+    return null;
+  const id = key.slice("var.".length);
+  if (!isStylePropertyName(id)) return null;
+  const path = stylePath(rootId, `--${id}`);
+  const css = variableCssValue(value);
+  return css === null ? { op: "remove", path } : { op: "replace", path, value: css };
+}
+
 /**
  * Replay a stored override-set onto a freshly-parsed base document (T3 init).
  * A null value means the property was explicitly deleted — emit a remove patch
  * so the base document matches the session state. (Removing a non-existent
  * property is a no-op in applyOne, so this is safe against fresh-base misses.)
  */
-export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet): void {
+export function applyOverrideSet(parsed: ParsedDocument, saved: OverrideSet): OverrideSet {
   const patches: JsonPatchOp[] = [];
   const rootId = findRoot(parsed.document)?.getAttribute("data-hf-id") ?? null;
+  const overrides = normalizeVariableMirrors(rootId, saved);
   // Whole-declaration snapshots (varDecl.{id}) must replay BEFORE value keys
   // (var.{id}): a declaration snapshot embeds the default at fold time, while
   // var.{id} always carries the latest value — insertion order alone would let
@@ -141,29 +208,75 @@ export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet)
   for (const [key, value] of entries) {
     const path = keyToPath(key);
     if (!path) continue;
+    if (
+      value !== null &&
+      /^\/elements\/[^/]+$/.test(path) &&
+      !isElementSnapshotOverride(key, value)
+    )
+      continue;
     if (value === null) {
       patches.push({ op: "remove", path });
     } else {
       patches.push({ op: "replace", path, value });
     }
-    // A scalar `var.{id}` override must also restore the `--{id}` CSS custom
-    // prop on the root. Current sessions persist a paired style override, but
-    // sets written before the model/CSS split only carry `var.{id}`; derive the
-    // CSS here so `var(--{id})` bindings rehydrate. Object (font/image) values
-    // are never CSS, so they are skipped.
-    if (rootId && key.startsWith("var.") && value !== null && typeof value !== "object") {
-      const cssPath = stylePath(rootId, `--${key.slice("var.".length)}`);
-      patches.push({ op: "replace", path: cssPath, value: String(value) });
-    } else if (rootId && key.startsWith("var.") && value === null) {
-      patches.push({ op: "remove", path: stylePath(rootId, `--${key.slice("var.".length)}`) });
-    }
+    const mirror = variableMirrorPatch(rootId, key, value);
+    if (mirror) patches.push(mirror);
   }
-  applyPatchesToDocument(parsed, patches);
+  applyPatchesToDocument(parsed, patches, { keepScriptTargets: true });
+  restoreOverridePositions(parsed, overrides);
+  return overrides;
+}
+
+export function isElementSnapshotOverride(
+  key: string,
+  value: OverrideSet[string],
+): value is Record<string, unknown> & { html: string; siblingIndex: number } {
+  if (value === null || typeof value !== "object") return false;
+  return (
+    /^\/elements\/[^/]+$/.test(keyToPath(key) ?? "") &&
+    typeof value.html === "string" &&
+    typeof value.siblingIndex === "number"
+  );
+}
+
+function restoreOverridePositions(parsed: ParsedDocument, overrides: OverrideSet): void {
+  const positions: Array<{ el: Element; parent: Element; childNodeIndex: number }> = [];
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!isElementSnapshotOverride(key, value) || typeof value.childNodeIndex !== "number")
+      continue;
+    const el = findById(parsed.document, key);
+    if (!el?.parentElement) continue;
+    positions.push({ el, parent: el.parentElement, childNodeIndex: value.childNodeIndex });
+  }
+  // Detach every restored sibling so inserting one cannot shift another's saved position.
+  for (const { el } of positions) el.remove();
+  for (const { el, parent, childNodeIndex } of positions.sort(
+    (a, b) => a.childNodeIndex - b.childNodeIndex,
+  )) {
+    parent.insertBefore(el, parent.childNodes[childNodeIndex] ?? null);
+  }
+}
+
+/** Keep a deleted node a script looks up: serialize writes it back hidden, so the script finds it. */
+function keepDelete(parsed: ParsedDocument, el: Element): void {
+  const parent = el.parentElement;
+  (parsed.keptDeletes ??= []).push({
+    hfId: scopedIdForElement(el) ?? "",
+    html: el.outerHTML,
+    parentId: parent ? scopedIdForElement(parent) : null,
+    siblingIndex: parent ? Array.from(parent.children).indexOf(el) : 0,
+  });
+}
+
+interface ApplyOptions {
+  /** Keep a copy of each removed element an inline script looks up (stored deletes replayed onto a base). */
+  keepScriptTargets?: boolean;
 }
 
 export function applyPatchesToDocument(
   parsed: ParsedDocument,
   patches: readonly JsonPatchOp[],
+  options: ApplyOptions = {},
 ): void {
   for (const patch of patches) {
     const p = parsePath(patch.path);
@@ -171,12 +284,17 @@ export function applyPatchesToDocument(
     if (p.id && patch.path.startsWith("/elements/")) {
       p.id = p.id.replace(/~1/g, "/").replace(/~0/g, "~");
     }
-    applyOne(parsed, patch, p);
+    applyOne(parsed, patch, p, options);
   }
 }
 
 // fallow-ignore-next-line complexity
-function applyOne(parsed: ParsedDocument, patch: JsonPatchOp, p: ParsedPath): void {
+function applyOne(
+  parsed: ParsedDocument,
+  patch: JsonPatchOp,
+  p: ParsedPath,
+  options: ApplyOptions,
+): void {
   switch (p.type) {
     case "style": {
       const el = p.id ? findById(parsed.document, p.id) : null;
@@ -245,18 +363,21 @@ function applyOne(parsed: ParsedDocument, patch: JsonPatchOp, p: ParsedPath): vo
       if (!p.id) return;
       if (patch.op === "remove") {
         const el = findById(parsed.document, p.id);
+        if (el && options.keepScriptTargets && scriptLooksUp(parsed.document, el))
+          keepDelete(parsed, el);
         el?.remove();
-      } else if (patch.op === "add" && patch.value) {
+      } else if ((patch.op === "add" || patch.op === "replace") && patch.value) {
         const v = patch.value as { html: string; parentId: string | null; siblingIndex: number };
         const parent = v.parentId
           ? findById(parsed.document, v.parentId)
           : ((parsed.document as unknown as { body: Element }).body as unknown as Element);
         if (!parent) return;
         // Parse within the target document to avoid cross-document node issues.
-        const tmp = parsed.document.createElement("div");
+        const tmp = holderUnder(parent);
         tmp.innerHTML = v.html;
         const node = tmp.firstElementChild;
         if (!node) return;
+        if (patch.op === "replace") findById(parsed.document, p.id)?.remove();
         const children = Array.from(parent.children);
         const ref = children[v.siblingIndex] ?? null;
         parent.insertBefore(node, ref);
@@ -299,11 +420,9 @@ function applyOne(parsed: ParsedDocument, patch: JsonPatchOp, p: ParsedPath): vo
     }
 
     case "script": {
-      if (patch.op === "remove") {
-        setGsapScript(parsed.document, "");
-      } else {
-        setGsapScript(parsed.document, String(patch.value ?? ""));
-      }
+      gsapScriptOfHost(parsed.document, p.scriptHost ?? null).write(
+        patch.op === "remove" ? "" : String(patch.value ?? ""),
+      );
       break;
     }
 

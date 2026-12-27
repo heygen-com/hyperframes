@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
+const RATE = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":2,"v":3}]}]}'`;
+
 describe("media rules", () => {
   it("reports a missing real media id even when the title mentions one", async () => {
     const html = `<html><body>
@@ -245,6 +247,21 @@ describe("media rules", () => {
     expect(result.findings.filter((f) => f.code.startsWith("color_grading_"))).toEqual([]);
   });
 
+  it("accepts a grade group's grading and still validates it", async () => {
+    const lane = (grading: string) => `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <hf-color-group id="tamer" data-label="Tamer" data-color-grading='${grading}'></hf-color-group>
+    <video id="v1" data-color-group="tamer" data-start="0" data-duration="5" src="a.mp4" muted></video>
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const valid = await lintHyperframeHtml(lane('{"preset":"skin-soft"}'));
+    expect(valid.findings.filter((f) => f.code.startsWith("color_grading_"))).toEqual([]);
+    const broken = await lintHyperframeHtml(lane('{"preset":'));
+    expect(broken.findings.map((f) => f.code)).toContain("color_grading_invalid_json");
+  });
+
   it("reports warning for media with preload=none", async () => {
     const html = `
 <html><body>
@@ -319,6 +336,120 @@ describe("media rules", () => {
     expect(finding?.elementId).toBe("demo-video");
   });
 
+  it("names the timed wrapper in the hint, and following it lints clean", async () => {
+    const page = (body: string) => `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    ${body}
+  </div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`;
+    const codes = async (body: string) =>
+      (await lintHyperframeHtml(page(body))).findings.map((f) => f.code);
+
+    const nested = await lintHyperframeHtml(
+      page(
+        `<div id="wrap" class="clip" data-start="2" data-duration="6"><video id="nv" src="assets/clip.mp4" muted></video></div>`,
+      ),
+    );
+    const hint = nested.findings.find((f) => f.code === "media_missing_data_start")?.fixHint;
+    expect(hint).toContain('id="wrap"');
+    expect(hint).toContain('data-start="2"');
+    expect(hint).not.toContain('data-start="0"');
+    expect(hint).toContain("takes no timing from it");
+
+    // The hint's one step: the video leaves the wrapper and takes its timing.
+    const followed = await codes(
+      `<div id="wrap" class="clip" data-start="2" data-duration="6"></div><video id="nv" src="assets/clip.mp4" data-start="2" data-duration="6" muted></video>`,
+    );
+    expect(followed).not.toContain("media_missing_data_start");
+    expect(followed).not.toContain("video_nested_in_timed_element");
+
+    // Direct case keeps the plain hint, and following it is clean too.
+    const direct = await lintHyperframeHtml(
+      page(`<video id="dv" src="assets/clip.mp4" muted></video>`),
+    );
+    expect(direct.findings.find((f) => f.code === "media_missing_data_start")?.fixHint).toContain(
+      'data-start="0"',
+    );
+    expect(
+      await codes(
+        `<video id="dv" src="assets/clip.mp4" data-start="0" data-duration="5" muted></video>`,
+      ),
+    ).not.toContain("media_missing_data_start");
+  });
+
+  it("hints the innermost timed wrapper, skips closed siblings, and leaves audio alone", async () => {
+    const hintFor = async (body: string) =>
+      (
+        await lintHyperframeHtml(`
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">${body}</div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`)
+      ).findings.find((f) => f.code === "media_missing_data_start")?.fixHint;
+
+    const scene = await hintFor(
+      `<div id="scene" data-start="0" data-duration="10"><div id="clip" data-start="3" data-duration="4"><video id="v" src="a.mp4" muted></video></div></div>`,
+    );
+    expect(scene).toContain('id="clip"');
+    expect(scene).toContain('data-start="3" and data-duration="4"');
+
+    const sibling = await hintFor(
+      `<div id="scene" data-start="0" data-duration="10"><div id="gone" data-start="1"></div><video id="v" src="a.mp4" muted></video></div>`,
+    );
+    expect(sibling).toContain('id="scene"');
+
+    const afterClosed = await lintHyperframeHtml(`
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div id="title" data-start="0" data-duration="3"></div>
+    <div id="frame"><video id="v" src="a.mp4" data-start="4" data-duration="5" muted></video></div>
+  </div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`);
+    expect(afterClosed.findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
+
+    const noDuration = await hintFor(
+      `<div id="w" data-start="2"><video id="v" src="a.mp4" muted></video></div>`,
+    );
+    expect(noDuration).toContain('data-start="2".');
+
+    const audio = await hintFor(
+      `<div id="w" data-start="2" data-duration="6"><audio id="a" src="a.mp3"></audio></div>`,
+    );
+    expect(audio).toContain('data-start="0"');
+  });
+
+  // The parser keeps any tag name up to whitespace, `/` or `>`, so a wrapper's name can hold
+  // regex syntax. Its close tag must be matched literally: unescaped, `x(` throws and a
+  // nested-quantifier name backtracks exponentially over the text before the video.
+  it("matches a timed wrapper's close tag literally whatever its name holds", async () => {
+    const nestedCodes = async (body: string) =>
+      (
+        await lintHyperframeHtml(`
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">${body}</div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`)
+      ).findings.map((f) => f.code);
+    const video = `<video id="v" src="a.mp4" data-start="0" data-duration="5" muted></video>`;
+
+    expect(await nestedCodes(`<x( data-start="0" data-duration="5">${video}</x(>`)).toContain(
+      "video_nested_in_timed_element",
+    );
+    expect(await nestedCodes(`<x( data-start="0" data-duration="3"></x(>${video}`)).not.toContain(
+      "video_nested_in_timed_element",
+    );
+
+    const started = performance.now();
+    const backtracking = await nestedCodes(
+      `<a(b+)+c data-start="0" data-duration="5"><span title="</a${"b".repeat(29)}!"></span>${video}</a(b+)+c>`,
+    );
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(backtracking).toContain("video_nested_in_timed_element");
+  });
+
   it("allows audible video clips to omit muted when data-has-audio is true", async () => {
     const html = `
 <html><body>
@@ -367,6 +498,35 @@ describe("media rules", () => {
     );
   });
 
+  it.each([
+    ["2.6334", "2.6333", 0],
+    ["2.02", "2", 1],
+  ])(
+    "video_audio_double_source: video ending at %s, audio starting at %s gives %i findings",
+    async (end, start, count) => {
+      const { findings } = await lintHyperframeHtml(`
+<div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+  <video id="v" src="clip.mp4" data-start="0" data-duration="${end}" data-has-audio="true"></video>
+  <audio id="a" src="clip.mp4" data-start="${start}" data-duration="3"></audio>
+</div>`);
+      expect(findings.filter((f) => f.code === "video_audio_double_source")).toHaveLength(count);
+    },
+  );
+
+  it("video_audio_double_source still fires when the video starts negative", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="v" data-start="-5" data-duration="3" data-has-audio="true" src="clip.mp4" playsinline></video>
+    <audio id="a" data-start="0" data-duration="2" src="clip.mp4"></audio>
+  </div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const codes = result.findings.map((f) => f.code);
+    expect(codes).toContain("video_audio_double_source");
+  });
+
   it("video_audio_double_source suggests removing the <audio> first", async () => {
     const html = `
 <html><body>
@@ -412,10 +572,71 @@ describe("media rules", () => {
     },
   );
 
+  it.each([
+    ["different places", 'data-media-start="23.33"', "2.625", false],
+    ["partial overlap", 'data-media-start="2.625"', "4.5", true],
+    ["default offset", "", "0", true],
+    ["slow motion", 'data-playback-rate="0.5"', "1.25", false],
+    ["loop", 'loop data-media-start="23.33"', "2.625", true],
+    ["rate lane", RATE, "2.625", true],
+    ["same place", 'data-media-start="2.625"', "2.625", true],
+    ["touching", 'data-media-start="2.625"', "4.625", false],
+    ["at double speed", 'data-media-start="2.625" data-playback-rate="2"', "5", true],
+    ["preferred offset", 'data-playback-start="23.33" data-media-start="2.625"', "2.625", false],
+  ])(
+    "video_audio_double_source compares source ranges: %s",
+    async (_, attrs, offset, duplicate) => {
+      const found = await codes(
+        wrap(`<video id="v" data-start="1" data-duration="2" ${attrs} data-has-audio="true" src="clip.mp4"></video>
+    <audio id="a" data-start="1" data-duration="0.25" data-media-start="${offset}" src="clip.mp4"></audio>`),
+      );
+      expect(found.includes("video_audio_double_source")).toBe(duplicate);
+    },
+  );
+
+  it.each([
+    ["data-end=3", false],
+    ["", true],
+  ] as const)(
+    "compares a passage with a legacy or unknown duration: %s",
+    async (duration, duplicate) => {
+      const found = await codes(
+        wrap(`<video id="v" data-start="1" ${duration} data-has-audio="true" src="clip.mp4"></video>
+    <audio id="a" data-start="1" data-duration="1" data-media-start="4" src="clip.mp4"></audio>`),
+      );
+      expect(found.includes("video_audio_double_source")).toBe(duplicate);
+    },
+  );
+
+  it("video_audio_double_source ignores a room tone, the audio that bridges a cut with another stretch of the file", async () => {
+    const found = await codes(
+      wrap(`<video id="v" data-start="0" data-duration="10" data-media-start="2" data-has-audio="true" src="clip.mp4"></video>
+    <audio id="a" data-start="3.2" data-duration="0.06" data-media-start="7" data-timeline-role="room-tone" src="clip.mp4"></audio>`),
+    );
+    expect(found).not.toContain("video_audio_double_source");
+  });
+
+  it("video_audio_double_source still flags a plain audio of the same file beside the room tone", async () => {
+    const found = await codes(
+      wrap(`<video id="v" data-start="0" data-duration="10" data-has-audio="true" src="clip.mp4"></video>
+    <audio id="tone" data-start="3.2" data-duration="0.06" data-media-start="7" data-timeline-role="room-tone" src="clip.mp4"></audio>
+    <audio id="a" data-start="3" data-duration="2" src="clip.mp4"></audio>`),
+    );
+    expect(found).toContain("video_audio_double_source");
+  });
+
   it("video_audio_double_source ignores same-src clips that do not overlap in time", async () => {
     const found = await codes(
       wrap(`<video id="v" data-start="0" data-duration="4" data-has-audio="true" src="clip.mp4"></video>
     <audio id="a" data-start="4" data-duration="4" src="clip.mp4"></audio>`),
+    );
+    expect(found).not.toContain("video_audio_double_source");
+  });
+
+  it("video_audio_double_source ignores adjacent same-src clips whose sum rounds past the boundary in float", async () => {
+    const found = await codes(
+      wrap(`<audio id="lead" data-start="24.1" data-duration="0.12" src="clip.mp4"></audio>
+    <video id="v" data-start="24.22" data-duration="5" data-has-audio="true" src="clip.mp4"></video>`),
     );
     expect(found).not.toContain("video_audio_double_source");
   });
@@ -434,6 +655,21 @@ describe("media rules", () => {
     <audio id="a" data-start="9" data-duration="4" src="clip.mp4"></audio>`),
     );
     expect(found).toContain("video_audio_double_source");
+  });
+
+  it("says a timed video inside a timed wrapper gets no timing from the wrapper, so the wrapper stays untimed", async () => {
+    const result = await lintHyperframeHtml(`
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div id="wrap" class="clip" data-start="2" data-duration="3" data-track-index="0">
+      <video id="nv" src="clip.mp4" data-start="2" data-duration="3" muted playsinline></video>
+    </div>
+  </div>
+  <script>window.__timelines = window.__timelines || {}; window.__timelines["c1"] = gsap.timeline({ paused: true });</script>
+</body></html>`);
+    const hint = result.findings.find((f) => f.code === "video_nested_in_timed_element")?.fixHint;
+    expect(hint).toContain("takes no timing from its wrapper");
+    expect(hint).not.toContain("wrapper OR the video");
   });
 
   it("does NOT flag <video> as nested in a void element with data-start (regression)", async () => {
@@ -594,6 +830,31 @@ describe("media rules", () => {
     expect(findings.every((finding) => finding.fixHint?.includes("data-var-src"))).toBe(true);
   });
 
+  it.each([
+    {
+      script: `const target = document.getElementById("clip"); { const target = document.getElementById("poster"); target.src = "b.png"; } target.src = "b.mp4";`,
+      expected: ["clip"],
+    },
+    {
+      script: `const target = document.getElementById("clip"); function update(target) { target.src = "b.png"; }`,
+      expected: [],
+    },
+    {
+      script: `function updateVideo() { const target = document.getElementById("clip"); target.src = "b.mp4"; } function updateImage() { const target = document.getElementById("poster"); target.src = "b.png"; }`,
+      expected: ["clip"],
+    },
+  ])("checks the media source write in its own scope ($expected)", async ({ script, expected }) => {
+    const html = `<html><body><div data-composition-id="c1" data-width="1920" data-height="1080">
+      <video id="clip" src="a.mp4"></video><img id="poster" src="a.png">
+      <script>${script}</script></div></body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(
+      result.findings
+        .filter((finding) => finding.code === "media_runtime_src_mutation")
+        .map((finding) => finding.elementId),
+    ).toEqual(expected);
+  });
+
   it("does not flag img or script src mutations", async () => {
     const html = `
 <html><body>
@@ -671,6 +932,7 @@ describe("media rules", () => {
 
     expect(finding?.severity).toBe("warning");
     expect(finding?.message).toContain("local to its composition");
+    expect(finding?.fixHint).toContain('data-hf-media-start-basis="local"');
     expect(finding?.fixHint).toContain('data-hf-media-start-basis="global"');
   });
 
@@ -741,6 +1003,46 @@ describe("media_variable_src_no_fallback", () => {
   });
 });
 
+describe("media_invalid_data_volume", () => {
+  const withVolume = (tag: string, volume: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      <${tag} id="clip" src="a.wav" data-start="0" data-duration="10" data-volume="${volume}"></${tag}>
+    </div>
+  </body></html>`;
+  const finding = async (tag: string, volume: string) =>
+    (await lintHyperframeHtml(withVolume(tag, volume))).findings.find(
+      (f) => f.code === "media_invalid_data_volume",
+    );
+
+  it.each([
+    ["80", "is outside the supported range", "plays at 3.98 (+12.0 dB)"],
+    ["-1", "is outside the supported range", "plays at 0 (silence)"],
+    ["loud", "is not a number", "plays at 1 (0 dB)"],
+    ["80%", "is not a number", "plays at 3.98 (+12.0 dB)"],
+    [" ", "is not a number", "plays at 1 (0 dB)"],
+    ["0x1", "is not a number", "plays at 0 (silence)"],
+    ["Infinity", "is outside the supported range", "plays at 1 (0 dB)"],
+  ])("warns on %j and says what the clip plays at", async (volume, problem, plays) => {
+    const found = await finding("audio", volume);
+    expect(found?.severity).toBe("warning");
+    expect(found?.elementId).toBe("clip");
+    expect(found?.message).toContain(problem);
+    expect(found?.message).toContain(plays);
+  });
+
+  it.each(["0", "1", "3.98", "3.981072", "0.5", "3e-2"])("accepts %j", async (volume) => {
+    expect(await finding("audio", volume)).toBeUndefined();
+  });
+
+  it.each(["video", "hf-audio-group"])("checks <%s> too", async (tag) => {
+    expect(await finding(tag, "80")).toBeDefined();
+  });
+
+  it("leaves data-volume on other elements alone", async () => {
+    expect(await finding("div", "80")).toBeUndefined();
+  });
+});
+
 describe("audio_volume_tween_overrides_gain", () => {
   const withScript = (audioAttrs: string, script: string) => `<!DOCTYPE html><html><body>
     <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
@@ -757,13 +1059,42 @@ describe("audio_volume_tween_overrides_gain", () => {
     expect(finding?.severity).toBe("warning");
     expect(finding?.elementId).toBe("bgm");
     expect(finding?.message).toMatch(/5\.8 dB/);
+    expect(finding?.fixHint).toContain("`volume: 1.949845`");
   });
 
-  it("warns about an attenuation the tween overrides, not just a boost", async () => {
+  it.each([
+    ["0.3", "0.3"],
+    ["1.95", "1.95"],
+    ["0.030000", "0.03"],
+    ["3e-2", "0.03"],
+  ])("preserves the authored gain %s in its advice", async (authored, gain) => {
     const res = await lintHyperframeHtml(
-      withScript(`data-volume="0.3"`, `tl.to("#bgm", { volume: 1 });`),
+      withScript(`data-volume="${authored}"`, `tl.to("#bgm", { volume: 1 });`),
     );
-    expect(res.findings.some((f) => f.code === "audio_volume_tween_overrides_gain")).toBe(true);
+    const finding = res.findings.find((f) => f.code === "audio_volume_tween_overrides_gain");
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.elementId).toBe("bgm");
+    expect(finding?.fixHint).toContain(`\`volume: ${gain}\``);
+    expect(finding?.fixHint).toContain(
+      "measure the rendered file with `hyperframes audio render.mp4`",
+    );
+    expect(finding?.fixHint).toContain("keep `volume: 0` at endpoints intended to be silent");
+    expect(finding?.fixHint).not.toContain('data-volume="1"');
+    expect(finding?.fixHint).not.toContain("`volume: 1`");
+  });
+
+  it("names both deliberate choices for an authored silent clip", async () => {
+    const res = await lintHyperframeHtml(
+      withScript(`data-volume="0"`, `tl.fromTo("#bgm", { volume: 0 }, { volume: 1 });`),
+    );
+    const finding = res.findings.find((f) => f.code === "audio_volume_tween_overrides_gain");
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.message).toContain("(silence)");
+    expect(finding?.fixHint).toContain('authored silent (`data-volume="0"`)');
+    expect(finding?.fixHint).toContain("To keep it silent, drop the volume tween");
+    expect(finding?.fixHint).toContain('to let the tween carry the level, set `data-volume="1"`');
+    expect(finding?.fixHint).toContain("choose its absolute volume targets deliberately");
+    expect(finding?.fixHint).toContain("hyperframes audio render.mp4");
   });
 
   it("stays quiet on the fade the docs recommend, which carries no data-volume", async () => {
@@ -1042,6 +1373,42 @@ describe("audio_group_carve_attr", () => {
   });
 });
 
+describe("audio_group_holds_elements", () => {
+  const doc = (group: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      ${group}
+      <video id="clip" src="clip.mp4" data-start="0" data-duration="10" data-has-audio="true"></video>
+      <audio id="ding" src="ding.wav" data-start="1" data-duration="1" data-audio-group="sfx"></audio>
+    </div>
+  </body></html>`;
+  const holds = async (group: string) =>
+    (await lintHyperframeHtml(doc(group))).findings.filter(
+      (f) => f.code === "audio_group_holds_elements",
+    );
+
+  it("warns on a self-closed group, naming the first element it took in", async () => {
+    const [finding, ...rest] = await holds(`<hf-audio-group id="sfx" data-label="SFX" />`);
+    expect(rest).toHaveLength(0);
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.elementId).toBe("sfx");
+    expect(finding?.message).toContain("holds 2 element(s), starting with <video#clip>");
+    expect(finding?.message).toContain("data-audio-group");
+  });
+
+  it("warns on a clip written inside a closed group", async () => {
+    const [finding] = await holds(
+      `<hf-audio-group id="sfx"><img id="logo" src="logo.png"></hf-audio-group>`,
+    );
+    expect(finding?.message).toContain("holds 1 element(s), starting with <img#logo>");
+  });
+
+  it("stays quiet on a group closed right after it opens", async () => {
+    expect(await holds(`<hf-audio-group id="sfx" data-label="SFX"></hf-audio-group>`)).toHaveLength(
+      0,
+    );
+  });
+});
+
 describe("audio_carve_ungrouped_sources", () => {
   const withCarve = (carveJson: string, extra = "") => `<!DOCTYPE html><html><body>
     <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
@@ -1187,14 +1554,100 @@ describe("media_src_kind_mismatch", () => {
     expect(result.findings.find((f) => f.code === "media_src_kind_mismatch")).toBeUndefined();
   });
 
-  it("does not flag .ogg or .m4a, whose containers can carry video too", async () => {
+  it("errors when <img> src is an .m4a audio file", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <img id="logo" src="voice.m4a" data-start="0" data-duration="5" />
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "media_src_kind_mismatch");
+    expect(finding?.severity).toBe("error");
+    expect(finding?.elementId).toBe("logo");
+    expect(finding?.message).toContain("an audio file");
+  });
+
+  it("errors when <video> src is an .m4a audio file", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="bg" src="voice.m4a" data-start="0" data-duration="5" muted></video>
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "media_src_kind_mismatch");
+    expect(finding?.severity).toBe("error");
+    expect(finding?.elementId).toBe("bg");
+    expect(finding?.message).toContain("an audio file");
+  });
+
+  it("errors when <video> src is an .avif image", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="bg" src="photo.avif" data-start="0" data-duration="5" muted></video>
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "media_src_kind_mismatch");
+    expect(finding?.severity).toBe("error");
+    expect(finding?.elementId).toBe("bg");
+    expect(finding?.message).toContain("an image");
+  });
+
+  it("does not flag matching .avif and .m4a src kinds", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <img id="i1" src="photo.avif">
+    <audio id="a1" src="voice.m4a" data-start="0" data-duration="5"></audio>
+    <video id="v1" src="clip.m4v" data-start="0" data-duration="5" muted></video>
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "media_src_kind_mismatch")).toBeUndefined();
+  });
+
+  it("reads .avif and .m4a extensions case-insensitively and past query/hash suffixes", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="v1" src="photo.AVIF?v=2" data-start="0" data-duration="5" muted></video>
+    <img id="i1" src="voice.M4A#t=5" data-start="0" data-duration="5" />
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "media_src_kind_mismatch");
+    expect(findings.map((f) => f.elementId)).toEqual(["v1", "i1"]);
+    expect(findings[0]?.message).toContain("an image");
+    expect(findings[1]?.message).toContain("an audio file");
+  });
+
+  it("does not flag .ogg, whose container can carry video too", async () => {
     const html = `
 <html><body>
   <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
     <video id="v1" src="clip.ogg" data-start="0" data-duration="5" muted></video>
-    <video id="v2" src="clip.m4a" data-start="0" data-duration="5" muted></video>
     <img id="i1" src="clip.ogg" data-start="0" data-duration="5" />
-    <img id="i2" src="clip.m4a" data-start="0" data-duration="5" />
+  </div>
+  <script>window.__timelines = {};</script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "media_src_kind_mismatch")).toBeUndefined();
+  });
+
+  it("does not flag unknown extensions, whose kind cannot be inferred", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="v1" src="clip.xyz" data-start="0" data-duration="5" muted></video>
+    <img id="i1" src="still.xyz" data-start="0" data-duration="5" />
   </div>
   <script>window.__timelines = {};</script>
 </body></html>`;
@@ -1216,8 +1669,243 @@ describe("media_src_kind_mismatch", () => {
   });
 });
 
+describe("duplicate_media_discovery_risk", () => {
+  const page = (media: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      ${media}
+    </div>
+  </body></html>`;
+
+  it("warns when two clips repeat the same source, start and duration under different ids", async () => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <video id="v1" src="clip.mp4" data-start="0" data-duration="4" muted></video>
+      <video id="v2" src="clip.mp4" data-start="0" data-duration="4" muted></video>`),
+    );
+    const findings = result.findings.filter((f) => f.code === "duplicate_media_discovery_risk");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("warning");
+    expect(findings[0]?.message).toContain("2 matching video entries");
+    // `check` prints the message, not the snippet, so the message has to say which clip.
+    expect(findings[0]?.message).toContain('(src="clip.mp4", data-start="0", data-duration="4")');
+  });
+
+  it.each([
+    [
+      "data-duration",
+      `<video id="v2" src="clip.mp4" data-start="0" data-duration="9" muted></video>`,
+    ],
+    ["data-start", `<video id="v2" src="clip.mp4" data-start="2" data-duration="4" muted></video>`],
+    ["src", `<video id="v2" src="other.mp4" data-start="0" data-duration="4" muted></video>`],
+  ])("stays quiet when only %s differs", async (_field, second) => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <video id="v1" src="clip.mp4" data-start="0" data-duration="4" muted></video>
+      ${second}`),
+    );
+    expect(result.findings.some((f) => f.code === "duplicate_media_discovery_risk")).toBe(false);
+  });
+
+  it("keeps a unique clip quiet", async () => {
+    const result = await lintHyperframeHtml(
+      page(`<video id="v1" src="clip.mp4" data-start="0" data-duration="4" muted></video>`),
+    );
+    expect(result.findings.some((f) => f.code === "duplicate_media_discovery_risk")).toBe(false);
+  });
+
+  it("stays quiet on one image reused in two scenes, timed by the scenes", async () => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <div id="s1" class="clip" data-start="0" data-duration="3" data-track-index="1"><img src="shot.jpg" alt=""></div>
+      <div id="s2" class="clip" data-start="5" data-duration="3" data-track-index="1"><img src="shot.jpg" alt=""></div>`),
+    );
+    expect(result.findings.some((f) => f.code === "duplicate_media_discovery_risk")).toBe(false);
+  });
+
+  it("still warns on two images that repeat their own source, start and duration", async () => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <img id="i1" src="shot.jpg" data-start="0" data-duration="3" alt="">
+      <img id="i2" src="shot.jpg" data-start="0" data-duration="3" alt="">`),
+    );
+    const findings = result.findings.filter((f) => f.code === "duplicate_media_discovery_risk");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("2 matching img entries");
+  });
+});
+
+describe("self_closing_media_tag", () => {
+  const page = (media: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      ${media}
+    </div>
+  </body></html>`;
+
+  it.each(["video", "audio"])("errors on a self-closing <%s/>", async (tag) => {
+    const result = await lintHyperframeHtml(
+      page(`<${tag} id="m1" src="clip.mp4" data-start="0" data-duration="4"/>`),
+    );
+    const finding = result.findings.find((f) => f.code === "self_closing_media_tag");
+    expect(finding?.severity).toBe("error");
+    expect(finding?.elementId).toBe("m1");
+    expect(finding?.message).toContain(`Self-closing <${tag}/>`);
+  });
+
+  it("stays quiet on an explicitly closed media tag", async () => {
+    const result = await lintHyperframeHtml(
+      page(`<video id="v1" src="clip.mp4" data-start="0" data-duration="4" muted></video>`),
+    );
+    expect(result.findings.some((f) => f.code === "self_closing_media_tag")).toBe(false);
+  });
+});
+
+describe("placeholder_media_url", () => {
+  const page = (media: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      ${media}
+    </div>
+  </body></html>`;
+
+  it.each([
+    ["video", "https://placehold.co/1920x1080"],
+    ["audio", "https://placekitten.com/320/1.mp3"],
+    ["img", "https://picsum.photos/1920/1080"],
+  ])("errors on a placeholder <%s> src", async (tag, src) => {
+    const result = await lintHyperframeHtml(
+      page(`<${tag} id="m1" src="${src}" data-start="0" data-duration="4"></${tag}>`),
+    );
+    const finding = result.findings.find((f) => f.code === "placeholder_media_url");
+    expect(finding?.severity).toBe("error");
+    expect(finding?.message).toContain(src);
+  });
+
+  it("stays quiet on a real src", async () => {
+    const result = await lintHyperframeHtml(
+      page(`<video id="v1" src="assets/clip.mp4" data-start="0" data-duration="4" muted></video>`),
+    );
+    expect(result.findings.some((f) => f.code === "placeholder_media_url")).toBe(false);
+  });
+});
+
+describe("base64_media_prohibited", () => {
+  const payload = "GkXfo59ChoEBQveBAULygQRC8oEIQoKEd2VibQ==";
+  const audioTag = (value: string, quote = '"') =>
+    `<audio id="a1" src=${quote}${value}${quote} data-start="0"></audio>`;
+
+  const findingsFor = async (value: string, quote = '"') =>
+    (await lintHyperframeHtml(audioTag(value, quote))).findings.filter(
+      (finding) => finding.code === "base64_media_prohibited",
+    );
+
+  it.each([
+    ["plain audio", `data:audio/webm;base64,${payload}`],
+    ["plain video", `data:video/webm;base64,${payload}`],
+    ["an audio codecs parameter", `data:audio/webm;codecs=opus;base64,${payload}`],
+    ["several video parameters", `data:video/webm;codecs=vp9;profile=0;base64,${payload}`],
+    [
+      "a payload wrapped with LF",
+      `data:audio/mpeg;base64,${payload.slice(0, 20)}\n${payload.slice(20)}`,
+    ],
+    [
+      "a payload wrapped with CRLF",
+      `data:video/webm;codecs=vp9;base64,${payload.slice(0, 20)}\r\n${payload.slice(20)}`,
+    ],
+    [
+      "tabs, spaces and a form feed in the payload",
+      `data:audio/webm;base64, \t${payload.slice(0, 20)}\f${payload.slice(20)} `,
+    ],
+    ["an uppercase scheme and marker", `DATA:AUDIO/WEBM;BASE64,${payload}`],
+    ["exactly 20 payload characters", `data:audio/webm;base64,${payload.slice(0, 20)}`],
+    [
+      "a mixed-case payload ending in padding",
+      "data:audio/webm;base64,QUJDREVGR0hJSktMTU5PUFFSUFQ=",
+    ],
+    [
+      "a payload using the '+' and '/' alphabet characters",
+      `data:audio/webm;base64,${"+".repeat(10)}${"/".repeat(10)}`,
+    ],
+  ])("reports %s", async (_name, value) => {
+    const findings = await findingsFor(value);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("error");
+  });
+
+  it("reports a double-quoted src", async () => {
+    expect(await findingsFor(`data:audio/webm;base64,${payload}`, '"')).toHaveLength(1);
+  });
+
+  it("reports a single-quoted src", async () => {
+    expect(await findingsFor(`data:video/webm;base64,${payload}`, "'")).toHaveLength(1);
+  });
+
+  it("reports a single-quoted src whose MIME parameter is double-quoted", async () => {
+    expect(await findingsFor(`data:audio/webm;codecs="opus";base64,${payload}`, "'")).toHaveLength(
+      1,
+    );
+  });
+
+  it.each([
+    ["a relative path", "assets/music.mp3"],
+    ["an HTTPS URL", "https://example.com/video.mp4"],
+    ["an image data URI", `data:image/png;base64,${payload}`],
+    ["a font data URI", `data:font/woff2;base64,${payload}`],
+    ["a 4-character payload", "data:audio/webm;base64,AAAA"],
+    ["a short payload after a codecs parameter", "data:audio/webm;codecs=opus;base64,AAAA"],
+    ["a 19-character payload", `data:audio/webm;base64,${"A".repeat(19)}`],
+    ["a whitespace-only payload", "data:audio/webm;base64, \n\t\r\f \n\t\r\f "],
+  ])("stays silent on %s", async (_name, value) => {
+    expect(await findingsFor(value)).toEqual([]);
+  });
+
+  it("stops at the attribute's closing quote rather than joining nearby text", async () => {
+    const html = `<audio id="a1" src="data:audio/webm;base64,AAAAAAAAAAAA" data-copy="BBBBBBBBBBBBBBBBBBBBBBBB" data-start="0"></audio>`;
+
+    expect(
+      (await lintHyperframeHtml(html)).findings.filter(
+        (finding) => finding.code === "base64_media_prohibited",
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not run past the tag into the next media element", async () => {
+    const html =
+      `<audio id="a1" src="data:audio/webm;base64,AAAAAAAAAAAA" data-start="0"></audio>` +
+      `<audio id="a2" src="data:audio/webm;base64,BBBBBBBBBBBB" data-start="0"></audio>`;
+
+    expect(
+      (await lintHyperframeHtml(html)).findings.filter(
+        (finding) => finding.code === "base64_media_prohibited",
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports the size of the payload with the wrapping removed", async () => {
+    // 51 repeats make 2040 characters, or 1530 decoded bytes: 1 KB. Counting the 26 CRLFs
+    // would read 2092 characters (1569 bytes) and round the message up to 2 KB.
+    const longPayload = payload.repeat(51);
+    const wrappedPayload = longPayload.match(/.{1,76}/g)?.join("\r\n") ?? longPayload;
+    const plain = await findingsFor(`data:audio/webm;base64,${longPayload}`);
+    const wrapped = await findingsFor(`data:audio/webm;codecs=opus;base64,${wrappedPayload}`);
+
+    expect(plain).toHaveLength(1);
+    expect(wrapped).toHaveLength(1);
+    expect(plain[0]?.message).toContain("(1 KB)");
+    expect(wrapped[0]?.message).toBe(plain[0]?.message);
+  });
+
+  it("handles very long payloads without backtracking", async () => {
+    const started = performance.now();
+    const matched = await findingsFor(`data:audio/webm;base64,${"A".repeat(100_000)}`);
+    const unmatched = await findingsFor(`data:audio/webm;codecs=${"A".repeat(100_000)}`);
+
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(matched).toHaveLength(1);
+    expect(unmatched).toEqual([]);
+  });
+});
+
 describe("speed_ramp_on_non_media", () => {
-  const RATE = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":2,"v":3}]}]}'`;
   const page = (tag: string) => `<!DOCTYPE html><html><body>
     <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">${tag}</div>
   </body></html>`;
@@ -1231,5 +1919,24 @@ describe("speed_ramp_on_non_media", () => {
     );
     expect(bad.findings.find((f) => f.code === "speed_ramp_on_non_media")?.elementId).toBe("pic");
     expect(good.findings.some((f) => f.code === "speed_ramp_on_non_media")).toBe(false);
+  });
+
+  it("sees a wrapper closed whose name holds a no-break space, as the HTML parser reads it", async () => {
+    const { findings } = await lintHyperframeHtml(
+      '<html><body><x\u00a0y data-start="0"></x\u00a0y><video id="v" src="a.mp4" data-start="1"></video></body></html>',
+    );
+    expect(findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
+  });
+
+  it("finds the wrapper of each of 1,000 wrapped videos in one pass", async () => {
+    const clip = (i: number) =>
+      `<div id="w${i}" data-start="${i}" data-duration="1"><video id="v${i}" src="a.mp4" muted data-start="${i}" data-duration="1"></video></div>`;
+    const clips = Array.from({ length: 1000 }, (_, i) => clip(i)).join("");
+    const { findings } = await lintHyperframeHtml(
+      `<html><body><div data-composition-id="main" data-start="0">${clips}</div></body></html>`,
+    );
+    const nested = findings.filter((f) => f.code === "video_nested_in_timed_element");
+    expect(nested).toHaveLength(1000);
+    expect(nested.at(-1)?.message).toContain('<div id="w999">');
   });
 });

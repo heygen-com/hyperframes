@@ -14,7 +14,7 @@ Or use directly with npx:
 npx hyperframes <command>
 ```
 
-**Requirements:** Node.js >= 22, FFmpeg
+**Requirements:** Node.js >= 22.19, FFmpeg
 
 ## Commands
 
@@ -67,8 +67,9 @@ npx hyperframes normalize-audio --reference target-audio --target user-audio
 npx hyperframes normalize-audio --reference target-audio --target user-audio --write
 ```
 
-It updates only the target element's `data-volume` and refuses unsafe boosts
-that exceed Studio's +12 dB ceiling or would clip.
+It updates only the target element's `data-volume`. Where a full match would pass
+Studio's +12 dB ceiling or -1.5 dBTP, it applies the most that fits and says how far
+under the reference that leaves the target.
 
 ### `render`
 
@@ -81,15 +82,32 @@ npx hyperframes render -o output.mp4
 npx hyperframes render -c ./my-composition.html -o output.mp4
 ```
 
-A render stops when the process that started it exits. To keep one running after
-its launcher exits, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
+A render stops when the process that started it exits, and says so under
+`Render cancelled: render_cancelled_parent_exited`. To keep one running after
+its launcher exits, add `--background`: the command returns within a few seconds
+and prints the process id, the output path, the log file and the command that
+stops the render.
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone: the render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 
-Piped, non-quiet renders emit a single `@hf-diagnostic ` JSON line when an audio
-failure reaches the CLI error handler. Version 1 has `operation: "render"` and
-at most 16 `audioFailures`: allowlisted stage, reason, owner, retryable, and
-optional subprocess exit code, signal, termination reason and OS code. It omits
-messages, stderr, source paths/URLs, element IDs and command arguments. Consumers
+Piped, non-quiet renders that fail emit a single `@hf-diagnostic ` JSON line.
+Version 1 has `operation: "render"`, a `code` naming the failure (for example
+`CAPTURE_PAGE_BUSY` or `RENDER_FAILED`), and, when audio failed, at most 16
+`audioFailures`: allowlisted stage, reason, owner, retryable, and optional
+subprocess exit code, signal, termination reason and OS code. `CAPTURE_PAGE_BUSY`
+means the composition's own script kept a page busy and nothing else failed.
+A slow machine may finish on retry. Mixed failures keep the usual render
+classification and never report `CAPTURE_PAGE_BUSY`. A `--docker` render prints the container's line
+as its own. The line omits messages, stderr, source paths/URLs, element IDs and
+command arguments. Consumers
 must ignore unknown versions and fields. This is local CLI output; uploading it
 requires the caller's existing consent and privacy checks. Quiet mode (including
 batch JSON mode) emits no diagnostic line.
@@ -99,31 +117,36 @@ interruption path. Probe failures retain their existing stage/reason but do not
 gain subprocess evidence here; browser/FX failures remain classified as internal.
 Desktop ingestion and live report delivery are separate changes.
 
-### `publish`
+Piped, non-quiet renders also emit a single `@hf-result ` JSON line after a local
+render succeeds, never after a failure. Version 1 has `operation: "render"` and
+`reference_background`, the background the render measured from the composition's
+root and body: `{"kind":"solid","rgb":[r,g,b]}`, `{"kind":"none"}`,
+`{"kind":"unsupported_non_solid"}` or `{"kind":"unknown"}`. A render that applied
+motion blur also carries `motion_blur`: `tier` (`"capture"` or `"filter"`, absent
+when none ran), `movers`, `failed_frames` and a `fingerprint` of 14 snake_case
+counts (absent when the page produced none); it is absent when the render has no
+blur summary. Consumers must ignore unknown versions and fields. A `--docker` render prints no result line from the
+launcher. In batch mode each manifest row carries the same `reference_background` value (`null` until the row completes, and for a
+row that failed).
 
-Upload a project directory and get a hosted URL that keeps working after the CLI exits.
-Published projects are private by default:
+### `share`
+
+To share a rendered video for review, sign in and run `share` from your project
+directory. Choose who can open the review when prompted.
 
 ```bash
-npx hyperframes publish
-npx hyperframes publish ./my-video
-npx hyperframes publish --public
-npx hyperframes publish --yes
+npx hyperframes auth login
+npx hyperframes share
 ```
 
-Signed-out publishing returns an authentication-required claim URL; opening it
-lets someone sign in and claim the project. Sign in first with
-`npx hyperframes auth login` to publish an owned project you can update. Use
-`--public` to make the claimed project visible to anyone. `--yes` only skips the
-confirmation prompt and does not change visibility.
+In scripts, pass an explicit audience. See the [share reference](https://hyperframes.heygen.com/packages/cli#share) for the options.
 
-Signed-in publishers can use `--update <url-or-id>` to target an existing project
-or `--space <space-id>` to publish into a shared team space. If the requested
-project is missing or inaccessible, publishing can create a new project instead;
-check the printed URL and status.
+### `publish`
 
-See the [publish reference](https://hyperframes.heygen.com/packages/cli#publish)
-for all options, including video proxy settings.
+`publish` is deprecated for new projects. Existing published URLs still work.
+To update one, sign in and run `npx hyperframes publish --update <url-or-id>`.
+If the target is missing or inaccessible, check the printed URL and status:
+the service can create a new project. See the [legacy publish options](https://hyperframes.heygen.com/packages/cli#publish).
 
 ### `lint`
 
@@ -147,10 +170,10 @@ npx hyperframes compositions
 
 ### `benchmark`
 
-Run rendering benchmarks:
+Run rendering benchmarks for a project directory containing `index.html`:
 
 ```bash
-npx hyperframes benchmark ./my-composition.html
+npx hyperframes benchmark ./my-video
 ```
 
 ### `doctor`
@@ -192,6 +215,15 @@ Check for updates and show upgrade instructions:
 ```bash
 npx hyperframes upgrade
 npx hyperframes upgrade --check --json  # machine-readable for agents
+```
+
+### `update`
+
+Check the CLI and the installed skills for updates in one call, or install both:
+
+```bash
+npx hyperframes update --check --json  # report only, machine-readable for agents
+npx hyperframes update --yes           # upgrade the CLI, then refresh the skills
 ```
 
 ## Documentation

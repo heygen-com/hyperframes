@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { discoverMovers } from "./discover";
+import { discoverMovers, scanMovers } from "./discover";
 
 // jsdom lays nothing out: each element's rect follows the x its fake timeline writes.
 function element(parent: Element, id: string, size = 10, tag = "div"): HTMLElement {
@@ -39,6 +39,34 @@ describe("discoverMovers", () => {
     const { scene, fast, seek } = setup();
     const { movers } = discoverMovers({ scene, durationSeconds: 1, fps: 30, seek });
     expect(movers).toEqual([fast]);
+  });
+
+  it("hands the fast elements to onFast at every step, with the pose of that step applied", () => {
+    const { scene, fast, seek } = setup();
+    const seen: Array<[number, boolean, string]> = [];
+    discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      seek,
+      onFast: (i, _steps, set) => seen.push([i, set.has(fast), fast.style.transform]),
+    });
+    expect(seen.map(([i]) => i)).toEqual(Array.from({ length: 31 }, (_, i) => i));
+    expect(seen.at(-1)).toEqual([30, true, "translateX(300px)"]);
+  });
+
+  it("samples a scan once through onFast, even when it runs the extra passes that read events", () => {
+    const { scene, seek } = setup();
+    const steps: number[] = [];
+    scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      seek: (t) => seek(t),
+      events: true,
+      onFast: (i) => steps.push(i),
+    });
+    expect(steps).toHaveLength(31);
   });
 
   // A 100 px jump inside one scan step at 5 s: slow to a still-style baseline, fast between two steps.
@@ -301,5 +329,87 @@ describe("discoverMovers", () => {
     scene.getBoundingClientRect = () => ({ width: 100, height: 100 }) as DOMRect;
     fast.style.opacity = "0.5";
     expect(discoverMovers({ scene, durationSeconds: 1, fps: 30, seek }).movers).toEqual([fast]);
+  });
+});
+
+describe("scanMovers", () => {
+  it("keeps readEvents off when a callback only changes style without moving a box", () => {
+    const { scene, fast, still, seek } = setup();
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        seek(t);
+        if (!suppress) still.style.opacity = String(1 - t);
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(false);
+  });
+
+  it("keeps readEvents off when a callback inserts nodes before a mover", () => {
+    const { scene, fast, seek } = setup();
+    let inserted = false;
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        seek(t);
+        if (!suppress && t > 0.2 && !inserted) {
+          inserted = true;
+          const particle = element(scene, "particle");
+          scene.prepend(particle);
+        }
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(false);
+  });
+
+  it("stops the quiet pass at the first differing step and keeps one-off toggles balanced", () => {
+    const { scene, fast } = setup();
+    let head = 0;
+    let toggled = false;
+    const quietSeeks: number[] = [];
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        if (suppress) quietSeeks.push(t);
+        if (!suppress && Math.min(head, t) < 0.7 && Math.max(head, t) >= 0.7) toggled = !toggled;
+        head = t;
+        fast.style.transform = `translateX(${suppress ? 0 : 300 * t}px)`;
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(true);
+    // Step 0 matches (0 px), step 1 differs (10 px vs 0 px): stops immediately instead of 31 steps.
+    expect(quietSeeks.length).toBeLessThanOrEqual(4);
+    expect(toggled).toBe(false);
+  });
+
+  it("skips the quiet pass when the loud scan finds no movers", () => {
+    const scene = document.createElement("div");
+    const still = element(scene, "still");
+    const quietSeeks: number[] = [];
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        if (suppress) quietSeeks.push(t);
+        if (!suppress) still.style.opacity = String(t);
+      },
+    });
+    expect(res.movers).toEqual([]);
+    expect(res.readEvents).toBe(false);
+    expect(quietSeeks).toEqual([]);
   });
 });

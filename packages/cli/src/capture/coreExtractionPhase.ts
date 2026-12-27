@@ -28,6 +28,7 @@ import { isDegradableEvaluateTimeoutError } from "./captureTimeout.js";
 import { waitForPageReady } from "./navigateForCapture.js";
 import { lazyScrollForCapture } from "./lazyScrollForCapture.js";
 import { filterExtractedScripts } from "./filterExtractedScripts.js";
+import { terminalText } from "@hyperframes/core";
 
 export interface CoreExtractionInput {
   page1: Page;
@@ -278,7 +279,7 @@ export async function runCoreExtraction(input: CoreExtractionInput): Promise<Cor
     } catch (err) {
       const errMsg =
         err instanceof Error ? `${err.message}\n${err.stack}` : normalizeErrorMessage(err);
-      console.error(`  ⚠ Design style extraction failed: ${errMsg}`);
+      console.error(`  ⚠ Design style extraction failed: ${terminalText(errMsg)}`);
       warnings.push(`Design style extraction failed: ${errMsg}`);
     }
   };
@@ -376,7 +377,7 @@ export async function runCoreExtraction(input: CoreExtractionInput): Promise<Cor
       progress("design", `${catalogedAssets.length} assets cataloged`);
       if (catalogedAssets.length === 0) {
         warnings.push(
-          "Asset catalog is empty — no images will be downloaded. The page may use non-standard image loading.",
+          "Found no images on the page to download; it may load them in a non-standard way. Icons and fonts are still fetched.",
         );
       }
     } catch (err) {
@@ -385,7 +386,13 @@ export async function runCoreExtraction(input: CoreExtractionInput): Promise<Cor
 
     // ── MUTATION phase: extractHtml modifies the live DOM (converts images to data URLs) ──
     progress("extract", "Extracting HTML & CSS...");
-    extracted = await extractHtml(page1, { settleTime: 1000 });
+    extracted = await extractHtml(page1, {
+      settleTime: 1000,
+      onWarning: (message) => {
+        warnings.push(message);
+        progress("warn", message);
+      },
+    });
     state.extracted = extracted;
 
     // Strip framework scripts from the extracted body — keep visual library scripts

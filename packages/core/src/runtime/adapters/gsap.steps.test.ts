@@ -1,8 +1,15 @@
 // @vitest-environment happy-dom
 import gsap from "gsap";
 import { describe, expect, it } from "vitest";
-import { createGsapAdapter, rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
+import {
+  createGsapAdapter,
+  holdFrameMarks,
+  holdLandingMarks,
+  rerenderGsapTimelineAt,
+  seekGsapTimeline,
+} from "./gsap";
 import type { GsapStructureKey } from "./gsap";
+import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
 
 // Every 0.1 s: hide all three frames, then show one, as frame-by-frame films do.
@@ -29,6 +36,16 @@ describe("gsap adapter on a step", () => {
     film.adapter.seek({ time: 2.5 });
     expect(film.shown()).toEqual([false, true, false]);
   });
+
+  it.each([undefined, 1, 2.7])(
+    "shows the first step's frame when seeking to 0 from %s s",
+    (from) => {
+      const film = steppedFilm();
+      if (from !== undefined) film.timeline.totalTime(from, true);
+      film.adapter.seek({ time: 0 });
+      expect(film.shown()).toEqual([true, false, false]);
+    },
+  );
 
   it("fires a call on the step once when seeking onto it twice", () => {
     const film = steppedFilm();
@@ -83,6 +100,50 @@ describe("gsap adapter at a tween's start", () => {
     });
     expect(origins).toEqual(["", "0% 0%", "0% 0%", "0% 0%"]);
     expect(gsap.getProperty(box, "scaleX")).toBeCloseTo(1.4259, 3);
+  });
+
+  // Issue #9793: motion blur's mover scan seeks past a fromTo and back before its start, which reverts its
+  // from-values; GSAP does not apply them again when a later seek jumps forward past the start.
+  it("keeps a fromTo's from-only values when a seek jumps past its start after a rewind", () => {
+    const film = () => {
+      const [a, c, d] = [0, 1, 2].map(() => {
+        const box = document.body.appendChild(document.createElement("div"));
+        box.style.opacity = "0";
+        return box;
+      });
+      const timeline = gsap.timeline({ paused: true });
+      const reveal = (box: HTMLElement) =>
+        timeline.fromTo(
+          box,
+          { scale: 0, opacity: 1 },
+          { scale: 1, duration: 0.2, immediateRender: false },
+          0.5,
+        );
+      reveal(a!);
+      timeline.to(a!, { y: 40, duration: 0.3 }, 0.9);
+      reveal(c!);
+      timeline.to(d!, { opacity: 0.3, duration: 0.2 }, 0.2);
+      reveal(d!);
+      timeline.to(d!, { opacity: 0.2, duration: 0.2 }, 0.9);
+      timeline.set({}, {}, 3);
+      const adapter = createGsapAdapter({
+        getTimeline: () => timeline as unknown as RuntimeTimelineLike,
+      });
+      const read = () => [a, c, d].map((box) => [box!.style.opacity, gsap.getProperty(box!, "y")]);
+      const viaAdapter = (time: number) => adapter.seek({ time });
+      const viaScene = (time: number) =>
+        void seekGsapTimeline(timeline as unknown as RuntimeTimelineLike, time, true);
+      return { read, seekers: [viaAdapter, viaScene] };
+    };
+    for (const seeker of [0, 1]) {
+      for (const time of [0.6, 1, 1.5, 2.5]) {
+        const fresh = film();
+        fresh.seekers[seeker]!(time);
+        const rewound = film();
+        for (const at of [0, 1.2, 2.9, 0, time]) rewound.seekers[seeker]!(at);
+        expect(rewound.read()).toEqual(fresh.read());
+      }
+    }
   });
 
   it("keeps a keyframed fromTo's from-only values over an earlier tween's on the same element", () => {
@@ -630,18 +691,24 @@ describe("seekGsapTimeline", () => {
     expect(scene.field.style.visibility).toBe("visible");
   });
 
-  it("shows two steps on one later time in authored order after the playhead comes back onto it", () => {
-    const word = document.body.appendChild(document.createElement("span"));
-    const timeline = gsap.timeline({ paused: true });
-    timeline.set(word, { visibility: "hidden" }, 1).set(word, { visibility: "visible" }, 1);
-    timeline.to({}, { duration: 3 }, 0);
-    const scene = timeline as unknown as RuntimeTimelineLike;
-    sceneSeek(scene, 2);
-    sceneSeek(scene, 1);
-    expect(word.style.visibility).toBe("visible");
-    sceneSeek(scene, 1.2);
-    expect(word.style.visibility).toBe("visible");
-  });
+  it.each([
+    ["a timeline", (timeline: gsap.core.Timeline) => timeline as unknown as RuntimeTimelineLike],
+    ["the producer's stand-in for a timeline", producerStandIn],
+  ])(
+    "shows two steps on one later time in authored order after the playhead comes back onto %s",
+    (_, seekable) => {
+      const word = document.body.appendChild(document.createElement("span"));
+      const timeline = gsap.timeline({ paused: true });
+      timeline.set(word, { visibility: "hidden" }, 1).set(word, { visibility: "visible" }, 1);
+      timeline.to({}, { duration: 3 }, 0);
+      const scene = seekable(timeline);
+      sceneSeek(scene, 2);
+      sceneSeek(scene, 1);
+      expect(word.style.visibility).toBe("visible");
+      sceneSeek(scene, 1.2);
+      expect(word.style.visibility).toBe("visible");
+    },
+  );
 
   it("keeps a scene's steps at 0 through the root's redraw at 0 on every seek", () => {
     const scene = revealedAtZero();
@@ -759,5 +826,77 @@ describe("rerenderGsapTimelineAt with a structure key", () => {
       }
       expect(keyed.state()).toEqual(plain.state());
     }
+  });
+});
+
+describe("holdLandingMarks", () => {
+  const FPS = 30;
+  // Motion blur's pose reads seek silently across the shutter, then land back on the frame.
+  function readsAround(timeline: gsap.core.Timeline, t: number, render: boolean, hold: boolean) {
+    const tl = timeline as unknown as RuntimeTimelineLike;
+    const key: GsapStructureKey | undefined = render
+      ? undefined
+      : { owner: timeline, version: "1" };
+    const put = hold ? holdLandingMarks(tl, key) : () => {};
+    for (const at of [t - 0.011, t - 0.004, t + 0.004, t + 0.011])
+      seekGsapTimeline(tl, at, true, key);
+    seekGsapTimeline(tl, t, true, key);
+    if (render) rerenderGsapTimelineAt(timeline, t);
+    put();
+  }
+  function play(timeline: gsap.core.Timeline, render: boolean, hold: boolean, frames: number) {
+    for (let frame = 0; frame <= frames; frame++) {
+      const t = frame / FPS;
+      seekGsapTimeline(timeline as unknown as RuntimeTimelineLike, t, false);
+      readsAround(timeline, t, render, hold);
+    }
+  }
+
+  it.each([false, true])(
+    "fires a call on a frame once across silent reads around it (render %s)",
+    (render) => {
+      const run = (hold: boolean) => {
+        let fires = 0;
+        let on = false;
+        const timeline = gsap.timeline({ paused: true });
+        timeline.to({}, { duration: 2 }, 0);
+        timeline.call(() => ((on = !on), fires++), [], 1);
+        play(timeline, render, hold, 45);
+        return { fires, on };
+      };
+      expect(run(false).fires).toBeGreaterThan(1);
+      expect(run(true)).toEqual({ fires: 1, on: true });
+    },
+  );
+
+  it("lands a render frame with the root drawn after its scenes, as the frame's own seek does", () => {
+    const shared = { x: 0 };
+    const scene = gsap.timeline({ paused: true });
+    scene.fromTo(shared, { x: 0 }, { x: 100, duration: 2, ease: "none" }, 0);
+    const root = gsap.timeline({ paused: true });
+    root.fromTo(shared, { x: 1000 }, { x: 2000, duration: 2, ease: "none" }, 0);
+    const tl = (timeline: gsap.core.Timeline) => timeline as unknown as RuntimeTimelineLike;
+    const seekBoth = (t: number, silent: boolean) => {
+      seekGsapTimeline(tl(scene), t, silent);
+      seekGsapTimeline(tl(root), t, silent);
+    };
+    seekBoth(0.5, false);
+    expect(shared.x).toBe(1250);
+    const land = holdFrameMarks({
+      scenes: [tl(scene)],
+      root: tl(root),
+      structureOf: () => undefined,
+    });
+    for (const at of [0.489, 0.496, 0.504, 0.511]) seekBoth(at, true);
+    land(() => seekBoth(0.5, true));
+    expect(shared.x).toBe(1250);
+  });
+
+  it("keeps two same-time sets in authored order after silent reads around a render frame", () => {
+    const value = { v: 0 };
+    const timeline = gsap.timeline({ paused: true });
+    timeline.to({}, { duration: 2 }, 0).set(value, { v: 1 }, 1).set(value, { v: 2 }, 1);
+    play(timeline, true, true, FPS);
+    expect(value.v).toBe(2);
   });
 });

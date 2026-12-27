@@ -1,10 +1,68 @@
 /** Query parameter carrying the largest box, in device pixels, a preview shows a proxied video at. */
 export const PREVIEW_PROXY_BOX_PARAM = "hf-proxy-box";
 
+export const PREVIEW_ASSET_REVISION_PARAM = "hf-rev";
+
+export function withoutAssetRevision(url: string): string {
+  if (!url.includes(`${PREVIEW_ASSET_REVISION_PARAM}=`)) return url;
+  const query = url.indexOf("?");
+  if (query < 0) return url;
+  const hash = url.indexOf("#", query);
+  const tail = hash < 0 ? "" : url.slice(hash);
+  const kept = url
+    .slice(query + 1, hash < 0 ? undefined : hash)
+    .split("&")
+    .filter((pair) => pair !== "" && pair.split("=")[0] !== PREVIEW_ASSET_REVISION_PARAM);
+  return `${url.slice(0, query)}${kept.length > 0 ? `?${kept.join("&")}` : ""}${tail}`;
+}
+
+export const PREVIEW_PROXY_LIGHT_PARAM = "hf-proxy-light";
+
+export const PREVIEW_PROXY_RETRY_PARAM = "hf-proxy-retry";
+
+export const PREVIEW_PROXY_STILL_PARAM = "hf-proxy-still";
+export const PREVIEW_PROXY_PROGRESS_HEADER = "X-HF-Proxy-Progress";
+export const PREVIEW_PROXY_PRIORITY_HEADER = "X-HF-Proxy-Priority";
+export const PREVIEW_PROXY_REV_HEADER = "X-HF-Copy-Rev";
+export const PREVIEW_PROXY_ERROR_HEADER = "X-HF-Copy-Error";
+
+export type ProxyPriorityHint = {
+  priority?: boolean;
+  background?: boolean;
+  playing?: boolean;
+};
+
+export function formatProxyPriorityHeader({
+  priority,
+  background,
+  playing,
+}: ProxyPriorityHint): string | undefined {
+  const rank = priority ? "1" : background ? "0" : "";
+  if (rank && playing) return `${rank};playing`;
+  if (rank) return rank;
+  return playing ? "playing" : undefined;
+}
+
+export function parseProxyPriorityHeader(raw: string | undefined): ProxyPriorityHint {
+  if (!raw) return { priority: false };
+  const parts = raw
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const playing = parts.includes("playing");
+  const rank = parts[0];
+  if (rank === "0") return playing ? { background: true, playing: true } : { background: true };
+  if (rank === "1") return playing ? { priority: true, playing: true } : { priority: true };
+  return playing ? { priority: false, playing: true } : { priority: false };
+}
+
 export type PreviewProxyBox = { width: number; height: number };
 
-// 256 * 2^(k/2), even: nearby boxes share one cached copy, and a rung overshoots by at most ~41%.
-const RUNGS = [256, 362, 512, 724, 1024, 1448, 2048, 2896, 4096, 5792, 8192];
+// 256 * 2^(k/4), even: nearby boxes share one cached copy, and a rung overshoots by at most ~19%.
+const RUNGS = [
+  256, 304, 362, 430, 512, 608, 724, 862, 1024, 1218, 1448, 1722, 2048, 2436, 2896, 3444, 4096,
+  4870, 5792, 6888, 8192,
+];
 
 function rungAtLeast(pixels: number): number | null {
   if (!(pixels > 0)) return null;
@@ -29,4 +87,101 @@ export function parsePreviewProxyBox(raw: string): PreviewProxyBox | null {
   const width = Number(match[1]);
   const height = Number(match[2]);
   return RUNGS.includes(width) && RUNGS.includes(height) ? { width, height } : null;
+}
+
+export const PREVIEW_QUALITY_LEVELS = [1, 0.5, 0.25, 0.125] as const;
+export type PreviewQuality = (typeof PREVIEW_QUALITY_LEVELS)[number];
+
+export function isPreviewQuality(value: unknown): value is PreviewQuality {
+  return PREVIEW_QUALITY_LEVELS.some((level) => level === value);
+}
+
+export type PreviewSourceFacts = {
+  width: number;
+  height: number;
+  bitDepth: number;
+  bitrate: number;
+  codec?: string;
+  frameRate?: number;
+  variableFrameRate?: boolean;
+  sampleAspectRatio?: number;
+  rotation?: number;
+  hasAlpha?: boolean;
+  hasAudio?: boolean;
+  bytes?: number;
+};
+
+export const HEAVY_PIXEL_SHARE = 0.5;
+export const HEAVY_BITRATE = 40_000_000;
+
+export function scalePreviewProxyBox(box: PreviewProxyBox, level: PreviewQuality): PreviewProxyBox {
+  return quantizePreviewProxyBox(box.width * level, box.height * level) ?? box;
+}
+
+export function isOversizedForPreview(facts: PreviewSourceFacts, box: PreviewProxyBox): boolean {
+  return box.width * box.height <= HEAVY_PIXEL_SHARE * facts.width * facts.height;
+}
+
+export function isHeavyForPreview(facts: PreviewSourceFacts, copyBox: PreviewProxyBox): boolean {
+  return (
+    isOversizedForPreview(facts, copyBox) || facts.bitDepth > 8 || facts.bitrate >= HEAVY_BITRATE
+  );
+}
+
+export function wantsLighterCopy(
+  facts: PreviewSourceFacts,
+  box: PreviewProxyBox,
+  level: PreviewQuality,
+): boolean {
+  return level < 1 ? isHeavyForPreview(facts, box) : isOversizedForPreview(facts, box);
+}
+
+export const PREVIEW_PROXY_PARAM = "hf-proxy";
+
+export function previewCopyAddress(
+  src: string,
+  base: string,
+  { variant = "auto", box = null, light = false, retry = false }: CopyAsk = {},
+): string {
+  const url = new URL(src, base);
+  url.searchParams.set(PREVIEW_PROXY_PARAM, variant);
+  if (box) url.searchParams.set(PREVIEW_PROXY_BOX_PARAM, formatPreviewProxyBox(box));
+  if (light && box) url.searchParams.set(PREVIEW_PROXY_LIGHT_PARAM, "1");
+  if (retry) url.searchParams.set(PREVIEW_PROXY_RETRY_PARAM, "1");
+  return url.href;
+}
+
+type CopyAsk = { variant?: string; box?: PreviewProxyBox | null; light?: boolean; retry?: boolean };
+
+export type CopyWait = {
+  live: () => boolean;
+  deadlineMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now?: () => number;
+  headers?: () => Record<string, string>;
+  onAnswer?: (answer: Response | null) => void;
+  addressAfterFirstAsk?: (href: string) => string;
+};
+
+const MAX_FAILED_COPY_ASKS = 3;
+
+/** Asks for one byte per Retry-After while the server answers 202 (copy being made) or 503 (queue full). */
+export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
+  const now = wait.now ?? Date.now;
+  const until = now() + wait.deadlineMs;
+  let failed = 0;
+  let ask = href;
+  while (wait.live() && now() < until) {
+    const headers = { Range: "bytes=0-0", ...wait.headers?.() };
+    const answer = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
+    ask = wait.addressAfterFirstAsk?.(href) ?? href;
+    void answer?.body?.cancel().catch(() => {});
+    wait.onAnswer?.(answer);
+    const pending = answer?.status === 202 || answer?.status === 503;
+    if (!pending && answer?.ok) return true;
+    if (!pending && ++failed > MAX_FAILED_COPY_ASKS) return false;
+    const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
+    await wait.sleep(Math.min(seconds * 1000, Math.max(0, until - now())));
+  }
+  return false;
 }

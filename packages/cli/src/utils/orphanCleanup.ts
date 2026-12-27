@@ -1,24 +1,22 @@
 // fallow-ignore-file code-duplication
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { HYPERFRAMES_BROWSER_MARKER_ARG } from "@hyperframes/core/browser-marker";
 import { runRenderSetupWorker } from "./cancellableProcess.js";
 import { terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
+import { runningCliStart } from "./runningCli.js";
+import { startingParent, startingParentAlive } from "./startingParent.js";
 
 export { windowsProcessTreeKillArgs };
 
 /**
- * Kill orphaned Chrome processes (PPID 1: their parent died) left by crashed sessions, headless shell or
- * Puppeteer's Chrome (`puppeteer_dev_chrome_profile`), with their helper subtrees. Only the current user's
- * processes are read. Returns the count of killed process trees.
+ * Kill the current user's orphaned (PPID 1) Chrome trees that carry the HyperFrames launch marker, so detached
+ * browsers other tools started survive. Returns the count of killed process trees.
  */
 export function killOrphanedProcesses(): number {
-  if (process.platform === "win32") return 0;
+  if (process.env.HYPERFRAMES_NO_ORPHAN_CLEANUP === "1" || process.platform === "win32") return 0;
 
-  return killOrphansMatching([
-    "chrome-headless-shell",
-    "chrome_headless_shell",
-    "puppeteer_dev_chrome_profile",
-  ]);
+  return killOrphansMatching(HYPERFRAMES_BROWSER_MARKER_ARG);
 }
 
 export async function killOrphanedProcessesForRender(signal: AbortSignal): Promise<number> {
@@ -34,26 +32,12 @@ export function killProcessTree(pid: number, signal: NodeJS.Signals = "SIGTERM")
  * diagnostic state only: callers must still prove the live server is a
  * descendant before treating a saved wrapper as the owned process-tree root.
  */
-export function processIdentity(pid: number): string | null {
+export function processIdentity(pid: number, env = process.env): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
     if (process.platform === "win32") {
-      const created = execFileSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction SilentlyContinue; if ($p) { $p.CreationDate.ToFileTimeUtc() }`,
-        ],
-        {
-          encoding: "utf8",
-          timeout: 2000,
-          stdio: ["pipe", "pipe", "ignore"],
-          windowsHide: true,
-        },
-      ).trim();
-      return created ? `windows:${created}` : null;
+      const started = runningCliStart(pid);
+      return started && `windows:${started}`;
     }
 
     if (process.platform === "linux") {
@@ -68,6 +52,7 @@ export function processIdentity(pid: number): string | null {
 
     const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
+      env,
       timeout: 2000,
     }).trim();
     return started ? `posix:${started}` : null;
@@ -113,48 +98,12 @@ function recordsToAncestors(pid: number, records: readonly ProcessRecord[]): Pro
   return ancestors;
 }
 
-/**
- * Capture an off-Linux ancestor chain in one process-table lookup. This keeps
- * the birth token attached to every tracked PID without a PowerShell/ps spawn
- * for each ancestor.
- */
+/** On macOS the whole chain with birth tokens from one ps; on Windows the direct parent; Linux walks /proc itself. */
 export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform === "linux") return [];
+  if (process.platform === "win32")
+    return startingParentAlive() ? [{ pid: startingParent, identity: "" }] : [];
   try {
-    if (process.platform === "win32") {
-      const output = execFileSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToFileTimeUtc())" }',
-        ],
-        { encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"], windowsHide: true },
-      );
-      const records = output
-        .split(/\r?\n/)
-        .map((line) => line.trim().split(/\s+/))
-        .map(
-          ([processId, parentProcessId, creationDate]): ProcessRecord => ({
-            pid: Number(processId),
-            parentPid: Number(parentProcessId),
-            identity: creationDate ? `windows:${creationDate}` : "",
-            startedAt:
-              creationDate && /^\d+$/.test(creationDate) ? BigInt(creationDate) : undefined,
-          }),
-        )
-        .filter(
-          (record) =>
-            Number.isInteger(record.pid) &&
-            record.pid > 0 &&
-            Number.isInteger(record.parentPid) &&
-            record.parentPid > 0 &&
-            record.identity !== "",
-        );
-      return recordsToAncestors(pid, records);
-    }
-
     const output = execFileSync("ps", ["-axo", "pid=,ppid=,lstart="], {
       encoding: "utf8",
       timeout: 2000,
@@ -175,28 +124,12 @@ export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
 }
 
 export function processParentPid(pid: number): number | null {
+  if (process.platform === "win32") return null;
   try {
-    const output =
-      process.platform === "win32"
-        ? execFileSync(
-            "powershell.exe",
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction SilentlyContinue; if ($p) { $p.ParentProcessId }`,
-            ],
-            {
-              encoding: "utf8",
-              timeout: 2000,
-              stdio: ["pipe", "pipe", "ignore"],
-              windowsHide: true,
-            },
-          )
-        : execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], {
-            encoding: "utf8",
-            timeout: 2000,
-          });
+    const output = execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2000,
+    });
     const parentPid = Number(output.trim());
     return Number.isInteger(parentPid) && parentPid > 0 ? parentPid : null;
   } catch {
@@ -230,7 +163,7 @@ export function isProcessDescendant(
 }
 
 /** One process-table read: a spawn per candidate PID cost half a second before `preview` listened. */
-function killOrphansMatching(markers: readonly string[]): number {
+function killOrphansMatching(marker: string): number {
   const uid = process.getuid?.();
   const owner = uid === undefined ? ["-A"] : ["-U", String(uid)];
   let table: string;
@@ -247,7 +180,7 @@ function killOrphansMatching(markers: readonly string[]): number {
   for (const line of table.split("\n")) {
     const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
     if (!match || match[2] !== "1") continue;
-    if (!markers.some((marker) => match[3]!.includes(marker))) continue;
+    if (!match[3]!.split(/\s+/).includes(marker)) continue;
     killProcessTree(Number(match[1]));
     killed++;
   }

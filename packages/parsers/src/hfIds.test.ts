@@ -1,5 +1,12 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
-import { ensureHfIds, mintHfId, stampHfIdsInPlace, walkCompositionDescendants } from "./hfIds.js";
+import {
+  ensureHfIds,
+  isNonContentElement,
+  mintHfId,
+  stampHfIdsInPlace,
+  walkCompositionDescendants,
+} from "./hfIds.js";
 import { parseHTML } from "linkedom";
 import { assignHfIds } from "./hfIdAssignment.js";
 
@@ -17,6 +24,77 @@ function idOf(html: string, selector: string): string | null {
 }
 
 const doc = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
+
+describe("an empty head and body an earlier save left in a page", () => {
+  const PAIR = "<head></head><body></body>";
+  const damaged = `<!doctype html>\n<div>${PAIR}<p>x</p></div>`;
+
+  it.each([
+    ["ensureHfIds", ensureHfIds],
+    ["stampHfIdsInPlace", stampHfIdsInPlace],
+  ])("%s gives them no id, and the clips beside them one", (_, stamp) => {
+    const out = stamp(damaged);
+    expect(out).toContain(PAIR);
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+  });
+
+  const root = (inside: string) =>
+    doc(
+      `<div data-composition-id='main'>${inside}<br/><IMG src='a.png'><p hidden="">a &nbsp; &copy;</p></div>`,
+    );
+
+  it("ensureHfIds drops them from the composition root", () => {
+    expect(ensureHfIds(root(PAIR))).toBe(ensureHfIds(root("")));
+  });
+
+  it.each([
+    ["one pair", PAIR],
+    ["two pairs", PAIR + PAIR],
+    ["a pair before a filled head", `${PAIR}<head><title>t</title></head>`],
+    ["a pair with ids", '<head data-hf-id="hf-1"></head><body data-hf-id="hf-2"></body>'],
+  ])("opening the page changes nothing but the ids: %s", (_, pairs) => {
+    const out = stampHfIdsInPlace(root(pairs));
+    const withoutIds = (html: string) => html.replace(/ data-hf-id="[^"]*"/g, "");
+    expect(withoutIds(out)).toBe(withoutIds(root(pairs)));
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+    expect(stampHfIdsInPlace(out)).toBe(out);
+  });
+
+  it.each([
+    ["a kept head and body with a class", `<head></head><body class="b"></body>`],
+    ["a kept head alone", `<head></head>`],
+    ["a kept bare pair", PAIR],
+  ])("the ids stay on their own elements when a dropped pair is followed by %s", (_, kept) => {
+    const page = doc(`<div data-composition-id="main">${PAIR}</div>${kept}<p>x</p>`);
+    const out = stampHfIdsInPlace(page);
+    expect(out).toContain(PAIR);
+    expect(out.replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+    expect(stampHfIdsInPlace(out)).toBe(out);
+  });
+
+  it("a pair written in capitals stays in place too", () => {
+    const page = doc(`<div data-composition-id="main"><HEAD></HEAD><BODY></BODY><p>x</p></div>`);
+    expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
+  });
+
+  it("a pair whose id has no quotes stays in place too", () => {
+    const pair = `<head data-hf-id=hf-1></head><body></body>`;
+    const out = stampHfIdsInPlace(doc(`<div data-composition-id=main>${pair}<p>x</p></div>`));
+    expect(out).toContain(pair);
+    expect(out).toContain("data-composition-id=main>");
+  });
+
+  it("a pair at the very end of a composition stays in place too", () => {
+    const page = doc(`<div data-composition-id='main'><p>x</p>${PAIR}</div>`);
+    expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
+  });
+
+  it("a body with content or attributes keeps getting one", () => {
+    const out = ensureHfIds('<!doctype html><div><body class="z"><i>1</i></body></div>');
+    expect(idOf(out, "div > body")).toMatch(/^hf-/);
+  });
+});
 
 describe("ensureHfIds fragment detection", () => {
   it.each([
@@ -228,6 +306,31 @@ describe("ensureHfIds", () => {
     expect(b).toMatch(/^hf-[a-z0-9]{4}$/);
   });
 
+  it("mints a run of identical elements with a few set lookups each, not one per earlier twin", () => {
+    const { document } = parseHTML(`<p class="x">same</p>`);
+    const el = document.querySelector("p") as Element;
+    let lookups = 0;
+    class Counted extends Set<string> {
+      override has(id: string) {
+        lookups += 1;
+        return super.has(id);
+      }
+    }
+    const assigned = new Counted();
+    const twins = 2000;
+    for (let i = 0; i < twins; i += 1) mintHfId(el, assigned);
+    expect(assigned.size).toBe(twins);
+    expect(lookups).toBeLessThan(3 * twins);
+  });
+
+  it("past 10,000 identical elements, every id is still unique", () => {
+    const { document } = parseHTML(`<p class="x">same</p>`);
+    const el = document.querySelector("p") as Element;
+    const assigned = new Set<string>();
+    for (let i = 0; i < 10050; i += 1) mintHfId(el, assigned);
+    expect(assigned.size).toBe(10050);
+  });
+
   // Post-persist stability: once data-hf-id is written back to source, edits
   // don't drift the id because the attribute is already present and pinned.
   it("pinned id survives text edit after first persist", () => {
@@ -344,5 +447,35 @@ describe("ensureHfIds — edit lifecycle (R1 stability)", () => {
     const pair = ids(ensureHfIds(doc(`<p class="x">same</p><p class="x">same</p>`)));
     expect(pair[0]).toBe(single); // first identical element: stable, content-derived
     expect(pair[1]).not.toBe(single); // second: dedup id, exists only by position
+  });
+});
+
+describe("assignHfIds", () => {
+  it("gives ids inside an element that is not in the page, none of them one the page has", () => {
+    const { document } = parseHTML(doc("<i></i>"));
+    assignHfIds(document.body);
+    const loose = document.createElement("div");
+    loose.innerHTML = "<i></i>";
+    assignHfIds(loose);
+    const [own, other] = [document.body.firstElementChild!, loose.firstElementChild!];
+    expect(other.getAttribute("data-hf-id")).toMatch(/^hf-/);
+    expect(other.getAttribute("data-hf-id")).not.toBe(own.getAttribute("data-hf-id"));
+  });
+
+  it("reads a page nested 15,000 deep", () => {
+    const { document } = parseHTML(doc(""));
+    let el: Element = document.body;
+    for (let i = 0; i < 15_000; i++) el = el.appendChild(document.createElement("i"));
+    assignHfIds(document.body);
+    expect(el.getAttribute("data-hf-id")).toMatch(/^hf-/);
+  });
+});
+
+describe("isNonContentElement", () => {
+  it("names script, style and the other excluded tags in either case, never a content element", () => {
+    for (const tagName of ["script", "STYLE", "Template", "meta", "link", "noscript", "base"])
+      expect(isNonContentElement({ tagName })).toBe(true);
+    for (const tagName of ["div", "SPAN", "textarea", "title", "head"])
+      expect(isNonContentElement({ tagName })).toBe(false);
   });
 });

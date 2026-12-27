@@ -1,19 +1,19 @@
 // fallow-ignore-file complexity code-duplication
+import { usableCpuCount } from "./systemMemory.js";
 import { isSelfOrAncestorHidden, memberGroupKey, isMemberGroupHidden } from "./mediaHidden.js";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "fs";
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "fs";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
+import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { join, dirname, isAbsolute, relative } from "path";
-import { parseHTML } from "linkedom";
-import { extractAudioMetadata, type AudioMetadata } from "../utils/ffprobe.js";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import {
+  extractAudioMetadata,
+  ffmpegSeekSeconds,
+  formatFfmpegSeconds,
+  type AudioMetadata,
+} from "../utils/ffprobe.js";
 import { isNotMediaPayload } from "../utils/notMediaPayload.js";
+import { assetRootsRefusal } from "../utils/assetRoots.js";
 import { urlInputArgs } from "../utils/urlInput.js";
 import { clampAudioGain, clipGain } from "@hyperframes/core/audio-gain";
 import { clampFadesToDuration, readElementFades } from "@hyperframes/core/audio-fade";
@@ -24,7 +24,8 @@ import {
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
-import { formatFfmpegError, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
+import { describeFfmpegFailure, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
+import { createConcurrencyLimit } from "../utils/concurrencyLimit.js";
 import { encodeAac } from "./aacEncode.js";
 import { audioSubprocessEvidence } from "./audioFailureDiagnostic.js";
 import { unwrapTemplate } from "../utils/htmlTemplate.js";
@@ -39,7 +40,9 @@ import type {
   MixResult,
 } from "./audioMixer.types.js";
 import { applyVolumeEnvelopeToWav } from "./audioVolumeEnvelope.js";
+import { inspectPcmWavFile, slicePcmS16Le48kToStereoWav } from "./wavChunks.js";
 import {
+  AudioFxChainError,
   enabledAudioFxNodes,
   HF_AUDIO_FX_ATTR,
   parseAudioFxChain,
@@ -52,9 +55,11 @@ import {
   isBentSegment,
   volumeSegmentSampleCount,
   parseAutomation,
+  parseAutomationTarget,
   resolveAutomation,
   sampleAutomationLane,
   VOLUME_TARGET,
+  type HfAutomation,
   type HfAutomationLane,
 } from "@hyperframes/core/audio-automation";
 import { chainTailSeconds } from "@hyperframes/core/audio-fx-tail";
@@ -69,10 +74,13 @@ import {
   sourceTimeAt,
   timeAtSourceTime,
   type RateSpec,
+  terminalText,
 } from "@hyperframes/core";
 import { readMasterFxChain, resolveAudioGroups } from "@hyperframes/core/audio-groups";
 import { applyAudioFxChain, AudioFxRenderError } from "./audioFxRender.js";
+import { mediaIdPathSegment } from "../utils/mediaPathSegment.js";
 import type { AudioVolumeKeyframe } from "./audioMixer.types.js";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 
 export type { AudioElement, MixResult } from "./audioMixer.types.js";
 
@@ -135,11 +143,12 @@ function buildRampFilterComplex(
   duration: number,
   headFilter: string | null,
   tailFilter: string | null,
+  input: string,
 ): string {
   const slices = Math.min(MAX_RAMP_SLICES, Math.max(1, Math.ceil(duration / RAMP_SLICE_SECONDS)));
   const step = duration / slices;
   const split = Array.from({ length: slices }, (_, i) => `[s${i}]`).join("");
-  const parts = [`[0:a]${headFilter ? `${headFilter},` : ""}asplit=${slices}${split}`];
+  const parts = [`[${input}]${headFilter ? `${headFilter},` : ""}asplit=${slices}${split}`];
   for (let i = 0; i < slices; i += 1) {
     const from = sourceTimeAt(lane, i * step);
     const to = sourceTimeAt(lane, (i + 1) * step);
@@ -165,16 +174,26 @@ function preparedAudioOutputArgs(
   playbackRate: RateSpec,
   duration: number,
   headFilter: string | null,
+  stream: string | null,
+  preservePcm16Resampling = false,
 ): string[] {
   const channelFilter = metadata?.channels === 1 ? STEREO_CHANNEL_FILTER : null;
-  const outputArgs = channelFilter ? [] : ["-ac", "2"];
+  const outputArgs = channelFilter ? [] : ["-ac", "2", "-rematrix_maxval", "1"];
   if (typeof playbackRate === "object") {
-    const graph = buildRampFilterComplex(playbackRate, duration, headFilter, channelFilter);
+    const rematrix = channelFilter ?? "aresample=rematrix_maxval=1,aformat=channel_layouts=stereo";
+    const tailFilter = preservePcm16Resampling ? `${rematrix},aresample=48000:osf=s16` : rematrix;
+    const graph = buildRampFilterComplex(
+      playbackRate,
+      duration,
+      headFilter,
+      tailFilter,
+      stream ?? "0:a",
+    );
     return ["-filter_complex", graph, "-map", "[out]", ...outputArgs];
   }
   const filters = [headFilter, channelFilter, buildAtempoFilter(playbackRate)].filter(Boolean);
   if (filters.length > 0) outputArgs.push("-af", filters.join(","));
-  return outputArgs;
+  return [...(stream ? ["-map", stream] : []), ...outputArgs];
 }
 
 function escapeExpressionCommas(expression: string): string {
@@ -199,6 +218,11 @@ function legacyFilterScriptOptionIsUnsupported(stderr: string): boolean {
  * no audio). 32 segments keeps a wide safety margin and is far more resolution
  * than a piecewise-linear volume envelope needs.
  */
+// Caps the ffmpeg runs that prepare clips; all of a long mix's clips at once starved the host (200 clips, 200 ffmpeg).
+const inPrepareSlot = createConcurrencyLimit(Math.max(2, Math.floor(usableCpuCount() / 2)));
+// A clip read from a URL spends its time waiting on the network, so it needs no CPU-sized limit.
+const inRemotePrepareSlot = createConcurrencyLimit(16);
+
 const MAX_VOLUME_SEGMENTS = 32;
 
 /**
@@ -213,6 +237,7 @@ const VOLUME_SIMPLIFY_EPSILON = 0.005;
 // `-ac 2` uses FFmpeg's default mono-to-stereo rematrix, which attenuates a
 // mono source by 3 dB. Explicitly map front-center into both stereo channels;
 // native stereo sources have FL/FR and pass through unchanged.
+const FFMPEG_EXIT_ENOSPC = 228;
 const STEREO_CHANNEL_FILTER = "pan=stereo|FL=FL+FC|FR=FR+FC";
 
 /**
@@ -343,7 +368,7 @@ export function buildFadeFilters(
   return stages.length ? `,${stages.join(",")}` : "";
 }
 
-/** One track: trim, volume, afade, delay. Legacy and group mixes also pad each branch. */
+/** apad needs asetpts before atrim or FFmpeg 5-8.0 moves delayed audio to t=0. */
 export function buildTrackInputFilter(
   track: Pick<AudioTrack, "start" | "end" | "fadeIn" | "fadeOut" | "tailSeconds">,
   index: number,
@@ -392,10 +417,26 @@ function boundedDetail(message: string, maxLength = 2_000): string {
       /(^|[\s"'(])\/.+?(?=:\s[A-Z]|\s(?:ENOENT|EACCES|EPERM)\b|\r?$)/gm,
       "$1<redacted-path>",
     );
-  return redacted.length <= maxLength ? redacted : `${redacted.slice(0, maxLength - 1)}…`;
+  // Keep both ends: the head names the failure, the tail holds ffmpeg's last words.
+  const head = Math.floor(maxLength / 4);
+  return redacted.length <= maxLength
+    ? redacted
+    : `${redacted.slice(0, head)}…${redacted.slice(-(maxLength - head - 1))}`;
 }
 
-function probeFailure(message: string, elementId: string): AudioProcessingFailure {
+/** Bad media is proven only by bytes we hold: a link that failed to read looks like bad media to ffmpeg. */
+function asLinkReadFailure(failure: AudioProcessingFailure): AudioProcessingFailure {
+  return failure.reason === "invalid_media" || failure.reason === "ffmpeg_failed"
+    ? { ...failure, reason: "download_failed", owner: "system", retryable: true }
+    : failure;
+}
+
+function probeFailure(
+  error: unknown,
+  elementId: string,
+  readsUrl: boolean,
+): AudioProcessingFailure {
+  const message = error instanceof Error ? error.message : String(error);
   const unavailable = /(?:not found|ENOENT|spawn)/i.test(message);
   const cancelled = /(?:aborted|AbortError|cancelled|canceled)/i.test(message);
   const timedOut = /(?:timed?\s*out|timeout|deadline|inactivity)/i.test(message);
@@ -403,7 +444,7 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
     /(?:invalid data found|could not find codec parameters|moov atom not found|no audio stream)/i.test(
       message,
     );
-  return {
+  const failure: AudioProcessingFailure = {
     stage: "probe",
     reason: cancelled
       ? "cancelled"
@@ -415,10 +456,12 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
             ? "ffmpeg_timeout"
             : "probe_failed",
     owner: cancelled || invalidMedia ? "user" : "system",
-    retryable: !cancelled && !invalidMedia && (unavailable || timedOut),
+    retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
+    cause: error,
   };
+  return readsUrl ? asLinkReadFailure(failure) : failure;
 }
 
 function downloadFailure(error: unknown, elementId: string): AudioProcessingFailure {
@@ -440,18 +483,22 @@ function downloadFailure(error: unknown, elementId: string): AudioProcessingFail
     retryable,
     elementId,
     detail: boundedDetail(`Download failed for audio element ${elementId}: ${message}`),
+    cause: error,
   };
 }
 
 function ffmpegFailure(
   stage: Extract<AudioFailureStage, "extract" | "prepare" | "mix" | "silence">,
   result: RunFfmpegResult,
+  timeoutMs: number,
   elementId?: string,
 ): AudioProcessingFailure {
   const stderr = result.stderr ?? "";
   let reason: AudioProcessingFailure["reason"] = "ffmpeg_failed";
   let owner: AudioProcessingFailure["owner"] = "system";
-  let retryable = false;
+  const diskFull =
+    result.exitCode === FFMPEG_EXIT_ENOSPC || /No space left on device/i.test(stderr);
+  let retryable = !diskFull;
 
   if (result.failureReason === "external_interruption") {
     reason = "external_interruption";
@@ -459,7 +506,8 @@ function ffmpegFailure(
   } else if (result.terminationReason === "abort") {
     reason = "cancelled";
     owner = "user";
-  } else if (result.terminationReason === "deadline" || result.terminationReason === "inactivity") {
+    retryable = false;
+  } else if (result.terminationReason === "inactivity") {
     reason = "ffmpeg_timeout";
     retryable = true;
   } else if (result.terminationReason === "spawn_error") {
@@ -469,12 +517,14 @@ function ffmpegFailure(
     /(?:unrecognized option|option (?:was )?not found|no option name near)/i.test(stderr)
   ) {
     reason = "ffmpeg_unsupported";
+    retryable = false;
   } else if (
     (stage === "extract" || stage === "prepare") &&
     /(?:invalid data found|could not find codec parameters|moov atom not found)/i.test(stderr)
   ) {
     reason = "invalid_media";
     owner = "user";
+    retryable = false;
   }
 
   return {
@@ -485,11 +535,21 @@ function ffmpegFailure(
     elementId,
     subprocess: audioSubprocessEvidence(result),
     detail: boundedDetail(
-      result.error?.message
-        ? `${formatFfmpegError(result.exitCode, stderr)}: ${result.error.message}`
-        : formatFfmpegError(result.exitCode, stderr),
+      `(ran ${result.durationMs} ms, limit ${timeoutMs} ms) ` +
+        (result.error?.message
+          ? `${describeFfmpegFailure(result, timeoutMs)}: ${result.error.message}`
+          : describeFfmpegFailure(result, timeoutMs)),
     ),
   };
+}
+
+function effectAutomation(automation: HfAutomation | null): { automation?: HfAutomation } {
+  if (!automation) return {};
+  const lanes = automation.lanes.filter(({ target }) => {
+    const kind = parseAutomationTarget(target)?.kind;
+    return kind === "fx" || kind === "preset";
+  });
+  return lanes.length ? { automation: { ...automation, lanes } } : {};
 }
 
 /**
@@ -552,6 +612,10 @@ export function parseMasterFxChain(html: string): string | undefined {
   return readMasterFxChain(parseHTML(unwrapTemplate(html)).document);
 }
 
+export function videoAudioId(videoId: string): string {
+  return `${videoId}-audio`;
+}
+
 export function parseAudioElements(html: string): AudioElement[] {
   const elements: AudioElement[] = [];
   const { document } = parseHTML(unwrapTemplate(html));
@@ -569,11 +633,12 @@ export function parseAudioElements(html: string): AudioElement[] {
   const visiting = new Set<RefResolverEl>();
   const resolveStart = (el: RefResolverEl): number =>
     el.getAttribute("data-start") ? resolveReferencedStart(document, el, startCache, visiting) : 0;
-  // `end` stays a plain numeric read (the mixer derives the real segment length
-  // from data-duration / natural media downstream); guard NaN so a malformed
-  // value never poisons the mix instead of falling back to 0.
-  const parseEnd = (raw: string | null): number => {
-    return parseStrictFiniteTimingNumber(raw) ?? 0;
+  // Same rule as core's compileTimingAttrs: data-end, else start + data-duration, else 0 (unknown).
+  const resolveEnd = (el: RefResolverEl): number => {
+    const end = parseStrictFiniteTimingNumber(el.getAttribute("data-end"));
+    if (end != null) return end;
+    const duration = parseStrictFiniteTimingNumber(el.getAttribute("data-duration"));
+    return duration != null && duration > 0 ? resolveStart(el) + duration : 0;
   };
   const isHidden = isSelfOrAncestorHidden;
 
@@ -606,9 +671,10 @@ export function parseAudioElements(html: string): AudioElement[] {
       id,
       src,
       start: resolveStart(el),
-      end: parseEnd(el.getAttribute("data-end")),
+      end: resolveEnd(el),
       mediaStart: readMediaStart(el),
       playbackRate: readElementRateSpec(el),
+      loop: el.getAttribute("loop") !== null,
       layer: layerAttr ? parseInt(layerAttr) : 0,
       volume: volumeAttr ? parseFloat(volumeAttr) : 1.0,
       ...(fades.fadeIn > 0 ? { fadeIn: fades.fadeIn } : {}),
@@ -649,16 +715,18 @@ export function parseAudioElements(html: string): AudioElement[] {
     const src = resolveMediaElementSrc(el);
     if (!id || !src || isHidden(el) || memberGroupHidden(el)) continue;
     if (isKnownInactiveTimelineWindow(el, resolveStart(el))) continue;
-    elements.push(build(el, `${id}-audio`, src, "video", true));
+    elements.push(build(el, videoAudioId(id), src, "video", true));
   }
 
   return elements;
 }
 
 const FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE = ["-xerror"];
+const SIDECAR_WARM_UP_SECONDS = 1;
+const MATROSKA_WARM_UP_SECONDS = 0.5;
+const LONGEST_OPUS_PACKET_SECONDS = 0.12;
 
-/** Decode `duration` s of audio from `mediaStart` in Chrome's media time. Until every stream has
- * started, an input seek snaps audio to the video's first keyframe, so read by timestamp instead. */
+/** Read by timestamp until all streams start. Seeking earlier snaps audio to the first video keyframe. */
 async function extractAudioSegment(
   srcPath: string,
   outputPath: string,
@@ -668,13 +736,15 @@ async function extractAudioSegment(
   playbackRate: RateSpec = 1,
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+  audioSidecarUrl?: string,
+  options?: { loop?: boolean; padToDuration?: boolean },
 ): Promise<ExtractResult> {
   const ffmpegProcessTimeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
   const outputDir = dirname(outputPath);
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
   const normalizedPlaybackRate = normalizeRateSpec(playbackRate);
   const sourceDuration = sourceTimeAt(normalizedPlaybackRate, duration);
-  // A failed local probe keeps FFmpeg's default channel conversion and the input seek; a URL probe
+  // A failed non-looping local probe keeps FFmpeg's channel conversion and input seek; a URL probe
   // is retried once, then fails: a blip must not change how the next, successful read is mixed.
   const readsUrl = isHttpUrl(srcPath);
   const metadata = readsUrl
@@ -682,29 +752,171 @@ async function extractAudioSegment(
         if (signal?.aborted) throw error;
         return extractAudioMetadata(srcPath, { signal });
       })
-    : await extractAudioMetadata(srcPath).catch(() => null);
-  const inputSeek = mediaStart >= (metadata?.latestStreamLeadSeconds ?? 0);
-  const start = formatFilterNumber(mediaStart);
+    : await extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+        if (signal?.aborted || options?.loop) throw error;
+        return null;
+      });
+  const loopDuration = (metadata?.durationSeconds ?? 0) - mediaStart;
+  if (options?.loop && loopDuration > 0 && sourceDuration > loopDuration) {
+    const cycleDir = createStagingDir(outputDir, ".audio-loop-");
+    const cyclePath = join(cycleDir, "cycle.wav");
+    try {
+      const cycle = await extractAudioSegment(
+        srcPath,
+        cyclePath,
+        stage,
+        mediaStart,
+        loopDuration,
+        1,
+        signal,
+        config,
+        audioSidecarUrl,
+        { padToDuration: true },
+      );
+      if (!cycle.success) return { ...cycle, outputPath };
+      const outputArgs = preparedAudioOutputArgs(
+        metadata,
+        normalizedPlaybackRate,
+        duration,
+        null,
+        null,
+      );
+      const result = await runFfmpeg(
+        [
+          "-stream_loop",
+          "-1",
+          "-t",
+          formatFfmpegSeconds(sourceDuration),
+          "-i",
+          cyclePath,
+          "-vn",
+          "-acodec",
+          "pcm_f32le",
+          "-ar",
+          "48000",
+          ...outputArgs,
+          "-t",
+          formatFfmpegSeconds(duration),
+          "-y",
+          outputPath,
+        ],
+        { signal, timeout: ffmpegProcessTimeout },
+      );
+      const failure = result.success
+        ? undefined
+        : ffmpegFailure(stage, result, ffmpegProcessTimeout);
+      return {
+        success: result.success,
+        outputPath,
+        durationMs: cycle.durationMs + result.durationMs,
+        error: failure?.detail,
+        failure,
+      };
+    } finally {
+      removeScratch(cycleDir);
+    }
+  }
+  const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
+  const canUseSidecar = audioSidecarUrl !== undefined && normalizedPlaybackRate === 1;
+  // Seeking right to a Matroska video keyframe can skip the audio packet spanning the cut.
+  const matroskaLead = !canUseSidecar && metadata?.hasMatroskaVideo ? MATROSKA_WARM_UP_SECONDS : 0;
+  const sourceSeek = ffmpegStart - matroskaLead;
+  const seekDropsFirstWebmOpusPacket =
+    (!audioSidecarUrl || matroskaLead > 0) &&
+    metadata?.audioCodec === "opus" &&
+    sourceSeek < LONGEST_OPUS_PACKET_SECONDS;
+  const transportClockPeriodSeconds = 2 ** 33 / 90_000;
+  const followTransportClock = metadata?.hasTransportVideo === true;
+  const inputSeek =
+    !followTransportClock &&
+    sourceSeek >= (metadata?.latestStreamLeadSeconds ?? 0) &&
+    !metadata?.misstatedByteRate &&
+    !seekDropsFirstWebmOpusPacket;
+  if (
+    !readsUrl &&
+    !audioSidecarUrl &&
+    inputSeek &&
+    normalizedPlaybackRate === 1 &&
+    !options?.padToDuration &&
+    !signal?.aborted &&
+    metadata?.audioCodec === "pcm_s16le" &&
+    metadata.sampleRate === 48_000 &&
+    (metadata.channels === 1 || metadata.channels === 2)
+  ) {
+    const startMs = Date.now();
+    const wav = await inspectPcmWavFile(srcPath);
+    if (
+      wav &&
+      (await slicePcmS16Le48kToStereoWav(
+        wav,
+        srcPath,
+        outputPath,
+        ffmpegStart,
+        sourceDuration,
+        signal,
+      ))
+    ) {
+      return { success: true, outputPath, durationMs: Date.now() - startMs };
+    }
+  }
+  const start = formatFilterNumber(ffmpegStart);
   const timestampTrim = inputSeek
     ? null
-    : `atrim=start=${start}:end=${formatFilterNumber(mediaStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
+    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0:rematrix_maxval=1`;
+  const fromSidecar = canUseSidecar && inputSeek;
+  const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : matroskaLead;
   const outputArgs = preparedAudioOutputArgs(
     metadata,
     normalizedPlaybackRate,
     duration,
-    timestampTrim,
+    [
+      timestampTrim ?? (warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : null),
+      ...(options?.padToDuration ? ["apad"] : []),
+    ]
+      .filter(Boolean)
+      .join(",") || null,
+    metadata ? `0:a:${metadata.audioStream}` : null,
+    metadata?.audioCodec === "pcm_s16le" || metadata?.audioCodec === "pcm_s16be",
   );
+  const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
 
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
-    ...urlInputArgs(srcPath),
-    ...(inputSeek ? ["-ss", String(mediaStart), "-t", String(sourceDuration)] : []),
+    ...urlInputArgs(readFrom),
+    ...(followTransportClock
+      ? ["-dts_delta_threshold", formatFfmpegSeconds(transportClockPeriodSeconds)]
+      : []),
+    ...(inputSeek
+      ? [
+          "-ss",
+          formatFfmpegSeconds(ffmpegStart - warmUp),
+          "-t",
+          formatFfmpegSeconds(sourceDuration + warmUp),
+        ]
+      : []),
     "-i",
-    srcPath,
+    readFrom,
   ];
-  args.push("-vn", "-acodec", "pcm_s16le", "-ar", "48000", ...outputArgs);
-  if (normalizedPlaybackRate !== 1) args.push("-t", String(duration));
+  args.push("-vn", "-acodec", "pcm_f32le", "-ar", "48000", ...outputArgs);
+  if (normalizedPlaybackRate !== 1 || options?.padToDuration)
+    args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
+  if (followTransportClock) {
+    args.push(
+      "-map",
+      "0:V:0",
+      "-c:v",
+      "copy",
+      "-map",
+      `0:a:${metadata.audioStream}`,
+      "-af",
+      `atrim=end=${formatFilterNumber(ffmpegStart + sourceDuration)},apad=pad_len=1`,
+      "-shortest",
+      "-f",
+      "null",
+      "-",
+    );
+  }
 
   const result = await runFfmpeg(args, { signal, timeout: ffmpegProcessTimeout });
 
@@ -724,12 +936,8 @@ async function extractAudioSegment(
       failure,
     };
   }
-  let failure = result.success ? undefined : ffmpegFailure(stage, result);
-  const probedLinkFailedToRead =
-    readsUrl && (failure?.reason === "invalid_media" || failure?.reason === "ffmpeg_failed");
-  if (failure && probedLinkFailedToRead) {
-    failure = { ...failure, reason: "download_failed", owner: "system", retryable: true };
-  }
+  const failed = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
+  const failure = failed && readsUrl ? asLinkReadFailure(failed) : failed;
   return {
     success: result.success,
     outputPath,
@@ -737,6 +945,23 @@ async function extractAudioSegment(
     error: failure?.detail,
     failure,
   };
+}
+
+function isRemoteElement(
+  element: { src: string },
+  baseDir: string,
+  compiledDir: string | undefined,
+  config?: { urlByAbsentLocalPath?: ReadonlyMap<string, string> },
+): boolean {
+  if (isHttpUrl(element.src)) return true;
+  if (!config?.urlByAbsentLocalPath?.size) return false;
+  try {
+    return config.urlByAbsentLocalPath.has(
+      resolveProjectRelativeSrc(element.src, baseDir, compiledDir),
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function generateSilence(
@@ -755,7 +980,7 @@ async function generateSilence(
     "-i",
     "anullsrc=r=48000:cl=stereo",
     "-t",
-    String(duration),
+    formatFfmpegSeconds(duration),
     "-acodec",
     "pcm_s16le",
     "-y",
@@ -780,7 +1005,9 @@ async function generateSilence(
       failure,
     };
   }
-  const failure = !result.success ? ffmpegFailure("silence", result) : undefined;
+  const failure = !result.success
+    ? ffmpegFailure("silence", result, ffmpegProcessTimeout)
+    : undefined;
   return {
     success: result.success,
     outputPath,
@@ -790,7 +1017,7 @@ async function generateSilence(
   };
 }
 
-async function mixAudioTracks(
+async function mixAudioTracksFlat(
   tracks: AudioTrack[],
   outputPath: string,
   totalDuration: number,
@@ -847,7 +1074,7 @@ async function mixAudioTracks(
   const runMix = async (ignoreAutomation: boolean, useNormalize: boolean) => {
     const inputs: string[] = [];
     tracks.forEach((track) => inputs.push("-i", track.srcPath));
-    const scriptDir = mkdtempSync(join(outputDir, ".filter-complex-"));
+    const scriptDir = createStagingDir(outputDir, ".filter-complex-");
     const scriptPath = join(scriptDir, "graph.txt");
     const fd = openSync(scriptPath, "wx", 0o600);
     try {
@@ -866,7 +1093,7 @@ async function mixAudioTracks(
       "-ar",
       "48000",
       "-t",
-      String(totalDuration),
+      formatFfmpegSeconds(totalDuration),
       "-y",
       outputPath,
     ];
@@ -879,7 +1106,7 @@ async function mixAudioTracks(
       currentArgs[currentArgs.indexOf("-filter_complex_script")] = "-/filter_complex";
       return await runFfmpeg(currentArgs, { signal, timeout: ffmpegProcessTimeout });
     } finally {
-      rmSync(scriptDir, { recursive: true, force: true });
+      removeScratch(scriptDir);
     }
   };
 
@@ -934,7 +1161,7 @@ async function mixAudioTracks(
     };
   }
   if (!result.success) {
-    const failure = ffmpegFailure("mix", result);
+    const failure = ffmpegFailure("mix", result, ffmpegProcessTimeout);
     return {
       success: false,
       outputPath,
@@ -986,7 +1213,7 @@ function groupNormalizeOptionUnsupported(stderr: string): boolean {
  * compensation at all and is preferred; the manual per-own-count fallback
  * only runs when this ffmpeg build's `amix` rejects the option.
  */
-async function mixGroupMembers(
+async function mixGroupMembersFlat(
   memberTracks: AudioTrack[],
   outputPath: string,
   totalDuration: number,
@@ -1000,10 +1227,10 @@ async function mixGroupMembers(
   const outputDir = dirname(outputPath);
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
-  const buildInputFilters = (ignoreKeyframes: boolean) =>
+  const buildInputFilters = (ignoreKeyframes: boolean, padMembers: boolean) =>
     memberTracks.map((track, i) => {
       const volumeFilter = buildVolumeExpression(track, ignoreKeyframes);
-      return buildTrackInputFilter(track, i, volumeFilter, totalDuration);
+      return buildTrackInputFilter(track, i, volumeFilter, totalDuration, padMembers);
     });
   const mixInputs = memberTracks.map((_, i) => `[a${i}]`).join("");
 
@@ -1011,9 +1238,10 @@ async function mixGroupMembers(
     useNormalize: boolean,
     ignoreKeyframes = false,
   ): Promise<RunFfmpegResult> => {
-    const inputFilters = buildInputFilters(ignoreKeyframes);
+    const inputFilters = buildInputFilters(ignoreKeyframes, !useNormalize);
+    const padUnitySumOnceToFilm = `[mixed];[mixed]apad,asetpts=N/SR/TB,atrim=0:${formatFilterNumber(totalDuration)}`;
     const mixFilter = useNormalize
-      ? `${mixInputs}amix=inputs=${memberTracks.length}:duration=longest:dropout_transition=0:normalize=0[out]`
+      ? `${mixInputs}amix=inputs=${memberTracks.length}:duration=longest:dropout_transition=0:normalize=0${padUnitySumOnceToFilm}[out]`
       : // Every member is padded and trimmed to totalDuration above, and
         // dropout_transition=0 keeps all N inputs active for that whole span.
         // amix's default normalize therefore divides by exactly N throughout;
@@ -1021,7 +1249,7 @@ async function mixGroupMembers(
         // global track count.
         `${mixInputs}amix=inputs=${memberTracks.length}:duration=longest:dropout_transition=0[mixed];[mixed]volume=${formatFilterNumber(memberTracks.length)}[out]`;
     const filterComplex = [...inputFilters, mixFilter].join(";");
-    const scriptDir = mkdtempSync(join(outputDir, ".group-filter-complex-"));
+    const scriptDir = createStagingDir(outputDir, ".group-filter-complex-");
     const scriptPath = join(scriptDir, "graph.txt");
     const fd = openSync(scriptPath, "wx", 0o600);
     try {
@@ -1050,7 +1278,7 @@ async function mixGroupMembers(
         "-ar",
         "48000",
         "-t",
-        String(totalDuration),
+        formatFfmpegSeconds(totalDuration),
         "-y",
         outputPath,
       ];
@@ -1062,7 +1290,7 @@ async function mixGroupMembers(
       currentArgs[currentArgs.indexOf("-filter_complex_script")] = "-/filter_complex";
       return await runFfmpeg(currentArgs, { signal, timeout: ffmpegProcessTimeout });
     } finally {
-      rmSync(scriptDir, { recursive: true, force: true });
+      removeScratch(scriptDir);
     }
   };
 
@@ -1089,10 +1317,139 @@ async function mixGroupMembers(
   }
 
   if (signal?.aborted || !result.success) {
-    const failure = ffmpegFailure("mix", result);
+    const failure = ffmpegFailure("mix", result, ffmpegProcessTimeout);
     return { success: false, error: failure.detail, failure };
   }
   return { success: true, degradedAutomation };
+}
+
+/** Tracks per ffmpeg graph; a larger mix is summed in stages, so there is no cap on the total. */
+export const MAX_MIX_INPUTS = 96;
+
+type GroupMixResult =
+  | { success: true; degradedAutomation?: boolean }
+  | { success: false; error: string; failure: AudioProcessingFailure };
+
+/** Unity-sum `tracks` (the group gain law) slice by slice into one float WAV, with few full-length files at once. */
+async function sumInSlices(
+  tracks: AudioTrack[],
+  scratchDir: string,
+  totalDuration: number,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+): Promise<
+  | { success: true; track: AudioTrack; degradedAutomation: boolean }
+  | Extract<GroupMixResult, { success: false }>
+> {
+  const wavTrack = (id: string, srcPath: string): AudioTrack => ({
+    id,
+    srcPath,
+    start: 0,
+    end: totalDuration,
+    mediaStart: 0,
+    duration: totalDuration,
+    volume: 1,
+  });
+  let running: AudioTrack | null = null;
+  let degradedAutomation = false;
+  for (let at = 0; at < tracks.length; at += MAX_MIX_INPUTS) {
+    const id = `sum-${at / MAX_MIX_INPUTS}`;
+    const slicePath = join(scratchDir, `${id}-slice.wav`);
+    const slice = await mixGroupMembersFlat(
+      tracks.slice(at, at + MAX_MIX_INPUTS),
+      slicePath,
+      totalDuration,
+      signal,
+      config,
+    );
+    if (!slice.success) return slice;
+    degradedAutomation ||= slice.degradedAutomation === true;
+    if (!running) {
+      running = wavTrack(id, slicePath);
+      continue;
+    }
+    const foldedPath = join(scratchDir, `${id}.wav`);
+    const folded = await mixGroupMembersFlat(
+      [running, wavTrack(`${id}-slice`, slicePath)],
+      foldedPath,
+      totalDuration,
+      signal,
+      config,
+    );
+    removeScratch(running.srcPath);
+    removeScratch(slicePath);
+    if (!folded.success) return folded;
+    running = wavTrack(id, foldedPath);
+  }
+  if (!running) throw new Error("[audioMixer] sumInSlices needs at least one track");
+  return { success: true, track: running, degradedAutomation };
+}
+
+async function mixGroupMembers(
+  memberTracks: AudioTrack[],
+  outputPath: string,
+  totalDuration: number,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+): Promise<GroupMixResult> {
+  if (memberTracks.length <= MAX_MIX_INPUTS) {
+    return mixGroupMembersFlat(memberTracks, outputPath, totalDuration, signal, config);
+  }
+  mkdirSync(dirname(outputPath), { recursive: true });
+  const scratchDir = createStagingDir(dirname(outputPath), ".mix-batches-");
+  try {
+    const summed = await sumInSlices(memberTracks, scratchDir, totalDuration, signal, config);
+    if (!summed.success) return summed;
+    renameWithRetry(summed.track.srcPath, outputPath, { copyFallback: true });
+    return { success: true, degradedAutomation: summed.degradedAutomation };
+  } finally {
+    removeScratch(scratchDir);
+  }
+}
+
+async function mixAudioTracks(
+  tracks: AudioTrack[],
+  outputPath: string,
+  totalDuration: number,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">>,
+): Promise<MixResult> {
+  if (tracks.length <= MAX_MIX_INPUTS) {
+    return mixAudioTracksFlat(tracks, outputPath, totalDuration, signal, config);
+  }
+  mkdirSync(dirname(outputPath), { recursive: true });
+  const scratchDir = createStagingDir(dirname(outputPath), ".mix-batches-");
+  try {
+    const summed = await sumInSlices(tracks, scratchDir, totalDuration, signal, config);
+    if (!summed.success) {
+      return {
+        success: false,
+        outputPath,
+        durationMs: 0,
+        tracksProcessed: 0,
+        error: summed.error,
+        failures: [summed.failure],
+      };
+    }
+    const mixed = await mixAudioTracksFlat(
+      [summed.track],
+      outputPath,
+      totalDuration,
+      signal,
+      config,
+    );
+    return mixed.success
+      ? {
+          ...mixed,
+          tracksProcessed: tracks.length,
+          error: summed.degradedAutomation
+            ? "Volume automation exceeded this ffmpeg build's expression limits; rendered at base volume"
+            : mixed.error,
+        }
+      : mixed;
+  } finally {
+    removeScratch(scratchDir);
+  }
 }
 
 /**
@@ -1108,12 +1465,15 @@ async function mixThroughFloatSum(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
     keepEncoderInputAt?: string;
+    window?: { startSeconds: number; durationSeconds: number };
   },
 ): Promise<MixResult> {
   const sumPath = join(workDir, "master-sum.wav");
+  const mixStart = Date.now();
   const sum = await mixAudioTracks(tracks, sumPath, totalDuration, signal, config);
   if (!sum.success) return { ...sum, outputPath };
 
+  const masterStart = Date.now();
   const encoderInput = masterChain
     ? (
         await applyAudioFxChain(sumPath, masterChain, join(workDir, "master-fx.wav"), {
@@ -1122,12 +1482,54 @@ async function mixThroughFloatSum(
         })
       ).path
     : sumPath;
-  const encoded = await encodeAac(encoderInput, outputPath, totalDuration, {
-    signal,
-    timeout: config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout,
-  });
+  const encodeStart = Date.now();
+  const timeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
+  const window = config?.window;
+  const deliveryInput = window ? join(workDir, "window.wav") : encoderInput;
+  if (window) {
+    const length = formatFilterNumber(window.durationSeconds);
+    const trimmed = await runFfmpeg(
+      [
+        "-i",
+        encoderInput,
+        "-af",
+        `atrim=start=${formatFilterNumber(window.startSeconds)}:duration=${length},asetpts=PTS-STARTPTS,apad,atrim=0:${length}`,
+        "-acodec",
+        "pcm_f32le",
+        "-ar",
+        "48000",
+        "-y",
+        deliveryInput,
+      ],
+      { signal, timeout },
+    );
+    if (!trimmed.success) {
+      const failure = ffmpegFailure("mix", trimmed, timeout);
+      return {
+        success: false,
+        outputPath,
+        durationMs: sum.durationMs + trimmed.durationMs,
+        tracksProcessed: 0,
+        error: failure.detail,
+        failures: [failure],
+      };
+    }
+  }
+  const encoded = await encodeAac(
+    deliveryInput,
+    outputPath,
+    window?.durationSeconds ?? totalDuration,
+    {
+      signal,
+      timeout,
+    },
+  );
   if (!encoded.success) {
-    const failure = ffmpegFailure("mix", encoded);
+    const failure = ffmpegFailure(
+      "mix",
+      encoded,
+      config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout,
+    );
     return {
       success: false,
       outputPath,
@@ -1137,8 +1539,143 @@ async function mixThroughFloatSum(
       failures: [failure],
     };
   }
-  if (config?.keepEncoderInputAt) renameSync(encoderInput, config.keepEncoderInputAt);
-  return { ...sum, outputPath, durationMs: sum.durationMs + encoded.durationMs };
+  if (config?.keepEncoderInputAt)
+    renameWithRetry(deliveryInput, config.keepEncoderInputAt, { copyFallback: true });
+  return {
+    ...sum,
+    outputPath,
+    durationMs: sum.durationMs + encoded.durationMs,
+    phaseMs: {
+      mix: masterStart - mixStart,
+      master: encodeStart - masterStart,
+      encode: Date.now() - encodeStart,
+    },
+  };
+}
+
+interface AudioGroupMeta {
+  fxChain?: string;
+  automation?: string;
+  volume: number;
+}
+
+type GroupBusOutcome =
+  | { track: AudioTrack; degradedAutomation: boolean }
+  | { failure: AudioProcessingFailure };
+
+async function renderAudioGroupBus(
+  groupId: string,
+  groupIndex: number,
+  memberTracks: AudioTrack[],
+  meta: AudioGroupMeta,
+  workDir: string,
+  totalDuration: number,
+  effectiveSignal: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+): Promise<GroupBusOutcome> {
+  if (effectiveSignal.aborted) {
+    return {
+      failure: {
+        stage: "cancelled",
+        reason: "cancelled",
+        owner: "user",
+        retryable: false,
+        elementId: groupId,
+        detail: boundedDetail(`Cancelled audio group ${groupId}`),
+      },
+    };
+  }
+  const pathId = safePathSegment(groupId, groupIndex);
+  const groupWavPath = join(workDir, `group-${pathId}.wav`);
+  try {
+    const subMix = await mixGroupMembers(
+      memberTracks,
+      groupWavPath,
+      totalDuration,
+      effectiveSignal,
+      config,
+    );
+    if (!subMix.success) {
+      return {
+        failure: {
+          ...subMix.failure,
+          elementId: groupId,
+          detail: boundedDetail(
+            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+          ),
+        },
+      };
+    }
+
+    const parsedChain = meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined;
+    const automation = meta.automation
+      ? resolveAutomation(parseAutomation(meta.automation), parsedChain)
+      : null;
+    const laneKeyframes = automation
+      ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
+      : null;
+    const envelope =
+      laneKeyframes && laneKeyframes.length > 0
+        ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
+        : null;
+
+    let groupSrcPath = groupWavPath;
+    let bakedEnvelope = false;
+    if (parsedChain) {
+      const fxResult = await applyAudioFxChain(
+        groupSrcPath,
+        parsedChain,
+        join(workDir, `group-${pathId}-fx.wav`),
+        {
+          trackId: groupId,
+          signal: effectiveSignal,
+          ...effectAutomation(automation),
+          ...(envelope ? { envelope } : {}),
+        },
+      );
+      groupSrcPath = fxResult.path;
+      bakedEnvelope = fxResult.envelopeBaked;
+    }
+    if (envelope && !bakedEnvelope) {
+      bakedEnvelope = applyVolumeEnvelopeToWav(
+        groupSrcPath,
+        envelope.keyframes,
+        envelope.trackStart,
+        envelope.baseVolume,
+      );
+    }
+
+    return {
+      degradedAutomation: subMix.degradedAutomation === true,
+      track: {
+        id: groupId,
+        srcPath: groupSrcPath,
+        start: 0,
+        end: totalDuration,
+        mediaStart: 0,
+        duration: totalDuration,
+        volume: bakedEnvelope ? 1.0 : meta.volume,
+        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof AudioFxRenderError) throw err;
+    const isChainError = err instanceof AudioFxChainError;
+    return {
+      failure: {
+        stage: "mix",
+        reason: "internal",
+        owner: isChainError ? "user" : "system",
+        retryable: !isChainError,
+        elementId: groupId,
+        detail: boundedDetail(
+          `Audio processing failed for group ${groupId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        ),
+      },
+    };
+  }
 }
 
 export async function processCompositionAudio(
@@ -1152,7 +1689,12 @@ export async function processCompositionAudio(
     /** Serialised master bus chain, from `parseMasterFxChain`. */
     masterFxChain?: string;
     urlByAbsentLocalPath?: ReadonlyMap<string, string>;
+    audioSidecarUrlByLocalPath?: ReadonlyMap<string, string>;
     keepEncoderInputAt?: string;
+    /** Folders a local source must be in; one outside them, or private there, is never opened. Unset allows any folder. */
+    assetRoots?: readonly string[];
+    /** Deliver only this part of the mix; the whole film is mixed first so effect tails cross into it. */
+    window?: { startSeconds: number; durationSeconds: number };
   },
   compiledDir?: string,
 ): Promise<MixResult> {
@@ -1190,276 +1732,282 @@ export async function processCompositionAudio(
   }
 
   await Promise.all(
-    elements.map(async (element, index) => {
-      if (effectiveSignal.aborted) {
-        failures.push({
-          stage: "cancelled",
-          reason: "cancelled",
-          owner: "user",
-          retryable: false,
-          elementId: element.id,
-          detail: boundedDetail(`Cancelled audio element ${element.id}`),
-        });
-        return;
-      }
-      try {
-        let srcPath = element.src;
-        let readInPlace = false;
-        if (!isHttpUrl(srcPath)) {
-          // Same browser-URL path semantics as videos.
-          srcPath = resolveProjectRelativeSrc(element.src, baseDir, compiledDir);
-          const remoteUrl = config?.urlByAbsentLocalPath?.get(srcPath);
-          if (remoteUrl) {
-            srcPath = remoteUrl;
-            readInPlace = true;
-          }
-        }
-
-        if (isHttpUrl(srcPath) && !readInPlace) {
-          try {
-            srcPath = await downloadToTemp(
-              srcPath,
-              workDir,
-              undefined,
-              effectiveSignal,
-              undefined,
-              {
-                onTelemetry: writeUrlDownloadTelemetry,
-              },
-            );
-          } catch (err: unknown) {
-            failures.push(downloadFailure(err, element.id));
-            return;
-          }
-        }
-
-        if (!readInPlace && !existsSync(srcPath)) {
+    elements.map((element, index) =>
+      (isRemoteElement(element, baseDir, compiledDir, config)
+        ? inRemotePrepareSlot
+        : inPrepareSlot)(async () => {
+        if (effectiveSignal.aborted) {
           failures.push({
-            stage: "source",
-            reason: "source_not_found",
+            stage: "cancelled",
+            reason: "cancelled",
             owner: "user",
             retryable: false,
             elementId: element.id,
-            detail: boundedDetail(missingSourceMessage(element.id, element.src, baseDir, srcPath)),
+            detail: boundedDetail(`Cancelled audio element ${element.id}`),
           });
           return;
         }
-
-        // STUDIO-5433: an audio src that resolved to a text document (an
-        // unresolved nested-composition preview URL, or a 403/404 body served
-        // with a 200) never reaches the probe below when the element carries an
-        // authored duration or `loop`. It then fails inside ffmpeg as
-        // `prepare/ffmpeg_failed` with owner "system" — an authoring bug paged
-        // as a platform fault, after every frame has already been captured.
-        if (await isNotMediaPayload(srcPath)) {
-          failures.push({
-            stage: "source",
-            reason: "invalid_media",
-            owner: "user",
-            retryable: false,
-            elementId: element.id,
-            detail: boundedDetail(
-              `Audio element ${element.id} source is a text document (HTML/XML/JSON), not media`,
-            ),
-          });
-          return;
-        }
-
-        // Fallback: if no duration was specified, probe the actual file
-        if (element.end - element.start <= 0) {
-          let metadata;
-          try {
-            metadata = await extractAudioMetadata(
-              srcPath,
-              readInPlace ? { signal: effectiveSignal } : undefined,
-            );
-          } catch (err: unknown) {
-            failures.push(
-              probeFailure(err instanceof Error ? err.message : String(err), element.id),
-            );
-            return;
-          }
-          const effectiveDuration = timeAtSourceTime(
-            normalizeRateSpec(element.playbackRate),
-            metadata.durationSeconds - element.mediaStart,
-          );
-          element.end =
-            element.start + (effectiveDuration > 0 ? effectiveDuration : metadata.durationSeconds);
-        }
-
-        let audioSrcPath = srcPath;
-        if (element.type === "video") {
-          const extractedPath = join(workDir, `${element.id}-extracted.wav`);
-          const extractResult = await extractAudioSegment(
-            srcPath,
-            extractedPath,
-            "extract",
-            element.mediaStart,
-            element.end - element.start,
-            element.playbackRate,
-            effectiveSignal,
-            config,
-          );
-          if (!extractResult.success) {
-            failures.push(
-              extractResult.failure
-                ? { ...extractResult.failure, elementId: element.id }
-                : {
-                    stage: "extract",
-                    reason: "ffmpeg_failed",
-                    owner: "system",
-                    retryable: false,
-                    elementId: element.id,
-                    detail: boundedDetail(`Audio extract failed for element ${element.id}`),
-                  },
-            );
-            return;
-          }
-          audioSrcPath = extractedPath;
-        } else {
-          const trimmedPath = join(workDir, `${element.id}-trimmed.wav`);
-          const prepResult = await extractAudioSegment(
-            srcPath,
-            trimmedPath,
-            "prepare",
-            element.mediaStart,
-            element.end - element.start,
-            element.playbackRate,
-            effectiveSignal,
-            config,
-          );
-          if (!prepResult.success) {
-            failures.push(
-              prepResult.failure
-                ? { ...prepResult.failure, elementId: element.id }
-                : {
-                    stage: "prepare",
-                    reason: "ffmpeg_failed",
-                    owner: "system",
-                    retryable: false,
-                    elementId: element.id,
-                    detail: boundedDetail(`Audio prepare failed for element ${element.id}`),
-                  },
-            );
-            return;
-          }
-          audioSrcPath = trimmedPath;
-        }
-
-        // Apply the track's FX chain to the dry, trimmed audio, before volume
-        // automation is baked in: effects should see the raw signal, and the
-        // envelope belongs on their output. A missing or broken chain is fatal
-        // for the whole mix rather than a per-track warning — quietly rendering
-        // the dry signal ships a mix that sounds plausible and is wrong.
-        const chain = element.fxChain ? parseAudioFxChain(element.fxChain) : undefined;
-        const automation = element.automation
-          ? resolveAutomation(parseAutomation(element.automation), chain)
-          : null;
-
-        // Computed before the chain runs, not after: the FX pass bakes the
-        // envelope into its float output so the duck lands before the ±1 clamp
-        // in writeWav, instead of after it.
-        //
-        // A volume lane supersedes keyframes probed from the timeline: the two
-        // would fight, and the lane is the explicit one. `lint` warns when a
-        // track carries both.
-        //
-        // With clip gain ahead of the chain, the lane carries its share of the capped product.
-        const gainBeforeFx = chain !== undefined && enabledAudioFxNodes(chain).length > 0;
-        const laneKeyframes = automation
-          ? volumeLaneKeyframes(
-              automation,
-              element.start,
-              element.end - element.start,
-              element.volume ?? 1,
-              gainBeforeFx,
-            )
-          : null;
-        const tweened = !laneKeyframes && (element.volumeKeyframes?.length ?? 0) > 0;
-        const envelopeKeyframes = laneKeyframes ?? element.volumeKeyframes;
-        const envelope =
-          envelopeKeyframes && envelopeKeyframes.length > 0
-            ? {
-                keyframes: envelopeKeyframes,
-                trackStart: element.start,
-                baseVolume: element.volume ?? 1.0,
+        try {
+          let srcPath = element.src;
+          let readInPlace = false;
+          let audioSidecarUrl: string | undefined;
+          if (!isHttpUrl(srcPath)) {
+            // Same browser-URL path semantics as videos.
+            srcPath = resolveProjectRelativeSrc(element.src, baseDir, compiledDir);
+            const remoteUrl = config?.urlByAbsentLocalPath?.get(srcPath);
+            if (remoteUrl) {
+              audioSidecarUrl = config?.audioSidecarUrlByLocalPath?.get(srcPath);
+              srcPath = remoteUrl;
+              readInPlace = true;
+            } else {
+              const refusal = config?.assetRoots
+                ? assetRootsRefusal(srcPath, config.assetRoots)
+                : null;
+              if (refusal) {
+                failures.push({
+                  stage: "source",
+                  reason: "source_not_found",
+                  owner: "user",
+                  retryable: false,
+                  elementId: element.id,
+                  detail: boundedDetail(`Audio element ${element.id} source is ${refusal}`),
+                });
+                return;
               }
+            }
+          }
+
+          if (isHttpUrl(srcPath) && !readInPlace) {
+            try {
+              srcPath = await downloadToTemp(
+                srcPath,
+                workDir,
+                undefined,
+                effectiveSignal,
+                undefined,
+                {
+                  onTelemetry: writeUrlDownloadTelemetry,
+                },
+              );
+            } catch (err: unknown) {
+              failures.push(downloadFailure(err, element.id));
+              return;
+            }
+          }
+
+          if (!readInPlace && !existsSync(srcPath)) {
+            failures.push({
+              stage: "source",
+              reason: "source_not_found",
+              owner: "user",
+              retryable: false,
+              elementId: element.id,
+              detail: boundedDetail(
+                missingSourceMessage(element.id, element.src, baseDir, srcPath),
+              ),
+            });
+            return;
+          }
+
+          // A src that resolved to a text document is an authoring error, not an ffmpeg failure.
+          if (await isNotMediaPayload(srcPath)) {
+            failures.push({
+              stage: "source",
+              reason: "invalid_media",
+              owner: "user",
+              retryable: false,
+              elementId: element.id,
+              detail: boundedDetail(
+                `Audio element ${element.id} source is a text document (HTML/XML/JSON), not media`,
+              ),
+            });
+            return;
+          }
+
+          // Fallback: if no duration was specified, probe the actual file
+          if (element.end - element.start <= 0) {
+            console.warn(
+              terminalText(
+                `[audioMixer] ${element.id} has no data-duration or data-end; its length is unknown, so it plays to the end of its source`,
+              ),
+            );
+            let metadata;
+            try {
+              metadata = await extractAudioMetadata(srcPath, { signal: effectiveSignal });
+            } catch (err: unknown) {
+              failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
+              return;
+            }
+            const effectiveDuration = timeAtSourceTime(
+              normalizeRateSpec(element.playbackRate),
+              metadata.durationSeconds - element.mediaStart,
+            );
+            element.end =
+              element.start +
+              (effectiveDuration > 0 ? effectiveDuration : metadata.durationSeconds);
+          }
+
+          let audioSrcPath = srcPath;
+          if (element.type === "video") {
+            const extractedPath = join(workDir, `${mediaIdPathSegment(element.id)}-extracted.wav`);
+            const extractResult = await extractAudioSegment(
+              srcPath,
+              extractedPath,
+              "extract",
+              element.mediaStart,
+              element.end - element.start,
+              element.playbackRate,
+              effectiveSignal,
+              config,
+              audioSidecarUrl,
+              { loop: element.loop },
+            );
+            if (!extractResult.success) {
+              failures.push(
+                extractResult.failure
+                  ? { ...extractResult.failure, elementId: element.id }
+                  : {
+                      stage: "extract",
+                      reason: "ffmpeg_failed",
+                      owner: "system",
+                      retryable: true,
+                      elementId: element.id,
+                      detail: boundedDetail(`Audio extract failed for element ${element.id}`),
+                    },
+              );
+              return;
+            }
+            audioSrcPath = extractedPath;
+          } else {
+            const trimmedPath = join(workDir, `${mediaIdPathSegment(element.id)}-trimmed.wav`);
+            const prepResult = await extractAudioSegment(
+              srcPath,
+              trimmedPath,
+              "prepare",
+              element.mediaStart,
+              element.end - element.start,
+              element.playbackRate,
+              effectiveSignal,
+              config,
+              undefined,
+              { loop: element.loop },
+            );
+            if (!prepResult.success) {
+              failures.push(
+                prepResult.failure
+                  ? { ...prepResult.failure, elementId: element.id }
+                  : {
+                      stage: "prepare",
+                      reason: "ffmpeg_failed",
+                      owner: "system",
+                      retryable: true,
+                      elementId: element.id,
+                      detail: boundedDetail(`Audio prepare failed for element ${element.id}`),
+                    },
+              );
+              return;
+            }
+            audioSrcPath = trimmedPath;
+          }
+
+          // The FX chain runs on the dry trimmed audio, before the envelope. A broken chain fails the mix.
+          const chain = element.fxChain ? parseAudioFxChain(element.fxChain) : undefined;
+          const automation = element.automation
+            ? resolveAutomation(parseAutomation(element.automation), chain)
             : null;
 
-        let bakedEnvelope = false;
-        let tailSeconds = 0;
-        if (chain) {
-          // The chain is serialised into the attribute, the same way colour
-          // grading carries its config, so there is no side-car file to find,
-          // resolve or lose.
-          // The rendered WAV is longer than the input by exactly this much, so
-          // the mix has to be told to let it through.
-          tailSeconds = chainTailSeconds(chain, automation ?? undefined);
-          const fxResult = await applyAudioFxChain(
-            audioSrcPath,
-            chain,
-            join(workDir, `${element.id}-fx.wav`),
-            {
-              trackId: element.id,
-              signal: effectiveSignal,
-              ...(automation ? { automation } : {}),
-              ...(envelope ? { envelope } : {}),
-              ...(gainBeforeFx ? { inputGain: clipGain(element.volume ?? 1, tweened) } : {}),
-            },
-          );
-          audioSrcPath = fxResult.path;
-          bakedEnvelope = fxResult.envelopeBaked;
-        }
+          // Computed before the chain so the FX pass bakes the envelope in ahead of the ±1 clamp.
+          // A volume lane supersedes probed keyframes. With clip gain ahead of the chain, the lane
+          // carries its share of the capped product.
+          const gainBeforeFx = chain !== undefined && enabledAudioFxNodes(chain).length > 0;
+          const laneKeyframes = automation
+            ? volumeLaneKeyframes(
+                automation,
+                element.start,
+                element.end - element.start,
+                element.volume ?? 1,
+                gainBeforeFx,
+              )
+            : null;
+          const tweened = !laneKeyframes && (element.volumeKeyframes?.length ?? 0) > 0;
+          const envelopeKeyframes = laneKeyframes ?? element.volumeKeyframes;
+          const envelope =
+            envelopeKeyframes && envelopeKeyframes.length > 0
+              ? {
+                  keyframes: envelopeKeyframes,
+                  trackStart: element.start,
+                  baseVolume: element.volume ?? 1.0,
+                }
+              : null;
 
-        // Primary volume-automation path for a track the FX pass did not bake:
-        // multiply the envelope into the PCM samples (sample-accurate, no
-        // keyframe ceiling). If the WAV isn't the expected 16-bit PCM, fall
-        // back to the ffmpeg expression path by leaving the keyframes on the
-        // track for buildVolumeExpression to handle.
-        if (envelope && !bakedEnvelope) {
-          bakedEnvelope = applyVolumeEnvelopeToWav(
-            audioSrcPath,
-            envelope.keyframes,
-            envelope.trackStart,
-            envelope.baseVolume,
-          );
-        }
-        const track: AudioTrack = {
-          id: element.id,
-          srcPath: audioSrcPath,
-          start: element.start,
-          end: element.end,
-          mediaStart: element.mediaStart,
-          duration: element.end - element.start,
-          // Gain is already in the samples when baked, so mix at unity.
-          volume: bakedEnvelope || (gainBeforeFx && !tweened) ? 1.0 : (element.volume ?? 1.0),
-          volumeKeyframes: bakedEnvelope ? undefined : (envelopeKeyframes ?? undefined),
-          ...(element.fadeIn ? { fadeIn: element.fadeIn } : {}),
-          ...(element.fadeOut ? { fadeOut: element.fadeOut } : {}),
-          ...(tailSeconds > 0 ? { tailSeconds } : {}),
-        };
+          let bakedEnvelope = false;
+          let tailSeconds = 0;
+          if (chain) {
+            // The rendered WAV is longer than the input by the chain's tail; the mix lets it through.
+            tailSeconds = chainTailSeconds(chain, automation ?? undefined);
+            const fxResult = await applyAudioFxChain(
+              audioSrcPath,
+              chain,
+              join(workDir, `${mediaIdPathSegment(element.id)}-fx.wav`),
+              {
+                trackId: element.id,
+                signal: effectiveSignal,
+                ...effectAutomation(automation),
+                ...(envelope ? { envelope } : {}),
+                ...(gainBeforeFx ? { inputGain: clipGain(element.volume ?? 1, tweened) } : {}),
+              },
+            );
+            audioSrcPath = fxResult.path;
+            bakedEnvelope = fxResult.envelopeBaked;
+          }
 
-        preparedTracks[index] = track;
-      } catch (err: unknown) {
-        // An FX failure is fatal for the whole mix. Every other failure mode
-        // degrades gracefully — the track drops and siblings continue — but
-        // substituting the dry signal for a processed one ships a render that
-        // sounds plausible and is not what was authored.
-        if (err instanceof AudioFxRenderError) throw err;
-        failures.push({
-          stage: "internal",
-          reason: "internal",
-          owner: "system",
-          retryable: false,
-          elementId: element.id,
-          detail: boundedDetail(
-            `Audio processing failed for element ${element.id}: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          ),
-        });
-      }
-    }),
+          // Bake the envelope into PCM; an unsupported WAV falls back to the ffmpeg expression.
+          if (envelope && !bakedEnvelope) {
+            bakedEnvelope = applyVolumeEnvelopeToWav(
+              audioSrcPath,
+              envelope.keyframes,
+              envelope.trackStart,
+              envelope.baseVolume,
+            );
+          }
+          const track: AudioTrack = {
+            id: element.id,
+            srcPath: audioSrcPath,
+            start: element.start,
+            end: element.end,
+            mediaStart: element.mediaStart,
+            duration: element.end - element.start,
+            // Gain is already in the samples when baked, so mix at unity.
+            volume: bakedEnvelope || (gainBeforeFx && !tweened) ? 1.0 : (element.volume ?? 1.0),
+            volumeKeyframes: bakedEnvelope ? undefined : (envelopeKeyframes ?? undefined),
+            ...(element.fadeIn ? { fadeIn: element.fadeIn } : {}),
+            ...(element.fadeOut ? { fadeOut: element.fadeOut } : {}),
+            ...(tailSeconds > 0 ? { tailSeconds } : {}),
+          };
+
+          preparedTracks[index] = track;
+        } catch (err: unknown) {
+          // An FX failure is fatal for the whole mix. Every other failure mode
+          // degrades gracefully — the track drops and siblings continue — but
+          // substituting the dry signal for a processed one ships a render that
+          // sounds plausible and is not what was authored.
+          if (err instanceof AudioFxRenderError) throw err;
+          const isChainError = err instanceof AudioFxChainError;
+          failures.push({
+            stage: "internal",
+            reason: "internal",
+            owner: isChainError ? "user" : "system",
+            retryable: !isChainError,
+            elementId: element.id,
+            detail: boundedDetail(
+              `Audio processing failed for element ${element.id}: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            ),
+          });
+        }
+      }, effectiveSignal),
+    ),
   ).catch((err: unknown) => {
     // Promise.all rejected on the first fatal failure without waiting for its
     // siblings; abort them so their ffmpeg stops before workDir disappears.
@@ -1517,6 +2065,7 @@ export async function processCompositionAudio(
       failures,
     };
   };
+  const prepareMs = Date.now() - startMs;
   if (failures.length > 0) return bail();
 
   // Parsed before any group is mixed, so a malformed master chain fails fast and
@@ -1541,129 +2090,56 @@ export async function processCompositionAudio(
     }
   }
 
-  // Sub-mix each group into one processed bus (design doc §1.3), then fold it
-  // into the flat track list as a single AudioTrack — everything downstream
-  // (the final mixAudioTracks call) never has to know groups exist. Group
-  // clock is composition time (offset 0): a group has no `data-start` of its
-  // own, and members are already delayed to their composition positions
-  // inside the sub-mix, so the group WAV's t=0 IS composition time.
+  // Sub-mix independent groups concurrently, then fold them into `tracks` in authored order so
+  // FFmpeg's floating-point sum stays bit-exact with sequential mixing.
   const groupsDegradedAutomation: string[] = [];
+  const groupWork: Array<{
+    groupId: string;
+    groupIndex: number;
+    memberTracks: AudioTrack[];
+    meta: AudioGroupMeta;
+  }> = [];
   let groupIndex = -1;
   for (const [groupId, memberTracks] of groupTracks) {
     groupIndex += 1;
     const meta = groupMeta.get(groupId);
     if (!meta) continue;
-    const pathId = safePathSegment(groupId, groupIndex);
-    const groupWavPath = join(workDir, `group-${pathId}.wav`);
-    // Same contract the per-element loop above gives: a malformed `data-fx-chain`
-    // or `data-automation` on a BUS threw straight out of processCompositionAudio,
-    // bypassing the MixResult/failures[] shape the caller handles and skipping
-    // `bail()`, so the temp dir leaked too. An AudioFxRenderError stays fatal
-    // for the same reason it is fatal per element: shipping the dry signal in
-    // place of a processed one sounds plausible and is not what was authored.
-    try {
-      const subMix = await mixGroupMembers(
-        memberTracks,
-        groupWavPath,
-        totalDuration,
-        effectiveSignal,
-        config,
-      );
-      if (!subMix.success) {
-        failures.push({
-          ...subMix.failure,
-          elementId: groupId,
-          detail: boundedDetail(
-            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+    groupWork.push({ groupId, groupIndex, memberTracks, meta });
+  }
+  const groupOutcomes = await Promise.all(
+    groupWork.map((item) =>
+      inPrepareSlot(
+        () =>
+          renderAudioGroupBus(
+            item.groupId,
+            item.groupIndex,
+            item.memberTracks,
+            item.meta,
+            workDir,
+            totalDuration,
+            effectiveSignal,
+            config,
           ),
-        });
-        continue;
-      }
-      if (subMix.degradedAutomation) groupsDegradedAutomation.push(groupId);
-
-      // Composition-time automation (offset 0, duration totalDuration) — same
-      // resolve/lane/bake path a member uses, just anchored at the group clock
-      // instead of a clip's own start.
-      const automation = meta.automation
-        ? resolveAutomation(
-            parseAutomation(meta.automation),
-            meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined,
-          )
-        : null;
-      const laneKeyframes = automation
-        ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
-        : null;
-      const envelope =
-        laneKeyframes && laneKeyframes.length > 0
-          ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
-          : null;
-
-      let groupSrcPath = groupWavPath;
-      let bakedEnvelope = false;
-      if (meta.fxChain) {
-        const chain = parseAudioFxChain(meta.fxChain);
-        const fxResult = await applyAudioFxChain(
-          groupSrcPath,
-          chain,
-          join(workDir, `group-${pathId}-fx.wav`),
-          {
-            trackId: groupId,
-            signal: effectiveSignal,
-            ...(automation ? { automation } : {}),
-            ...(envelope ? { envelope } : {}),
-          },
-        );
-        groupSrcPath = fxResult.path;
-        bakedEnvelope = fxResult.envelopeBaked;
-      }
-      if (envelope && !bakedEnvelope) {
-        bakedEnvelope = applyVolumeEnvelopeToWav(
-          groupSrcPath,
-          envelope.keyframes,
-          envelope.trackStart,
-          envelope.baseVolume,
-        );
-      }
-
-      // `end` is already the render's totalDuration, so the outer mix's own
-      // atrim-to-totalDuration clips this track exactly the same way it would
-      // an ungrouped one whose clip ran to the end of the render — a group's FX
-      // tail gets the same "never past the end of the video" treatment member
-      // tails get, for free, with no separate tailSeconds bookkeeping needed.
-      tracks.push({
-        id: groupId,
-        srcPath: groupSrcPath,
-        start: 0,
-        end: totalDuration,
-        mediaStart: 0,
-        duration: totalDuration,
-        volume: bakedEnvelope ? 1.0 : meta.volume,
-        // Same fallback an ungrouped track gets: when the envelope could not be
-        // baked into the samples, hand the keyframes to the outer mix's volume
-        // expression instead of dropping the group's automation on the floor.
-        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
-      });
-    } catch (err: unknown) {
-      if (err instanceof AudioFxRenderError) {
-        removeWorkDir();
-        throw err;
-      }
-      failures.push({
-        stage: "mix",
-        reason: "internal",
-        owner: "system",
-        retryable: false,
-        elementId: groupId,
-        detail: boundedDetail(
-          `Audio processing failed for group ${groupId}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        ),
-      });
+        effectiveSignal,
+      ),
+    ),
+  ).catch((err: unknown) => {
+    internalController.abort();
+    removeWorkDir();
+    throw err;
+  });
+  for (let idx = 0; idx < groupWork.length; idx += 1) {
+    const outcome = groupOutcomes[idx]!;
+    if ("failure" in outcome) {
+      failures.push(outcome.failure);
+      continue;
     }
+    if (outcome.degradedAutomation) groupsDegradedAutomation.push(groupWork[idx]!.groupId);
+    tracks.push(outcome.track);
   }
   if (failures.length > 0) return bail();
 
+  const groupsMs = Date.now() - startMs - prepareMs;
   let mixResult: MixResult;
   try {
     mixResult =
@@ -1693,6 +2169,7 @@ export async function processCompositionAudio(
   return {
     ...mixResult,
     durationMs: Date.now() - startMs,
+    phaseMs: { prepare: prepareMs, groups: groupsMs, ...mixResult.phaseMs },
     // Both, when both degraded. `mixResult.error ?? degradedNote` reported only
     // the outer mix and dropped the one that names which GROUPS lost their
     // members' automation — two different losses, and the operator needs to

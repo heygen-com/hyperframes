@@ -5,9 +5,25 @@ export * from "./ui";
 export { EditorShell } from "./components/EditorShell";
 export type { EditorShellProps } from "./components/EditorShell";
 export { NLEPreview } from "./components/nle/NLEPreview";
-export { DEFAULT_SHORTCUT_SECTIONS } from "./player/components/studioShortcuts";
+export { primeFrameToken } from "./player/lib/frameToken";
+export {
+  DEFAULT_SHORTCUT_SECTIONS,
+  DEFAULT_STUDIO_KEYS,
+  buildShortcutSections,
+  getStudioKeys,
+  setStudioKeys,
+  studioKeyClash,
+  useStudioKeys,
+} from "./player/components/studioShortcuts";
+export { formatCombo, matchCombo, parseCombo } from "@hyperframes/core/key-combo";
+export type { Combo } from "@hyperframes/core/key-combo";
+export type { StudioKeyAction, StudioKeys } from "./player/components/studioShortcuts";
 export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
+export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
+export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export { setPreviewPageAwaited, type PreviewPageAwaited } from "./player/hooks/shadowPagePhase";
+export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
 export type { ShortcutHint, ShortcutSection } from "./player/components/studioShortcuts";
@@ -33,7 +49,79 @@ export {
   liveTime,
   formatTime,
 } from "./player";
+export {
+  buildTimelineElementsFromClips,
+  clipTreeParentMap,
+  collectSubCompositionDomChildren,
+  syncManifestTimeline,
+} from "./player/hooks/timelineSyncHydration";
+export type { ClipManifestClip } from "./player/lib/playbackTypes";
+export type { DomClipChild } from "./player/store/playerStore";
 export { usePreviewIframeStore } from "./player/store/previewIframeStore";
+export {
+  frameStyleValue,
+  previewAuthoredStyles,
+  previewComputedStylesOfEvery,
+  readPreviewDocumentCopy,
+  previewEditingClient,
+  previewFontFaces,
+  previewFrameOpaque,
+} from "./player/lib/previewChannel";
+export {
+  describePreviewElements,
+  previewAncestors,
+  previewElementsAtPoint,
+  previewGeometry,
+  previewLayers,
+  previewPointerTargets,
+  watchPreviewPointer,
+  queryPreviewElements,
+  type PreviewElement,
+  type PreviewElementEdit,
+  type PreviewElementHit,
+} from "./player/lib/previewElements";
+export {
+  MAX_STAGE_CLIP_KEYS,
+  MAX_STAGE_ITEMS,
+  measurePreviewStage,
+  type MeasurePreviewStageOptions,
+  type StageMeasuredItem,
+  type StageMeasureResult,
+  type StageTextStart,
+} from "./player/lib/previewStageMeasure";
+export {
+  capturePreviewGhosts,
+  holdPreviewStage,
+  onPreviewStageActReady,
+  onPreviewStageInput,
+  previewStageDrawer,
+  readyPreviewStage,
+  restorePreviewStage,
+  STAGE_ACT_TIMEOUT_MS,
+  type StageActDraw,
+  type StageActGhost,
+  type StageActHeld,
+  type StageActHold,
+  type StageActTarget,
+  type StageInputEvent,
+} from "./player/lib/previewStageAct";
+export {
+  editSealedSelection,
+  findPreviewElementForSelection,
+  findPreviewElementForTimelineElement,
+  readable,
+  resolveFoundSelection,
+  standInFor,
+  standInHandle,
+  type PreviewSelectionOptions,
+} from "./components/editor/previewSelection";
+export { PREVIEW_QUALITY_LEVELS, type PreviewQuality } from "@hyperframes/core/preview-quality";
+export type {
+  PlaybackHealth,
+  PreviewCopies,
+  PreviewFacts,
+  PreviewQualityChosenBy,
+} from "./player/store/previewQualitySlice";
 export {
   openAudioGainDialog,
   useAudioGainDialogStore,
@@ -80,6 +168,7 @@ export { ImageThumbnail } from "./player/components/ImageThumbnail";
 export type { ImageThumbnailProps } from "./player/components/ImageThumbnail";
 export { useRenderClipContent } from "./hooks/useRenderClipContent";
 export { useThumbnailStill } from "./hooks/useThumbnailStill";
+export { fetchParsedAnimations, getAnimationsForElement } from "./hooks/useGsapTweenCache";
 export type { ThumbnailStill, UseThumbnailStillOptions } from "./hooks/useThumbnailStill";
 export type { UseRenderClipContentOptions } from "./hooks/useRenderClipContent";
 export type { ThumbnailPriority } from "./player/lib/thumbnailScheduler";
@@ -143,8 +232,8 @@ export { useElementPicker } from "./hooks/useElementPicker";
 export type { PickedElement } from "./hooks/useElementPicker";
 
 // Utilities
-export { resolveSourceFile, applyPatch } from "./utils/sourcePatcher";
-export type { PatchOperation } from "./utils/sourcePatcher";
+export { resolveSourceFile, applyPatch, applyPatchByTarget } from "./utils/sourcePatcher";
+export type { PatchOperation, PatchTarget } from "./utils/sourcePatcher";
 export { parseStyleString, mergeStyleIntoTag, findElementBlock } from "./utils/htmlEditor";
 
 // Timeline editing: Studio's own hand-edit path, undo/redo, the
@@ -157,11 +246,21 @@ export type {
   TimelineZIndexReorderCommit,
   UseTimelineEditingOptions,
 } from "./hooks/useTimelineEditingTypes";
-// A host's own waitForPendingDomEditSaves must also call this, or undo/redo
-// can race a write still in flight (see useTrackPendingTimelineEdit.ts).
-export { flushStudioPendingEdits } from "./utils/studioPendingEdits";
+export type { RecordEditInput } from "./utils/studioFileHistory";
+// Only openTrackedStudioEdit starts older debounced saves. Neither opener waits.
+// Before ordered edits, await a clean flushStudioPendingEdits; before undo/redo, one with onlyCurrent.
+export {
+  flushStudioPendingEdits,
+  inStudioEdit,
+  openStudioEdit,
+  openTrackedStudioEdit,
+} from "./utils/studioPendingEdits";
+export type { StudioEditIds } from "./utils/studioPendingEdits";
+export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
+export { setStudioTextEditAway } from "./hooks/textEditAway";
+export type { StudioTextEditAway } from "./hooks/textEditAway";
 export type { StudioPendingEditsDrainResult } from "./utils/studioPendingEdits";
 export type {
   CanEditTimelineElement,
@@ -177,7 +276,11 @@ export { useProjectFileWriter } from "./hooks/useProjectFileWriter";
 export type { UseProjectFileWriterOptions } from "./hooks/useProjectFileWriter";
 // A host's writeProjectFile throws this on a 409; catch it to know when
 // to show ExternalFileConflictBanner.
-export { StudioFileConflictError } from "./utils/studioSaveDiagnostics";
+export {
+  StudioFileConflictError,
+  type StudioSaveErrorKey,
+  type StudioToastFailure,
+} from "./utils/studioSaveDiagnostics";
 export { ExternalFileConflictBanner } from "./components/ExternalFileConflictBanner";
 export type {
   ExternalFileChangeCoordinatorHandle,
@@ -188,6 +291,11 @@ export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
 export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
+export {
+  getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
+  type TimelineEditCapabilities,
+} from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";
 export type { TimelineToolbarProps } from "./components/TimelineToolbar";
 export { TimelineHistoryButtons } from "./components/TimelineHistoryButtons";
@@ -203,6 +311,7 @@ export { useDomEditSession } from "./hooks/useDomEditSession";
 export type { UseDomEditSessionParams } from "./hooks/useDomEditSession";
 export { useLivePreviewIframe } from "./hooks/useLivePreviewIframe";
 export { announcePreviewDocumentLoaded } from "./player/sceneSwap";
+export { shownPreviewFrame } from "./player/lib/previewChannel";
 export type { PreviewPromotion } from "./player/sceneSwap";
 export { usePreviewPersistence } from "./hooks/usePreviewPersistence";
 export type { UsePreviewPersistenceParams } from "./hooks/usePreviewPersistence";
@@ -264,7 +373,12 @@ export { useMarqueeGestures } from "./components/editor/marqueeCommit";
 export type { MarqueeGestures, MarqueeGesturesDeps } from "./components/editor/marqueeCommit";
 export { MarqueeOverlay } from "./components/editor/MarqueeOverlay";
 export type { MarqueeOverlayProps } from "./components/editor/MarqueeOverlay";
-export type { Rect as MarqueeRect } from "./utils/marqueeGeometry";
+export type {
+  Rect as MarqueeRect,
+  MarqueeBand,
+  MarqueeSelectionMode,
+} from "./utils/marqueeGeometry";
+export { resolveMarqueeMode } from "./utils/marqueeGeometry";
 
 export { buildStudioTools } from "./webmcp/useStudioAgentTools";
 export type { StudioAgentToolsDeps } from "./webmcp/useStudioAgentTools";

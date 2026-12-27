@@ -1,3 +1,4 @@
+import { announceExternalFileChange } from "./fileChangeFanout";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   mergeFileChangePayloads,
@@ -11,6 +12,7 @@ import type { ExternalConflictSnapshot } from "../utils/externalConflictStorage"
 import { isSelfWriteEcho } from "./sdkSelfWriteRegistry";
 import { consumeStudioWriteToken } from "../utils/studioFileVersion";
 import { logReload } from "../utils/reloadDebug";
+import { textEditsEnded, textEditsOpen } from "../utils/openTextEdits";
 
 type ExternalChangeDrainResult =
   | { status: "clean" }
@@ -131,9 +133,11 @@ export function sseFileChangeChannel(
 ): () => void {
   const eventSource = new EventSource("/api/events");
   eventSource.addEventListener("file-change", onDelivery);
+  eventSource.addEventListener("history-away", () => dispatchEvent(new Event("history-away")));
   // Reopening the stream does not replay changes missed during a disconnect.
   let opened = false;
   eventSource.addEventListener("open", () => {
+    if (opened) announceExternalFileChange({ path: "." });
     if (opened) onReconnect();
     opened = true;
   });
@@ -247,7 +251,7 @@ export function useExternalFileChangeCoordinator({
     return () => {
       cancelled = true;
     };
-  }, [loadConflictSnapshot, projectId, recoveryFilePath, setBlocked]);
+  }, [loadConflictSnapshot, projectId, activeCompPath, recoveryFilePath, setBlocked]);
 
   // What a settled change owes: thumbnails (unless its own write's echo brings them), then reloads.
   const deliverOwed = useCallback(
@@ -398,16 +402,15 @@ export function useExternalFileChangeCoordinator({
 
   const drainOnePendingRef = useRef(drainOnePending);
   drainOnePendingRef.current = drainOnePending;
-
   const startDrainLoop = useCallback(async () => {
     if (drainingRef.current) return;
     drainingRef.current = true;
     try {
-      while (mountedRef.current) {
-        const pending = pendingPayloadRef.current;
-        if (!pending) break;
+      while (mountedRef.current && pendingPayloadRef.current) {
+        if (textEditsOpen() && (await textEditsEnded())) continue;
+        const { payload } = pendingPayloadRef.current;
         pendingPayloadRef.current = null;
-        await drainOnePendingRef.current(pending.payload);
+        await drainOnePendingRef.current(payload);
       }
     } finally {
       drainingRef.current = false;
@@ -477,7 +480,11 @@ export function useExternalFileChangeCoordinator({
   processChangeRef.current = processChange;
   useEffect(() => {
     // One decoder for all three transports; the rungs only choose the channel.
-    const handler = (delivery?: unknown) => processChangeRef.current(decodeFileChange(delivery));
+    const handler = (delivery?: unknown) => {
+      const payload = decodeFileChange(delivery);
+      announceExternalFileChange(payload);
+      processChangeRef.current(payload);
+    };
     const adapter = testHotAdapter();
     if (adapter) {
       adapter.on("hf:file-change", handler);

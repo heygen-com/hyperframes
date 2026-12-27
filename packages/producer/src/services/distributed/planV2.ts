@@ -1,3 +1,9 @@
+import {
+  REFERENCE_BACKGROUND_FIELD,
+  referenceBackgroundResult,
+  type ReferenceBackgroundResult,
+  shownFile,
+} from "@hyperframes/engine";
 /**
  * Content-addressed distributed plan transport.
  *
@@ -16,18 +22,21 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
-  renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperframes/core";
-import { createFrameLookupTable, type ExtractedFrames } from "@hyperframes/engine";
+import {
+  createFrameLookupTable,
+  assertSourceEtag,
+  type ExtractedFrames,
+  mediaIdPathSegment,
+  renameWithRetry,
+} from "@hyperframes/engine";
 import {
   readPlanRemoteFiles,
   planFileSha256,
@@ -53,8 +62,14 @@ import {
   type PlanV2ArtifactPublisher,
   type PlanV2PublishBlob,
 } from "./planV2Publisher.js";
-import { PLAN_V2_INTEGRITY_UNRECOVERABLE, PlanV2IntegrityError } from "./planV2Errors.js";
+import {
+  PLAN_V2_INTEGRITY_UNRECOVERABLE,
+  PlanV2IntegrityError,
+  isPlanProjectFile,
+  planProjectPath,
+} from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
+import { isLinkedMediaPath, LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import { chunkAudioSliceTarget } from "./chunkAudio.js";
 import { resolveRenderFpsConfig } from "../fileServer.js";
 import {
@@ -65,6 +80,8 @@ import {
   PlanVideosMetadataError,
   type PlanVideosJson,
 } from "./shared.js";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 const PLAN_V2_HASH_PREFIX = "hyperframes-plan-manifest-hash-v2\x00";
 // The engine's content-addressed extraction cache keeps this ownership marker
@@ -116,7 +133,7 @@ export interface PlanV2Limitations {
   readonly videoDependencyMode: "exact-rendered-frames" | "full-source-pack" | "source-extract";
 }
 
-export interface PlanV2Result {
+export interface PlanV2Result extends ReferenceBackgroundResult {
   readonly planDir: string;
   readonly manifestPath: string;
   readonly planProtocol: Readonly<PlanProtocolV2Descriptor>;
@@ -151,6 +168,10 @@ export interface PlanV2WithPublisherOptions {
   readonly remoteFiles?: BuildLocalExecutionPlanOptions["remoteFiles"];
   readonly chunksCarryAudio?: boolean;
   readonly deferAudio?: boolean;
+  readonly onPlanned?: (summary: {
+    readonly strictVariablesChecked?: boolean;
+    readonly outputDimensionsChecked?: boolean;
+  }) => void;
 }
 
 export interface PlanV2MaterializationResult {
@@ -169,10 +190,11 @@ export interface PlanV2MaterializationResult {
   readonly audioPath: string | null;
 }
 
-export type PlanV2RemoteSources = Readonly<Record<string, string>>;
+export type PlanV2RemoteSource = string | { readonly url: string; readonly etag?: string };
+export type PlanV2RemoteSources = Readonly<Record<string, PlanV2RemoteSource>>;
 
 export interface PlanV2MaterializeOptions {
-  /** Deferred video sources the chunk reads by URL; the caller vouches for their bytes. */
+  /** Deferred video sources the chunk reads by URL: the caller vouches for their bytes, or gives the ETag they must have. */
   readonly remoteSources?: PlanV2RemoteSources;
 }
 
@@ -209,11 +231,12 @@ function assertSafeRelativePath(path: string): void {
     isAbsolute(path) ||
     normalized.some((part) => part === "" || part === "." || part === "..")
   ) {
-    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(path)}`);
+    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(shownFile(path))}`);
   }
 }
 
-function listFiles(root: string): Array<{ path: string; absolutePath: string }> {
+/** `within` is where `root` is in the plan, for an error to say. */
+function listFiles(root: string, within = ""): Array<{ path: string; absolutePath: string }> {
   const files: Array<{ path: string; absolutePath: string }> = [];
   const rootResolved = resolve(root);
   function walk(dir: string): void {
@@ -228,7 +251,8 @@ function listFiles(root: string): Array<{ path: string; absolutePath: string }> 
         });
       } else {
         throw new PlanV2IntegrityError(
-          `unsupported filesystem entry (symlinks and special files are not allowed): ${absolutePath}`,
+          `unsupported filesystem entry (symlinks and special files are not allowed): ${shownFile(absolutePath)}`,
+          within + relative(rootResolved, absolutePath).split(sep).join("/"),
         );
       }
     }
@@ -272,7 +296,7 @@ function isExtractionCacheCompleteSentinelPath(path: string): boolean {
 
 function resolveExtractedVideoOutputDir(planDir: string, videoId: string): string {
   const videoRoot = resolve(planDir, "video-frames");
-  const outputDir = resolve(videoRoot, videoId);
+  const outputDir = resolve(videoRoot, mediaIdPathSegment(videoId));
   if (outputDir === videoRoot || !outputDir.startsWith(`${videoRoot}${sep}`)) {
     throw new PlanV2IntegrityError(`unsafe extracted video id: ${JSON.stringify(videoId)}`);
   }
@@ -409,7 +433,12 @@ function parseChunkSlices(value: unknown): ChunkSliceJson[] {
       throw new PlanV2IntegrityError(`meta/chunks.json contains duplicate chunk index ${index}`);
     }
     indexes.add(index);
-    return { index, startFrame, endFrame };
+    if (chunk.captureCost === undefined) return { index, startFrame, endFrame };
+    const captureCost = chunk.captureCost;
+    if (typeof captureCost !== "number" || !Number.isFinite(captureCost) || captureCost <= 1) {
+      throw new PlanV2IntegrityError(`${field}.captureCost must be a number above 1`);
+    }
+    return { index, startFrame, endFrame, captureCost };
   });
 }
 
@@ -499,13 +528,13 @@ function computeManifestHash(manifest: Omit<PlanV2Manifest, "planHash">): string
 function writeBlob(sourcePath: string, destinationPath: string): void {
   if (existsSync(destinationPath)) return;
   mkdirSync(dirname(destinationPath), { recursive: true });
-  const temporaryDir = mkdtempSync(join(dirname(destinationPath), ".plan-v2-blob-"));
+  const temporaryDir = createStagingDir(dirname(destinationPath), ".plan-v2-blob-");
   const temporaryPath = join(temporaryDir, "blob");
   try {
     copyFileSync(sourcePath, temporaryPath);
-    renameSync(temporaryPath, destinationPath);
+    renameWithRetry(temporaryPath, destinationPath);
   } finally {
-    rmSync(temporaryDir, { recursive: true, force: true });
+    removeWorkDir(temporaryDir);
   }
 }
 
@@ -616,13 +645,13 @@ function buildPlanV2Publication(
     });
   }
   const storedBlobs = new Map<string, Omit<PlanV2PublishBlob, "sourcePath">>();
-  for (const remote of readPlanRemoteFiles(executionPlanDir)) {
+  for (const { linkedUse, ...remote } of readPlanRemoteFiles(executionPlanDir)) {
     const { sha256, sizeBytes } = remote;
+    const targets = artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio);
+    const hasNoCopyToShip = linkedUse !== undefined;
+    if (hasNoCopyToShip && targets.chunks === "all") continue;
     if (!blobs.has(sha256)) storedBlobs.set(sha256, { sha256, sizeBytes });
-    artifacts.push({
-      ...remote,
-      ...artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio),
-    });
+    artifacts.push({ ...remote, ...targets });
   }
 
   const base: Omit<PlanV2Manifest, "planHash"> = {
@@ -664,7 +693,7 @@ export function createPlanV2FromExecutionPlan(
     throw new PlanV2IntegrityError("a local plan v2 directory cannot reference remote files");
   }
   mkdirSync(dirname(planV2Dir), { recursive: true });
-  const tempDir = mkdtempSync(join(dirname(planV2Dir), ".plan-v2-build-"));
+  const tempDir = createStagingDir(dirname(planV2Dir), ".plan-v2-build-");
   try {
     for (const blob of publication.blobs) {
       writeBlob(blob.sourcePath, planV2BlobPath(tempDir, blob.sha256));
@@ -674,10 +703,10 @@ export function createPlanV2FromExecutionPlan(
       canonicalJsonStringify(publication.manifest),
       "utf-8",
     );
-    renameSync(tempDir, planV2Dir);
+    renameWithRetry(tempDir, planV2Dir);
     return resultFromManifest(planV2Dir, publication.manifest);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
 }
@@ -702,7 +731,11 @@ export async function publishPlanV2FromExecutionPlan(
 async function publishExecutionPlan(
   executionPlanDir: string,
   publisher: PlanV2ArtifactPublisher,
-  { digests, log = defaultLogger }: { digests?: PlanFileDigests; log?: ProducerLogger },
+  {
+    digests,
+    log = defaultLogger,
+    linkedMedia,
+  }: { digests?: PlanFileDigests; log?: ProducerLogger; linkedMedia?: LinkedMedia },
 ): Promise<PlanV2Manifest> {
   try {
     let stageStarted = Date.now();
@@ -717,6 +750,7 @@ async function publishExecutionPlan(
       ...publication.storedBlobs.map((blob) => () => publisher.referenceStoredBlob!(blob)),
     ]);
     logPlanStage(log, "upload", stageStarted);
+    linkedMedia?.assertUnchanged();
     stageStarted = Date.now();
     await publisher.commitManifest(canonicalJsonStringify(publication.manifest));
     logPlanStage(log, "manifest", stageStarted);
@@ -755,19 +789,21 @@ export async function planV2WithPublisher(
   publisher: PlanV2ArtifactPublisher,
   options: Readonly<PlanV2WithPublisherOptions> = {},
 ): Promise<PlanV2Manifest> {
-  const stagingRoot = mkdtempSync(join(options.stagingParentDir ?? tmpdir(), ".execution-plan-"));
+  const stagingRoot = createStagingDir(options.stagingParentDir ?? tmpdir(), ".execution-plan-");
   const digests: PlanFileDigests = new Map();
+  const linkedMedia = new LinkedMedia();
   try {
-    await buildLocalExecutionPlan(projectDir, config, stagingRoot, {
+    const planned = await buildLocalExecutionPlan(projectDir, config, stagingRoot, {
       executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
       deferVideoExtraction: true,
+      linkedMedia,
       remoteFiles: options.remoteFiles,
       digests,
       // artifactTargets ships every compiled/ file to all chunks, so each is in the manifest.
       whileAudioMixes: () =>
         putBlobs(
           publisher,
-          listFiles(join(stagingRoot, "compiled")).map((file) =>
+          listFiles(join(stagingRoot, "compiled"), "compiled/").map((file) =>
             publishBlobFor(file.absolutePath, digests),
           ),
         ),
@@ -775,23 +811,31 @@ export async function planV2WithPublisher(
       sliceChunkAudio: true,
       deferAudio: options.deferAudio,
     });
-    return await publishExecutionPlan(stagingRoot, publisher, { digests, log: config.logger });
+    options.onPlanned?.({
+      strictVariablesChecked: planned.strictVariablesChecked,
+      outputDimensionsChecked: planned.outputDimensionsChecked,
+    });
+    return await publishExecutionPlan(stagingRoot, publisher, {
+      digests,
+      log: config.logger,
+      linkedMedia,
+    });
   } catch (error) {
     try {
       await publisher.abort();
     } catch {
       // Preserve the planning/publication failure; cleanup is best-effort.
     }
-    throw error;
+    throw linkedMedia.changeError() ?? error;
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    removeWorkDir(stagingRoot, config.logger);
   }
 }
 
 /**
- * Plan directly into v2. The shared local execution representation exists
- * only as planner-private staging; the legacy 2 GiB transport cap is disabled
- * because no monolithic archive is emitted.
+ * Plan directly into v2. The shared local execution representation exists only as planner-private
+ * staging; the legacy 2 GiB transport cap is disabled because no monolithic archive is emitted.
+ * On one volume it shares the project's media bytes: edit a clip in place and the saved plan no longer renders.
  */
 export async function planV2(
   projectDir: string,
@@ -809,7 +853,14 @@ export async function planV2(
 }
 
 function resultFromManifest(planV2Dir: string, manifest: PlanV2Manifest): PlanV2Result {
+  const artifact = manifest.artifacts.find((entry) => entry.path === "plan.json");
+  const executionPlan = artifact
+    ? readJsonFile(verifyBlob(planV2Dir, artifact), "execution plan.json")
+    : null;
   return {
+    ...referenceBackgroundResult(
+      isRecord(executionPlan) ? executionPlan[REFERENCE_BACKGROUND_FIELD] : undefined,
+    ),
     planDir: planV2Dir,
     manifestPath: join(planV2Dir, "plan.json"),
     planProtocol: PLAN_PROTOCOL_V2,
@@ -934,7 +985,10 @@ function parsePlanV2Manifest(value: unknown): Readonly<PlanV2Manifest> {
   const paths = new Set<string>();
   for (const artifact of artifacts) {
     if (paths.has(artifact.path))
-      throw new PlanV2IntegrityError(`duplicate artifact path: ${artifact.path}`);
+      throw new PlanV2IntegrityError(
+        `duplicate artifact path: ${shownFile(artifact.path)}`,
+        artifact.path,
+      );
     paths.add(artifact.path);
   }
   if (!paths.has("plan.json"))
@@ -1016,10 +1070,16 @@ function verifyBlob(planV2Dir: string, artifact: Readonly<PlanV2Artifact>): stri
   }
   const stats = statSync(sourcePath);
   if (!stats.isFile() || stats.size !== artifact.sizeBytes) {
-    throw new PlanV2IntegrityError(`artifact size mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `artifact size mismatch for ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
   if (sha256File(sourcePath) !== artifact.sha256) {
-    throw new PlanV2IntegrityError(`artifact hash mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `artifact hash mismatch for ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
   return sourcePath;
 }
@@ -1050,12 +1110,14 @@ export function materializePlanV2Target(
       sourcePath: verifyBlob(planV2Dir, artifact),
     }));
   mkdirSync(dirname(destinationDir), { recursive: true });
-  const tempDir = mkdtempSync(join(dirname(destinationDir), ".plan-v2-materialize-"));
+  const tempDir = createStagingDir(dirname(destinationDir), ".plan-v2-materialize-");
   try {
     for (const { artifact, sourcePath } of verified) {
       const destinationPath = join(tempDir, ...artifact.path.split("/"));
       mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath);
+      const linked =
+        target.role === "chunk" && placePlanMedia(sourcePath, destinationPath, artifact.path);
+      if (!linked) copyFileSync(sourcePath, destinationPath);
     }
     // Plan v2 transports only files, so a chunk where a video is inactive has
     // no selected frame artifact from which to create its per-video directory.
@@ -1072,9 +1134,9 @@ export function materializePlanV2Target(
       }),
       "utf-8",
     );
-    renameSync(tempDir, destinationDir);
+    renameWithRetry(tempDir, destinationDir);
   } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true });
+    removeWorkDir(tempDir);
     throw error;
   }
   return {
@@ -1101,14 +1163,23 @@ function assertRemoteSources(
   artifacts: readonly Readonly<PlanV2Artifact>[],
 ): asserts remoteSources is PlanV2RemoteSources {
   if (!isRecord(remoteSources)) throw new PlanV2IntegrityError("remoteSources must be an object");
-  for (const [path, url] of Object.entries(remoteSources)) {
+  for (const [path, source] of Object.entries(remoteSources)) {
+    const { url, etag } = isRecord(source) ? source : { url: source };
     const artifact = artifacts.find((candidate) => candidate.path === path);
     if (!artifact || !isPlanV2DeferredSourceArtifact(artifact)) {
-      throw new PlanV2IntegrityError(`remote source is not a selected deferred video: ${path}`);
+      throw new PlanV2IntegrityError(
+        `remote source is not a selected deferred video: ${shownFile(path)}`,
+        path,
+      );
     }
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) {
-      throw new PlanV2IntegrityError(`remote source for ${path} must be an http(s) URL`);
+      throw new PlanV2IntegrityError(
+        `remote source for ${shownFile(path)} must be an http(s) URL`,
+        path,
+      );
     }
+    if (etag !== undefined)
+      assertSourceEtag({ url, etag: etag as string, path: planProjectPath(path) });
   }
 }
 
@@ -1120,10 +1191,38 @@ export function validatePlanV2MaterializedTarget(
   return readValidatedPlanV2Materialization(planDir, expectedTarget)?.manifest ?? null;
 }
 
+function verifyMaterializedArtifact(
+  planDir: string,
+  artifact: Readonly<PlanV2Artifact>,
+  linkedMedia: LinkedMedia,
+): void {
+  const path = join(planDir, ...artifact.path.split("/"));
+  if (isLinkedMediaPath(artifact.path)) {
+    const owned = isPlanProjectFile(artifact.path);
+    linkedMedia.record(path, planProjectPath(artifact.path), owned);
+  }
+  if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
+    throw new PlanV2IntegrityError(
+      `materialized artifact missing or truncated: ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
+  }
+  if (sha256File(path) !== artifact.sha256) {
+    throw new PlanV2IntegrityError(
+      `materialized artifact hash mismatch: ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
+  }
+}
+
 export function readValidatedPlanV2Materialization(
   planDir: string,
   expectedTarget: PlanV2MaterializationTarget,
-): { manifest: Readonly<PlanV2Manifest>; remoteSources: PlanV2RemoteSources } | null {
+): {
+  manifest: Readonly<PlanV2Manifest>;
+  remoteSources: PlanV2RemoteSources;
+  linkedMedia: LinkedMedia;
+} | null {
   const markerPath = join(planDir, PLAN_V2_MATERIALIZATION_MARKER);
   if (!existsSync(markerPath)) return null;
   const marker = readJsonFile(markerPath, "materialization marker");
@@ -1143,17 +1242,10 @@ export function readValidatedPlanV2Materialization(
   const required = listPlanV2ArtifactsForTarget(manifest, expectedTarget);
   const remoteSources = marker.remoteSources ?? {};
   assertRemoteSources(remoteSources, required);
+  const linkedMedia = new LinkedMedia();
   for (const artifact of required) {
     if (Object.hasOwn(remoteSources, artifact.path)) continue;
-    const path = join(planDir, ...artifact.path.split("/"));
-    if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
-      throw new PlanV2IntegrityError(
-        `materialized artifact missing or truncated: ${artifact.path}`,
-      );
-    }
-    if (sha256File(path) !== artifact.sha256) {
-      throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
-    }
+    verifyMaterializedArtifact(planDir, artifact, linkedMedia);
   }
-  return { manifest, remoteSources };
+  return { manifest, remoteSources, linkedMedia };
 }

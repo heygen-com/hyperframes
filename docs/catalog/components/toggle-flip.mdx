@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>Toggle Flip</h1>
+  <p>An oversized UI toggle switch that flips with real physicality: thumb overshoot, track color crossfade, and a soft press-compress before release. The reference prop of the ui-props family.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-toggle-flip&amp;prompt=Make%20a%20video%20with%20the%20Toggle%20Flip%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/components/toggle-flip.json"
   compositionId="toggle-flip"
   compositionSrc="compositions/components/toggle-flip.html"
   title="Toggle Flip"
-  description="An oversized UI toggle switch that flips with real physicality: thumb overshoot, track color crossfade, and a soft press-compress before release. The reference prop of the ui-props family."
   variables={[{"id":"direction","type":"enum","role":"content","label":"Flip direction","description":"Target end state the flip lands on.","default":"on","options":[{"value":"on","label":"Off → On"},{"value":"off","label":"On → Off"}]},{"id":"label","type":"string","role":"content","label":"Caption","description":"Optional caption under the toggle. Blank hides the line.","default":"Auto-save"},{"id":"size","type":"number","role":"layout","label":"Size","description":"Toggle width as a percent of the host box width.","default":40,"min":20,"max":70,"step":1,"unit":"%"}]}
   meta={{"category":"Product Demo","badge":"Stable","codeLines":424}}
   attribution={{"path":"registry/components/toggle-flip","tags":["prop","ui-props","toggle","interaction","reference-prop","demonstrate"]}}
@@ -75,7 +83,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   composition. A host loads it via data-composition-src; the runtime only
   clones <template> contents (everything outside <template>, including the
   entire <head>, is discarded on mount) -- see
-  skills/hyperframes-core/references/sub-compositions.md. The root carries
+  skills/hyperframes/references/format.md. The root carries
   no data-width/data-height: it is elastic, sized off whatever box the host
   clip gives it (position:absolute; inset:0; container-type:size), so the
   toggle reads correctly whether the host mounts it into a 960x540 slot or a
@@ -459,7 +467,9 @@ That writes one file: `compositions/components/toggle-flip.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Paste it into your composition
 
@@ -497,9 +507,7 @@ Tagged `prop` `ui-props` `toggle` `interaction` `reference-prop` `demonstrate`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

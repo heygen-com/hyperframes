@@ -1,3 +1,4 @@
+import { sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
 import {
@@ -5,8 +6,10 @@ import {
   computeResizePreview,
   guideIfSaved,
   getTimelineDragOverlayPosition,
+  trimPreviewTime,
   type DragPreviewContext,
 } from "./timelineClipDragPreview";
+import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
 import type { DraggedClipState } from "./timelineClipDragTypes";
 import {
   commitDraggedClipMove,
@@ -434,6 +437,80 @@ describe("computeResizePreview — composition source continuity", () => {
     );
 
     expect(result).toMatchObject({ previewDuration: 0.1, snapTime: null });
+  });
+
+  it("lets an end trim reach the source end past a snap target short of it", () => {
+    const element = { ...clip("vo", 0, 0, 9.5, 0), sourceDuration: 9.8 };
+    const trim = (clientX: number) =>
+      computeResizePreview(
+        {
+          element,
+          edge: "end",
+          originClientX: 0,
+          previewStart: 0,
+          previewDuration: 9.5,
+          started: true,
+        },
+        clientX,
+        {
+          scroll: fakeScroll(),
+          pps: 10,
+          buildSnapTargets: () => [{ time: 9.5, type: "playhead" }],
+        },
+      );
+
+    expect(trim(20)).toMatchObject({ previewDuration: 9.8, snapTime: null, snapType: null });
+    expect(trim(3)).toMatchObject({ previewDuration: 9.8, snapTime: null, snapType: null });
+  });
+
+  it("lets a start trim reach the source start past a snap target short of it", () => {
+    const element = { ...clip("vo", 0, 2, 4, 0), playbackStart: 0.5 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge: "start",
+        originClientX: 0,
+        previewStart: 2,
+        previewDuration: 4,
+        started: true,
+      },
+      -20,
+      {
+        scroll: fakeScroll(),
+        pps: 10,
+        buildSnapTargets: () => [{ time: 2, type: "playhead" }],
+      },
+    );
+
+    expect(result).toMatchObject({
+      previewStart: 1.5,
+      previewDuration: 4.5,
+      previewPlaybackStart: 0,
+      snapTime: null,
+      snapType: null,
+    });
+  });
+
+  it("still snaps a trim that has not reached the source limit", () => {
+    const element = { ...clip("vo", 0, 0, 9, 0), sourceDuration: 10 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge: "end",
+        originClientX: 0,
+        previewStart: 0,
+        previewDuration: 9,
+        started: true,
+      },
+      4,
+      {
+        scroll: fakeScroll(),
+        pps: 10,
+        buildSnapTargets: () => [{ time: 9.5, type: "playhead" }],
+      },
+    );
+
+    expect(result).toMatchObject({ previewDuration: 9.5, snapTime: 9.5, snapType: "playhead" });
   });
 
   it("keeps a slowed clip's media clock when its head snaps to a beat", () => {
@@ -935,5 +1012,101 @@ describe("an audio clip stays inside its partner video", () => {
 
   it("a trim carried by the video too is not held to the video's old span", () => {
     expect(trim("end", 50, ["v"]).previewDuration).toBe(58);
+  });
+});
+
+describe("computeResizePreview — clips that run past their source", () => {
+  // A 120s music bed built from a 30s file, as a looped library track is.
+  const bed = (over: Partial<TimelineElement> = {}): TimelineElement => ({
+    ...clip("bed", 3, 0, 120, 0, "audio"),
+    sourceDuration: 30,
+    ...over,
+  });
+  const trimEnd = (element: TimelineElement, deltaSeconds: number) =>
+    computeResizePreview(
+      {
+        element,
+        edge: "end",
+        originClientX: 0,
+        previewStart: element.start,
+        previewDuration: element.duration,
+        started: true,
+      },
+      deltaSeconds * 50,
+      { scroll: fakeScroll(), pps: 50, buildSnapTargets: () => [] },
+    );
+
+  it("shortens a looping clip by the drag, not down to its source length", () => {
+    expect(trimEnd(bed({ loop: true }), -0.2).previewDuration).toBe(119.8);
+  });
+
+  it("lets a looping clip grow past its source length", () => {
+    expect(trimEnd(bed({ loop: true }), 10).previewDuration).toBe(130);
+  });
+
+  it("shortens a clip already longer than its source without jumping to the source end", () => {
+    expect(trimEnd(bed(), -0.2).previewDuration).toBe(119.8);
+    expect(trimEnd(bed({ sourceDuration: 120, playbackStart: 115 }), -0.2).previewDuration).toBe(
+      119.8,
+    );
+  });
+
+  it("still stops a clip that is not looping from growing past its current end", () => {
+    expect(trimEnd(bed(), 10).previewDuration).toBe(120);
+  });
+
+  it("still stops a clip that fits its source at the source end", () => {
+    expect(trimEnd(bed({ duration: 20 }), 30).previewDuration).toBe(30);
+  });
+});
+
+describe("computeResizePreview on a clip with a speed ramp", () => {
+  const lane = speedPresetLane("bullet", 10);
+  const ramped: TimelineElement = {
+    ...clip("ramped", 0, 4, 10, 0),
+    playbackStart: 5,
+    sourceDuration: 100,
+    automation: JSON.stringify({ version: 1, lanes: [lane] }),
+  };
+  const trim = (
+    element: TimelineElement,
+    edge: "start" | "end",
+    seconds: number,
+    snapTo?: number,
+  ) =>
+    computeResizePreview(
+      {
+        element,
+        edge,
+        originClientX: 0,
+        previewStart: element.start,
+        previewDuration: element.duration,
+        started: true,
+      },
+      seconds * 50,
+      {
+        scroll: fakeScroll(),
+        pps: 50,
+        buildSnapTargets: () => (snapTo === undefined ? [] : [{ time: snapTo, type: "clip-edge" }]),
+      },
+    );
+
+  it("starts the media at the ramp's place when the edge snaps", () => {
+    const { previewStart, previewPlaybackStart } = trim(ramped, "start", 4.95, 9);
+    expect(previewStart).toBe(9);
+    expect(previewPlaybackStart).toBeCloseTo(5 + sourceTimeAt(lane, 5), 6);
+  });
+
+  it("lets the end grow until the ramp has used up the source", () => {
+    const sourceDuration = 5 + sourceTimeAt(lane, 12);
+    expect(trim({ ...ramped, sourceDuration }, "end", 30).previewDuration).toBeCloseTo(12, 2);
+  });
+});
+
+describe("trimPreviewTime", () => {
+  it.each([25, 60])("shows the last frame of the clip at %s fps", (fps) => {
+    useLinkedClipPreferences.getState().setCompositionFps(fps);
+    expect(trimPreviewTime("end", 1, 2)).toBeCloseTo(3 - 1 / fps, 9);
+    useLinkedClipPreferences.getState().setCompositionFps(30);
   });
 });

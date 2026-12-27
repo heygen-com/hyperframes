@@ -1,7 +1,10 @@
-import { describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
+import { get as httpGet } from "node:http";
+import { resolveCaptureOverrides } from "@hyperframes/engine";
+import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server/media-range";
 import {
   closeFileServerSafely,
   createFileServer,
@@ -13,6 +16,11 @@ import {
   parseRangeHeader,
   VIRTUAL_TIME_SHIM,
 } from "./fileServer.js";
+
+const TAGGED_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGNJQ1ABAQABlXPCVgAAAAxJREFUeJxj0NfXBwABHgCOTp25kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 function captureLogger() {
   const warnings: { message: string; meta?: Record<string, unknown> }[] = [];
@@ -56,12 +64,14 @@ describe("closeFileServerSafely", () => {
 async function withFileServer(
   projectDir: string,
   run: (server: Awaited<ReturnType<typeof createFileServer>>) => Promise<void>,
+  allowOutsideProjectAssets?: boolean,
 ): Promise<void> {
   const server = await createFileServer({
     projectDir,
     preHeadScripts: [],
     headScripts: [],
     bodyScripts: [],
+    allowOutsideProjectAssets,
   });
   try {
     await run(server);
@@ -262,6 +272,30 @@ describe("parseRangeHeader", () => {
     });
   });
 
+  it("bounds an open-ended audio or video range at one piece", () => {
+    const size = 8 * 1024 * 1024;
+    expect(parseRangeHeader("bytes=0-", size, "video/mp4")).toEqual({
+      kind: "satisfiable",
+      start: 0,
+      end: MAX_OPEN_MEDIA_RANGE_BYTES - 1,
+    });
+    expect(parseRangeHeader("bytes=100-", size, "audio/mpeg")).toEqual({
+      kind: "satisfiable",
+      start: 100,
+      end: 100 + MAX_OPEN_MEDIA_RANGE_BYTES - 1,
+    });
+    expect(parseRangeHeader("bytes=100-", SIZE, "video/mp4")).toEqual({
+      kind: "satisfiable",
+      start: 100,
+      end: SIZE - 1,
+    });
+    expect(parseRangeHeader("bytes=100-", size, "application/octet-stream")).toEqual({
+      kind: "satisfiable",
+      start: 100,
+      end: size - 1,
+    });
+  });
+
   it("parses a suffix range bytes=-N as the last N bytes", () => {
     expect(parseRangeHeader("bytes=-50", SIZE)).toEqual({
       kind: "satisfiable",
@@ -373,6 +407,80 @@ describe("createFileServer", () => {
     }
   });
 
+  it.each([
+    ["the defaults, for a server given none", () => undefined, ["preview-phase", 1 / 120, 0.5]],
+    [
+      "a locked snapshot exactly as given",
+      () => ({ seekOffsetFraction: 0.2 }),
+      ["preview-phase", 1 / 120, 0.2],
+    ],
+    [
+      "a partial input the caller resolved first",
+      () => resolveCaptureOverrides({ seekOffsetFraction: 0.2 }),
+      ["strict-boundary", 1 / 120, 0.2],
+    ],
+    [
+      "explicit zero step and offset",
+      () => ({ strictBoundarySeek: true, seekStep: 0, seekOffsetFraction: 0 }),
+      ["strict-boundary", 1 / 600, 0],
+    ],
+  ] as const)(
+    "serves the seek settings from %s, never reading the environment itself",
+    async (_label, overrides, [mode, step, offset]) => {
+      const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+      process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+      try {
+        writeEmptyIndex(projectDir);
+        const server = await createFileServer({
+          projectDir,
+          preHeadScripts: [],
+          headScripts: [],
+          captureOverrides: overrides(),
+        });
+        try {
+          const html = await (await fetch(`${server.url}/index.html`)).text();
+          expect(html).toContain(`var __seekMode = ${JSON.stringify(mode)};`);
+          expect(html).toContain(`var __seekStep = ${step};`);
+          expect(html).toContain(`var __seekOffsetFraction = ${offset};`);
+        } finally {
+          server.close();
+        }
+      } finally {
+        if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+        else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("tells the browser not to sniff a type, so an image cannot load as a script or stylesheet", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-nosniff-"));
+    try {
+      writeEmptyIndex(projectDir);
+      writeFileSync(join(projectDir, "scene.png"), "window.ran = true;");
+      writeFileSync(join(projectDir, "scene.js"), "window.ran = true;");
+      const server = await createFileServer({ projectDir, preHeadScripts: [], headScripts: [] });
+      try {
+        for (const [name, type] of [
+          ["scene.png", "image/png"],
+          ["scene.js", "application/javascript; charset=utf-8"],
+          ["index.html", "text/html; charset=utf-8"],
+        ]) {
+          const response = await fetch(`${server.url}/${name}`);
+          expect(response.headers.get("content-type")).toBe(type);
+          expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+        }
+        const missing = await fetch(`${server.url}/missing.js`);
+        expect(missing.headers.get("x-content-type-options")).toBe("nosniff");
+      } finally {
+        server.close();
+      }
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("serves ES modules with a JavaScript MIME type", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-mjs-"));
     try {
@@ -462,7 +570,7 @@ describe("createFileServer", () => {
     );
   });
 
-  it("serves asset files through project-root symlinked directories", async () => {
+  it("serves asset files through project-root symlinked directories for local renders", async () => {
     const workspaceDir = mkdtempSync(join(tmpdir(), "hf-file-server-symlink-assets-"));
     const adsDir = join(workspaceDir, "Ads");
     const projectDir = join(adsDir, "annual-upsell-2");
@@ -478,14 +586,40 @@ describe("createFileServer", () => {
       );
       symlinkSync("../shared", join(projectDir, "shared"));
 
+      await withFileServer(
+        projectDir,
+        async (server) => {
+          await expectTextResponse(`${server.url}/shared/brand.css`, {
+            contentType: "text/css",
+            bodyIncludes: ".aisplus-glass",
+          });
+        },
+        true,
+      );
       await withFileServer(projectDir, async (server) => {
-        await expectTextResponse(`${server.url}/shared/brand.css`, {
-          contentType: "text/css",
-          bodyIncludes: ".aisplus-glass",
-        });
+        expect((await fetch(`${server.url}/shared/brand.css`)).status).toBe(404);
       });
     } finally {
       rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: the line named the missing file whatever the host asked.
+  it.each([
+    [undefined, "[FileServer] 404 Not Found: /art/gone.png"],
+    [false, "[FileServer] 404 Not Found: a project file"],
+  ])("with file names in errors %j, a missing file logs %j", async (fileNamesInErrors, line) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-names-"));
+    writeEmptyIndex(projectDir);
+    const server = await createFileServer({ projectDir, fileNamesInErrors });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await fetch(`${server.url}/art/gone.png`)).status).toBe(404);
+      expect(warn.mock.calls).toEqual([[line]]);
+    } finally {
+      warn.mockRestore();
+      server.close();
+      rmSync(projectDir, { recursive: true, force: true });
     }
   });
 
@@ -627,6 +761,28 @@ describe("createFileServer", () => {
         expect(multi.status).toBe(200);
         expect(multi.headers.get("accept-ranges")).toBe("bytes");
         await multi.body?.cancel();
+      });
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers an open-ended media range with a bounded piece, not the rest of the file", async () => {
+    // Served to EOF, each <video> holds one of Chrome's six connections to the server (#6029).
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-open-range-"));
+    try {
+      writeEmptyIndex(projectDir);
+      const size = 8 * 1024 * 1024;
+      writeFileSync(join(projectDir, "clip.mp4"), Buffer.alloc(size, 0x61));
+
+      await withFileServer(projectDir, async (server) => {
+        const res = await fetch(`${server.url}/clip.mp4`, { headers: { Range: "bytes=1000-" } });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("content-range")).toBe(
+          `bytes 1000-${1000 + MAX_OPEN_MEDIA_RANGE_BYTES - 1}/${size}`,
+        );
+        expect(res.headers.get("content-length")).toBe(String(MAX_OPEN_MEDIA_RANGE_BYTES));
+        expect((await res.arrayBuffer()).byteLength).toBe(MAX_OPEN_MEDIA_RANGE_BYTES);
       });
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
@@ -1050,5 +1206,762 @@ describe("HF_EARLY_STUB + HF_BRIDGE_SCRIPT integration", () => {
     (win.__hfFlushSync as () => void)();
     expect(child.__hfReal).toBeInstanceOf(FakeTimeline);
     expect(child.__hfReal.parent).toBe(parent.__hfReal);
+  });
+
+  // fails without the fix: wrapTimeline attached timeScale/kill/getChildren/etc. unconditionally,
+  // defeating runtime typeof guards and throwing TypeError on custom timelines that omit them.
+  it("does not fabricate timeline methods absent from the underlying timeline", () => {
+    const queued: unknown[][] = [];
+    let seekedTo = -1;
+    const minimal = {
+      to: (...args: unknown[]) => {
+        queued.push(args);
+        return minimal;
+      },
+      duration: () => 5,
+      seek: (t: number) => {
+        seekedTo = t;
+        return minimal;
+      },
+    };
+    const gsap = { timeline: () => minimal };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    const tl = gsap.timeline() as unknown as Record<string, unknown>;
+    expect(typeof tl.timeScale).toBe("undefined");
+    expect(typeof tl.kill).toBe("undefined");
+    expect(typeof tl.getChildren).toBe("undefined");
+    expect(typeof tl.paused).toBe("undefined");
+    expect(typeof tl.play).toBe("undefined");
+    expect(typeof tl.pause).toBe("undefined");
+    expect(typeof tl.from).toBe("undefined");
+
+    // Runtime feature guards must safely skip absent methods instead of crashing.
+    if (typeof tl.timeScale === "function") (tl.timeScale as (v: number) => unknown)(1);
+    if (typeof tl.kill === "function") (tl.kill as () => unknown)();
+
+    // Present methods still batch, flush and delegate.
+    expect((tl.to as (...a: unknown[]) => unknown)("#a", { x: 10 })).toBe(tl);
+    expect(queued).toHaveLength(0);
+    expect((tl.duration as () => number)()).toBe(5);
+    expect(queued).toHaveLength(1);
+    expect((tl.seek as (t: number) => unknown)(2.5)).toBe(tl);
+    expect(seekedTo).toBe(2.5);
+  });
+
+  it("returns non-object timeline values untouched without crashing wrapTimeline", () => {
+    const gsap = { timeline: () => null as unknown };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    expect(gsap.timeline()).toBeNull();
+  });
+
+  it("still delegates timeScale, kill, and non-array getChildren when the real timeline defines them", () => {
+    const calls: string[] = [];
+    class ClassTimeline {
+      private _scale = 1;
+      private _t = 0;
+      to() {
+        calls.push("to");
+        return this;
+      }
+      pause() {
+        calls.push("pause");
+        return this;
+      }
+      time(v?: number) {
+        if (v !== undefined) {
+          this._t = v;
+          return this;
+        }
+        return this._t;
+      }
+      timeScale(v?: number) {
+        if (v !== undefined) {
+          this._scale = v;
+          calls.push(`timeScale:${v}`);
+          return this;
+        }
+        return this._scale;
+      }
+      getChildren() {
+        return "not-an-array" as unknown as unknown[];
+      }
+      kill() {
+        calls.push(`kill:${this._scale}`);
+      }
+    }
+    const gsap = { timeline: () => new ClassTimeline() };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    const tl = gsap.timeline() as unknown as {
+      to: (...a: unknown[]) => unknown;
+      pause: () => unknown;
+      time: (v?: number) => unknown;
+      timeScale: (v?: number) => unknown;
+      getChildren: () => unknown[];
+      kill: () => void;
+    };
+    tl.to("#x", { opacity: 1 });
+    expect(tl.pause()).toBe(tl);
+    expect(tl.time(1.5)).toBe(tl);
+    expect(tl.time()).toBe(1.5);
+    expect(tl.timeScale(2)).toBe(tl);
+    expect(tl.timeScale()).toBe(2);
+    expect(tl.getChildren()).toEqual([]);
+    tl.kill();
+    expect(calls).toEqual(["to", "pause", "timeScale:2", "kill:2"]);
+  });
+
+  it("forwards live timeline data properties (vars, labels, data, parent) without clobbering stubbed methods", async () => {
+    const queued: unknown[][] = [];
+    let seekedTo = -1;
+    const globalRoot = { id: "global-root" };
+
+    class GsapLikeTimeline {
+      vars: Record<string, unknown>;
+      labels: Record<string, number> = {};
+      data: unknown = undefined;
+      parent: unknown = globalRoot;
+      _time = 0;
+      private _progress = 0;
+      declare ratio: number;
+
+      constructor(vars: Record<string, unknown> = {}) {
+        this.vars = vars;
+      }
+      to(...args: unknown[]) {
+        queued.push(args);
+        return this;
+      }
+      add(child: unknown) {
+        if (child && typeof child === "object" && "parent" in child) {
+          (child as { parent: unknown }).parent = this;
+        }
+        return this;
+      }
+      addLabel(name: string, position: number) {
+        this.labels[name] = position;
+        return this;
+      }
+      clear(labels?: boolean) {
+        if (labels) this.labels = {};
+        return this;
+      }
+      seek(t: number) {
+        seekedTo = t;
+        this._time = t;
+        return this;
+      }
+      time(t?: number) {
+        if (t !== undefined) {
+          this._time = t;
+          return this;
+        }
+        return this._time;
+      }
+      duration() {
+        return 4;
+      }
+      progress(p?: number) {
+        if (p !== undefined) {
+          this._progress = p;
+          return this;
+        }
+        return this._progress;
+      }
+      then() {
+        throw new Error("Real then() must never be forwarded");
+      }
+    }
+    GsapLikeTimeline.prototype.ratio = 0;
+
+    interface WrappedTimeline {
+      __hfReal: GsapLikeTimeline;
+      vars: Record<string, unknown>;
+      labels: Record<string, number>;
+      data: unknown;
+      parent: unknown;
+      ratio: number;
+      to: (...args: unknown[]) => WrappedTimeline;
+      add: (child: unknown) => WrappedTimeline;
+      addLabel: (name: string, position: number) => WrappedTimeline;
+      clear: (labels?: boolean) => WrappedTimeline;
+      seek: (t: number) => WrappedTimeline;
+      time: (t?: number) => number | WrappedTimeline;
+      duration: () => number;
+      progress: (p?: number) => number | WrappedTimeline;
+    }
+
+    const gsap = {
+      timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars),
+    };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    // HF_EARLY_STUB wraps gsap.timeline() at runtime to return a proxy object.
+    const tl = gsap.timeline({ paused: true }) as unknown as WrappedTimeline;
+    const child = gsap.timeline() as unknown as WrappedTimeline;
+
+    // vars: read, mutate nested property, and reassign through to the real timeline.
+    expect(tl.vars).toBe(tl.__hfReal.vars);
+    expect(tl.vars.paused).toBe(true);
+    tl.vars.note = "every GSAP timeline has a vars object";
+    expect(tl.__hfReal.vars.note).toBe("every GSAP timeline has a vars object");
+    const replacementVars = { paused: false };
+    tl.vars = replacementVars;
+    expect(tl.__hfReal.vars).toBe(replacementVars);
+    expect(tl.vars).toBe(replacementVars);
+
+    // labels: live through addLabel mutations and clear(true) object replacement.
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.labels).toEqual({});
+    expect(tl.addLabel("mid", 2)).toBe(tl);
+    expect(tl.labels.mid).toBe(2);
+    tl.clear(true);
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.labels).toEqual({});
+
+    // data: present even when undefined initially, and writable through to real.
+    expect("data" in tl).toBe(true);
+    expect(tl.data).toBeUndefined();
+    tl.data = { scene: "hero" };
+    expect(tl.__hfReal.data).toEqual({ scene: "hero" });
+    expect(tl.data).toEqual({ scene: "hero" });
+
+    // parent: reflects initial parent and, after add() flushes, the owning proxy (not the raw timeline).
+    expect(child.parent).toBe(globalRoot);
+    tl.add(child);
+    (win.__hfFlushSync as () => void)();
+    expect(child.parent).toBe(tl);
+
+    // Prototype data properties (such as GSAP's Animation.prototype.ratio) read live.
+    expect(tl.ratio).toBe(0);
+    tl.__hfReal.ratio = 0.75;
+    expect(tl.ratio).toBe(0.75);
+
+    // Private `_` fields and `then` stay hidden so the proxy remains non-thenable.
+    expect("_time" in tl).toBe(false);
+    expect("then" in tl).toBe(false);
+    expect(await Promise.resolve(tl)).toBe(tl);
+
+    // Existing stub overrides (batching to, seek, time, duration, progress) remain intact.
+    expect(tl.to("#box", { x: 200 })).toBe(tl);
+    expect(queued).toHaveLength(0);
+    // Reading a live member flushes the queued to() so the read observes real state.
+    expect(tl.vars).toBe(replacementVars);
+    expect(queued).toHaveLength(1);
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.seek(1.25)).toBe(tl);
+    expect(queued).toHaveLength(1);
+    expect(seekedTo).toBe(1.25);
+    expect(tl.time(2.5)).toBe(tl);
+    expect(tl.time()).toBe(2.5);
+    expect(tl.duration()).toBe(4);
+    expect(tl.progress(0.5)).toBe(tl);
+    expect(tl.progress()).toBe(0.5);
+  });
+
+  it("forwards prototype accessors and read-only properties without evaluating getters at wrap time", () => {
+    let getterCalls = 0;
+
+    class AccessorTimeline {
+      private _tag = "initial";
+      labels: Record<string, number> = {};
+      readonly kind!: string;
+
+      constructor() {
+        Object.defineProperty(this, "kind", {
+          value: "timeline",
+          writable: false,
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      get labelCount(): number {
+        getterCalls += 1;
+        return Object.keys(this.labels).length;
+      }
+      get tag(): string {
+        return this._tag;
+      }
+      set tag(value: string) {
+        this._tag = value;
+      }
+      addLabel(name: string, pos: number) {
+        this.labels[name] = pos;
+        return this;
+      }
+    }
+
+    const gsap = { timeline: () => new AccessorTimeline() };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    const tl = gsap.timeline() as unknown as {
+      __hfReal: AccessorTimeline;
+      labelCount: number;
+      tag: string;
+      kind: string;
+      addLabel: (name: string, pos: number) => unknown;
+    };
+
+    expect(getterCalls).toBe(0);
+    expect(tl.labelCount).toBe(0);
+    expect(getterCalls).toBe(1);
+
+    tl.addLabel("a", 1);
+    expect(tl.labelCount).toBe(1);
+    expect(getterCalls).toBe(2);
+
+    expect(tl.tag).toBe("initial");
+    tl.tag = "updated";
+    expect(tl.__hfReal.tag).toBe("updated");
+    expect(tl.tag).toBe("updated");
+
+    expect(tl.kind).toBe("timeline");
+    expect(() => {
+      tl.labelCount = 99;
+    }).toThrow(TypeError);
+    expect(() => {
+      tl.kind = "other";
+    }).toThrow(TypeError);
+  });
+});
+
+describe("HF_EARLY_STUB timeline data members", () => {
+  // Shaped like a GSAP timeline: data members are plain instance values.
+  class GsapLikeTimeline {
+    vars: Record<string, unknown>;
+    data: unknown;
+    labels: Record<string, number> = {};
+    parent: GsapLikeTimeline | null = null;
+    order: string[] = [];
+    constructor(vars: Record<string, unknown> = {}) {
+      this.vars = vars;
+      this.data = vars.data;
+    }
+    to(target: string) {
+      this.order.push(`to:${target}`);
+      return this;
+    }
+    add(child: string | GsapLikeTimeline, at = 0) {
+      if (typeof child === "string") this.labels[child] = at;
+      else child.parent = this;
+      this.order.push(typeof child === "string" ? `label:${child}` : "child");
+      return this;
+    }
+    seek() {
+      (this.vars.onUpdate as (() => void) | undefined)?.();
+      return this;
+    }
+  }
+  type Members = { vars: unknown; labels: unknown; data: unknown; parent: unknown };
+  type Stand = GsapLikeTimeline & { __hfReal: GsapLikeTimeline };
+
+  function stubbedGsap() {
+    const timers: unknown[] = [];
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: {
+        originalRequestAnimationFrame: () => 0,
+        originalSetTimeout: (fn: unknown) => timers.push(fn),
+      },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    const gsap = { timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars) };
+    win.gsap = gsap;
+    return {
+      timeline: (vars?: Record<string, unknown>) => gsap.timeline(vars) as Stand,
+      flush: win.__hfFlushSync as () => void,
+      timers,
+    };
+  }
+
+  // A label and a nesting both still queued, as while a page builds its timelines.
+  function buildScene() {
+    const { timeline, flush } = stubbedGsap();
+    const data = { id: 7 };
+    let inCallback: Members | undefined;
+    const master = timeline();
+    const tl = timeline({ paused: true, data, onUpdate: () => (inCallback = read()) });
+    const read = (): Members => ({
+      vars: tl.vars,
+      labels: tl.labels,
+      data: tl.data,
+      parent: tl.parent,
+    });
+    tl.add("mid", 0.5);
+    master.add(tl, 0);
+    const expected: Members = {
+      vars: tl.__hfReal.vars,
+      labels: { mid: 0.5 },
+      data,
+      parent: master,
+    };
+    return { tl, flush, read, expected, inCallback: () => inCallback };
+  }
+
+  const moments: Record<string, (scene: ReturnType<typeof buildScene>) => Promise<Members>> = {
+    "while building": async (scene) => scene.read(),
+    "inside a buildReady promise": async (scene) => {
+      await Promise.resolve();
+      return scene.read();
+    },
+    "in a callback during capture": async (scene) => {
+      scene.flush();
+      scene.tl.seek();
+      return scene.inCallback()!;
+    },
+  };
+  const members = ["vars", "labels", "data", "parent"] as const;
+  const cases = Object.keys(moments).flatMap((moment) =>
+    members.map((member) => [member, moment] as const),
+  );
+
+  // fails without the fix: only functions were forwarded, so each of these read undefined in a render.
+  it.each(cases)("reads the timeline's own %s %s, as preview does", async (member, moment) => {
+    const scene = buildScene();
+    const seen = await moments[moment]!(scene);
+    if (member === "labels") expect(seen.labels).toEqual(scene.expected.labels);
+    else expect(seen[member]).toBe(scene.expected[member]);
+  });
+
+  it("writes data members through to the real timeline", () => {
+    const { timeline } = stubbedGsap();
+    const tl = timeline();
+    tl.data = { take: 2 };
+    tl.vars.note = "kept";
+    expect(tl.__hfReal.data).toEqual({ take: 2 });
+    expect(tl.__hfReal.vars.note).toBe("kept");
+  });
+
+  it("applies queued calls in the page's order when a read lands between them", () => {
+    const preview = new GsapLikeTimeline();
+    preview.to("#a");
+    expect(preview.labels).toEqual({});
+    preview.add("mid", 1);
+    preview.to("#b");
+
+    const { timeline, flush } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    expect(tl.labels).toEqual({});
+    tl.add("mid", 1);
+    tl.to("#b");
+    flush();
+    expect(tl.__hfReal.order).toEqual(preview.order);
+    expect(tl.__hfReal.labels).toEqual(preview.labels);
+  });
+
+  it("schedules nothing when a member is read with nothing queued", () => {
+    const { timeline, flush, timers } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    flush();
+    const scheduled = timers.length;
+    for (let i = 0; i < 3; i++) void tl.vars;
+    expect(timers.length).toBe(scheduled);
+  });
+});
+
+describe("createFileServer colour-tagged PNGs", () => {
+  it("serves a BT.709-tagged PNG without the tag, so render keeps the file's values", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-png-tags-"));
+    try {
+      writeEmptyIndex(projectDir);
+      writeFileSync(join(projectDir, "tagged.png"), TAGGED_PNG);
+      await withFileServer(projectDir, async (server) => {
+        const response = await fetch(`${server.url}/tagged.png`);
+        const body = Buffer.from(await response.arrayBuffer());
+        expect(response.status).toBe(200);
+        expect(body.includes("cICP")).toBe(false);
+        expect(body.includes("IDAT")).toBe(true);
+        expect(response.headers.get("content-length")).toBe(String(body.length));
+      });
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("createFileServer private project files", () => {
+  it.each(["/.env", "/.ENV.local", "/.env.production", "/.git/config", "/%2egit/HEAD", "/.envrc"])(
+    "answers %s with 404 and keeps ordinary assets",
+    async (requestPath) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-fs-private-"));
+      try {
+        writeEmptyIndex(projectDir);
+        mkdirSync(join(projectDir, ".git"));
+        for (const name of [".env", ".ENV.local", ".env.production", ".envrc"]) {
+          writeFileSync(join(projectDir, name), "SECRET=1");
+        }
+        writeFileSync(join(projectDir, ".git", "config"), "SECRET=1");
+        writeFileSync(join(projectDir, ".git", "HEAD"), "SECRET=1");
+        writeFileSync(join(projectDir, "asset.txt"), "ok");
+        symlinkSync(join(projectDir, ".env"), join(projectDir, "linked.txt"));
+        await withFileServer(projectDir, async (server) => {
+          const response = await fetch(`${server.url}${requestPath}`);
+          expect(response.status).toBe(404);
+          expect(await response.text()).not.toContain("SECRET");
+          const linked = await fetch(`${server.url}/linked.txt`);
+          expect(linked.status).toBe(404);
+          expect((await fetch(`${server.url}/asset.txt`)).status).toBe(200);
+        });
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("createFileServer credential files", () => {
+  const credentials = [
+    ".npmrc",
+    ".mcp.json",
+    ".claude/x.json",
+    ".aws/credentials",
+    "id_ed25519",
+    "cert.pem",
+  ];
+  it.each(credentials.map((file) => `/${file}`))(
+    "answers %s with 404 and keeps ordinary assets",
+    async (requestPath) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-fs-credentials-"));
+      try {
+        writeEmptyIndex(projectDir);
+        for (const folder of [".claude", ".aws"]) mkdirSync(join(projectDir, folder));
+        for (const file of credentials) writeFileSync(join(projectDir, file), "SECRET=1");
+        writeFileSync(join(projectDir, "asset.txt"), "ok");
+        await withFileServer(projectDir, async (server) => {
+          const response = await fetch(`${server.url}${requestPath}`);
+          expect(response.status).toBe(404);
+          expect(await response.text()).not.toContain("SECRET");
+          expect((await fetch(`${server.url}/asset.txt`)).status).toBe(200);
+        });
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+function getWithHost(url: string, host: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolveGet, rejectGet) => {
+    httpGet(url, { headers: { host } }, (res) => {
+      let body = "";
+      res.setEncoding("utf-8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("end", () => resolveGet({ status: res.statusCode ?? 0, body }));
+    }).on("error", rejectGet);
+  });
+}
+
+describe("createFileServer request Host", () => {
+  it.each(["/", "/index.html", "/asset.txt"])(
+    "refuses %s to a page name that is not loopback",
+    async (path) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-host-"));
+      try {
+        writeFileSync(join(projectDir, "index.html"), "<html><body>composition</body></html>");
+        writeFileSync(join(projectDir, "asset.txt"), "project-file");
+        await withFileServer(projectDir, async (server) => {
+          const res = await getWithHost(`${server.url}${path}`, `rebound.example:${server.port}`);
+          expect(res.status).toBe(403);
+          expect(res.body).not.toContain("composition");
+          expect(res.body).not.toContain("project-file");
+        });
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["localhost", "127.0.0.1", "[::1]"])(
+    "answers the capture browser on %s",
+    async (name) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-host-"));
+      try {
+        writeFileSync(join(projectDir, "asset.txt"), "project-file");
+        await withFileServer(projectDir, async (server) => {
+          const res = await getWithHost(`${server.url}/asset.txt`, `${name}:${server.port}`);
+          expect(res.status).toBe(200);
+          expect(res.body).toBe("project-file");
+        });
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("createFileServer page editing agent", () => {
+  it.each(["index.html", "scene.html"])(
+    "marks %s so its runtime offers a framing site no editing port",
+    async (name) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-mark-"));
+      try {
+        writeFileSync(join(projectDir, name), "<html><head></head><body></body></html>");
+        await withFileServer(projectDir, async (server) => {
+          const res = await fetch(`${server.url}/${name}`);
+          expect(res.status).toBe(200);
+          expect(await res.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
+        });
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("puts the mark first in a page that has a body and no head", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-mark-"));
+    try {
+      writeFileSync(join(projectDir, "scene.html"), '<link rel="stylesheet" href="a.css"><body>');
+      await withFileServer(projectDir, async (server) => {
+        const body = await (await fetch(`${server.url}/scene.html`)).text();
+        expect(body.startsWith('<meta name="hyperframes-preview-for-another-site">')).toBe(true);
+      });
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("createFileServer tool records", () => {
+  it.each([
+    ".hyperframes/app-history.jsonl",
+    ".hyperframes/agent-handoff.json",
+    ".hyperframes/comments.jsonl",
+    "%2ehyperframes/agent-handoff.json",
+    ".hyperframes%2fcomments.jsonl",
+    "linked-history.json",
+  ])(
+    "answers %s with 404 from either root and still serves prepared assets",
+    async (requestPath) => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-fs-records-"));
+      const compiledDir = mkdtempSync(join(tmpdir(), "hf-fs-records-compiled-"));
+      try {
+        writeEmptyIndex(projectDir);
+        for (const root of [projectDir, compiledDir]) {
+          mkdirSync(join(root, ".hyperframes", "prepared-assets"), { recursive: true });
+          for (const name of ["app-history.jsonl", "agent-handoff.json", "comments.jsonl"]) {
+            writeFileSync(join(root, ".hyperframes", name), "PRIVATE_RECORD");
+          }
+        }
+        writeFileSync(join(projectDir, ".hyperframes", "prepared-assets", "clip.txt"), "prepared");
+        symlinkSync(
+          join(projectDir, ".hyperframes", "app-history.jsonl"),
+          join(projectDir, "linked-history.json"),
+        );
+        const server = await createFileServer({
+          projectDir,
+          compiledDir,
+          preHeadScripts: [],
+          headScripts: [],
+          bodyScripts: [],
+        });
+        try {
+          const response = await fetch(`${server.url}/${requestPath}`);
+          expect(response.status).toBe(404);
+          expect(await response.text()).not.toContain("PRIVATE_RECORD");
+          const prepared = await fetch(`${server.url}/.hyperframes/prepared-assets/clip.txt`);
+          expect(await prepared.text()).toBe("prepared");
+        } finally {
+          server.close();
+        }
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+        rmSync(compiledDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+// fails without the fix: a name too long for the file system threw ENAMETOOLONG out of the file lookup, so the
+// server answered 500 and logged the page's whole path with a stack trace
+describe("createFileServer names the file system refuses", () => {
+  it("answers a name too long for the file system with 404 and logs it cut short", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-fs-long-name-"));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      writeEmptyIndex(projectDir);
+      await withFileServer(projectDir, async (server) => {
+        expect((await fetch(`${server.url}/${"a".repeat(10_000)}.png`)).status).toBe(404);
+      });
+      const logged = [...warn.mock.calls, ...error.mock.calls].map((args) =>
+        args.map(String).join(" "),
+      );
+      expect(logged.some((line) => line.includes("404 Not Found"))).toBe(true);
+      expect(Math.max(...logged.map((line) => line.length))).toBeLessThanOrEqual(2_100);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("file server referenced dot-fonts", () => {
+  // The first hidden-font lookup loads the reference scanner (seconds cold on a busy runner): pay it here.
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-font-warm-"));
+    try {
+      writeFileSync(join(dir, "index.html"), '<link rel="preload" as="font" href=".w.woff2">');
+      writeFileSync(join(dir, ".w.woff2"), "w");
+      const { referencedFontResponse } = await import("@hyperframes/share/referencedFont.mjs");
+      const warm = await referencedFontResponse(dir, new URL("http://127.0.0.1/.w.woff2"), "GET");
+      expect(await warm?.text()).toBe("w");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("loads the authored dot-font from the project even with a compiled overlay", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-render-font-"));
+    const compiledDir = mkdtempSync(join(tmpdir(), "hf-compiled-font-"));
+    try {
+      writeFileSync(
+        join(projectDir, "index.html"),
+        '<link rel="preload" as="font" href=".My%20Font.woff2">',
+      );
+      writeFileSync(join(projectDir, ".My Font.woff2"), "authored font");
+      writeFileSync(join(compiledDir, ".My Font.woff2"), "different file");
+      const server = await createFileServer({
+        projectDir,
+        compiledDir,
+        headScripts: [],
+        bodyScripts: [],
+      });
+      try {
+        const response = await fetch(server.url + "/.My%20Font.woff2");
+        expect(response.headers.get("content-type")).toBe("font/woff2");
+        expect(await response.text()).toBe("authored font");
+        writeFileSync(join(projectDir, "index.html"), "<html></html>");
+        expect((await fetch(server.url + "/.My%20Font.woff2")).status).toBe(404);
+      } finally {
+        server.close();
+      }
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(compiledDir, { recursive: true, force: true });
+    }
   });
 });

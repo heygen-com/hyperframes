@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * Browser-binary resolution tests for `findBrowser()`.
  *
@@ -7,10 +6,9 @@
  * suite guards against:
  *
  *   1. `chrome-headless-shell` is installed in the puppeteer cache (the
- *      directory the engine itself reads), but the CLI used to only scan its
- *      own `~/.cache/hyperframes/chrome` cache — leaving the engine without a
- *      headless-shell binary and silently disabling the BeginFrame capture
- *      path.
+ *      directory the engine itself reads), and the CLI must find it there, not
+ *      only in its own `~/.cache/hyperframes/chrome`, or the BeginFrame capture
+ *      path is silently disabled.
  *   2. The CLI falls back to system Chrome (`/usr/bin/google-chrome`) on
  *      Linux, which still launches successfully but has dropped
  *      `HeadlessExperimental.enable` — again disabling the BeginFrame path
@@ -22,6 +20,7 @@
  * `HOME` cache.
  */
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,11 +30,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { managedChromeVersion } from "./manager.js";
 
 const CHROME_VERSION = managedChromeVersion();
+
+// The browsers here are stand-in files: a non-empty one counts as the pinned build unless a case refuses it. Mocked
+// before each case so it reads the case's own (possibly mocked) node:fs.
+const pinCheck = { refuse: false };
+beforeEach(() => {
+  vi.doMock("@hyperframes/engine/chrome-host-ceiling", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@hyperframes/engine/chrome-host-ceiling")>();
+    const { statSync } = await import("node:fs");
+    const standIn = (path: string) => {
+      try {
+        const stat = statSync(path, { throwIfNoEntry: false });
+        return stat?.isFile() === true && stat.size > 0;
+      } catch {
+        return false;
+      }
+    };
+    return {
+      ...actual,
+      isPinnedHeadlessShell: (path: string) => !pinCheck.refuse && standIn(path),
+    };
+  });
+});
 
 // Use `path.join` so the fake paths line up with whatever separator Node's
 // real `path.join` produces in `manager.ts` on the host running the test
@@ -104,6 +126,8 @@ interface FsMockOptions {
   osHost?: { platform: string; release: string };
   /** paths whose stat reports 0 bytes */
   emptyFiles?: ReadonlySet<string>;
+  /** paths whose stat reports another account as owner */
+  otherAccounts?: ReadonlySet<string>;
 }
 
 function installFsMocks({
@@ -113,6 +137,7 @@ function installFsMocks({
   initialMtimeMs = 0,
   osHost = { platform: "linux", release: "24.0.0" },
   emptyFiles,
+  otherAccounts,
 }: FsMockOptions) {
   // Mutable, and returned, so tests can pre-seed a "lock already held" path or
   // assert the lock dir doesn't leak after ensureBrowser resolves.
@@ -120,10 +145,22 @@ function installFsMocks({
   mockedPaths = paths;
   const mtimes = new Map([...existing].map((p) => [p, initialMtimeMs]));
   const contents = new Map<string, string>();
+  const directories = new Set([CACHE_ROOT, HF_CACHE]);
+  for (const path of paths) {
+    for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent))
+      directories.add(parent);
+  }
+  for (const directory of directories) {
+    if ([...paths].some((path) => path.startsWith(directory + sep))) paths.add(directory);
+  }
   vi.doMock("node:fs", () => ({
     existsSync: (p: string) => paths.has(p),
     readdirSync: (p: string) => {
-      const entries = dirs?.[p];
+      const entries =
+        dirs?.[p] ??
+        (directories.has(p)
+          ? [...paths].filter((path) => dirname(path) === p).map((path) => basename(path))
+          : undefined);
       if (!entries) {
         const err = new Error(`ENOENT: readdirSync mock had no entry for ${p}`);
         (err as NodeJS.ErrnoException).code = "ENOENT";
@@ -138,6 +175,7 @@ function installFsMocks({
         throw err;
       }
       paths.add(p);
+      directories.add(p);
       mtimes.set(p, Date.now());
     },
     rmSync: (p: string) => {
@@ -171,8 +209,25 @@ function installFsMocks({
         (err as NodeJS.ErrnoException).code = "ENOENT";
         throw err;
       }
-      return { mtimeMs: mtimes.get(p) ?? 0, size: emptyFiles?.has(p) ? 0 : 1, isFile: () => true };
+      return {
+        mtimeMs: mtimes.get(p) ?? 0,
+        size: emptyFiles?.has(p) ? 0 : 1,
+        isFile: () => true,
+        uid: otherAccounts?.has(p) ? 4242 : (process.getuid?.() ?? 0),
+        mode: 0o755,
+      };
     },
+    lstatSync: (p: string) =>
+      paths.has(p)
+        ? {
+            uid: otherAccounts?.has(p) ? 4242 : (process.getuid?.() ?? 0),
+            mode: 0o755,
+            isSymbolicLink: () => false,
+            isDirectory: () => directories.has(p),
+          }
+        : undefined,
+    realpathSync: (p: string) => p,
+    chmodSync: () => {},
     utimesSync: (p: string, _atime: Date, mtime: Date) => {
       if (touchError) throw touchError;
       if (!paths.has(p)) {
@@ -243,6 +298,27 @@ function installPuppeteerBrowsersMock(
     mockedPaths?.add(path).add(executablePath);
     return { executablePath, path };
   };
+  vi.doMock("./installInChild.js", async () => {
+    const { install } = await import("@puppeteer/browsers");
+    return {
+      BrowserDownloadStalledError: class extends Error {},
+      installInChild: (
+        input: object,
+        hooks: {
+          onProgress?: (downloaded: number, total: number) => void;
+          onLog: (line: string) => void;
+        },
+      ) =>
+        install({
+          ...input,
+          downloadProgressCallback: hooks.onProgress,
+          logger: (prefix: string) =>
+            prefix === "puppeteer:browsers:fileUtil"
+              ? (...args: unknown[]) => hooks.onLog(args.join(" "))
+              : undefined,
+        } as never),
+    };
+  });
   vi.doMock("./unzipArchive.js", () => ({ unzipArchive: opts.unzip ?? vi.fn(async () => true) }));
   vi.doMock("@puppeteer/browsers", () => ({
     Browser: { CHROMEHEADLESSSHELL: "chrome-headless-shell" },
@@ -293,6 +369,7 @@ describe("findBrowser — cache resolution", () => {
     });
     delete process.env["HYPERFRAMES_BROWSER_PATH"];
     delete process.env["PRODUCER_HEADLESS_SHELL_PATH"];
+    delete process.env["PUPPETEER_EXECUTABLE_PATH"];
     installChildProcessMocks();
   });
 
@@ -307,10 +384,12 @@ describe("findBrowser — cache resolution", () => {
       configurable: true,
     });
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.doUnmock("node:fs");
     vi.doUnmock("node:os");
     vi.doUnmock("node:child_process");
     vi.doUnmock("@puppeteer/browsers");
+    vi.doUnmock("@hyperframes/core/cache-dir");
   });
 
   it("resolves to the hyperframes-managed cache when puppeteer cache is empty", async () => {
@@ -334,29 +413,25 @@ describe("findBrowser — cache resolution", () => {
     expect(result).toEqual({ executablePath: HF_BINARY, source: "cache" });
   });
 
-  it("hides the Windows console used by the where lookup", async () => {
+  it("on Windows, skips a google-chrome.exe in the working directory and takes the PATH copy", async () => {
     Object.defineProperty(process, "platform", {
       value: "win32",
       configurable: true,
     });
-    installFsMocks({ existing: new Set() });
+    const project = join("/", "projects", "shared");
+    const tools = join("/", "tools", "chrome");
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    vi.stubEnv("PATH", [project, tools].join(win32.delimiter));
+    const existing = installFsMocks({ existing: new Set([join(project, "google-chrome.exe")]) });
     installPuppeteerBrowsersMock();
-    const execSync = vi.fn((command: string) =>
-      command === "where google-chrome" ? "C:\\Chrome\\chrome.exe\n" : "",
-    );
-    vi.doMock("node:child_process", () => ({ execSync, spawnSync: vi.fn() }));
+    const { findSystemBrowser } = await import("./manager.js");
 
-    const { findBrowser } = await import("./manager.js");
-    const result = await findBrowser();
-
-    expect(result).toEqual({
-      executablePath: "C:\\Chrome\\chrome.exe",
+    expect(findSystemBrowser()).toBeUndefined();
+    existing.add(join(tools, "google-chrome.exe"));
+    expect(findSystemBrowser()).toEqual({
+      executablePath: join(tools, "google-chrome.exe"),
       source: "system",
     });
-    expect(execSync).toHaveBeenCalledWith(
-      "where google-chrome",
-      expect.objectContaining({ windowsHide: true }),
-    );
   });
 
   it("finds Chrome in the standard Windows Program Files location", async () => {
@@ -484,12 +559,73 @@ describe("findBrowser — cache resolution", () => {
       executablePath: redownloadedBinary,
       source: "download",
     });
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("Cached binary unusable"));
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Cached binary missing, not the pinned build"),
+    );
     // The partial extract is replaced wholesale, not merged into (install() would
     // otherwise throw "folder exists but exe missing", the bug both feedback reports hit).
     expect(paths.has(staleLeftover)).toBe(false);
     expect(paths.has(redownloadedBinary)).toBe(true);
   });
+
+  it.skipIf(!process.getuid).each([["the binary", HF_BINARY]])(
+    "re-downloads instead of launching a cached build when another account owns %s",
+    async (_what, foreign) => {
+      const redownloadedBinary = join(HF_CACHE, "chrome-headless-shell", "redownloaded");
+      installFsMocks({
+        existing: new Set([HF_CACHE, HF_BINARY]),
+        otherAccounts: new Set([foreign]),
+      });
+      installPuppeteerBrowsersMock({
+        installedInHfCache: [
+          {
+            browser: "chrome-headless-shell",
+            executablePath: HF_BINARY,
+            buildId: CHROME_VERSION,
+          },
+        ],
+        installResult: { executablePath: redownloadedBinary },
+      });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      const { findBrowser } = await import("./manager.js");
+
+      expect(await findBrowser()).toEqual({
+        executablePath: redownloadedBinary,
+        source: "download",
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`writable by another account at ${HF_BINARY}`),
+      );
+    },
+  );
+
+  it.skipIf(!process.getuid)(
+    "neither launches nor installs into a chrome folder another account owns",
+    async () => {
+      installFsMocks({
+        existing: new Set([HF_CACHE, HF_BINARY]),
+        otherAccounts: new Set([HF_CACHE]),
+      });
+      installPuppeteerBrowsersMock({
+        installedInHfCache: [
+          {
+            browser: "chrome-headless-shell",
+            executablePath: HF_BINARY,
+            buildId: CHROME_VERSION,
+          },
+        ],
+        installResult: { executablePath: join(HF_CACHE, "chrome-headless-shell", "redownloaded") },
+      });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      const { findBrowser } = await import("./manager.js");
+
+      await expect(findBrowser()).rejects.toThrow(
+        `${HF_CACHE} can be changed by another user account`,
+      );
+    },
+  );
 
   it("ensureBrowser({force: true}) re-downloads without purging the cache, bypassing any cache/system shortcut", async () => {
     const staleInstallDir = stagedVersionDir(HF_CACHE, "131.0.6778.85");
@@ -554,6 +690,24 @@ describe("findBrowser — cache resolution", () => {
     }
   });
 
+  it("refuses a download that is not the pinned build", async () => {
+    const home = useRealCacheHome();
+    installPuppeteerBrowsersMock({
+      installImpl: async ({ cacheDir, buildId }) =>
+        writeStagedInstall(cacheDir, buildId, "other build"),
+    });
+    pinCheck.refuse = true;
+    try {
+      const { ensureBrowser } = await import("./manager.js");
+      await expect(ensureBrowser({ force: true })).rejects.toThrow(
+        /not the build this version pins/,
+      );
+    } finally {
+      pinCheck.refuse = false;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("installs again instead of reusing an empty cached executable", async () => {
     const home = useRealCacheHome();
     installPuppeteerBrowsersMock({
@@ -582,6 +736,37 @@ describe("findBrowser — cache resolution", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "replaces a cached browser with a writable sibling library",
+    async () => {
+      const home = useRealCacheHome();
+      installPuppeteerBrowsersMock({
+        installImpl: async ({ cacheDir, buildId }) =>
+          writeStagedInstall(cacheDir, buildId, "fresh"),
+      });
+      try {
+        const { ensureBrowser } = await import("./manager.js");
+        const cached = await ensureBrowser({ force: true });
+        const library = join(dirname(cached.executablePath), "libEGL.so");
+        writeFileSync(library, "library");
+        chmodSync(library, 0o666);
+        const { getInstalledBrowsers } = await import("@puppeteer/browsers");
+        vi.mocked(getInstalledBrowsers).mockResolvedValue([
+          {
+            browser: "chrome-headless-shell",
+            buildId: CHROME_VERSION,
+            platform: "linux",
+            executablePath: cached.executablePath,
+          } as never,
+        ]);
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        expect((await ensureBrowser({ preferManagedChrome: true })).source).toBe("download");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("restores the previous version when the staged install cannot be moved in", async () => {
     const home = useRealCacheHome();
@@ -718,6 +903,43 @@ describe("findBrowser — cache resolution", () => {
     }
   });
 
+  it.each(["EBUSY", "EPERM"])(
+    "does not fail a run when Windows holds a leftover's debug.log (%s)",
+    async (code) => {
+      const home = useRealCacheHome();
+      const root = join(home, ".cache", "hyperframes");
+      const held = join(root, ".chrome-replaced-dead");
+      vi.doMock("node:fs", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("node:fs")>();
+        return {
+          ...actual,
+          rmSync: (path: string, options?: Parameters<typeof actual.rmSync>[1]) => {
+            if (!String(path).includes(".chrome-replaced-")) return actual.rmSync(path, options);
+            throw Object.assign(
+              new Error(`${code}: operation not permitted, unlink '${path}/debug.log'`),
+              { code },
+            );
+          },
+        };
+      });
+      installPuppeteerBrowsersMock({
+        installImpl: async ({ cacheDir, buildId }) =>
+          writeStagedInstall(cacheDir, buildId, "fresh"),
+      });
+      try {
+        const { ensureBrowser, sweepKilledInstalls, clearBrowser } = await import("./manager.js");
+        mkdirSync(held, { recursive: true });
+        await expect(sweepKilledInstalls()).resolves.toBeUndefined();
+        await expect(ensureBrowser({ force: true })).resolves.toMatchObject({ source: "download" });
+        await ensureBrowser({ force: true });
+        expect(existsSync(held)).toBe(true);
+        expect(() => clearBrowser()).toThrow(code);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("serializes concurrent force downloads so they never install at the same time", async () => {
     const downloadedBinary = join(HF_CACHE, "chrome-headless-shell", "force-downloaded");
     const paths = installFsMocks({
@@ -824,6 +1046,7 @@ describe("findBrowser — cache resolution", () => {
   });
 
   it("withInstallLock does not let a second caller run concurrently with a slow-but-alive holder", async () => {
+    vi.useFakeTimers();
     const paths = installFsMocks({ existing: new Set([CACHE_ROOT]) });
 
     const { withInstallLock } = await import("./manager.js");
@@ -839,9 +1062,10 @@ describe("findBrowser — cache resolution", () => {
     };
 
     const first = withInstallLock(() => trackConcurrency("first", 120), TEST_LOCK_TIMINGS);
-    await new Promise((resolve) => setTimeout(resolve, 5)); // let `first` acquire the lock
+    await vi.advanceTimersByTimeAsync(5); // let `first` acquire the lock
     const second = withInstallLock(() => trackConcurrency("second", 10), TEST_LOCK_TIMINGS);
 
+    await vi.advanceTimersByTimeAsync(400);
     await expect(Promise.all([first, second])).resolves.toEqual(["first", "second"]);
     expect(maxConcurrent).toBe(1);
     expect(paths.has(HF_LOCK)).toBe(false);
@@ -911,6 +1135,27 @@ describe("findBrowser — cache resolution", () => {
     expect(result).toEqual({ executablePath: SYSTEM_CHROME, source: "system" });
     expect(warnSpy.mock.calls[0]?.[0]).toContain("Browser cache read failed (ENOTDIR)");
     expect(warnSpy.mock.calls[0]?.[0]).toContain("Falling back to system Chrome");
+  });
+
+  // fails without the fix: the error's code and message were printed as they arrived.
+  it("shows control characters in a cache read failure as text", async () => {
+    installFsMocks({ existing: new Set([HF_CACHE, SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCacheError: Object.assign(new Error("scandir '/c/od\u001b[2Jd\u0007'\nsecond"), {
+        code: "E\u001b]0;t\u0007",
+      }),
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { findBrowser, _resetSystemFallbackWarnForTests } = await import("./manager.js");
+    _resetSystemFallbackWarnForTests();
+    await findBrowser();
+
+    const said = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+    expect(said).toContain("Browser cache read failed (E\\x1b]0;t\\x07)");
+    expect(said).toContain("scandir '/c/od\\x1b[2Jd\\x07'");
+    expect(said).not.toContain("\u001b");
+    expect(said).not.toContain("\u0007");
   });
 
   it("falls back to the puppeteer-managed cache when hyperframes cache is empty", async () => {
@@ -1195,6 +1440,285 @@ describe("findBrowser — cache resolution", () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  it("ensureBrowser fails fast naming a configured browser path that does not exist", async () => {
+    installFsMocks({ existing: new Set(["/usr/bin/chromium"]) });
+    installPuppeteerBrowsersMock();
+    process.env["HYPERFRAMES_BROWSER_PATH"] = "/opt/typo/chrome";
+
+    const { ensureBrowser } = await import("./manager.js");
+
+    await expect(ensureBrowser()).rejects.toThrow(
+      "HYPERFRAMES_BROWSER_PATH is set to /opt/typo/chrome, which does not exist",
+    );
+  });
+
+  it("findRenderBrowser names a configured browser path that does not exist, as render does", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+    process.env["HYPERFRAMES_BROWSER_PATH"] = "/opt/typo/chrome";
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow(
+      "HYPERFRAMES_BROWSER_PATH is set to /opt/typo/chrome, which does not exist",
+    );
+  });
+
+  it("findRenderBrowser skips system Chrome and the puppeteer cache, which render never launches", async () => {
+    installFsMocks({
+      existing: new Set([SYSTEM_CHROME, PUPPETEER_CACHE, PUPPETEER_BINARY]),
+      dirs: { [PUPPETEER_CACHE]: [`linux-${CHROME_VERSION}`] },
+    });
+    installPuppeteerBrowsersMock();
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toBeUndefined();
+  });
+
+  it("findRenderBrowser returns our pinned build when it is cached", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: HF_BINARY,
+      source: "cache",
+    });
+  });
+
+  it.each([
+    { name: "our pinned build", env: undefined, existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY] },
+    {
+      name: "a configured path",
+      env: SYSTEM_CHROME,
+      existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY],
+    },
+    { name: "a missing configured path", env: "/opt/typo/chrome", existing: [SYSTEM_CHROME] },
+  ])(
+    "findRenderBrowser answers as render's own resolution does: $name",
+    async ({ env, existing }) => {
+      installFsMocks({ existing: new Set(existing) });
+      installPuppeteerBrowsersMock({
+        installedInHfCache: [
+          { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+        ],
+      });
+      if (env) process.env["HYPERFRAMES_BROWSER_PATH"] = env;
+
+      const { ensureBrowser, findRenderBrowser } = await import("./manager.js");
+      const settle = (p: Promise<unknown>) =>
+        p.then(
+          (value) => ({ value }),
+          (error: Error) => ({ error: error.message }),
+        );
+
+      expect(await settle(findRenderBrowser())).toEqual(
+        await settle(ensureBrowser({ preferManagedChrome: true, onProgress: () => {} })),
+      );
+    },
+  );
+
+  it("findRenderBrowser refuses a cache folder render's download may not write to", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.doMock("@hyperframes/core/cache-dir", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@hyperframes/core/cache-dir")>();
+      return {
+        ...actual,
+        assertPrivateCachePath: (path: string, root: string) => {
+          if (path === join(FAKE_HOME, ".cache")) throw new actual.CacheFolderNotPrivate(path);
+          return actual.assertPrivateCachePath(path, root);
+        },
+      };
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow("can be changed by another user account");
+  });
+
+  it("findRenderBrowser takes system Chromium on Linux ARM64, where render installs no shell", async () => {
+    Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: SYSTEM_CHROME,
+      source: "system",
+    });
+  });
+
+  it("retryOnStall gives up after one 75 s stall when attempts is 1, and retries to ~195 s when 3", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { retryOnStall } = await import("./manager.js");
+      const { BrowserDownloadStalledError } = await import("./installInChild.js");
+      const stalled = () =>
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new BrowserDownloadStalledError("stalled")), 75_000),
+        );
+      const once = vi.fn(stalled);
+      const first = expect(retryOnStall(once, () => {}, 1)).rejects.toThrow("stalled");
+      await vi.advanceTimersByTimeAsync(75_000);
+      await first;
+      expect(once).toHaveBeenCalledTimes(1);
+
+      const thrice = vi.fn(stalled);
+      const all = expect(retryOnStall(thrice, () => {}, 3)).rejects.toThrow("stalled");
+      await vi.advanceTimersByTimeAsync(3 * 75_000);
+      await all;
+      expect(thrice).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retryOnStall waits 5 s then 10 s after a 429 and gets through; any other failure is not retried", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { retryOnStall } = await import("./manager.js");
+      const limited = () =>
+        new Error(
+          "All providers failed for chrome-headless-shell 158.0.8127.107:\n - DefaultProvider: Download failed: server returned code 429. URL: https://storage.googleapis.com/x.zip",
+        );
+      const waits: number[] = [];
+      const wait = async (ms: number) => void waits.push(ms);
+      const clear = vi.fn();
+      let calls = 0;
+      const twiceLimited = async () => {
+        calls += 1;
+        if (calls < 3) throw limited();
+        return "installed";
+      };
+      await expect(retryOnStall(twiceLimited, clear, 3, wait)).resolves.toBe("installed");
+      expect(waits).toEqual([5_000, 10_000]);
+      expect(clear).toHaveBeenCalledTimes(2);
+
+      const always = vi.fn(async () => {
+        throw limited();
+      });
+      await expect(retryOnStall(always, () => {}, 3, wait)).rejects.toThrow("code 429");
+      expect(always).toHaveBeenCalledTimes(3);
+
+      const notFound = vi.fn(async () => {
+        throw new Error("Download failed: server returned code 404.");
+      });
+      await expect(retryOnStall(notFound, () => {}, 3, wait)).rejects.toThrow("code 404");
+      expect(notFound).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  describe("retryWhileLocked", () => {
+    const lock = (code: string) =>
+      Object.assign(new Error(`${code}: operation not permitted, rename 'a' -> 'b'`), { code });
+    const quickly = async (): Promise<void> => {};
+    const onWindows = async (run: () => Promise<void>) => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        await run();
+      } finally {
+        if (real) Object.defineProperty(process, "platform", real);
+      }
+    };
+
+    // fails without the fix: a file a virus scanner held for a moment failed the whole install with EPERM.
+    it.each(["EBUSY", "EPERM", "EACCES"])(
+      "on Windows, goes on after a %s that clears, waiting longer each time",
+      async (code) => {
+        await onWindows(async () => {
+          const { retryWhileLocked } = await import("./manager.js");
+          const waits: number[] = [];
+          const run = vi
+            .fn<() => Promise<string>>()
+            .mockRejectedValueOnce(lock(code))
+            .mockRejectedValueOnce(lock(code))
+            .mockResolvedValue("moved");
+          const cleared = vi.fn();
+          await expect(
+            retryWhileLocked(run, cleared, 5, async (ms) => void waits.push(ms)),
+          ).resolves.toBe("moved");
+          expect(run).toHaveBeenCalledTimes(3);
+          expect(cleared).toHaveBeenCalledTimes(2);
+          expect(waits).toEqual([250, 500]);
+        });
+      },
+    );
+
+    it("on Windows, gives the lock's error after the last attempt", async () => {
+      await onWindows(async () => {
+        const { retryWhileLocked } = await import("./manager.js");
+        const run = vi.fn<() => Promise<string>>().mockRejectedValue(lock("EPERM"));
+        await expect(retryWhileLocked(run, undefined, 3, quickly)).rejects.toThrow("EPERM");
+        expect(run).toHaveBeenCalledTimes(3);
+      });
+    });
+
+    it("on Windows, reads the lock from the message when a child process carried it without a code", async () => {
+      await onWindows(async () => {
+        const { retryWhileLocked } = await import("./manager.js");
+        const run = vi
+          .fn<() => Promise<string>>()
+          .mockRejectedValueOnce(new Error("EBUSY: resource busy or locked, unlink 'x'"))
+          .mockResolvedValue("ok");
+        await expect(retryWhileLocked(run, undefined, 3, quickly)).resolves.toBe("ok");
+      });
+    });
+
+    it("does not retry any other error, or a lock error off Windows", async () => {
+      const { retryWhileLocked } = await import("./manager.js");
+      const missing = vi.fn(async () => {
+        throw lock("ENOENT");
+      });
+      await expect(retryWhileLocked(missing, undefined, 3, quickly)).rejects.toThrow();
+      expect(missing).toHaveBeenCalledTimes(1);
+      const here = vi.fn(async () => {
+        throw lock("EPERM");
+      });
+      await expect(retryWhileLocked(here, undefined, 3, quickly)).rejects.toThrow();
+      expect(here).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("withBrowserWaitNotice speaks every 15 s while the task runs and stops when it ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      let finish = () => {};
+      const task = new Promise<string>((resolve) => (finish = () => resolve("done")));
+      const { withBrowserWaitNotice } = await import("./manager.js");
+      const result = withBrowserWaitNotice(task, notify, 15_000);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(notify).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(notify).toHaveBeenCalledTimes(3);
+      expect(notify.mock.calls[0]?.[0]).toContain("HYPERFRAMES_BROWSER_PATH");
+      finish();
+      await expect(result).resolves.toBe("done");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(notify).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("prefers HYPERFRAMES_BROWSER_PATH over PRODUCER_HEADLESS_SHELL_PATH when both are set", async () => {
     // Tiebreak matches `render.ts` — the CLI-native name canonicalizes; the
     // engine name is a compatibility alias. If both are set the caller almost
@@ -1341,6 +1865,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
     vi.resetModules();
     delete process.env["HYPERFRAMES_BROWSER_PATH"];
     delete process.env["PRODUCER_HEADLESS_SHELL_PATH"];
+    delete process.env["PUPPETEER_EXECUTABLE_PATH"];
     installChildProcessMocks();
   });
 
@@ -1365,70 +1890,75 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
   // suite guards (chrome-headless-shell has no linux-arm64 build; see `isLinuxArm`
   // at the top of `downloadBrowser`). Use linux/x64 to exercise the linux branch
   // of `browserPathHintForPlatform`.
+  const failInstall = (rawMsg: string) => {
+    const originalError = new Error(rawMsg);
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [],
+      installImpl: async () => {
+        throw originalError;
+      },
+    });
+    return originalError;
+  };
+  const setPlatform = (platform: string, arch: string) => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    Object.defineProperty(process, "arch", { value: arch, configurable: true });
+  };
+  const caughtFrom = async (options?: { preferManagedChrome?: boolean }) => {
+    const { ensureBrowser } = await import("./manager.js");
+    try {
+      await ensureBrowser(options);
+    } catch (err) {
+      return err as Error;
+    }
+    throw new Error("ensureBrowser resolved");
+  };
+
   it.each([
     {
       label: "darwin/arm64",
       platform: "darwin",
       arch: "arm64",
-      expectedPathHint: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      installed: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     },
-    {
-      label: "win32/x64",
-      platform: "win32",
-      arch: "x64",
-      expectedPathHint: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    },
-    {
-      label: "linux/x64",
-      platform: "linux",
-      arch: "x64",
-      expectedPathHint: "/usr/bin/google-chrome",
-    },
+    { label: "linux/x64", platform: "linux", arch: "x64", installed: "/usr/bin/google-chrome" },
   ])(
-    "rethrows a non-corrupt install failure with an HYPERFRAMES_BROWSER_PATH hint and preserves the original via cause ($label)",
-    async ({ platform, arch, expectedPathHint }) => {
-      Object.defineProperty(process, "platform", {
-        value: platform,
-        configurable: true,
-      });
-      Object.defineProperty(process, "arch", {
-        value: arch,
-        configurable: true,
-      });
+    "names the Chrome that is installed in the HYPERFRAMES_BROWSER_PATH hint and keeps the original as cause ($label)",
+    async ({ platform, arch, installed }) => {
+      setPlatform(platform, arch);
+      installFsMocks({ existing: new Set([CACHE_ROOT, installed]) });
+      const rawMsg = "All providers failed for chrome-headless-shell 152.0.7928.2";
+      const originalError = failInstall(rawMsg);
 
-      // No cache, no system Chrome — forces the download-of-last-resort path
-      // that ends in @puppeteer/browsers install().
+      const caught = await caughtFrom({ preferManagedChrome: true });
+
+      expect(caught.message).toContain(`export HYPERFRAMES_BROWSER_PATH=${pathArg(installed)}`);
+      expect(caught.message).toContain(rawMsg);
+      expect(caught.cause).toBe(originalError);
+    },
+  );
+
+  it.each([
+    { label: "darwin/arm64", platform: "darwin", arch: "arm64" },
+    { label: "win32/x64", platform: "win32", arch: "x64" },
+    { label: "linux/x64", platform: "linux", arch: "x64" },
+  ])(
+    "offers no path to export when no Chrome is installed, so a dead override is never suggested ($label)",
+    async ({ platform, arch }) => {
+      setPlatform(platform, arch);
       installFsMocks({ existing: new Set([CACHE_ROOT]) });
       const rawMsg = "All providers failed for chrome-headless-shell 152.0.7928.2";
-      const originalError = new Error(rawMsg);
-      installPuppeteerBrowsersMock({
-        installedInHfCache: [],
-        installImpl: async () => {
-          throw originalError;
-        },
-      });
+      const originalError = failInstall(rawMsg);
 
-      const { ensureBrowser } = await import("./manager.js");
+      const caught = await caughtFrom();
 
-      let caught: unknown;
-      try {
-        await ensureBrowser();
-      } catch (err) {
-        caught = err;
-      }
-
-      expect(caught).toBeInstanceOf(Error);
-      const msg = (caught as Error).message;
-      // Names the escape-hatch env var by name (that's the entire point).
-      expect(msg).toContain("HYPERFRAMES_BROWSER_PATH");
-      // Includes the platform-specific example path from
-      // `browserPathHintForPlatform`.
-      expect(msg).toContain(expectedPathHint);
-      // Keeps the original provider-failure text so the user can still
-      // diagnose the underlying cause from the surfaced message.
-      expect(msg).toContain(rawMsg);
-      // Structured `cause` chain intact for tooling that walks it.
-      expect((caught as Error).cause).toBe(originalError);
+      expect(caught.message).toContain(rawMsg);
+      expect(caught.message).toContain("HYPERFRAMES_BROWSER_PATH");
+      expect(caught.message).toContain("No Chrome or Chromium was found on this machine");
+      expect(caught.message).toContain("hyperframes doctor");
+      expect(caught.message).not.toContain("export HYPERFRAMES_BROWSER_PATH=");
+      expect(caught.message).not.toContain("set HYPERFRAMES_BROWSER_PATH=");
+      expect(caught.cause).toBe(originalError);
     },
   );
 });
@@ -1438,6 +1968,7 @@ describe("downloadBrowser — too little disk for the browser", () => {
     vi.resetModules();
     delete process.env["HYPERFRAMES_BROWSER_PATH"];
     delete process.env["PRODUCER_HEADLESS_SHELL_PATH"];
+    delete process.env["PUPPETEER_EXECUTABLE_PATH"];
     installChildProcessMocks();
   });
 
@@ -1614,6 +2145,7 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
     vi.resetModules();
     delete process.env["HYPERFRAMES_BROWSER_PATH"];
     delete process.env["PRODUCER_HEADLESS_SHELL_PATH"];
+    delete process.env["PUPPETEER_EXECUTABLE_PATH"];
     installChildProcessMocks();
     Object.defineProperty(process, "platform", {
       value: "darwin",
@@ -1643,7 +2175,7 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
 
   it.each([
     { host: MAC_12, expected: OLD_BUILD },
-    { host: MAC_13, expected: "152.0.7977.30" },
+    { host: MAC_13, expected: "158.0.8127.107" },
   ])("downloads $expected on $host.release", async ({ host, expected }) => {
     installFsMocks({ existing: new Set(), osHost: host });
     const install = vi.fn(async () => ({ executablePath: MAC_HF_BINARY }));
@@ -1669,7 +2201,7 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
         {
           browser: "chrome-headless-shell",
           executablePath: MAC_HF_BINARY,
-          buildId: "152.0.7977.30",
+          buildId: "158.0.8127.107",
         },
       ],
     });
@@ -1705,10 +2237,10 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
     installFsMocks({
       existing: new Set([
         PUPPETEER_CACHE,
-        macPuppeteerBinary("mac-152.0.7977.30"),
+        macPuppeteerBinary("mac-158.0.8127.107"),
         macPuppeteerBinary("mac-150.0.7871.124"),
       ]),
-      dirs: { [PUPPETEER_CACHE]: ["mac-152.0.7977.30", "mac-150.0.7871.124"] },
+      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.107", "mac-150.0.7871.124"] },
       osHost: MAC_12,
     });
     installPuppeteerBrowsersMock({ browserPlatform: "mac" });
@@ -1724,17 +2256,17 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
     installFsMocks({
       existing: new Set([
         PUPPETEER_CACHE,
-        macPuppeteerBinary("mac-152.0.7977.30"),
+        macPuppeteerBinary("mac-158.0.8127.107"),
         macPuppeteerBinary("mac-150.0.7871.124"),
       ]),
-      dirs: { [PUPPETEER_CACHE]: ["mac-152.0.7977.30", "mac-150.0.7871.124"] },
+      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.107", "mac-150.0.7871.124"] },
       osHost: MAC_13,
     });
     installPuppeteerBrowsersMock({ browserPlatform: "mac" });
     const { findBrowser } = await import("./manager.js");
 
     await expect(findBrowser()).resolves.toEqual({
-      executablePath: macPuppeteerBinary("mac-152.0.7977.30"),
+      executablePath: macPuppeteerBinary("mac-158.0.8127.107"),
       source: "cache",
     });
   });

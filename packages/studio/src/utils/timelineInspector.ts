@@ -1,8 +1,7 @@
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
+import { isAudioClip } from "@hyperframes/parsers/timeline-lanes";
 import type { TimelineElement } from "../player";
 
-const AUDIO_TIMELINE_TAGS = new Set(["audio", "music", "sfx", "sound", "narration"]);
-const AUDIO_SOURCE_EXT_RE = /\.(aac|flac|m4a|mp3|ogg|opus|wav)(?:[?#].*)?$/i;
 const MUSIC_ID_RE = /\b(music|bgm|soundtrack|background[-_]?music)\b/i;
 
 /**
@@ -28,10 +27,7 @@ export function isAudioDomElement(node: Element | null | undefined): boolean {
 export function isAudioTimelineElement(
   element: Pick<TimelineElement, "tag" | "src"> | null | undefined,
 ): boolean {
-  if (!element) return false;
-  const tag = element.tag.trim().toLowerCase();
-  if (AUDIO_TIMELINE_TAGS.has(tag)) return true;
-  return Boolean(element.src && AUDIO_SOURCE_EXT_RE.test(element.src));
+  return element ? isAudioClip(element.tag, element.src) : false;
 }
 
 /** A track whose hide toggle reads as mute: the header button and its undo entry. */
@@ -80,6 +76,16 @@ export function isMusicTrack(
   return MUSIC_ID_RE.test(id);
 }
 
+/** Past a song's length a track is speech or a mix, and beat analysis decodes its whole file (62 min: 1.4 GB). */
+export const MAX_BEAT_SOURCE_SECONDS = 15 * 60;
+
+/** The decode reads the whole file, so a source fits once its file's length is known and within the cap. */
+export function fitsBeatAnalysis({
+  sourceDuration,
+}: Pick<TimelineElement, "sourceDuration">): boolean {
+  return sourceDuration != null && sourceDuration <= MAX_BEAT_SOURCE_SECONDS;
+}
+
 /**
  * Resolve the best audio source for beat analysis. An explicitly tagged or
  * named music track wins; when none is present (e.g. an audio file dropped
@@ -94,18 +100,27 @@ export function isMusicTrack(
 export function resolveBeatSourceTrack(
   elements: readonly Pick<
     TimelineElement,
-    "tag" | "src" | "id" | "domId" | "timelineRole" | "duration" | "hasAudio" | "muted"
+    | "tag"
+    | "src"
+    | "id"
+    | "domId"
+    | "timelineRole"
+    | "duration"
+    | "sourceDuration"
+    | "hasAudio"
+    | "muted"
   >[],
 ): { element: (typeof elements)[number]; isFallback: boolean } | null {
   const explicit = elements.find(isMusicTrack);
   if (explicit) return { element: explicit, isFallback: false };
 
   // Fallback: pick the longest audio clip (skipping explicitly non-music roles
-  // like "sfx" or "voiceover" to avoid triggering beat analysis on those).
+  // like "sfx" or "voiceover", and anything longer than a song, so none is beat-analysed).
   let best: (typeof elements)[number] | null = null;
   for (const el of elements) {
     if (!isMusicSourceElement(el)) continue;
     if (el.timelineRole && el.timelineRole !== "music") continue;
+    if (!fitsBeatAnalysis(el)) continue;
     if (!best || el.duration > best.duration) best = el;
   }
   return best ? { element: best, isFallback: true } : null;

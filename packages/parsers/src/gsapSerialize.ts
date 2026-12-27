@@ -76,8 +76,9 @@ export interface GsapAnimation {
   keyframes?: GsapKeyframesData;
   /** Arc motion path config — present when the tween uses motionPath for curved position interpolation. */
   arcPath?: ArcPathConfig;
-  /** True when the tween has a `keyframes` property that couldn't be statically resolved (dynamic). */
+  /** True when the tween's `keyframes`, or a point of its `motionPath.path`, couldn't be statically resolved. */
   hasUnresolvedKeyframes?: boolean;
+  hasUnresolvedVars?: boolean;
   /** True when the tween's target selector couldn't be statically resolved (dynamic). */
   hasUnresolvedSelector?: boolean;
   hasPartialSelector?: boolean;
@@ -147,6 +148,19 @@ export function mergePercentageKeyframes(
   return [...byPercentage.values()].sort((a, b) => a.percentage - b.percentage);
 }
 
+export function distributeArrayKeyframes(
+  channels: ReadonlyMap<string, readonly (number | string)[]>,
+): GsapPercentageKeyframe[] {
+  return mergePercentageKeyframes(
+    [...channels].flatMap(([key, values]) =>
+      values.map((value, index) => ({
+        percentage: values.length > 1 ? Math.round((index / (values.length - 1)) * 100) : 0,
+        properties: { [key]: value },
+      })),
+    ),
+  );
+}
+
 export type GsapKeyframeFormat = "percentage" | "object-array" | "simple-array";
 
 export interface GsapKeyframesData<K extends GsapPercentageKeyframe = GsapPercentageKeyframe> {
@@ -172,6 +186,31 @@ export interface ArcPathConfig {
 export interface MotionPathShape {
   arcPath: ArcPathConfig;
   waypoints: Array<{ x: number; y: number }>;
+}
+
+/** A path point that is not a plain `{ x, y }`: writers rebuild the whole path, so a partial read would drop it. */
+export const UNREADABLE_MOTION_PATH = "unreadable" as const;
+
+interface WaypointMember {
+  type?: string;
+  computed?: boolean;
+  method?: boolean;
+  key?: { name?: string; value?: unknown };
+}
+
+export function isPlainWaypointNode(
+  node: { type?: string; properties?: WaypointMember[] } | null,
+): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  return (node.properties ?? []).every((p) => {
+    const key = p.key?.name ?? p.key?.value;
+    return (
+      (p.type === "Property" || p.type === "ObjectProperty") &&
+      !p.computed &&
+      !p.method &&
+      (key === "x" || key === "y")
+    );
+  });
 }
 
 /**
@@ -226,6 +265,7 @@ export interface SplitAnimationsOptions {
   splitTime: number;
   elementStart: number;
   elementDuration: number;
+  rightHalfSelector?: (tweenSelector: string) => string | null;
 }
 
 export interface SplitAnimationsResult {
@@ -236,6 +276,11 @@ export interface SplitAnimationsResult {
 
 // ── Serialization ───────────────────────────────────────────────────────────
 
+interface MediaSyncOptions {
+  includeMediaSync?: boolean;
+  mediaElementLeadSeconds?: number;
+}
+
 /**
  * Construct executable JavaScript from trusted composition-author inputs.
  * __raw: values, preamble, postamble, and timelineVar are code-bearing inputs
@@ -245,7 +290,32 @@ export interface SplitAnimationsResult {
 export function serializeGsapAnimations(
   animations: GsapAnimation[],
   timelineVar = "tl",
-  options?: { includeMediaSync?: boolean; preamble?: string; postamble?: string },
+  options?: MediaSyncOptions & { preamble?: string; postamble?: string },
+): string {
+  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
+  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
+
+  return `
+    ${preamble}
+${serializeTimelineBody(animations, timelineVar, options)}${postamble}
+  `;
+}
+
+/** The same script on a plain `tl` timeline, with no way to pass in a preamble, a postamble or another name. */
+export function serializeTimelineScript(
+  animations: GsapAnimation[],
+  options?: MediaSyncOptions,
+): string {
+  return `
+    const tl = gsap.timeline({ paused: true });
+${serializeTimelineBody(animations, "tl", options)}
+  `;
+}
+
+function serializeTimelineBody(
+  animations: GsapAnimation[],
+  timelineVar: string,
+  options?: MediaSyncOptions,
 ): string {
   const sorted = [...animations].sort((a, b) => {
     const aNum =
@@ -256,7 +326,7 @@ export function serializeGsapAnimations(
   });
   // fallow-ignore-next-line complexity
   const lines = sorted.map((anim) => {
-    const selector = JSON.stringify(anim.targetSelector);
+    const selector = scriptJson(anim.targetSelector);
     const props: Record<string, number | string> = { ...anim.properties };
     if (anim.duration !== undefined) props.duration = anim.duration;
     if (anim.ease) props.ease = anim.ease;
@@ -270,7 +340,7 @@ export function serializeGsapAnimations(
         propsStr = propsStr.slice(0, -2) + `, ${extrasStr} }`;
       }
     }
-    const posStr = JSON.stringify(anim.position);
+    const posStr = scriptJson(anim.position);
     switch (anim.method) {
       case "set":
         // A global set is a base `gsap.set` — off the timeline, no position arg.
@@ -295,11 +365,17 @@ export function serializeGsapAnimations(
       const time = ${timelineVar}.time();
       document.querySelectorAll("video[data-start], audio[data-start]").forEach(function(media) {
         const start = parseFloat(media.dataset.start);
-        const end = parseFloat(media.dataset.end) || Infinity;
+        const parsedEnd = parseFloat(media.dataset.end);
+        const duration = parseFloat(media.dataset.duration);
+        const end = Number.isFinite(parsedEnd)
+          ? parsedEnd
+          : Number.isFinite(duration)
+            ? start + duration
+            : Infinity;
         const mediaTime = time - start;
         if (time >= start && time < end) {
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
-            media.currentTime = mediaTime;
+            media.currentTime = mediaTime + ${Number(options.mediaElementLeadSeconds ?? 0)};
           }
           if (media.paused && !${timelineVar}.paused()) {
             media.play().catch(function() {});
@@ -311,20 +387,28 @@ export function serializeGsapAnimations(
     });`;
   }
 
-  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
-  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
+  return `${lines.join("\n")}${mediaSync}`;
+}
 
-  return `
-    ${preamble}
-${lines.join("\n")}${mediaSync}${postamble}
-  `;
+/** `JSON.stringify` whose output cannot end, or open a comment in, the inline script it lands in. */
+export function scriptJson(value: unknown): string {
+  return String(JSON.stringify(value)).replace(/<(\/script|!--)/gi, "\\u003c$1");
+}
+
+const TWEEN_METHODS: ReadonlySet<string> = new Set<GsapMethod>(["set", "to", "from", "fromTo"]);
+
+/** The method name, checked against the four tween methods because it is emitted as code. */
+export function tweenMethodCode(method: string): GsapMethod {
+  if (!TWEEN_METHODS.has(method))
+    throw new TypeError(`Unsupported tween method: ${scriptJson(method)}`);
+  return method as GsapMethod;
 }
 
 export function serializeValue(value: unknown): string {
   if (typeof value === "string" && value.startsWith("__raw:")) {
     return value.slice(6);
   }
-  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "string") return scriptJson(value);
   return String(value);
 }
 
@@ -335,7 +419,7 @@ export function plainPercentKey(percentage: number): string {
 }
 
 export function safeJsKey(key: string): string {
-  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
+  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : scriptJson(key);
 }
 
 function serializeObject(obj: Record<string, number | string>): string {
@@ -585,6 +669,24 @@ export function resolveConversionProps(
 
 // ── Arc path serialization helpers (shared by recast + acorn writers) ─────────
 
+/** Rejects a motion path whose coordinates or curviness are not numbers, since they are emitted as code. */
+export function assertMotionPathNumbers(config: {
+  waypoints: Array<{ x: number; y: number }>;
+  segments: ArcPathSegment[];
+}): void {
+  const points = [
+    ...config.waypoints,
+    ...config.segments.flatMap((s) => [s.cp1, s.cp2].filter((p) => p !== undefined)),
+  ];
+  const values = [
+    ...points.flatMap((p): unknown[] => [p.x, p.y]),
+    ...config.segments.map((s): unknown => s.curviness ?? 1),
+  ];
+  if (values.some((v) => typeof v !== "number")) {
+    throw new TypeError("Motion path coordinates and curviness must be numbers");
+  }
+}
+
 function numericXY(props: Record<string, number | string>): { x: number; y: number } | null {
   const vx = props.x;
   const vy = props.y;
@@ -653,6 +755,7 @@ export function buildMotionPathObjectCode(config: {
   segments: ArcPathSegment[];
   autoRotate: boolean | number;
 }): string {
+  assertMotionPathNumbers(config);
   const { waypoints, segments, autoRotate } = config;
   const arSuffix = autoRotateSuffix(autoRotate);
   // GSAP's simple `path` array supports only ONE scalar `curviness` for the whole
@@ -673,4 +776,10 @@ export function buildMotionPathObjectCode(config: {
   const curviness = segments[0]?.curviness ?? 1;
   const curvPart = curviness !== 1 ? `, curviness: ${curviness}` : "";
   return `{ path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
+}
+
+export const STUDIO_HOLD_MARKER = "hf-hold";
+
+export function isStudioHoldSet(anim: GsapAnimation): boolean {
+  return anim.method === "set" && anim.properties?.data === STUDIO_HOLD_MARKER;
 }

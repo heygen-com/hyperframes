@@ -1,13 +1,7 @@
-import { failCommand } from "../utils/commandResult.js";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { makeOutputFolder } from "../utils/outputFolder.js";
+import { readJsonFileText } from "../utils/jsonFlag.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import {
@@ -16,19 +10,25 @@ import {
   normalizeHfColorGrading,
   parseCubeLut,
   serializeHfColorGrading,
+  terminalText,
 } from "@hyperframes/core";
 import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
-import { defineCommand } from "citty";
+import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
+import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { openSettledCompositionPage, runFfmpegOnce } from "../capture/captureCompositionFrame.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { c } from "../ui/colors.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { loadSharp } from "../utils/optionalPackages.js";
 import { displayPathFromBase, readOptionalString, resolveFromBase } from "../utils/pathArgs.js";
+import { readFileInsideProject, recordPathInProject } from "../media-use/lib/record-path.mjs";
 import { trackCompareSheet } from "../telemetry/events.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 import { withMeta } from "../utils/updateCheck.js";
+import { failCaught } from "../utils/jsonError.js";
+import { CliUsageError } from "../utils/commandResult.js";
+import { parseTimeoutMs } from "../utils/timeoutArg.js";
 
 const COMPOSITION_ID = "grade-compare";
 const COMPOSITION_DURATION = "1";
@@ -38,6 +38,7 @@ const MAX_COLUMNS = 4;
 const GRID_PADDING = 16;
 const LABEL_HEIGHT = 32;
 const FFMPEG_EXTRACT_TIMEOUT_MS = 30_000;
+const DEFAULT_RENDER_READY_TIMEOUT_MS = 5_000;
 
 export interface GradeCompareCell {
   label: string;
@@ -48,7 +49,10 @@ interface ParsedGradeCompareArgs {
   framePath: string;
   projectDir: string;
   outPath: string;
-  source: { kind: "grades"; path: string } | { kind: "luts"; value: string };
+  source:
+    | { kind: "grades"; path: string }
+    | { kind: "gradesInline"; text: string }
+    | { kind: "luts"; value: string };
   json: boolean;
   timeoutMs: number;
 }
@@ -91,6 +95,10 @@ export const examples: Example[] = [
   [
     "Compare grade presets on one reference frame",
     "hyperframes grade-compare --for frame.png --grades grades.json",
+  ],
+  [
+    "Pass the candidate grades inline as JSON",
+    `hyperframes grade-compare --for frame.png --grades '[{"label":"warm","grading":{"preset":"warm-daylight"}}]'`,
   ],
   [
     "Compare LUT files and print agent-friendly JSON",
@@ -143,7 +151,9 @@ export function warnInactiveGradingCells(cells: readonly GradeCompareCell[]): vo
     const normalized = normalizeHfColorGrading(cell.grading);
     if (!isHfColorGradingActive(normalized)) {
       console.error(
-        c.warn(`Warning: grading for "${cell.label}" is inactive/no-op — it will render ungraded`),
+        c.warn(
+          `Warning: grading for "${terminalText(cell.label)}" is inactive/no-op — it will render ungraded`,
+        ),
       );
     }
   }
@@ -210,16 +220,24 @@ export function parseGradesFile(filePath: string): GradeCompareCell[] {
   if (!existsSync(filePath)) {
     throw new Error(`Grades file not found: ${filePath}`);
   }
+  return parseGradesJson(readJsonFileText(filePath), "Grades file");
+}
 
+export function isInlineGradesJson(value: string): boolean {
+  const first = value.trimStart().charAt(0);
+  return first === "[" || first === "{";
+}
+
+export function parseGradesJson(text: string, sourceName = "--grades"): GradeCompareCell[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(filePath, "utf-8"));
+    parsed = JSON.parse(text);
   } catch (err) {
     throw new Error(`Could not parse grades JSON: ${normalizeErrorMessage(err)}`);
   }
 
   if (!Array.isArray(parsed)) {
-    throw new Error("Grades file must be a JSON array of { label, grading } objects");
+    throw new Error(`${sourceName} must be a JSON array of { label, grading } objects`);
   }
 
   return parsed.map((entry, index) => {
@@ -243,7 +261,7 @@ export function resolveLutCells(luts: string): GradeCompareCell[] {
     .map((part) => part.trim())
     .filter(Boolean);
   if (paths.length === 0) {
-    throw new Error("--luts must include at least one LUT path");
+    throw new CliUsageError("--luts must include at least one LUT path");
   }
   return paths.map((lutPath) =>
     validateCell(basename(lutPath, extname(lutPath)), { lut: { src: lutPath } }),
@@ -267,12 +285,12 @@ export function parseGradeCompareArgs(args: {
   timeout?: unknown;
 }): ParsedGradeCompareArgs {
   const frameArg = readOptionalString(args.for);
-  if (!frameArg) throw new Error("--for <path> is required");
+  if (!frameArg) throw new CliUsageError("--for <path> is required");
 
   const gradesArg = readOptionalString(args.grades);
   const lutsArg = readOptionalString(args.luts);
   if (Boolean(gradesArg) === Boolean(lutsArg)) {
-    throw new Error("Exactly one of --grades or --luts is required");
+    throw new CliUsageError("Exactly one of --grades or --luts is required");
   }
 
   const projectDir = resolve(readOptionalString(args.project) ?? process.cwd());
@@ -284,10 +302,12 @@ export function parseGradeCompareArgs(args: {
     projectDir,
     outPath,
     source: gradesArg
-      ? { kind: "grades", path: resolveFromBase(projectDir, gradesArg) }
+      ? isInlineGradesJson(gradesArg) && !existsSync(resolveFromBase(projectDir, gradesArg))
+        ? { kind: "gradesInline", text: gradesArg }
+        : { kind: "grades", path: resolveFromBase(projectDir, gradesArg) }
       : { kind: "luts", value: lutsArg ?? "" },
     json: args.json === true,
-    timeoutMs: Number.parseInt(readOptionalString(args.timeout) ?? "", 10) || 5000,
+    timeoutMs: parseTimeoutMs(args.timeout, DEFAULT_RENDER_READY_TIMEOUT_MS),
   };
 }
 
@@ -420,6 +440,25 @@ function frameFileNameForPath(framePath: string): string {
   return "frame.png";
 }
 
+function readLutSource(
+  projectDir: string,
+  lutSrc: string,
+  label: string,
+  typed = false,
+): { path: string; bytes: Buffer } {
+  const outside = () =>
+    new Error(`LUT for "${label}" must be a file inside the project: ${lutSrc}`);
+  if (typed) {
+    const path = resolveFromBase(projectDir, lutSrc);
+    if (!existsSync(path)) throw new Error(`LUT file not found for "${label}": ${path}`);
+    return { path, bytes: readFileSync(path) };
+  }
+  const candidate = recordPathInProject(projectDir, lutSrc);
+  const result = candidate !== null ? readFileInsideProject(projectDir, candidate) : null;
+  if (result === null) throw outside();
+  return result;
+}
+
 export async function prepareGradeCompareTempProject(opts: {
   projectDir: string;
   framePath: string;
@@ -428,6 +467,7 @@ export async function prepareGradeCompareTempProject(opts: {
   frameWidth: number;
   frameHeight: number;
   frameFileName?: string;
+  lutPathsTypedWithLutsFlag?: boolean;
 }): Promise<PreparedGradeCompareProject> {
   const tempDir = mkdtempSync(join(tmpdir(), "hf-grade-compare-"));
   try {
@@ -439,13 +479,14 @@ export async function prepareGradeCompareTempProject(opts: {
       const lutSrc = lutSrcFromGrading(cell.grading);
       if (!lutSrc) return cell;
 
-      const sourcePath = resolveFromBase(opts.projectDir, lutSrc);
-      if (!existsSync(sourcePath)) {
-        throw new Error(`LUT file not found for "${cell.label}": ${sourcePath}`);
-      }
-      const lutText = readFileSync(sourcePath, "utf-8");
+      const { path: sourcePath, bytes: lutBytes } = readLutSource(
+        opts.projectDir,
+        lutSrc,
+        cell.label,
+        opts.lutPathsTypedWithLutsFlag,
+      );
       try {
-        parseCubeLut(lutText, { maxSize: 64 });
+        parseCubeLut(lutBytes.toString("utf-8"));
       } catch (err) {
         throw new Error(
           `LUT for "${cell.label}" is not a valid .cube: ${normalizeErrorMessage(err)}`,
@@ -454,7 +495,7 @@ export async function prepareGradeCompareTempProject(opts: {
       const lutExt = extname(sourcePath) || ".cube";
       const stagedName = `lut-${lutIndex}${lutExt}`;
       lutIndex += 1;
-      copyFileSync(sourcePath, join(tempDir, stagedName));
+      writeFileSync(join(tempDir, stagedName), lutBytes);
       return {
         label: cell.label,
         grading: rewriteGradingLutSrc(cell.grading, stagedName),
@@ -492,6 +533,7 @@ async function extractVideoFrameToBuffer(videoPath: string): Promise<Buffer | nu
       "error",
       "-ss",
       "0",
+      ...mediaInputArgs(ffmpegPath, videoPath),
       "-i",
       videoPath,
       "-frames:v",
@@ -515,7 +557,7 @@ async function extractVideoFrameToBuffer(videoPath: string): Promise<Buffer | nu
   }
 }
 
-async function loadReferenceFrame(framePath: string): Promise<ReferenceFrame> {
+export async function loadReferenceFrame(framePath: string): Promise<ReferenceFrame> {
   if (!existsSync(framePath)) {
     throw new Error(`Reference frame not found: ${framePath}`);
   }
@@ -528,15 +570,15 @@ async function loadReferenceFrame(framePath: string): Promise<ReferenceFrame> {
   }
 
   const sharp = await loadSharp("grade-compare");
-  const metadata = await sharp(buffer).metadata();
-  if (!metadata.width || !metadata.height) {
+  const { width, height } = (await sharp(buffer).metadata()).autoOrient;
+  if (!width || !height) {
     throw new Error(`Could not read reference frame dimensions: ${framePath}`);
   }
 
   return {
     buffer,
-    width: metadata.width,
-    height: metadata.height,
+    width,
+    height,
     stagedName: isVideoPath(framePath) ? "frame.png" : frameFileNameForPath(framePath),
   };
 }
@@ -589,7 +631,8 @@ export default defineCommand({
     },
     grades: {
       type: "string",
-      description: "JSON array of { label, grading } candidate grades",
+      description:
+        "Candidate grades as a JSON array of { label, grading }: inline JSON or a path to a .json file",
     },
     luts: {
       type: "string",
@@ -610,7 +653,8 @@ export default defineCommand({
     },
     timeout: {
       type: "string",
-      description: "Render-ready timeout in ms before capture (default: 5000)",
+      description:
+        "Render-ready timeout before capture: a number of ms, or a duration such as 30s (default: 5000)",
     },
     baseline: {
       type: "boolean",
@@ -635,7 +679,9 @@ export default defineCommand({
       let cells =
         parsed.source.kind === "grades"
           ? parseGradesFile(parsed.source.path)
-          : resolveLutCells(parsed.source.value);
+          : parsed.source.kind === "gradesInline"
+            ? parseGradesJson(parsed.source.text)
+            : resolveLutCells(parsed.source.value);
       if (cells.length === 0) {
         throw new Error("At least one grade candidate is required");
       }
@@ -648,7 +694,7 @@ export default defineCommand({
 
       if (!parsed.json) {
         console.log(
-          `${c.accent("◆")}  Rendering ${cells.length} grade candidates from ${c.accent(basename(parsed.framePath))}`,
+          `${c.accent("◆")}  Rendering ${cells.length} grade candidates from ${c.accent(terminalText(basename(parsed.framePath)))}`,
         );
       }
 
@@ -661,6 +707,7 @@ export default defineCommand({
         frameHeight: frame.height,
         frameFileName: frame.stagedName,
         cells,
+        lutPathsTypedWithLutsFlag: parsed.source.kind === "luts",
       });
       preparedDir = prepared.tempDir;
 
@@ -668,8 +715,8 @@ export default defineCommand({
         prepared.tempDir,
         parsed.timeoutMs,
       );
-      mkdirSync(dirname(parsed.outPath), { recursive: true });
-      copyFileSync(tempSheet, parsed.outPath);
+      makeOutputFolder(dirname(parsed.outPath));
+      replaceFileAtomically(parsed.outPath, readFileSync(tempSheet));
       trackCompareSheet({
         command: "grade-compare",
         cells: prepared.cells.length,
@@ -682,16 +729,15 @@ export default defineCommand({
       if (parsed.json) {
         printJson(buildGradeCompareSuccessPayload(sheet, prepared.cells.length, capResult));
       } else {
-        console.log(`\n${c.success("◇")}  Grade comparison saved to ${sheet}`);
+        console.log(`\n${c.success("◇")}  Grade comparison saved to ${terminalText(sheet)}`);
       }
     } catch (err) {
-      const message = normalizeErrorMessage(err);
-      if (jsonRequested) {
-        printJson({ ok: false, error: message });
-      } else {
-        console.error(`\n${c.error("✗")} Grade compare failed: ${message}`);
-      }
-      failCommand();
+      failCaught(
+        err,
+        jsonRequested,
+        (m) => `\n${c.error("✗")} Grade compare failed: ${m}`,
+        printJson,
+      );
     } finally {
       if (preparedDir) {
         rmSync(preparedDir, { recursive: true, force: true });

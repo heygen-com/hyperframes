@@ -4,7 +4,7 @@ Lottie animations are a clean translation case — HF has a built-in
 [Lottie adapter](https://github.com/heygen-com/hyperframes/blob/main/packages/core/src/runtime/adapters/lottie.ts)
 that supports both `lottie-web` and `@lottiefiles/dotlottie-web`. The
 adapter auto-discovers animations registered on `window.__hfLottie`
-and seeks them per-frame via `goToAndStop`.
+and seeks lottie-web via `goToAndStop` and current dotLottie players via `setFrame`.
 
 ## Pattern
 
@@ -24,7 +24,7 @@ Translates to:
 ```html
 <div id="stage" ...>
   <div id="lottie-anim" style="width:100%;height:100%"></div>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bodymovin/5.12.2/lottie.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bodymovin/5.12.2/lottie_light.min.js"></script>
   <script>
     const anim = lottie.loadAnimation({
       container: document.getElementById("lottie-anim"),
@@ -46,32 +46,64 @@ Key differences from a typical Lottie embed:
 - `window.__hfLottie.push(anim)` is what hooks the animation into HF's
   per-frame seek
 
+## Which player build
+
+The example loads the light build of lottie-web. It draws keyframe
+animations with the SVG renderer and does not run expressions. Expressions are
+JavaScript stored inside the animation file, and the full build runs them in
+the composition's page unless told not to.
+
+- Default, and always for an animation saved by `hyperframes capture`,
+  downloaded from a site, or otherwise not written by you: the light build.
+- The animation uses layer effects (fill, tint, stroke, drop shadow, blur,
+  matte), which the light build does not draw: load the full build and pass
+  `rendererSettings: { runExpressions: false }` to `loadAnimation`.
+- The full build with expressions running: only for an animation you authored
+  yourself that needs them.
+
+`hyperframes capture` saves animations as plain keyframe data. Expressions and
+the addresses of outside image, audio, data and font files are left out;
+embedded images stay.
+
 ## Asset handling
 
 Remotion bundles the animation JSON via webpack import. HF needs the JSON
 on disk under `assets/` and references it via path:
 
-1. Copy `hello.json` from the Remotion project into `hf-src/assets/`.
-2. Reference as `path: "assets/hello.json"` in `loadAnimation`.
+1. Copy the animation JSON from the Remotion project into the HyperFrames project’s assets folder.
+2. Pass that local path to `loadAnimation`, as shown in the example above.
 
-For dotlottie (binary) format, swap in `@lottiefiles/dotlottie-web`:
+For dotlottie (binary) format, use the ESM build of `@lottiefiles/dotlottie-web`.
+Before rendering, copy `dist/index.js` and `dist/dotlottie-player.wasm` from the
+same pinned release into `hf-src/lib/dotlottie-web/`. Version 0.81.0 provides:
+
+- https://unpkg.com/@lottiefiles/dotlottie-web@0.81.0/dist/index.js
+- https://unpkg.com/@lottiefiles/dotlottie-web@0.81.0/dist/dotlottie-player.wasm
+
+The package's CommonJS entry cannot run as a classic browser script. Set the
+local WASM URL before constructing the player; the render then loads the SDK,
+WASM and animation from project files.
 
 ```html
-<script src="https://unpkg.com/@lottiefiles/dotlottie-web"></script>
 <canvas id="anim" style="width:100%;height:100%"></canvas>
-<script>
+<script type="module">
+  import { DotLottie } from "./lib/dotlottie-web/index.js";
+
+  DotLottie.setWasmUrl(new URL("./lib/dotlottie-web/dotlottie-player.wasm", import.meta.url).href);
   const player = new DotLottie({
     canvas: document.getElementById("anim"),
     src: "assets/hello.lottie",
     autoplay: false,
+    loop: false,
+    renderConfig: { autoResize: false, freezeOnOffscreen: false },
   });
   window.__hfLottie = window.__hfLottie || [];
   window.__hfLottie.push(player);
 </script>
 ```
 
-The HF adapter handles both player APIs (it duck-types `goToAndStop`
-vs `setCurrentRawFrameValue` / `seek`).
+The HF adapter supports `goToAndStop` for lottie-web, `setFrame` for current
+dotLottie players, and `setCurrentRawFrameValue` / `seek` for older player shapes.
 
 ## Multiple Lottie animations
 

@@ -3,12 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FfprobeInterruptedError,
   encodeAac,
   extractAudioMetadata,
   runFfmpeg,
   type RunFfmpegResult,
 } from "@hyperframes/engine";
-import { constrainAacTruePeak, padOrTrimAudioToVideoFrameCount } from "./audioPadTrim.js";
+import {
+  constrainAacTruePeak,
+  padOrTrimAudioToVideoFrameCount,
+  type PadTrimAudioInput,
+} from "./audioPadTrim.js";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -104,9 +109,14 @@ describe("a local render's audio pad/trim", () => {
     expect(result.success).toBe(true);
     expect(scanFilters()).toEqual([
       "atrim=start_sample=0:end_sample=2880000,ebur128=peak=true",
-      "atrim=start_sample=2875200:end_sample=5760000,ebur128=peak=true",
-      "atrim=start_sample=5755200,ebur128=peak=true",
+      "atrim=start_sample=91200:end_sample=2976000,ebur128=peak=true",
+      "atrim=start_sample=91200,ebur128=peak=true",
     ]);
+    const seeks = vi
+      .mocked(runFfmpeg)
+      .mock.calls.filter(([args]) => args.some((arg) => arg.includes("ebur128")))
+      .map(([args]) => (args[0] === "-ss" ? args[1] : null));
+    expect(seeks).toEqual([null, "58", "118"]);
   });
 });
 
@@ -118,6 +128,7 @@ describe("the true-peak correction", () => {
     const scan = (dbfs: string) =>
       ran(true, `${FRAME.replaceAll("-3.0", dbfs)}\n${SUMMARY.replace("-3.0", dbfs)}`);
     vi.mocked(runFfmpeg).mockImplementation(async (args, opts) => {
+      if (args.includes("pcm_f32le")) writeFileSync(args.at(-1)!, "cut mix");
       const result = scan(args.some((arg) => arg.includes(".true-peak-")) ? "-1.6" : "-0.3");
       opts?.onStderr?.(result.stderr);
       return result;
@@ -154,5 +165,41 @@ describe("the true-peak correction", () => {
     const { audioPath, call } = await correctHotAudio();
     expect(call[0]).toBe(audioPath);
     expect(call[3]).toMatchObject({ segments: 1 });
+  });
+});
+
+describe("the sound step when its process is ended from outside", () => {
+  const soundStep = (probes: Partial<PadTrimAudioInput> = {}) =>
+    padOrTrimAudioToVideoFrameCount({
+      videoPath: "video.mp4",
+      audioPath: join(tmpdir(), "in.m4a"),
+      outputPath: join(tmpdir(), "out.m4a"),
+      probeVideoFrameInfo: async () => ({ frameCount: 900, fpsNum: 30, fpsDen: 1 }),
+      ...probes,
+    });
+
+  it.each([
+    ["external_interruption" as const, "external_interruption"],
+    [undefined, undefined],
+  ])("a peak pass that ends with %s says so", async (failureReason, said) => {
+    probed(30, 48_000);
+    vi.mocked(runFfmpeg).mockImplementation(async (args) =>
+      args.some((arg) => arg.includes("ebur128"))
+        ? { ...ran(false, "ended"), failureReason }
+        : ran(true, ""),
+    );
+    const result = await soundStep();
+    expect(result.success).toBe(false);
+    expect(result.failureReason).toBe(said);
+  });
+
+  it("a probe says so", async () => {
+    const probeAudioInfo = async () => {
+      throw new FfprobeInterruptedError("SIGTERM");
+    };
+    expect(await soundStep({ probeAudioInfo })).toMatchObject({
+      success: false,
+      failureReason: "external_interruption",
+    });
   });
 });

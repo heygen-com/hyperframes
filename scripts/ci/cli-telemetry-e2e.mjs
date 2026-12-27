@@ -140,7 +140,12 @@ const childProcess = require("node:child_process");
 const realSpawn = childProcess.spawn;
 childProcess.spawn = function (command, args, options) {
   if (Array.isArray(args) && args[0] === "-e" && String(args[1]).includes("posthog")) {
-    (0, eval)(args[1]);
+    // The real child reads and deletes args[2]; do the same, then run only its fetch.
+    const file = String(args[2]);
+    const body = require("node:fs").readFileSync(file, "utf8");
+    require("node:fs").unlinkSync(file);
+    const fetchOnly = String(args[1]).slice(String(args[1]).indexOf("fetch("));
+    (0, eval)(fetchOnly.replace("body:b,", "body:" + JSON.stringify(body) + ","));
     return { unref() {}, on() { return this; } };
   }
   return realSpawn.call(this, command, args, options);
@@ -148,6 +153,22 @@ childProcess.spawn = function (command, args, options) {
 require("node:module").syncBuiltinESMExports();
 `,
 );
+
+// Telemetry is off whenever one of these is set, so a CI runner's own values must not reach the CLI.
+const CI_ENV_VARS = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "BUILDKITE",
+  "TRAVIS",
+  "CODEBUILD_BUILD_ID",
+];
+function withoutCiEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !CI_ENV_VARS.includes(k)));
+}
 
 /** One captured PostHog request per line, each a `{ batch: [...] }` payload. */
 function readBatches(capture) {
@@ -186,17 +207,20 @@ function runAdd(name, { optOut = "", doNotTrack = "" } = {}) {
       ["--require", hookPath, cliPath, "add", name, "--dir", projectDir, "--no-clipboard"],
       {
         env: {
-          ...process.env,
+          ...withoutCiEnv(process.env),
           HYPERFRAMES_NO_TELEMETRY: optOut,
           DO_NOT_TRACK: doNotTrack,
           TELEMETRY_CAPTURE_FILE: capture,
+          HYPERFRAMES_TELEMETRY_REGION: "other",
         },
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
       },
     );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("close", (status) => {
       const batches = readBatches(capture);
-      done({ status, projectDir, batches, added: addedEvents(batches) });
+      done({ status, projectDir, batches, stderr, added: addedEvents(batches) });
     });
   });
 }
@@ -209,6 +233,15 @@ function check(label, condition, detail) {
     if (detail !== undefined) console.log(`      got: ${JSON.stringify(detail)}`);
   }
 }
+
+// The run that prints the telemetry notice sends nothing, so on a machine that has
+// never shown it (every CI runner) one run has to come before the cases that expect events.
+console.log("first run (prints the notice)");
+const first = await runAdd("e2e-dep-block");
+check("install succeeded", first.status === 0, first.status);
+if (first.stderr.includes("Hyperframes collects usage data"))
+  check("the notice run sends nothing", first.batches.length === 0, first.batches);
+else console.log("  - not a notice run: this machine has already shown the notice");
 
 console.log("add e2e-dep-block (installs a dependency behind the requested item)");
 const tracked = await runAdd("e2e-dep-block");
@@ -252,6 +285,17 @@ for (const [label, env] of [
   // request at all, not a request that happens to omit this one event.
   check(`${label} sends nothing`, optedOut.batches.length === 0, optedOut.batches.length);
 }
+
+console.log("CI");
+const ciStatus = spawnSync(process.execPath, [cliPath, "telemetry", "status", "--json"], {
+  env: { ...withoutCiEnv(process.env), HYPERFRAMES_NO_TELEMETRY: "", DO_NOT_TRACK: "", CI: "true" },
+  encoding: "utf-8",
+});
+check(
+  "telemetry status reports CI as the source",
+  ciStatus.status === 0 && JSON.parse(ciStatus.stdout).source === "ci",
+  ciStatus.stdout,
+);
 
 console.log("unknown item");
 const unknown = await runAdd("e2e-item-that-does-not-exist");
@@ -361,7 +405,13 @@ function runRender(fixtureDir, { extraEnv = {}, skill } = {}) {
   if (skill) args.push("--skill", skill);
   return new Promise((done) => {
     const child = spawn(process.execPath, ["--require", hookPath, cliPath, ...args], {
-      env: { ...withoutHfEnv(process.env), TELEMETRY_CAPTURE_FILE: capture, ...extraEnv },
+      env: {
+        ...withoutHfEnv(withoutCiEnv(process.env)),
+        // Renders run outside a consent zone; CI runners sit on UTC, which now waits for a yes.
+        TZ: "America/New_York",
+        TELEMETRY_CAPTURE_FILE: capture,
+        ...extraEnv,
+      },
       stdio: "ignore",
     });
     child.on("close", (status) => {

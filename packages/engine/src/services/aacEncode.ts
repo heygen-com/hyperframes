@@ -3,9 +3,15 @@
  * so long audio is encoded as frame-aligned segments in parallel and their frames joined.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { dirname, join } from "node:path";
+import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 
 const SAMPLE_RATE = 48_000;
 const FRAME_SAMPLES = 1024;
@@ -55,6 +61,46 @@ function planSegments(totalDuration: number, count: number) {
   });
 }
 
+const settsDurationSupport = new Map<string, Promise<boolean>>();
+
+/** FFmpeg before 5.0 (Ubuntu 22.04 ships 4.4) has no `duration` option on the setts filter. */
+function supportsSettsDuration(binary = getFfmpegBinary()): Promise<boolean> {
+  let supported = settsDurationSupport.get(binary);
+  if (!supported) {
+    supported = retrySpawnWhileLocked(
+      binary,
+      () =>
+        new Promise<boolean>((resolve) => {
+          execFile(
+            binary,
+            ["-hide_banner", "-h", "bsf=setts"],
+            { windowsHide: true },
+            (error, stdout) => {
+              // A binary that cannot even print help fails the encode with its own error, not this one.
+              resolve(error !== null || stdout.includes("duration"));
+            },
+          );
+        }),
+    );
+    settsDurationSupport.set(binary, supported);
+    supported.catch(() => settsDurationSupport.delete(binary));
+  }
+  return supported;
+}
+
+function encodeInOnePass(
+  input: string,
+  outputPath: string,
+  inputArgs: string[],
+  { signal, timeout, filter }: { signal?: AbortSignal; timeout: number; filter?: string },
+): Promise<RunFfmpegResult> {
+  const filters = [filter, `aresample=${SAMPLE_RATE}`].filter(Boolean).join(",");
+  return runFfmpeg([...inputArgs, "-i", input, "-af", filters, ...AAC_ARGS, "-y", outputPath], {
+    signal,
+    timeout,
+  });
+}
+
 /** `input`, after `filter`, is audio of exactly `totalDuration`. */
 export async function encodeAac(
   input: string,
@@ -64,10 +110,21 @@ export async function encodeAac(
     signal,
     timeout,
     filter,
+    inputContainer,
     segments: count = aacSegmentCount(totalDuration),
-  }: { signal?: AbortSignal; timeout: number; filter?: string; segments?: number },
+  }: {
+    signal?: AbortSignal;
+    timeout: number;
+    filter?: string;
+    segments?: number;
+    inputContainer?: "mov";
+  },
 ): Promise<RunFfmpegResult> {
-  const dir = mkdtempSync(join(dirname(outputPath), ".aac-segments-"));
+  const inputArgs = localContainerInputArgs(inputContainer);
+  if (!(await supportsSettsDuration())) {
+    return encodeInOnePass(input, outputPath, inputArgs, { signal, timeout, filter });
+  }
+  const dir = createStagingDir(dirname(outputPath), ".aac-segments-");
   try {
     const segments = planSegments(totalDuration, count).map((segment, k) => ({
       ...segment,
@@ -79,6 +136,7 @@ export async function encodeAac(
           [
             "-cpuflags",
             "0",
+            ...inputArgs,
             "-i",
             input,
             "-af",
@@ -132,6 +190,6 @@ export async function encodeAac(
     const slowest = Math.max(...results.map((result) => result.durationMs));
     return { ...muxed, durationMs: slowest + muxed.durationMs };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeScratch(dir);
   }
 }

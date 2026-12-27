@@ -1,6 +1,8 @@
 import { parse, parseExpressionAt, type CallExpression, type Expression } from "acorn";
 import { simple } from "acorn-walk";
 
+export const GLSL_SCRIPT_TYPES = new Set(["x-shader/x-fragment", "x-shader/x-vertex", "text/glsl"]);
+
 interface ShaderSource {
   text: string;
   start: number;
@@ -107,6 +109,13 @@ function unsafePowOffsets(source: string): number[] {
 
 /** Static GLSL blocks and complete static JS shader strings; no data-flow inference. */
 export function shaderDomainOffsets(source: string, glsl = false): Array<number | undefined> {
+  if (
+    glsl
+      ? !source.includes("pow") || !source.includes("dot")
+      : !source.includes("pow") && !source.includes("\\u") && !source.includes("\\x")
+  ) {
+    return [];
+  }
   const shaders = glsl ? [{ text: source, start: 0, exactOffsets: true }] : staticShaders(source);
   return shaders.flatMap(({ text, start, exactOffsets }) =>
     unsafePowOffsets(text).map((offset) => (exactOffsets ? start + offset : undefined)),

@@ -9,22 +9,43 @@
 // Always exits 0 for normal pipeline use: missing/failed BGM should not block a
 // voice/captions/SFX render. Structural invocation errors still exit 1.
 //
-// Usage:
-//   node wait-bgm.mjs --audio-meta ./audio_meta.json --hyperframes . \
-//     [--timeout-ms 120000] [--interval-ms 2000] [--out ./bgm_status.json]
+// Usage: see USAGE below, or run with --help.
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { replaceFile } from "../../scripts/lib/manifest.mjs";
 import { recordInManifest } from "./lib/media-record.mjs";
+import { engineBgmLog, projectPath } from "./lib/project-path.mjs";
+import { terminalText } from "../../scripts/lib/terminal-text.mjs";
+
+const USAGE = `Usage: node wait-bgm.mjs [--audio-meta ./audio_meta.json] [--hyperframes .]
+                         [--timeout-ms 120000] [--interval-ms 2000] [--out <dir>/bgm_status.json]
+
+Waits for music that audio.mjs is generating in the background (bgm_pending: true),
+then writes bgm_status.json with status ready | failed | timeout | missing | disabled.
+Music already in place (a retrieved track) is reported ready at once. Exits 0 whatever
+the music did; only a missing or broken audio_meta.json exits 1.
+
+Options:
+  --audio-meta <path>   the engine's audio_meta.json. Default: ./audio_meta.json
+  --hyperframes <dir>   the project folder. Default: .
+  --timeout-ms <n>      longest wait. Default: 120000
+  --interval-ms <n>     time between looks, at least 250. Default: 2000
+  --out <path>          status file. Default: <project>/bgm_status.json
+  -h, --help            show this help and exit`;
 
 const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
 const flag = (name, def) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
 };
 
 function die(msg) {
-  console.error(`✗ wait-bgm.mjs: ${msg}`);
+  console.error(`✗ wait-bgm.mjs: ${msg}`.split("\n").map(terminalText).join("\n"));
   process.exit(1);
 }
 
@@ -80,17 +101,25 @@ function writeStatus(status) {
     generated_at: new Date().toISOString(),
     ...status,
   };
-  writeFileSync(outPath, JSON.stringify(payload, null, 2) + "\n");
+  // Renamed into place, so a link planted at the status file is replaced, never written through.
+  replaceFile(outPath, JSON.stringify(payload, null, 2) + "\n");
   return payload;
 }
 
 if (!existsSync(audioMetaPath)) die(`audio_meta.json missing at ${audioMetaPath}`);
 
-const audioMeta = JSON.parse(readFileSync(audioMetaPath, "utf8"));
-const bgmPath = audioMeta.bgm?.path || "";
-const bgmAbsPath = bgmPath ? join(hyperframesDir, bgmPath) : "";
-const logPath = audioMeta.bgm_log || "";
-const pid = audioMeta.bgm_pid || null;
+let audioMeta;
+try {
+  audioMeta = JSON.parse(readFileSync(audioMetaPath, "utf8"));
+} catch (e) {
+  die(`audio_meta.json parse: ${e.message}`);
+}
+// A track path that leads outside the project counts as no track.
+const bgmAbsPath = (audioMeta.bgm?.path && projectPath(hyperframesDir, audioMeta.bgm.path)) || "";
+const bgmPath = bgmAbsPath ? audioMeta.bgm.path : "";
+// Only the engine's own log in assets/bgm is read; any other bgm_log counts as no log, and its pid goes with it.
+const logPath = engineBgmLog(hyperframesDir, audioMeta.bgm_log) || "";
+const pid = (logPath && audioMeta.bgm_pid) || null;
 
 const base = {
   enabled: Boolean(audioMeta.bgm_pending && bgmPath),
@@ -106,36 +135,72 @@ const base = {
 };
 
 if (!base.enabled) {
+  // No background job: music named in audio_meta.json (a retrieved track, or one an earlier run
+  // finished) is already in place, or it is not there; with no music named, BGM is off.
+  const track = bgmPath ? statSync(bgmAbsPath, { throwIfNoEntry: false }) : null;
+  if (track?.isFile()) {
+    const how = [base.provider, base.mode].filter(Boolean).join(" ");
+    const status = writeStatus({
+      ...base,
+      status: "ready",
+      ready: true,
+      waited_ms: 0,
+      size_bytes: track.size,
+      message: `BGM already in place at ${bgmPath}${how ? ` (${how})` : ""}; nothing to wait for.`,
+    });
+    console.log(terminalText(`✓ bgm: ready (${status.message})`));
+    process.exit(0);
+  }
+  if (bgmPath) {
+    const status = writeStatus({
+      ...base,
+      status: "missing",
+      ready: false,
+      waited_ms: 0,
+      message: `audio_meta.json names ${bgmPath}, but there is no file there; assemble-index will skip BGM.`,
+    });
+    console.log(terminalText(`! bgm: missing (${status.message})`));
+    process.exit(0);
+  }
   const status = writeStatus({
     ...base,
     status: "disabled",
     ready: false,
     waited_ms: 0,
-    message: "BGM not requested or disabled in audio_meta.json.",
+    message: "No BGM in audio_meta.json (not requested, or disabled).",
   });
-  console.log(`✓ bgm: ${status.status} (${status.message})`);
+  console.log(terminalText(`✓ bgm: ${status.status} (${status.message})`));
   process.exit(0);
 }
 
-const started = Date.now();
+// The job leaves the track that was at the name in place until its own is complete, then renames its own over it.
+const before = audioMeta.bgm_replaces;
+const isFromBeforeTheJob = (file) =>
+  Boolean(before) &&
+  file.ino === before.ino &&
+  file.size === before.size &&
+  file.mtimeMs === before.mtime_ms;
+
+const started = performance.now();
 let lastFailure = "";
 let lastTail = "";
 
-while (Date.now() - started <= timeoutMs) {
-  if (existsSync(bgmAbsPath)) {
-    const size = statSync(bgmAbsPath).size;
+for (;;) {
+  const track = statSync(bgmAbsPath, { throwIfNoEntry: false });
+  if (track && !isFromBeforeTheJob(track)) {
+    const size = track.size;
     writeStatus({
       ...base,
       status: "ready",
       ready: true,
-      waited_ms: Date.now() - started,
+      waited_ms: Math.round(performance.now() - started),
       size_bytes: size,
       message: `BGM ready at ${bgmPath}.`,
     });
-    console.log(`✓ bgm: ready (${bgmPath}, ${size}B)`);
+    console.log(terminalText(`✓ bgm: ready (${bgmPath}, ${size}B)`));
     const generated = { path: bgmPath, type: "bgm", source: "generated", provider: base.provider };
     for (const anomaly of recordInManifest(hyperframesDir, [generated]))
-      console.error(`  ${anomaly}`);
+      console.error(terminalText(`  ${anomaly}`));
     process.exit(0);
   }
 
@@ -150,26 +215,27 @@ while (Date.now() - started <= timeoutMs) {
       ...base,
       status: "failed",
       ready: false,
-      waited_ms: Date.now() - started,
+      waited_ms: Math.round(performance.now() - started),
       process_alive: alive,
       message,
-      error_tail: lastFailure || lastTail.slice(-2000),
+      error_tail: (lastFailure || lastTail).slice(-2000),
     });
-    console.log(`! bgm: failed (${status.message})`);
+    console.log(terminalText(`! bgm: failed (${status.message})`));
     process.exit(0);
   }
 
-  if (timeoutMs === 0) break;
-  await sleep(Math.min(intervalMs, Math.max(0, timeoutMs - (Date.now() - started))));
+  const waited = performance.now() - started;
+  if (waited >= timeoutMs) break;
+  await sleep(Math.min(intervalMs, timeoutMs - waited));
 }
 
 const status = writeStatus({
   ...base,
   status: "timeout",
   ready: false,
-  waited_ms: Date.now() - started,
+  waited_ms: Math.round(performance.now() - started),
   process_alive: isProcessAlive(pid),
   message: `Timed out waiting for ${bgmPath}; assemble-index will skip BGM if still absent.`,
   log_tail: lastTail.slice(-2000),
 });
-console.log(`! bgm: timeout after ${status.waited_ms}ms (${bgmPath})`);
+console.log(terminalText(`! bgm: timeout after ${status.waited_ms}ms (${bgmPath})`));

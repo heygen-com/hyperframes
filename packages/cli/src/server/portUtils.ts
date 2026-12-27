@@ -10,6 +10,12 @@
  * - Smart port selection with instance reuse
  */
 
+import { serverEndsWithStderr } from "../utils/stepLines.js";
+import {
+  newPreviewNonce,
+  PREVIEW_NONCE_HEADER,
+  provesPreviewOwner,
+} from "@hyperframes/core/preview-proof";
 import net from "node:net";
 import http from "node:http";
 import { execFile } from "node:child_process";
@@ -98,15 +104,19 @@ export async function testPortOnAllHosts(
 interface HyperframesConfigResponse {
   isHyperframes: boolean;
   pid?: number;
+  wrapperPid?: number;
   projectName: string;
   projectDir: string;
   serverBuildSignature?: string | null;
   browserGpuMode?: BrowserGpuMode;
   version: string;
+  proof?: string;
+  proven?: boolean;
 }
 
 export type DetectionResult =
   | { type: "match" }
+  | { type: "unproven" }
   | { type: "mismatch"; projectName: string }
   | { type: "not-hyperframes" };
 
@@ -120,12 +130,14 @@ export function detectHyperframesServer(
   expectedServerBuildSignature: string | null = null,
   expectedBrowserGpuMode?: BrowserGpuMode,
 ): Promise<DetectionResult> {
+  const nonce = newPreviewNonce();
   return new Promise<DetectionResult>((resolveResult) => {
     const req = http.get(
       {
         hostname: "127.0.0.1",
         port,
         path: "/__hyperframes_config",
+        headers: { [PREVIEW_NONCE_HEADER]: nonce },
         timeout: PROBE_TIMEOUT_MS,
       },
       (res) => {
@@ -169,6 +181,8 @@ export function detectHyperframesServer(
               ) {
                 return resolveResult({ type: "mismatch", projectName: json.projectName });
               }
+              if (!provesPreviewOwner(nonce, { address: "127.0.0.1", port }, { ...json }))
+                return resolveResult({ type: "unproven" });
               return resolveResult({ type: "match" });
             }
 
@@ -217,13 +231,17 @@ async function getProcessOnPort(port: number): Promise<string | null> {
 
 async function windowsListenerPid(port: number): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("netstat", ["-ano", "-p", "tcp"], { timeout: 4000 });
+    const { stdout } = await execFileAsync("netstat", ["-ano", "-p", "tcp"], {
+      timeout: 4000,
+      windowsHide: true,
+    });
     for (const line of stdout.split(/\r?\n/)) {
       const columns = line.trim().split(/\s+/);
-      if (columns.length < 5 || columns[3] !== "LISTENING") continue;
+      const noForeignAddress = /^(0\.0\.0\.0|\[::\]):0$/.test(columns[2] ?? "");
+      if (columns.length < 5 || !noForeignAddress) continue;
       const local = columns[1] ?? "";
       if (local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
-      const pid = columns[4] ?? "";
+      const pid = columns.at(-1) ?? "";
       return /^\d+$/.test(pid) && pid !== "0" ? pid : null;
     }
     return null;
@@ -254,7 +272,11 @@ export interface ActiveServer {
    * require `"os"` — see `killActiveServers`.
    */
   pidSource?: "os" | "self-reported";
+  wrapperPid?: number;
   browserGpuMode?: BrowserGpuMode;
+  /** The server answered this user's preview-token challenge, so it is a preview this user started. */
+  proven?: boolean;
+  isViteStudio?: boolean;
 }
 
 /**
@@ -262,9 +284,16 @@ export interface ActiveServer {
  * Returns the full config or null if not a HyperFrames server.
  */
 function probePort(port: number): Promise<HyperframesConfigResponse | null> {
+  const nonce = newPreviewNonce();
   return new Promise<HyperframesConfigResponse | null>((resolveResult) => {
     const req = http.get(
-      { hostname: "127.0.0.1", port, path: "/__hyperframes_config", timeout: PROBE_TIMEOUT_MS },
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/__hyperframes_config",
+        headers: { [PREVIEW_NONCE_HEADER]: nonce },
+        timeout: PROBE_TIMEOUT_MS,
+      },
       (res) => {
         if (res.statusCode !== 200) {
           res.resume();
@@ -284,7 +313,9 @@ function probePort(port: number): Promise<HyperframesConfigResponse | null> {
         res.on("end", () => {
           try {
             const json = JSON.parse(data) as HyperframesConfigResponse;
-            resolveResult(json.isHyperframes === true ? json : null);
+            if (json.isHyperframes !== true) return resolveResult(null);
+            const proven = provesPreviewOwner(nonce, { address: "127.0.0.1", port }, { ...json });
+            resolveResult({ ...json, proven });
           } catch {
             resolveResult(null);
           }
@@ -366,6 +397,9 @@ function identityFrom(
     projectDir: config.projectDir,
     version: config.version,
     browserGpuMode: config.browserGpuMode,
+    proven: config.proven === true,
+    ...(config.proven && config.wrapperPid && { wrapperPid: config.wrapperPid }),
+    isViteStudio: config.serverBuildSignature === null,
   };
 }
 
@@ -408,6 +442,12 @@ export async function killActiveServers(
   }
 
   return { killed, unverified };
+}
+
+/** Stops `server` once every open connection is closed too; an open Studio tab holds its event stream for its life. */
+export function closeServer(server: import("@hono/node-server").ServerType): Promise<void> {
+  if ("closeAllConnections" in server) server.closeAllConnections();
+  return new Promise((resolve) => server.close(() => resolve()));
 }
 
 // ── Smart port selection ───────────────────────────────────────────────────
@@ -471,6 +511,7 @@ export async function findPortAndServe(
           server!.once("listening", onListening);
           server!.listen(port, host);
         });
+        serverEndsWithStderr();
         return { type: "started", server, port };
       } catch (err: unknown) {
         if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") {

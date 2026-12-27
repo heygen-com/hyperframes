@@ -1,7 +1,7 @@
 // sfx.mjs — sound effects for the media audio engine. Each cue is searched on
 // Openverse (CC0 / CC BY only, see openverse.mjs). A cue Openverse cannot answer,
 // and every cue after Openverse is unreachable or rate limited, resolves against
-// the bundled 21-file library (assets/sfx/manifest.json) instead.
+// the bundled 19-sound library (assets/sfx/manifest.json) instead.
 //
 // A cue that matches nothing is skipped (recorded as an anomaly); SFX never
 // blocks a render. Every cue sits at volume ~0.35, under voice + BGM.
@@ -146,8 +146,8 @@ export async function resolveSfx({ cues, hyperframesDir, sfxLibDir = BUNDLED_SFX
     } else if (!existsSync(dest)) {
       anomalies.push(
         `sfx "${name}" (id ${id}): bundled file ${hit.file} missing from the offline ` +
-          `library (${sfxLibDir}) — skipped. Reinstall the media-use skill to ` +
-          `restore assets/sfx/*.mp3.`,
+          `library (${sfxLibDir}) — skipped. Ask the person to reinstall the media-use ` +
+          `skill to restore assets/sfx/*.mp3.`,
       );
       return null;
     } // else the engine's earlier copy at dest stands in for the file this install lacks

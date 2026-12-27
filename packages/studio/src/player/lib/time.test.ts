@@ -58,29 +58,66 @@ describe("formatTime", () => {
 });
 
 describe("frame helpers", () => {
-  it("converts seconds to frames at the Studio preview rate", () => {
-    expect(secondsToFrame(0)).toBe(0);
-    expect(secondsToFrame(1)).toBe(30);
-    expect(secondsToFrame(1.5)).toBe(45);
+  it("converts seconds to frames at 30 fps", () => {
+    expect(secondsToFrame(0, 30)).toBe(0);
+    expect(secondsToFrame(1, 30)).toBe(30);
+    expect(secondsToFrame(1.5, 30)).toBe(45);
   });
 
-  it("converts frames to seconds at the Studio preview rate", () => {
-    expect(frameToSeconds(0)).toBe(0);
-    expect(frameToSeconds(30)).toBe(1);
-    expect(frameToSeconds(45)).toBe(1.5);
+  it("converts frames to seconds at 30 fps", () => {
+    expect(frameToSeconds(0, 30)).toBe(0);
+    expect(frameToSeconds(30, 30)).toBe(1);
+    expect(frameToSeconds(45, 30)).toBe(1.5);
   });
 
   it("formats current and total frame display", () => {
-    expect(formatFrameTime(1, 5)).toBe("30f / 150f");
+    expect(formatFrameTime(1, 5, 30)).toBe("30f / 150f");
   });
 
   it("steps from a truncated runtime time by integer frame index", () => {
-    expect(stepFrameTime(0.0333333, 1)).toBe(2 / 30);
-    expect(stepFrameTime(0.0666666, 1)).toBe(3 / 30);
-    expect(stepFrameTime(0.0666666, -1)).toBe(1 / 30);
+    expect(stepFrameTime(0.0333333, 1, 30)).toBe(2 / 30);
+    expect(stepFrameTime(0.0666666, 1, 30)).toBe(3 / 30);
+    expect(stepFrameTime(0.0666666, -1, 30)).toBe(1 / 30);
   });
 
+  // 1.756 s is in the second half of frame 52, which is the one on screen there.
+  it.each([
+    ["one frame on", 1, 53],
+    ["one frame back", -1, 51],
+    ["ten frames on", 10, 62],
+    ["ten frames back", -10, 42],
+  ])("steps %s from the frame on screen, wherever in it the film was paused", (_way, by, frame) => {
+    expect(stepFrameTime(1.756, by, 30)).toBe(frame / 30);
+  });
+
+  it("reaches every frame once, stepping from any of them", () => {
+    for (const fps of [24, 25, 30, 60])
+      for (let frame = 0; frame < 5 * fps; frame += 1)
+        expect(stepFrameTime(frameToSeconds(frame, fps), 1, fps)).toBe((frame + 1) / fps);
+  });
+
+  it("counts along with every step from the middle of a frame", () => {
+    const counts = [1.756, stepFrameTime(1.756, 1, 30), stepFrameTime(1.756, -1, 30)];
+    expect(counts.map((time) => formatFrameTime(time, 10, 30))).toEqual([
+      "52f / 300f",
+      "53f / 300f",
+      "51f / 300f",
+    ]);
+  });
+
+  it.each([
+    [5.02, 30, "150f / 150f", "149f / 150f"],
+    [10, 29.97, "299f / 299f", "298f / 299f"],
+    [10, 30, "300f / 300f", "299f / 300f"],
+  ])(
+    "reaches the total at the end of %s s at %s fps, one step back is one less",
+    (end, fps, last, before) => {
+      expect(formatFrameTime(end, end, fps)).toBe(last);
+      expect(formatFrameTime(stepFrameTime(end, -1, fps), end, fps)).toBe(before);
+    },
+  );
+
   it("clamps frame stepping at zero", () => {
-    expect(stepFrameTime(0, -1)).toBe(0);
+    expect(stepFrameTime(0, -1, 30)).toBe(0);
   });
 });

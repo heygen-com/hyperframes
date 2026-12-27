@@ -165,4 +165,14 @@ describe("typegpu adapter", () => {
     expect(settled).toBe(true);
     expect(times).toEqual([1.25]);
   });
+
+  it("defers hf-seek dispatch when deferSeekEvent is true while still updating __hfTypegpuTime", () => {
+    const adapter = createTypegpuAdapter();
+    const handler = vi.fn();
+    window.addEventListener("hf-seek", handler);
+    adapter.seek({ time: 2.5, deferSeekEvent: true });
+    window.removeEventListener("hf-seek", handler);
+    expect(gpuWindow.__hfTypegpuTime).toBe(2.5);
+    expect(handler).not.toHaveBeenCalled();
+  });
 });

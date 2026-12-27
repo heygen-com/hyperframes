@@ -24,19 +24,27 @@
  * BASE_STUDIO_URL serves the fixture from the base commit. If every timing attempt misses the
  * budget, head and base alternate on this machine; the head fails only if slower (judgeAgainstBase).
  */
+import { readFileSync } from "node:fs";
 import { platform, arch } from "node:os";
 import { launchStudioChrome } from "./chrome-executable.mjs";
 import {
+  applyBaseComparison,
   attemptPassed,
   describeAgainstBase,
   gatePassed,
   judgeAgainstBase,
   judgeResponsiveness,
   responsivenessLimits,
+  rowVirtualizationOf,
   shouldCompareWithBase,
   TIMING_ATTEMPTS,
   timingPassed,
+  writeAllToStream,
 } from "./timeline-viewport-verdict.mjs";
+
+const compareBaseFlagIndex = process.argv.indexOf("--compare-base-from");
+const COMPARE_BASE_FROM =
+  compareBaseFlagIndex >= 0 ? (process.argv[compareBaseFlagIndex + 1] ?? null) : null;
 
 const STUDIO_URL = process.env.STUDIO_URL;
 const BASE_STUDIO_URL = process.env.BASE_STUDIO_URL || null;
@@ -241,6 +249,10 @@ async function measureMaximumReliableScrollWidth(page) {
   });
 }
 
+if (COMPARE_BASE_FROM) {
+  await runLazyBaseComparison(COMPARE_BASE_FROM);
+}
+
 const { browser, executablePath } = await launchStudioChrome();
 let exitCode = 1;
 try {
@@ -374,6 +386,7 @@ try {
         interactionP95Ms: interactionLimitMs,
         frameIntervalP95Ms: frameIntervalLimitMs,
         longTaskLimitMs,
+        maxMountedRows: budgets.maxMountedRows,
         domSizeBudgets: domBudgetsApply ? "applied" : "skipped (unvirtualized build)",
       },
       fixture: summary,
@@ -395,7 +408,7 @@ try {
       memoryReturned,
     },
   };
-  console.log(JSON.stringify(evidence, null, 2));
+  await writeAllToStream(process.stdout, `${JSON.stringify(evidence, null, 2)}\n`);
   exitCode = gatePassed({
     directScrollApproved: directScrollGate.decision === "approved",
     attempts,
@@ -416,6 +429,32 @@ async function collectMeasuredRuns(page, warmupRuns, measuredRuns) {
     if (index >= warmupRuns) runs.push(run);
   }
   return runs;
+}
+
+/** Runs only the alternating head-vs-base comparison for Phase-1 evidence that missed raw budgets. */
+async function runLazyBaseComparison(evidencePath) {
+  if (!BASE_STUDIO_URL) {
+    console.error("BASE_STUDIO_URL is required with --compare-base-from");
+    process.exit(2);
+  }
+  const phase1 = JSON.parse(readFileSync(evidencePath, "utf8"));
+  const { runProtocol, appliedBudgets } = phase1.environment;
+  const budgets = {
+    warmupRuns: runProtocol.warmups,
+    measuredRuns: runProtocol.measured,
+    maxMountedRows: appliedBudgets.maxMountedRows,
+  };
+  const limits = {
+    samplesPerRun: runProtocol.scrollSamplesPerRun,
+    interactionLimitMs: appliedBudgets.interactionP95Ms,
+    frameIntervalLimitMs: appliedBudgets.frameIntervalP95Ms,
+  };
+  const againstBase = shouldCompareWithBase(phase1.attempts)
+    ? await measureAgainstBase(budgets, limits)
+    : null;
+  const { evidence, passed } = applyBaseComparison(phase1, againstBase);
+  await writeAllToStream(process.stdout, `${JSON.stringify(evidence, null, 2)}\n`);
+  process.exit(passed ? 0 : 1);
 }
 
 /** Head and base in alternating blocks on this machine, each block alone in a freshly opened Chrome. */
@@ -477,22 +516,20 @@ async function assertProductionRuntime(page) {
 }
 
 async function assertRowVirtualization(page, budgets) {
-  // Trust the DOM, not the caller. A virtualized build cannot mount every clip
-  // and an unvirtualized one cannot avoid it, so the mounted count says which
-  // build is really being measured.
-  const observedClipRoots = await page.evaluate(
-    () => window.__studioTest.readTimelinePerformanceDiagnostics().mountedClipRoots,
+  // Trust the DOM, not the caller: the mounted rows say which build is really being measured.
+  const diagnostics = await page.evaluate(() =>
+    window.__studioTest.readTimelinePerformanceDiagnostics(),
   );
-  const observedRowVirtualization = observedClipRoots <= budgets.maxMountedClipRoots ? "on" : "off";
+  const observedRowVirtualization = rowVirtualizationOf(diagnostics, budgets);
   if (observedRowVirtualization !== ROW_VIRTUALIZATION) {
     throw new Error(
       `Requested TIMELINE_ROW_VIRTUALIZATION=${ROW_VIRTUALIZATION} but the server under test ` +
-        `behaves as ${observedRowVirtualization}: ${observedClipRoots} clip roots mounted for ` +
-        `${ELEMENT_COUNT} elements against a ${budgets.maxMountedClipRoots} budget. ` +
+        `behaves as ${observedRowVirtualization}: ${diagnostics.mountedRows} rows mounted for ` +
+        `${ELEMENT_COUNT} elements against a ${budgets.maxMountedRows} budget. ` +
         "Set VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED on the Studio dev server to match.",
     );
   }
-  return observedClipRoots;
+  return diagnostics.mountedClipRoots;
 }
 
 async function waitForFixtureRender(page, elementCount) {

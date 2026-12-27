@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Affine,
   IDENTITY,
+  autoTaps,
   corners,
   createPoseReader,
   individualIs3d,
@@ -11,6 +12,7 @@ import {
   multiply,
   parseTransform,
   sweep,
+  tapWeights,
   tapsFromReads,
   thinTaps,
   translate,
@@ -92,6 +94,41 @@ describe("taps", () => {
     expect(thinTaps(taps, 300)).toHaveLength(32);
   });
 
+  it("sizes taps to the smear: about one per 2 px, so a fast move has no steps", () => {
+    const reads = [translate(IDENTITY, 0, 0), translate(IDENTITY, 200, 0)];
+    const taps = autoTaps(reads, 100, 50, 1920, 1080);
+    expect(taps.length).toBeGreaterThanOrEqual(90);
+    expect(taps.length).toBeLessThanOrEqual(105);
+    const steps = taps.slice(1).map((m, i) => m.e - (taps[i] as Affine).e);
+    expect(Math.max(...steps)).toBeLessThanOrEqual(2.3);
+  });
+
+  it("never uses fewer than 32 taps, and caps a huge move at 128", () => {
+    expect(
+      autoTaps([translate(IDENTITY, 0, 0), translate(IDENTITY, 0.5, 0)], 100, 50, 1920, 1080),
+    ).toHaveLength(32);
+    expect(
+      autoTaps([translate(IDENTITY, 0, 0), translate(IDENTITY, 40, 0)], 100, 50, 1920, 1080),
+    ).toHaveLength(32);
+    expect(
+      autoTaps([translate(IDENTITY, 0, 0), translate(IDENTITY, 200, 0)], 100, 50, 1920, 1080)
+        .length,
+    ).toBeGreaterThan(90);
+    expect(
+      autoTaps([translate(IDENTITY, 0, 0), translate(IDENTITY, 5000, 0)], 100, 50, 1920, 1080),
+    ).toHaveLength(128);
+  });
+
+  it("weights taps in whole 1/255 units that sum to exactly 1, for any count", () => {
+    for (const n of [2, 3, 16, 40, 60, 80, 94, 104, 113, 127, 128, 255]) {
+      const w = tapWeights(n);
+      expect(w).toHaveLength(n);
+      const units = w.map((x) => Math.round(x * 255));
+      expect(units.reduce((s, u) => s + u, 0)).toBe(255);
+      expect(Math.max(...units) - Math.min(...units)).toBeLessThanOrEqual(1);
+    }
+  });
+
   it("places a rotated box's corners", () => {
     const [, tr] = corners(rot(90), 10, 0);
     expect(tr?.[0]).toBeCloseTo(0, 9);
@@ -152,6 +189,17 @@ describe("createPoseReader", () => {
     reader.reset();
     // The mover's new 5 px shift lands (in the still-cached 2× group), the group's change does not.
     expect(reader.pose(mover)).toMatchObject({ a: 2, e: 130, f: 90 });
+  });
+
+  it("re-reads a static node's transform on the next frame", () => {
+    const { scene, group, mover, transforms } = tree();
+    const reader = createPoseReader(scene, new Set([mover]));
+    reader.pose(mover);
+    transforms.set(group, "matrix(1, 0, 0, 1, 0, 30)");
+    reader.newFrame();
+    reader.reset();
+    // The group is no longer scaled and sits 30 px lower: mover at (110, 100), scale 1.
+    expect(reader.pose(mover)).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 110, f: 100 });
   });
 
   it("puts them into a pose, before the transform property and about its origin", () => {

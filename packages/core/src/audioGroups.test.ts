@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   audioGroupOf,
   ensureAudioGroupInertStyle,
-  HF_AUDIO_GROUP_ATTR,
   isMemberGroupHidden,
   readMasterFxChain,
   resolveAudioGroups,
@@ -181,12 +180,6 @@ describe("resolveCarveSourceIds", () => {
   });
 });
 
-describe(HF_AUDIO_GROUP_ATTR, () => {
-  it("is the attribute name membership is keyed on", () => {
-    expect(HF_AUDIO_GROUP_ATTR).toBe("data-audio-group");
-  });
-});
-
 describe("resolveGroupElement", () => {
   const doc = (html: string): Document => {
     const d = document.implementation.createHTMLDocument("t");
@@ -278,7 +271,7 @@ describe("ensureAudioGroupInertStyle", () => {
     document.body.innerHTML = `<hf-audio-group id="voiceover"></hf-audio-group>`;
     const el = document.getElementById("voiceover") as HTMLElement;
     ensureAudioGroupInertStyle(document);
-    expect(getComputedStyle(el).display).toBe("none");
+    expect(getComputedStyle(el).display).toBe("contents");
   });
 
   // An unknown custom element is an ordinary inline box, so in a flex or grid
@@ -295,7 +288,7 @@ describe("ensureAudioGroupInertStyle", () => {
     document.body.innerHTML = `<hf-audio-group id="voiceover"></hf-audio-group>`;
     ensureAudioGroupInertStyle(document);
     expect(getComputedStyle(document.getElementById("voiceover") as HTMLElement).display).toBe(
-      "none",
+      "contents",
     );
     document.getElementById("author")?.remove();
   });

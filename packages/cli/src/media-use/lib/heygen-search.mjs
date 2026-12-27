@@ -1,7 +1,45 @@
 import { execFileSync } from "node:child_process";
-import { HEYGEN_CLIENT_SOURCE_ARGV, reportHeygenFailure } from "./heygen-cli.mjs";
+import {
+  heygenAuthHeaders,
+  heygenCredential,
+  playableSoundRows,
+  searchSounds,
+} from "../../audio/scripts/lib/heygen.mjs";
+import {
+  HEYGEN_CLIENT_SOURCE_ARGV,
+  noteSignedInSearchFailure,
+  reportHeygenFailure,
+} from "./heygen-cli.mjs";
+import { terminalLines, terminalText } from "./terminal-text.mjs";
 
-export function heygenSearch(subcommand, query, { type, limit = 5, minScore } = {}) {
+/** HeyGen's sound catalog (music, sound effects): the HyperFrames sign-in calls it directly, as the audio engine does;
+ * the heygen CLI is only the fallback, for no sign-in or a call that failed. */
+export async function heygenSounds(query, { type, limit = 5, minScore, onEmpty } = {}) {
+  if (heygenCredential()?.headers) {
+    try {
+      const data = await searchSounds(query, type, heygenAuthHeaders(), { limit, minScore });
+      if (data.length > 0) return data;
+      onEmpty?.();
+      return null;
+    } catch (err) {
+      noteSignedInSearchFailure(err);
+      console.error(
+        terminalText(
+          `media-use: HeyGen sound search with your sign-in failed (${err.message}); trying the heygen CLI`,
+        ),
+      );
+    }
+  }
+  const rows = heygenSearch("audio sounds list", query, { type, limit, minScore, onEmpty });
+  const playable = rows && playableSoundRows(rows);
+  if (rows && !playable.length)
+    console.error(
+      `media-use: \`heygen audio sounds list\` returned ${rows.length} result(s) with no playable audio_url`,
+    );
+  return playable?.length ? playable : null;
+}
+
+export function heygenSearch(subcommand, query, { type, limit = 5, minScore, onEmpty } = {}) {
   // execFileSync with an argv array (no shell), so query/type/etc. are passed as
   // literal arguments — no quoting tricks, no command injection. subcommand is a
   // hardcoded multi-word string (e.g. "audio sounds list"), split into tokens.
@@ -36,10 +74,14 @@ export function heygenSearch(subcommand, query, { type, limit = 5, minScore } = 
   }
   if (parsed?.error) {
     const e = parsed.error;
-    console.error(`media-use: \`heygen ${subcommand}\` error: ${e.message ?? JSON.stringify(e)}`);
+    console.error(
+      terminalLines(`media-use: \`heygen ${subcommand}\` error: ${e.message ?? JSON.stringify(e)}`),
+    );
     return null;
   }
 
   const data = parsed?.data;
-  return Array.isArray(data) && data.length > 0 ? data : null;
+  if (Array.isArray(data) && data.length > 0) return data;
+  onEmpty?.();
+  return null;
 }

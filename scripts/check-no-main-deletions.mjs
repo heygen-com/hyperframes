@@ -21,6 +21,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BASE_FLAG = "--base";
@@ -738,10 +739,266 @@ const RETIRED_ROUTING_FILES = [
   "skills/hyperframes/references/workflow-catalog.md",
 ];
 
+const AGENT_COMMIT_HOOK_REASON =
+  "held only an agent hook that built, linted and typechecked before each commit; lefthook lints and typechecks every commit, and CI builds";
+
 const FALLOW_PRUNE_REASON =
   "fallow 3 reuses one audit snapshot per checkout and the hook prunes with `fallow audit-cache prune`, replacing this script";
 
+const PLAN_V1_SAMPLE_REASON =
+  "Plan v1 is no longer a supported cloud transport; the adapters, workflows and smoke tests now accept Plan v2 only";
+
+const PLAN_V1_SAMPLE_FILES = [
+  "examples/aws-lambda/sample-events/assemble-v1.json",
+  "examples/aws-lambda/sample-events/plan-v1.json",
+  "examples/aws-lambda/sample-events/render-chunk-v1.json",
+  "examples/gcp-cloud-run/sample-events/assemble-v1.json",
+  "examples/gcp-cloud-run/sample-events/plan-v1.json",
+  "examples/gcp-cloud-run/sample-events/render-chunk-v1.json",
+];
+
+const PLAN_PARITY_HARNESS_REASON =
+  "the completed Plan v1-to-v2 rollout harness has no supported v1 cloud path left to exercise";
+
+const PLAN_PARITY_HARNESS_FILES = [
+  "examples/aws-lambda/scripts/_semantic-compare.sh",
+  "examples/aws-lambda/scripts/semantic-compare.test.sh",
+  "packages/producer/fixtures/plan-parity-size-pressure/.plan-parity-fixture.json",
+  "packages/producer/fixtures/plan-parity-size-pressure/index.html",
+  "packages/producer/fixtures/plan-parity-visual-audio/.plan-parity-fixture.json",
+  "packages/producer/fixtures/plan-parity-visual-audio/index.html",
+  "packages/producer/src/plan-parity-analysis.test.ts",
+  "packages/producer/src/plan-parity-analysis.ts",
+  "packages/producer/src/plan-parity-contract.test.ts",
+  "packages/producer/src/plan-parity-contract.ts",
+  "packages/producer/src/plan-parity-fixture.test.ts",
+  "packages/producer/src/plan-parity-fixture.ts",
+  "packages/producer/src/plan-parity-harness.test.ts",
+  "packages/producer/src/plan-parity-harness.ts",
+  "packages/producer/src/plan-parity-lambda-local-driver.ts",
+];
+
 export const ALLOWED_DELETIONS = new Map([
+  [
+    "packages/studio-server/src/history/windowsProcessCreation.ts",
+    "the owner of a history holds a pipe now; windowsProcessLife.ts",
+  ],
+  [
+    "packages/cli/src/utils/processes.ps1",
+    "preview reads who a process is from the CLI's own running file, so no script is left to run",
+  ],
+  ["packages/cli/src/utils/windowsProcesses.ts", "only started processes.ps1, which is gone"],
+  [
+    "packages/studio-server/src/helpers/windowsReadLock.ts",
+    "the copy is checked again before each use instead; proxyCacheKey.copy.test.ts",
+  ],
+  [
+    "packages/studio-server/src/helpers/windowsReadLock.test.ts",
+    "what still applies moved to proxyCacheKey.copy.test.ts",
+  ],
+  [
+    "packages/cli/src/browser/windowsChromeWatchdog.ts",
+    "Windows ends Chrome with the CLI by the job Node keeps, so the helper process that did it is gone; chromeOrphans.process.test.ts proves it",
+  ],
+  [
+    "packages/cli/src/browser/windowsChromeWatchdog.test.ts",
+    "tested windowsChromeWatchdog.ts, which is gone",
+  ],
+  [
+    "packages/cli/src/utils/childReaper.image.fixture.ts",
+    "only the Windows part of childReaper used it, and that part is gone",
+  ],
+  [
+    "packages/core/src/noBareMkdtemp.test.ts",
+    "the same rule runs as scripts/check-no-bare-mkdtemp.mjs in the core test job; walking every package timed out in core's unit suite",
+  ],
+  [
+    "packages/parsers/src/timelineLanesHtml.ts",
+    "laneClipsOfHtml moved to @hyperframes/core/timeline-lanes-html with laneClipsOf; in no release, nothing imported it",
+  ],
+  [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
+  [
+    "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
+    "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
+  ],
+  [
+    "packages/cli/src/capture/fixtures/capture-fixture-certificate.pem",
+    "paired with the removed plaintext key; capture integration tests generate an ephemeral certificate in memory",
+  ],
+  // Prompt Guide as six topic pages
+  [
+    "docs/prompting/anatomy.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/audio-effects.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/code-blocks.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/generated-artwork.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/iterating.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/overlays-and-lower-thirds.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/rules-and-anti-patterns.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/runtimes-and-3d.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/specification-dial.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/storyboards.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/transitions.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/variables-and-templating.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/vfx-and-liquid-glass.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/visual-specs.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/vocabulary.mdx",
+    "the Prompt Guide is six topic pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/rendering-and-output.mdx",
+    "moved into the CLI rendering guide as 'Ask the agent for the right output'; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/guides/color-grading.mdx",
+    "color grading is now the 'Fix and grade the color' section of the media effects guide; the old URL 301s there (docs.json)",
+  ],
+  // One troubleshooting page and start-page folds
+  [
+    "docs/guides/troubleshooting.mdx",
+    "one Troubleshooting page for the whole site (help.mdx) holds this page section by section; the old URL 301s there",
+  ],
+  [
+    "docs/studio/troubleshooting.mdx",
+    "its sections are the browser editor part of the one Troubleshooting page (help.mdx); the old URL 301s there",
+  ],
+  [
+    "docs/studio-app/troubleshooting.mdx",
+    "its sections are the Studio app part of the one Troubleshooting page (help.mdx); update notes already live on the install page; the old URL 301s there",
+  ],
+  [
+    "docs/guides/feedback.mdx",
+    "its sections are the Share feedback part of the one Troubleshooting page (help.mdx); the old URL 301s there",
+  ],
+  [
+    "docs/go-further.mdx",
+    "its one point (agent for big changes, hands-on edits for small ones) is the Edit a video with the agent page; the old URL 301s there",
+  ],
+  [
+    "docs/guides/choose-creation-path.mdx",
+    "the quickstart is the three-door start page that answers the same question; the old URL 301s there",
+  ],
+  // Browser editor docs as six pages
+  [
+    "docs/studio/animation.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/audio-automation.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/audio-groups.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/captions.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/shortcuts.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/slideshows.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/source.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/variables.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/studio/voiceover-carve.mdx",
+    "the browser editor docs are six pages now; this page's content is a section of one of them, and the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/public/images/studio-app/export.jpg",
+    "the Studio app docs show Export as a recorded demo with its own poster; nothing links this still any more",
+  ],
+  [
+    "docs/public/images/studio-app/project.jpg",
+    "the project screen page is built from recorded clips and posters; nothing links this still any more",
+  ],
+  [
+    "docs/prompting/captions-and-talking-heads.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/code-and-prs.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/explainers.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/motion-graphics.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/music-and-slideshows.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "docs/prompting/product-launch.mdx",
+    "each Make guide now holds these prompts as its 'Prompts that work' section; the old URL 301s there (docs.json)",
+  ],
+  [
+    "packages/studio/src/components/renders/useRenderQueueMotionBlur.test.tsx",
+    "Studio no longer sends previewMotionBlur with renders: blur picks its tier from the page, so the test of that field goes with it",
+  ],
   [
     "packages/cli/src/beats/headlessAnalyzer.ts",
     "the TypeScript beat tracker replaces the Chrome analyzer; the beats command decodes with ffmpeg directly",
@@ -777,6 +1034,14 @@ export const ALLOWED_DELETIONS = new Map([
   [
     "packages/core/scripts/rewrite-esm-extensions.ts",
     "moved to scripts/rewrite-relative-import-extensions.mjs as plain ESM so packages without tsx can use it; now also rewrites .d.ts",
+  ],
+  [
+    "packages/studio/src/player/components/timelineLayerDrag.ts",
+    "its only importer was resolveTimelineMove's stacking mode, which no timeline drag reaches",
+  ],
+  [
+    "packages/studio/src/player/components/timelineLayerDrag.test.ts",
+    "tests for the removed timeline stacking-mode move",
   ],
   [
     "packages/studio/src/hooks/gsapTargetCache.ts",
@@ -1023,6 +1288,46 @@ export const ALLOWED_DELETIONS = new Map([
     "#4056 the avatar promo card hosts its video, audio and fonts on the CDN instead of the repo",
   ],
   [
+    "docs/public/catalog/assets/33e36a8542f94c35.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/57dacd2ef96ca543.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/68c23b7290680c2b.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/6ea12fa77b5d9e7c.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/9fca1e9095ed2949.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/b7ee14896537ab8f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/bf2af2f207d8289f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/d446a78da686ab7e.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/e3292e3f83690316.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/fa10510792f83e65.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
     "docs/public/catalog/assets/0743c9b7b918b0d9.woff2",
     "#4056 regenerated catalog font files are content-hashed, so a re-hashed file replaces the old one",
   ],
@@ -1099,6 +1404,10 @@ export const ALLOWED_DELETIONS = new Map([
     "computed fixed left/right panel widths for the old EditorShell layout; the dock sizes its own panels",
   ],
   ["packages/studio/src/utils/fitPanels.test.ts", "tests for fitPanels.ts, removed with it"],
+  [
+    "packages/core/src/runtime/editingAgent.pageLife.test.ts",
+    "tests for the runtime's page-shown and page-left notes, removed with them",
+  ],
   ...[
     "docs/studio/storyboard.mdx",
     "packages/studio-server/src/routes/storyboard.test.ts",
@@ -1904,12 +2213,88 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/producer/src/services/audioExtractor.ts",
     "imported by nothing; its own ffmpeg spawn quoted stderr unredacted, outside ManagedChildProcess",
   ],
+  [
+    ".github/workflows/deprecate-mcp-github-name.yml",
+    "one-off manual workflow to retire the old io.github registry listing; it never ran and the maintainers no longer need it",
+  ],
   ["scripts/prune-fallow-audit-caches.mjs", FALLOW_PRUNE_REASON],
   ["scripts/prune-fallow-audit-caches.test.mjs", FALLOW_PRUNE_REASON],
+  ...PLAN_V1_SAMPLE_FILES.map((path) => [path, PLAN_V1_SAMPLE_REASON]),
+  ...PLAN_PARITY_HARNESS_FILES.map((path) => [path, PLAN_PARITY_HARNESS_REASON]),
   [
     "packages/engine/src/services/frameCapture-releaseInjectedVideoMedia.browser.test.ts",
     "the revert of #5795 removes releaseInjectedVideoMedia, the only code this file tested",
   ],
+  [
+    ".github/workflows/lambda-ffmpeg.yml",
+    "the ffmpeg build moves into lambda-arm64-image.yml, which also builds and smokes the image",
+  ],
+  [
+    "skills/remotion-to-hyperframes/scripts/frame_strip.sh",
+    "remotion-to-hyperframes now compares with `hyperframes diff` instead of its own shell scripts",
+  ],
+  [
+    "skills/remotion-to-hyperframes/scripts/render_diff.sh",
+    "remotion-to-hyperframes now compares with `hyperframes diff` instead of its own shell scripts",
+  ],
+  [
+    "packages/cli/src/commands/cloud/render.pageMotionBlur.test.ts",
+    "tests for the removed cloud render --page-motion-blur flag; the hosted render API never accepted the field",
+  ],
+  [
+    "packages/engine/src/services/pageNetworkPolicy.ts",
+    "replaced by the browser-wide public-only proxy every render browser launches behind on a restricted host",
+  ],
+  [
+    "packages/engine/src/services/pageNetworkPolicy.browser.test.ts",
+    "its cases moved to renderNetwork.browser.test.ts, which drives the browser-wide proxy through a real capture session",
+  ],
+  [
+    "packages/engine/src/services/frameCapture-pageNetwork.test.ts",
+    "pinned the removed per-page filter; browserManager.test.ts pins when a render browser goes behind the proxy",
+  ],
+  [
+    "packages/studio/src/utils/authoredOpacity.ts",
+    "its two authored-opacity helpers moved into core's colorGrading, which the frame's own tween patch now calls; Studio imports them from there",
+  ],
+  [
+    "packages/studio/src/utils/htmlAttrSafety.ts",
+    "Studio's hand-synced copy of core's html-attr-safety rules; Studio imports core's now, one source",
+  ],
+  [
+    "packages/studio/src/components/editor/anchoredResizeReleaseShift.test.ts",
+    "tested computeNextResizeAnchor, deleted with the per-frame convergence; the pin is now one measured formula",
+  ],
+  [
+    "packages/studio/src/components/editor/gestureStartLayouts.ts",
+    "the stored press layouts' last reader, the sealed crop handles, now reads the layout the selection carries",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.ts",
+    "fed only the render's 're-export it' warning, which fired on every opaque Chrome recording; the decoded alpha plane probe in ffprobe.ts decides alpha now",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.test.ts",
+    "tests for alphaPlaneProbe.ts, removed with it",
+  ],
+  [".claude/settings.json", AGENT_COMMIT_HOOK_REASON],
+  [".codex/hooks.json", AGENT_COMMIT_HOOK_REASON],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {
@@ -1943,6 +2328,60 @@ export function classify(nameStatus) {
   return { deleted, renamed };
 }
 
+const CATALOG_ASSETS = "docs/public/catalog/assets/";
+
+/**
+ * Agreed catalog font deletions that the branch still uses.
+ *
+ * A catalog font is named by its content hash and loaded by the block payloads
+ * that ask for that name. Its entry above says nothing uses it, which holds only
+ * once the regenerated payloads land in the same change; deleting it in any
+ * other branch would break the published blocks that still load it.
+ * `findUses(path)` returns the files on the branch whose references resolve to `path`.
+ */
+export function catalogFontsInUse(paths, findUses) {
+  return paths.filter((path) => path.startsWith(CATALOG_ASSETS) && findUses(path).length > 0);
+}
+
+const SITE = "https://hyperframes.heygen.com";
+
+/**
+ * Where each reference to the file `name` in `text` (the contents of the repo file `file`) points, as a repo path:
+ * a site path `/public/…` or the docs site's own URL is served from `docs/`, anything else is relative to `file`, as
+ * a stylesheet's `url('./x.woff2')` is. Another host's copy is not this file.
+ */
+export function referencesTo(file, text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const refs = text.match(new RegExp(`[^\\s"'()<>\`]*${escaped}`, "g")) ?? [];
+  return refs.flatMap((ref) => {
+    if (/^https?:\/\//.test(ref))
+      return ref.startsWith(`${SITE}/`) ? [`docs${new URL(ref).pathname}`] : [];
+    if (ref.startsWith("/")) return [posix.normalize(`docs${ref}`)];
+    return [posix.normalize(posix.join(posix.dirname(file), ref))];
+  });
+}
+
+function docsFilesUsing(path) {
+  const name = posix.basename(path);
+  let out;
+  try {
+    out = execFileSync("git", ["grep", "-l", "-F", name, "HEAD", "--", "docs"], {
+      encoding: "utf8",
+    });
+  } catch (error) {
+    if (error.status === 1) return []; // git grep exits 1 when nothing matches
+    throw error;
+  }
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.replace(/^HEAD:/, ""))
+    .filter((file) => {
+      const text = execFileSync("git", ["show", `HEAD:${file}`], { encoding: "utf8" });
+      return referencesTo(file, text, name).includes(path);
+    });
+}
+
 // a script entry point
 // fallow-ignore-next-line complexity
 function main() {
@@ -1960,8 +2399,22 @@ function main() {
   }
 
   const { deleted: allDeleted, renamed } = classify(diff);
-  const agreed = allDeleted.filter((path) => ALLOWED_DELETIONS.has(path));
-  const deleted = allDeleted.filter((path) => !ALLOWED_DELETIONS.has(path));
+  const inUse = new Set(
+    catalogFontsInUse(
+      allDeleted.filter((path) => ALLOWED_DELETIONS.has(path)),
+      docsFilesUsing,
+    ),
+  );
+  const isAgreed = (path) => ALLOWED_DELETIONS.has(path) && !inUse.has(path);
+  const agreed = allDeleted.filter(isAgreed);
+  // A moved catalog asset is gone from the URL its payloads load, like a deleted one.
+  const movedInUse = catalogFontsInUse(
+    renamed.map(({ from }) => from),
+    docsFilesUsing,
+  );
+  const deleted = [...allDeleted.filter((path) => !isAgreed(path)), ...movedInUse];
+  for (const path of [...inUse, ...movedInUse])
+    console.error(`${path} is gone on this branch, but docs/ still loads it`);
 
   if (agreed.length > 0) {
     console.log(`${agreed.length} deletion(s) agreed in ALLOWED_DELETIONS:`);

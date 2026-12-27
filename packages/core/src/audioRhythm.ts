@@ -4,7 +4,8 @@
  */
 
 import type { AudioSignal } from "./audioAnalysis";
-import { resample } from "./audioResample";
+import { resampleSteps } from "./audioResample";
+import { finish, type Steps } from "./audioSteps";
 import { fft } from "./fft";
 
 export interface Beats {
@@ -73,44 +74,30 @@ function bandEdges(): number[] {
 const hann = (size: number) =>
   Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size));
 
-/** Add each band's power in the Hann-windowed frame centred on `center` into `into`. */
-function addFramePower(
-  samples: Float32Array,
-  center: number,
-  window: Float64Array,
-  edges: number[],
-  into: Float64Array,
-): void {
-  const size = window.length;
-  const re = new Float64Array(size);
-  const im = new Float64Array(size);
-  const first = center - size / 2;
-  for (let i = 0; i < size; i++) {
-    const at = first + i;
-    re[i] = at >= 0 && at < samples.length ? samples[at]! * window[i]! : 0;
-  }
-  fft(re, im);
-  for (let b = 0; b + 1 < edges.length; b++) {
-    const end = Math.max(edges[b]! + 1, edges[b + 1]!);
-    let power = 0;
-    for (let k = edges[b]!; k < end; k++) power += re[k]! * re[k]! + im[k]! * im[k]!;
-    into[b]! += power / (size * size * (end - edges[b]!));
-  }
-}
-
-/** Per-band log power of every frame, averaged over channels so a polarity-flipped channel cannot cancel. */
-function bandPower(channels: Float32Array[]): Float64Array[] {
+/** Add each band's power of every Hann-windowed frame of `channel` into `bands`, one array per frame. */
+function* bandPower(channel: Float32Array, bands: Float64Array[]): Steps<void> {
   const window = hann(FRAME_SIZE);
   const edges = bandEdges();
   const hop = ANALYSIS_RATE / FRAMES_PER_SECOND;
-  const bands: Float64Array[] = [];
-  for (let f = 0; Math.round(f * hop) < (channels[0]?.length ?? 0); f++) {
-    const power = new Float64Array(edges.length - 1);
-    for (const channel of channels)
-      addFramePower(channel, Math.round(f * hop), window, edges, power);
-    bands.push(power.map((p) => Math.log1p((1e9 * p) / channels.length)));
+  const re = new Float64Array(FRAME_SIZE);
+  const im = new Float64Array(FRAME_SIZE);
+  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
+    const power = (bands[f] ??= new Float64Array(edges.length - 1));
+    const first = Math.round(f * hop) - FRAME_SIZE / 2;
+    for (let i = 0; i < FRAME_SIZE; i++) {
+      const at = first + i;
+      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let b = 0; b + 1 < edges.length; b++) {
+      const end = Math.max(edges[b]! + 1, edges[b + 1]!);
+      let sum = 0;
+      for (let k = edges[b]!; k < end; k++) sum += re[k]! * re[k]! + im[k]! * im[k]!;
+      power[b]! += sum / (FRAME_SIZE * FRAME_SIZE * (end - edges[b]!));
+    }
+    yield;
   }
-  return bands;
 }
 
 /** Index of the pitch class, A = 9, of each FFT bin from 55 Hz to 2 kHz; -1 outside that range. */
@@ -120,39 +107,41 @@ const PITCH_CLASS = Array.from({ length: CHROMA_SIZE / 2 }, (_, bin) => {
   return (((Math.round(12 * Math.log2(hz / 440)) + 9) % 12) + 12) % 12;
 });
 
-function chromaFrames(channels: Float32Array[]): Float64Array[] {
+function* chromaFrames(channel: Float32Array, frames: Float64Array[]): Steps<void> {
   const window = hann(CHROMA_SIZE);
   const hop = ANALYSIS_RATE / CHROMA_FPS;
   const re = new Float64Array(CHROMA_SIZE);
   const im = new Float64Array(CHROMA_SIZE);
-  const frames: Float64Array[] = [];
-  for (let f = 0; Math.round(f * hop) < (channels[0]?.length ?? 0); f++) {
-    const chroma = new Float64Array(12);
+  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
+    const chroma = (frames[f] ??= new Float64Array(12));
     const first = Math.round(f * hop) - CHROMA_SIZE / 2;
-    for (const channel of channels) {
-      for (let i = 0; i < CHROMA_SIZE; i++) {
-        const at = first + i;
-        re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
-        im[i] = 0;
-      }
-      fft(re, im);
-      PITCH_CLASS.forEach((pc, bin) => {
-        if (pc >= 0) chroma[pc]! += Math.hypot(re[bin]!, im[bin]!);
-      });
+    for (let i = 0; i < CHROMA_SIZE; i++) {
+      const at = first + i;
+      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
+      im[i] = 0;
     }
-    frames.push(chroma);
+    fft(re, im);
+    PITCH_CLASS.forEach((pc, bin) => {
+      if (pc >= 0) chroma[pc]! += Math.hypot(re[bin]!, im[bin]!);
+    });
+    yield;
   }
-  return frames;
 }
 
-function bandFrames(signal: AudioSignal): BandFrames {
-  const channels = signal.channels.map((c) => resample(c, signal.sampleRate, ANALYSIS_RATE));
-  return {
-    fps: FRAMES_PER_SECOND,
-    bands: bandPower(channels),
-    chroma: chromaFrames(channels),
-    chromaFps: CHROMA_FPS,
-  };
+/** Per-band log power and chroma, averaged over channels so a polarity-flipped channel cannot cancel; one at a time. */
+function* bandFrames(signal: AudioSignal): Steps<BandFrames> {
+  const bands: Float64Array[] = [];
+  const chroma: Float64Array[] = [];
+  let channel: Float32Array | undefined;
+  for (const c of signal.channels) {
+    channel = yield* resampleSteps(c, signal.sampleRate, ANALYSIS_RATE, channel);
+    yield* bandPower(channel, bands);
+    yield* chromaFrames(channel, chroma);
+  }
+  for (const power of bands)
+    for (let b = 0; b < power.length; b++)
+      power[b] = Math.log1p((1e9 * power[b]!) / signal.channels.length);
+  return { fps: FRAMES_PER_SECOND, bands, chroma, chromaFps: CHROMA_FPS };
 }
 
 /** Subtract the mean of the surrounding ±`radius` frames and keep what rises above it. */
@@ -186,15 +175,19 @@ function onsetCurves({ fps, bands }: BandFrames): OnsetCurves {
   ).length;
   const broad = new Float64Array(bands.length);
   const low = new Float64Array(bands.length);
-  for (let f = 1; f < bands.length; f++) {
+  for (let f = 0; f < bands.length; f++) {
     const frame = bands[f]!;
-    const previous = bands[f - 1]!;
+    const previous = bands[f - 1];
     for (let b = 0; b < frame.length; b++) {
-      const rise = Math.max(0, frame[b]! - previous[b]!);
+      const rise = Math.max(0, frame[b]! - (previous?.[b] ?? 0));
       broad[f]! += rise;
       if (b < lowBands) low[f]! += rise;
     }
   }
+  const strongestAfterFirst = (curve: Float64Array) =>
+    curve.subarray(1).reduce((a, b) => Math.max(a, b), 0);
+  broad[0] = Math.min(broad[0]!, strongestAfterFirst(broad));
+  low[0] = Math.min(low[0]!, strongestAfterFirst(low));
   const radius = Math.round(0.4 * fps);
   return {
     fps,
@@ -263,7 +256,7 @@ function smoothed(curve: Float64Array, period: number): Float64Array {
 }
 
 /** Ellis's recursion: each frame's best score from a predecessor about one period back, penalized by log deviation. */
-function cumulativeScore(local: Float64Array, periodAt: (frame: number) => number) {
+function* cumulativeScore(local: Float64Array, periodAt: (frame: number) => number) {
   const score = new Float64Array(local.length);
   const back = new Int32Array(local.length).fill(-1);
   for (let i = 0; i < local.length; i++) {
@@ -276,6 +269,7 @@ function cumulativeScore(local: Float64Array, periodAt: (frame: number) => numbe
     }
     score[i] = local[i]! + Math.max(0, best);
     back[i] = best > 0 ? from : -1;
+    yield;
   }
   return { score, back };
 }
@@ -305,7 +299,11 @@ function trimmed(beats: number[], local: Float64Array): number[] {
 const LOCAL_WINDOW_SECONDS = 8;
 
 /** The period through the piece: eight-second windows a second apart, held within 10% of the global period, median-smoothed. */
-function localPeriods(curve: Float64Array, fps: number, period: number): (frame: number) => number {
+function* localPeriods(
+  curve: Float64Array,
+  fps: number,
+  period: number,
+): Steps<(frame: number) => number> {
   const window = Math.round(LOCAL_WINDOW_SECONDS * fps);
   const hop = Math.round(fps);
   const range = {
@@ -318,6 +316,7 @@ function localPeriods(curve: Float64Array, fps: number, period: number): (frame:
     const end = Math.min(curve.length, start + window);
     periods.push(beatPeriod(curve.subarray(start, end), fps, range).period);
     centres.push((start + end) / 2);
+    yield;
   }
   const median = periods.map((_, i) => {
     const near = periods.slice(Math.max(0, i - 2), i + 3).sort((a, b) => a - b);
@@ -336,12 +335,23 @@ function interpolate(xs: number[], ys: number[], x: number): number {
   return ys[ys.length - 1]!;
 }
 
-function beatFrames(curve: Float64Array, fps: number, period: number) {
+const START_GRID_TOLERANCE = 0.08;
+
+function onGridStart(frames: number[], periodAt: (frame: number) => number): number[] {
+  if (frames.length < 2 || frames[0]! > 1) return frames;
+  const gap = frames[1]! - frames[0]!;
+  return Math.abs(gap / periodAt(frames[0]!) - 1) <= START_GRID_TOLERANCE
+    ? frames
+    : frames.slice(1);
+}
+
+function* beatFrames(curve: Float64Array, fps: number, period: number) {
   const local = smoothed(curve, period);
-  const { score, back } = cumulativeScore(local, localPeriods(curve, fps, period));
+  const periodAt = yield* localPeriods(curve, fps, period);
+  const { score, back } = yield* cumulativeScore(local, periodAt);
   const beats: number[] = [];
   for (let i = lastBeat(score); i >= 0; i = back[i]!) beats.push(i);
-  return { frames: trimmed(beats.reverse(), local), local };
+  return { frames: onGridStart(trimmed(beats.reverse(), local), periodAt), local };
 }
 
 /** How much stronger the smoothed onsets are on the beats than on average, as a share: 0 is no stronger. */
@@ -450,16 +460,18 @@ const beatConfidence = (clarity: number, lift: number) =>
   round(Math.max(0, Math.min(1, clarity)) * Math.max(0, Math.min(1, lift / 3)));
 
 /** Beats and downbeats of `frames`, a signal's band energies and chroma. */
-function rhythmOf(frames: BandFrames): Rhythm {
+function* rhythmOf(frames: BandFrames): Steps<Rhythm> {
   const curves = onsetCurves(frames);
+  yield;
   const { period, clarity } = beatPeriod(curves.broad, curves.fps);
+  yield;
   if (curves.broad.length < SHORTEST_SECONDS * curves.fps)
     return noRhythm(0, "too short for a steady beat");
   if (!curves.broad.some((v) => v > 0) || curves.broad.length < 2 * period) return noRhythm(0);
-  const { frames: beatList, local } = beatFrames(curves.broad, curves.fps, period);
+  const { frames: beatList, local } = yield* beatFrames(curves.broad, curves.fps, period);
   const confidence = beatConfidence(clarity, onsetLift(beatList, local));
   if (beatList.length < 4 || confidence < STEADY_BEAT_CONFIDENCE) return noRhythm(confidence);
-  const times = beatList.map((f) => round(f / curves.fps + ONSET_LAG_SECONDS));
+  const times = beatList.map((f) => round(Math.max(0, (f || -1) / curves.fps + ONSET_LAG_SECONDS)));
   return { beats: { times, confidence }, downbeats: downbeatsOf(beatList, times, curves, frames) };
 }
 
@@ -491,15 +503,58 @@ export function tempoOf(times: readonly number[]): Tempo {
 
 const measured = new WeakMap<AudioSignal, { frames: BandFrames; rhythm?: Rhythm }>();
 
+function* measuredSteps(signal: AudioSignal) {
+  let entry = measured.get(signal);
+  if (!entry) measured.set(signal, (entry = { frames: yield* bandFrames(signal) }));
+  return entry;
+}
+
 /** Band energies of `signal`, computed once per signal for every capability that reads them. */
 export function bandFramesOf(signal: AudioSignal): BandFrames {
-  let entry = measured.get(signal);
-  if (!entry) measured.set(signal, (entry = { frames: bandFrames(signal) }));
-  return entry.frames;
+  return finish(measuredSteps(signal)).frames;
 }
 
 export function rhythm(signal: AudioSignal): Rhythm {
-  const frames = bandFramesOf(signal);
-  const entry = measured.get(signal)!;
-  return (entry.rhythm ??= rhythmOf(frames));
+  return finish(rhythmSteps(signal));
+}
+
+/** `rhythm`, yielding between short pieces of work. */
+export function* rhythmSteps(signal: AudioSignal): Steps<Rhythm> {
+  const entry = yield* measuredSteps(signal);
+  entry.rhythm ??= yield* rhythmOf(entry.frames);
+  return entry.rhythm;
+}
+
+const SPAN_SECONDS = 6;
+
+export interface BeatEvidence {
+  confidence: number;
+  lift: number;
+}
+
+/** Steady-beat confidence over six seconds around each time, and its onset's lift there, at any level. */
+export function localBeatEvidence(
+  signal: AudioSignal,
+  times: readonly number[],
+  beatSeconds?: number,
+): BeatEvidence[] {
+  const { broad, fps } = onsetCurves(bandFramesOf(signal));
+  const half = Math.round((SPAN_SECONDS / 2) * fps);
+  const whole = beatSeconds ?? medianInterval(times) ?? 0;
+  if (whole * fps < 2) return times.map(() => ({ confidence: 0, lift: 0 }));
+  const local = smoothed(broad, whole * fps);
+  return times.map((t) => {
+    const centre = Math.round((t - ONSET_LAG_SECONDS) * fps);
+    const from = Math.max(0, centre - half);
+    const to = Math.min(broad.length, centre + half);
+    const near = times.filter((other) => Math.abs(other - t) * fps <= half);
+    const lag = Math.round((beatSeconds ?? medianInterval(near) ?? whole) * fps);
+    const ac = autocorrelation(broad.subarray(from, to), lag + 1);
+    const clarity = Math.max(ac[lag - 1] ?? 0, ac[lag] ?? 0, ac[lag + 1] ?? 0);
+    const span = local.subarray(from, to);
+    const mean = span.reduce((sum, v) => sum + v, 0) / (span.length || 1);
+    const peak = Math.max(...[-2, -1, 0, 1, 2].map((d) => local[centre + d] ?? 0));
+    const lift = mean > 0 ? peak / mean - 1 : 0;
+    return { confidence: beatConfidence(clarity, lift), lift };
+  });
 }

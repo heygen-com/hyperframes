@@ -1,8 +1,21 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperframes/core";
-import { parseHTML } from "linkedom";
+import {
+  DISTRIBUTED_FPS,
+  type DistributedFps,
+  isDistributedFps,
+} from "@hyperframes/core/distributed-fps";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { c } from "../ui/colors.js";
+
+function getHtmlAttribute(element: Element, name: string): string | null {
+  // linkedom preserves spelling; HTML names match without case and keep the first duplicate.
+  return (
+    Array.from(element.attributes).find((attribute) => attribute.name.toLowerCase() === name)
+      ?.value ?? null
+  );
+}
 
 /**
  * Read a composition's declared frame rate from its root element's `data-fps`
@@ -24,15 +37,14 @@ export function readCompositionFps(html: string): string | null {
     return null;
   }
 
-  const explicitRoot = doc.querySelector('[data-composition-id][data-root="true"]');
+  const compositions = Array.from(doc.querySelectorAll("*")).filter(
+    (element) => getHtmlAttribute(element, "data-composition-id") !== null,
+  );
   const root =
-    explicitRoot ??
-    Array.from(doc.querySelectorAll("[data-composition-id]")).find(
-      (el) => !el.parentElement?.closest("[data-composition-id]"),
-    ) ??
-    null;
+    compositions.find((element) => getHtmlAttribute(element, "data-root") === "true") ??
+    compositions[0];
 
-  const raw = root?.getAttribute("data-fps")?.trim();
+  const raw = root ? getHtmlAttribute(root, "data-fps")?.trim() : undefined;
   return raw ? raw : null;
 }
 
@@ -56,7 +68,7 @@ export function defaultCloudFps(projectDir: string): DistributedFps {
   if (isDistributedFps(n)) return n;
   console.warn(
     c.warn(
-      `The composition declares data-fps="${raw}", which cloud renders do not support ` +
+      `The composition declares data-fps="${terminalText(raw)}", which cloud renders do not support ` +
         `(${DISTRIBUTED_FPS.join(", ")}). Rendering at ${DEFAULT_CLOUD_FPS} fps; pass --fps to choose.`,
     ),
   );

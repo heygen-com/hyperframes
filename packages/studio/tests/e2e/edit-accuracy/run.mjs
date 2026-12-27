@@ -1,7 +1,11 @@
 #!/usr/bin/env bun
 // Edit accuracy bench: real gestures in the built CLI Studio (build core, parsers, lint, studio-server first).
 // bun run --cwd packages/studio test:edit-accuracy -- --grid full|pr --jobs N [--shard i/n] [--filter re]
-//   [--lock path: the suite lock, taken per chunk] [--rerun: a confirmation run for the gate]
+//   [--lock path: the suite lock, taken per chunk] [--rerun: a confirmation run for the gate, with screenshots]
+//   [--shots: screenshots on a first run too]
+//   [--frames isolated|shared: the sealed preview in its own process, as Chrome runs it, or in Studio's;
+//   isolated by default with --chrome, shared otherwise]
+//   [--cpu N: slow every renderer N times] [--chrome path: isolated needs full Chrome; headless shell shares]
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
@@ -11,12 +15,12 @@ import { parseArgs } from "node:util";
 import { execSync, spawn } from "node:child_process";
 import puppeteer from "puppeteer-core";
 import { resolveHeadlessShellPath } from "../../../../engine/src/index.ts";
-import { buildGrid, writeFixture } from "./grid.mjs";
+import { buildGrid, expectedSeconds, shardCases, writeFixture } from "./grid.mjs";
 import { killServers, runCase, startServer, stopServer } from "./case.mjs";
 import { runSequence } from "./sequences.mjs";
-import { METRICS, SLOW_RUNNER, score, slowRunner, writeReport } from "./report.mjs";
+import { METRICS, SLOW_RUNNER, exitCodeFor, score, slowRunner, writeReport } from "./report.mjs";
 import { holdProducerBrowser, renderBox } from "./render.mjs";
-import { aabb, boxDistance } from "./geometry.mjs";
+import { aabb, boxDistance, visibleQuad } from "./geometry.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "../../../../..");
@@ -33,18 +37,35 @@ const { values: opt } = parseArgs({
     lock: { type: "string" },
     // Marks a confirmation run of cases that regressed, so the gate keeps it out of the banked baseline.
     rerun: { type: "boolean", default: false },
+    shots: { type: "boolean", default: false },
+    frames: { type: "string" },
+    cpu: { type: "string", default: "1" },
+    chrome: { type: "string" },
   },
 });
+// Headless shell keeps every frame in one process, so isolated is the default only where it can hold.
+const frames = opt.frames ?? (opt.chrome ? "isolated" : "shared");
+if (!["isolated", "shared"].includes(frames) || !(Number(opt.cpu) >= 1)) {
+  console.error("usage: --frames isolated|shared, --cpu N >= 1");
+  process.exit(2);
+}
+// Puppeteer turns Chrome's own sandboxed-frame isolation off unless this is set.
+if (frames === "isolated") process.env.PUPPETEER_TEST_EXPERIMENTAL_CHROME_FEATURES = "true";
+else delete process.env.PUPPETEER_TEST_EXPERIMENTAL_CHROME_FEATURES;
 const [shard, shards] = opt.shard.split("/").map(Number);
 const filter = new RegExp(opt.filter);
-const cases = buildGrid(opt.grid).filter((c, i) => filter.test(c.id) && i % shards === shard - 1);
+const cases = shardCases(
+  buildGrid(opt.grid).filter((c) => filter.test(c.id)),
+  shard,
+  shards,
+);
 const runId = new Date().toISOString().replace(/[:.]/g, "-");
 const out = resolve(opt.out ?? join(HERE, "../evidence/edit-accuracy", runId));
-const chrome = resolveHeadlessShellPath();
+const chrome = opt.chrome ?? resolveHeadlessShellPath();
 if (!chrome) throw new Error("no chrome-headless-shell: run `npx hyperframes browser ensure`");
 mkdirSync(out, { recursive: true });
 
-/** Evidence for a failing case only: the Studio screens at each stage and the saved files. */
+/** Evidence for a failing case only: the Studio screens at each stage, the saved files and any drag misses. */
 // fallow-ignore-next-line complexity
 function saveEvidence(id, evidence) {
   const caseDir = join(out, "cases", id);
@@ -53,6 +74,8 @@ function saveEvidence(id, evidence) {
     writeFileSync(join(caseDir, `${name}.jpg`), jpeg);
   for (const [name, text] of Object.entries(evidence.files ?? {}))
     writeFileSync(join(caseDir, `saved-${name.replace("/", "-")}`), text);
+  if (evidence.dragMisses?.length)
+    writeFileSync(join(caseDir, "drag-misses.json"), JSON.stringify(evidence.dragMisses));
   if (evidence.renderFailed && evidence.frame)
     writeFileSync(join(caseDir, "producer.jpg"), evidence.frame);
 }
@@ -72,7 +95,8 @@ const liveRoots = new Set();
 
 /** Render drift: the reloaded preview's visible box against the target's pixel box in a producer frame. */
 async function withRender(dir, decoder, { reloaded, ...measured }, evidence, time) {
-  const expected = aabb(reloaded.visible);
+  // The pixels show the crop even where the gesture drove the whole box.
+  const expected = aabb(visibleQuad(reloaded.quad, reloaded.size, reloaded.clip));
   const render = await renderBox(dir, decoder, time).catch((error) => ({ error }));
   // A producer failure fails render alone; the case's other metrics still count.
   if (render.error)
@@ -119,8 +143,10 @@ async function runOne(spec, browser, decoder, port) {
       spec,
       dir,
       files,
-      url: `http://127.0.0.1:${served.port}/#project/case`,
+      url: `http://127.0.0.1:${served.port}/${served.key ? `?hf_key=${served.key}` : ""}#project/case`,
       evidence,
+      shots: opt.rerun || opt.shots,
+      cpu: Number(opt.cpu),
     });
     await stopServer(server);
     server = null;
@@ -172,7 +198,7 @@ async function runChunks(queue, browsers, decoders, results) {
         browsers.map(async (browser, i) => {
           for (let spec = chunk.shift(); spec && slow === null; spec = chunk.shift()) {
             results.push(await runOne(spec, browser, decoders[i], Number(opt.port) + i));
-            slow = slowRunner(results.map((r) => r.seconds));
+            slow = slowRunner(results, expectedSeconds);
           }
         }),
       );
@@ -217,7 +243,9 @@ const load = loadavg()
 const started = Date.now();
 const results = [];
 const jobs = Math.max(1, Math.min(Number(opt.jobs), cases.length));
-console.log(`edit accuracy: ${cases.length} cases, ${jobs} jobs, chrome ${chrome}, out ${out}`);
+console.log(
+  `edit accuracy: ${cases.length} cases, ${jobs} jobs, frames ${frames}, chrome ${chrome}, out ${out}`,
+);
 const browsers = await Promise.all(
   Array.from({ length: jobs }, () =>
     puppeteer.launch({
@@ -239,13 +267,14 @@ try {
 }
 // CI reads slow-runner.json to re-run the shard once on a fresh runner.
 if (slow !== null) {
-  const seconds = results.slice(0, SLOW_RUNNER.cases).map((r) => r.seconds);
+  const first = results.slice(0, SLOW_RUNNER.cases);
+  const seconds = Object.fromEntries(first.map((r) => [r.id, [r.seconds, expectedSeconds(r)]]));
   writeFileSync(
     join(out, "slow-runner.json"),
     JSON.stringify({ seconds, median: slow, ...SLOW_RUNNER }),
   );
   console.error(
-    `runner too slow: the first ${SLOW_RUNNER.cases} cases took a median ${slow.toFixed(1)}s, over ${SLOW_RUNNER.medianSeconds}s; stopping`,
+    `runner too slow: the first ${SLOW_RUNNER.cases} cases took a median ${slow.toFixed(2)}x their usual seconds, over ${SLOW_RUNNER.multiple}x; stopping`,
   );
   process.exit(75);
 }
@@ -262,8 +291,20 @@ const meta = {
   date: new Date().toISOString(),
   jobs,
   chrome,
+  frames,
+  cpu: Number(opt.cpu),
+  previewInOwnProcess: `${results.filter((r) => r.previewProcess === "own").length}/${results.length}`,
   load: `${load} to ${loadavg()
     .map((v) => v.toFixed(1))
     .join(" ")}`,
 };
 console.log(writeReport(out, meta, results, (Date.now() - started) / 1000));
+if (frames === "isolated" && results.length && !results.some((r) => r.previewProcess === "own"))
+  console.warn(
+    "--frames isolated, yet every preview shared Studio's process: pass --chrome <full Chrome>",
+  );
+process.exitCode = exitCodeFor(results);
+if (process.exitCode)
+  console.error(
+    `${results.filter((r) => r.error).length} harness errors: those cases were not measured`,
+  );

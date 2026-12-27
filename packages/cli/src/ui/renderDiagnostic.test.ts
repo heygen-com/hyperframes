@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { processCompositionAudio, type AudioFailureDiagnostic } from "@hyperframes/engine";
+import { join, resolve } from "node:path";
+import {
+  CaptureFailure,
+  PageScriptBusyError,
+  processCompositionAudio,
+  type AudioFailureDiagnostic,
+} from "@hyperframes/engine";
 import { applyDistributedAudioWarningPolicy } from "../../../producer/src/services/distributed/plan.js";
 import { buildSyntheticRenderJob } from "../../../producer/src/services/distributed/shared.js";
-import { createRenderJob, executeRenderJob, type RenderJob } from "@hyperframes/producer";
+import {
+  createRenderJob,
+  executeRenderJob,
+  RenderQualityError,
+  type RenderJob,
+} from "@hyperframes/producer";
 import { runAudioStage } from "../../../producer/src/services/render/stages/audioStage.js";
 import { renderFailureDiagnostic, renderMachineDiagnostic } from "./renderDiagnostic.js";
 
@@ -91,6 +101,138 @@ describe("render diagnostic wire", () => {
     expect(line).not.toContain(PRIVATE);
   });
 
+  const BUSY = new PageScriptBusyError(60_000).message;
+  it.each([
+    [
+      new RenderQualityError([
+        { code: "audio_processing_failed", message: PRIVATE, stage: "capture-readiness" },
+      ]),
+      "AUDIO_PROCESSING_FAILED",
+    ],
+    [
+      Object.assign(new Error(`Video extraction failed ${PRIVATE}`), {
+        code: "VIDEO_SOURCE_UNRENDERABLE",
+      }),
+      "VIDEO_SOURCE_UNRENDERABLE",
+    ],
+    [new Error(`[HDR] No Chrome binary found [ACME_LAUNCH] ${PRIVATE}`), "RENDER_FAILED"],
+    [
+      Object.assign(new Error(`ENOENT: no such file, open '${PRIVATE}'`), { code: "ENOENT" }),
+      "ENOENT",
+    ],
+    [new Error(`EPERM: operation not permitted, rename '${PRIVATE}'`), "EPERM"],
+    [
+      new CaptureFailure({
+        kind: "transient_browser",
+        message: `[Parallel] Capture failed: Worker 0: [FrameCapture] Composition has zero duration. ${PRIVATE}`,
+      }),
+      "COMPOSITION_ZERO_DURATION",
+    ],
+    [
+      new CaptureFailure({
+        kind: "transient_browser",
+        message: `[Parallel] Capture failed: Worker 0: [FrameCapture] Composition setup did not finish within 45000ms. ${PRIVATE}`,
+      }),
+      "COMPOSITION_SETUP_TIMEOUT",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `Frame 0 shows ${PRIVATE}, which did not load in time, so the render stopped rather than make a video missing it.`,
+      }),
+      "IMAGE_MISSING_FROM_FRAME",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') [thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (${PRIVATE})]`,
+      }),
+      "COMPOSITION_SCRIPT_FAILED",
+    ],
+    [
+      new CaptureFailure({
+        kind: "unknown",
+        message: `HyperFrames runtime failed: TypeError: boom ${PRIVATE}`,
+      }),
+      "CAPTURE_UNKNOWN",
+    ],
+    [
+      new CaptureFailure({ kind: "authoring", message: PRIVATE, pageErrorLines: [PRIVATE] }),
+      "PAGE_ERROR",
+    ],
+    [
+      new CaptureFailure({ kind: "protocol_timeout", message: PRIVATE }),
+      "CAPTURE_PROTOCOL_TIMEOUT",
+    ],
+    [new PageScriptBusyError(60_000), "CAPTURE_PAGE_BUSY"],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; diagnostics: ENOENT: no such file, open '${PRIVATE}'; Worker 1: ${BUSY}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: true,
+        pageErrorLines: [PRIVATE],
+      }),
+      "CAPTURE_PAGE_BUSY",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; Worker 1: Target closed ${PRIVATE}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: false,
+      }),
+      "CAPTURE_AUTHORING",
+    ],
+    [new Error(PRIVATE), "RENDER_FAILED"],
+    [
+      Object.assign(new Error(PRIVATE), { name: "SegmentEncoderSpawnError" }),
+      "SEGMENT_ENCODER_SPAWN",
+    ],
+    [
+      Object.assign(new Error(`spawn ffmpeg ENOENT ${PRIVATE}`), {
+        name: "SegmentEncoderSpawnError",
+      }),
+      "SEGMENT_ENCODER_SPAWN",
+    ],
+    [new Error(`Faststart failed: FFmpeg exited with code 1 ${PRIVATE}`), "FASTSTART_FAILED"],
+    [new Error(`Audio muxing failed: ${PRIVATE}`), "AUDIO_MUX_FAILED"],
+    [new Error(`Encoding failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
+    [new Error(`Streaming encode failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
+    [new Error(`Segment 2 encode failed: ${PRIVATE}`), "ENCODER_EXITED"],
+    [
+      new Error(`Streaming encoder exited before frame 0 was written: ${PRIVATE}`),
+      "ENCODER_EXITED",
+    ],
+    [new Error(`Faststart failed: ENOSPC: no space left on device ${PRIVATE}`), "ENOSPC"],
+    [new Error(`FFmpeg exited with code 1: ${PRIVATE}`), "RENDER_FAILED"],
+    [
+      new Error(`Animated GIF transcode failed: FFmpeg exited with code 1 ${PRIVATE}`),
+      "RENDER_FAILED",
+    ],
+  ])("names a failed render's code without its words (%#)", (error, code) => {
+    const line = capture(() => renderFailureDiagnostic(undefined, error, false));
+    expect(JSON.parse(line.slice("@hf-diagnostic ".length))).toEqual({
+      version: 1,
+      operation: "render",
+      code,
+    });
+    expect(line).not.toContain(PRIVATE);
+  });
+
+  it("names a render that stopped outside its own report, once", async () => {
+    vi.resetModules();
+    const { renderExitDiagnostic } = await import("./renderDiagnostic.js");
+    const crash = Object.assign(new Error(PRIVATE), {
+      cause: Object.assign(new Error(PRIVATE), { name: "H264EncoderUnavailableError" }),
+    });
+    const line = capture(() => renderExitDiagnostic(crash, "UNCAUGHT_EXCEPTION"));
+    expect(line).toBe(
+      '@hf-diagnostic {"version":1,"operation":"render","code":"H264_ENCODER_UNAVAILABLE"}\n',
+    );
+    expect(capture(() => renderExitDiagnostic(new Error(PRIVATE), "UNCAUGHT_EXCEPTION"))).toBe("");
+  });
+
   it("stays silent for a terminal or a container attached to a terminal", () => {
     expect(capture([failure], true)).toBe("");
     vi.unstubAllEnvs();
@@ -117,30 +259,30 @@ const cases: Array<{ name: string; script?: string; expected: AudioFailureDiagno
       stage: "prepare",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 7, terminationReason: "exit" },
     },
   },
   {
-    name: "deadline",
+    name: "inactivity",
     script: "setInterval(() => {}, 1000);",
     expected: {
       stage: "prepare",
       reason: "ffmpeg_timeout",
       owner: "system",
       retryable: true,
-      subprocess: { signal: "SIGTERM", terminationReason: "deadline" },
+      subprocess: { signal: "SIGTERM", terminationReason: "inactivity" },
     },
   },
   {
     name: "group submix",
     script:
-      'const fs = require("node:fs"); if (process.argv.includes("-filter_complex_script")) process.exit(9); fs.writeFileSync(process.argv.at(-1), "audio");',
+      'const fs = require("node:fs"); if (process.argv.includes("-demuxers")) process.exit(0); if (process.argv.includes("-filter_complex_script")) process.exit(9); fs.writeFileSync(process.argv.at(-1), "audio");',
     expected: {
       stage: "mix",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 9, terminationReason: "exit" },
     },
   },
@@ -151,11 +293,16 @@ for (const scenario of cases) {
   it.skipIf(process.platform === "win32")(
     `carries a real ${scenario.name} through the mixer, producer policy and final CLI line`,
     async () => {
-      const root = mkdtempSync(join(tmpdir(), "hf-diagnostic-private-"));
+      const root = resolve(mkdtempSync(join(tmpdir(), "hf-diagnostic-private-")));
       roots.push(root);
-      const executable = join(root, "ffmpeg-private");
+      // A stand-in answering every call as an encode wrote "audio" to `-demuxers`, the listing's last argument.
+      const stray = join(root, "-demuxers");
+      const executable = join(root, "ffmpeg-private.cjs");
       if (scenario.script) {
-        writeFileSync(executable, `#!${process.execPath}\n${scenario.script}\n`);
+        writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.chdir(__dirname);\n${scenario.script}\n`,
+        );
         chmodSync(executable, 0o755);
       }
       vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", executable);
@@ -181,7 +328,7 @@ for (const scenario of cases) {
         join(root, "out.m4a"),
         1,
         undefined,
-        { ffmpegProcessTimeout: scenario.name === "deadline" ? 200 : 5_000 },
+        { ffmpegProcessTimeout: scenario.name === "inactivity" ? 200 : 5_000 },
       );
       expect(result.success).toBe(false);
       const job = buildSyntheticRenderJob({
@@ -206,6 +353,7 @@ for (const scenario of cases) {
         "private-customer-stderr",
       ])
         expect(line).not.toContain(secret);
+      expect(existsSync(stray)).toBe(false);
     },
   );
 }
@@ -227,7 +375,7 @@ it("carries a local render audio failure through the real orchestration warning 
       stage: "prepare",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 9, terminationReason: "exit" },
     },
   ]);

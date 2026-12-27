@@ -9,7 +9,7 @@ const MIN_SIDE_W = 200;
 const MIN_SIDE_W_FLOOR = 120;
 const DEFAULT_TIMELINE_H = 360;
 const DEFAULT_LEFT = ["compositions", "assets", "code", "catalog"] as const;
-const DEFAULT_RIGHT = ["design", "layers", "renders", "variables"] as const;
+const DEFAULT_RIGHT = ["design", "layers", "renders", "variables", "motionBlur"] as const;
 
 /** Preferred side widths; when they overflow the preview's floor the right yields first, then the left. */
 export function defaultSideWidths(viewportWidth: number) {
@@ -43,6 +43,18 @@ function sideZone(group: DockviewApi["groups"][number]): "left" | "right" | null
   const first = zones[0];
   const allSide = zones.every((zone) => zone !== "center");
   return allSide && first && first !== "center" ? first : null;
+}
+
+export function showEverySide(api: DockviewApi) {
+  if (api.hasMaximizedGroup()) return;
+  for (const group of api.groups) if (!group.api.isVisible) group.api.setVisible(true);
+}
+
+export function hideRightSide(api: DockviewApi) {
+  for (const group of api.groups) {
+    const zones = group.panels.map(({ id }) => isPanelId(id) && PANEL_DEFINITIONS[id].zone);
+    if (zones.includes("right") && !zones.includes("center")) group.api.setVisible(false);
+  }
 }
 
 /** Idempotent; rewrites every group's minimum, since dockview keeps a constraint once set. */

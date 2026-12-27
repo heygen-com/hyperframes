@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
+import { buildElementLabel } from "./elementLabel";
 import { createPickerModule } from "./picker";
 
 // jsdom does not implement CSS.escape — polyfill a compact spec-adjacent
@@ -155,6 +156,84 @@ describe("createPickerModule", () => {
       expect(candidatesUnder(() => [long], "label")).toEqual([`${"x".repeat(54)}😀…`]);
     });
 
+    it("cuts a long text's label at a word, not inside one", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const para = document.createElement("p");
+      para.textContent =
+        "Every frame of this film was made by hand over three long winters in a small studio by the sea.";
+      const word = document.createElement("p");
+      word.textContent = "x".repeat(70);
+      document.body.append(para, word);
+
+      expect(candidatesUnder(() => [para], "label")).toEqual([
+        "Every frame of this film was made by hand over three…",
+      ]);
+      expect(candidatesUnder(() => [word], "label")).toEqual([`${"x".repeat(55)}…`]);
+    });
+
+    it("labels a very long text from its start, without splitting the whole text", () => {
+      const para = document.createElement("p");
+      para.textContent = "x".repeat(1_000_000);
+      const split = vi.spyOn(Array, "from");
+      const label = buildElementLabel(para);
+      const longest = Math.max(
+        0,
+        ...split.mock.calls.map(([value]) => (typeof value === "string" ? value.length : 0)),
+      );
+      split.mockRestore();
+
+      expect(label).toBe(`${"x".repeat(55)}…`);
+      expect(longest).toBeGreaterThan(0);
+      expect(longest).toBeLessThan(1000);
+    });
+
+    it("counts a label's characters, not their code units", () => {
+      const para = document.createElement("p");
+      para.textContent = "😀".repeat(56);
+      expect(buildElementLabel(para)).toBe("😀".repeat(56));
+      para.textContent = "😀".repeat(57);
+      expect(buildElementLabel(para)).toBe(`${"😀".repeat(55)}…`);
+    });
+
+    // fails without the fix: a host outside the frame got no file and no animation state for a pick, so it could
+    // not tell which file to save to, or whether the element needs a GSAP edit rather than an element patch.
+    it("says which file a picked element comes from and whether GSAP animates it", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const scene = document.createElement("div");
+      scene.setAttribute("data-composition-file", "scenes/intro.html");
+      const title = document.createElement("h2");
+      title.id = "title";
+      scene.append(title);
+      const note = document.createElement("p");
+      note.id = "note";
+      document.body.append(scene, note);
+      const view = window as Window & { gsap?: { getTweensOf: (el: Element) => unknown[] } };
+      view.gsap = { getTweensOf: (el) => (el === title ? [{}] : []) };
+      try {
+        expect(candidatesUnder(() => [title], "sourceFile")).toEqual(["scenes/intro.html"]);
+        expect(candidatesUnder(() => [note], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [scene], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([true]);
+        expect(candidatesUnder(() => [note], "animatedByGsap")).toEqual([false]);
+        delete view.gsap;
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([false]);
+      } finally {
+        delete view.gsap;
+      }
+    });
+
+    it("includes the element classes needed by host hover identifiers", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const card = document.createElement("div");
+      card.className = "title featured";
+      document.body.appendChild(card);
+
+      expect(candidatesUnder(() => [card], "className")).toEqual(["title featured"]);
+    });
+
     it("getCandidatesAtPoint returns empty for invalid coords", () => {
       const picker = createPickerModule({ postMessage: createMockPostMessage() });
       picker.installPickerApi();
@@ -290,6 +369,17 @@ describe("createPickerModule", () => {
         });
         delete (document as { adoptedStyleSheets?: unknown }).adoptedStyleSheets;
       }
+    });
+
+    it("picks a video whose decoded preview surface hides the native pixels", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      document.body.innerHTML =
+        '<video id="video" data-hf-preview-video-frame style="opacity:0;width:100px;height:100px"></video>';
+      const video = document.querySelector("video")!;
+      expect(candidatesUnder(() => [video])).toContain("#video");
+      video.removeAttribute("data-hf-preview-video-frame");
+      expect(candidatesUnder(() => [video])).not.toContain("#video");
     });
 
     it("still picks an image inside a faint texture wrapper", () => {
@@ -461,6 +551,34 @@ describe("createPickerModule", () => {
           .map(([message]) => message)
           .find((message) => message.type === "element-pick-candidates");
         expect(picked.candidates.map((c: any) => c.selector)).toEqual(["#title", "#bg"]);
+      } finally {
+        picker.disablePickMode();
+        restore();
+      }
+    });
+
+    it("refreshes hovered geometry while the preview scrolls and stops after disable", () => {
+      const postMessage = createMockPostMessage();
+      const picker = createPickerModule({ postMessage });
+      document.body.innerHTML = `<h1 id="title">Hi</h1>`;
+      let top = 10;
+      at("title").getBoundingClientRect = () => new DOMRect(20, top, 100, 40);
+      const restore = emulateHitTest(() => [at("title")]);
+      try {
+        picker.enablePickMode();
+        move();
+        top = 30;
+        document.dispatchEvent(new Event("scroll"));
+        const hovered = () =>
+          postMessage.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.type === "element-hovered");
+        expect(hovered().at(-1)?.elementInfo.boundingBox.y).toBe(30);
+
+        picker.disablePickMode();
+        const countAfterDisable = hovered().length;
+        document.dispatchEvent(new Event("scroll"));
+        expect(hovered()).toHaveLength(countAfterDisable);
       } finally {
         picker.disablePickMode();
         restore();

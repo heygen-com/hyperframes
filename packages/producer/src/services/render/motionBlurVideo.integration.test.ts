@@ -1,5 +1,6 @@
 // Motion blur over a <video>, rendered for real (#5144): held video rows match blur-off, the
-// bar smears, and a sub-composition cut keeps its video. Needs Chrome + ffmpeg: integration lane.
+// bar smears, and a sub-composition cut keeps its video. A video held past its media end keeps
+// following its style (#4049). Needs Chrome + ffmpeg: integration lane.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -15,16 +16,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  decodePng,
-  getFfmpegBinary,
-  resolveConfig,
-  type MotionBlurOptions,
-} from "@hyperframes/engine";
+import { decodePng, resolveConfig, type MotionBlurOptions } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-
-const FFMPEG = getFfmpegBinary();
-const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -81,15 +75,46 @@ const CUT_FPS = 24;
 const CUT_FRAME = 24;
 const CUT_FRAME_COUNT = 48;
 
-let root: string;
+// A 0.2 s white clip in a 0.5 s slot, fading out over the whole slot on black (#4049).
+const HELD_MEDIA_SECONDS = 0.2;
+const HELD_COMPOSITION = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; }
+    #root { background: #000; }
+    #clip {
+      position: absolute; left: 0; top: 0; width: ${WIDTH}px; height: ${HEIGHT}px;
+      animation: fade ${DURATION_SECONDS}s linear both;
+    }
+    @keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+  </style>
+</head>
+<body>
+  <div
+    id="root"
+    data-composition-id="held-video"
+    data-start="0"
+    data-duration="${DURATION_SECONDS}"
+    data-width="${WIDTH}"
+    data-height="${HEIGHT}"
+    data-fps="${FPS}"
+    data-no-timeline
+  >
+    <video id="clip" class="clip" src="assets/white.mp4" data-start="0" data-duration="${DURATION_SECONDS}" data-track-index="0" muted playsinline></video>
+  </div>
+</body>
+</html>
+`;
 
 async function renderFrames(
-  name: string,
-  motionBlur?: MotionBlurOptions,
-  projectDir = root,
+  outputDir: string,
+  motionBlur: MotionBlurOptions | undefined,
+  projectDir: string,
   fps = FPS,
 ): Promise<Buffer[]> {
-  const outputDir = join(root, name);
   const job = createRenderJob({
     fps,
     quality: "draft",
@@ -121,7 +146,8 @@ function rows(png: Buffer, top: number, bottom: number): Buffer {
   return Buffer.from(data.subarray(top * width * 4, bottom * width * 4));
 }
 
-describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", () => {
+describe.skipIf(NO_FFMPEG)("motion blur over video — real render (#5144)", () => {
+  let root: string;
   let plain: Buffer[];
   let blurred: Buffer[];
   let blurredAgain: Buffer[];
@@ -147,6 +173,8 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
         "yuv420p",
         "-c:v",
         "libx264",
+        "-preset",
+        "ultrafast",
         "-g",
         "1",
         "-y",
@@ -172,6 +200,8 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
         "yuv420p",
         "-c:v",
         "libx264",
+        "-preset",
+        "ultrafast",
         "-g",
         "1",
         "-y",
@@ -182,11 +212,13 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
     if (cutClip.status !== 0) throw new Error(`cut clip fixture failed: ${cutClip.stderr}`);
 
     const blur: MotionBlurOptions = { samplesPerFrame: 8 };
-    plain = await renderFrames("plain");
-    blurred = await renderFrames("blurred", blur);
-    blurredAgain = await renderFrames("blurred-again", blur);
-    cutPlain = await renderFrames("cut-plain", undefined, cutDir, CUT_FPS);
-    cutBlurred = await renderFrames("cut-blurred", blur, cutDir, CUT_FPS);
+    [plain, blurred, blurredAgain, cutPlain, cutBlurred] = await Promise.all([
+      renderFrames(join(root, "plain"), undefined, root),
+      renderFrames(join(root, "blurred"), blur, root),
+      renderFrames(join(root, "blurred-again"), blur, root),
+      renderFrames(join(root, "cut-plain"), undefined, cutDir, CUT_FPS),
+      renderFrames(join(root, "cut-blurred"), blur, cutDir, CUT_FPS),
+    ]);
   }, 600_000);
 
   afterAll(() => {
@@ -234,6 +266,68 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
     expect(blurredAgain).toHaveLength(FRAME_COUNT);
     for (let i = 0; i < FRAME_COUNT; i++) {
       expect(blurredAgain[i]!.equals(blurred[i]!), `frame ${i}`).toBe(true);
+    }
+  });
+});
+
+describe.skipIf(NO_FFMPEG)("a video held past its media end — real render (#4049)", () => {
+  let root: string;
+  let heldDir: string;
+  let plain: Buffer[];
+  let blurred: Buffer[];
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "hf-held-video-"));
+    heldDir = join(root, "held");
+    mkdirSync(join(heldDir, "assets"), { recursive: true });
+    writeFileSync(join(heldDir, "index.html"), HELD_COMPOSITION);
+    const clip = spawnSync(
+      FFMPEG,
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        `color=c=white:size=${WIDTH}x${HEIGHT}:rate=${FPS}:duration=${HELD_MEDIA_SECONDS}`,
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-y",
+        join(heldDir, "assets", "white.mp4"),
+      ],
+      { encoding: "utf-8" },
+    );
+    if (clip.status !== 0) throw new Error(`white clip fixture failed: ${clip.stderr}`);
+    [plain, blurred] = await Promise.all([
+      renderFrames(join(root, "held-plain"), undefined, heldDir),
+      renderFrames(join(root, "held-blurred"), { samplesPerFrame: 4 }, heldDir),
+    ]);
+  }, 600_000);
+
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps following the fade after the media ends", () => {
+    expect(plain).toHaveLength(FRAME_COUNT);
+    const levels = plain.map(meanLevel);
+    const lastMediaFrame = Math.floor(HELD_MEDIA_SECONDS * FPS);
+    for (let i = lastMediaFrame; i < FRAME_COUNT - 1; i++) {
+      expect(levels[i + 1]!, `frame ${i + 1}`).toBeLessThan(levels[i]!);
+    }
+    expect(levels[FRAME_COUNT - 1]!).toBeLessThan(levels[0]! * 0.15);
+  });
+
+  it("gives every motion-blur sample the output frame's fade", () => {
+    expect(blurred).toHaveLength(FRAME_COUNT);
+    for (let i = 0; i < FRAME_COUNT; i++) {
+      expect(rows(blurred[i]!, 0, HEIGHT).equals(rows(plain[i]!, 0, HEIGHT)), `frame ${i}`).toBe(
+        true,
+      );
     }
   });
 });

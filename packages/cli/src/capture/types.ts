@@ -37,13 +37,16 @@ export interface CapturePhaseProgress {
     | "provider-error"
     | "internal-error"
     | "blocked"
+    | "non-html"
     | "webgl-disabled-retry"
     | "deadline";
 }
 
 export interface CaptureOptions {
-  /** URL to capture */
+  /** Public http(s) URL to capture. With `localFile`, the result reports the file's `file://` URL instead. */
   url: string;
+  localFile?: string;
+  localRoot?: string;
   /** Output directory */
   outputDir: string;
   /** Viewport width (default: 1920) */

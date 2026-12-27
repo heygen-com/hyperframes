@@ -8,9 +8,10 @@ import {
   isCompositionElement,
 } from "../core.types";
 import type { GsapAnimation } from "@hyperframes/parsers";
-import { serializeGsapAnimations, keyframesToGsapAnimations } from "@hyperframes/parsers";
+import { serializeTimelineScript, keyframesToGsapAnimations } from "@hyperframes/parsers";
 import { GSAP_CDN, BASE_STYLES, ZOOM_CONTAINER_STYLES } from "../templates/constants";
 import { COMPOSITION_ATTRIBUTES } from "../compositionContract.js";
+import { MEDIA_ELEMENT_LEAD_SECONDS } from "../runtime/mediaClock";
 
 function escapeHtmlAttributeValue(value: string): string {
   return value
@@ -279,8 +280,9 @@ export function generateGsapTimelineScript(
   if (animations && animations.length > 0) {
     // Merge provided animations with keyframe animations
     const allAnimations = [...animations, ...keyframeAnimations];
-    gsapScript = serializeGsapAnimations(allAnimations, "tl", {
+    gsapScript = serializeTimelineScript(allAnimations, {
       includeMediaSync: hasMedia,
+      mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });
     // Prepend initial positions and visibility for elements without keyframes, append zoom animations
     const prependAnimations = [initialPositionSets, visibilityAnimations]
@@ -297,8 +299,9 @@ export function generateGsapTimelineScript(
     }
   } else if (keyframeAnimations.length > 0) {
     // Use only keyframe animations
-    gsapScript = serializeGsapAnimations(keyframeAnimations, "tl", {
+    gsapScript = serializeTimelineScript(keyframeAnimations, {
       includeMediaSync: hasMedia,
+      mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });
     // Prepend initial positions and visibility for elements without keyframes, append zoom animations
     const prependAnimations = [initialPositionSets, visibilityAnimations]
@@ -836,11 +839,17 @@ function generateDefaultGsapAnimations(
       const time = tl.time();
       document.querySelectorAll("video[data-start], audio[data-start]").forEach(function(media) {
         const start = parseFloat(media.dataset.start);
-        const end = parseFloat(media.dataset.end) || Infinity;
+        const parsedEnd = parseFloat(media.dataset.end);
+        const duration = parseFloat(media.dataset.duration);
+        const end = Number.isFinite(parsedEnd)
+          ? parsedEnd
+          : Number.isFinite(duration)
+            ? start + duration
+            : Infinity;
         const mediaTime = time - start;
         if (time >= start && time < end) {
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
-            media.currentTime = mediaTime;
+            media.currentTime = mediaTime + ${MEDIA_ELEMENT_LEAD_SECONDS};
           }
           if (media.paused && !tl.paused()) {
             media.play().catch(function() {});

@@ -148,19 +148,19 @@ describe("auth/store", () => {
     await expect(readStore(path)).rejects.toSatisfy((err) => isAuthError(err));
   });
 
+  const FAKE_SK_V2_KEY = ["sk", "V2", "hgu", "0".repeat(11), "x".repeat(32)].join("_");
+
   it("accepts a legacy plaintext key of any HeyGen key format", async () => {
     // Real HeyGen keys come in multiple formats (`sk_V2_…`, `hg_…`,
     // partner keys, etc.). The CLI doesn't shape-check — the backend
     // does. Any single-line printable non-empty value is accepted as
     // a legacy key here; the next /v3/users/me call decides validity.
-    await fs.writeFile(path, "sk_V2_hgu_kVzzCxfI3cT_Yi96MxT2Ki6UamtWxyP7oOIPqsxaFHqN", {
+    await fs.writeFile(path, FAKE_SK_V2_KEY, {
       mode: 0o600,
     });
     const result = await readStore(path);
     expect(result.source).toBe("file_legacy");
-    expect(result.credentials.api_key).toBe(
-      "sk_V2_hgu_kVzzCxfI3cT_Yi96MxT2Ki6UamtWxyP7oOIPqsxaFHqN",
-    );
+    expect(result.credentials.api_key).toBe(FAKE_SK_V2_KEY);
   });
 
   it("still rejects plaintext that contains a space (not a credential shape)", async () => {
@@ -340,13 +340,19 @@ describe("auth/store", () => {
     await expect(fs.access(path)).rejects.toThrow();
   });
 
-  it("clearOAuth keeps the user block (and unknown keys) when an api_key survives", async () => {
+  it("clearOAuth drops the signed-out profile but keeps the key and unknown fields", async () => {
     await fs.writeFile(
       path,
       JSON.stringify({
         api_key: "hg_keep",
         oauth: { access_token: "drop_me" },
-        user: { email: "u@example.com" },
+        user: {
+          email: "u@example.com",
+          first_name: "Old",
+          last_name: "Name",
+          username: "old",
+          future: 2,
+        },
         future_field: 1,
       }),
       { mode: 0o600 },
@@ -355,8 +361,15 @@ describe("auth/store", () => {
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.oauth).toBeUndefined();
     expect(onDisk.api_key).toBe("hg_keep");
-    expect(onDisk.user).toEqual({ email: "u@example.com" });
+    expect(onDisk.user).toEqual({ future: 2 });
     expect(onDisk.future_field).toBe(1);
+  });
+
+  it("keeps a key-only profile when there is no signed-in session to remove", async () => {
+    const keyOnly = { api_key: "hg_keep", user: { username: "key-user" } };
+    await writeStore(keyOnly, path);
+    await clearOAuth(path);
+    expect((await readStore(path)).credentials).toEqual(keyOnly);
   });
 
   it("clearOAuth is a no-op when file is absent", async () => {

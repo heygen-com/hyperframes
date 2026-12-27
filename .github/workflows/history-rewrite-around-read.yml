@@ -1,0 +1,52 @@
+name: History rewrite around read
+
+# History trusts a large file's read once the drive's own clock is past the file's last change. Each system dates
+# writes differently, so the rewrite-around-read trials run on each.
+on:
+  pull_request:
+    paths:
+      - packages/studio-server/src/history/projectHistory.ts
+      - packages/studio-server/src/history/driveTimes.ts
+      - packages/studio-server/src/history/trackedFiles.ts
+      - packages/studio-server/src/history/blobStore.ts
+      - packages/studio-server/src/history/stepWriter.ts
+      - packages/studio-server/src/history/projectHistory.rewriteAroundRead.test.ts
+      - packages/studio-server/src/history/projectHistory.largeWrite.test.ts
+      - .github/workflows/history-rewrite-around-read.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: history-rewrite-around-read-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trials:
+    name: "History rewrite around read (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      HF_REWRITE_TRIALS: "500"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        if: runner.os != 'Windows'
+        run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
+      - name: Install dependencies
+        if: runner.os == 'Windows'
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
+      - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
+      - run: npx vitest run src/history/projectHistory.rewriteAroundRead.test.ts src/history/projectHistory.largeWrite.test.ts --reporter=verbose
+        working-directory: packages/studio-server

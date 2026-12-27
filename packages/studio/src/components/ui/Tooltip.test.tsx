@@ -108,3 +108,91 @@ it("wraps its child in a box-less span so a disabled child still gets hover", ()
   expect(trigger.parentElement?.className).toBe("contents");
   expect(trigger.parentElement?.parentElement?.parentElement).toBe(document.body);
 });
+
+it("keeps a label on one line unless it is given lines", async () => {
+  const trigger = mount();
+  act(() => trigger.focus());
+  await settle();
+
+  expect(bubble()?.className).toContain("whitespace-nowrap");
+  expect(bubble()?.querySelector("span")).toBeNull();
+});
+
+it("wraps a long label at a reading width and cuts it at its lines", async () => {
+  const label = "Make a 30 second launch promo for the spring release. ".repeat(6).trim();
+  const host = mountHost(
+    <Tooltip label={label} delay={0} lines={3}>
+      <button type="button" data-testid="long">
+        P
+      </button>
+    </Tooltip>,
+  );
+  act(() => host.querySelector<HTMLElement>('[data-testid="long"]')?.focus());
+  await settle();
+
+  const tip = bubble();
+  expect(tip?.className).toContain("whitespace-normal");
+  expect(tip?.className, "a long URL or path breaks too").toContain("break-words");
+  expect(tip?.className).toContain("max-w-[300px]");
+  expect(tip?.className).not.toContain("whitespace-nowrap");
+  const text = tip?.querySelector<HTMLElement>("span");
+  expect(text?.textContent).toBe(label);
+  expect(text?.className).toBe("line-clamp-(--tooltip-lines)");
+  expect(text?.style.getPropertyValue("--tooltip-lines")).toBe("3");
+});
+
+async function openWithShortcut(shortcut: string, lines?: number): Promise<HTMLElement> {
+  const host = mountHost(
+    <Tooltip label="Undo" shortcut={shortcut} lines={lines} delay={0}>
+      <button type="button" data-testid="undo">
+        U
+      </button>
+    </Tooltip>,
+  );
+  act(() => host.querySelector<HTMLElement>('[data-testid="undo"]')?.focus());
+  await settle();
+  const tip = bubble();
+  if (!tip) throw new Error("tooltip did not open");
+  return tip;
+}
+
+const chips = (tip: HTMLElement) => Array.from(tip.querySelectorAll("kbd"), (k) => k.textContent);
+
+it.each([
+  ["Ctrl+Shift+Z", ["Ctrl", "Shift", "Z"]],
+  ["⌘⇧Z", ["⌘", "⇧", "Z"]],
+  ["N", ["N"]],
+  ["Ctrl++", ["Ctrl", "+"]],
+  ["Space", ["Space"]],
+])("draws %s as one key chip per key after the label", async (shortcut, keys) => {
+  const tip = await openWithShortcut(shortcut);
+
+  expect(chips(tip)).toEqual(keys);
+  expect(tip.querySelector("kbd")?.parentElement?.getAttribute("aria-hidden")).toBe("true");
+});
+
+it("reads the label, then the shortcut, as one phrase", async () => {
+  const tip = await openWithShortcut("Ctrl+Shift+Z");
+
+  expect(tip.getAttribute("aria-label")).toBe("Undo, Ctrl+Shift+Z");
+  expect(document.querySelector('[data-testid="undo"]')?.getAttribute("aria-describedby")).toBe(
+    tip.id,
+  );
+});
+
+it("draws no key chips without a shortcut", async () => {
+  const trigger = mount();
+  act(() => trigger.focus());
+  await settle();
+
+  expect(bubble()?.querySelector("kbd")).toBeNull();
+  expect(bubble()?.textContent).toBe("Selection tool (V)");
+  expect(bubble()?.hasAttribute("aria-label")).toBe(false);
+});
+
+it("keeps the shortcut on a label cut at its lines", async () => {
+  const tip = await openWithShortcut("K", 2);
+
+  expect(tip.querySelector(".line-clamp-\\(--tooltip-lines\\)")?.textContent).toBe("Undo");
+  expect(chips(tip)).toEqual(["K"]);
+});

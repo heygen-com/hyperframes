@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { frameSequencePath } from "@hyperframes/engine";
 import type { Fps } from "@hyperframes/core";
 
 export interface GifEncodeArgsInput {
@@ -27,7 +27,7 @@ function framesInput(input: GifEncodeArgsInput, fpsArg: string): string[] {
     fpsArg,
     ...KEEP_FILTER_GRAPH_WHEN_FRAMES_DROP_ALPHA,
     "-i",
-    join(input.framesDir, input.framePattern),
+    frameSequencePath(input.framesDir, input.framePattern),
   ];
 }
 
@@ -53,6 +53,8 @@ export function buildGifPaletteuseArgs(input: GifEncodeArgsInput): string[] {
     input.palettePath,
     "-lavfi",
     `fps=${fpsArg} [x]; [x][1:v] paletteuse=dither=sierra2_4a${transparency}`,
+    "-c:v",
+    "gif",
     "-loop",
     String(input.loop),
     ...(input.wholeFrames ? WRITE_EVERY_FRAME_WHOLE : []),

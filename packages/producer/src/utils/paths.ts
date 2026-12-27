@@ -5,11 +5,24 @@
 import {
   basename,
   join,
+  sep,
   resolve as nodeResolve,
   relative as nodeRelative,
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shownFile, withOwnerPaths } from "@hyperframes/engine";
+import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import {
+  type LeftOutReason,
+  leftOutWarning,
+  linksOutside,
+  type OutsideFilePolicy,
+  outsideLinkRefusal,
+} from "@hyperframes/studio-server/outside-file";
+
+export type { OutsideFilePolicy };
+import { realFilePath } from "@hyperframes/studio-server/safe-path";
 
 export interface RenderPaths {
   absoluteProjectDir: string;
@@ -27,6 +40,8 @@ type PathModuleLike = {
   relative: (from: string, to: string) => string;
   isAbsolute: (path: string) => boolean;
 };
+
+const LEADING_PARENT_SEGMENT_RE = /^\.\.(?:[\\/]|$)/;
 
 type IsPathInsideOptions = {
   pathModule?: PathModuleLike;
@@ -59,7 +74,52 @@ export function isPathInside(
   // `relative()` returns "" when paths are equal, ".." or "..\\foo" when child
   // is above the parent, and an absolute path when they live on different
   // drives/volumes (Windows) — none of which count as "inside".
-  return rel !== "" && !rel.startsWith("..") && !isPathAbsolute(rel);
+  return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
+}
+
+/** `error` with `paths` as the owner's files, those of them that are files of the project. */
+export function withProjectFile<E extends Error>(
+  error: E,
+  projectDir: string,
+  ...paths: string[]
+): E {
+  const inside = paths.filter((path) => isPathInside(path, projectDir));
+  const files = inside.map((path) => nodeRelative(projectDir, path).split(sep).join("/"));
+  return withOwnerPaths(error, files.filter(Boolean));
+}
+
+/** True when `assetRoot` is set and `path`, symlinks resolved, leaves it. */
+export function escapesAssetRoot(path: string, assetRoot: string | undefined): boolean {
+  return assetRoot !== undefined && !isSafePath(assetRoot, path);
+}
+
+/** Why a trusted local render leaves out `path`, which leads outside `projectDir`, as publish does; null to bring it in. */
+export function outsideAssetRefusal(
+  projectDir: string,
+  path: string,
+  policy: OutsideFilePolicy = {},
+): LeftOutReason | null {
+  if (linksOutside(projectDir, path)) return outsideLinkRefusal(projectDir, path, policy);
+  const privateByAnotherSpelling =
+    !isPathInside(path, projectDir) && isPrivateFileUnder(projectDir, path, isStudioPrivatePath);
+  return privateByAnotherSpelling ? "blocklisted" : null;
+}
+
+export const leftOutOfRender = (file: string, reference: string, reason: LeftOutReason): string =>
+  leftOutWarning(file, shownFile(reference), reason, "render");
+
+/** True, after a warning, when a trusted local render must not serve or copy `path`, a project file that leads outside. */
+export function refusesOutsideLink(
+  projectDir: string,
+  path: string,
+  warn: (line: string) => void,
+  policy: OutsideFilePolicy = {},
+) {
+  const refusal = outsideAssetRefusal(projectDir, path, policy);
+  if (!refusal) return false;
+  const file = nodeRelative(projectDir, path).split(sep).join("/");
+  warn(leftOutOfRender(shownFile(file), realFilePath(path), refusal));
+  return true;
 }
 
 /**

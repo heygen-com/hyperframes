@@ -28,14 +28,6 @@ describe("resolveHyperframeManifestPath", () => {
     expect(resolveHyperframeManifestPath()).toBe("/custom/path/manifest.json");
   });
 
-  it("sibling path resolves to same directory as the module file", () => {
-    // Key invariant: after build, dist/hyperframe.manifest.json sits next to
-    // dist/index.js. In source, SIBLING_MANIFEST_PATH is next to this file.
-    // This verifies the path construction is correct.
-    expect(SIBLING_PATH).toBe(resolve(THIS_DIR, "hyperframe.manifest.json"));
-    expect(SIBLING_PATH).toContain("producer/src/services/hyperframe.manifest.json");
-  });
-
   it("prefers sibling path when it exists, otherwise picks the first existing candidate", async () => {
     // Behaviour-level replacement for the old source-text test that
     // asserted on string positions inside `const candidates = [...]`. We

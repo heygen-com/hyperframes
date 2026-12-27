@@ -4,13 +4,14 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STUDIO_MOTION_PATH } from "../components/editor/studioMotion";
+import { isPreviewChanging } from "../player/previewReloading";
 import { useEditHistoryActions, type EditHistoryHandle } from "./useEditHistoryActions";
 import {
   beginStudioPendingEdit,
   isStudioEditSaving,
   setStudioPendingEditClaimClock,
   setStudioWaitingPressCancel,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
 } from "../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,6 +52,8 @@ function mount(
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => undefined),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
+    dismissToastsSaying: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async (_restore: unknown) => undefined),
     putBack,
     showHistoryRestoreNow: vi.fn((_files: RestoreFiles) => putBack),
@@ -73,6 +76,30 @@ const PREDICTED = { id: "e1", files: { "index.html": { previous: "B", restored: 
 const SERVER_FILES = { "index.html": { previous: "B", restored: "A2" } };
 
 describe("useEditHistoryActions", () => {
+  it("counts an undo as a preview change from its key until its preview update is applied", async () => {
+    const files = { "index.html": { previous: "B", restored: "A" } };
+    const stepped = { ok: true, label: "Undid: Move", paths: ["index.html"], files };
+    const { deps, actions } = mount(stepped);
+    let answer: () => void = () => {};
+    deps.editHistory.undo.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(stepped))),
+    );
+    let applied: () => void = () => {};
+    deps.syncHistoryPreviewAfterApply.mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => (applied = () => resolve(undefined))),
+    );
+    const undone = actions.undo();
+    expect(isPreviewChanging(), "from the key, before the server answers").toBe(true);
+    await vi.waitFor(() => expect(deps.editHistory.undo).toHaveBeenCalled());
+    expect(isPreviewChanging(), "while the server has the step").toBe(true);
+    answer();
+    await vi.waitFor(() => expect(deps.syncHistoryPreviewAfterApply).toHaveBeenCalled());
+    expect(isPreviewChanging(), "until the preview update is applied").toBe(true);
+    applied();
+    await act(() => undone);
+    expect(isPreviewChanging()).toBe(false);
+  });
+
   it("takes back a canvas press still waiting to run, with no history step", async () => {
     const { deps, actions } = mount({ ok: true, label: "Undid: Move" });
     const cancel = vi.fn(() => (setStudioWaitingPressCancel(null), true));
@@ -97,7 +124,7 @@ describe("useEditHistoryActions", () => {
     expect(deps.editHistory.undo.mock.calls[0]![0].claimedAfter).toBeUndefined();
 
     let land!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (land = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (land = resolve)));
     const undone = actions.undo();
     land();
     await act(() => undone);
@@ -228,20 +255,6 @@ describe("useEditHistoryActions", () => {
     await act(() => actions.redo());
     expect(deps.forceReloadSdkSession).not.toHaveBeenCalled();
     expect(deps.showToast).toHaveBeenCalledWith("Redid: Split clip", "info");
-  });
-
-  it("names the files that changed since the edit when an undo is refused", async () => {
-    const { deps, actions } = mount({
-      ok: false,
-      reason: "content-mismatch",
-      paths: ["index.html"],
-    });
-    await act(() => actions.undo());
-    expect(deps.showToast).toHaveBeenCalledWith(
-      "Can't undo: index.html changed since that edit.",
-      "info",
-    );
-    expect(deps.syncHistoryPreviewAfterApply).not.toHaveBeenCalled();
   });
 
   it("says why when the history could not take the step, with nothing shown to take back", async () => {

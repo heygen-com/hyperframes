@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core";
 import { formatFindingTimes } from "./checkFindings.js";
 export interface LayoutRect {
   left: number;
@@ -18,9 +19,14 @@ export type LayoutIssueCode =
   | "content_overlap"
   | "visibility_escapes_segment"
   | "text_occluded"
+  | "text_over_line"
+  | "text_over_face"
+  | "graphic_over_face"
+  | "canvas_covered"
   | "video_alpha_unread"
   | "text_not_painted"
   | "caption_zone_collision"
+  | "outside_safe_zone"
   | "frame_out_of_frame"
   // Coordinate-frame findings — geometry computed in one frame, rendered in another.
   | "escaped_container"
@@ -43,7 +49,8 @@ export type LayoutIssueCode =
   | "motion_off_frame"
   | "motion_frozen"
   | "motion_selector_missing"
-  | "motion_selector_ambiguous";
+  | "motion_selector_ambiguous"
+  | "motion_hidden_in_window";
 
 export type LayoutIssueSeverity = "error" | "warning" | "info";
 
@@ -63,9 +70,12 @@ export interface LayoutIssue {
   rect: LayoutRect;
   containerRect?: LayoutRect;
   overflow?: LayoutOverflow;
-  /** `text_occluded` only (0-1): probe-grid share hit by an opaque occluder, or behind a
-   * transparent video the most covered word's share under its alpha (layout-audit.browser.js). */
+  /** 0-1. `text_occluded`: probe-grid share hit by an opaque occluder, or behind a transparent video
+   * the most covered word's share under its alpha. `text_over_face`, `graphic_over_face`: of `faceRect`. */
   coveredFraction?: number;
+  faceRect?: { x: number; y: number; width: number; height: number };
+  /** `text_occluded` only: the global window the element's own clip is on screen. */
+  lifetime?: { start: number; end: number };
   fixHint?: string;
 }
 
@@ -81,6 +91,61 @@ export interface LayoutSampleOptions {
   duration: number;
   samples: number;
   at?: number[];
+}
+
+const FINAL_FRAME_OFFSET_SEC = 1 / 30;
+const FINAL_FRAME_SETTLE_WINDOW_SEC = 0.1;
+const FINAL_FRAME_SETTLE_TOLERANCE_PX = 2;
+
+/** Sample point one 30 fps frame before duration, strictly below duration so [start, end) clips stay mounted. */
+export function finalFrameSampleTime(duration: number): number | null {
+  if (!Number.isFinite(duration) || duration <= 0) return null;
+  return duration > FINAL_FRAME_OFFSET_SEC
+    ? roundTime(duration - FINAL_FRAME_OFFSET_SEC)
+    : roundTime(duration / 2);
+}
+
+/** Earlier timestamp paired with `finalFrameTime` to distinguish a resting closing frame from a moving outro. */
+export function finalFrameSettleTime(duration: number, finalFrameTime: number): number | null {
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(finalFrameTime)) return null;
+  const delta = Math.min(FINAL_FRAME_SETTLE_WINDOW_SEC, duration / 4);
+  const earlier = roundTime(Math.max(0, finalFrameTime - delta));
+  return finalFrameTime - earlier > 1e-3 ? earlier : null;
+}
+
+export function finalFrameIssueKey(
+  issue: Pick<LayoutIssue, "code" | "selector" | "containerSelector">,
+): string {
+  return `${issue.code}|${issue.selector}|${issue.containerSelector ?? ""}`;
+}
+
+function rectsWithinTolerance(
+  a: LayoutRect,
+  b: LayoutRect,
+  tolerance = FINAL_FRAME_SETTLE_TOLERANCE_PX,
+): boolean {
+  return (
+    Math.abs(a.left - b.left) <= tolerance &&
+    Math.abs(a.top - b.top) <= tolerance &&
+    Math.abs(a.right - b.right) <= tolerance &&
+    Math.abs(a.bottom - b.bottom) <= tolerance
+  );
+}
+
+/** True when an issue at the final frame also occurs at the earlier settle probe with unchanged geometry. */
+export function isSettledOnFinalFrame(
+  finalIssue: LayoutIssue,
+  earlierIssues: readonly LayoutIssue[],
+): boolean {
+  const key = finalFrameIssueKey(finalIssue);
+  return earlierIssues.some(
+    (prev) =>
+      finalFrameIssueKey(prev) === key &&
+      rectsWithinTolerance(finalIssue.rect, prev.rect) &&
+      (!finalIssue.containerRect ||
+        !prev.containerRect ||
+        rectsWithinTolerance(finalIssue.containerRect, prev.containerRect)),
+  );
 }
 
 export function buildLayoutSampleTimes({ duration, samples, at }: LayoutSampleOptions): number[] {
@@ -153,15 +218,15 @@ export function formatLayoutIssue(issue: LayoutIssue): string {
   }
   const parts = [
     timeLabel,
-    issue.code,
-    issue.selector,
-    issue.containerSelector ? `inside ${issue.containerSelector}` : "",
+    terminalText(issue.code),
+    terminalText(issue.selector),
+    issue.containerSelector ? `inside ${terminalText(issue.containerSelector)}` : "",
     issue.overflow ? `overflowed ${formatOverflow(issue.overflow)}` : "",
-    issue.text ? quoteText(issue.text) : "",
+    issue.text ? terminalText(quoteText(issue.text)) : "",
   ].filter(Boolean);
 
-  const line = `${parts.join(" ")} — ${issue.message}`;
-  return issue.fixHint ? `${line}\n    Fix: ${issue.fixHint}` : line;
+  const line = `${parts.join(" ")} — ${terminalText(issue.message)}`;
+  return issue.fixHint ? `${line}\n    Fix: ${terminalText(issue.fixHint)}` : line;
 }
 
 export function dedupeLayoutIssues(issues: LayoutIssue[]): LayoutIssue[] {
@@ -207,6 +272,7 @@ const PERSISTENCE_TIERED_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "content_overlap",
   "visibility_escapes_segment",
   "text_occluded",
+  "text_over_line",
   "escaped_container",
   "panel_out_of_canvas",
   "canvas_content_at_edge",
@@ -214,16 +280,28 @@ const PERSISTENCE_TIERED_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "connector_orphan",
 ]);
 
+export function isPersistenceTieredCode(code: LayoutIssueCode): boolean {
+  return PERSISTENCE_TIERED_CODES.has(code);
+}
+
+export interface FinalFrameAuditContext {
+  time: number;
+  settledKeys: ReadonlySet<string>;
+}
+
 const CONTIGUOUS_SAMPLE_GAP_MS = CONTENT_OVERLAP_HELD_ERROR_MS * 2;
 
 const TEXT_AGNOSTIC_KEY_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "content_overlap",
   "text_occluded",
+  "text_over_line",
 ]);
 
 export function collapseStaticLayoutIssues(
   issues: LayoutIssue[],
   totalSampleCount?: number,
+  sampleTimes?: readonly number[],
+  finalFrame?: FinalFrameAuditContext,
 ): LayoutIssue[] {
   const groups = new Map<
     string,
@@ -261,9 +339,15 @@ export function collapseStaticLayoutIssues(
   // guess (see `applyPersistenceTier`).
   const sampleCount = totalSampleCount ?? new Set(issues.map((issue) => issue.time)).size;
   const multiSampleRun = sampleCount > 1;
+  const finalFrameCovered = hasTransientCoverAtFinalFrame(
+    groups.values(),
+    multiSampleRun,
+    sampleCount,
+    finalFrame?.time,
+  );
 
   return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) =>
-    applyPersistenceTier(
+    tierIssue(
       {
         ...issue,
         firstSeen,
@@ -273,69 +357,140 @@ export function collapseStaticLayoutIssues(
         times: [...new Set(times)].sort((a, b) => a - b),
       },
       multiSampleRun,
+      sampleCount,
+      sampleTimes,
+      finalFrame,
+      finalFrameCovered,
     ),
   );
 }
 
-export function longestContiguousRunMs(times: number[]): number {
-  const sorted = [...new Set(times)].sort((a, b) => a - b);
-  const first = sorted[0];
-  const last = sorted.at(-1);
-  if (first === undefined || last === undefined) return 0;
-  let longest = 0;
-  let runStart = first;
-  let previous = first;
-  for (const current of sorted) {
-    if ((current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS) {
-      longest = Math.max(longest, previous - runStart);
-      runStart = current;
-    }
-    previous = current;
+function hasTransientCoverAtFinalFrame(
+  groups: Iterable<{ issue: LayoutIssue; occurrences: number; times: number[] }>,
+  multiSampleRun: boolean,
+  sampleCount: number,
+  finalFrameTime?: number,
+): boolean {
+  if (!multiSampleRun || finalFrameTime === undefined) return false;
+  for (const { issue, occurrences, times } of groups) {
+    if (issue.code !== "canvas_covered" || occurrences * 2 >= sampleCount) continue;
+    if (times.some((time) => Math.abs(time - finalFrameTime) < 1e-3)) return true;
   }
-  return Math.max(longest, last - runStart) * 1000;
+  return false;
 }
 
-/**
- * Held-duration severity tiering (#U10). A finding observed at only one
- * sample among several (held 0ms) is an entrance/exit transient, not a held
- * defect — demote to info so it stays in the data (verbose/--json output)
- * without gating the run. Two codes re-promote once held: `content_overlap`
- * warning->error when the collision is sustained rather than a crossfade blip
- * (resolves the TODO in layout-audit.browser.js's `overlapIssue`), and
- * `canvas_overflow` info->warning when the breach is held, canvas-scale
- * (>= 5% of the short edge) AND partially visible — a fully off-canvas rect
- * is a parked entrance, not drift. Codes without a promotion rule are left
- * untouched when held — persistence, not the code, decides their tier.
- */
-function applyPersistenceTier(issue: LayoutIssue, multiSampleRun: boolean): LayoutIssue {
-  if (!multiSampleRun) return issue;
-  if (!PERSISTENCE_TIERED_CODES.has(issue.code)) return issue;
+export function longestContiguousRunMs(times: number[]): number {
+  const run = longestContiguousRun(times);
+  return ((run.at(-1) ?? 0) - (run[0] ?? 0)) * 1000;
+}
+
+export function longestContiguousRun(times: number[]): number[] {
+  const sorted = [...new Set(times)].sort((a, b) => a - b);
+  let longest: number[] = [];
+  let run: number[] = [];
+  const span = (values: number[]) => (values.at(-1) ?? 0) - (values[0] ?? 0);
+  for (const current of sorted) {
+    const previous = run.at(-1);
+    if (previous !== undefined && (current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS) {
+      if (longest.length === 0 || span(run) > span(longest)) longest = run;
+      run = [];
+    }
+    run.push(current);
+  }
+  return longest.length === 0 || span(run) > span(longest) ? run : longest;
+}
+
+/** A full-frame card or a fade to colour covers the canvas briefly; most of the film is a blank stage. */
+function coverTier(issue: LayoutIssue, sampleCount: number): LayoutIssue {
+  return (issue.occurrences ?? 1) * 2 >= sampleCount ? issue : { ...issue, severity: "info" };
+}
+
+function tierIssue(
+  issue: LayoutIssue,
+  multiSampleRun: boolean,
+  sampleCount: number,
+  sampleTimes?: readonly number[],
+  finalFrame?: FinalFrameAuditContext,
+  finalFrameCovered = false,
+): LayoutIssue {
+  if (multiSampleRun && issue.code === "canvas_covered") return coverTier(issue, sampleCount);
+  return applyPersistenceTier(issue, multiSampleRun, sampleTimes, finalFrame, finalFrameCovered);
+}
+
+/** An element whose clip spans no more samples than it was caught at was caught for its whole life. */
+function caughtForWholeLifetime(issue: LayoutIssue, sampleTimes?: readonly number[]): boolean {
+  if (!issue.lifetime || !sampleTimes) return false;
+  const { start, end } = issue.lifetime;
+  const sampled = sampleTimes.filter((time) => time >= start && time < end).length;
+  return (issue.occurrences ?? 1) >= sampled;
+}
+
+/** A settled finding on the closing frame is the resting image the video ends on, not a transient. */
+function caughtOnSettledFinalFrame(
+  issue: LayoutIssue,
+  finalFrame?: FinalFrameAuditContext,
+): boolean {
+  if (!finalFrame) return false;
+  return (
+    Math.abs((issue.lastSeen ?? issue.time) - finalFrame.time) < 1e-3 &&
+    finalFrame.settledKeys.has(finalFrameIssueKey(issue))
+  );
+}
+
+function tierSingleOccurrence(
+  issue: LayoutIssue,
+  sampleTimes?: readonly number[],
+  finalFrame?: FinalFrameAuditContext,
+  finalFrameCovered = false,
+): LayoutIssue {
+  if (
+    caughtOnSettledFinalFrame(issue, finalFrame) &&
+    !(finalFrameCovered && issue.code === "text_occluded")
+  ) {
+    const promoteOverflow = issue.code === "canvas_overflow" && isCanvasBreachLargeVisible(issue);
+    return promoteOverflow ? { ...issue, severity: "warning" } : issue;
+  }
+  return caughtForWholeLifetime(issue, sampleTimes) ? issue : { ...issue, severity: "info" };
+}
+
+// Held-duration tiering (#U10): demotes single-sample transients (except whole-life clips or settled closing frames
+// without a transient closing cover); promotes held content_overlap to error and partially visible canvas-scale
+// overflow to warning (fully off-canvas is a parked entrance).
+function applyPersistenceTier(
+  issue: LayoutIssue,
+  multiSampleRun: boolean,
+  sampleTimes?: readonly number[],
+  finalFrame?: FinalFrameAuditContext,
+  finalFrameCovered = false,
+): LayoutIssue {
+  if (!multiSampleRun || !PERSISTENCE_TIERED_CODES.has(issue.code)) return issue;
 
   const occurrences = issue.occurrences ?? 1;
-  // A single collapsed occurrence is held 0ms by construction (firstSeen ===
-  // lastSeen) — always under the ignore floor, so occurrences <= 1 is a
-  // complete (not approximate) test for "held under 250ms".
+  // A single occurrence is held 0ms (firstSeen === lastSeen), so <= 1 is a complete test for < 250ms.
   if (occurrences <= 1) {
-    return { ...issue, severity: "info" };
+    return tierSingleOccurrence(issue, sampleTimes, finalFrame, finalFrameCovered);
   }
-  if (issue.code === "content_overlap" && isContentOverlapHeldLongEnough(issue, occurrences)) {
-    return { ...issue, severity: "error" };
-  }
-  if (issue.code === "canvas_overflow" && isCanvasBreachHeldLarge(issue, occurrences)) {
-    return { ...issue, severity: "warning" };
-  }
-  return issue;
+  const promoted = heldPromotion(issue, occurrences);
+  return promoted ? { ...issue, severity: promoted } : issue;
 }
 
-// A held, canvas-scale, PARTIALLY visible breach is drift; a fully off-canvas rect is a parked entrance.
-function isCanvasBreachHeldLarge(issue: LayoutIssue, occurrences: number): boolean {
-  if (
-    occurrences < HELD_ACROSS_SAMPLES_MIN_OCCURRENCES ||
-    !issue.overflow ||
-    !issue.containerRect
-  ) {
-    return false;
+function heldPromotion(issue: LayoutIssue, occurrences: number): LayoutIssueSeverity | null {
+  if (issue.code === "content_overlap" && isContentOverlapHeldLongEnough(issue, occurrences)) {
+    return "error";
   }
+  if (
+    issue.code === "canvas_overflow" &&
+    occurrences >= HELD_ACROSS_SAMPLES_MIN_OCCURRENCES &&
+    isCanvasBreachLargeVisible(issue)
+  ) {
+    return "warning";
+  }
+  return null;
+}
+
+// A canvas-scale (>= 5% of short edge), partially visible breach is drift; a fully off-canvas rect is parked.
+function isCanvasBreachLargeVisible(issue: LayoutIssue): boolean {
+  if (!issue.overflow || !issue.containerRect) return false;
   const breach = Math.max(
     ...Object.values(issue.overflow).filter((value) => typeof value === "number"),
   );
@@ -358,6 +513,11 @@ function isContentOverlapHeldLongEnough(issue: LayoutIssue, occurrences: number)
   return heldMs >= CONTENT_OVERLAP_HELD_ERROR_MS;
 }
 
+// Platform guidance, not a defect: it never fails --strict and is the first to go past --max-issues.
+export function isGuidanceIssue(issue: { code: string }): boolean {
+  return issue.code === "outside_safe_zone";
+}
+
 export function limitLayoutIssues(
   issues: LayoutIssue[],
   maxIssues: number,
@@ -366,7 +526,8 @@ export function limitLayoutIssues(
   const sortedIssues = [...issues].sort((a, b) => {
     const severityDelta = severityRank(a.severity) - severityRank(b.severity);
     if (severityDelta !== 0) return severityDelta;
-    return a.time - b.time;
+    const guidanceDelta = Number(isGuidanceIssue(a)) - Number(isGuidanceIssue(b));
+    return guidanceDelta !== 0 ? guidanceDelta : a.time - b.time;
   });
   return {
     issues: sortedIssues.slice(0, limit),
@@ -408,16 +569,18 @@ function uniqueSortedTimes(times: number[]): number[] {
   return [...new Set(rounded)].sort((a, b) => a - b);
 }
 
+export const MAX_TRANSITION_SAMPLES = 1000;
+
 export interface TransitionSampleOptions {
   duration: number;
   boundaries: number[];
-  /** Optional hard limit on the returned sample count. No limit when absent. */
+  /** Hard limit on the returned sample count, MAX_TRANSITION_SAMPLES when absent. */
   cap?: number;
 }
 
 export interface TransitionSamples {
   times: number[];
-  /** Sample times omitted because of `cap`. Always 0 when no cap is given. */
+  /** Sample times omitted because of `cap`. */
   dropped: number;
 }
 
@@ -427,14 +590,13 @@ export interface TransitionSamples {
  * boundaries. Boundary frames are where transient overlaps live (#1380), but
  * sampling exactly at a boundary can land on an element at opacity 0 — the
  * segment midpoints catch the window where both sides of a transition are
- * partially visible. Every collected boundary is sampled unless the caller
- * passes an explicit `cap`, in which case the result is an evenly-strided
- * subset and `dropped` reports how many sample times were omitted.
+ * partially visible. Past `cap` the result is an evenly-strided subset and
+ * `dropped` reports how many sample times were omitted.
  */
 export function buildTransitionSampleTimes({
   duration,
   boundaries,
-  cap,
+  cap = MAX_TRANSITION_SAMPLES,
 }: TransitionSampleOptions): TransitionSamples {
   if (!Number.isFinite(duration) || duration <= 0) return { times: [], dropped: 0 };
   const inRange = uniqueSortedTimes(
@@ -448,7 +610,7 @@ export function buildTransitionSampleTimes({
     withMidpoints.push(roundTime((current + next) / 2));
   }
   const merged = uniqueSortedTimes(withMidpoints);
-  if (cap === undefined || merged.length <= Math.max(2, cap)) {
+  if (merged.length <= Math.max(2, cap)) {
     return { times: merged, dropped: 0 };
   }
   const limit = Math.max(2, cap);

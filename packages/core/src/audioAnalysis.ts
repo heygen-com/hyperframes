@@ -4,7 +4,9 @@
  */
 
 import type { AudioAnalysisProvider, AudioCapability } from "./audioAnalysisLadder";
+import { finish, type Steps } from "./audioSteps";
 import { fft } from "./fft";
+import { voicedShare } from "./audioPitch";
 import { rhythm } from "./audioRhythm";
 import { sections, type SectionOptions } from "./audioSections";
 
@@ -115,6 +117,7 @@ export interface KindFeatures {
   syllables: number;
   /** Share of 50 ms frames within 20 dB of the loud end (95th percentile), 0–1: high for beds and speech, low for hits. */
   sustain: number;
+  voiced?: number;
 }
 
 const DB_FLOOR = -120;
@@ -124,15 +127,35 @@ export const signalDuration = (signal: AudioSignal): number =>
 
 /** Per-sample energy. Channels are squared first, so a reversed channel stays audible. */
 export function energyMix(signal: AudioSignal): Float32Array {
+  return finish(energyMixSteps(signal));
+}
+
+const MIX_SAMPLES_PER_STEP = 65536;
+
+export function* energyMixSteps(signal: AudioSignal): Steps<Float32Array> {
   const [first, ...rest] = signal.channels;
   if (!first) return new Float32Array(0);
   if (!rest.length) return first;
   const mixed = new Float32Array(first.length);
-  for (const channel of signal.channels)
-    for (let i = 0; i < mixed.length; i++) mixed[i]! += channel[i]! * channel[i]!;
-  const scale = 1 / signal.channels.length;
-  for (let i = 0; i < mixed.length; i++) mixed[i] = Math.sqrt(mixed[i]! * scale);
+  for (let start = 0; start < mixed.length; start += MIX_SAMPLES_PER_STEP) {
+    const end = Math.min(mixed.length, start + MIX_SAMPLES_PER_STEP);
+    energyMixInto(signal.channels, start, end, mixed.subarray(start, end));
+    yield;
+  }
   return mixed;
+}
+
+function energyMixInto(
+  channels: Float32Array[],
+  from: number,
+  to: number,
+  into: Float32Array,
+): void {
+  const scale = 1 / channels.length;
+  into.fill(0, 0, to - from);
+  for (const channel of channels)
+    for (let i = from; i < to; i++) into[i - from]! += channel[i]! * channel[i]!;
+  for (let i = 0; i < to - from; i++) into[i] = Math.sqrt(into[i]! * scale);
 }
 
 const toDb = (amplitude: number) =>
@@ -141,28 +164,55 @@ const hopSamples = (sampleRate: number, hopMs: number) =>
   Math.max(1, Math.round((sampleRate * hopMs) / 1000));
 const round = (t: number) => Math.round(t * 1e4) / 1e4;
 
-function rmsFrames(
-  samples: Float32Array,
-  sampleRate: number,
-  hopMs: number,
-  windowMs: number,
-): number[] {
-  const hop = hopSamples(sampleRate, hopMs);
-  const half = Math.max(1, Math.round((sampleRate * windowMs) / 2000));
+function rmsFrames(signal: AudioSignal, hopMs: number, windowMs: number): number[] {
+  const [first, ...rest] = signal.channels;
+  if (!first) return [];
+  const hop = hopSamples(signal.sampleRate, hopMs);
+  const half = Math.max(1, Math.round((signal.sampleRate * windowMs) / 2000));
+  const block = rest.length
+    ? new Float32Array(Math.min(first.length, MIX_SAMPLES_PER_STEP + 2 * half))
+    : first;
+  let blockStart = 0;
+  let blockEnd = rest.length ? 0 : first.length;
   const frames: number[] = [];
-  for (let center = 0; center < samples.length; center += hop) {
+  for (let center = 0; center < first.length; center += hop) {
     const from = Math.max(0, center - half);
-    const to = Math.min(samples.length, center + half);
+    const to = Math.min(first.length, center + half);
+    if (to > blockEnd) {
+      const kept = Math.max(0, blockEnd - from);
+      block.copyWithin(0, from - blockStart, blockEnd - blockStart);
+      blockStart = from;
+      const end = Math.min(first.length, from + block.length);
+      energyMixInto(signal.channels, from + kept, end, block.subarray(kept));
+      blockEnd = end;
+    }
     let sum = 0;
-    for (let i = from; i < to; i++) sum += samples[i]! * samples[i]!;
+    for (let i = from - blockStart; i < to - blockStart; i++) sum += block[i]! * block[i]!;
     frames.push(to > from ? Math.sqrt(sum / (to - from)) : 0);
   }
   return frames;
 }
 
-const fftSizeFor = (sampleRate: number) => 2 ** Math.round(Math.log2(sampleRate * 0.023));
+export const windowSizeFor = (sampleRate: number, seconds: number): number =>
+  2 ** Math.round(Math.log2(sampleRate * seconds));
 
-/** Magnitude spectra of Hann-windowed frames centred on each hop, limited to `band`. */
+/** Level in dB of one window, or -Infinity for silence. */
+export function windowDb(samples: Float32Array, from: number, count: number): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = from; i < from + count; i++) {
+    const s = samples[i];
+    if (s === undefined) break;
+    sum += s * s;
+    n += 1;
+  }
+  if (n === 0) return Number.NEGATIVE_INFINITY;
+  const rms = Math.sqrt(sum / n);
+  return rms > 0 ? 20 * Math.log10(rms) : Number.NEGATIVE_INFINITY;
+}
+
+const fftSizeFor = (sampleRate: number) => windowSizeFor(sampleRate, 0.023);
+
 /** The FFT bins inside `band`, as [first, end). */
 function bandBins(sampleRate: number, size: number, band?: [number, number]): [number, number] {
   const binHz = sampleRate / size;
@@ -186,51 +236,39 @@ function loadFrame(
   }
 }
 
-function spectra(
-  samples: Float32Array,
-  sampleRate: number,
+/** Mean magnitude spectrum per hop across channels (opposite polarity cannot cancel); buffer is reused. */
+function forEachMeanSpectrum(
+  signal: AudioSignal,
   hopMs: number,
-  band?: [number, number],
-): Float64Array[] {
-  const size = fftSizeFor(sampleRate);
-  const hop = hopSamples(sampleRate, hopMs);
+  band: [number, number] | undefined,
+  visit: (magnitudes: Float64Array, frameIndex: number) => void,
+): void {
+  const sampleCount = signal.channels[0]?.length ?? 0;
+  if (sampleCount === 0) return;
+  const size = fftSizeFor(signal.sampleRate);
+  const hop = hopSamples(signal.sampleRate, hopMs);
   const window = Float64Array.from(
     { length: size },
     (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size),
   );
-  const [low, high] = bandBins(sampleRate, size, band);
-  const frames: Float64Array[] = [];
+  const [low, high] = bandBins(signal.sampleRate, size, band);
+  const bins = high - low;
   const re = new Float64Array(size);
   const im = new Float64Array(size);
-  for (let center = 0; center < samples.length; center += hop) {
-    loadFrame(samples, center, window, re, im);
-    fft(re, im);
-    const magnitudes = new Float64Array(high - low);
-    for (let k = low; k < high; k++) magnitudes[k - low] = Math.hypot(re[k]!, im[k]!);
-    frames.push(magnitudes);
+  const mixed = new Float64Array(bins);
+  const scale = signal.channels.length || 1;
+  let frameIndex = 0;
+  for (let center = 0; center < sampleCount; center += hop) {
+    mixed.fill(0);
+    for (const channel of signal.channels) {
+      loadFrame(channel, center, window, re, im);
+      fft(re, im);
+      for (let k = low; k < high; k++) mixed[k - low]! += Math.hypot(re[k]!, im[k]!);
+    }
+    for (let b = 0; b < bins; b++) mixed[b]! /= scale;
+    visit(mixed, frameIndex);
+    frameIndex += 1;
   }
-  return frames;
-}
-
-function averageMagnitudes(frames: Float64Array[]): Float64Array {
-  const mixed = new Float64Array(frames[0]?.length ?? 0);
-  for (const frame of frames)
-    for (let bin = 0; bin < mixed.length; bin++) mixed[bin]! += frame[bin]!;
-  const scale = frames.length || 1;
-  for (let bin = 0; bin < mixed.length; bin++) mixed[bin]! /= scale;
-  return mixed;
-}
-
-/** Mean magnitude spectrum across channels, so opposite polarity cannot cancel a bin. */
-function meanSpectra(signal: AudioSignal, hopMs: number, band?: [number, number]): Float64Array[] {
-  const stacked = signal.channels.map((channel) =>
-    spectra(channel, signal.sampleRate, hopMs, band),
-  );
-  const count = stacked[0]?.length ?? 0;
-  const mixed: Float64Array[] = [];
-  for (let frame = 0; frame < count; frame++)
-    mixed.push(averageMagnitudes(stacked.map((channel) => channel[frame]!)));
-  return mixed;
 }
 
 export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): Envelope {
@@ -238,13 +276,20 @@ export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): En
   const windowMs = options.windowMs ?? hopMs * 2;
   const size = fftSizeFor(signal.sampleRate);
   // Parseval over the band's bins; a Hann window keeps 0.375 of a frame's power.
-  const amplitudes = band
-    ? meanSpectra(signal, hopMs, band).map((frame) => {
-        let sum = 0;
-        for (const magnitude of frame) sum += magnitude * magnitude;
-        return Math.sqrt((2 * sum) / (size * size * 0.375));
-      })
-    : rmsFrames(energyMix(signal), signal.sampleRate, hopMs, windowMs);
+  let amplitudes: number[];
+  if (band) {
+    amplitudes = [];
+    forEachMeanSpectrum(signal, hopMs, band, (frame) => {
+      let sum = 0;
+      for (let k = 0; k < frame.length; k++) {
+        const magnitude = frame[k]!;
+        sum += magnitude * magnitude;
+      }
+      amplitudes.push(Math.sqrt((2 * sum) / (size * size * 0.375)));
+    });
+  } else {
+    amplitudes = rmsFrames(signal, hopMs, windowMs);
+  }
   return { hopMs, scale, values: amplitudes.map((a) => (scale === "db" ? toDb(a) : a)) };
 }
 
@@ -255,25 +300,37 @@ function noveltyCurve(
   hopMs: number,
   band?: [number, number],
 ): number[] {
-  const samples = energyMix(signal);
   if (method === "energy") {
-    const rms = rmsFrames(samples, signal.sampleRate, hopMs, hopMs * 2);
+    const rms = rmsFrames(signal, hopMs, hopMs * 2);
     return rms.map((value, i) => Math.max(0, value - (rms[i - 1] ?? 0)));
   }
-  const frames = meanSpectra(signal, hopMs, band).map((frame) =>
-    frame.map((m) => Math.log1p(100 * m)),
-  );
+  const sampleCount = signal.channels[0]?.length ?? 0;
   // A frame cut off by the end of the signal splatters across the spectrum; that is the edge, not a hit.
   const lastWhole = Math.floor(
-    (samples.length - fftSizeFor(signal.sampleRate) / 2) / hopSamples(signal.sampleRate, hopMs),
+    (sampleCount - fftSizeFor(signal.sampleRate) / 2) / hopSamples(signal.sampleRate, hopMs),
   );
-  return frames.map((frame, i) => {
-    const previous = frames[i - 1];
-    if (!previous || i > lastWhole) return 0;
+  const curve: number[] = [];
+  let previous: Float64Array | null = null;
+  forEachMeanSpectrum(signal, hopMs, band, (frame, i) => {
+    if (!previous) {
+      previous = new Float64Array(frame.length);
+      for (let k = 0; k < frame.length; k++) previous[k] = Math.log1p(100 * frame[k]!);
+      curve.push(0);
+      return;
+    }
+    if (i > lastWhole) {
+      curve.push(0);
+      return;
+    }
     let flux = 0;
-    for (let k = 0; k < frame.length; k++) flux += Math.max(0, frame[k]! - previous[k]!);
-    return flux;
+    for (let k = 0; k < frame.length; k++) {
+      const current = Math.log1p(100 * frame[k]!);
+      flux += Math.max(0, current - previous[k]!);
+      previous[k] = current;
+    }
+    curve.push(flux);
   });
+  return curve;
 }
 
 /** Peaks of the novelty curve that stand out from their neighbourhood. */
@@ -296,10 +353,18 @@ function isOnsetPeak(
   return value >= sum / count + 0.05 * top;
 }
 
+function maxInArray(values: readonly number[], initial: number): number {
+  let max = initial;
+  for (let i = 0; i < values.length; i++) {
+    max = Math.max(max, values[i]!);
+  }
+  return max;
+}
+
 export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets {
   const { method = "spectral-flux", band, threshold = 0.1, minGapMs = 30, hopMs = 5 } = options;
   const curve = noveltyCurve(signal, method, hopMs, band);
-  const top = Math.max(0, ...curve);
+  const top = maxInArray(curve, 0);
   if (top <= 0) return { method, events: [] };
   const gap = Math.max(1, Math.round(minGapMs / hopMs));
   const context = Math.max(gap, Math.round(100 / hopMs));
@@ -318,7 +383,7 @@ export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets 
 
 export function moments(signal: AudioSignal, options: MomentOptions = {}): Moments | null {
   const { onsetRatio = 0.2, tailDb = -40, hopMs = 1 } = options;
-  const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, Math.max(4, hopMs * 4));
+  const rms = rmsFrames(signal, hopMs, Math.max(4, hopMs * 4));
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   let peakIndex = 0;
   for (let i = 1; i < rms.length; i++) if (rms[i]! > rms[peakIndex]!) peakIndex = i;
@@ -370,54 +435,62 @@ function kWeighting(sampleRate: number): [Biquad, Biquad] {
   return [shelf, highPass];
 }
 
-function filtered(
-  samples: Float32Array | Float64Array,
-  [b0, b1, b2, a1, a2]: Biquad,
-): Float64Array {
-  const out = new Float64Array(samples.length);
-  let x1 = 0,
-    x2 = 0,
-    y1 = 0,
-    y2 = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const x = samples[i]!;
-    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-    x2 = x1;
-    x1 = x;
-    y2 = y1;
-    y1 = y;
-    out[i] = y;
-  }
-  return out;
-}
-
 const blockLoudness = (meanSquare: number) =>
   meanSquare > 0 ? -0.691 + 10 * Math.log10(meanSquare) : -Infinity;
 
-/** Running sum of squares, so any block's power is one subtraction. */
-function squareSums(channel: Float64Array): Float64Array {
-  const sums = new Float64Array(channel.length + 1);
-  for (let i = 0; i < channel.length; i++) sums[i + 1] = sums[i]! + channel[i]! * channel[i]!;
+/** The running sum of squares of K-weighted `samples` at each of the ascending `positions`, in one pass. */
+function kWeightedSumsAt(
+  samples: Float32Array,
+  [[b0, b1, b2, a1, a2], [d0, d1, d2, c1, c2]]: [Biquad, Biquad],
+  positions: number[],
+): Map<number, number> {
+  const sums = new Map<number, number>();
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  let z1 = 0;
+  let z2 = 0;
+  let sum = 0;
+  let i = 0;
+  for (const position of positions) {
+    for (; i < position; i++) {
+      const x = samples[i]!;
+      const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      const z = d0 * y + d1 * y1 + d2 * y2 - c1 * z1 - c2 * z2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      z2 = z1;
+      z1 = z;
+      sum += z * z;
+    }
+    sums.set(position, sum);
+  }
   return sums;
 }
 
-/** Summed channel power of each block of `blockSeconds`, stepped by `stepSeconds`. */
-function blockPowers(
-  sums: Float64Array[],
-  sampleRate: number,
-  blockSeconds: number,
-  stepSeconds: number,
-): number[] {
-  const length = (sums[0]?.length ?? 1) - 1;
-  if (!length) return [];
-  const block = Math.min(length, Math.round(blockSeconds * sampleRate));
-  const step = Math.round(stepSeconds * sampleRate);
-  const powers: number[] = [];
-  for (let start = 0; start + block <= length; start += step)
-    powers.push(
-      sums.reduce((power, sum) => power + (sum[start + block]! - sum[start]!) / block, 0),
+/** Summed K-weighted channel power of each 400 ms momentary and 3 s short-term block, stepped by 100 ms. */
+function blockPowers(signal: AudioSignal): { momentary: number[]; shortTerm: number[] } {
+  const length = signal.channels[0]?.length ?? 0;
+  if (!length) return { momentary: [], shortTerm: [] };
+  const momentary = Math.min(length, Math.round(0.4 * signal.sampleRate));
+  const shortTerm = Math.min(length, Math.round(3 * signal.sampleRate));
+  const step = Math.round(0.1 * signal.sampleRate);
+  const startsOf = (block: number) =>
+    Array.from({ length: Math.floor((length - block) / step) + 1 }, (_, k) => k * step);
+  const positions = [momentary, shortTerm]
+    .flatMap((block) => startsOf(block).flatMap((start) => [start, start + block]))
+    .sort((a, b) => a - b);
+  const filters = kWeighting(signal.sampleRate);
+  const sums = signal.channels.map((channel) => kWeightedSumsAt(channel, filters, positions));
+  const played = sums.length === 1 ? [sums[0]!, sums[0]!] : sums;
+  const powers = (block: number) =>
+    startsOf(block).map((start) =>
+      played.reduce((power, sum) => power + (sum.get(start + block)! - sum.get(start)!) / block, 0),
     );
-  return powers;
+  return { momentary: powers(momentary), shortTerm: powers(shortTerm) };
 }
 
 const TRUE_PEAK_OVERSAMPLE = 4;
@@ -436,9 +509,7 @@ const TRUE_PEAK_KERNELS = Array.from({ length: TRUE_PEAK_OVERSAMPLE - 1 }, (_, p
  * The 4× oversampled peak, interpolated only between samples at least half the sample peak: overshooting both
  * neighbours by 6 dB takes energy near Nyquist that real program material does not carry.
  */
-function truePeak(channel: Float32Array): number {
-  let samplePeak = 0;
-  for (let i = 0; i < channel.length; i++) samplePeak = Math.max(samplePeak, Math.abs(channel[i]!));
+function truePeak(channel: Float32Array, samplePeak: number): number {
   const floor = samplePeak / 2;
   const taps = 2 * TRUE_PEAK_TAPS;
   let peak = samplePeak;
@@ -459,11 +530,7 @@ function truePeak(channel: Float32Array): number {
 }
 
 export function loudness(signal: AudioSignal): Loudness {
-  const [shelf, highPass] = kWeighting(signal.sampleRate);
-  const sums = signal.channels.map((channel) =>
-    squareSums(filtered(filtered(channel, shelf), highPass)),
-  );
-  const momentary = blockPowers(sums, signal.sampleRate, 0.4, 0.1);
+  const { momentary, shortTerm: shortTermPowers } = blockPowers(signal);
   const audible = momentary.filter((power) => blockLoudness(power) > -70);
   let lufsIntegrated: number | null = null;
   if (audible.length) {
@@ -473,34 +540,39 @@ export function loudness(signal: AudioSignal): Loudness {
       lufsIntegrated =
         Math.round(blockLoudness(gated.reduce((a, b) => a + b, 0) / gated.length) * 10) / 10;
   }
-  const shortTerm = blockPowers(sums, signal.sampleRate, 3, 0.1)
-    .map(blockLoudness)
-    .filter(Number.isFinite);
+  const shortTerm = shortTermPowers.map(blockLoudness).filter(Number.isFinite);
   let samplePeak = 0;
+  let maxTruePeak = 0;
   let count = 0;
   let firstAt: number | null = null;
-  for (const channel of signal.channels)
+  for (const channel of signal.channels) {
+    let channelPeak = 0;
     for (let i = 0; i < channel.length; i++) {
       const magnitude = Math.abs(channel[i]!);
-      samplePeak = Math.max(samplePeak, magnitude);
+      channelPeak = Math.max(channelPeak, magnitude);
       if (magnitude >= 0.999) {
         count++;
         const t = i / signal.sampleRate;
         if (firstAt === null || t < firstAt) firstAt = round(t);
       }
     }
+    samplePeak = Math.max(samplePeak, channelPeak);
+    maxTruePeak = Math.max(maxTruePeak, truePeak(channel, channelPeak));
+  }
   return {
     lufsIntegrated,
-    lufsShortTermMax: shortTerm.length ? Math.round(Math.max(...shortTerm) * 10) / 10 : null,
+    lufsShortTermMax: shortTerm.length
+      ? Math.round(maxInArray(shortTerm, Number.NEGATIVE_INFINITY) * 10) / 10
+      : null,
     samplePeakDb: Math.round(toDb(samplePeak) * 10) / 10,
-    truePeakDb: Math.round(toDb(Math.max(0, ...signal.channels.map(truePeak))) * 10) / 10,
+    truePeakDb: Math.round(toDb(maxTruePeak) * 10) / 10,
     clipping: { count, firstAt },
   };
 }
 
 export function silence(signal: AudioSignal, options: SilenceOptions = {}): Span[] {
   const { thresholdDb = -50, minMs = 200, hopMs = 5 } = options;
-  const db = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2).map(toDb);
+  const db = rmsFrames(signal, hopMs, hopMs * 2).map(toDb);
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   const spans: Span[] = [];
   let from: number | null = null;
@@ -538,15 +610,19 @@ function periodicity(curve: number[], hopMs: number): number {
   return best;
 }
 
-/** How much of the envelope's modulation sits at syllable rate (3–8 Hz). */
+const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
+
+/** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
 function syllableModulation(signal: AudioSignal): number {
   const hopMs = 10;
-  const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, 25);
+  const rms = rmsFrames(signal, hopMs, 25);
   const size = 2 ** Math.floor(Math.log2(Math.min(rms.length, 1024)));
   if (size < 64) return 0;
   const re = Float64Array.from(rms.slice(0, size));
   const mean = re.reduce((a, b) => a + b, 0) / size;
   for (let i = 0; i < size; i++) re[i] = re[i]! - mean;
+  const spread = Math.sqrt(re.reduce((a, v) => a + v * v, 0) / size);
+  if (!(mean > 0) || spread / mean < HELD_ENVELOPE_MAX_SPREAD_TO_MEAN) return 0;
   const im = new Float64Array(size);
   fft(re, im);
   const rate = 1000 / hopMs;
@@ -562,7 +638,7 @@ function syllableModulation(signal: AudioSignal): number {
 }
 
 function sustainShare(signal: AudioSignal): number {
-  const levels = rmsFrames(energyMix(signal), signal.sampleRate, 50, 100).map(toDb);
+  const levels = rmsFrames(signal, 50, 100).map(toDb);
   if (!levels.length) return 0;
   const loud = [...levels].sort((a, b) => a - b)[Math.floor((levels.length - 1) * 0.95)]!;
   return levels.filter((level) => level > loud - 20).length / levels.length;
@@ -577,26 +653,34 @@ export function kindFeatures(signal: AudioSignal): KindFeatures {
   };
 }
 
+const VOICED_SPEECH = 0.15;
+const VOICED_STEADY_SPEECH = 0.25;
+
 /**
  * A first guess at what the audio is. Length decides most of it: beds run long, effects short. Long audio is voice
- * when its envelope moves at syllable rate without a beat; short audio is voice when it also holds its level.
+ * when its envelope moves at syllable rate without a beat; short audio also holds its level. Both need a voice pitch.
  */
 export function classify(signal: AudioSignal): KindGuess {
   const features = kindFeatures(signal);
   const { duration, regularity, syllables, sustain } = features;
   const speechLike = syllables >= 0.35 && regularity < 0.35;
+  const voiced = () => (features.voiced ??= round(voicedShare(signal.channels, signal.sampleRate)));
+  const pitched = () => voiced() >= VOICED_SPEECH;
   if (duration >= 8) {
     if (sustain < 0.4) return { value: "sfx", confidence: 0.6, features };
-    if (speechLike)
+    if (speechLike && pitched())
       return { value: "voice", confidence: round(Math.min(0.9, 0.4 + syllables)), features };
+    if (regularity < 0.2 && syllables >= 0.17 && voiced() >= VOICED_STEADY_SPEECH)
+      return { value: "voice", confidence: 0.6, features };
     return { value: "music", confidence: round(Math.min(0.9, 0.5 + regularity)), features };
   }
-  if (duration >= 1.5 && syllables >= 0.17 && regularity < 0.3 && sustain >= 0.7)
+  if (duration >= 1.5 && syllables >= 0.17 && regularity < 0.3 && sustain >= 0.7 && pitched())
     return { value: "voice", confidence: speechLike ? 0.8 : 0.6, features };
   return { value: "sfx", confidence: duration <= 2 ? 0.85 : 0.65, features };
 }
 
 export * from "./audioAnalysisLadder";
+export * from "./audioPitch";
 export * from "./audioRhythm";
 export * from "./audioSections";
 export * from "./audioSnap";

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -42,6 +42,18 @@ test("speechSpans refuses multi-line meta without placement (file-relative times
     ],
   };
   assert.throws(() => speechSpans(meta, { mergeGap: 0.2 }), /--sequential or --offsets/);
+});
+
+test("speechSpans requires placement even when only the second voice has words", () => {
+  const meta = {
+    voices: [
+      { id: "intro", duration_s: 5, words: [] },
+      { id: "line", duration_s: 1, words: [word("w0", "hello", 0.2, 0.8)] },
+    ],
+  };
+  assert.throws(() => speechSpans(meta), /--sequential or --offsets/);
+  assert.deepEqual(speechSpans(meta, { sequential: true }), [{ start: 5.2, end: 5.8 }]);
+  assert.deepEqual(speechSpans(meta, { offsets: { line: 9 } }), [{ start: 9.2, end: 9.8 }]);
 });
 
 test("speechSpans sequential stacks lines by duration plus gap", () => {
@@ -147,6 +159,34 @@ test("duckKeyframes shapes attack and release from base volume", () => {
   );
 });
 
+function volumeAt(lane, t) {
+  const points = lane.lanes[0].points;
+  const after = points.findIndex((point) => point.t >= t);
+  if (after === -1) return points.at(-1).v;
+  if (after === 0) return points[0].v;
+  const [a, b] = [points[after - 1], points[after]];
+  return a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t);
+}
+
+test("a release longer than the pause leaves the next speech ducked", () => {
+  const spans = [
+    { start: 1, end: 3 },
+    { start: 3.7, end: 6 },
+  ];
+  const keyframes = duckKeyframes(spans, { release: 1 });
+  assert.deepEqual(keyframes[1], { time: 3, volume: 0.775, duration: 0.7 });
+  const lane = duckLane(keyframes);
+  assert.equal(volumeAt(lane, 2), 0.25);
+  assert.equal(volumeAt(lane, 5), 0.25);
+  assert.equal(volumeAt(lane, 7), 1);
+});
+
+test("an attack longer than the speech still gives the volume back", () => {
+  const lane = duckLane(duckKeyframes([{ start: 1, end: 1.3 }], { attack: 1 }));
+  assert.equal(volumeAt(lane, 1.3), 0.25);
+  assert.equal(volumeAt(lane, 1.7), 1);
+});
+
 test("duckLane turns composition-time keyframes into clip-local ramps", () => {
   const keyframes = [
     { time: 3, volume: 0.15, duration: 0.15 },
@@ -167,6 +207,85 @@ test("duckLane turns composition-time keyframes into clip-local ramps", () => {
       },
     ],
   });
+});
+
+for (const [name, clipStart, expected] of [
+  [
+    "before the attack",
+    0.5,
+    [
+      { t: 0, v: 0.6 },
+      { t: 0.5, v: 0.6 },
+      { t: 0.65, v: 0.15 },
+      { t: 2.5, v: 0.15 },
+      { t: 2.9, v: 0.6 },
+    ],
+  ],
+  [
+    "during the attack",
+    1.075,
+    [
+      { t: 0, v: 0.375 },
+      { t: 0.075, v: 0.15 },
+      { t: 1.925, v: 0.15 },
+      { t: 2.325, v: 0.6 },
+    ],
+  ],
+  [
+    "during speech",
+    2,
+    [
+      { t: 0, v: 0.15 },
+      { t: 1, v: 0.15 },
+      { t: 1.4, v: 0.6 },
+    ],
+  ],
+  [
+    "at the release",
+    3,
+    [
+      { t: 0, v: 0.15 },
+      { t: 0.4, v: 0.6 },
+    ],
+  ],
+  [
+    "during the release",
+    3.2,
+    [
+      { t: 0, v: 0.375 },
+      { t: 0.2, v: 0.6 },
+    ],
+  ],
+  ["after narration", 4, [{ t: 0, v: 0.6 }]],
+]) {
+  test(`duckLane preserves composition-time gain when music starts ${name}`, () => {
+    const keyframes = duckKeyframes([{ start: 1, end: 3 }], { baseVolume: 0.6 });
+    const points = duckLane(keyframes, { clipStart, baseVolume: 0.6 }).lanes[0].points;
+
+    assert.equal(points.length, expected.length);
+    for (let i = 0; i < points.length; i++) {
+      assert.equal(points[i].t, expected[i].t);
+      assert.ok(
+        Math.abs(points[i].v - expected[i].v) < 1e-9,
+        `gain at ${points[i].t}s: expected ${expected[i].v}, received ${points[i].v}`,
+      );
+    }
+  });
+}
+
+test("duckLane discards earlier narration and retains the next speech span", () => {
+  const keyframes = duckKeyframes([
+    { start: 1, end: 2 },
+    { start: 5, end: 6 },
+  ]);
+
+  assert.deepEqual(duckLane(keyframes, { clipStart: 3 }).lanes[0].points, [
+    { t: 0, v: 1 },
+    { t: 2, v: 1 },
+    { t: 2.15, v: 0.25 },
+    { t: 3, v: 0.25 },
+    { t: 3.4, v: 1 },
+  ]);
 });
 
 test("--json spans match --merge-gap semantics exactly", () => {
@@ -206,10 +325,11 @@ test("--json spans match --merge-gap semantics exactly", () => {
 });
 
 for (const [placement, flags, expected] of [
+  ["unspecified", [], null],
   ["sequential", ["--sequential", "--gap", "0.5"], [{ start: 2.6, end: 3.4 }]],
   ["offsets", ["--offsets", "narration=4"], [{ start: 4.1, end: 4.9 }]],
 ]) {
-  test(`audio-duck --json preserves empty voice placement with ${placement}`, (t) => {
+  test(`audio-duck --json with an untimed voice and ${placement} placement`, (t) => {
     const dir = mkdtempSync(join(tmpdir(), "media-use-duck-empty-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const metaPath = join(dir, "audio_meta.json");
@@ -222,13 +342,19 @@ for (const [placement, flags, expected] of [
         ],
       }),
     );
-    const result = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [SCRIPT, "--meta", metaPath, "--target", "#bgm", ...flags, "--json"],
-        { encoding: "utf8" },
-      ),
+    const run = spawnSync(
+      process.execPath,
+      [SCRIPT, "--meta", metaPath, "--target", "#bgm", ...flags, "--json"],
+      { encoding: "utf8" },
     );
+    const result = JSON.parse(run.stdout);
+    if (!expected) {
+      assert.equal(run.status, 1, run.stdout);
+      assert.equal(result.ok, false);
+      assert.match(result.error, /--sequential or --offsets/);
+      return;
+    }
+    assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(result.spans, expected);
     assert.equal(result.keyframes[0].time, expected[0].start);
     assert.equal(result.lane.lanes[0].points[1].t, expected[0].start);

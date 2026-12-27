@@ -8,6 +8,7 @@ import { usePreviewFrameStore } from "../store/previewFrameStore";
 import type { BlockedClipState, DraggedClipState, ResizingClipState } from "./useTimelineClipDrag";
 import { useTimelineClipDrag } from "./useTimelineClipDrag";
 import { mountReactHarness } from "../../hooks/domSelectionTestHarness";
+import { isTimelineMoving, TIMELINE_REST_MS } from "./timelineMotion";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,6 +26,7 @@ function el(id: string, over: Partial<TimelineElement> = {}): TimelineElement {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   document.body.innerHTML = "";
   usePlayerStore.getState().reset();
   usePreviewFrameStore.setState({ time: null });
@@ -222,6 +224,20 @@ describe("useTimelineClipDrag — single-clip resize (unchanged path)", () => {
     h.unmount();
   });
 
+  it("marks the timeline as moving on every trim move, so thumbnails hold their range", () => {
+    vi.useFakeTimers();
+    const a = el("a", { start: 0, duration: 2 });
+    const h = renderResizeHarness([a], []);
+    h.startResize(a, "end");
+    act(() => vi.advanceTimersByTime(TIMELINE_REST_MS));
+    expect(isTimelineMoving()).toBe(false);
+
+    h.movePointer(50);
+
+    expect(isTimelineMoving()).toBe(true);
+    h.unmount();
+  });
+
   it("does not let an older rejected resize roll back a newer optimistic gesture", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const a = el("a", { start: 0, duration: 2 });
@@ -241,6 +257,40 @@ describe("useTimelineClipDrag — single-clip resize (unchanged path)", () => {
     await act(async () => Promise.resolve());
 
     expect(h.storeById("a").duration).toBe(3);
+    errorSpy.mockRestore();
+    h.unmount();
+  });
+});
+
+describe("useTimelineClipDrag — a start trim of clips with automation", () => {
+  const automation =
+    '{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0},{"t":2,"v":1}]}]}';
+  const firstValue = (h: ReturnType<typeof renderResizeHarness>, id: string) =>
+    JSON.parse(h.storeById(id).automation!).lanes[0].points[0].v;
+
+  it.each([
+    ["one clip", []],
+    ["a group", ["a", "b"]],
+  ])("shifts the lanes of %s, and puts them back when the save fails", async (_kind, selected) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const a = el("a", { start: 0, duration: 2, automation });
+    const b = el("b", { start: 5, duration: 2, track: 1, automation });
+    const h = renderResizeHarness([a, b], selected);
+    let refuse!: (error: Error) => void;
+    const saving = new Promise<void>((_resolve, reject) => (refuse = reject));
+    h.onResizeElement.mockReturnValueOnce(saving);
+    h.onResizeElements.mockReturnValueOnce(saving);
+
+    h.startResize(a, "start");
+    h.movePointer(50);
+    await h.dropPointer();
+    expect(firstValue(h, "a")).toBe(0.25);
+    expect(firstValue(h, "b")).toBe(selected.length > 0 ? 0.25 : 0);
+
+    refuse(new Error("not saved"));
+    await act(async () => Promise.resolve());
+    expect(h.storeById("a")).toMatchObject({ start: 0, automation });
+    expect(h.storeById("b")).toMatchObject({ start: 5, automation });
     errorSpy.mockRestore();
     h.unmount();
   });

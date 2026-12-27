@@ -243,6 +243,81 @@ describe("useFileManager project ownership", () => {
   });
 });
 
+describe("useFileManager file selection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function mountSelectionProbe(showToast = vi.fn()) {
+    const captured: { manager: ReturnType<typeof useFileManager> | null } = { manager: null };
+    function Probe() {
+      captured.manager = useTestFileManager("project-a", showToast);
+      return null;
+    }
+    return { captured, Probe, showToast };
+  }
+
+  it("shows the file clicked last when an earlier response lands after it", async () => {
+    let resolveA: ((value: Response) => void) | undefined;
+    const slowA = new Promise<Response>((resolve) => {
+      resolveA = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.endsWith("/files/a.css")
+          ? slowA
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({ content: "B_CONTENT", version: "b-v1" }),
+            } as Response),
+      ),
+    );
+    const { captured, Probe } = mountSelectionProbe();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+
+    await act(async () => captured.manager?.handleFileSelect("a.css"));
+    await act(async () => captured.manager?.handleFileSelect("b.css"));
+    await act(async () =>
+      resolveA?.({
+        ok: true,
+        json: async () => ({ content: "A_CONTENT", version: "a-v1" }),
+      } as Response),
+    );
+
+    expect(captured.manager?.editingFile).toEqual({ path: "b.css", content: "B_CONTENT" });
+    await act(async () => root.unmount());
+  });
+
+  it("does not toast a failed load that a later click replaced", async () => {
+    let rejectA: ((reason: Error) => void) | undefined;
+    const slowA = new Promise<Response>((_resolve, reject) => {
+      rejectA = reject;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.endsWith("/files/a.css")
+          ? slowA
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({ content: "B_CONTENT", version: "b-v1" }),
+            } as Response),
+      ),
+    );
+    const { captured, Probe, showToast } = mountSelectionProbe();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+
+    await act(async () => captured.manager?.handleFileSelect("a.css"));
+    await act(async () => captured.manager?.handleFileSelect("b.css"));
+    await act(async () => rejectA?.(new Error("Failed to load a.css")));
+
+    expect(showToast).not.toHaveBeenCalled();
+    expect(captured.manager?.editingFile).toEqual({ path: "b.css", content: "B_CONTENT" });
+    await act(async () => root.unmount());
+  });
+});
+
 describe("useFileManager uploads", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -287,5 +362,43 @@ describe("useFileManager uploads", () => {
     expect(showToast).toHaveBeenCalledWith(
       "Not added: clip.mp4 (no supported video stream found), song.mp3 (no supported audio stream found)",
     );
+  });
+});
+
+describe("useFileManager renames", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function rename(response: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ok: true, path: "moved.mp4", ...response })),
+    );
+    const showToast = vi.fn();
+    const { manager, root } = await mountTestFileManager("project-a", showToast);
+    await act(() => manager.handleRenameFile("clip.mp4", "moved.mp4"));
+    await act(async () => root.unmount());
+    return showToast;
+  }
+
+  it("names the files a rename left pointing at the old path", async () => {
+    const showToast = await rename({ unchangedReferences: ["reference.js", "lib/load.mjs"] });
+    expect(showToast).toHaveBeenCalledWith(
+      "Renamed. These files still use the old name, so update them by hand: reference.js, lib/load.mjs",
+      "info",
+    );
+  });
+
+  it("names the first five and counts the rest", async () => {
+    const showToast = await rename({
+      unchangedReferences: ["a.js", "b.js", "c.js", "d.js", "e.js", "f.js", "g.js"],
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "Renamed. These files still use the old name, so update them by hand: a.js, b.js, c.js, d.js, e.js and 2 more",
+      "info",
+    );
+  });
+
+  it("says nothing when every reference was updated", async () => {
+    expect(await rename({ unchangedReferences: [] })).not.toHaveBeenCalled();
   });
 });

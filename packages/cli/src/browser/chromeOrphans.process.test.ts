@@ -6,8 +6,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
 import {
+  type OwnedTestProcess,
   stopTestProcesses,
-  testProcessDescendants,
+  testOwnedDescendants,
+  testOwnedProcessesGone,
   testProcessIsAlive,
   waitForTestCondition,
 } from "../utils/processTestUtils.js";
@@ -15,15 +17,15 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "cli.ts");
 
-function project(busy: boolean): string {
+function project(busy: boolean, seconds = 1): string {
   const dir = mkdtempSync(join(tmpdir(), "hf-chrome-orphans-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   mkdirSync(join(dir, "compositions"));
   writeFileSync(
     join(dir, "index.html"),
-    `<!doctype html><html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="1">
-<div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div></div>
-<script>window.__timelines={main:{duration:()=>1,seek:()=>{},pause:()=>{}}};</script></body></html>`,
+    `<!doctype html><html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="${seconds}">
+<div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="${seconds}"></div></div>
+<script>window.__timelines={main:{duration:()=>${seconds},seek:()=>{},pause:()=>{}}};</script></body></html>`,
   );
   const script = busy
     ? `const el=document.getElementById("box");while(el.offsetWidth<2){el.style.height="1px";}`
@@ -35,57 +37,91 @@ function project(busy: boolean): string {
   return dir;
 }
 
-function check(dir: string, entry = cli, env: Record<string, string> = {}) {
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", entry, "check", dir, "--json", "--no-browser-gpu", "--samples=1"],
-    {
-      env: { ...process.env, CI: "1", HYPERFRAMES_NO_TELEMETRY: "1", ...env },
-      stdio: ["ignore", "ignore", "ignore"],
-    },
-  );
-  const seen = { chrome: new Set<number>(), watchdog: new Set<number>() };
-  const record = () => {
-    for (const pid of testProcessDescendants(child.pid!, /chrom/i)) seen.chrome.add(pid);
-    for (const pid of testProcessDescendants(child.pid!, /^node/i)) seen.watchdog.add(pid);
+function check(
+  dir: string,
+  entry = cli,
+  env: Record<string, string> = {},
+  command = ["check", dir, "--json", "--no-browser-gpu", "--samples=1"],
+) {
+  const child = spawn(process.execPath, ["--import", "tsx", entry, ...command], {
+    env: { ...process.env, CI: "1", HYPERFRAMES_NO_TELEMETRY: "1", ...env },
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  const seen = {
+    chrome: new Map<number, OwnedTestProcess>(),
+    helpers: new Map<number, OwnedTestProcess>(),
+  };
+  const record = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    for (const entry of await testOwnedDescendants(child.pid!, /chrom/i))
+      seen.chrome.set(entry.pid, entry);
+    for (const entry of await testOwnedDescendants(child.pid!, /^node/i))
+      seen.helpers.set(entry.pid, entry);
   };
   const done = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  onTestFinished(() => stopTestProcesses(child, [...seen.chrome, ...seen.watchdog]));
+  onTestFinished(() =>
+    stopTestProcesses(child, [...seen.chrome.values(), ...seen.helpers.values()]),
+  );
   return { child, seen, record, done };
 }
 
-const alive = (pids: Iterable<number>) => [...pids].filter(testProcessIsAlive);
+const alive = (entries: Iterable<OwnedTestProcess>) =>
+  [...entries].filter((entry) => testProcessIsAlive(entry.pid));
+
+const parseOwned = (entries: { pid: number; started?: string }[]): OwnedTestProcess[] =>
+  entries.map(({ pid, started }) => ({
+    pid,
+    ...(started !== undefined ? { started: BigInt(started) } : {}),
+  }));
 
 it("leaves no Chrome process behind when the CLI is killed mid busy-loop", async () => {
   const run = check(project(true));
-  await waitForTestCondition(() => {
-    run.record();
+  await waitForTestCondition(async () => {
+    await run.record();
     return run.seen.chrome.size >= 3;
   }, 30_000);
   await new Promise((resolve) => setTimeout(resolve, 3_000));
-  run.record();
+  await run.record();
   run.child.kill("SIGKILL");
-  await waitForTestCondition(() => alive(run.seen.chrome).length === 0, 30_000);
-  await waitForTestCondition(() => alive(run.seen.watchdog).length === 0, 30_000);
+  await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.chrome.values()]), 30_000);
+  await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.helpers.values()]), 30_000);
 }, 90_000);
 
-it("leaves no Chrome process or watchdog behind after a check that finishes", async () => {
+it("leaves no Chrome process or helper process behind after a check that finishes", async () => {
   const dir = project(false);
   const processFile = join(dir, "processes.json");
   const run = check(dir, join(here, "chromeOrphans.fixture.ts"), {
     HF_TEST_PROCESS_FILE: processFile,
   });
   await run.done;
-  const seen = JSON.parse(readFileSync(processFile, "utf8")) as {
-    chrome: number[];
-    watchdog: number[];
+  const raw = JSON.parse(readFileSync(processFile, "utf8")) as {
+    chrome: { pid: number; started?: string }[];
+    helpers: { pid: number; started?: string }[];
   };
-  seen.chrome.forEach((pid) => run.seen.chrome.add(pid));
-  seen.watchdog.forEach((pid) => run.seen.watchdog.add(pid));
+  const seen = { chrome: parseOwned(raw.chrome), helpers: parseOwned(raw.helpers) };
+  seen.chrome.forEach((entry) => run.seen.chrome.set(entry.pid, entry));
+  seen.helpers.forEach((entry) => run.seen.helpers.set(entry.pid, entry));
   expect(seen.chrome.length).toBeGreaterThan(0);
-  if (process.platform === "win32") expect(seen.watchdog.length).toBeGreaterThan(0);
   await waitForTestCondition(
-    () => alive(seen.chrome).length + alive(seen.watchdog).length === 0,
+    () => testOwnedProcessesGone([...seen.chrome, ...seen.helpers]),
     10_000,
   );
 }, 90_000);
+
+it("leaves no Chrome process behind when the CLI is killed mid-render", async () => {
+  const dir = project(false, 30);
+  const run = check(dir, cli, {}, [
+    "render",
+    dir,
+    "--output",
+    join(dir, "out.mp4"),
+    "--quality",
+    "draft",
+  ]);
+  await waitForTestCondition(async () => {
+    await run.record();
+    return alive(run.seen.chrome.values()).length >= 3;
+  }, 60_000);
+  run.child.kill("SIGKILL");
+  await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.chrome.values()]), 30_000);
+}, 120_000);

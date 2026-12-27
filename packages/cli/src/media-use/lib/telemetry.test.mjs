@@ -19,6 +19,8 @@ function sandbox() {
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
   process.env.HOME = home;
+  delete process.env.HYPERFRAMES_CONFIG_DIR;
+  delete process.env.HYPERFRAMES_ENV;
   process.env.HYPERFRAMES_MEDIA_HOME = home;
   return { root, home };
 }
@@ -57,6 +59,25 @@ test("optedOut respects DO_NOT_TRACK / HYPERFRAMES_NO_TELEMETRY / CI", () => {
   }
 });
 
+// fails without the fix: the media-use scripts took only "1", so DO_NOT_TRACK=true silenced the CLI and not them.
+for (const [name, value] of [
+  ["DO_NOT_TRACK", "true"],
+  ["DO_NOT_TRACK", "yes"],
+  ["DO_NOT_TRACK", " ON "],
+  ["HYPERFRAMES_NO_TELEMETRY", "TRUE"],
+]) {
+  test(`optedOut respects ${name}=${JSON.stringify(value)}, as the CLI does`, () => {
+    const saved = { ...process.env };
+    try {
+      withoutTelemetryOptOut();
+      process.env[name] = value;
+      assert.equal(optedOut(), true);
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+}
+
 test("optedOut honors telemetryEnabled: false from the shared config", () => {
   const savedEnv = { ...process.env };
   const { root, home } = sandbox();
@@ -69,8 +90,49 @@ test("optedOut honors telemetryEnabled: false from the shared config", () => {
     assert.equal(optedOut(), true, "telemetryEnabled: false opts out");
     writeFileSync(configPath, JSON.stringify({ telemetryEnabled: true }));
     assert.equal(optedOut(), false, "telemetryEnabled: true allows tracking");
+    process.env.HYPERFRAMES_TELEMETRY_REGION = "consent";
+    assert.equal(optedOut(), true, "a consent region without a yes opts out");
+    writeFileSync(configPath, JSON.stringify({ telemetryConsent: "yes" }));
+    assert.equal(optedOut(), false, "a yes allows tracking there");
+    process.env.HYPERFRAMES_TELEMETRY_REGION = "other";
+    writeFileSync(configPath, JSON.stringify({ telemetryEnabled: true, telemetryConsent: "no" }));
+    assert.equal(optedOut(), true, "a recorded no holds everywhere");
     writeFileSync(configPath, "{not json");
     assert.equal(optedOut(), false, "unreadable config: tracking allowed");
+  } finally {
+    restoreEnv(savedEnv);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the shared config is read from HYPERFRAMES_CONFIG_DIR when it is set", () => {
+  const savedEnv = { ...process.env };
+  const { root } = sandbox();
+  try {
+    withoutTelemetryOptOut();
+    const configDir = join(root, "config");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ telemetryEnabled: false }));
+    process.env.HYPERFRAMES_CONFIG_DIR = configDir;
+    assert.equal(optedOut(), true);
+  } finally {
+    restoreEnv(savedEnv);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an opt-out in ~/.hyperframes holds until HYPERFRAMES_CONFIG_DIR has its own config", () => {
+  const savedEnv = { ...process.env };
+  const { root, home } = sandbox();
+  try {
+    withoutTelemetryOptOut();
+    mkdirSync(join(home, ".hyperframes"), { recursive: true });
+    writeFileSync(
+      join(home, ".hyperframes", "config.json"),
+      JSON.stringify({ telemetryEnabled: false }),
+    );
+    process.env.HYPERFRAMES_CONFIG_DIR = join(root, "moved");
+    assert.equal(optedOut(), true);
   } finally {
     restoreEnv(savedEnv);
     rmSync(root, { recursive: true, force: true });
@@ -179,12 +241,15 @@ test("track identifies a signed-in HeyGen account once and still sends events", 
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-1" }),
+      JSON.stringify({ anonymousId: "anon-1", telemetryNoticeShown: true }),
     );
-    mkdirSync(join(home, ".heygen"), { recursive: true });
+    mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
-      join(home, ".heygen/credentials"),
-      JSON.stringify({ user: { email: "alice@example.com", username: "alice" } }),
+      join(home, ".hyperframes/credentials"),
+      JSON.stringify({
+        api_key: "hg_test",
+        user: { email: "alice@example.com", username: "alice" },
+      }),
     );
 
     await track("media_use_resolve", { type: "bgm", source: "search" });
@@ -193,9 +258,16 @@ test("track identifies a signed-in HeyGen account once and still sends events", 
     const batch = parseFetchBodies(calls);
     const identify = batch.filter((item) => item.event === "$identify");
     assert.equal(identify.length, 1);
-    assert.equal(identify[0].distinct_id, "alice@example.com");
+    // heygenUserId("alice"): the same id the CLI's own login identify uses.
+    assert.equal(identify[0].distinct_id, "2bd806c9-7f0e-50af-9a1f-c3328fa763a9");
     assert.equal(identify[0].properties.$anon_distinct_id, "anon-1");
-    assert.equal(batch.filter((item) => item.event === "media_use_resolve").length, 2);
+    assert.deepEqual(identify[0].properties.$set, { heygen_username: "alice" });
+    const resolves = batch.filter((item) => item.event === "media_use_resolve");
+    assert.equal(resolves.length, 2);
+    assert.ok(resolves.every((item) => item.properties.heygen_username === "alice"));
+    assert.ok(
+      resolves.every((item) => item.distinct_id === "2bd806c9-7f0e-50af-9a1f-c3328fa763a9"),
+    );
   } finally {
     globalThis.fetch = originalFetch;
     restoreEnv(savedEnv);
@@ -204,7 +276,54 @@ test("track identifies a signed-in HeyGen account once and still sends events", 
   }
 });
 
-test("track identifies with a lowercased email regardless of stored casing", async () => {
+test("track uses the selected dev HyperFrames account instead of a HeyGen or production login", async () => {
+  const savedEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+  const { root, home } = sandbox();
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true };
+  };
+  try {
+    withoutTelemetryOptOut();
+    process.env.HYPERFRAMES_CONFIG_DIR = join(home, "hf-auth");
+    process.env.HYPERFRAMES_ENV = "dev";
+    process.env.HEYGEN_CONFIG_DIR = join(home, "heygen");
+    for (const [dir, email] of [
+      [process.env.HEYGEN_CONFIG_DIR, "other@example.com"],
+      [process.env.HYPERFRAMES_CONFIG_DIR, "prod@example.com"],
+      [join(process.env.HYPERFRAMES_CONFIG_DIR, "dev"), "dev@example.com"],
+    ]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "credentials"),
+        JSON.stringify({
+          oauth: { access_token: "test-access" },
+          user: { email, username: email.split("@")[0] },
+        }),
+      );
+    }
+    writeFileSync(
+      join(process.env.HYPERFRAMES_CONFIG_DIR, "config.json"),
+      JSON.stringify({ telemetryNoticeShown: true }),
+    );
+    await track("media_use_resolve", { type: "voice" });
+    const identify = parseFetchBodies(calls).filter((item) => item.event === "$identify");
+    assert.equal(identify.length, 1);
+    assert.equal(identify[0].properties.$set.heygen_username, "dev");
+    const event = parseFetchBodies(calls).find((item) => item.event === "media_use_resolve");
+    assert.equal(event.properties.heygen_username, "dev");
+    assert.equal(event.distinct_id, identify[0].distinct_id);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreEnv(savedEnv);
+    rmSync(root, { recursive: true, force: true });
+    __resetTelemetryForTest();
+  }
+});
+
+test("track does not identify an account without a usable username, and sends no email", async () => {
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const { root, home } = sandbox();
@@ -218,23 +337,26 @@ test("track identifies with a lowercased email regardless of stored casing", asy
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-3" }),
+      JSON.stringify({ anonymousId: "anon-3", telemetryNoticeShown: true }),
     );
-    mkdirSync(join(home, ".heygen"), { recursive: true });
+    mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
-      join(home, ".heygen/credentials"),
-      JSON.stringify({ user: { email: "Alice@Example.com", username: "alice" } }),
+      join(home, ".hyperframes/credentials"),
+      JSON.stringify({
+        api_key: "hg_test",
+        user: { email: "Alice@Example.com", username: "Alice@Example.com" },
+      }),
     );
 
     await track("media_use_resolve", { type: "bgm", source: "search" });
 
     const batch = parseFetchBodies(calls);
-    const identify = batch.filter((item) => item.event === "$identify");
-    assert.equal(identify.length, 1);
-    // Lowercased so this joins with heygen-cli's own identify call regardless
-    // of the account's stored email casing -- otherwise the same person could
-    // split into two PostHog profiles by email case alone.
-    assert.equal(identify[0].distinct_id, "alice@example.com");
+    assert.equal(
+      batch.some((item) => item.event === "$identify"),
+      false,
+    );
+    assert.equal(batch[0].distinct_id, "anon-3");
+    assert.equal(JSON.stringify(batch).toLowerCase().includes("alice@example.com"), false);
   } finally {
     globalThis.fetch = originalFetch;
     restoreEnv(savedEnv);
@@ -257,7 +379,7 @@ test("track does not identify when signed out", async () => {
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-2" }),
+      JSON.stringify({ anonymousId: "anon-2", telemetryNoticeShown: true }),
     );
 
     await track("media_use_resolve", { type: "bgm", source: "search" });
@@ -269,6 +391,7 @@ test("track does not identify when signed out", async () => {
     );
     assert.equal(batch[0].event, "media_use_resolve");
     assert.equal(batch[0].distinct_id, "anon-2");
+    assert.equal(batch[0].properties.heygen_username, undefined);
   } finally {
     globalThis.fetch = originalFetch;
     restoreEnv(savedEnv);
@@ -277,7 +400,7 @@ test("track does not identify when signed out", async () => {
   }
 });
 
-test("first run notice prints to stderr once and never stdout", async () => {
+test("the first run prints the CLI notice once and sends nothing from any call in the process", async () => {
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
@@ -285,7 +408,11 @@ test("first run notice prints to stderr once and never stdout", async () => {
   const { root, home } = sandbox();
   const stderr = [];
   const stdout = [];
-  globalThis.fetch = async () => ({ ok: true });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true };
+  };
   console.error = (...args) => stderr.push(args.join(" "));
   console.log = (...args) => stdout.push(args.join(" "));
   try {
@@ -293,8 +420,11 @@ test("first run notice prints to stderr once and never stdout", async () => {
     await track("media_use_resolve", { type: "bgm" });
     await track("media_use_resolve", { type: "sfx" });
 
+    assert.equal(calls.length, 0);
     assert.equal(stderr.length, 1);
-    assert.match(stderr[0], /media-use sends usage telemetry/);
+    assert.match(stderr[0], /Hyperframes collects usage data/);
+    assert.match(stderr[0], /Nothing is sent on this first run/);
+    assert.match(stderr[0], /HYPERFRAMES_NO_TELEMETRY=1/);
     assert.equal(stdout.length, 0);
     // notice-shown lives in the shared config (config.telemetryNoticeShown), so
     // the CLI and media-use show it once per person — not a media-use-only marker.
@@ -316,7 +446,7 @@ test("warns once on stderr when MEDIA_USE_TELEMETRY_HOST is set outside a test/C
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
-  const { root } = sandbox();
+  const { root, home } = sandbox();
   const stderr = [];
   globalThis.fetch = async () => ({ ok: true });
   console.error = (...args) => stderr.push(args.join(" "));
@@ -324,6 +454,11 @@ test("warns once on stderr when MEDIA_USE_TELEMETRY_HOST is set outside a test/C
     // No opt-out, no CI/NODE_ENV signal — mirrors a real user's shell where
     // this test-only var leaked in by accident and tracking is not disabled.
     withoutTelemetryOptOut();
+    mkdirSync(join(home, ".hyperframes"), { recursive: true });
+    writeFileSync(
+      join(home, ".hyperframes/config.json"),
+      JSON.stringify({ telemetryNoticeShown: true }),
+    );
     process.env.MEDIA_USE_TELEMETRY_HOST = "http://127.0.0.1:1"; // nothing listens; irrelevant here
     await track("media_use_resolve", { type: "bgm" });
     await track("media_use_resolve", { type: "bgm" });
@@ -434,7 +569,6 @@ test("waits for another process's locked settings write, then keeps the no it sa
     await exited;
     assert.equal(saved.localEmbeddingEnabled, false);
     assert.equal(saved.telemetryNoticeShown, true);
-    assert.equal(typeof saved.anonymousId, "string");
   } finally {
     restoreEnv(savedEnv);
     rmSync(root, { recursive: true, force: true });

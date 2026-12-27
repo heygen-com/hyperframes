@@ -15,6 +15,8 @@ const MANIFESTS = [
   ".codex-plugin/plugin.json",
 ];
 
+const VALIDATED_MANIFESTS = [...MANIFESTS, "skills/.claude-plugin/plugin.json"];
+
 function validateManifests(read) {
   const portable = read("plugin.json");
   assert.equal(
@@ -28,7 +30,7 @@ function validateManifests(read) {
     /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
     "Invalid plugin release version",
   );
-  for (const path of MANIFESTS) {
+  for (const path of VALIDATED_MANIFESTS) {
     const manifest = read(path);
     assert.equal(manifest.name, portable.name, `Plugin identity mismatch: ${path}`);
     assert.equal(manifest.version, portable.version, `Plugin version mismatch: ${path}`);
@@ -56,6 +58,9 @@ function payloadPaths(read) {
   return [...MANIFESTS, ...assets, "LICENSE", "skills", "skills-manifest.json"];
 }
 
+// Community skills install on demand by name, and the root .claude-plugin/plugin.json already ships.
+const ARCHIVE_EXCLUDES = [":(exclude)skills/community", ":(exclude)skills/.claude-plugin"];
+
 // Package committed files only, including metadata. Dirty manifests must not
 // describe a different release from the files git archive actually exports.
 export function packagePlugin(root = ROOT) {
@@ -63,8 +68,15 @@ export function packagePlugin(root = ROOT) {
   const read = (path) => JSON.parse(git("show", `HEAD:${path}`));
   const portable = validateManifests(read);
   const source = git("rev-parse", "HEAD").trim();
-  const published = Object.keys(read("skills-manifest.json").skills).sort();
   const skills = git("ls-tree", "-r", "--name-only", "HEAD", "skills").trim().split("\n");
+  const community = new Set(
+    skills
+      .filter((p) => /^skills\/community\/[^/]+\/SKILL.md$/.test(p))
+      .map((p) => p.split("/")[2]),
+  );
+  const published = Object.keys(read("skills-manifest.json").skills)
+    .filter((name) => !community.has(name))
+    .sort();
   const found = skills
     .filter((p) => /^skills\/[^/]+\/SKILL.md$/.test(p))
     .map((p) => p.split("/")[1])
@@ -85,6 +97,7 @@ export function packagePlugin(root = ROOT) {
     "HEAD",
     "--",
     ...paths,
+    ...ARCHIVE_EXCLUDES,
   );
   const bytes = readFileSync(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");

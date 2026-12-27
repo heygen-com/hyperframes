@@ -1,5 +1,6 @@
 // fallow-ignore-file code-duplication
-import { execSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -13,20 +14,33 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { debuglog } from "node:util";
 import { basename, dirname, join, relative } from "node:path";
+import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 import {
   browserPathFromEnv,
+  isPinnedHeadlessShell,
   managedChromeVersion,
   pickSharedShell,
 } from "@hyperframes/engine/chrome-host-ceiling";
 import { getFreeDiskMb } from "../telemetry/system.js";
-import { normalizeErrorMessage } from "../utils/errorMessage.js";
+import { BrowserDownloadStalledError, installInChild } from "./installInChild.js";
+import {
+  LINUX_ARM_BROWSER_STEPS,
+  normalizeErrorMessage,
+  SetupStepsError,
+} from "../utils/errorMessage.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { unzipArchive } from "./unzipArchive.js";
+import {
+  assertPrivateCachePath,
+  ensurePrivateCacheDir,
+  foreignWritableTree,
+  sealCacheInstall,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
+import { pathArg } from "../utils/shellArg.js";
 
 type PuppeteerBrowsers = typeof import("@puppeteer/browsers");
-type InstallOptions = import("@puppeteer/browsers").InstallOptions;
 
 async function loadPuppeteerBrowsers(): Promise<PuppeteerBrowsers> {
   try {
@@ -40,8 +54,8 @@ async function loadPuppeteerBrowsers(): Promise<PuppeteerBrowsers> {
   }
 }
 
-const CACHE_ROOT_DIR = join(homedir(), ".cache", "hyperframes");
-const CACHE_DIR = join(homedir(), ".cache", "hyperframes", "chrome");
+const CACHE_ROOT_DIR = trustedCacheRoot();
+const CACHE_DIR = join(CACHE_ROOT_DIR, "chrome");
 const ARCHIVE_PLUS_UNPACKED_SHELL_MB = 512;
 // Puppeteer's managed cache — where `@puppeteer/browsers install
 // chrome-headless-shell` (and `puppeteer install`) drop binaries. The engine's
@@ -150,7 +164,7 @@ export async function withInstallLock<T>(
   // recursive:false below needs the parent to already exist (unlike `mkdir -p`).
   // Keep lock dirs outside CACHE_DIR so force-clearing the Chrome cache cannot
   // delete another installer's in-flight lock.
-  if (!existsSync(CACHE_ROOT_DIR)) mkdirSync(CACHE_ROOT_DIR, { recursive: true });
+  ensurePrivateCacheDir(CACHE_ROOT_DIR, CACHE_ROOT_DIR);
   let deadline = Date.now() + timings.staleMs;
   const waitStart = Date.now();
   let lastNoticeMs = 0;
@@ -229,6 +243,10 @@ export interface BrowserResult {
 
 export interface EnsureBrowserOptions {
   onProgress?: (downloadedBytes: number, totalBytes: number) => void;
+  downloadStallMs?: number;
+  // Stalled-download attempts; default 3 on a terminal, 1 elsewhere (see ensureBrowser).
+  downloadAttempts?: number;
+  downloadBaseUrl?: string;
   // Re-download the managed build even when cached; only its version dir is replaced.
   force?: boolean;
   // Always resolve to OUR pinned `CHROME_VERSION` build (cached, or freshly
@@ -282,25 +300,6 @@ const SYSTEM_CHROME_PATHS: ReadonlyArray<string> =
           "/usr/bin/chromium-browser",
         ];
 
-function whichBinary(name: string): string | undefined {
-  try {
-    const cmd = process.platform === "win32" ? `where ${name}` : `which ${name}`;
-    const output = execSync(cmd, {
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: 5000,
-      windowsHide: true,
-    });
-    const first = output
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .find(Boolean);
-    return first || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 // A caller-supplied browser, named by HYPERFRAMES_BROWSER_PATH or PRODUCER_HEADLESS_SHELL_PATH (the engine's
 // and the deploy docs' name). check, snapshot and compare honour it as render does; which name wins is
 // browserPathFromEnv's, so the engine launches what this resolved.
@@ -330,7 +329,7 @@ async function findFromHyperframesCache(): Promise<CacheLookupResult> {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     const suffix = code ? ` (${code})` : "";
     console.warn(
-      `[hyperframes] Browser cache read failed${suffix}: ${normalizeErrorMessage(err)}. Falling back to system Chrome or a fresh download.`,
+      `[hyperframes] Browser cache read failed${terminalText(suffix)}: ${terminalLines(normalizeErrorMessage(err))}. Falling back to system Chrome or a fresh download.`,
     );
     installed = [];
   }
@@ -347,7 +346,11 @@ async function findFromHyperframesCache(): Promise<CacheLookupResult> {
       b.buildId === managedChromeVersion() &&
       b.platform === hostPlatform,
   );
-  if (match && isUsableExecutable(match.executablePath)) {
+  if (
+    match &&
+    isPinnedHeadlessShell(match.executablePath) &&
+    !foreignWritableTree(dirname(match.executablePath), CACHE_ROOT_DIR)
+  ) {
     return { result: { executablePath: match.executablePath, source: "cache" } };
   }
   if (match) {
@@ -399,7 +402,7 @@ function findFromPuppeteerCache(): BrowserResult | undefined {
   }
   const binary = pickSharedShell(versions, (version) => {
     const candidate = join(PUPPETEER_CACHE_DIR, version, ...executable);
-    return isUsableExecutable(candidate) ? candidate : undefined;
+    return isPinnedHeadlessShell(candidate) ? candidate : undefined;
   });
   return binary ? { executablePath: binary, source: "cache" } : undefined;
 }
@@ -428,7 +431,7 @@ function warnSystemFallbackOnce(executablePath: string): void {
   if (isHeadlessShellBinary(executablePath)) return;
   _warnedSystemFallback = true;
   console.warn(
-    `[hyperframes] Using system Chrome at ${executablePath}; HeadlessExperimental.beginFrame is unavailable in regular Chrome builds, so the perf-optimized capture path falls back to screenshot mode. Install chrome-headless-shell for the optimized path:\n  npx @puppeteer/browsers install chrome-headless-shell\n(Or set HYPERFRAMES_BROWSER_PATH to point at an existing chrome-headless-shell binary.)`,
+    `[hyperframes] Using system Chrome at ${terminalText(executablePath)}; HeadlessExperimental.beginFrame is unavailable in regular Chrome builds, so the perf-optimized capture path falls back to screenshot mode. Install chrome-headless-shell for the optimized path:\n  npx @puppeteer/browsers install chrome-headless-shell@${managedChromeVersion()}\n(Or set HYPERFRAMES_BROWSER_PATH to point at an existing chrome-headless-shell binary.)`,
   );
 }
 
@@ -444,7 +447,7 @@ export function findSystemBrowser(): BrowserResult | undefined {
     }
   }
 
-  const fromWhich = whichBinary("google-chrome") ?? whichBinary("chromium");
+  const fromWhich = findTrustedExecutable("google-chrome") ?? findTrustedExecutable("chromium");
   if (fromWhich) {
     return { executablePath: fromWhich, source: "system" };
   }
@@ -466,7 +469,7 @@ export async function findBrowser(): Promise<BrowserResult | undefined> {
   if (fromCache.result) return fromCache.result;
   if (fromCache.staleHyperframesCachePath) {
     console.warn(
-      `[browser] Cached binary unusable (missing, empty or not a file) at ${fromCache.staleHyperframesCachePath} — re-downloading...`,
+      `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(fromCache.staleHyperframesCachePath)} — re-downloading...`,
     );
     try {
       return await withInstallLock(() => downloadBrowser());
@@ -484,6 +487,32 @@ export async function findBrowser(): Promise<BrowserResult | undefined> {
     warnSystemFallbackOnce(fromSystem.executablePath);
   }
   return fromSystem;
+}
+
+function refuseMissingConfiguredBrowser(): void {
+  const configured = browserPathFromEnv();
+  if (configured && !existsSync(configured.path)) {
+    throw new Error(
+      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+    );
+  }
+}
+
+async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<CacheLookupResult> {
+  refuseMissingConfiguredBrowser();
+  const fromEnv = findFromEnv();
+  if (fromEnv) return { result: fromEnv };
+  if (options?.force) return {};
+  return options?.preferManagedChrome ? findFromHyperframesCache() : findFromCache();
+}
+
+/** Render's browser without downloading: undefined means render downloads it first; throws where render refuses. */
+export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+  const found = await findBeforeDownload({ preferManagedChrome: true });
+  if (found.result) return found.result;
+  if (isLinuxArm()) return findBrowser();
+  assertPrivateCachePath(dirname(CACHE_ROOT_DIR), CACHE_ROOT_DIR);
+  return undefined;
 }
 
 /**
@@ -514,7 +543,7 @@ async function ensureLinuxArmBrowser(options?: EnsureBrowserOptions): Promise<Br
     if (result.status === 0) {
       const afterInstall = await findBrowser();
       if (afterInstall) {
-        console.error(`\n✅ Chromium installed at ${afterInstall.executablePath}\n`);
+        console.error(`\n✅ Chromium installed at ${terminalText(afterInstall.executablePath)}\n`);
         return afterInstall;
       }
     } else {
@@ -526,12 +555,9 @@ async function ensureLinuxArmBrowser(options?: EnsureBrowserOptions): Promise<Br
   }
 
   // Could not auto-install — give clear manual instructions.
-  throw new Error(
-    `Chrome Headless Shell is not available for Linux ARM64 (DGX Spark, GB10, Jetson).\n\n` +
-      `Install Chromium manually and point hyperframes to it:\n\n` +
-      `  sudo apt-get install -y chromium-browser\n` +
-      `  export HYPERFRAMES_BROWSER_PATH=$(which chromium-browser)\n\n` +
-      `Then re-run your command. The HYPERFRAMES_BROWSER_PATH env var persists for the session.`,
+  throw new SetupStepsError(
+    `Chrome Headless Shell is not available for Linux ARM64 (DGX Spark, GB10, Jetson).`,
+    LINUX_ARM_BROWSER_STEPS,
   );
 }
 
@@ -541,36 +567,59 @@ async function ensureLinuxArmBrowser(options?: EnsureBrowserOptions): Promise<Br
  * With `preferManagedChrome`: env var -> OUR pinned cache -> auto-download
  * (puppeteer-cache preference and system Chrome are both skipped).
  */
+const BROWSER_WAIT_NOTICE_MS = 15_000;
+
+/** Runs `task`, saying so every 15 s while it is still going, so a first-use download is never silent. */
+export async function withBrowserWaitNotice<T>(
+  task: Promise<T>,
+  notify: (message: string) => void = console.warn,
+  everyMs = BROWSER_WAIT_NOTICE_MS,
+): Promise<T> {
+  const timer = setInterval(
+    () =>
+      notify(
+        "[hyperframes] Still getting Chrome ready; the first use downloads it. " +
+          "Set HYPERFRAMES_BROWSER_PATH to use an installed Chrome instead.",
+      ),
+    everyMs,
+  );
+  timer.unref();
+  try {
+    return await task;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export async function ensureBrowser(options?: EnsureBrowserOptions): Promise<BrowserResult> {
-  if (options?.signal) return ensureBrowserInOwnedProcess(options);
-  return ensureBrowserInCurrentProcess(options);
+  // Tools that time out at 120 s lose to three stalled attempts (~4 min); one stall then a clear error wins.
+  const resolved = {
+    ...options,
+    downloadAttempts: options?.downloadAttempts ?? (process.stdout.isTTY ? DOWNLOAD_ATTEMPTS : 1),
+  };
+  const task = resolved.signal
+    ? ensureBrowserInOwnedProcess(resolved)
+    : ensureBrowserInCurrentProcess(resolved);
+  return resolved.onProgress ? task : withBrowserWaitNotice(task);
 }
 
 // fallow-ignore-next-line complexity
 async function ensureBrowserInCurrentProcess(
   options?: EnsureBrowserOptions,
 ): Promise<BrowserResult> {
-  const fromEnv = findFromEnv();
-  if (fromEnv) return fromEnv;
-
-  if (!options?.force) {
-    const fromCache = await (options?.preferManagedChrome
-      ? findFromHyperframesCache()
-      : findFromCache());
-    if (fromCache.result) return fromCache.result;
-    if (fromCache.staleHyperframesCachePath) {
-      console.warn(
-        `[browser] Cached binary unusable (missing, empty or not a file) at ${fromCache.staleHyperframesCachePath} — re-downloading...`,
-      );
-      return withInstallLock(() => downloadBrowser(options));
-    }
-
-    if (!options?.preferManagedChrome) {
-      const fromSystem = findSystemBrowser();
-      if (fromSystem) {
-        warnSystemFallbackOnce(fromSystem.executablePath);
-        return fromSystem;
-      }
+  const found = await findBeforeDownload(options);
+  if (found.result) return found.result;
+  if (found.staleHyperframesCachePath) {
+    console.warn(
+      `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(found.staleHyperframesCachePath)} — re-downloading...`,
+    );
+    return withInstallLock(() => downloadBrowser(options));
+  }
+  if (!options?.force && !options?.preferManagedChrome) {
+    const fromSystem = findSystemBrowser();
+    if (fromSystem) {
+      warnSystemFallbackOnce(fromSystem.executablePath);
+      return fromSystem;
     }
   }
 
@@ -599,6 +648,7 @@ async function ensureBrowserInOwnedProcess(options: EnsureBrowserOptions): Promi
       {
         force: options.force,
         preferManagedChrome: options.preferManagedChrome,
+        downloadAttempts: options.downloadAttempts,
       },
       {
         signal,
@@ -667,40 +717,118 @@ export async function installWithCorruptArchiveRecovery<T>(
  * chrome-headless-shell download is broken. Sibling failure mode: #2078
  * (SIGTRAP at launch), same remediation, different trigger.
  */
-function browserPathHintForPlatform(): string {
-  if (process.platform === "darwin") {
-    return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  }
-  if (process.platform === "win32") {
-    return "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
-  }
-  return "/usr/bin/google-chrome";
-}
-
 function wrapDownloadFailureWithBrowserPathHint(
   cause: unknown,
   unzipLog: readonly string[],
 ): Error {
   const original = normalizeErrorMessage(cause);
   const unzipErrors = unzipLog.length > 0 ? ` Unzip errors: ${unzipLog.join("; ")}` : "";
-  const example = browserPathHintForPlatform();
+  const installed = findSystemBrowser()?.executablePath;
+  const pointAt = installed
+    ? `Point hyperframes at the Chrome already installed here instead:\n\n` +
+      `  export HYPERFRAMES_BROWSER_PATH=${pathArg(installed) ?? "<its path>"}\n\n` +
+      `Run \`hyperframes doctor\` to see which Chrome was found. Then re-run your command. `
+    : `No Chrome or Chromium was found on this machine. Install Google Chrome, then set ` +
+      `HYPERFRAMES_BROWSER_PATH to its executable. Run \`hyperframes doctor\` to see which ` +
+      `Chrome was found. Then re-run your command. `;
   const message =
     `Failed to install chrome-headless-shell ${managedChromeVersion()}: ${original}${unzipErrors}\n\n` +
-    `Point hyperframes at an already-installed Chrome/Chromium instead:\n\n` +
-    `  export HYPERFRAMES_BROWSER_PATH="${example}"\n\n` +
-    `Then re-run your command. Any Chrome build works for the screenshot ` +
+    pointAt +
+    `Any Chrome build works for the screenshot ` +
     `capture path; install a real chrome-headless-shell later if you need the ` +
     `perf-optimized BeginFrame path. Alternatively, run inside the hyperframes ` +
     `Docker image which ships a compatible headless-shell.`;
   return new Error(message, { cause: cause instanceof Error ? cause : undefined });
 }
 
-async function downloadBrowser(options?: EnsureBrowserOptions): Promise<BrowserResult> {
-  if (isLinuxArm()) {
-    return ensureLinuxArmBrowser(options);
-  }
+const DOWNLOAD_STALL_MS = 60_000;
+const DOWNLOAD_ATTEMPTS = 3;
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_FIRST_WAIT_MS = 5_000;
 
-  // Callers hold the install lock, so every leftover belongs to an install that was killed mid-way.
+function isRateLimited(err: unknown): boolean {
+  return /\bcode 429\b/.test(normalizeErrorMessage(err));
+}
+
+function retryKind(err: unknown): "limited" | "stalled" | undefined {
+  if (isRateLimited(err)) return "limited";
+  return err instanceof BrowserDownloadStalledError ? "stalled" : undefined;
+}
+
+export async function retryOnStall<T>(
+  run: () => Promise<T>,
+  clear: () => void,
+  attempts = DOWNLOAD_ATTEMPTS,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<T> {
+  const budget = { limited: RATE_LIMIT_RETRIES, stalled: attempts - 1 };
+  const tried = { limited: 0, stalled: 0 };
+  for (;;) {
+    try {
+      return await run();
+    } catch (err) {
+      const kind = retryKind(err);
+      if (!kind || ++tried[kind] > budget[kind]) throw err;
+      console.warn(
+        terminalLines(
+          `[hyperframes] ${normalizeErrorMessage(err)} Retrying (${tried[kind]}/${budget[kind]}).`,
+        ),
+      );
+      clear();
+      if (kind === "limited") await wait(RATE_LIMIT_FIRST_WAIT_MS * 2 ** (tried.limited - 1));
+    }
+  }
+}
+
+const LOCK_ATTEMPTS = 5;
+const LOCK_FIRST_WAIT_MS = 250;
+
+/** Windows refuses to rename or unlink a file a scanner has open, for a moment.
+ * A real permission error is retried too, then thrown. */
+function isLockedFileError(err: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  const said = `${(err as NodeJS.ErrnoException | undefined)?.code ?? ""} ${normalizeErrorMessage(err)}`;
+  return /\b(EBUSY|EPERM|EACCES)\b/.test(said);
+}
+
+export async function retryWhileLocked<T>(
+  run: () => Promise<T> | T,
+  onRetry: () => void = () => {},
+  attempts = LOCK_ATTEMPTS,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (!isLockedFileError(err) || attempt >= attempts) throw err;
+      await wait(LOCK_FIRST_WAIT_MS * 2 ** (attempt - 1));
+      onRetry();
+    }
+  }
+}
+
+function downloadHostOf(
+  browsers: PuppeteerBrowsers,
+  platform: Parameters<PuppeteerBrowsers["getDownloadUrl"]>[1],
+  buildId: string,
+  baseUrl: string | undefined,
+): string {
+  try {
+    const url = browsers.getDownloadUrl(
+      browsers.Browser.CHROMEHEADLESSSHELL,
+      platform,
+      buildId,
+      baseUrl,
+    );
+    return new URL(url).host;
+  } catch {
+    return "the Chrome download host";
+  }
+}
+
+// Callers hold the install lock, so every leftover belongs to an install that was killed mid-way.
+function assertRoomToDownload(): void {
   removeInstallLeftovers();
   const freeMb = getFreeDiskMb(CACHE_ROOT_DIR);
   if (freeMb !== null && freeMb < ARCHIVE_PLUS_UNPACKED_SHELL_MB) {
@@ -709,58 +837,94 @@ async function downloadBrowser(options?: EnsureBrowserOptions): Promise<BrowserR
         `${freeMb} MB free at ${CACHE_ROOT_DIR}. Free disk space, then retry.`,
     );
   }
-  const { Browser, Cache, detectBrowserPlatform, install } = await loadPuppeteerBrowsers();
+}
 
-  const platform = detectBrowserPlatform();
+type BrowserPlatform = NonNullable<ReturnType<PuppeteerBrowsers["detectBrowserPlatform"]>>;
+
+function stagedInstaller(
+  browsers: PuppeteerBrowsers,
+  platform: BrowserPlatform,
+  stagingDir: string,
+  options: EnsureBrowserOptions | undefined,
+  unzipLog: { lines: string[] },
+) {
+  const buildId = managedChromeVersion();
+  const hooks = {
+    stallMs: options?.downloadStallMs ?? DOWNLOAD_STALL_MS,
+    host: downloadHostOf(browsers, platform, buildId, options?.downloadBaseUrl),
+    onProgress: options?.onProgress,
+    onLog: (line: string) => unzipLog.lines.push(line),
+  };
+  return async () => {
+    unzipLog.lines = [];
+    const input = {
+      cacheDir: stagingDir,
+      browser: browsers.Browser.CHROMEHEADLESSSHELL,
+      buildId,
+      platform,
+      baseUrl: options?.downloadBaseUrl,
+    };
+    const unzipMayAskOnInput = process.platform !== "win32";
+    if (unzipMayAskOnInput) {
+      const archive = await installInChild({ ...input, unpack: false }, hooks);
+      const into = new browsers.Cache(stagingDir).installationDir(input.browser, platform, buildId);
+      await unzipArchive(archive, into);
+    }
+    return installInChild(input, hooks);
+  };
+}
+
+async function downloadBrowser(options?: EnsureBrowserOptions): Promise<BrowserResult> {
+  if (isLinuxArm()) {
+    return ensureLinuxArmBrowser(options);
+  }
+  assertRoomToDownload();
+  const browsers = await loadPuppeteerBrowsers();
+  const platform = browsers.detectBrowserPlatform();
   if (!platform) {
     throw new Error(`Unsupported platform: ${process.platform} ${process.arch}`);
   }
 
   // Same filesystem as CACHE_DIR so the final rename is atomic.
   const stagingDir = join(CACHE_ROOT_DIR, `${STAGING_PREFIX}${randomUUID()}`);
-  const clearStaging = () => rmSync(stagingDir, { recursive: true, force: true });
+  const clearStaging = () =>
+    rmSync(stagingDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   // install() only debug-logs each failed unzip tool before trying the next one; keep those lines.
-  let unzipLog: string[] = [];
-  const buildId = managedChromeVersion();
-  const runInstall = async () => {
-    unzipLog = [];
-    const installOptions: InstallOptions & { unpack?: true } = {
-      cacheDir: stagingDir,
-      browser: Browser.CHROMEHEADLESSSHELL,
-      buildId,
-      platform,
-      downloadProgressCallback: options?.onProgress,
-      logger: (prefix) => {
-        const debug = debuglog(prefix);
-        const isUnzip = prefix === "puppeteer:browsers:fileUtil";
-        if (!isUnzip && !debug.enabled) return undefined;
-        return (...args) => {
-          const line = args.join(" ");
-          if (isUnzip) unzipLog.push(line);
-          if (debug.enabled) debug(line);
-        };
-      },
-    };
-    const unzipMayAskOnInput = process.platform !== "win32";
-    if (unzipMayAskOnInput) {
-      const archive = await install({ ...installOptions, unpack: false });
-      const into = new Cache(stagingDir).installationDir(installOptions.browser, platform, buildId);
-      await unzipArchive(archive, into);
-    }
-    return install(installOptions);
+  const unzipLog = { lines: [] as string[] };
+  const install = stagedInstaller(browsers, platform, stagingDir, options, unzipLog);
+  const runInstall = () => {
+    ensurePrivateCacheDir(stagingDir, CACHE_ROOT_DIR);
+    return install();
   };
 
   try {
-    const staged = await installWithCorruptArchiveRecovery(runInstall, clearStaging, (err) =>
-      console.warn(
-        `[hyperframes] Downloaded browser archive was corrupt (${normalizeErrorMessage(err)}); re-downloading.`,
-      ),
+    const staged = await retryWhileLocked(
+      () =>
+        retryOnStall(
+          () =>
+            installWithCorruptArchiveRecovery(runInstall, clearStaging, (err) =>
+              console.warn(
+                `[hyperframes] Downloaded browser archive was corrupt (${terminalLines(normalizeErrorMessage(err))}); re-downloading.`,
+              ),
+            ),
+          clearStaging,
+          options?.downloadAttempts,
+        ),
+      clearStaging,
     );
     assertExecutableUnpacked(stagingDir, staged.executablePath);
-    unzipLog = [];
-    return { executablePath: moveStagedInstallIntoCache(stagingDir, staged), source: "download" };
+    if (!isPinnedHeadlessShell(staged.executablePath)) {
+      throw new Error(
+        `the downloaded browser is not the build this version pins (${managedChromeVersion()}).`,
+      );
+    }
+    unzipLog.lines = [];
+    const executablePath = await retryWhileLocked(() =>
+      moveStagedInstallIntoCache(stagingDir, staged),
+    );
+    return { executablePath, source: "download" };
   } catch (err) {
-    throw wrapDownloadFailureWithBrowserPathHint(err, unzipLog);
+    throw wrapDownloadFailureWithBrowserPathHint(err, unzipLog.lines);
   } finally {
     clearStaging();
   }
@@ -771,14 +935,6 @@ function executableState(path: string): "usable" | "is missing" | "is empty" | "
   if (!stat) return "is missing";
   if (!stat.isFile()) return "is not a file";
   return stat.size > 0 ? "usable" : "is empty";
-}
-
-function isUsableExecutable(path: string): boolean {
-  try {
-    return executableState(path) === "usable";
-  } catch {
-    return false;
-  }
 }
 
 // install() returns without checking that the unzip produced the executable.
@@ -798,7 +954,8 @@ function moveStagedInstallIntoCache(
 ): string {
   const target = join(CACHE_DIR, relative(stagingDir, staged.path));
   const aside = join(CACHE_ROOT_DIR, `${REPLACED_PREFIX}${randomUUID()}`);
-  mkdirSync(dirname(target), { recursive: true });
+  sealCacheInstall(staged.path, stagingDir);
+  ensurePrivateCacheDir(dirname(target), CACHE_ROOT_DIR, 0o755);
   let replaced = false;
   try {
     renameSync(target, aside);
@@ -812,8 +969,12 @@ function moveStagedInstallIntoCache(
     if (replaced) renameSync(aside, target);
     throw err;
   }
-  if (replaced) rmSync(aside, { recursive: true, force: true });
-  return join(target, relative(staged.path, staged.executablePath));
+  if (replaced) removeLeftover(aside);
+  sealCacheInstall(target, CACHE_ROOT_DIR);
+  return assertPrivateCachePath(
+    join(target, relative(staged.path, staged.executablePath)),
+    CACHE_ROOT_DIR,
+  );
 }
 
 const STAGING_PREFIX = ".chrome-staging-";
@@ -823,7 +984,7 @@ const REPLACED_PREFIX = ".chrome-replaced-";
 const isInstallLeftover = (name: string) =>
   name.startsWith(STAGING_PREFIX) || name.startsWith(REPLACED_PREFIX);
 
-function removeInstallLeftovers(): boolean {
+function removeInstallLeftovers(tolerateLocked = true): boolean {
   let names: string[];
   try {
     names = readdirSync(CACHE_ROOT_DIR);
@@ -832,9 +993,17 @@ function removeInstallLeftovers(): boolean {
     throw err;
   }
   const leftovers = names.filter(isInstallLeftover);
-  for (const name of leftovers)
-    rmSync(join(CACHE_ROOT_DIR, name), { recursive: true, force: true });
+  for (const name of leftovers) removeLeftover(join(CACHE_ROOT_DIR, name), tolerateLocked);
   return leftovers.length > 0;
+}
+
+// A running Chrome keeps its debug.log open and Windows refuses to unlink it; the next sweep retries.
+function removeLeftover(path: string, tolerateLocked = true): void {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch (err) {
+    if (!tolerateLocked || (!isErrno(err, "EBUSY") && !isErrno(err, "EPERM"))) throw err;
+  }
 }
 
 export async function sweepKilledInstalls(): Promise<void> {
@@ -845,7 +1014,7 @@ export async function sweepKilledInstalls(): Promise<void> {
 
 // Deletes the managed Chrome cache and interrupted-install leftovers; true when any of them existed.
 export function clearBrowser(): boolean {
-  const removedLeftovers = removeInstallLeftovers();
+  const removedLeftovers = removeInstallLeftovers(false);
   if (!existsSync(CACHE_DIR)) return removedLeftovers;
   rmSync(CACHE_DIR, { recursive: true, force: true });
   return true;

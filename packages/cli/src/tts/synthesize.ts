@@ -1,8 +1,11 @@
 // fallow-ignore-file complexity
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
-import { join, dirname, basename } from "node:path";
-import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { refuseReadOnly } from "@hyperframes/core/atomic-file";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
+import { makeOutputFolder } from "../utils/outputFolder.js";
+import { join, dirname, basename, extname } from "node:path";
 import {
   ensureModel,
   ensureVoices,
@@ -10,8 +13,15 @@ import {
   inferLangFromVoiceId,
   type SupportedLang,
 } from "./manager.js";
-import { findPython, hasPythonPackage } from "./python.js";
+import { findPython, hasPythonPackage, workingPythonEnv } from "./python.js";
 import { writeNewFileSync } from "../utils/writeNewFile.js";
+import {
+  assertPrivateCachePath,
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  sealCacheInstall,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
 
 // ---------------------------------------------------------------------------
 // Inline Python script for Kokoro synthesis
@@ -21,7 +31,7 @@ import { writeNewFileSync } from "../utils/writeNewFile.js";
 // We pass it conditionally so older installs that only accept `voice=`/`speed=`
 // continue to work (falling back to Kokoro's default phonemization).
 const SYNTH_SCRIPT = `
-import sys, json, inspect, re
+import sys, json, inspect, re, os, shutil, tempfile
 
 model_path = sys.argv[1]
 voices_path = sys.argv[2]
@@ -34,7 +44,27 @@ lang = sys.argv[7] if len(sys.argv) > 7 else ""
 import kokoro_onnx
 import soundfile as sf
 
-model = kokoro_onnx.Kokoro(model_path, voices_path)
+# espeak-ng reads its data with narrow-char Windows file calls, so a data folder
+# past 260 characters fails with "Error processing file ...phontab". Use a short copy.
+def espeak_config_for_long_data_path():
+    if os.name != "nt" or "espeak_config" not in inspect.signature(kokoro_onnx.Kokoro.__init__).parameters:
+        return {}
+    import espeakng_loader
+    from kokoro_onnx.config import EspeakConfig
+    source = espeakng_loader.get_data_path()
+    if len(source) < 200:
+        return {}
+    target = os.path.join(tempfile.gettempdir(), "hyperframes-espeak-ng-data")
+    if not os.path.isdir(target):
+        staging = target + "." + str(os.getpid())
+        shutil.copytree(source, staging)
+        try:
+            os.rename(staging, target)
+        except OSError:
+            shutil.rmtree(staging, ignore_errors=True)
+    return {"espeak_config": EspeakConfig(data_path=target)}
+
+model = kokoro_onnx.Kokoro(model_path, voices_path, **espeak_config_for_long_data_path())
 
 kwargs = {"voice": voice, "speed": speed}
 supports_lang = "lang" in inspect.signature(model.create).parameters
@@ -95,13 +125,17 @@ const ESPEAK_LANG_OVERRIDES: Partial<Record<SupportedLang, string>> = {
 // Cache the script to avoid rewriting it on every invocation.
 // The filename carries a version suffix so older installs automatically
 // upgrade when the script body changes (e.g., adding the `lang` kwarg).
-const SCRIPT_DIR = join(homedir(), ".cache", "hyperframes", "tts");
-const SCRIPT_PATH = join(SCRIPT_DIR, "synth-v3.py");
+const CODE_ROOT = trustedCacheRoot();
+const SCRIPT_DIR = join(CODE_ROOT, "tts");
+const SCRIPT_PATH = join(SCRIPT_DIR, "synth-v4.py");
 
 function ensureSynthScript(): string {
+  ensurePrivateCacheDir(SCRIPT_DIR, CODE_ROOT);
+  if (existsSync(SCRIPT_PATH) && foreignWritablePath(SCRIPT_PATH, CODE_ROOT))
+    unlinkSync(SCRIPT_PATH);
   if (!existsSync(SCRIPT_PATH)) {
-    mkdirSync(SCRIPT_DIR, { recursive: true });
     writeNewFileSync(SCRIPT_PATH, SYNTH_SCRIPT);
+    sealCacheInstall(SCRIPT_PATH, CODE_ROOT);
     // Best-effort: delete older versioned scripts left behind by previous
     // CLI releases so users don't accumulate stale files in ~/.cache.
     const currentName = basename(SCRIPT_PATH);
@@ -119,7 +153,34 @@ function ensureSynthScript(): string {
       // Ignore — directory read is best-effort.
     }
   }
-  return SCRIPT_PATH;
+  return assertPrivateCachePath(SCRIPT_PATH, CODE_ROOT);
+}
+
+/** Why a run that printed nothing failed. Never the error's own message for an exit: that repeats the whole command, text included. */
+function quietFailure(err: unknown): string {
+  if (!(err instanceof Error)) return "";
+  const { code, status, signal } = err as { code?: unknown; status?: unknown; signal?: unknown };
+  if (typeof code === "string" || (status == null && signal == null)) return err.message;
+  return typeof status === "number"
+    ? `The script exited with code ${status}`
+    : `The script was stopped by ${String(signal)}`;
+}
+
+function removeStaged(path: string): void {
+  try {
+    rmSync(path, { force: true, maxRetries: 3 });
+  } catch {
+    // a staged file that will not go must not replace the run's own result or error
+  }
+}
+
+function regularFileMode(path: string): number | undefined {
+  try {
+    const stats = lstatSync(path);
+    return stats.isFile() ? stats.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -169,13 +230,15 @@ export async function synthesize(
     );
   }
 
-  if (!hasPythonPackage(python, "kokoro_onnx")) {
-    throw new Error(
-      "The kokoro-onnx package is not installed. Run: pip install kokoro-onnx soundfile (or point HYPERFRAMES_PYTHON at a venv python that has them)",
-    );
-  }
-
-  if (!hasPythonPackage(python, "soundfile")) {
+  const pythonEnv = workingPythonEnv(python, ["kokoro_onnx", "soundfile"], {
+    ORT_DISABLE_TELEMETRY: "1",
+  });
+  if (!pythonEnv) {
+    if (!hasPythonPackage(python, "kokoro_onnx")) {
+      throw new Error(
+        "The kokoro-onnx package is not installed. Run: pip install kokoro-onnx soundfile (or point HYPERFRAMES_PYTHON at a venv python that has them)",
+      );
+    }
     throw new Error("The soundfile package is not installed. Run: pip install soundfile");
   }
 
@@ -189,24 +252,26 @@ export async function synthesize(
   const scriptPath = ensureSynthScript();
 
   // 4. Ensure output directory exists
-  mkdirSync(dirname(outputPath), { recursive: true });
+  makeOutputFolder(dirname(outputPath));
+  if (regularFileMode(outputPath) !== undefined) refuseReadOnly(outputPath);
 
-  // 5. Run synthesis
+  // 5. Run synthesis into a fresh name renamed over the output: the script writes through a link.
   options?.onProgress?.(`Generating speech with voice ${voice} (${lang})...`);
+  const staged = join(dirname(outputPath), `.tmp-${randomUUID()}${extname(outputPath)}`);
   try {
     const espeakLang = ESPEAK_LANG_OVERRIDES[lang] ?? lang;
     const stdout = execFileSync(
       python,
-      [scriptPath, modelPath, voicesPath, text, voice, String(speed), outputPath, espeakLang],
+      [scriptPath, modelPath, voicesPath, text, voice, String(speed), staged, espeakLang],
       {
         encoding: "utf-8",
         timeout: 300_000,
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, ORT_DISABLE_TELEMETRY: "1" },
+        env: pythonEnv,
       },
     );
 
-    if (!existsSync(outputPath)) {
+    if (!existsSync(staged)) {
       throw new Error("Synthesis completed but no output file was created");
     }
 
@@ -220,26 +285,27 @@ export async function synthesize(
       langApplied: boolean;
     } = JSON.parse(jsonLine);
 
-    return {
-      outputPath: result.outputPath,
-      sampleRate: result.sampleRate,
-      durationSeconds: result.durationSeconds,
-      langApplied: result.langApplied,
-    };
+    const { sampleRate, durationSeconds, langApplied } = result ?? {};
+    if (!Number.isFinite(sampleRate) || !Number.isFinite(durationSeconds))
+      throw new SyntaxError("The script's report has no duration");
+
+    const mode = regularFileMode(outputPath);
+    if (mode !== undefined) chmodSync(staged, mode);
+    renameWithRetry(staged, outputPath);
+    return { outputPath, sampleRate, durationSeconds, langApplied };
   } catch (err: unknown) {
-    // If the error is our own JSON parse failure but the file was created,
-    // re-throw with a clearer message rather than returning fabricated data
-    if (err instanceof SyntaxError && existsSync(outputPath)) {
+    if (err instanceof SyntaxError) {
       throw new Error(
-        "Speech was generated but metadata could not be read. Check the output file manually.",
+        "Speech was generated but its metadata could not be read, so the output file was not written.",
       );
     }
 
-    let detail = "";
-    if (err && typeof err === "object" && "stderr" in err) {
-      const stderr = String(err.stderr).trim();
-      if (stderr) detail = `\n${stderr.slice(-500)}`;
-    }
+    const stderr = err && typeof err === "object" && "stderr" in err ? err.stderr : "";
+    const said = typeof stderr === "string" || Buffer.isBuffer(stderr) ? String(stderr).trim() : "";
+    const reason = said ? said.slice(-500) : quietFailure(err);
+    const detail = reason ? `\n${reason}` : "";
     throw new Error(`Speech synthesis failed${detail}`);
+  } finally {
+    removeStaged(staged);
   }
 }

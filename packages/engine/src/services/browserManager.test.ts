@@ -1,14 +1,33 @@
-// fallow-ignore-file code-duplication
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { _resetChromeSandboxFallbackForTests } from "@hyperframes/core/chrome-sandbox";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Browser, Page, PuppeteerNode } from "puppeteer-core";
 
 import type { CaptureMode } from "./browserLeasePool.js";
-import { managedChromeVersion } from "./chromeHostCeiling.js";
+import {
+  headlessShellDigest,
+  managedChromeVersion,
+  PINNED_SHELL_DIGESTS,
+} from "./chromeHostCeiling.js";
+
+const BROWSER_VARS = [
+  "HYPERFRAMES_BROWSER_PATH",
+  "PRODUCER_HEADLESS_SHELL_PATH",
+  "PUPPETEER_EXECUTABLE_PATH",
+] as const;
 import { resolveConfig } from "../config.js";
 
 import {
@@ -32,6 +51,22 @@ import {
   resolveFullChromePath,
 } from "./browserManager.js";
 
+// The module under test reads its home and OS release through node:os; a case may answer for another host.
+const { osFake, fakeOs } = vi.hoisted(() => {
+  const osFake: { homedir?: string; release?: string } = {};
+  const fakeOs = (real: typeof import("node:os")) => {
+    const os = {
+      ...real,
+      homedir: () => osFake.homedir ?? real.homedir(),
+      release: () => osFake.release ?? real.release(),
+    };
+    return { ...os, default: os };
+  };
+  return { osFake, fakeOs };
+});
+vi.mock("node:os", async (importOriginal) => fakeOs(await importOriginal()));
+vi.mock("os", async (importOriginal) => fakeOs(await importOriginal()));
+
 describe("BeginFrame capability probe", () => {
   it("waits for a document and validates a PNG-returning frame", async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -45,6 +80,7 @@ describe("BeginFrame capability probe", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const browser = {
       newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
         goto,
         createCDPSession: vi.fn().mockResolvedValue({ send, detach }),
         close,
@@ -71,6 +107,73 @@ describe("BeginFrame capability probe", () => {
     const send = vi.fn().mockResolvedValue({ hasDamage: false });
     const browser = {
       newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
+        goto: vi.fn().mockResolvedValue(null),
+        createCDPSession: vi.fn().mockResolvedValue({
+          send,
+          detach: vi.fn().mockResolvedValue(undefined),
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Browser;
+
+    vi.useFakeTimers();
+    try {
+      const probing = _probeBeginFrameSupportForTests(browser, 120);
+      await vi.advanceTimersByTimeAsync(200);
+      const result = await probing;
+
+      expect(result.supported).toBe(false);
+      expect(result.detail).toMatch(/returned 0 bytes after \d+ attempts in \d+ms/);
+      expect(result.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports frames that are not a PNG as unsupported, not as a slow start", async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]);
+    const send = vi.fn().mockResolvedValue({ screenshotData: jpeg.toString("base64") });
+    const browser = {
+      newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
+        goto: vi.fn().mockResolvedValue(null),
+        createCDPSession: vi.fn().mockResolvedValue({
+          send,
+          detach: vi.fn().mockResolvedValue(undefined),
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Browser;
+
+    vi.useFakeTimers();
+    try {
+      const pending = _probeBeginFrameSupportForTests(browser, 120);
+      await vi.advanceTimersByTimeAsync(200);
+      const result = await pending;
+
+      expect(result.supported).toBe(false);
+      expect(result.timedOut).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps trying a renderer that has not drawn its first surface yet, up to the probe deadline", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let screenshotCalls = 0;
+    const send = vi
+      .fn()
+      .mockImplementation(async (_method: string, params?: { screenshot?: unknown }) => {
+        if (!params?.screenshot) return {};
+        screenshotCalls += 1;
+        return screenshotCalls <= 25
+          ? { hasDamage: false }
+          : { screenshotData: png.toString("base64") };
+      });
+    const browser = {
+      newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
         goto: vi.fn().mockResolvedValue(null),
         createCDPSession: vi.fn().mockResolvedValue({
           send,
@@ -82,8 +185,8 @@ describe("BeginFrame capability probe", () => {
 
     const result = await _probeBeginFrameSupportForTests(browser);
 
-    expect(result.supported).toBe(false);
-    expect(result.detail).toContain("returned 0 bytes after 10 attempts");
+    expect(result.supported).toBe(true);
+    expect(screenshotCalls).toBe(26);
   });
 
   it("bounds a screenshot-bearing CDP call that never resolves", async () => {
@@ -96,6 +199,7 @@ describe("BeginFrame capability probe", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const browser = {
       newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
         goto: vi.fn().mockResolvedValue(null),
         createCDPSession: vi.fn().mockResolvedValue({
           send,
@@ -121,6 +225,7 @@ describe("BeginFrame capability probe", () => {
       .mockResolvedValueOnce({ hasDamage: true, screenshotData: png.toString("base64") });
     const browser = {
       newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
         goto: vi.fn().mockResolvedValue(null),
         createCDPSession: vi.fn().mockResolvedValue({
           send,
@@ -134,6 +239,32 @@ describe("BeginFrame capability probe", () => {
 
     expect(result.supported).toBe(true);
     expect(result.detail).toContain("probe page cleanup timed out");
+  });
+
+  it("marks a probe that ran out of time as timed out, and a rejection as not", async () => {
+    const stuck = {
+      newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
+        goto: vi.fn().mockReturnValue(new Promise<never>(() => {})),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Browser;
+    const rejecting = {
+      newPage: vi.fn().mockResolvedValue({
+        mainFrame: () => ({}),
+        goto: vi.fn().mockResolvedValue(null),
+        createCDPSession: vi.fn().mockResolvedValue({
+          send: vi.fn().mockRejectedValue(new Error("'HeadlessExperimental.enable' wasn't found")),
+          detach: vi.fn().mockResolvedValue(undefined),
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Browser;
+
+    expect((await _probeBeginFrameSupportForTests(stuck, 25)).timedOut).toBe(true);
+    const rejected = await _probeBeginFrameSupportForTests(rejecting);
+    expect(rejected.supported).toBe(false);
+    expect(rejected.timedOut).toBe(false);
   });
 
   it("force-kills and disconnects when graceful browser cleanup never resolves", async () => {
@@ -155,6 +286,17 @@ describe("BeginFrame capability probe", () => {
 describe("buildChromeArgs browser GPU mode", () => {
   const base = { width: 1920, height: 1080 };
 
+  // Windows ClearType otherwise paints red/blue fringes on glyph edges in every capture mode.
+  it.each(["beginframe", "screenshot", "drawelement"] as CaptureMode[])(
+    "always disables LCD text (%s)",
+    (captureMode) => {
+      expect(buildChromeArgs({ ...base, captureMode })).toContain("--disable-lcd-text");
+      expect(buildChromeArgs({ ...base, captureMode, platform: "win32" })).toContain(
+        "--disable-lcd-text",
+      );
+    },
+  );
+
   it("uses SwiftShader software GL by default for reproducible local renders", () => {
     const args = buildChromeArgs(base);
     expect(args).toContain("--enable-features=CanvasDrawElement");
@@ -172,15 +314,68 @@ describe("buildChromeArgs browser GPU mode", () => {
   const captureModes: CaptureMode[] = ["beginframe", "screenshot", "drawelement"];
 
   it.each(captureModes)("disables GPU compositing for software %s capture", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "software" }),
-    ).toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "software" },
+    );
+    expect(args).toContain("--disable-gpu-compositing");
+    expect(args).toContain("--disable-gpu");
   });
 
   it.each(captureModes)("leaves hardware %s capture on the GPU compositor", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "hardware" }),
-    ).not.toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "hardware" },
+    );
+    expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
+  });
+
+  // HF#7111: partial raster makes a frame's pixels depend on the frames drawn before it.
+  it.each(["software", "hardware"] as const)(
+    "disables partial raster for %s screenshot capture",
+    (browserGpuMode) => {
+      expect(buildChromeArgs({ ...base, captureMode: "screenshot" }, { browserGpuMode })).toContain(
+        "--disable-partial-raster",
+      );
+    },
+  );
+
+  it("leaves partial raster alone under BeginFrame control", () => {
+    expect(buildChromeArgs({ ...base, captureMode: "beginframe" })).not.toContain(
+      "--disable-partial-raster",
+    );
+  });
+
+  describe("large raster tiles", () => {
+    const software = { browserGpuMode: "software" } as const;
+    const tiles = (options: Parameters<typeof buildChromeArgs>[0], config: object = software) =>
+      buildChromeArgs(options, config).filter((arg) => arg.startsWith("--default-tile"));
+
+    it.each([
+      [{ width: 1920, height: 1080 }, 960, 540],
+      [{ width: 1080, height: 1920 }, 540, 960],
+      [{ width: 1920, height: 1080, deviceScaleFactor: 2 }, 1920, 1080],
+      [{ width: 640, height: 360 }, 512, 512],
+    ])("are half the output's sides, never under 512 px (%o)", (size, width, height) => {
+      expect(tiles({ ...size, largeRasterTiles: true })).toEqual([
+        `--default-tile-width=${width}`,
+        `--default-tile-height=${height}`,
+      ]);
+    });
+
+    it("change nothing else, and nothing at all unless asked for", () => {
+      const asked = buildChromeArgs({ ...base, largeRasterTiles: true }, software);
+      const today = buildChromeArgs(base, software);
+      expect(asked.filter((arg) => !arg.startsWith("--default-tile"))).toEqual(today);
+      expect(buildChromeArgs({ ...base, deviceScaleFactor: 2 }, software)).toEqual(today);
+    });
+
+    it("never reach a browser that draws on a GPU", () => {
+      expect(tiles({ ...base, largeRasterTiles: true }, { browserGpuMode: "hardware" })).toEqual(
+        [],
+      );
+    });
   });
 
   it("uses Metal-backed ANGLE for hardware browser GPU mode on macOS", () => {
@@ -197,7 +392,38 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-gl=angle");
     expect(args).toContain("--use-angle=d3d11");
     expect(args).toContain("--enable-gpu-rasterization");
+    expect(args).toContain("--force_high_performance_gpu");
     expect(args).not.toContain("--use-angle=swiftshader");
+  });
+
+  it("disables DXC for hardware WebGPU on Windows", () => {
+    const args = buildChromeArgs({ ...base, platform: "win32" }, { browserGpuMode: "hardware" });
+    expect(args).toContain("--enable-unsafe-webgpu");
+    expect(args).toContain("--disable-dawn-features=use_dxc");
+  });
+
+  it("disables DXC for a WebGPU composition in software mode on Windows", () => {
+    const args = buildChromeArgs(
+      { ...base, platform: "win32", requiresWebGpu: true },
+      { browserGpuMode: "software" },
+    );
+    expect(args).toContain("--enable-unsafe-webgpu");
+    expect(args).toContain("--disable-dawn-features=use_dxc");
+  });
+
+  it("leaves DXC unchanged without WebGPU in software mode on Windows", () => {
+    const args = buildChromeArgs({ ...base, platform: "win32" }, { browserGpuMode: "software" });
+    expect(args).not.toContain("--enable-unsafe-webgpu");
+    expect(args).not.toContain("--disable-dawn-features=use_dxc");
+  });
+
+  it("leaves DXC unchanged for hardware WebGPU on macOS and Linux", () => {
+    const platforms: NodeJS.Platform[] = ["darwin", "linux"];
+    for (const platform of platforms) {
+      const args = buildChromeArgs({ ...base, platform }, { browserGpuMode: "hardware" });
+      expect(args).toContain("--enable-unsafe-webgpu");
+      expect(args).not.toContain("--disable-dawn-features=use_dxc");
+    }
   });
 
   it("uses ANGLE-EGL for hardware browser GPU mode on Linux", () => {
@@ -217,12 +443,12 @@ describe("buildChromeArgs browser GPU mode", () => {
     },
   );
 
-  it("keeps --disable-gpu authoritative when requested", () => {
+  it("keeps --disable-gpu authoritative without duplicating it when requested", () => {
     const args = buildChromeArgs(
       { ...base, platform: "darwin" },
       { browserGpuMode: "hardware", disableGpu: true },
     );
-    expect(args).toContain("--disable-gpu");
+    expect(args.filter((arg) => arg === "--disable-gpu")).toHaveLength(1);
     expect(args).toContain("--use-angle=swiftshader");
     expect(args).not.toContain("--use-angle=metal");
   });
@@ -231,6 +457,20 @@ describe("buildChromeArgs browser GPU mode", () => {
     const args = buildChromeArgs({ ...base, requiresWebGpu: true }, { browserGpuMode: "software" });
     expect(args).toContain("--enable-unsafe-webgpu");
     expect(args).toContain("--use-angle=swiftshader");
+  });
+
+  it("lifts the frame-rate limit only for macOS screenshot capture of a film with no injected video", () => {
+    const flag = "--disable-frame-rate-limit";
+    const mac = { ...base, platform: "darwin" as const, captureMode: "screenshot" as const };
+    expect(buildChromeArgs({ ...mac, injectsVideoFrames: false })).toContain(flag);
+    expect(buildChromeArgs({ ...mac, injectsVideoFrames: true })).not.toContain(flag);
+    expect(buildChromeArgs(mac)).not.toContain(flag);
+    for (const platform of ["win32", "linux"] as const) {
+      expect(buildChromeArgs({ ...mac, platform, injectsVideoFrames: false })).not.toContain(flag);
+    }
+    expect(
+      buildChromeArgs({ ...mac, captureMode: "beginframe", injectsVideoFrames: false }),
+    ).not.toContain(flag);
   });
 
   it("is byte-identical to the requiresWebGpu-absent case for a non-declaring composition", () => {
@@ -247,6 +487,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-vulkan=swiftshader");
     expect(args).toContain("--enable-unsafe-webgpu");
     expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
   });
 
   it.each([
@@ -321,12 +562,13 @@ describe("assertWebGpuAdapterAvailable", () => {
   const pageWithAdapter = (hasAdapter: boolean) =>
     ({ evaluate: vi.fn().mockResolvedValue(hasAdapter) }) as unknown as Page;
 
-  it("no-ops for a composition that does not require WebGPU, regardless of adapter", () => {
+  it("no-ops for a composition that does not require WebGPU, regardless of adapter", async () => {
     const page = pageWithAdapter(false);
-    return expect(assertWebGpuAdapterAvailable(page, false)).resolves.toBeUndefined();
+    await expect(assertWebGpuAdapterAvailable(page, false)).resolves.toBeUndefined();
+    expect(page.evaluate).not.toHaveBeenCalled();
   });
 
-  it("resolves when a WebGPU adapter is obtainable", () => {
+  it("resolves when the page confirms a usable WebGPU device", () => {
     const page = pageWithAdapter(true);
     return expect(assertWebGpuAdapterAvailable(page, true)).resolves.toBeUndefined();
   });
@@ -336,32 +578,54 @@ describe("assertWebGpuAdapterAvailable", () => {
     await expect(assertWebGpuAdapterAvailable(page, true)).rejects.toThrow("data-requires-webgpu");
   });
 
+  it("preserves page evaluation failures separately from device unavailability", async () => {
+    const page = pageWithAdapter(false);
+    const failure = new Error("Execution context was destroyed");
+    vi.mocked(page.evaluate).mockRejectedValue(failure);
+    await expect(assertWebGpuAdapterAvailable(page, true)).rejects.toBe(failure);
+  });
+
   describe("in-page adapter check (real callback, stubbed navigator.gpu)", () => {
     const runInPage = {
       evaluate: (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => fn(...args),
     } as unknown as Page;
     const stubAdapter = (adapter: unknown) =>
       vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => adapter } });
-    afterEach(() => vi.unstubAllGlobals());
+    const workingAdapter = (fallback = false) => ({
+      info: { isFallbackAdapter: fallback },
+      requestDevice: vi.fn().mockResolvedValue({ destroy: vi.fn() }),
+    });
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
 
     it("accepts a hardware adapter", async () => {
-      stubAdapter({ info: { isFallbackAdapter: false } });
+      stubAdapter(workingAdapter());
       await expect(assertWebGpuAdapterAvailable(runInPage, true)).resolves.toBeUndefined();
     });
 
     it("refuses a software fallback adapter such as swiftshader", async () => {
-      stubAdapter({ info: { isFallbackAdapter: true } });
+      const adapter = workingAdapter(true);
+      stubAdapter(adapter);
       await expect(assertWebGpuAdapterAvailable(runInPage, true)).rejects.toBeInstanceOf(
         WebGpuUnavailableError,
       );
+      expect(adapter.requestDevice).not.toHaveBeenCalled();
     });
 
     it("accepts a software fallback adapter only on a launch that runs software WebGPU", async () => {
-      stubAdapter({ info: { isFallbackAdapter: true } });
+      const adapter = workingAdapter(true);
+      const destroy = vi.fn();
+      adapter.requestDevice.mockResolvedValue({ destroy });
+      stubAdapter(adapter);
       await expect(assertWebGpuAdapterAvailable(runInPage, true, true)).resolves.toBeUndefined();
       await expect(assertWebGpuAdapterAvailable(runInPage, true, false)).rejects.toBeInstanceOf(
         WebGpuUnavailableError,
       );
+      expect(adapter.requestDevice).toHaveBeenCalledExactlyOnceWith();
+      expect(destroy).toHaveBeenCalledOnce();
     });
 
     it("refuses a host with no navigator.gpu", async () => {
@@ -370,10 +634,148 @@ describe("assertWebGpuAdapterAvailable", () => {
         WebGpuUnavailableError,
       );
     });
+
+    it("refuses a missing adapter and clears its timeout", async () => {
+      stubAdapter(null);
+      await expect(assertWebGpuAdapterAvailable(runInPage, true)).rejects.toBeInstanceOf(
+        WebGpuUnavailableError,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("creates a descriptor-free device, destroys it, and clears its timeout", async () => {
+      const destroy = vi.fn();
+      const adapter = workingAdapter();
+      adapter.requestDevice.mockResolvedValue({ destroy });
+      stubAdapter(adapter);
+
+      await expect(assertWebGpuAdapterAvailable(runInPage, true)).resolves.toBeUndefined();
+
+      expect(adapter.requestDevice).toHaveBeenCalledExactlyOnceWith();
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([false, true])("rejects a device-creation failure (software: %s)", async (software) => {
+      const adapter = workingAdapter(software);
+      adapter.requestDevice.mockRejectedValue(new Error("OperationError: device unavailable"));
+      stubAdapter(adapter);
+
+      await expect(assertWebGpuAdapterAvailable(runInPage, true, software)).rejects.toBeInstanceOf(
+        WebGpuUnavailableError,
+      );
+      expect(adapter.requestDevice).toHaveBeenCalledExactlyOnceWith();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("rejects a synchronous device-creation failure and clears its timeout", async () => {
+      const adapter = workingAdapter();
+      adapter.requestDevice.mockImplementation(() => {
+        throw new Error("device creation failed");
+      });
+      stubAdapter(adapter);
+      await expect(assertWebGpuAdapterAvailable(runInPage, true)).rejects.toBeInstanceOf(
+        WebGpuUnavailableError,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("shares the ten-second budget across adapter and device creation", async () => {
+      const adapter = workingAdapter();
+      adapter.requestDevice.mockImplementation(() => new Promise(() => {}));
+      vi.stubGlobal("navigator", {
+        gpu: {
+          requestAdapter: () => new Promise((resolve) => setTimeout(() => resolve(adapter), 9_000)),
+        },
+      });
+      const result = assertWebGpuAdapterAvailable(runInPage, true).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(adapter.requestDevice).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toBeInstanceOf(WebGpuUnavailableError);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("bounds an adapter request that never completes", async () => {
+      vi.stubGlobal("navigator", { gpu: { requestAdapter: () => new Promise(() => {}) } });
+      const result = assertWebGpuAdapterAvailable(runInPage, true).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toBeInstanceOf(WebGpuUnavailableError);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("does not create a device when the adapter arrives after the deadline", async () => {
+      const adapter = workingAdapter();
+      vi.stubGlobal("navigator", {
+        gpu: {
+          requestAdapter: () =>
+            new Promise((resolve) => setTimeout(() => resolve(adapter), 11_000)),
+        },
+      });
+      const result = assertWebGpuAdapterAvailable(runInPage, true).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toBeInstanceOf(WebGpuUnavailableError);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(adapter.requestDevice).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("destroys a device that resolves after the deadline", async () => {
+      const destroy = vi.fn();
+      const adapter = workingAdapter();
+      adapter.requestDevice.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({ destroy }), 11_000)),
+      );
+      stubAdapter(adapter);
+      const result = assertWebGpuAdapterAvailable(runInPage, true).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toBeInstanceOf(WebGpuUnavailableError);
+      expect(destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("clears the timeout when the adapter request rejects", async () => {
+      vi.stubGlobal("navigator", {
+        gpu: {
+          requestAdapter: async () => {
+            throw new Error("adapter unavailable");
+          },
+        },
+      });
+      await expect(assertWebGpuAdapterAvailable(runInPage, true)).rejects.toBeInstanceOf(
+        WebGpuUnavailableError,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });
 
 describe("browser launch capture-mode contract", () => {
+  // fails without the fix: Windows never requested BeginFrame, so every Windows render took the slower screenshot
+  // path even where chrome-headless-shell's BeginFrame works.
+  it("requests BeginFrame on Windows with chrome-headless-shell when windowsBeginFrame is on", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-browser-fingerprint-"));
+    const chromePath = join(dir, "chrome-headless-shell");
+    writeFileSync(chromePath, "");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const mode = (windowsBeginFrame: boolean) =>
+        _createBrowserLaunchFingerprintForTests(["--enable-begin-frame-control"], {
+          chromePath,
+          forceScreenshot: false,
+          windowsBeginFrame,
+        }).requestedCaptureMode;
+      expect(mode(false)).toBe("screenshot");
+      expect(mode(true)).toBe("beginframe");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("derives BeginFrame from the actual launch flags, not forceScreenshot alone", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-browser-fingerprint-"));
     const chromePath = join(dir, "chrome-headless-shell");
@@ -396,6 +798,28 @@ describe("browser launch capture-mode contract", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("puts the browser behind the public-only proxy only on a restricted host", () => {
+    const fingerprint = () =>
+      _createBrowserLaunchFingerprintForTests([], { pageServerUrl: "http://localhost:4321" });
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "");
+    expect(fingerprint().publicOnly).toBeUndefined();
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+    expect(fingerprint().publicOnly).toEqual({ pageServerHost: "localhost:4321" });
+    vi.unstubAllEnvs();
+  });
+
+  // fails without the fix: a page server on its scheme's default port gave a direct host with no port, which
+  // Chrome's bypass list takes as every port on that host.
+  it("names the page server's port even when the URL leaves out the default", () => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+    const host = (pageServerUrl: string) =>
+      _createBrowserLaunchFingerprintForTests([], { pageServerUrl }).publicOnly?.pageServerHost;
+    expect(host("http://localhost/")).toBe("localhost:80");
+    expect(host("https://127.0.0.1/")).toBe("127.0.0.1:443");
+    expect(host("http://[::1]:4321/")).toBe("[::1]:4321");
+    vi.unstubAllEnvs();
+  });
 });
 
 describe("resolveBrowserGpuMode", () => {
@@ -403,7 +827,7 @@ describe("resolveBrowserGpuMode", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const evaluate = vi.fn().mockResolvedValue(info);
     const launch = vi.fn().mockResolvedValue({
-      newPage: vi.fn().mockResolvedValue({ evaluate }),
+      newPage: vi.fn().mockResolvedValue({ mainFrame: () => ({}), evaluate }),
       close,
     });
     _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
@@ -419,13 +843,74 @@ describe("resolveBrowserGpuMode", () => {
 
   beforeEach(() => {
     _resetAutoBrowserGpuModeCacheForTests();
+    // A named shell skips discovery, which starts any older Chrome in the user's cache to test it.
+    vi.stubEnv("PRODUCER_HEADLESS_SHELL_PATH", process.execPath);
+    // A desktop session's WAYLAND_DISPLAY adds a second Linux probe; these cases count one.
+    vi.stubEnv("WAYLAND_DISPLAY", undefined);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     _setPuppeteerForTests(undefined);
     _resetAutoBrowserGpuModeCacheForTests();
   });
+
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "does not launch a Chrome found in the user's cache while probing",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "hf-gpu-probe-home-"));
+      const marker = join(home, "launched");
+      const shellDir = join(
+        home,
+        ".cache/puppeteer/chrome-headless-shell",
+        "linux-100.0.0.0",
+        "chrome-headless-shell-linux64",
+      );
+      mkdirSync(shellDir, { recursive: true });
+      writeFileSync(join(shellDir, "chrome-headless-shell"), `#!/bin/sh\ntouch "${marker}"\n`);
+      chmodSync(join(shellDir, "chrome-headless-shell"), 0o755);
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("HYPERFRAMES_BROWSER_PATH", "");
+      setMockWebGlProbe({ hasWebGL: true, vendor: "NVIDIA", renderer: "NVIDIA" });
+      try {
+        await resolveBrowserGpuMode("auto");
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("probes the GPU with Chrome's sandbox where the host allows it, as the render runs", async () => {
+    const { launch } = setMockWebGlProbe({ hasWebGL: true, vendor: "NVIDIA", renderer: "NVIDIA" });
+    await resolveBrowserGpuMode("auto", { sandbox: true });
+    const args: string[] = launch.mock.calls[0]?.[0]?.args ?? [];
+    expect(args).toContain("--enable-webgl");
+    for (const flag of ["--no-sandbox", "--disable-setuid-sandbox", "--no-zygote"])
+      expect(args).not.toContain(flag);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "retries the GPU probe without the sandbox when Chrome refuses it, as the render does",
+    async () => {
+      const { launch } = setMockWebGlProbe({
+        hasWebGL: true,
+        vendor: "NVIDIA",
+        renderer: "NVIDIA",
+      });
+      const browser = await launch();
+      launch.mockReset();
+      launch.mockRejectedValueOnce(new Error("No usable sandbox!")).mockResolvedValue(browser);
+      try {
+        await resolveBrowserGpuMode("auto", { sandbox: true });
+        const args = launch.mock.calls.map(([options]) => options.args.includes("--no-sandbox"));
+        expect(args).toEqual([false, true]);
+      } finally {
+        _resetChromeSandboxFallbackForTests();
+      }
+    },
+  );
 
   it("lets a host own GPU probe launch and cleanup", async () => {
     const { launch } = setMockWebGlProbe({ hasWebGL: true, vendor: "NVIDIA", renderer: "NVIDIA" });
@@ -440,6 +925,21 @@ describe("resolveBrowserGpuMode", () => {
     expect(managedLaunch).toHaveBeenCalledOnce();
     expect(launch).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("does not keep a probe its own caller cancelled as the answer for the process", async () => {
+    setMockWebGlProbe({ hasWebGL: true, vendor: "NVIDIA", renderer: "NVIDIA" });
+    const cancelled = {
+      launch: async () => {
+        throw new DOMException("This operation was aborted", "AbortError");
+      },
+      close: vi.fn(),
+    };
+    const first = resolveBrowserGpuMode("auto", { probeLifecycle: cancelled });
+    const second = resolveBrowserGpuMode("auto");
+    await expect(second).resolves.toBe("hardware");
+    await first;
+    await expect(resolveBrowserGpuMode("auto")).resolves.toBe("hardware");
   });
 
   it("passes 'software' through unchanged without probing", async () => {
@@ -524,7 +1024,9 @@ describe("resolveBrowserGpuMode", () => {
       spy.mock.calls.map((call) => String(call[0])).join("\n");
     const neverAnsweringProbe = () => {
       const launch = vi.fn().mockResolvedValue({
-        newPage: vi.fn().mockResolvedValue({ evaluate: () => new Promise(() => {}) }),
+        newPage: vi
+          .fn()
+          .mockResolvedValue({ mainFrame: () => ({}), evaluate: () => new Promise(() => {}) }),
         close: () => new Promise(() => {}),
         process: () => ({ kill: vi.fn() }),
         disconnect: vi.fn().mockResolvedValue(undefined),
@@ -533,6 +1035,7 @@ describe("resolveBrowserGpuMode", () => {
     };
 
     it("auto mode says it fell back to software, why, and the fix, once", async () => {
+      vi.stubEnv("HF_DEBUG_RENDER", "1");
       setMockWebGlProbe({ hasWebGL: false, vendor: "", renderer: "" });
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await resolveBrowserGpuMode("auto", { platform: "linux", wslHost })).toBe("software");
@@ -545,6 +1048,16 @@ describe("resolveBrowserGpuMode", () => {
       expect(text).toContain('is not in its group ("render")');
       expect(text).toContain("sudo usermod -aG render $USER");
       expect(text.match(/usermod/g)).toHaveLength(1);
+    });
+
+    it("keeps the probe trace line quiet on a normal run, and the WSL fix visible", async () => {
+      vi.stubEnv("HF_DEBUG_RENDER", "");
+      setMockWebGlProbe({ hasWebGL: false, vendor: "", renderer: "" });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await resolveBrowserGpuMode("auto", { platform: "linux", wslHost })).toBe("software");
+      const text = output(error);
+      expect(text).not.toContain("browserGpuMode probe");
+      expect(text).toContain("WSL: the GPU check found no hardware GPU");
     });
 
     it("auto mode says the check did not finish when the probe page times out", async () => {
@@ -625,16 +1138,54 @@ describe("resolveBrowserGpuMode", () => {
     });
   });
 
-  it("finds no full Chrome, without throwing, when its cache cannot be read", () => {
+  it("starts HDR capture only in a full Chrome the environment names, never a cached one", () => {
     const home = mkdtempSync(join(tmpdir(), "hf-full-chrome-cache-"));
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    const names = ["HOME", "USERPROFILE", ...BROWSER_VARS] as const;
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     try {
-      mkdirSync(join(home, ".cache", "puppeteer"), { recursive: true });
-      writeFileSync(join(home, ".cache", "puppeteer", "chrome"), "not a folder");
+      const cached = join(
+        home,
+        ".cache",
+        "puppeteer",
+        "chrome",
+        "linux-150.0.1.1",
+        "chrome-linux64",
+      );
+      mkdirSync(cached, { recursive: true });
+      writeFileSync(join(cached, "chrome"), "a cached full Chrome");
+      for (const name of BROWSER_VARS) delete process.env[name];
       Object.assign(process.env, { HOME: home, USERPROFILE: home });
       expect(resolveFullChromePath()).toBeUndefined();
+      process.env.HYPERFRAMES_BROWSER_PATH = join(cached, "chrome");
+      expect(resolveFullChromePath()).toBe(join(cached, "chrome"));
     } finally {
-      Object.assign(process.env, saved);
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to start a browser it has not verified, and says how to get one", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-no-verified-browser-"));
+    const names = ["HOME", "USERPROFILE", "HYPERFRAMES_CACHE_DIR", ...BROWSER_VARS] as const;
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    try {
+      for (const name of BROWSER_VARS) delete process.env[name];
+      Object.assign(process.env, {
+        HOME: home,
+        USERPROFILE: home,
+        HYPERFRAMES_CACHE_DIR: join(home, "hf"),
+      });
+      await expect(acquireBrowser([], { enableBrowserPool: false })).rejects.toThrow(
+        /npx hyperframes browser ensure.*PRODUCER_HEADLESS_SHELL_PATH/,
+      );
+    } finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
       rmSync(home, { recursive: true, force: true });
     }
   });
@@ -644,7 +1195,9 @@ describe("resolveBrowserGpuMode", () => {
     try {
       const kill = vi.fn();
       const launch = vi.fn().mockResolvedValue({
-        newPage: vi.fn().mockResolvedValue({ evaluate: () => new Promise(() => {}) }),
+        newPage: vi
+          .fn()
+          .mockResolvedValue({ mainFrame: () => ({}), evaluate: () => new Promise(() => {}) }),
         close: () => new Promise(() => {}),
         process: () => ({ kill }),
         disconnect: vi.fn().mockResolvedValue(undefined),
@@ -801,51 +1354,100 @@ describe("resolveBrowserGpuMode", () => {
   });
 });
 
-// CodeQL js/bad-code-sanitization: values must never be woven into the eval
-// string itself. This script is a fixed constant; every variable (module
-// URL, faked platform/arch, faked os.release) crosses as an env var instead.
-const RESOLVE_HEADLESS_SHELL_SUBPROCESS_SCRIPT = `
-  if (process.env.HF_TEST_PLATFORM) {
-    Object.defineProperty(process, "platform", { value: process.env.HF_TEST_PLATFORM });
-  }
-  if (process.env.HF_TEST_ARCH) {
-    Object.defineProperty(process, "arch", { value: process.env.HF_TEST_ARCH });
-  }
-  if (process.env.HF_TEST_OS_RELEASE) {
-    const os = require("node:os");
-    os.release = () => process.env.HF_TEST_OS_RELEASE;
-    require("node:module").syncBuiltinESMExports();
-  }
-  import(process.env.HF_TEST_MODULE_URL).then(({ resolveHeadlessShellPath }) => {
-    process.stdout.write(resolveHeadlessShellPath({}) ?? "");
-  });
-`;
-
-/** Runs resolveHeadlessShellPath in a subprocess with a faked platform/arch/os.release. */
-function resolveHeadlessShellInSubprocess(
+/** resolveHeadlessShellPath as on another host: its platform, arch and OS release, with `env` and the home it names. */
+function resolveHeadlessShellAs(
   env: NodeJS.ProcessEnv,
-  fakes: { platform?: string; arch?: string; osRelease?: string } = {},
+  fakes: { platform?: string; arch?: string; osRelease?: string; realPinCheck?: boolean } = {},
 ): string {
-  const moduleUrl = new URL("./browserManager.ts", import.meta.url).href;
-  return execFileSync("bun", ["--eval", RESOLVE_HEADLESS_SHELL_SUBPROCESS_SCRIPT], {
-    encoding: "utf8",
-    env: {
-      ...env,
-      HF_TEST_MODULE_URL: moduleUrl,
-      ...(fakes.platform ? { HF_TEST_PLATFORM: fakes.platform } : {}),
-      ...(fakes.arch ? { HF_TEST_ARCH: fakes.arch } : {}),
-      ...(fakes.osRelease ? { HF_TEST_OS_RELEASE: fakes.osRelease } : {}),
-    },
-  });
+  const savedEnv = { ...process.env };
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
+  const pins = PINNED_SHELL_DIGESTS["158.0.8127.107"] as string[];
+  const pinCount = pins.length;
+  try {
+    const { PUPPETEER_EXECUTABLE_PATH: _runnerBrowser, ...rest } = env;
+    replaceEnv(rest);
+    osFake.homedir = rest.HOME ?? rest.USERPROFILE;
+    osFake.release = fakes.osRelease;
+    const fake = (value: string) => ({ value, configurable: true, enumerable: true });
+    if (fakes.platform) Object.defineProperty(process, "platform", fake(fakes.platform));
+    if (fakes.arch) Object.defineProperty(process, "arch", fake(fakes.arch));
+    // Unless a case asks for the real check, a cached shell that is a non-empty file counts as a pinned build.
+    if (!fakes.realPinCheck) pins.push(...fakeShellDigests(osFake.homedir ?? ""));
+    return resolveHeadlessShellPath({}) ?? "";
+  } finally {
+    pins.length = pinCount;
+    osFake.homedir = osFake.release = undefined;
+    Object.defineProperty(process, "platform", platform);
+    Object.defineProperty(process, "arch", arch);
+    replaceEnv(savedEnv);
+  }
+}
+
+function replaceEnv(vars: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) if (!(key in vars)) delete process.env[key];
+  Object.assign(process.env, vars);
+}
+
+const listDir = (dir: string): string[] => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+const isShellFile = (path: string): boolean => {
+  try {
+    const stats = statSync(path);
+    return stats.isFile() && stats.size > 0;
+  } catch {
+    return false;
+  }
+};
+const digestOf = (folder: string): string | undefined => {
+  try {
+    return headlessShellDigest(folder);
+  } catch {
+    return undefined;
+  }
+};
+
+function fakeShellDigests(home: string): string[] {
+  const cache = join(home, ".cache");
+  const folders = [
+    join(cache, "hyperframes", "chrome", "chrome-headless-shell"),
+    join(cache, "puppeteer", "chrome-headless-shell"),
+  ].flatMap((root) =>
+    listDir(root).flatMap((version) =>
+      listDir(join(root, version)).map((name) => join(root, version, name)),
+    ),
+  );
+  return folders
+    .filter((folder) =>
+      ["chrome-headless-shell", "chrome-headless-shell.exe"].some((shell) =>
+        isShellFile(join(folder, shell)),
+      ),
+    )
+    .map(digestOf)
+    .filter((digest): digest is string => digest !== undefined);
 }
 
 describe("resolveHeadlessShellPath", () => {
   const originalHeadlessShellPath = process.env.PRODUCER_HEADLESS_SHELL_PATH;
   const originalHyperframesBrowserPath = process.env.HYPERFRAMES_BROWSER_PATH;
+  // Ubuntu's umask 002 makes these fake caches group-writable, which the cache check refuses.
+  let originalUmask = 0;
+  beforeAll(() => {
+    originalUmask = process.umask(0o022);
+  });
+  afterAll(() => {
+    process.umask(originalUmask);
+  });
 
   // A runner may export either var (the Windows job sets HYPERFRAMES_BROWSER_PATH); each case sets its own.
   beforeEach(() => {
     delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
+    delete process.env.PUPPETEER_EXECUTABLE_PATH;
     delete process.env.HYPERFRAMES_BROWSER_PATH;
   });
 
@@ -902,6 +1504,7 @@ describe("resolveHeadlessShellPath", () => {
       const binary = join(dir, "chrome-headless-shell");
       writeFileSync(binary, "");
       delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete process.env.PUPPETEER_EXECUTABLE_PATH;
       process.env.HYPERFRAMES_BROWSER_PATH = binary;
 
       expect(resolveHeadlessShellPath({})).toBe(binary);
@@ -969,8 +1572,9 @@ describe("resolveHeadlessShellPath", () => {
 
         const env = { ...process.env, HOME: home, USERPROFILE: home };
         delete env.PRODUCER_HEADLESS_SHELL_PATH;
+        delete env.PUPPETEER_EXECUTABLE_PATH;
         delete env.HYPERFRAMES_BROWSER_PATH;
-        const stdout = resolveHeadlessShellInSubprocess(env, {
+        const stdout = resolveHeadlessShellAs(env, {
           platform: hostPlatform,
           arch: hostArch,
           osRelease: "24.0.0",
@@ -1009,8 +1613,9 @@ describe("resolveHeadlessShellPath", () => {
 
         const env = { ...process.env, HOME: home, USERPROFILE: home };
         delete env.PRODUCER_HEADLESS_SHELL_PATH;
+        delete env.PUPPETEER_EXECUTABLE_PATH;
         delete env.HYPERFRAMES_BROWSER_PATH;
-        const stdout = resolveHeadlessShellInSubprocess(env, {
+        const stdout = resolveHeadlessShellAs(env, {
           platform: hostPlatform,
           arch: hostArch,
           osRelease: "24.0.0",
@@ -1033,9 +1638,10 @@ describe("resolveHeadlessShellPath", () => {
       writeFileSync(binary, "shell");
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
       delete env.HYPERFRAMES_BROWSER_PATH;
 
-      expect(resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" })).toBe("");
+      expect(resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" })).toBe("");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1067,11 +1673,10 @@ describe("resolveHeadlessShellPath", () => {
       }
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
       delete env.HYPERFRAMES_BROWSER_PATH;
 
-      expect(resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" })).toBe(
-        managed,
-      );
+      expect(resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" })).toBe(managed);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1102,16 +1707,48 @@ describe("resolveHeadlessShellPath", () => {
         shell("99.0.6533.123", "#!/bin/sh\nexit 0\n");
         const env = { ...process.env, HOME: home, USERPROFILE: home };
         delete env.PRODUCER_HEADLESS_SHELL_PATH;
+        delete env.PUPPETEER_EXECUTABLE_PATH;
         delete env.HYPERFRAMES_BROWSER_PATH;
 
-        expect(resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" })).toBe(
-          working,
-        );
+        expect(resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" })).toBe(working);
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
     },
   );
+
+  it("never resolves a cached shell whose folder is not a pinned build", () => {
+    const home = mkdtempSync(join(tmpdir(), "hyperframes-engine-browser-unpinned-"));
+    try {
+      for (const cache of [["hyperframes", "chrome"], ["puppeteer"]]) {
+        const folder = join(
+          home,
+          ".cache",
+          ...cache,
+          "chrome-headless-shell",
+          "linux-158.0.8127.107",
+        );
+        mkdirSync(join(folder, "chrome-headless-shell-linux64"), { recursive: true });
+        writeFileSync(
+          join(folder, "chrome-headless-shell-linux64", "chrome-headless-shell"),
+          "swapped",
+        );
+      }
+      const env = { ...process.env, HOME: home, USERPROFILE: home };
+      delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
+      delete env.HYPERFRAMES_BROWSER_PATH;
+      const stdout = resolveHeadlessShellAs(env, {
+        platform: "linux",
+        arch: "x64",
+        realPinCheck: true,
+      });
+
+      expect(stdout).not.toContain(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it("reuses chrome-headless-shell from the HyperFrames-managed cache", () => {
     const home = mkdtempSync(join(tmpdir(), "hyperframes-engine-browser-cache-"));
@@ -1135,8 +1772,9 @@ describe("resolveHeadlessShellPath", () => {
       // os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
       delete env.HYPERFRAMES_BROWSER_PATH;
-      const stdout = resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" });
+      const stdout = resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" });
 
       expect(stdout).toBe(binary);
     } finally {
@@ -1160,7 +1798,7 @@ describe("resolveHeadlessShellPath", () => {
         );
       mkdirSync(shell("153.0.7990.1"), { recursive: true });
       for (const [version, content] of [
-        ["152.0.7977.30", ""],
+        ["158.0.8127.107", ""],
         ["150.0.7871.124", "shell"],
       ]) {
         mkdirSync(join(shell(version), ".."), { recursive: true });
@@ -1168,8 +1806,9 @@ describe("resolveHeadlessShellPath", () => {
       }
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
       delete env.HYPERFRAMES_BROWSER_PATH;
-      const stdout = resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" });
+      const stdout = resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" });
 
       expect(stdout).toBe(shell("150.0.7871.124"));
     } finally {
@@ -1202,8 +1841,9 @@ describe("resolveHeadlessShellPath", () => {
         chmodSync(lockedDir, 0o000);
         const env = { ...process.env, HOME: home, USERPROFILE: home };
         delete env.PRODUCER_HEADLESS_SHELL_PATH;
+        delete env.PUPPETEER_EXECUTABLE_PATH;
         delete env.HYPERFRAMES_BROWSER_PATH;
-        const stdout = resolveHeadlessShellInSubprocess(env, { platform: "linux", arch: "x64" });
+        const stdout = resolveHeadlessShellAs(env, { platform: "linux", arch: "x64" });
 
         expect(stdout).toBe(shell("150.0.7871.124"));
       } finally {
@@ -1233,8 +1873,9 @@ describe("resolveHeadlessShellPath", () => {
       }
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.PRODUCER_HEADLESS_SHELL_PATH;
+      delete env.PUPPETEER_EXECUTABLE_PATH;
       delete env.HYPERFRAMES_BROWSER_PATH;
-      const stdout = resolveHeadlessShellInSubprocess(env, {
+      const stdout = resolveHeadlessShellAs(env, {
         platform: "darwin",
         arch: "x64",
         osRelease: "21.6.0",
@@ -1260,6 +1901,21 @@ describe("forceReleaseBrowser", () => {
 
     expect(killFn).toHaveBeenCalledWith("SIGKILL");
     expect(disconnectFn).toHaveBeenCalled();
+  });
+
+  it("absorbs the CDP pipes' late ECONNRESET so the killed browser cannot crash the process", () => {
+    const pipe = new EventEmitter();
+    const puppeteerListener = () => {};
+    pipe.on("error", puppeteerListener);
+    const mockBrowser = {
+      process: () => ({ kill: vi.fn(() => true), killed: false, stdio: [null, null, null, pipe] }),
+      // Puppeteer's own pipe listeners go away on disconnect; the pipe still errors afterwards.
+      disconnect: () => pipe.off("error", puppeteerListener),
+    } as any;
+
+    forceReleaseBrowser(mockBrowser);
+
+    expect(() => pipe.emit("error", new Error("read ECONNRESET"))).not.toThrow();
   });
 
   it("tolerates an already-killed process", () => {
@@ -1297,6 +1953,7 @@ describe("browser pool", () => {
   let launchFn: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    vi.stubEnv("PRODUCER_HEADLESS_SHELL_PATH", process.execPath);
     _resetBrowserPoolForTests();
     const mockBrowser = makeMockBrowser();
     launchFn = vi.fn().mockResolvedValue(mockBrowser);
@@ -1306,7 +1963,31 @@ describe("browser pool", () => {
   afterEach(async () => {
     await drainBrowserPool();
     _setPuppeteerForTests(undefined);
+    vi.unstubAllEnvs();
   });
+
+  it.each([undefined, "1"])(
+    "emits the launch diagnostic only in debug mode (%s)",
+    async (debug) => {
+      vi.stubEnv("HF_DEBUG_RENDER", debug);
+      const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const result = await acquireBrowser(["--no-sandbox"], poolCfg);
+        await result.release();
+
+        const launches = stderr.mock.calls.filter(([line]) =>
+          String(line).startsWith("[BrowserManager] Browser launched"),
+        );
+        expect(launches.length).toBe(debug ? 1 : 0);
+        expect(stdout).not.toHaveBeenCalled();
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("sequential acquires with pool enabled return the same browser", async () => {
     const first = await acquireBrowser(["--no-sandbox"], poolCfg);
@@ -1317,6 +1998,31 @@ describe("browser pool", () => {
 
     await first.release();
     await second.release();
+  });
+
+  // fails without the fix: launchBrowser left proc.stdio unguarded after PipeTransport.close.
+  it("absorbs late EPIPE on a launched browser's CDP pipe after Puppeteer drops its listener", async () => {
+    const pipe = new EventEmitter();
+    const puppeteerListener = () => {};
+    pipe.on("error", puppeteerListener);
+    const browser = {
+      ...makeMockBrowser(),
+      process: () => ({ kill: vi.fn(), killed: false, stdio: [null, null, null, pipe] }),
+      close: vi.fn(async () => {
+        pipe.off("error", puppeteerListener);
+      }),
+    } as unknown as Browser;
+    launchFn.mockResolvedValueOnce(browser);
+
+    const lease = await acquireBrowser(["--no-sandbox"], {
+      enableBrowserPool: false,
+      forceScreenshot: true,
+    });
+    await lease.release();
+
+    expect(() =>
+      pipe.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" })),
+    ).not.toThrow();
   });
 
   it("concurrent acquires via Promise.all trigger exactly one launch", async () => {
@@ -1442,5 +2148,299 @@ describe("browser pool", () => {
 
     // The acquire should still resolve (the launch completed before drain closed it)
     await acquirePromise.catch(() => {});
+  });
+
+  // fails without the fix: a probe that ran out of time while other browsers started on the same GPU sent the
+  // render to screenshot capture, though a second probe with more time passes.
+  it.skipIf(process.platform !== "linux")(
+    "relaunches and probes once more when the BeginFrame probe times out, and keeps BeginFrame capture",
+    async () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const page = (goto: () => Promise<unknown>) => ({
+        mainFrame: () => ({}),
+        goto: vi.fn(goto),
+        createCDPSession: vi.fn().mockResolvedValue({
+          send: vi.fn(async (_method: string, params?: { screenshot?: unknown }) =>
+            params?.screenshot ? { screenshotData: png.toString("base64") } : {},
+          ),
+          detach: vi.fn().mockResolvedValue(undefined),
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      });
+      const slow = makeMockBrowser();
+      vi.mocked(slow.newPage).mockResolvedValue(
+        page(() => new Promise<never>(() => {})) as unknown as Page,
+      );
+      const ready = makeMockBrowser();
+      vi.mocked(ready.newPage).mockResolvedValue(page(async () => null) as unknown as Page);
+      launchFn.mockReset().mockResolvedValueOnce(slow).mockResolvedValueOnce(ready);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const acquired = acquireBrowser(["--no-sandbox", "--enable-begin-frame-control"], {
+          enableBrowserPool: false,
+        });
+        await vi.advanceTimersByTimeAsync(3_000);
+        const lease = await acquired;
+
+        expect(lease.captureMode).toBe("beginframe");
+        expect(lease.browser).toBe(ready);
+        expect(launchFn).toHaveBeenCalledTimes(2);
+        expect(launchFn.mock.calls[1]?.[0]?.args).toContain("--enable-begin-frame-control");
+        expect(slow.close).toHaveBeenCalled();
+        expect(warn.mock.calls.join("\n")).toContain("retrying once with a longer budget");
+        await lease.release();
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    },
+  );
+});
+
+describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first start", () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const BEGINFRAME_ARGS = ["--no-sandbox", "--enable-begin-frame-control"];
+  // chromePath must exist for the launch to request BeginFrame; the mocked launch never runs it.
+  const BEGINFRAME_CONFIG = { enableBrowserPool: false, chromePath: process.execPath };
+  const base = {
+    connected: true,
+    version: vi.fn().mockResolvedValue("HeadlessChrome/131.0.0.0"),
+    close: vi.fn().mockResolvedValue(undefined),
+    disconnect: vi.fn(),
+    process: () => ({ kill: vi.fn(), killed: false }),
+  };
+  const healthyPage = () => ({
+    mainFrame: () => ({}),
+    goto: vi.fn().mockResolvedValue(null),
+    createCDPSession: vi.fn().mockResolvedValue({
+      send: vi
+        .fn()
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({})
+        .mockResolvedValue({ hasDamage: true, screenshotData: png.toString("base64") }),
+      detach: vi.fn().mockResolvedValue(undefined),
+    }),
+    close: vi.fn().mockResolvedValue(undefined),
+  });
+  const slowPage = () => ({
+    mainFrame: () => ({}),
+    goto: vi.fn().mockReturnValue(new Promise<never>(() => {})),
+    close: vi.fn().mockResolvedValue(undefined),
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await drainBrowserPool();
+    _setPuppeteerForTests(undefined);
+  });
+
+  it("probes again on a fresh launch instead of falling back to screenshot capture", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pages = [slowPage(), healthyPage()];
+    const launch = vi.fn().mockImplementation(async () => ({
+      ...base,
+      newPage: vi.fn().mockResolvedValue(pages.shift()),
+    }));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    vi.useFakeTimers();
+    const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await pending;
+
+    expect(result.captureMode).toBe("beginframe");
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to screenshot capture when the longer probe also fails", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const launch = vi.fn().mockImplementation(async () => ({
+      ...base,
+      newPage: vi.fn().mockResolvedValue(slowPage()),
+    }));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    vi.useFakeTimers();
+    const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    await vi.advanceTimersByTimeAsync(12000);
+    const result = await pending;
+
+    expect(result.captureMode).toBe("screenshot");
+    expect(launch).toHaveBeenCalledTimes(3);
+    // HF#7111: this browser captures by screenshot, though its args were built for BeginFrame.
+    const fallbackArgs = launch.mock.lastCall?.[0]?.args;
+    expect(fallbackArgs).toContain("--disable-partial-raster");
+    expect(fallbackArgs).not.toContain("--enable-begin-frame-control");
+  });
+
+  it("falls back to screenshot capture when Chrome refuses the BeginFrame launch", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const launch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Failed to launch the browser process!"))
+      .mockResolvedValue({ ...base, newPage: vi.fn().mockResolvedValue(healthyPage()) });
+    const defaultArgs = vi.fn().mockResolvedValue([]);
+    _setPuppeteerForTests({ launch, defaultArgs } as unknown as PuppeteerNode);
+
+    const result = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+
+    expect(result.captureMode).toBe("screenshot");
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(launch.mock.calls[0]?.[0]?.args).toContain("--enable-begin-frame-control");
+    expect(launch.mock.lastCall?.[0]?.args).not.toContain("--enable-begin-frame-control");
+    expect(String(warn.mock.lastCall?.[0])).toContain("BeginFrame launch failed");
+  });
+
+  it("still fails when the screenshot launch after a refused BeginFrame launch fails too", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const launch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Failed to launch the browser process!"))
+      .mockRejectedValueOnce(new Error("spawn ENOENT screenshot chrome"));
+    const defaultArgs = vi.fn().mockResolvedValue([]);
+    _setPuppeteerForTests({ launch, defaultArgs } as unknown as PuppeteerNode);
+
+    await expect(acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG)).rejects.toThrow(
+      /spawn ENOENT screenshot chrome/,
+    );
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not launch again when the BeginFrame launch is cancelled", async () => {
+    _resetBrowserPoolForTests();
+    const launch = vi.fn().mockImplementation(
+      (options: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          options.signal?.addEventListener("abort", () => reject(new Error("spawn aborted")), {
+            once: true,
+          });
+        }),
+    );
+    _setPuppeteerForTests({ launch, defaultArgs: vi.fn() } as unknown as PuppeteerNode);
+
+    const controller = new AbortController();
+    const pending = acquireBrowser(BEGINFRAME_ARGS, {
+      ...BEGINFRAME_CONFIG,
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    controller.abort(new Error("render cancelled"));
+
+    await expect(pending).rejects.toThrow("render cancelled");
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches verified BeginFrame probes per browser/args fingerprint and skips re-probing parallel workers", async () => {
+    _resetBrowserPoolForTests();
+    let probePages = 0;
+    const makeBrowser = (version: string) => ({
+      ...base,
+      version: vi.fn().mockResolvedValue(version),
+      newPage: vi.fn().mockImplementation(async () => {
+        probePages++;
+        return healthyPage();
+      }),
+    });
+    const launch = vi
+      .fn()
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/160.0.0.0"));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    const w0 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w0.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Same browser version and launch args skips redundant BeginFrame probe page.
+    const w1 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w1.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Different browser version re-probes instead of reusing the cached entry.
+    const w2 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w2.captureMode).toBe("beginframe");
+    expect(probePages).toBe(2);
+  });
+});
+
+describe("acquireBrowser abort signal", () => {
+  const base = {
+    version: vi.fn().mockResolvedValue("Chrome/test"),
+    close: vi.fn().mockResolvedValue(undefined),
+    once: vi.fn(),
+  };
+
+  afterEach(async () => {
+    await drainBrowserPool();
+    _setPuppeteerForTests(undefined);
+  });
+
+  it("forwards signal to puppeteer.launch and rethrows abort without launch failure remediation", async () => {
+    _resetBrowserPoolForTests();
+    let launchSignal: AbortSignal | undefined;
+    const launch = vi.fn().mockImplementation((options: { signal?: AbortSignal }) => {
+      launchSignal = options.signal;
+      return new Promise<never>((_resolve, reject) => {
+        options.signal?.addEventListener(
+          "abort",
+          () => reject(new Error("spawn aborted by signal")),
+          { once: true },
+        );
+      });
+    });
+    const defaultArgs = vi.fn().mockResolvedValue([]);
+    _setPuppeteerForTests({ launch, defaultArgs } as unknown as PuppeteerNode);
+
+    const controller = new AbortController();
+    const pending = acquireBrowser(["--headless"], {
+      forceScreenshot: true,
+      enableBrowserPool: false,
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    controller.abort(new Error("audio failed during launch"));
+
+    await expect(pending).rejects.toThrow("audio failed during launch");
+    expect(launchSignal?.aborted).toBe(true);
+    expect(defaultArgs).not.toHaveBeenCalled();
+  });
+
+  it("aborts and closes the browser when signal fires while browser.version() is in flight", async () => {
+    _resetBrowserPoolForTests();
+    let resolveVersion!: (v: string) => void;
+    const close = vi.fn().mockResolvedValue(undefined);
+    const launch = vi.fn().mockResolvedValue({
+      ...base,
+      close,
+      version: () =>
+        new Promise<string>((resolve) => {
+          resolveVersion = resolve;
+        }),
+    });
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    const controller = new AbortController();
+    const pending = acquireBrowser(["--headless"], {
+      forceScreenshot: true,
+      enableBrowserPool: false,
+      signal: controller.signal,
+    });
+    for (let i = 0; i < 10 && !resolveVersion; i++) await Promise.resolve();
+    controller.abort(new Error("aborted during version"));
+    resolveVersion("Chrome/test");
+
+    await expect(pending).rejects.toThrow("aborted during version");
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(close).toHaveBeenCalled();
   });
 });

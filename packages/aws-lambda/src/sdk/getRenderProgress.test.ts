@@ -275,6 +275,62 @@ describe("getRenderProgress", () => {
     expect(progress.costs.breakdown.lambdaUsd).toBeCloseTo(0.001, 4);
   });
 
+  it("prices the plan and chunk invocations at the video function's architecture", async () => {
+    const sfn = new FakeSFN();
+    sfn.historyPages = [
+      [
+        stateEntered("Plan"),
+        taskSucceeded({ Action: "plan", TotalFrames: 30, DurationMs: 100_000 }),
+        stateEntered("RenderChunk"),
+        taskSucceeded({ Action: "renderChunk", FramesEncoded: 30, DurationMs: 4_000 }),
+        stateEntered("Assemble"),
+        taskSucceeded({ Action: "assemble", DurationMs: 2_000 }),
+      ],
+    ];
+    const progress = await getRenderProgress({
+      executionArn: "arn",
+      defaultMemorySizeMb: 10_240,
+      videoArchitecture: "arm64",
+      sfn: sfn as unknown as SFNClient,
+    });
+    const billed = (ms: number) => ({
+      billedDurationMs: ms,
+      memorySizeMb: 10_240,
+      estimated: false,
+    });
+    const arm64 = (ms: number) => ({ ...billed(ms), architecture: "arm64" as const });
+    const expected = [arm64(100_000), arm64(4_000), billed(2_000)];
+    expect(progress.costs.breakdown.lambdaUsd).toBe(
+      computeRenderCost(expected, 0).breakdown.lambdaUsd,
+    );
+  });
+
+  it("bills each worker check at its duration, memory size and architecture", async () => {
+    const sfn = new FakeSFN();
+    sfn.historyPages = [
+      [
+        stateEntered("WarmRender"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 30_000 }),
+        stateEntered("CheckVideoWorker"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 50_000 }),
+      ],
+    ];
+    const progress = await getRenderProgress({
+      executionArn: "arn",
+      defaultMemorySizeMb: 4_096,
+      videoArchitecture: "arm64",
+      sfn: sfn as unknown as SFNClient,
+    });
+    const billed = { memorySizeMb: 4_096, estimated: false };
+    const expected = [
+      { ...billed, billedDurationMs: 30_000 },
+      { ...billed, billedDurationMs: 50_000, architecture: "arm64" as const },
+    ];
+    expect(progress.costs.breakdown.lambdaUsd).toBe(
+      computeRenderCost(expected, 0).breakdown.lambdaUsd,
+    );
+  });
+
   it("captures Lambda failures with the enclosing state name", async () => {
     const sfn = new FakeSFN();
     const failed: HistoryEvent = {
@@ -333,8 +389,15 @@ describe("getRenderProgress", () => {
     const mapRunArn = "arn:aws:states:us-east-2:0:mapRun:hf-render/RenderChunksV2:run";
     const CHUNKS = 225;
 
-    function parentUntilMapRun(totalFrames: number): HistoryEvent[] {
+    function parentUntilMapRun(totalFrames: number, workerVersion?: number): HistoryEvent[] {
       return [
+        ...(workerVersion === undefined
+          ? []
+          : [
+              stateEntered("CheckVideoWorker"),
+              taskScheduled(),
+              taskSucceeded({ Action: "warm", ChunkRecordVersion: workerVersion }),
+            ]),
         stateEntered("PlanV2"),
         taskScheduled(),
         taskSucceeded({ TotalFrames: totalFrames, DurationMs: 1000 }),
@@ -358,9 +421,9 @@ describe("getRenderProgress", () => {
     }
 
     // Children with real histories, so a per-child reader would find (and pay for) all of them.
-    function fakeWithChildren(statuses: string[]): FakeSFN {
+    function fakeWithChildren(statuses: string[], workerVersion?: number): FakeSFN {
       const sfn = new FakeSFN();
-      sfn.historyPages = [parentUntilMapRun(3600)];
+      sfn.historyPages = [parentUntilMapRun(3600, workerVersion)];
       sfn.mapRunChildren[mapRunArn] = Object.fromEntries(
         statuses.map((status, i) => [
           `child-${i}`,
@@ -451,6 +514,95 @@ describe("getRenderProgress", () => {
       expect(p.costs.breakdown.lambdaUsd).toBe(computeRenderCost(billed, 0).breakdown.lambdaUsd);
     });
 
+    it("prices each chunk's version check and record only for records at the version that has them", async () => {
+      const exited = async (chunks: unknown[]) => {
+        const sfn = new FakeSFN();
+        sfn.historyPages = [
+          [
+            ...parentUntilMapRun(3600),
+            {
+              type: "MapStateExited",
+              id: 1,
+              timestamp: new Date(),
+              stateExitedEventDetails: {
+                name: "RenderChunksV2",
+                output: JSON.stringify({ Chunks: chunks }),
+              },
+            } as HistoryEvent,
+          ],
+        ];
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      const chunks = (length: number, version?: number) =>
+        Array.from({ length }, () => ({
+          FramesEncoded: 16,
+          DurationMs: 4000,
+          ...(version === undefined ? {} : { ChunkRecordVersion: version }),
+        }));
+      const states = (n: number) => computeRenderCost([], n).breakdown.stepFunctionsUsd;
+      const empty = await exited([]);
+      expect((await exited(chunks(CHUNKS, 2))) - empty).toBeCloseTo(states(3 * CHUNKS), 3);
+      expect((await exited(chunks(256))) - empty).toBeCloseTo(states(256), 3);
+
+      const running = async (succeeded: number, workerVersion?: number) => {
+        const sfn = fakeWithChildren([], workerVersion);
+        sfn.mapRunCounts[mapRunArn] = {
+          total: CHUNKS,
+          pending: 0,
+          succeeded,
+          running: CHUNKS - succeeded,
+        };
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      expect((await running(200, 2)) - (await running(0, 2))).toBeCloseTo(states(2 * 200), 3);
+      expect((await running(200)) - (await running(0))).toBeCloseTo(0, 3);
+    });
+
+    it("prices the plan and chunks at the arm64 rate when an arm64 video function runs them", async () => {
+      const sfn = new FakeSFN();
+      const chunks = Array.from({ length: CHUNKS }, (_, i) => ({
+        ChunkIndex: i,
+        FramesEncoded: 16,
+        DurationMs: 4000,
+      }));
+      sfn.historyPages = [
+        [
+          ...parentUntilMapRun(3600),
+          {
+            type: "MapStateExited",
+            id: 1,
+            timestamp: new Date(),
+            stateExitedEventDetails: {
+              name: "RenderChunksV2",
+              output: JSON.stringify({ Chunks: chunks }),
+            },
+          } as HistoryEvent,
+        ],
+      ];
+      const p = await getRenderProgress({
+        executionArn: "arn:x",
+        videoArchitecture: "arm64",
+        sfn: sfn as unknown as SFNClient,
+      });
+      const plan = { billedDurationMs: 1000, memorySizeMb: 10240, estimated: false };
+      const chunk = { billedDurationMs: 4000, memorySizeMb: 10240, estimated: false };
+      const onArm = (inv: typeof plan) => ({ ...inv, architecture: "arm64" as const });
+      const arm64 = [onArm(plan), ...chunks.map(() => onArm(chunk))];
+      const allX86 = [plan, ...chunks.map(() => chunk)];
+      expect(p.costs.breakdown.lambdaUsd).toBe(computeRenderCost(arm64, 0).breakdown.lambdaUsd);
+      expect(p.costs.breakdown.lambdaUsd).toBeLessThan(
+        computeRenderCost(allX86, 0).breakdown.lambdaUsd,
+      );
+    });
+
     it("surfaces a failed chunk's own error, reading only failed children", async () => {
       const statuses = Array.from({ length: CHUNKS }, (_, i) =>
         i === 7 ? "FAILED" : i < 100 ? "SUCCEEDED" : "ABORTED",
@@ -465,6 +617,71 @@ describe("getRenderProgress", () => {
         { state: "RenderChunkV2", error: "PLAN_HASH_MISMATCH", cause: "chunk 7 hash drift" },
       ]);
       expect(sfn.calls).toHaveLength(5);
+    });
+
+    it("prices a billed chunk that then fails the record version check", async () => {
+      const sfn = new FakeSFN();
+      sfn.historyPages = [parentUntilMapRun(3600)];
+      sfn.mapRunCounts[mapRunArn] = { total: 2, succeeded: 1, failed: 1 };
+      sfn.mapRunChildren[mapRunArn] = {
+        "child-0": {
+          status: "FAILED",
+          history: [
+            stateEntered("RenderChunkV2"),
+            taskScheduled(),
+            taskSucceeded({ FramesEncoded: 16, DurationMs: 5_000 }),
+            {
+              type: "ChoiceStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkRecordCurrent" },
+            } as HistoryEvent,
+            {
+              type: "FailStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkWorkerOutdated" },
+            } as HistoryEvent,
+            {
+              type: "ExecutionFailed",
+              id: 1,
+              timestamp: new Date(),
+              executionFailedEventDetails: {
+                error: "VIDEO_WORKER_OUTDATED",
+                cause: "chunk record version is stale",
+              },
+            } as HistoryEvent,
+          ],
+        },
+      };
+      const p = await getRenderProgress({
+        executionArn: "arn:x",
+        videoArchitecture: "arm64",
+        sfn: sfn as unknown as SFNClient,
+      });
+      expect(p.errors).toEqual([
+        {
+          state: "<execution>",
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: "chunk record version is stale",
+        },
+      ]);
+      expect(p.framesRendered).toBe(1800);
+      expect(p.lambdasInvoked).toBe(3);
+      const onArm = (billedDurationMs: number) => ({
+        billedDurationMs,
+        memorySizeMb: 10240,
+        estimated: false,
+        architecture: "arm64" as const,
+      });
+      expect(p.costs.breakdown.lambdaUsd).toBe(
+        computeRenderCost([onArm(1000), onArm(5_000)], 0).breakdown.lambdaUsd,
+      );
+      // Plan + Map entries, one estimated entry per started chunk, then the
+      // failed child's Choice and Fail entries past its first entry.
+      expect(p.costs.breakdown.stepFunctionsUsd).toBe(
+        computeRenderCost([], 6).breakdown.stepFunctionsUsd,
+      );
     });
   });
 

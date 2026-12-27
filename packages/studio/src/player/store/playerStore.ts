@@ -6,6 +6,8 @@ import type { BeatEditState } from "../../utils/beatEditing";
 import type { ClipManifestClip } from "../lib/playbackTypes";
 import {
   readStudioUiPreferences,
+  isAudibleVolume,
+  keepVolume,
   writeStudioUiPreferences,
   type TimelineTimeDisplayMode,
 } from "../../utils/studioUiPreferences";
@@ -16,9 +18,11 @@ import {
   type AutomationSelectionSlice,
 } from "./automationSelectionSlice";
 import { createEditingModeSlice, type EditingModeSlice } from "./editingModeSlice";
+import { createPreviewQualitySlice, type PreviewQualitySlice } from "./previewQualitySlice";
 import { createTimelineFocusRequest, type TimelineFocusRequest } from "./timelineFocusState";
 import { createThumbnailSlice, type ThumbnailSlice } from "./thumbnailSlice";
 import { createPlaybackReadinessSlice } from "./readinessSlice";
+export { canPlay } from "./readinessSlice";
 import { createRangeSelectionSlice, type RangeSelectionSlice } from "./rangeSelectionSlice";
 import { createTimelineResetState } from "./timelineResetState";
 import { patchElements, queueElementPatch } from "./elementPatchQueue";
@@ -62,6 +66,7 @@ type PlayerStoreSlices = KeyframeSlice &
   AutomationSelectionSlice &
   ThumbnailSlice &
   EditingModeSlice &
+  PreviewQualitySlice &
   ReturnType<typeof createPlaybackReadinessSlice> &
   RangeSelectionSlice;
 interface PlayerState extends PlayerStoreSlices {
@@ -96,12 +101,10 @@ interface PlayerState extends PlayerStoreSlices {
   inPoint: number | null;
   /** Work-area out-point (seconds). When set, loop ends here and E jumps here. */
   outPoint: number | null;
-
   activeTool: TimelineTool;
   setActiveTool: (tool: TimelineTool) => void;
   selectLeftward: () => void;
   selectRightward: () => void;
-
   /** Tween-relative percentage of the last-clicked keyframe diamond. Operations
    *  (drag, resize, rotate) target this instead of recomputing from playhead. */
   activeKeyframePct: number | null;
@@ -276,7 +279,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   elements: [],
   selectedElementId: null,
   playbackRate: readStudioUiPreferences().playbackRate ?? 1,
-  audioMuted: readStudioUiPreferences().audioMuted ?? false,
+  audioMuted: false,
   audioVolume: readStudioUiPreferences().audioVolume ?? 1,
   loopEnabled: false,
   zoomMode: "fit",
@@ -301,6 +304,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   ...createAutomationSelectionSlice(set),
   ...createEditingModeSlice(set),
+  ...createPreviewQualitySlice(set, get),
   ...createRangeSelectionSlice(),
   ...createPlaybackReadinessSlice(set),
 
@@ -417,22 +421,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setSubCompositionHostState: (state) => set({ subCompositionHostState: state }),
 
   setIsPlaying: (playing) => {
-    if (get().isPlaying === playing) return;
-    set({ isPlaying: playing });
+    if (get().isPlaying === playing && !get().playWhenReady) return;
+    set({ isPlaying: playing, playWhenReady: false });
   },
   setPlaybackRate: (rate) => {
     writeStudioUiPreferences({ playbackRate: rate });
     set({ playbackRate: rate });
   },
-  setAudioMuted: (muted) => {
-    writeStudioUiPreferences({ audioMuted: muted });
-    set({ audioMuted: muted });
-  },
-  setAudioVolume: (volume) => {
-    const nextVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
-    writeStudioUiPreferences({ audioVolume: nextVolume });
-    set({ audioVolume: nextVolume });
-  },
+  setAudioMuted: (muted) => set({ audioMuted: muted }),
+  setAudioVolume: (volume) => set({ audioVolume: keepVolume(volume) }),
   setLoopEnabled: (enabled) => set({ loopEnabled: enabled }),
   setZoomMode: (mode) => set({ zoomMode: mode }),
   clearSelectedElementIds: () => set({ selectedElementIds: new Set() }),
@@ -552,7 +549,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (queueElementPatch(elementId, updates)) return;
     set((state) => ({ elements: patchElements(state.elements, new Map([[elementId, updates]])) }));
   },
-  // UI preferences intentionally survive reset. So do timelineSessionEpoch and
+  // Saved UI preferences survive reset. So do timelineSessionEpoch and
   // focusedEaseRequestNonce: the epoch advances only when project identity
   // changes, while a monotonic nonce prevents collisions with stale consumers.
   beginTimelineSession: (projectId) =>
@@ -560,6 +557,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (state.timelineProjectId === projectId) return state;
       return {
         ...createTimelineResetState(),
+        audioMuted: false,
+        audioVolume: isAudibleVolume(state.audioVolume)
+          ? state.audioVolume
+          : (readStudioUiPreferences().audioVolume ?? 1),
         timelineSessionEpoch: state.timelineSessionEpoch + 1,
         timelineProjectId: projectId,
       };

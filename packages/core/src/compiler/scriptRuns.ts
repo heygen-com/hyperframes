@@ -46,6 +46,8 @@ const AFTER_FONTS_MODULE_TYPE = `${AFTER_FONTS_SCRIPT_TYPE}+module`;
 export const AFTER_FONTS_SCRIPTS = `script[type="${AFTER_FONTS_SCRIPT_TYPE}"], script[type="${AFTER_FONTS_MODULE_TYPE}"]`;
 
 export const AFTER_FONTS_CLAIM = "__hfAfterFontsClaimed";
+export const AFTER_MODULES_EVENT = "hf-after-fonts-modules";
+export const AFTER_MODULES_SCRIPT = `document.dispatchEvent(new Event("${AFTER_MODULES_EVENT}"))`;
 export const INLINED_FILE_ATTR = "data-hf-inlined-src";
 export const COMPOSITION_SOURCE_URL = "hyperframes-composition://body";
 
@@ -120,7 +122,11 @@ export function cssStyleMergeKey(el: Element): string | undefined {
   return JSON.stringify([media === "all" ? "" : media, el.getAttribute("title") ?? ""]);
 }
 
-export const UNCONDITIONAL_CSS_KEY = JSON.stringify(["", ""]);
+const UNCONDITIONAL_CSS_KEY = JSON.stringify(["", ""]);
+
+export function isAlwaysAppliedStyle(el: Element): boolean {
+  return cssStyleMergeKey(el) === UNCONDITIONAL_CSS_KEY && !el.closest("template, noscript, svg");
+}
 
 /** A link's identity and condition; fetch attributes (crossorigin, integrity, referrerpolicy) are not compared. */
 function linkDedupeKey(el: Element): string {

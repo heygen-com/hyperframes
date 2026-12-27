@@ -6,21 +6,24 @@ import {
   BROWSER_GPU_NOT_SOFTWARE,
   compositionRequiresWebGpu,
   type CaptureOptions,
-  createFrameLookupTable,
   createVideoFrameInjector,
   type EngineConfig,
   type ExtractedFrames,
-  extractVideoFramesRange,
-  type FrameRange,
   type FrameLookupTable,
+  mediaIdPathSegment,
   type ShownBox,
+  type SourceEtag,
+  type StaticDedupMemo,
+  withSourceEtags,
+  shownFile,
 } from "@hyperframes/engine";
 import { resolveVideoCaptureBeyondViewport } from "../render/captureBeyondViewport.js";
 import { resolveCaptureJpegQuality } from "../render/captureImageFormat.js";
 import type { LockedRenderConfig } from "../render/stages/freezePlan.js";
-import { resolveRenderFpsConfig } from "../fileServer.js";
+import { extractDeferredFrames, shownDeferredFrameIndexes } from "../render/deferredVideoFrames.js";
 import { defaultLogger } from "../../logger.js";
 import type { PlanV2RemoteSources } from "./planV2.js";
+import { planProjectPath, withPlanFile } from "./planV2Errors.js";
 import { type DistributedFormat, INVALID_VIDEO_METADATA, type PlanVideosJson } from "./shared.js";
 
 /** Distinct codes so adapters route retries per cause: a missing artifact may heal, a hash mismatch never. */
@@ -45,22 +48,27 @@ export type RenderChunkValidationCode =
 /** A malformed planDir or a worker that does not match the plan's fingerprint; adapters key retries off `code`. */
 export class RenderChunkValidationError extends Error {
   readonly code: RenderChunkValidationCode;
-  constructor(code: RenderChunkValidationCode, message: string) {
+  constructor(code: RenderChunkValidationCode, message: string, planFile?: string) {
     super(message);
     this.name = "RenderChunkValidationError";
     this.code = code;
+    withPlanFile(this, planFile);
   }
 }
+
+export const chunkFrameInjectorDependencies = { createVideoFrameInjector };
 
 /** One injector per browser session: a hook reused on a fresh page can skip its first injection. */
 export function createChunkVideoFrameInjectorFactory(
   frameLookup: FrameLookupTable | Promise<FrameLookupTable> | null,
+  options?: Parameters<typeof createVideoFrameInjector>[1],
 ): () => BeforeCaptureHook | null {
-  if (!(frameLookup instanceof Promise)) return () => createVideoFrameInjector(frameLookup);
+  if (!(frameLookup instanceof Promise))
+    return () => chunkFrameInjectorDependencies.createVideoFrameInjector(frameLookup, options);
   return () => {
     let hook: BeforeCaptureHook | null | undefined;
     return async (page, time, heldVideoTime) => {
-      hook ??= createVideoFrameInjector(await frameLookup);
+      hook ??= chunkFrameInjectorDependencies.createVideoFrameInjector(await frameLookup, options);
       await hook?.(page, time, heldVideoTime);
     };
   };
@@ -84,7 +92,7 @@ export function rebuildExtractedFramesFromPlanDir(
 ): ExtractedFrames[] {
   const result: ExtractedFrames[] = [];
   for (const v of videos) {
-    const outputDir = join(planDir, "video-frames", v.videoId);
+    const outputDir = join(planDir, "video-frames", mediaIdPathSegment(v.videoId));
     if (!existsSync(outputDir)) {
       throw new Error(
         `[renderChunk] planDir missing extracted video frames for ${JSON.stringify(v.videoId)}: ` +
@@ -126,14 +134,24 @@ export function rebuildExtractedFramesFromPlanDir(
   return result;
 }
 
-function contiguousRuns(sortedIndexes: readonly number[]): FrameRange[] {
-  const runs: FrameRange[] = [];
-  for (const index of sortedIndexes) {
-    const last = runs[runs.length - 1];
-    if (last && last.firstFrame + last.frames === index) last.frames++;
-    else runs.push({ firstFrame: index, frames: 1 });
+const MAX_CHUNK_STATIC_DEDUP_MEMOS = 16;
+const chunkStaticDedupMemos = new Map<string, StaticDedupMemo>();
+
+/** Returns the shared static-dedup memo for a frozen plan hash, bounded as an LRU. */
+export function getChunkStaticDedupMemo(planHash: string): StaticDedupMemo {
+  const existing = chunkStaticDedupMemos.get(planHash);
+  if (existing) {
+    chunkStaticDedupMemos.delete(planHash);
+    chunkStaticDedupMemos.set(planHash, existing);
+    return existing;
   }
-  return runs;
+  const memo: StaticDedupMemo = {};
+  chunkStaticDedupMemos.set(planHash, memo);
+  if (chunkStaticDedupMemos.size > MAX_CHUNK_STATIC_DEDUP_MEMOS) {
+    const oldest = chunkStaticDedupMemos.keys().next().value;
+    if (oldest !== undefined) chunkStaticDedupMemos.delete(oldest);
+  }
+  return memo;
 }
 
 /** Capture options a chunk session uses; the planner measures frame cost with the same ones. */
@@ -151,6 +169,9 @@ export function buildChunkCaptureOptions(input: {
   >;
   videoCount: number;
   html: string;
+  compositionHash?: string;
+  staticDedupMemo?: StaticDedupMemo;
+  staticDedupFrameRange?: { start: number; end: number };
   skipReadinessVideoIds?: string[];
   videoMetadataHints?: CaptureOptions["videoMetadataHints"];
 }): CaptureOptions {
@@ -166,45 +187,41 @@ export function buildChunkCaptureOptions(input: {
     // The controller's snapshot, so the first capture sees the in-process renderer's `__hfVariables`.
     variables: encoder.variables,
     subTimelineWaitMemo: {},
+    ...(input.compositionHash !== undefined ? { compositionHash: input.compositionHash } : {}),
+    ...(input.staticDedupMemo !== undefined ? { staticDedupMemo: input.staticDedupMemo } : {}),
+    ...(input.staticDedupFrameRange !== undefined
+      ? { staticDedupFrameRange: input.staticDedupFrameRange }
+      : {}),
     skipReadinessVideoIds: input.skipReadinessVideoIds,
     videoMetadataHints: input.videoMetadataHints,
     ...(videoCaptureBeyondViewport !== undefined
       ? { captureBeyondViewport: videoCaptureBeyondViewport }
       : {}),
-    pageMotionBlur: encoder.pageMotionBlur ?? "distributed-render",
+    pageMotionBlur: encoder.pageMotionBlur,
     // A fixed warmup count keeps `beginFrameTimeTicks` host-independent.
     lockWarmupTicks: true,
     requiresWebGpu: compositionRequiresWebGpu(input.html),
   };
 }
 
-/** Extracts the given frames of deferred videos under the names a full extraction gives them. */
-export function shownDeferredFrameIndexes(
+function planExtractedFrames(planVideos: PlanVideosJson): ExtractedFrames[] {
+  return planVideos.extracted.map((video) => ({
+    ...video,
+    outputDir: "",
+    framePaths: new Map<number, string>(),
+  }));
+}
+
+export function shownPlanFrameIndexes(
   planVideos: PlanVideosJson,
   frames: Iterable<number>,
   fps: { num: number; den: number },
 ): Map<string, Set<number>> {
-  const shown = new Map<string, Set<number>>();
-  const deferred = planVideos.extracted.filter((video) => video.deferredRange);
-  if (deferred.length === 0) return shown;
-  const table = createFrameLookupTable(
-    planVideos.videos,
-    deferred.map((video) => ({
-      ...video,
-      outputDir: "",
-      framePaths: new Map(Array.from({ length: video.totalFrames }, (_, i) => [i, String(i)])),
-    })),
-    resolveRenderFpsConfig(fps).value,
+  return shownDeferredFrameIndexes(
+    { videos: planVideos.videos, extracted: planExtractedFrames(planVideos) },
+    frames,
+    fps,
   );
-  for (const frame of frames) {
-    const globalTime = (frame * fps.den) / fps.num;
-    for (const [videoId, payload] of table.getActiveFramePayloads(globalTime)) {
-      const indexes = shown.get(videoId) ?? new Set<number>();
-      indexes.add(payload.frameIndex);
-      shown.set(videoId, indexes);
-    }
-  }
-  return shown;
 }
 
 export async function extractDeferredVideoFramesForChunk(input: {
@@ -216,64 +233,66 @@ export async function extractDeferredVideoFramesForChunk(input: {
   cfg: Pick<EngineConfig, "ffmpegProcessTimeout">;
   remoteSources?: PlanV2RemoteSources;
   shownBoxes?: ReadonlyMap<string, ShownBox>;
+  onProgress?: () => void;
+  signal?: AbortSignal;
 }): Promise<ExtractedFrames[]> {
   const deferred = input.planVideos.extracted.filter((video) => video.deferredRange);
-  const remoteSources = input.remoteSources ?? {};
-  for (const path of Object.keys(remoteSources)) {
+  const remoteSources = new Map(
+    Object.entries(input.remoteSources ?? {}).map(
+      ([path, source]): [string, { url: string; etag?: string }] => [
+        path,
+        typeof source === "string" ? { url: source } : source,
+      ],
+    ),
+  );
+  const etags: SourceEtag[] = [];
+  for (const [path, { url, etag }] of remoteSources) {
     if (!deferred.some((video) => video.deferredRange!.sourcePath === path)) {
       throw new RenderChunkValidationError(
         MISSING_PLAN_ARTIFACT,
-        `[renderChunk] ${path} is read by URL but no deferred video uses it`,
+        `[renderChunk] ${shownFile(path)} is read by URL but no deferred video uses it`,
+        path,
       );
     }
     // The query carries the URL's signature; keep it out of logs.
     defaultLogger.info("[renderChunk] reading video by URL", {
-      path,
-      url: remoteSources[path]!.split("?")[0],
+      path: shownFile(path),
+      url: shownFile(url.split("?")[0]!),
     });
+    if (etag !== undefined) etags.push({ url, etag, path: planProjectPath(path) });
   }
-  if (deferred.length === 0) return [];
-  const shown = shownDeferredFrameIndexes(input.planVideos, input.frames, input.fps);
-  return Promise.all(
-    deferred.map(async (video) => {
-      const outputDir = join(input.outputRoot, video.videoId);
-      const indexes = [...(shown.get(video.videoId) ?? [])].sort((a, b) => a - b);
-      if (indexes.length === 0) {
-        return { ...video, outputDir, framePaths: new Map<number, string>(), ownedByLookup: false };
-      }
-      const range = video.deferredRange!;
-      const remoteUrl = remoteSources[range.sourcePath];
-      const sourcePath = remoteUrl ?? join(input.planDir, ...range.sourcePath.split("/"));
-      if (remoteUrl === undefined && !existsSync(sourcePath)) {
-        throw new RenderChunkValidationError(
-          MISSING_PLAN_ARTIFACT,
-          `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${range.sourcePath}`,
-        );
-      }
-      const extracted = await extractVideoFramesRange(
-        sourcePath,
-        video.videoId,
-        range.startTime,
-        range.durationSeconds,
-        {
-          fps: input.fps,
-          outputDir: input.outputRoot,
-          format: range.format,
-          frameRanges: contiguousRuns(indexes),
-          shownBox: input.shownBoxes?.get(video.videoId),
-        },
-        undefined,
-        input.cfg,
-      );
-      const missing = indexes.find((index) => !extracted.framePaths.has(index));
-      if (missing !== undefined) {
-        throw new RenderChunkValidationError(
+  const planned = new Map(input.planVideos.extracted.map((video) => [video.videoId, video]));
+  return withSourceEtags(etags, () =>
+    extractDeferredFrames({
+      videos: input.planVideos.videos,
+      extracted: planExtractedFrames(input.planVideos),
+      frames: input.frames,
+      fps: input.fps,
+      outputRoot: input.outputRoot,
+      cfg: input.cfg,
+      shownBoxes: input.shownBoxes,
+      ...(input.onProgress && { onProgress: input.onProgress }),
+      ...(input.signal && { signal: input.signal }),
+      sourceOf: (video) => {
+        const range = planned.get(video.videoId)!.deferredRange!;
+        const remoteUrl = remoteSources.get(range.sourcePath)?.url;
+        const sourcePath = remoteUrl ?? join(input.planDir, ...range.sourcePath.split("/"));
+        if (remoteUrl === undefined && !existsSync(sourcePath)) {
+          throw new RenderChunkValidationError(
+            MISSING_PLAN_ARTIFACT,
+            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${shownFile(range.sourcePath)}`,
+            range.sourcePath,
+          );
+        }
+        return sourcePath;
+      },
+      onMissingFrame: (video, index) =>
+        new RenderChunkValidationError(
           INVALID_VIDEO_METADATA,
-          `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${missing}; ` +
-            `the plan expected ${video.totalFrames} frames from ${range.sourcePath}.`,
-        );
-      }
-      return { ...video, outputDir, framePaths: extracted.framePaths, ownedByLookup: false };
+          `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
+            `the plan expected ${video.totalFrames} frames from ${shownFile(planned.get(video.videoId)!.deferredRange!.sourcePath)}.`,
+          planned.get(video.videoId)!.deferredRange!.sourcePath,
+        ),
     }),
   );
 }

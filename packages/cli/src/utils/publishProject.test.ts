@@ -1,8 +1,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import AdmZip from "adm-zip";
+import { parseHTML } from "linkedom";
 
 const authMocks = vi.hoisted(() => ({
   tryResolveCredential: vi.fn(),
@@ -16,7 +25,8 @@ const linkMocks = vi.hoisted(() => ({
   writeProjectLink: vi.fn(),
 }));
 
-vi.mock("./projectLink.js", () => ({
+vi.mock("./projectLink.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./projectLink.js")>()),
   writeProjectLink: linkMocks.writeProjectLink,
 }));
 
@@ -216,6 +226,117 @@ async function runAuthenticatedPublish(
 }
 
 describe("createPublishArchive", () => {
+  it.each([
+    { filename: "poster art.svg", reference: "poster%20art.svg" },
+    { filename: "封面.svg", reference: "%E5%B0%81%E9%9D%A2.svg" },
+    { filename: "100%.svg", reference: "100%.svg" },
+    { filename: "poster%20art.svg", reference: "poster%20art.svg" },
+    { filename: "poster#art.svg", reference: "poster%23art.svg" },
+    { filename: "poster#art.svg", reference: "poster#art.svg" },
+  ])("archives $filename referenced as $reference", ({ filename, reference }) => {
+    const projectDir = makeProjectDir();
+    const extDir = mkdtempSync(join(tmpdir(), "hf-ext-"));
+    try {
+      const entryPath = "compositions/scene.html";
+      const htmlDir = join(projectDir, dirname(entryPath));
+      mkdirSync(htmlDir, { recursive: true });
+      stageExternalAsset(extDir, htmlDir, filename, "POSTER_DATA");
+      if (reference !== filename) {
+        stageExternalAsset(extDir, htmlDir, reference, "LITERAL_DECOY");
+      }
+      const assetPath = relative(htmlDir, join(extDir, reference)).replaceAll("\\", "/");
+      const html = `<html><body><img src="${assetPath}"><video src="../clip.mp4" poster="${assetPath}"></video></body></html>`;
+      writeFileSync(join(projectDir, "index.html"), "<html></html>");
+      writeFileSync(join(projectDir, entryPath), html);
+      writeFileSync(join(projectDir, "clip.mp4"), "MP4_DATA");
+
+      const archive = createPublishArchive(projectDir);
+      const zip = new AdmZip(archive.buffer);
+      const { document } = parseHTML(zip.readAsText(entryPath));
+      const src = document.querySelector("img")?.getAttribute("src");
+      if (!src) throw new Error("Archived image has no src");
+      expect(document.querySelector("video")?.getAttribute("poster")).toBe(src);
+      const url = new URL(src, `https://archive.example/${entryPath}`);
+      expect(url.hash).toBe("");
+      expect(url.search).toBe("");
+      const archivedPath = decodeURIComponent(url.pathname.slice(1));
+      expect(archivedPath).toMatch(/^_ext\//);
+      expect(posix.basename(archivedPath)).toBe(filename);
+      expect(zip.readFile(archivedPath)).toEqual(Buffer.from("POSTER_DATA"));
+      expect(archive.fileCount).toBe(4);
+      expect(readFileSync(join(projectDir, entryPath), "utf-8")).toBe(html);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["index.html", "compositions/scene.html"])(
+    "includes external video posters referenced from %s",
+    (entryPath) => {
+      const projectDir = makeProjectDir();
+      const extDir = mkdtempSync(join(tmpdir(), "hf-ext-"));
+      try {
+        const htmlDir = join(projectDir, dirname(entryPath));
+        mkdirSync(htmlDir, { recursive: true });
+        if (entryPath !== "index.html") {
+          writeFileSync(join(projectDir, "index.html"), "<html></html>");
+        }
+        const posterPath = stageExternalAsset(extDir, htmlDir, "poster.png", "PNG_DATA");
+        const videoPath = posix.relative(posix.dirname(entryPath), "clip.mp4");
+        const html = `<html><body><video src="${videoPath}" poster="${posterPath}"></video></body></html>`;
+        writeFileSync(join(projectDir, entryPath), html);
+        writeFileSync(join(projectDir, "clip.mp4"), "MP4_DATA");
+
+        const archive = createPublishArchive(projectDir);
+        const zip = new AdmZip(archive.buffer);
+        const posterEntries = zip
+          .getEntries()
+          .filter((entry) => entry.entryName.startsWith("_ext/") && entry.name === "poster.png");
+
+        expect(posterEntries).toHaveLength(1);
+        const archivedPoster = posterEntries[0]!;
+        expect(archivedPoster.getData()).toEqual(Buffer.from("PNG_DATA"));
+        expect(zip.readAsText(entryPath)).toContain(
+          `poster="${posix.relative(posix.dirname(entryPath), archivedPoster.entryName)}"`,
+        );
+        expect(zip.readAsText(entryPath)).toContain(`src="${videoPath}"`);
+        expect(archive.fileCount).toBe(entryPath === "index.html" ? 3 : 4);
+        expect(readFileSync(join(projectDir, entryPath), "utf-8")).toBe(html);
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+        rmSync(extDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("preserves internal, remote, and inline video posters", () => {
+    const projectDir = makeProjectDir();
+    try {
+      const posters = [
+        "poster.png",
+        "poster%20art.png",
+        "https://cdn.example.com/poster.png",
+        "https://cdn.example.com/poster%20art.png",
+        "data:image/png;base64,AA==",
+      ];
+      const html = `<html><body>${posters.map((poster) => `<video src="clip.mp4" poster="${poster}"></video>`).join("")}</body></html>`;
+      writeFileSync(join(projectDir, "index.html"), html);
+      writeFileSync(join(projectDir, "poster.png"), "PNG_DATA");
+      writeFileSync(join(projectDir, "poster art.png"), "ENCODED_PNG_DATA");
+      writeFileSync(join(projectDir, "clip.mp4"), "MP4_DATA");
+
+      const archive = createPublishArchive(projectDir);
+      const zip = new AdmZip(archive.buffer);
+
+      expect(archive.fileCount).toBe(4);
+      expect(zip.readAsText("index.html")).toBe(html);
+      expect(zip.getEntries().some((entry) => entry.entryName.startsWith("_ext/"))).toBe(false);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("packages the project and skips hidden files and node_modules", () => {
     const dir = makeProjectDir();
     try {
@@ -231,6 +352,34 @@ describe("createPublishArchive", () => {
 
       expect(archive.fileCount).toBe(2);
       expect(archive.buffer.byteLength).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the root's agent instruction files out of the upload", () => {
+    const dir = makeProjectDir();
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>", "utf-8");
+      writeFileSync(join(dir, "AGENTS.md"), "# agents", "utf-8");
+      writeFileSync(join(dir, "CLAUDE.md"), "# claude", "utf-8");
+      mkdirSync(join(dir, "notes"));
+      writeFileSync(join(dir, "notes", "CLAUDE.md"), "kept: not at the root", "utf-8");
+
+      const entries = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("index.html");
+      expect(entries).toContain("notes/CLAUDE.md");
+      expect(entries).not.toContain("AGENTS.md");
+      expect(entries).not.toContain("CLAUDE.md");
+
+      writeFileSync(join(dir, ".hyperframesignore"), "!/AGENTS.md\n", "utf-8");
+      const reIncluded = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(reIncluded).toContain("AGENTS.md");
+      expect(reIncluded).not.toContain("CLAUDE.md");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -344,12 +493,9 @@ describe("createPublishArchive", () => {
   });
 });
 
-describe("createPublishArchive (U6 cloud-render regression guard)", () => {
-  // `cloud/render.ts` (`maybeUploadProject`) calls `createPublishArchive`
-  // directly and must never see baked proxies (R2): this pins that
-  // `createPublishArchive` is exactly the thin composition of
-  // `buildPublishFileMap` + `zipPublishFileMap` with no baking hook, and that
-  // a local video asset's original bytes/HTML pass through unmodified.
+describe("createPublishArchive without proxies", () => {
+  // Proxies are baked by `publish.ts` alone: a project with no location metadata zips here to the
+  // same bytes as through `zipPublishFileMap`, which `cloud render` uses.
   it("zips the same files to the same bytes across a two-second boundary", () => {
     // The flake this pins: adm-zip stamps each entry with `new Date()` as it is
     // constructed, and a ZIP timestamp resolves to two seconds — so two runs
@@ -377,7 +523,7 @@ describe("createPublishArchive (U6 cloud-render regression guard)", () => {
     }
   });
 
-  it("keeps a source video byte-identical and excludes proxies from the cloud-render archive", () => {
+  it("keeps a source video byte-identical and excludes proxies", () => {
     const dir = makeProjectDir();
     try {
       writeFileSync(
@@ -618,6 +764,7 @@ beforeEach(() => {
   linkMocks.writeProjectLink.mockReset();
   vi.stubEnv("HYPERFRAMES_PUBLISHED_PROJECTS_API_URL", "");
   vi.stubEnv("HEYGEN_API_URL", "");
+  vi.stubEnv("HYPERFRAMES_ENV", "prod");
 });
 
 afterEach(() => {
@@ -630,6 +777,38 @@ const signedStagedS3Url =
   "https://s3.example.com/upload?X-Amz-SignedHeaders=content-length;content-type;host;x-amz-server-side-encryption";
 
 describe("publishProjectArchive", () => {
+  // fails without the fix: with no archive passed in, files from outside the project were uploaded unasked.
+  it("leaves files from outside the project out of an archive it builds itself", async () => {
+    const dir = makeProjectDir();
+    const outside = mkdtempSync(join(tmpdir(), "hf-outside-"));
+    const fetchMock = directFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      writeFileSync(join(outside, "logo.png"), "png", "utf-8");
+      writeFileSync(join(dir, "index.html"), `<img src="${join(outside, "logo.png")}">`, "utf-8");
+      writeFileSync(join(dir, "styles.css"), "body {}", "utf-8");
+
+      await publishProjectArchive(dir);
+
+      const file = (fetchMock.mock.calls[1]![1].body as FormData).get("file") as File;
+      const entries = new AdmZip(Buffer.from(await file.arrayBuffer()))
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("styles.css");
+      expect(entries.filter((name) => name.includes("logo.png"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the publish service from the environment under HYPERFRAMES_ENV=dev", () => {
+    vi.stubEnv("HYPERFRAMES_ENV", "dev");
+    expect(getPublishApiBaseUrl()).toBe("https://api2.heygen.com");
+    vi.stubEnv("HEYGEN_API_URL", "https://api2.example.test");
+    expect(getPublishApiBaseUrl()).toBe("https://api2.example.test");
+  });
+
   it("uploads through the staged publish flow and returns the stable project URL", async () => {
     const dir = makeProjectDir();
     const fetchMock = stagedFetch(
@@ -1052,6 +1231,7 @@ describe("publishProjectArchive", () => {
       expect(linkMocks.writeProjectLink).toHaveBeenCalledWith(dir, {
         projectId: "hfp_stable",
         url: "https://hyperframes.dev/p/hfp_stable",
+        spaceId: "",
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1374,5 +1554,192 @@ describe("readStaged", () => {
     utimesSync(join(dir, "swap.bin"), 1, 1);
     renameSync(join(dir, "swap.bin"), join(dir, "clip.bin"));
     expect(() => readStaged(staged)).toThrow(/changed on disk/);
+  });
+});
+
+describe("createPublishArchive referenced dot-paths", () => {
+  const clip = ".hyperframes/prepared-assets/clip.mp4";
+
+  function projectWith(html: string, files: Record<string, string>): string {
+    const dir = makeProjectDir();
+    writeFileSync(join(dir, "index.html"), html, "utf-8");
+    for (const [name, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), body, "utf-8");
+    }
+    return dir;
+  }
+
+  const names = (dir: string) =>
+    new AdmZip(createPublishArchive(dir).buffer).getEntries().map((e) => e.entryName);
+
+  it("carries a referenced file under a dot-folder", () => {
+    const dir = projectWith(`<video src="${clip}"></video>`, { [clip]: "v" });
+    expect(names(dir)).toContain(clip);
+  });
+
+  it("fails before upload when a referenced file is missing", () => {
+    const dir = projectWith(`<video src="${clip}"></video>`, {});
+    expect(() => createPublishArchive(dir)).toThrow(clip);
+  });
+
+  it("does not fail on a missing href, source fallback, srcset candidate or CSS url", () => {
+    const dir = projectWith(
+      `<link rel="stylesheet" href="s.css"><a href="notes.html">n</a><video><source src="a.webm"><source src="a.mp4"></video>` +
+        `<img src="a.png" srcset="a.png 1x, a@2x.png 2x"><style>.a{background:url(gone.jpg)}</style>`,
+      { "a.mp4": "v", "a.png": "p", "s.css": ".a{background:url(gone.jpg)}" },
+    );
+    expect(() => createPublishArchive(dir)).not.toThrow();
+    expect(names(dir)).not.toContain("notes.html");
+  });
+
+  it("fails on a missing video, audio, img src or poster, naming the file", () => {
+    for (const tag of [
+      'video src="gone.mp4"',
+      'audio src="gone.mp3"',
+      'img src="gone.png"',
+      'video poster="gone.jpg"',
+    ]) {
+      const name = /"(gone\.[a-z0-9]+)"/.exec(tag)![1]!;
+      expect(() =>
+        createPublishArchive(projectWith(`<${tag}></${tag.split(" ")[0]}>`, {})),
+      ).toThrow(name);
+    }
+  });
+
+  it("carries a script and stylesheet the film loads from a vendored dist or node_modules folder", () => {
+    const katex = "assets/vendor/katex/dist/katex.min.js";
+    const css = "assets/vendor/katex/dist/katex.min.css";
+    const font = "assets/vendor/katex/dist/fonts/KaTeX_Main-Regular.woff2";
+    const gsap = "node_modules/gsap/dist/gsap.min.js";
+    const dir = projectWith(
+      `<link rel="stylesheet" href="${css}"><script src="${katex}"></script><script src="${gsap}"></script>`,
+      {
+        [katex]: "k",
+        [css]: "@font-face{font-family:K;src:url(fonts/KaTeX_Main-Regular.woff2)}",
+        [font]: "w",
+        [gsap]: "g",
+        "dist/unused.js": "u",
+        "node_modules/x/y.js": "y",
+      },
+    );
+    const shipped = names(dir);
+    expect(shipped).toEqual(expect.arrayContaining([katex, css, font, gsap]));
+    expect(shipped).not.toContain("dist/unused.js");
+    expect(shipped).not.toContain("node_modules/x/y.js");
+  });
+
+  it("says a referenced Git, env or key file is left out instead of dropping it silently", () => {
+    const dir = projectWith(
+      `<img src=".git/logo.png"><link href=".env"><img src="certs/site.pem">`,
+      {
+        ".git/logo.png": "p",
+        ".env": "SECRET=1",
+        "certs/site.pem": "k",
+      },
+    );
+    const leftOut: string[] = [];
+    const shipped = new AdmZip(createPublishArchive(dir, (warning) => leftOut.push(warning)).buffer)
+      .getEntries()
+      .map((e) => e.entryName);
+    expect(shipped).toEqual(["index.html"]);
+    for (const name of [".git/logo.png", ".env", "certs/site.pem"]) {
+      expect(leftOut.join("\n")).toContain(name);
+    }
+  });
+
+  it("leaves out an unreferenced .env", () => {
+    const dir = projectWith(`<video src="${clip}"></video>`, { [clip]: "v", ".env": "SECRET=1" });
+    expect(names(dir)).not.toContain(".env");
+  });
+
+  it("leaves out an env file or a tool record even when the markup names it", () => {
+    const dir = projectWith(
+      `<link href=".env"><img src=".env.local"><a href=".hyperframes/history-turn.json">h</a>`,
+      { ".env": "SECRET=1", ".env.local": "SECRET=1", ".hyperframes/history-turn.json": "{}" },
+    );
+    expect(names(dir)).toEqual(["index.html"]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a file name holding backslashes", () => {
+  // The default ".*" rule drops a "/../" key unless the project's ignore file re-includes dot names, as here.
+  it("never stages the file outside the project that the name spells, even when outside files are approved", () => {
+    const base = mkdtempSync(join(tmpdir(), "hf-backslash-"));
+    try {
+      const dir = join(base, "proj");
+      mkdirSync(join(dir, "a"), { recursive: true });
+      mkdirSync(join(base, "Documents"));
+      writeFileSync(join(base, "Documents", "notes.txt"), "SECRET-NOTES");
+      writeFileSync(join(dir, "a\\..\\..\\Documents\\notes.txt"), "planted");
+      writeFileSync(join(dir, "a", "b.txt"), "nested");
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      writeFileSync(join(dir, ".hyperframesignore"), "!.*\n");
+
+      for (const map of [
+        stagePublishFiles(dir, Infinity),
+        buildPublishFileMap(dir, undefined, () => true),
+      ]) {
+        expect([...map.keys()].sort()).toEqual(["a/b.txt", "index.html"]);
+        const zipped = new AdmZip(zipPublishFileMap(map as Map<string, Buffer>).buffer);
+        expect(zipped.getEntries().map((e) => e.getData().toString())).not.toContain(
+          "SECRET-NOTES",
+        );
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("archive keys for names written in either Unicode form", () => {
+  // "é" as one code point (composed) and as e + a combining accent (decomposed): macOS file pickers store the latter.
+  const composed = "assets/Photos et vidéos 1.mp4";
+  const decomposed = "assets/Photos et vidéos 1.mp4";
+
+  it("keys a file stored decomposed by the composed name a page uses, so the renderer finds it", () => {
+    const dir = makeProjectDir();
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, decomposed), "video");
+    writeFileSync(join(dir, "index.html"), `<video src="${composed}"></video>`);
+
+    const map = buildPublishFileMap(dir);
+
+    expect([...map.keys()].sort()).toEqual([composed, "index.html"]);
+    expect(map.get(composed)?.toString()).toBe("video");
+    const entries = new AdmZip(zipPublishFileMap(map).buffer).getEntries().map((e) => e.entryName);
+    expect(entries).toContain(composed);
+  });
+
+  it("rewrites a page and a stylesheet that name a decomposed file the way the disk lists it", () => {
+    const dir = makeProjectDir();
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, decomposed), "video");
+    writeFileSync(
+      join(dir, "assets/styles.css"),
+      `.a { background: url("${decomposed.slice(7)}"); }`,
+    );
+    writeFileSync(
+      join(dir, "index.html"),
+      `<video src="${decomposed}"></video><img src="${encodeURI(decomposed)}">`,
+    );
+
+    const map = buildPublishFileMap(dir);
+
+    expect([...map.keys()].sort()).toEqual([composed, "assets/styles.css", "index.html"]);
+    expect(map.get("index.html")?.toString()).toBe(
+      `<video src="${composed}"></video><img src="${encodeURI(composed)}">`,
+    );
+    expect(map.get("assets/styles.css")?.toString()).toContain(composed.slice(7));
+  });
+
+  it("refuses two files that differ only by Unicode form instead of letting one overwrite the other", () => {
+    const dir = makeProjectDir();
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, composed), "first");
+    writeFileSync(join(dir, decomposed), "second");
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+
+    expect(() => buildPublishFileMap(dir)).toThrow(/same name|differ only/i);
   });
 });

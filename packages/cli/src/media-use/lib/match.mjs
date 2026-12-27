@@ -17,13 +17,17 @@ const MATCH_STOPWORDS = new Set([
   "our",
 ]);
 
-// Split into lowercased word tokens of length >= 3, minus stopwords.
+// A run of Latin letters and digits, or a run of letters of another script ("sfx빗소리" is two words).
+const WORD_RE = /(?:[\p{Script=Latin}\p{N}]\p{M}*)+|(?:(?!\p{Script=Latin})\p{L}\p{M}*)+/gu;
+// Two characters already make a word in these scripts: 음악, 拍手.
+const SHORT_WORD_RE = /^[\p{Script=Hangul}\p{Script=Han}\p{scx=Hiragana}\p{scx=Katakana}]{2}$/u;
+
+// Lowercased word tokens of length >= 3 (2 in Korean, Japanese and Chinese), minus stopwords.
+// NFC, since macOS can hand back a file name with its letters decomposed.
 export function matchTokens(text) {
+  const words = String(text).normalize("NFC").toLowerCase().match(WORD_RE) ?? [];
   return new Set(
-    String(text)
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 3 && !MATCH_STOPWORDS.has(t)),
+    words.filter((t) => (t.length >= 3 || SHORT_WORD_RE.test(t)) && !MATCH_STOPWORDS.has(t)),
   );
 }
 
@@ -44,4 +48,21 @@ export function typesMatch(a, b) {
   if (a === b) return true;
   const visual = new Set(["icon", "image", "logo"]);
   return visual.has(a) && visual.has(b);
+}
+
+// How well a file found by its name fits `intent`: low confidence unless every word of the intent is in the
+// name and the file was not resolved for a different intent.
+export function nameMatch(intent, stem, resolvedFor) {
+  const wanted = matchTokens(intent);
+  const named = matchTokens(stem);
+  const shared = [...wanted].filter((token) => named.has(token));
+  const otherIntent =
+    typeof resolvedFor === "string" &&
+    [...matchTokens(resolvedFor)].join(" ") !== [...wanted].join(" ");
+  return {
+    matched_words: shared,
+    intent_words: wanted.size,
+    low_confidence: shared.length < wanted.size || otherIntent,
+    ...(otherIntent && { resolved_for: resolvedFor }),
+  };
 }

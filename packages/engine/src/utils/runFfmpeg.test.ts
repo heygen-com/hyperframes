@@ -177,9 +177,9 @@ describe("describeFfmpegFailure", () => {
     expect(message).toMatch(/^FFmpeg ended without an exit code \(abort\)\./);
   });
 
-  it("leads with the timeout when the deadline ended it", () => {
+  it("leads with the timeout when no progress ended it", () => {
     const message = describeFfmpegFailure(
-      { exitCode: null, signal: "SIGTERM", stderr, terminationReason: "deadline" },
+      { exitCode: null, signal: "SIGTERM", stderr, terminationReason: "inactivity" },
       1000,
     );
     expect(message).toMatch(/^FFmpeg timed out after 1000 ms/);
@@ -245,14 +245,18 @@ describe("ffmpegStatsReader", () => {
   });
 });
 
-describe("a run with a stall timeout", () => {
+describe("a run's timeout", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.doUnmock("child_process");
+    vi.doUnmock("node:fs/promises");
     vi.resetModules();
   });
 
-  it("outlives the timeout while frames advance, and stops once they do not", async () => {
+  type Stat = (path: string) => Promise<{ mtimeMs: number }>;
+  const noFile: Stat = () => Promise.reject(new Error("ENOENT"));
+
+  async function fakeFfmpeg(stat = noFile) {
     vi.useFakeTimers();
     const proc = Object.assign(new EventEmitter(), {
       stderr: new EventEmitter(),
@@ -260,9 +264,43 @@ describe("a run with a stall timeout", () => {
     });
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn: () => proc }));
+    vi.doMock("node:fs/promises", async (original) => ({ ...(await original<object>()), stat }));
     const { runFfmpeg } = await import("./runFfmpeg.js");
+    return { proc, runFfmpeg };
+  }
 
-    const run = runFfmpeg(["-i", "in.mp4", "out-%05d.png"], { stallTimeout: 2_000 });
+  it("lets an audio run whose output time advances outlive it", async () => {
+    const { proc, runFfmpeg } = await fakeFfmpeg();
+
+    const run = runFfmpeg(["-i", "in.wav", "out.m4a"], { timeout: 300_000 });
+    // Nine minutes of an audio run, which prints no frame count, one progress line every 100 s.
+    for (let minute = 1; minute <= 9; minute += 1) {
+      await vi.advanceTimersByTimeAsync(100_000);
+      proc.stderr.emit("data", Buffer.from(`size=  ${minute}00KiB time=00:0${minute}:00.00\r`));
+    }
+    expect(proc.kill).not.toHaveBeenCalled();
+    proc.emit("close", 0, null);
+
+    await expect(run).resolves.toMatchObject({ success: true, terminationReason: "exit" });
+  });
+
+  it("stops a run that prints no progress at the timeout and says it timed out", async () => {
+    const { proc, runFfmpeg } = await fakeFfmpeg();
+
+    const run = runFfmpeg(["-i", "pipe:0", "out.wav"]);
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(proc.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    const result = await run;
+    expect(describeFfmpegFailure(result, 300_000)).toMatch(/^FFmpeg timed out after 300000 ms/);
+  });
+
+  it("outlives the timeout while frames advance, and stops once they do not", async () => {
+    const { proc, runFfmpeg } = await fakeFfmpeg();
+
+    const run = runFfmpeg(["-i", "in.mp4", "out-%05d.png"], { timeout: 2_000 });
     for (let frame = 1; frame <= 4; frame += 1) {
       await vi.advanceTimersByTimeAsync(1_500);
       proc.stderr.emit("data", Buffer.from(`frame=${frame} fps=1 time=00:00:0${frame}.00\r`));
@@ -275,6 +313,109 @@ describe("a run with a stall timeout", () => {
 
     expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
     await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+  });
+
+  describe("while the output file is rewritten at one size with no stats", () => {
+    async function fakeRewrite(stat: Stat) {
+      const { proc, runFfmpeg } = await fakeFfmpeg(stat);
+      return {
+        proc,
+        start: () => runFfmpeg(["-i", "in.mp4", "-y", "out.mp4"], { timeout: 10_000 }),
+      };
+    }
+
+    it("lets a slow rewrite outlive it, and stops one timeout after the last write", async () => {
+      let mtimeMs = 0;
+      const stat = vi.fn(async (_path: string) => ({ mtimeMs }));
+      const { proc, start } = await fakeRewrite(stat);
+
+      const run = start();
+      for (let write = 1; write <= 8; write += 1) {
+        await vi.advanceTimersByTimeAsync(7_000);
+        mtimeMs = Date.now();
+      }
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(proc.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(stat).toHaveBeenCalledWith(expect.stringMatching(/out\.mp4$/));
+      expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+      await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+    });
+
+    it.each([
+      ["was last written before the run", async () => ({ mtimeMs: Date.now() - 60_000 }), 10_000],
+      ["has a write time ahead of the clock", async () => ({ mtimeMs: 1e14 }), 20_000],
+      ["is not there", noFile, 10_000],
+      ["is on a disk that never answers", () => new Promise<never>(() => {}), 15_000],
+    ])("still stops a stuck run whose file %s", async (_file, stat, stopsAtMs) => {
+      const { proc, start } = await fakeRewrite(stat);
+
+      const run = start();
+      await vi.advanceTimersByTimeAsync(stopsAtMs - 1);
+      expect(proc.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+      await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+    });
+
+    it("keeps a run whose stats come back while the disk is asked", async () => {
+      let answer = (_: { mtimeMs: number }) => {};
+      const { proc, start } = await fakeRewrite(() => new Promise((done) => (answer = done)));
+
+      const run = start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      proc.stderr.emit("data", Buffer.from("frame=9 fps=1 time=00:00:09.00\r"));
+      answer({ mtimeMs: 0 });
+      await vi.advanceTimersByTimeAsync(9_000);
+
+      expect(proc.kill).not.toHaveBeenCalled();
+      proc.emit("close", 0, null);
+      await expect(run).resolves.toMatchObject({ success: true });
+    });
+  });
+});
+
+describe("withFfmpegProgress", () => {
+  afterEach(() => {
+    vi.doUnmock("child_process");
+    vi.resetModules();
+  });
+
+  it("tells its listener each time a run inside it writes more, and never a run outside it", async () => {
+    const procs: EventEmitter[] = [];
+    vi.resetModules();
+    vi.doMock("child_process", () => ({
+      spawn: () => {
+        const proc = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+          kill: vi.fn(),
+        });
+        procs.push(proc);
+        return proc;
+      },
+    }));
+    const { runFfmpeg, withFfmpegProgress } = await import("./runFfmpeg.js");
+    const heard = vi.fn();
+    const write = (proc: EventEmitter, time: string) =>
+      (proc as unknown as { stderr: EventEmitter }).stderr.emit(
+        "data",
+        Buffer.from(`size=  100KiB time=${time}\r`),
+      );
+
+    const inside = withFfmpegProgress(heard, () => runFfmpeg(["-i", "in.wav", "out.m4a"]));
+    const outside = runFfmpeg(["-i", "in.wav", "other.m4a"]);
+    const [mine, other] = procs;
+    write(mine, "00:00:01.00");
+    write(mine, "00:00:01.00");
+    write(mine, "00:00:02.00");
+    write(other, "00:00:05.00");
+    expect(heard).toHaveBeenCalledTimes(2);
+
+    mine.emit("close", 0, null);
+    other.emit("close", 0, null);
+    await Promise.all([inside, outside]);
   });
 });
 

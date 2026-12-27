@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>Liquid Glass Notification</h1>
+  <p>Frosted glass notification cards floating over an aurora shader background</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-liquid-glass-notification&amp;prompt=Make%20a%20video%20with%20the%20Liquid%20Glass%20Notification%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/blocks/liquid-glass-notification.json"
   compositionId="liquid-glass-notification"
   compositionSrc="compositions/liquid-glass-notification.html"
   title="Liquid Glass Notification"
-  description="Frosted glass notification cards floating over an aurora shader background"
   variables={[]}
   meta={{"duration":8,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":485}}
   attribution={{"path":"registry/blocks/liquid-glass-notification","tags":["html-in-canvas","liquid-glass-html-in-canvas","webgpu"]}}
@@ -523,7 +531,9 @@ That writes `compositions/liquid-glass-notification.html`, plus 2 supporting fil
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 <Danger>
   Live preview needs the `chrome://flags/#canvas-draw-element` flag switched on.
@@ -557,9 +567,7 @@ Tagged `html-in-canvas` `liquid-glass-html-in-canvas` `webgpu`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

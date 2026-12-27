@@ -1,6 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import { collectSeekClock } from "./checkBrowser.js";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { measuredInMotion, readContrastMotion } from "./contrastMotion.js";
+import { collectSeekClock, createPageDriver } from "./checkBrowser.js";
+import {
+  bufferLongFramesInPage,
+  markSceneStartsReadyInPage,
+  rendererInPage,
+  slowSceneStarts,
+  withNamedRuntime,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
 
@@ -116,11 +127,180 @@ describe.runIf(executablePath)("collectSeekClock in Chromium", () => {
     await page.close();
   });
 
+  // fails without the fix: a page whose render-ready wait timed out was marked ready, so a build still running was
+  // charged to the scene its first seek entered.
+  it("counts no scene start on a page whose builds never settled", async () => {
+    page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    await page.goto("data:text/html,<body>still building</body>");
+    await createPageDriver(page, undefined, undefined, undefined, false).initialize(false);
+    const read = await page.evaluate(
+      () => Reflect.get(window, "__hfSceneStarts") as PageSceneStarts,
+    );
+    expect(read.readyAt).toBeNull();
+    await page.close();
+  });
+
+  it("skips a seek's WebGL draws unless the caller asks to paint them", async () => {
+    page = await browser.newPage();
+    await page.setContent(`<script>
+      window.draws = 0;
+      window.WebGLRenderingContext = function () {};
+      window.WebGLRenderingContext.prototype.drawArrays = () => { window.draws += 1; };
+      window.__hf = { seek: () => new window.WebGLRenderingContext().drawArrays() };
+    </script>`);
+    const driver = createPageDriver(page);
+    const drawn = () => page.evaluate(() => Reflect.get(window, "draws"));
+
+    await driver.seekGeometry(1);
+    expect(await drawn()).toBe(0);
+    await driver.seekGeometry(2, { draws: true });
+    expect(await drawn()).toBe(1);
+    await page.close();
+  });
+
   it("reports nothing on a page with no animations", async () => {
     page = await browser.newPage();
     await page.setContent("<body><h1>Hello</h1></body>");
 
     expect(await collectSeekClock(page)).toEqual([]);
+    await page.close();
+  });
+
+  it("reads real GSAP motion after a repeated seek without moving the clock", async () => {
+    page = await browser.newPage();
+    try {
+      await page.setContent('<div id="card"><span id="label">Text</span></div>');
+      const coreRequire = createRequire(resolve(__dirname, "../../../core/package.json"));
+      await page.addScriptTag({ path: coreRequire.resolve("gsap/dist/gsap.js") });
+      await page.evaluate(() => {
+        const gsap = Reflect.get(window, "gsap");
+        const root = gsap.timeline({ paused: true, repeat: 1, yoyo: true });
+        root.to("#card", { x: 100, duration: 1 }, 1).to({}, { duration: 1 }, 3);
+        root.totalTime(6.5, true);
+        Reflect.set(window, "__timelines", { root });
+        Reflect.set(window, "__contrastAuditRestores", [{ el: document.getElementById("label") }]);
+      });
+      const sample = (await page.evaluate(readContrastMotion))[0];
+      expect(sample && measuredInMotion(sample)).toBe(true);
+      expect(await page.evaluate(() => Reflect.get(window, "__timelines").root.totalTime())).toBe(
+        6.5,
+      );
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe.runIf(executablePath)("bufferLongFramesInPage in Chromium", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("keeps the runtime's seeks, the long scripts after them and whether the page drew WebGL", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    // Work the page's own script schedules: Chrome names no script for code an evaluate defines.
+    const scene = `<script>
+      addEventListener("hf-seek", () => {
+        document.createElement("canvas").getContext("webgl");
+        setTimeout(function bootScene() {
+          const until = performance.now() + 250;
+          while (performance.now() < until);
+        });
+      });
+    </script>`;
+    await page.goto(`data:text/html,${encodeURIComponent(scene)}`);
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 4 } })));
+    const handle = await page.waitForFunction(() => {
+      const read = Reflect.get(window, "__hfSceneStarts") as Pick<
+        PageSceneStarts,
+        "seeks" | "scripts" | "usesWebgl"
+      >;
+      return read.scripts.some((script) => script.ms >= 200) && read;
+    });
+    const read = (await handle.jsonValue()) as Pick<
+      PageSceneStarts,
+      "seeks" | "scripts" | "usesWebgl"
+    >;
+    expect(read.seeks).toEqual([{ time: 4, at: expect.any(Number) }]);
+    expect(read.usesWebgl).toBe(true);
+    const boot = read.scripts.find((script) => script.ms >= 200);
+    expect(boot?.name).toBe("bootScene");
+    expect(boot?.start).toBeGreaterThanOrEqual(read.seeks[0]?.at ?? Infinity);
+    await page.close();
+  });
+
+  // fails without the fix: the check's own renderer probe made every page read as WebGL, so on software graphics a
+  // page with no WebGL at all was skipped and its slow scene starts went unreported.
+  it("reads WebGL use from the composition only, never from the check's renderer probe", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    await page.goto("data:text/html,<body>no graphics</body>");
+    const uses = () =>
+      page.evaluate(() => (Reflect.get(window, "__hfSceneStarts") as PageSceneStarts).usesWebgl);
+    await page.evaluate(rendererInPage);
+    expect(await uses()).toBe(false);
+    await page.evaluate(() => document.createElement("canvas").getContext("webgl"));
+    await page.evaluate(rendererInPage);
+    expect(await uses()).toBe(true);
+    await page.close();
+  });
+
+  it("blames only a scene's own start: not setup built at load, not the runtime's work after a seek", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    const busy = "const until = performance.now() + 400; while (performance.now() < until);";
+    const runtime = `<script data-hyperframes-preview-runtime="1">
+      addEventListener("hf-seek", () => setTimeout(function mountScene() { ${busy} }));
+      setTimeout(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 0 } })));
+    </script>`;
+    // Chrome can leave out a long frame that runs before the page's first frame, so setup starts after it.
+    const composition = `<script>
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(function buildOnce() { ${busy} })));
+      addEventListener("hf-seek", (e) => {
+        if (e.detail.time >= 3) setTimeout(function bootChart() { ${busy} });
+      });
+    </script>`;
+    await page.goto(
+      `data:text/html,${encodeURIComponent(withNamedRuntime(runtime + composition))}`,
+    );
+    const until = (name: string) =>
+      page.waitForFunction(
+        (n) =>
+          (Reflect.get(window, "__hfSceneStarts") as PageSceneStarts).scripts.some(
+            (script) => script.name === n,
+          ),
+        {},
+        name,
+      );
+    await until("buildOnce");
+    await page.evaluate(markSceneStartsReadyInPage);
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 1 } })));
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 4 } })));
+    await until("bootChart");
+    const read = (await page.evaluate(() => Reflect.get(window, "__hfSceneStarts"))) as Pick<
+      PageSceneStarts,
+      "seeks" | "scripts" | "usesWebgl" | "readyAt"
+    >;
+    const slow = slowSceneStarts([
+      {
+        ...read,
+        pageUrl: page.url(),
+        renderer: "",
+        scenes: [
+          { id: "a", label: "a", start: 0, end: 3 },
+          { id: "b", label: "b", start: 3, end: 6 },
+        ],
+      },
+    ]);
+    expect(slow.map((s) => [s.scene.id, s.heaviest])).toEqual([
+      ["b", "its inline script (bootChart)"],
+    ]);
     await page.close();
   });
 });

@@ -1,8 +1,21 @@
+import { readAuthoredCompositionId } from "./compositionGraph.js";
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "./htmlAttributeSpans.js";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
+import { isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
+import { readdir, stat } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { isNonRelativeUrl } from "./assetPaths.js";
 import { decodeUrlPathVariants } from "./composition.js";
-import { rewriteAssetPath } from "./rewriteSubCompPaths.js";
+import { decodedUrlPath } from "./utils/urlPath.js";
+import { rewriteAssetPath, type AssetExists } from "./rewriteSubCompPaths.js";
 
 /** The subset of `node:path` that `isWithinProjectRoot` needs to run under
  * an injected platform (tests pass `path.win32` / `path.posix`). */
@@ -23,6 +36,9 @@ export function isRemoteOrInlineUrl(url: string): boolean {
   return /^(https?:|data:|blob:|\/\/|#)/i.test(url);
 }
 
+const TEMPLATE_TOKEN = /<<[^<>]+>>|\{\{[^{}]+\}\}|\$\{[^{}]+\}/;
+const UPPER_PLACEHOLDER = /^__[A-Z_]+__$/;
+
 /**
  * True when a URL still contains an unresolved templating placeholder —
  * `<<token>>`, `{{ token }}`, or `${token}` — that a build or templating step
@@ -34,7 +50,7 @@ export function isRemoteOrInlineUrl(url: string): boolean {
  * shared predicate asset-src sites skip on.)
  */
 export function hasUnresolvedTemplatingToken(url: string): boolean {
-  return /<<[^<>]+>>|\{\{[^{}]+\}\}|\$\{[^{}]+\}/.test(url);
+  return TEMPLATE_TOKEN.test(url);
 }
 
 /**
@@ -49,7 +65,14 @@ export function hasUnresolvedTemplatingToken(url: string): boolean {
  * route through, so the placeholder rules can't drift apart across call sites.
  */
 export function isUnresolvedAssetPlaceholder(rawSrc: string): boolean {
-  return /^__[A-Z_]+__$/.test(rawSrc.trim()) || hasUnresolvedTemplatingToken(rawSrc);
+  return UPPER_PLACEHOLDER.test(rawSrc.trim()) || hasUnresolvedTemplatingToken(rawSrc);
+}
+
+export function isUnresolvedAssetPath(rawSrc: string): boolean {
+  const src = rawSrc.trim();
+  const path = cleanAssetUrl(src);
+  const token = src.search(TEMPLATE_TOKEN);
+  return UPPER_PLACEHOLDER.test(path) || (token >= 0 && token < path.length);
 }
 
 /**
@@ -57,15 +80,18 @@ export function isUnresolvedAssetPlaceholder(rawSrc: string): boolean {
  * Paths are physical file names relative to the project root at every nesting level.
  */
 export function collectSubCompositionSrcs(html: string): string[] {
-  const srcs: string[] = [];
-  const seen = new Set<string>();
+  return [...new Set(collectSubCompositionMounts(html).map((mount) => mount.srcPath))];
+}
+
+export function collectSubCompositionMounts(html: string) {
+  const mounts: { srcPath: string; hostId: string | null }[] = [];
 
   for (const tag of scanHtmlOpeningTags(html)) {
     if (!tag.closed) continue;
     const attribute = tag.attributes.find((attr) => attr.name === "data-composition-src");
     if (attribute?.kind !== "value") continue;
     const src = decodeAuthoredAttribute(attribute.value).trim();
-    if (!src || seen.has(src)) continue;
+    if (!src) continue;
     // __UPPER__ placeholder or late-bound templating token — not a real reference.
     if (isUnresolvedAssetPlaceholder(src)) continue;
     // A remote or inline mount names no file on disk. Every caller resolves
@@ -74,15 +100,20 @@ export function collectSubCompositionSrcs(html: string): string[] {
     // missing local file: a false "does not exist" for lint, and a wasted
     // visit against the telemetry walk's file budget.
     if (isRemoteOrInlineUrl(src)) continue;
-    seen.add(src);
-    srcs.push(src);
+    const hostId = readAuthoredCompositionId((name) => {
+      const id = tag.attributes.find((attr) => attr.name === name);
+      return id?.kind === "value" ? decodeAuthoredAttribute(id.value) : null;
+    });
+    mounts.push({ srcPath: src, hostId });
   }
-  return srcs;
+  return mounts;
 }
 
 export function cleanAssetUrl(url: string): string {
   return url.trim().split(/[?#]/, 1)[0] ?? "";
 }
+
+const LEADING_PARENT_SEGMENT = /^\.\.(?:[\\/]|$)/;
 
 /**
  * `pathModule` defaults to the host's native `node:path`, so every existing
@@ -97,9 +128,7 @@ export function isWithinProjectRoot(
 ): boolean {
   const projectRoot = pathModule.resolve(projectDir);
   const relativePath = pathModule.relative(projectRoot, candidate);
-  return (
-    relativePath === "" || (!relativePath.startsWith("..") && !pathModule.isAbsolute(relativePath))
-  );
+  return !LEADING_PARENT_SEGMENT.test(relativePath) && !pathModule.isAbsolute(relativePath);
 }
 
 function addCandidate(candidates: string[], candidate: string): void {
@@ -121,12 +150,126 @@ export function resolveLocalAssetCandidates(projectDir: string, url: string): st
 
     const normalized = posix.normalize(projectRelative.replace(/\\/g, "/"));
     const clamped = normalized.replace(/^(\.\.\/)+/, "");
-    if (clamped && !clamped.startsWith("..")) {
-      addCandidate(candidates, resolve(projectRoot, clamped));
-    }
+    if (!clamped || clamped.startsWith("..")) continue;
+    const reanchored = resolve(projectRoot, clamped);
+    if (isWithinProjectRoot(projectRoot, reanchored)) addCandidate(candidates, reanchored);
   }
 
   return candidates;
+}
+
+// On Windows even a stat of a UNC or device path (\\host\share, \\?\, \\.\) connects to that host.
+export function namesAnotherNetworkRoot(base: string, target: string): boolean {
+  const root = parse(resolve(target)).root;
+  return /^[\\/]{2}/.test(root) && root.toLowerCase() !== parse(resolve(base)).root.toLowerCase();
+}
+
+/** `AssetExists` for a project on disk; a path outside it (a share, another drive) is missing, never looked at. */
+export function projectAssetExists(projectDir: string): AssetExists {
+  return (path) => {
+    const file = resolve(projectDir, path);
+    if (!isWithinProjectRoot(projectDir, file)) return false;
+    const found = existingInAnyUnicodeForm(projectDir, file);
+    return found !== null && isWithinProjectRoot(projectDir, found);
+  };
+}
+
+export function srcOnAnotherNetworkRoot(projectDir: string, src: string): boolean {
+  const path = fileUrlAsPath(cleanAssetUrl(src));
+  return isAbsolute(path) && namesAnotherNetworkRoot(projectDir, path);
+}
+
+// An all-ASCII name is the same in every form, so it cannot match a differently spelled entry.
+const namesInside = (root: string, file: string): string[] | null => {
+  const inside = relative(root, file);
+  const leaves = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+  return inside && !leaves && !/^\p{ASCII}*$/u.test(inside) ? inside.split(sep) : null;
+};
+const entryInAnyUnicodeForm = (entries: string[], name: string): string | undefined => {
+  const composed = name.normalize("NFC");
+  return entries.find((entry) => entry.normalize("NFC") === composed);
+};
+
+/**
+ * `file`, inside `root`, as the disk spells it: a name missing as written matches the entry equal to it in Unicode NFC.
+ * A file named on a Mac (NFD) and linked as typed (NFC) opens where names are exact (Windows, Linux); null if none.
+ */
+export function existingInAnyUnicodeForm(root: string, file: string): string | null {
+  if (!isWithinProjectRoot(root, file)) return null;
+  if (existsSync(file)) return file;
+  const names = namesInside(root, file);
+  if (!names) return null;
+  let at = root;
+  for (const name of names) {
+    let next: string | undefined = existsSync(join(at, name)) ? name : undefined;
+    try {
+      next ??= entryInAnyUnicodeForm(readdirSync(at), name);
+    } catch {
+      return null;
+    }
+    if (next === undefined) return null;
+    at = join(at, next);
+  }
+  return existsSync(at) ? at : null;
+}
+
+/** `existingInAnyUnicodeForm`, or `file` as written when no form of it exists. */
+export function fileInAnyUnicodeForm(root: string, file: string): string {
+  return existingInAnyUnicodeForm(root, file) ?? file;
+}
+
+/** `fileInAnyUnicodeForm` without blocking the event loop, for a server whose project may sit on a slow drive. */
+export async function fileInAnyUnicodeFormOff(root: string, file: string): Promise<string> {
+  if (!isWithinProjectRoot(root, file)) return file;
+  const exists = (path: string) =>
+    stat(path).then(
+      () => true,
+      () => false,
+    );
+  const names = (await exists(file)) ? null : namesInside(root, file);
+  if (!names) return file;
+  let at = root;
+  for (const name of names) {
+    const next = (await exists(join(at, name)))
+      ? name
+      : await readdir(at).then(
+          (entries) => entryInAnyUnicodeForm(entries, name),
+          () => undefined,
+        );
+    if (next === undefined) return file;
+    at = join(at, next);
+  }
+  return (await exists(at)) ? at : file;
+}
+
+/** The first candidate that exists as written, else the first that exists in another Unicode form under its root. */
+function firstExisting(candidates: string[], rootOf: (file: string) => string): string | undefined {
+  const asWritten = candidates.find(existsSync);
+  if (asWritten) return asWritten;
+  for (const file of candidates) {
+    const found = existingInAnyUnicodeForm(rootOf(file), file);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** The project file a data-composition-src names, as the preview reads it; null when it leaves the project. */
+export function resolveCompositionSrc(projectDir: string, src: string): string | null {
+  const rooted = (value: string) => resolve(projectDir, value.replace(/^(?:\.?[\\/])+/, ""));
+  const decoded = rooted(decodedUrlPath(src));
+  if (!isWithinProjectRoot(projectDir, decoded)) return null;
+  if (existsSync(decoded)) return decoded;
+  const raw = rooted(src);
+  if (isWithinProjectRoot(projectDir, raw) && existsSync(raw)) return raw;
+  return fileInAnyUnicodeForm(projectDir, decoded);
+}
+
+// A Windows absolute src (C:\clip.mp4) that render copies in. A POSIX /x is a project URL; another share is skipped.
+export function localAbsoluteAssetFile(projectDir: string, src: string): string | null {
+  const path = cleanAssetUrl(src);
+  if (isNonRelativeUrl(path) || !isAbsolute(path)) return null;
+  const file = resolve(projectDir, path);
+  return !namesAnotherNetworkRoot(projectDir, file) && existsSync(file) ? file : null;
 }
 
 export function resolveExistingLocalAsset(
@@ -134,7 +277,7 @@ export function resolveExistingLocalAsset(
   url: string,
 ): { resolved: string; rootRelativePath: string } | null {
   const projectRoot = resolve(projectDir);
-  const resolved = resolveLocalAssetCandidates(projectRoot, url).find(existsSync);
+  const resolved = firstExisting(resolveLocalAssetCandidates(projectRoot, url), () => projectRoot);
   if (!resolved) return null;
   return { resolved, rootRelativePath: relative(projectRoot, resolved) };
 }
@@ -149,8 +292,11 @@ export function resolveAuthoredAssetFile(
   if (!cleanSrc) return null;
   const rootRelative = cleanSrc.startsWith("/")
     ? cleanSrc
-    : rewriteAssetPath(compositionFile, cleanSrc, (path) => existsSync(join(projectDir, path)));
-  return resolveExistingLocalAsset(projectDir, rootRelative)?.resolved ?? null;
+    : rewriteAssetPath(compositionFile, cleanSrc, projectAssetExists(projectDir));
+  return (
+    resolveExistingLocalAsset(projectDir, rootRelative)?.resolved ??
+    localAbsoluteAssetFile(projectDir, cleanSrc)
+  );
 }
 
 // Candidates for a variant whose join escaped the project root, re-anchored at the root.
@@ -166,16 +312,37 @@ function reanchoredCandidates(variant: string, baseDir: string, compiledDir?: st
     : [join(baseDir, stripped)];
 }
 
+// A file: URL names a path on this machine; one that names no local path stays as written and reads as missing.
+function fileUrlAsPath(src: string): string {
+  if (!/^file:/i.test(src)) return src;
+  try {
+    return fileURLToPath(src);
+  } catch {
+    return src;
+  }
+}
+
+// `/c/Users/...`: agents on Windows write what their Git Bash shell prints. A project file of that name wins.
+function gitBashFile(src: string): string | undefined {
+  if (process.platform !== "win32" || !/^\/[a-zA-Z]\//.test(src)) return undefined;
+  const path = resolve(`${src[1]}:${src.slice(2)}`);
+  return existsSync(path) ? path : undefined;
+}
+
 /** Resolves a media `src` like a browser URL (`..` clamps at the project root); a miss returns the base-dir join. */
 export function resolveProjectRelativeSrc(
   src: string,
-  baseDir: string,
-  compiledDir?: string,
+  relativeOrAbsoluteBase: string,
+  relativeOrAbsoluteCompiled?: string,
 ): string {
-  const cleanSrc = cleanAssetUrl(src);
+  const baseDir = resolve(relativeOrAbsoluteBase);
+  const compiledDir = relativeOrAbsoluteCompiled && resolve(relativeOrAbsoluteCompiled);
+  const cleanSrc = fileUrlAsPath(cleanAssetUrl(src));
 
   // A leading slash is an origin-root URL served from the project root, unless the absolute path exists.
-  if (isAbsolute(cleanSrc) && existsSync(cleanSrc)) return cleanSrc;
+  if (isAbsolute(cleanSrc) && !namesAnotherNetworkRoot(baseDir, cleanSrc) && existsSync(cleanSrc)) {
+    return cleanSrc;
+  }
 
   const candidates = new Set<string>();
   for (const variant of decodeUrlPathVariants(cleanSrc)) {
@@ -185,7 +352,16 @@ export function resolveProjectRelativeSrc(
     if (compiledDir) candidates.add(join(compiledDir, variant));
     candidates.add(join(baseDir, variant));
   }
-  return [...candidates].find(existsSync) ?? join(baseDir, cleanSrc);
+  const inside = (path: string) =>
+    isWithinProjectRoot(baseDir, path) ||
+    (compiledDir !== undefined && isWithinProjectRoot(compiledDir, path));
+  const rootOf = (path: string) =>
+    compiledDir !== undefined && isWithinProjectRoot(compiledDir, path) ? compiledDir : baseDir;
+  return (
+    firstExisting([...candidates].filter(inside), rootOf) ??
+    gitBashFile(cleanSrc) ??
+    join(baseDir, cleanSrc)
+  );
 }
 
 function maskRange(src: string, pattern: RegExp): string {
@@ -223,6 +399,18 @@ export type ProjectFileRead =
   | { kind: "folder" }
   | { kind: "missing" };
 
+// A byte order mark names the encoding, as browsers read it: PowerShell 5.1 saves files as UTF-16LE with one.
+export function decodeTextHonoringBom(bytes: Buffer): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2)))
+      .swap16()
+      .toString("utf16le");
+  return bytes.toString("utf-8").replace(/^\uFEFF/, "");
+}
+
+export const readTextFile = (path: string): string => decodeTextHonoringBom(readFileSync(path));
+
 /** Reads through one descriptor, so the file-type check and the read see the same file. */
 export function readProjectFile(path: string): ProjectFileRead {
   let fd: number;
@@ -237,7 +425,7 @@ export function readProjectFile(path: string): ProjectFileRead {
   }
   try {
     if (!fstatSync(fd).isFile()) return { kind: "folder" };
-    return { kind: "file", text: readFileSync(fd, "utf-8") };
+    return { kind: "file", text: decodeTextHonoringBom(readFileSync(fd)) };
   } finally {
     closeSync(fd);
   }

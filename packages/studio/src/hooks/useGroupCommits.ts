@@ -1,5 +1,5 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { useMemo } from "react";
 import {
   saveServerRewriteWithHistory,
   type DomEditCommitBaseParams,
@@ -17,6 +17,9 @@ import {
 } from "../utils/studioHelpers";
 import type { TimelineElement } from "../player";
 import { studioApiFetch } from "../utils/studioApiFetch";
+import { heldFileWordsOf, withStatus } from "../utils/studioSaveDiagnostics";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 interface UseGroupCommitsParams extends DomEditCommitBaseParams {
   /** Resync the SDK session after a server-side write (the wrapper/unwrap changes
@@ -116,6 +119,7 @@ async function commitStructuralMutation(
   route: "wrap-elements" | "unwrap-elements",
   body: unknown,
   label: string,
+  editIds: StudioEditIds,
   deps: Pick<
     UseGroupCommitsParams,
     | "writeProjectFile"
@@ -132,6 +136,7 @@ async function commitStructuralMutation(
     label,
     writeFile: deps.writeProjectFile,
     recordEdit: deps.editHistory.recordEdit,
+    editIds,
     rewrite: async (originalContent) => {
       const mutateResponse = await studioApiFetch(
         buildProjectApiPath(pid, `/file-mutations/${route}/${encodeURIComponent(targetPath)}`),
@@ -142,10 +147,17 @@ async function commitStructuralMutation(
         },
       );
       if (!mutateResponse.ok) {
+        const held = await heldFileWordsOf(mutateResponse, targetPath);
+        if (held) throw new Error(held);
         const errBody = (await mutateResponse.json().catch(() => null)) as {
           error?: string;
         } | null;
-        throw new Error(errBody?.error ?? `Failed to ${label.toLowerCase()} in ${targetPath}`);
+        throw new Error(
+          withStatus(
+            errBody?.error ?? `Failed to ${label.toLowerCase()} in ${targetPath}`,
+            mutateResponse,
+          ),
+        );
       }
       result = (await mutateResponse.json()) as { content?: string; groupId?: string };
       return { disk: typeof result.content === "string" ? result.content : originalContent };
@@ -160,62 +172,70 @@ async function commitStructuralMutation(
 export function useGroupCommits(params: UseGroupCommitsParams) {
   const { activeCompPath, showToast, projectIdRef, timelineElements } = params;
 
-  const groupSelection = useCallback(
-    async (members: DomEditSelection[]): Promise<string | null> => {
-      const pid = projectIdRef.current;
-      if (!pid || members.length === 0) return null;
+  const groupSelection = useMemo(
+    () =>
+      (members: DomEditSelection[]): Promise<string | null> =>
+        openTrackedStudioEdit(async (editIds) => {
+          const pid = projectIdRef.current;
+          if (!pid || members.length === 0) return null;
 
-      // All members must live in the same source file — the wrapper is one node
-      // in one document. (Cross-file grouping is out of scope.)
-      const targetPath = members[0].sourceFile || activeCompPath || "index.html";
-      if (members.some((m) => (m.sourceFile || activeCompPath || "index.html") !== targetPath)) {
-        showToast("Can't group elements from different files", "error");
-        return null;
-      }
+          const targetPath = members[0].sourceFile || activeCompPath || "index.html";
+          if (
+            members.some((m) => (m.sourceFile || activeCompPath || "index.html") !== targetPath)
+          ) {
+            showToast("Can't group elements from different files", "error");
+            return null;
+          }
 
-      // Auto-name "Group N" by the count of existing groups in the document.
-      const doc = members[0].element.ownerDocument;
-      const groupId = `Group ${doc.querySelectorAll("[data-hf-group]").length + 1}`;
-      const { bbox, targets, rebases } = computeGroupGeometry(members, timelineElements);
+          const doc = members[0].element.ownerDocument;
+          const groupId = `Group ${doc.querySelectorAll("[data-hf-group]").length + 1}`;
+          const { bbox, targets, rebases } = computeGroupGeometry(members, timelineElements);
 
-      try {
-        const data = await commitStructuralMutation(
-          pid,
-          targetPath,
-          "wrap-elements",
-          { targets, groupId, bbox, rebases },
-          "Group elements",
-          params,
-        );
-        return data.groupId ?? groupId;
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : "Failed to group elements", "error");
-        return null;
-      }
-    },
+          try {
+            const data = await commitStructuralMutation(
+              pid,
+              targetPath,
+              "wrap-elements",
+              { targets, groupId, bbox, rebases },
+              "Group elements",
+              editIds,
+              params,
+            );
+            return data.groupId ?? groupId;
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : "Failed to group elements", "error");
+            return null;
+          }
+        }),
     [activeCompPath, projectIdRef, showToast, params, timelineElements],
   );
 
-  const ungroupSelection = useCallback(
-    async (group: DomEditSelection): Promise<void> => {
-      const pid = projectIdRef.current;
-      if (!pid) return;
-      const targetPath = group.sourceFile || activeCompPath || "index.html";
-      const childTracks = resolveGroupChildTracks(group, timelineElements);
+  const ungroupSelection = useMemo(
+    () =>
+      (group: DomEditSelection): Promise<void> =>
+        openTrackedStudioEdit(async (editIds) => {
+          const pid = projectIdRef.current;
+          if (!pid) return;
+          const targetPath = group.sourceFile || activeCompPath || "index.html";
+          const childTracks = resolveGroupChildTracks(group, timelineElements);
 
-      try {
-        await commitStructuralMutation(
-          pid,
-          targetPath,
-          "unwrap-elements",
-          { target: buildDomEditPatchTarget(group), childTracks },
-          "Ungroup elements",
-          params,
-        );
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : "Failed to ungroup elements", "error");
-      }
-    },
+          try {
+            await commitStructuralMutation(
+              pid,
+              targetPath,
+              "unwrap-elements",
+              { target: buildDomEditPatchTarget(group), childTracks },
+              "Ungroup elements",
+              editIds,
+              params,
+            );
+          } catch (error) {
+            showToast(
+              error instanceof Error ? error.message : "Failed to ungroup elements",
+              "error",
+            );
+          }
+        }),
     [activeCompPath, projectIdRef, showToast, params, timelineElements],
   );
 

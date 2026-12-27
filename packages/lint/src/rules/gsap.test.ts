@@ -1,8 +1,131 @@
-// fallow-ignore-file code-duplication
 import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
 describe("GSAP rules", () => {
+  describe("network-dependent timeline registration", () => {
+    async function networkFindings(scripts: string) {
+      const result = await lintHyperframeHtml(`<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  ${scripts}
+</body></html>`);
+      return result.findings.filter(
+        (finding) => finding.code === "gsap_timeline_registered_behind_network_fetch",
+      );
+    }
+
+    function findingsFor(script: string, type = "") {
+      return networkFindings(`<script ${type}>
+    ${script}
+  </script>`);
+    }
+
+    it.each([
+      `fetch("/map.json").then((response) => response.json()).then(() => {
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      });`,
+      `d3.json("/map.json").then(() => {
+        window.__timelines = { c1: gsap.timeline({ paused: true }) };
+      });`,
+      `fetch("/map.json").catch(() => ({})).finally(() => {
+        window.__timelines[compositionId] = gsap.timeline({ paused: true });
+      });`,
+      `(async () => {
+        const response = await window.fetch("/map.json");
+        const map = await response.json();
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      })();`,
+      `(() => {
+        fetch("/map.json").then(() => { buildTimeline(); });
+        function buildTimeline() {
+          window.__timelines.c1 = gsap.timeline({ paused: true });
+        }
+      })();`,
+      `fetch("/map.json").then(buildTimeline);
+       function buildTimeline() {
+         window.__timelines.c1 = gsap.timeline({ paused: true });
+       }`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines[introId] = tl;
+       fetch("/map.json").then(() => { window.__timelines[outroId] = tl; });`,
+    ])("reports a registration deferred by a network request", async (script) => {
+      expect(await findingsFor(script)).toEqual([
+        expect.objectContaining({ severity: "warning", line: expect.any(Number) }),
+      ]);
+    });
+
+    it("checks top-level await in module scripts", async () => {
+      expect(
+        await findingsFor(
+          `await globalThis.fetch("/map.json");
+           window.__timelines.c1 = gsap.timeline({ paused: true });`,
+          'type="module"',
+        ),
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      `fetch("/map.json").then((response) => response.ok);
+       window.__timelines.c1 = gsap.timeline({ paused: true });`,
+      `async function getMap() { await fetch("/map.json"); }
+       window.__timelines.c1 = gsap.timeline({ paused: true });`,
+      `document.fonts.ready.then(() => {
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      });`,
+      `fetch("/map.json").then(() => { window.__timelines = {}; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines = { c1: tl };
+       fetch("/map.json").then(() => { window.__timelines["c1"] = tl; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines[compositionId] = tl;
+       fetch("/map.json").then(() => { window.__timelines[compositionId] = tl; });`,
+      `const tl = gsap.timeline({ paused: true });
+       window.__timelines = { ["c" + n]: tl };
+       fetch("/map.json").then(() => { window.__timelines["c" + n] = tl; });`,
+      `(async () => {
+        const load = () => fetch("/map.json");
+        await document.fonts.ready;
+        window.__timelines.c1 = gsap.timeline({ paused: true });
+      })();`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       buildTimeline();
+       fetch("/map.json").then(buildTimeline);`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       function update(buildTimeline) { fetch("/map.json").then(buildTimeline); }`,
+      `function buildTimeline() { window.__timelines.c1 = gsap.timeline({ paused: true }); }
+       const build = buildTimeline;
+       fetch("/map.json").then(build);`,
+    ])("accepts code without a registration blocked on the request", async (script) => {
+      expect(await findingsFor(script)).toEqual([]);
+    });
+
+    it("reports the assignment at its source line", async () => {
+      expect(
+        await findingsFor(`fetch("/map.json").then(() => {
+  window.__timelines.c1 = gsap.timeline({ paused: true });
+});`),
+      ).toEqual([expect.objectContaining({ line: 5, column: 3 })]);
+    });
+
+    it("matches registrations across the scripts of one document", async () => {
+      const upFront = `<script>
+    const tl = gsap.timeline({ paused: true });
+    window.__timelines.c1 = tl;
+  </script>`;
+      expect(
+        await networkFindings(`${upFront}
+  <script>
+    fetch("/map.json").then(() => { window.__timelines.c1 = tl; });
+  </script>`),
+      ).toEqual([]);
+      expect(
+        await networkFindings(`${upFront}
+  <script>
+    fetch("/map.json").then(() => { window.__timelines.c2 = tl; });
+  </script>`),
+      ).toEqual([expect.objectContaining({ line: 8 })]);
+    });
+  });
+
   it("warns when a GSAP color tween uses an undefined CSS variable", async () => {
     const html = `
 <html><body>
@@ -136,6 +259,79 @@ describe("GSAP rules", () => {
       (f) => f.code === "gsap_timeline_registered_before_async_build",
     );
     expect(finding).toBeUndefined();
+  });
+
+  it.each([
+    ["bracket / load", 'window.__timelines["c1"]', 'document.fonts.load("16px Inter")'],
+    ["dot / ready", "window.__timelines.c1", "document.fonts.ready"],
+    ["dot / load", "window.__timelines.c1", 'document.fonts.load("16px Inter")'],
+    ["spaced dot / load", "window . __timelines . c1", 'document . fonts . load("16px Inter")'],
+  ])("flags early registration with %s", async (_label, registry, fontWait) => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"><h1 id="title">Text</h1></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    ${registry} = tl;
+    ${fontWait}.then(() => {
+      tl.to("#title", { x: 20, duration: 1 });
+    });
+  </script>
+</body></html>`;
+
+    const result = await lintHyperframeHtml(html);
+    expect(
+      result.findings.filter(
+        (finding) => finding.code === "gsap_timeline_registered_before_async_build",
+      ),
+    ).toEqual([expect.objectContaining({ severity: "error" })]);
+  });
+
+  it.each([
+    ['window.__timelines["c1"]', "document.fonts.ready"],
+    ['window.__timelines["c1"]', 'document.fonts.load("16px Inter")'],
+    ["window.__timelines.c1", "document.fonts.ready"],
+    ["window.__timelines.c1", 'document.fonts.load("16px Inter")'],
+  ])("accepts %s registered after %s builds the timeline", async (registry, fontWait) => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"><h1 id="title">Text</h1></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const existing = ${registry};
+    ${fontWait}.then(() => {
+      tl.to("#title", { x: 20, duration: 1 });
+      ${registry} = tl;
+    });
+  </script>
+</body></html>`;
+
+    const result = await lintHyperframeHtml(html);
+    expect(
+      result.findings.find(
+        (finding) => finding.code === "gsap_timeline_registered_before_async_build",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("accepts a fonts.load callback that adds no deferred animation", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"><h1 id="title">Text</h1></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#title", { x: 20, duration: 1 });
+    window.__timelines.c1 = tl;
+    document.fonts.load("16px Inter").then(() => console.log("fonts loaded"));
+  </script>
+</body></html>`;
+
+    const result = await lintHyperframeHtml(html);
+    expect(
+      result.findings.find(
+        (finding) => finding.code === "gsap_timeline_registered_before_async_build",
+      ),
+    ).toBeUndefined();
   });
 
   it("does NOT error when GSAP animates opacity on a clip element (by id)", async () => {
@@ -598,6 +794,27 @@ describe("GSAP rules", () => {
     expect(finding?.fixHint).toMatch(/xPercent/);
   });
 
+  it("warns for every selector of a comma list with a CSS scale transform, not only the last", async () => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div id="hero"></div><div id="badge"></div>
+  </div>
+  <style>
+    #hero, #badge { transform: scale(0.8); }
+  </style>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#hero", { scale: 1, duration: 0.5 }, 1.0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_css_transform_conflict");
+    expect(finding?.selector).toBe("#hero");
+  });
+
   it("warns when tl.to animates scale on an element with CSS scale transform", async () => {
     const html = `
 <html><body>
@@ -918,6 +1135,72 @@ describe("GSAP rules", () => {
     expect(finding?.message).toContain("GSAP");
   });
 
+  it.each([
+    ["after the script that uses it", "", '<script src="./gsap.min.js"></script>'],
+    ["with defer before it", '<script defer src="./gsap.min.js"></script>', ""],
+  ])("reports gsap_loaded_after_use when the GSAP tag sits %s", async (_, before, after) => {
+    const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  ${before}
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    window.__timelines["main"] = tl;
+  </script>
+  ${after}
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_loaded_after_use");
+    expect(finding?.severity).toBe("error");
+    expect(result.findings.find((f) => f.code === "missing_gsap_script")).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a defer tag and a DOMContentLoaded listener",
+      '<head><script defer src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script></head>',
+      '<script>window.__timelines={};document.addEventListener("DOMContentLoaded",()=>{window.__timelines.main=gsap.timeline({paused:true});});</script>',
+      "",
+    ],
+    [
+      "a later tag and a load listener",
+      "",
+      '<script>window.addEventListener("load", function () { window.__timelines = { main: gsap.timeline({ paused: true }) }; });</script>',
+      '<script src="./gsap.min.js"></script>',
+    ],
+  ])("does not report gsap_loaded_after_use for %s", async (_, head, body, after) => {
+    const html = `<html>${head}<body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  ${body}
+  ${after}
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "gsap_loaded_after_use")).toBeUndefined();
+  });
+
+  it("reports gsap_loaded_after_use for a function called on the spot before a later tag", async () => {
+    const html = `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  <script>(function () { window.__timelines = { main: gsap.timeline({ paused: true }) }; })();</script>
+  <script src="./gsap.min.js"></script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "gsap_loaded_after_use")?.severity).toBe("error");
+  });
+
+  it("does not report gsap_loaded_after_use when GSAP loads in the head first", async () => {
+    const html = `
+<html><head><script src="./gsap.min.js"></script></head><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    window.__timelines["main"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "gsap_loaded_after_use")).toBeUndefined();
+  });
+
   it("does not report missing_gsap_script when GSAP CDN script is present", async () => {
     const html = `
 <html><body>
@@ -935,9 +1218,42 @@ describe("GSAP rules", () => {
     expect(finding).toBeUndefined();
   });
 
+  it("reports missing_gsap_script when only a GSAP plugin script is loaded", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/MotionPathPlugin.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#box", { x: 100, duration: 1 }, 0);
+    window.__timelines["main"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "missing_gsap_script");
+    expect(finding?.severity).toBe("error");
+  });
+
+  it.each(["/api/vendor/npm/gsap@3.15.0/dist/gsap.min.js", "assets/gsap-3.14.2.min.js"])(
+    "does not report missing_gsap_script for the local GSAP core %s",
+    async (src) => {
+      const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  <script src="${src}"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    window.__timelines["main"] = gsap.timeline({ paused: true });
+  </script>
+</body></html>`;
+      const result = await lintHyperframeHtml(html);
+      expect(result.findings.find((f) => f.code === "missing_gsap_script")).toBeUndefined();
+    },
+  );
+
   it("does not report missing_gsap_script when GSAP is bundled inline", async () => {
-    // Simulate a large inline GSAP bundle (>5KB) with GreenSock marker
-    const fakeGsapLib = "/* GreenSock GSAP */" + " ".repeat(6000);
+    const fakeGsapLib = "/*!\n * GSAP 3.15.0\n * https://gsap.com\n */\n" + " ".repeat(6000);
     const html = `
 <html><body>
   <div data-composition-id="main" data-width="1920" data-height="1080"></div>
@@ -952,6 +1268,34 @@ describe("GSAP rules", () => {
     const result = await lintHyperframeHtml(html);
     const finding = result.findings.find((f) => f.code === "missing_gsap_script");
     expect(finding).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "registerPlugin",
+      "gsap.registerPlugin(MotionPathPlugin);",
+      '<script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/MotionPathPlugin.min.js"></script>',
+    ],
+    ["defaults", 'gsap.defaults({ ease: "none" });', ""],
+    ["a large GreenSock comment", "/* GreenSock */" + " ".repeat(6000), ""],
+    [
+      "an inlined plugin",
+      "/* inlined: https://cdn.jsdelivr.net/npm/gsap@3/dist/MotionPathPlugin.min.js */",
+      "",
+    ],
+  ])("reports missing_gsap_script when the only inline GSAP is %s", async (_name, inline, tag) => {
+    const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  ${tag}
+  <script>${inline}</script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    window.__timelines["main"] = gsap.timeline({ paused: true });
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.find((f) => f.code === "missing_gsap_script")?.severity).toBe("error");
   });
 
   it("does not report missing_gsap_script when producer inlined CDN script", async () => {
@@ -1104,6 +1448,62 @@ describe("GSAP rules", () => {
     const result = await lintHyperframeHtml(html);
     const finding = result.findings.find((f) => f.code === "gsap_infinite_repeat");
     expect(finding).toBeUndefined();
+  });
+
+  describe("a set that fires inside a running tween on the same property", () => {
+    const lint = (body: string) =>
+      lintHyperframeHtml(`
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <h1 id="w" class="clip" data-start="0" data-duration="5" data-track-index="0">IM</h1>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    ${body}
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`);
+    const overlap = (result: Awaited<ReturnType<typeof lint>>) =>
+      result.findings.find((f) => f.code === "overlapping_gsap_tweens");
+
+    it("reports a hide that lands in a pop-in's last frames, naming the element and both times", async () => {
+      const result = await lint(`
+    tl.fromTo("#w", { opacity: 0 }, { opacity: 1, duration: 0.16, ease: "expo.out" }, 0.54);
+    tl.set("#w", { opacity: 0 }, 0.69);`);
+      expect(overlap(result)).toMatchObject({
+        severity: "warning",
+        selector: "#w",
+        message: expect.stringMatching(/set on "#w" for opacity fires at 0\.69s.*0\.54s to 0\.70s/),
+        fixHint: expect.stringContaining("move the set to 0.70s or later"),
+      });
+    });
+
+    it.each([
+      [
+        "after the tween ends",
+        `tl.to("#w", { opacity: 1, duration: 0.16 }, 0.54); tl.set("#w", { opacity: 0 }, 0.7);`,
+      ],
+      [
+        "on the tween's first frame",
+        `tl.to("#w", { opacity: 1, duration: 0.16 }, 0.54); tl.set("#w", { opacity: 0 }, 0.54);`,
+      ],
+      [
+        "on another property",
+        `tl.to("#w", { scale: 1.2, duration: 0.16 }, 0.54); tl.set("#w", { opacity: 0 }, 0.6);`,
+      ],
+      [
+        "on another element",
+        `tl.to("#w", { opacity: 1, duration: 0.16 }, 0.54); tl.set("#x", { opacity: 0 }, 0.6);`,
+      ],
+      [
+        "with two sets and no tween",
+        `tl.set("#w", { opacity: 1 }, 0.5); tl.set("#w", { opacity: 0 }, 0.5);`,
+      ],
+    ])("does not report a set %s", async (_label, body) => {
+      expect(overlap(await lint(body))).toBeUndefined();
+    });
   });
 
   it("does NOT report overlapping_gsap_tweens when an object-target tween is interleaved (regression)", async () => {
@@ -2692,6 +3092,34 @@ describe("GSAP seek-order safety rules", () => {
     expect(finding?.severity).toBe("warning");
   });
 
+  it("gsap_function_value_hazard: WARNS (not geometry error) on non-geometry getComputedStyle reads", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"><div class="chip"></div></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to('.chip', { color: (i, target) => getComputedStyle(target.parentElement).color, duration: 1 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_function_value_hazard");
+    expect(finding).toBeDefined();
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.message).not.toContain("transform-sensitive geometry");
+
+    const transformHtml = html.replace(
+      "color: (i, target) => getComputedStyle(target.parentElement).color",
+      "x: (i, target) => parseFloat(getComputedStyle(target).transform) || 0",
+    );
+    const transformFinding = (await lintHyperframeHtml(transformHtml)).findings.find(
+      (f) => f.code === "gsap_function_value_hazard",
+    );
+    expect(transformFinding?.severity).toBe("error");
+    expect(transformFinding?.message).toContain("transform-sensitive geometry");
+  });
+
   it("gsap_function_value_hazard: does NOT flag pure-index arithmetic, ternaries, wrap, or closures", async () => {
     const html = `
 <html><body>
@@ -2942,6 +3370,147 @@ describe("SVG draw-on rules", () => {
     expect(finding).toBeUndefined();
   });
 
+  it("svg_drawon_css_dasharray_conflict: resolves a template id with a literal segment to the matching element", async () => {
+    const html = `
+<html><body>
+  <style>.wire-b { stroke-dasharray: 10 10; }</style>
+  <div data-composition-id="b" data-width="1920" data-height="1080">
+    <svg><path id="line-b" class="wire-b" d="M 0 0 L 100 100"/></svg>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const name = "b";
+    const target = document.getElementById(\`line-\${name}\`);
+    tl.set(target, { strokeDasharray: 141.4, strokeDashoffset: 141.4 }, 0);
+    window.__timelines["b"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "svg_drawon_css_dasharray_conflict");
+    expect(finding).toBeDefined();
+  });
+
+  it("matches a many-placeholder template id against a long near-miss id in linear time", async () => {
+    const template = Array.from({ length: 40 }, () => "${x}").join("a") + "b";
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <svg><path id="${"a".repeat(5000)}c" d="M 0 0 L 1 1"/></svg>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const el = document.getElementById(\`${template}\`);
+    const tl = gsap.timeline({ paused: true });
+    tl.set(el, { strokeDasharray: 1 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const started = performance.now();
+    await lintHyperframeHtml(html);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("scans a long style block with no braces in linear time", async () => {
+    const html = `<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <style>${"a ".repeat(40000)}</style>
+</body></html>`;
+    const started = performance.now();
+    await lintHyperframeHtml(html);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  // Lint's work is string and regex scanning, so it is counted as the calls it makes to those methods plus the
+  // characters they return. Unlike a clock, the count does not change on a busy machine. From n to 4n tags linear
+  // work grows about 4x, n log n about 5x and quadratic work 16x.
+  const SCANNING_METHODS = [
+    [
+      String.prototype,
+      ["charCodeAt", "endsWith", "includes", "indexOf", "lastIndexOf", "match", "matchAll"],
+    ],
+    [
+      String.prototype,
+      ["replace", "replaceAll", "search", "slice", "split", "startsWith", "substring"],
+    ],
+    [String.prototype, ["toLowerCase", "trim"]],
+    [RegExp.prototype, ["exec", "test"]],
+  ] as const;
+  const workOf = async (html: string): Promise<number> => {
+    let work = 0;
+    const restore: Array<() => void> = [];
+    for (const [owner, names] of SCANNING_METHODS)
+      for (const name of names) {
+        const original = Object.getOwnPropertyDescriptor(owner, name)!;
+        const method = original.value as (...args: unknown[]) => unknown;
+        Object.defineProperty(owner, name, {
+          ...original,
+          value(this: unknown, ...args: unknown[]) {
+            const result = method.apply(this, args);
+            work += 1;
+            if (typeof result === "string") work += result.length;
+            else if (Array.isArray(result))
+              for (const part of result) if (typeof part === "string") work += part.length;
+            return result;
+          },
+        });
+        restore.push(() => Object.defineProperty(owner, name, original));
+      }
+    try {
+      await lintHyperframeHtml(html);
+    } finally {
+      for (const undo of restore) undo();
+    }
+    return work;
+  };
+  const growth = async (page: (n: number) => string, n: number): Promise<number> =>
+    (await workOf(page(4 * n))) / (await workOf(page(n)));
+
+  it("lints script tags naming one file in linear time", { timeout: 120_000 }, async () => {
+    const page = (n: number) => `<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  ${'<script src="lib.js"></script>\n'.repeat(n)}
+</body></html>`;
+    expect(await growth(page, 1250)).toBeLessThan(6);
+  });
+
+  it(
+    "lints timeline scripts beside named elements in linear time",
+    { timeout: 120_000 },
+    async () => {
+      const page = (n: number) => {
+        const elements = Array.from(
+          { length: n },
+          (_, i) => `<div id="e${i}" class="c${i}" style="position:absolute;inset:0"></div>`,
+        ).join("\n");
+        const scripts = Array.from(
+          { length: n },
+          (_, i) => `<script>
+    const el = document.getElementById("e${i}");
+    const tl = gsap.timeline({ paused: true });
+    tl.set(el, { strokeDasharray: 1 }, 0).to(el, { opacity: 1 }, 0);
+  </script>`,
+        ).join("\n");
+        return `<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">${elements}</div>
+  <style>#e0 { stroke-dasharray: 4 2 }</style>
+  ${scripts}
+</body></html>`;
+      };
+      expect(await growth(page, 250)).toBeLessThan(6);
+    },
+  );
+
+  it("scans a closed style block of many unclosed rules in linear time", async () => {
+    const html = `<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <style>${"x{".repeat(40000)}</style>
+</body></html>`;
+    const started = performance.now();
+    await lintHyperframeHtml(html);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   // ── gsap_timeline_set_initial_hide ─────────────────────────────────────────
 
   it("gsap_timeline_set_initial_hide: warns on tl.set hidden state at position 0", async () => {
@@ -2982,6 +3551,26 @@ describe("SVG draw-on rules", () => {
     const result = await lintHyperframeHtml(html);
     const finding = result.findings.find((f) => f.code === "gsap_timeline_set_initial_hide");
     expect(finding).toBeUndefined();
+  });
+
+  it("gsap_timeline_set_initial_hide: counts every selector of a comma list as hidden by authored CSS", async () => {
+    const html = `
+<html><head><style>#stroke-a, #stroke-b { opacity: 0; }</style></head><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <svg width="400" height="200"><path id="stroke-a" d="M0 0 L100 100" /><path id="stroke-b" d="M0 100 L100 0" /></svg>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#stroke-a", { opacity: 0 }, 0);
+    tl.set("#stroke-b", { opacity: 0 }, 0);
+    tl.to(["#stroke-a", "#stroke-b"], { opacity: 1, duration: 1 }, 0.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "gsap_timeline_set_initial_hide");
+    expect(findings).toEqual([]);
   });
 
   it("gsap_timeline_set_initial_hide: does NOT warn when the target is already hidden by authored CSS", async () => {
@@ -3144,6 +3733,57 @@ describe("SVG draw-on rules", () => {
     expect(finding?.fixHint).toContain("gsap_timeline_set_initial_hide");
   });
 
+  it("gsap_repeated_fromto_without_baseline: keeps separate count-up objects apart", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080">
+    <div id="rev">0</div><div id="loss">0</div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const rev = { v: 0 };
+    const loss = { v: 0 };
+    tl.fromTo(rev, { v: 0 }, { v: 163, duration: 1, onUpdate: () => { document.querySelector("#rev").textContent = rev.v.toFixed(0); } }, 1);
+    tl.fromTo(loss, { v: 0 }, { v: 807, duration: 1, onUpdate: () => { document.querySelector("#loss").textContent = loss.v.toFixed(0); } }, 3);
+    const count = (sel, to, t) => {
+      const o = { v: 0 };
+      tl.fromTo(o, { v: 0 }, { v: to, duration: 1, onUpdate: () => { document.querySelector(sel).textContent = o.v.toFixed(0); } }, t);
+    };
+    count("#rev", 200, 4.5);
+    count("#loss", 900, 5);
+    window.__timelines.main = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find(
+      (candidate) => candidate.code === "gsap_repeated_fromto_without_baseline",
+    );
+    expect(finding).toBeUndefined();
+  });
+
+  it("gsap_repeated_fromto_without_baseline: still warns for one count-up object tweened twice", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"><div id="rev">0</div></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const rev = { v: 0 };
+    tl.fromTo(rev, { v: 0 }, { v: 163, duration: 1, onUpdate: () => { document.querySelector("#rev").textContent = rev.v.toFixed(0); } }, 1);
+    tl.fromTo(rev, { v: 163 }, { v: 200, duration: 1, onUpdate: () => { document.querySelector("#rev").textContent = rev.v.toFixed(0); } }, 4);
+    window.__timelines.main = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find(
+      (candidate) => candidate.code === "gsap_repeated_fromto_without_baseline",
+    );
+    expect(finding?.message).toContain("2 tl.fromTo() calls");
+  });
+
   it("does not warn when two fromTo calls on one element animate different properties", async () => {
     const html = `
 <html><body>
@@ -3204,6 +3844,41 @@ describe("SVG draw-on rules", () => {
     );
 
     expect(finding).toBeUndefined();
+  });
+
+  it("gsap_repeated_fromto_without_baseline: leaves a tween whose immediateRender it cannot read", async () => {
+    const shapes = [
+      // the hinted fix written as an expression, in a loop
+      `for (let i = 0; i < 2; i++) {
+        tl.fromTo("#ring", { opacity: i, scale: 1 - i * 0.6 }, { opacity: 1 - i, duration: 0.5, immediateRender: i === 0 }, 5 + i * 5);
+      }`,
+      // a spread of shared options
+      `const later = { immediateRender: false };
+      tl.fromTo("#ring", { opacity: 0, scale: 1 }, { opacity: 1, duration: 0.5 }, 5);
+      tl.fromTo("#ring", { opacity: 1, scale: 0.4 }, { opacity: 0, duration: 0.5, ...later }, 10);`,
+      // a helper's options parameter
+      `function pop(at, opts) {
+        tl.fromTo("#ring", { opacity: 0, scale: 1 }, { opacity: 1, duration: 0.5, ...opts }, at);
+      }
+      pop(5, {});
+      pop(10, { immediateRender: false });`,
+    ];
+    for (const shape of shapes) {
+      const html = `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"><div id="ring"></div></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    ${shape}
+    window.__timelines.main = tl;
+  </script>
+</body></html>`;
+      const result = await lintHyperframeHtml(html);
+      const codes = result.findings.map((candidate) => candidate.code);
+      expect(codes, shape).not.toContain("gsap_repeated_fromto_without_baseline");
+    }
   });
 
   it("gsap_repeated_fromto_without_baseline: accepts an earlier timeline set baseline", async () => {
@@ -3387,6 +4062,61 @@ describe("SVG draw-on rules", () => {
     ).toBeUndefined();
   });
 
+  // ── svg_round_cap_hidden_dash ──────────────────────────────────────────────
+
+  const hiddenDashHtml = (pathAttrs: string) => `<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <svg><path d="M 0 0 C 100 0 100 100 200 100" fill="none" stroke="#fff" ${pathAttrs}/></svg>
+  </div>
+  <script>window.__timelines = {}; const tl = gsap.timeline({ paused: true }); window.__timelines["c1"] = tl;</script>
+</body></html>`;
+  const roundCapFinding = async (pathAttrs: string) =>
+    (await lintHyperframeHtml(hiddenDashHtml(pathAttrs))).findings.find(
+      (f) => f.code === "svg_round_cap_hidden_dash",
+    );
+
+  it.each([
+    ["round", 'pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"'],
+    ["square", 'pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100"'],
+    ["round", 'pathLength="100" style="stroke-dasharray: 100; stroke-dashoffset: 100"'],
+    ["round", 'pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"'],
+    ["round", 'pathLength="100" stroke-dasharray="100" stroke-dashoffset="300"'],
+  ])(
+    "svg_round_cap_hidden_dash: warns for a %s cap hidden at the path end (%s)",
+    async (cap, attrs) => {
+      const finding = await roundCapFinding(`stroke-linecap="${cap}" ${attrs}`);
+      expect(finding?.severity).toBe("warning");
+      expect(finding?.fixHint).toContain("visibility:hidden");
+    },
+  );
+
+  it.each([
+    [
+      "the safe form",
+      'stroke-linecap="round" pathLength="100" stroke-dasharray="100 120" stroke-dashoffset="110"',
+    ],
+    [
+      "a butt cap",
+      'stroke-linecap="butt" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"',
+    ],
+    ["no cap set", 'pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"'],
+    [
+      "a drawn path",
+      'stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0"',
+    ],
+    [
+      "a partly drawn path",
+      'stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="40"',
+    ],
+    ["no pathLength", 'stroke-linecap="round" stroke-dasharray="100" stroke-dashoffset="100"'],
+    [
+      "a decorative dash",
+      'stroke-linecap="round" pathLength="100" stroke-dasharray="4 6" stroke-dashoffset="0"',
+    ],
+  ])("svg_round_cap_hidden_dash: does NOT warn for %s", async (_name, attrs) => {
+    expect(await roundCapFinding(attrs)).toBeUndefined();
+  });
+
   // ── svg_measure_before_path_d ──────────────────────────────────────────────
 
   it("svg_measure_before_path_d: ERROR when no d assignment exists anywhere", async () => {
@@ -3530,6 +4260,61 @@ describe("SVG draw-on rules", () => {
     const result = await lintHyperframeHtml(html);
     const finding = result.findings.find((f) => f.code === "svg_measure_before_path_d");
     expect(finding).toBeUndefined();
+  });
+
+  describe("gsap_fullscreen_overlay_starts_visible — a scene child hidden through a scoped query", () => {
+    const scene = (hide: string) => `
+<html><body>
+  <div data-composition-id="scene" data-width="1920" data-height="1080">
+    <div class="ov" style="position:absolute;inset:0;background:#fff"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const root = document.querySelector('[data-composition-id="scene"]');
+    ${hide}
+    const tl = gsap.timeline({ paused: true });
+    tl.to(".ov", { opacity: 1, duration: 0.5 }, 1).to(".ov", { opacity: 0, duration: 0.5 }, 3);
+    window.__timelines["scene"] = tl;
+  </script>
+</body></html>`;
+    const flagged = async (html: string) =>
+      (await lintHyperframeHtml(html)).findings.some(
+        (f) => f.code === "gsap_fullscreen_overlay_starts_visible",
+      );
+
+    it("accepts gsap.set on a querySelector call with a literal selector", async () => {
+      expect(await flagged(scene('gsap.set(root.querySelector(".ov"), { opacity: 0 });'))).toBe(
+        false,
+      );
+    });
+
+    it("accepts gsap.set on a variable bound to a querySelector call", async () => {
+      expect(
+        await flagged(scene('const ov = root.querySelector(".ov"); gsap.set(ov, { opacity: 0 });')),
+      ).toBe(false);
+    });
+
+    it("accepts a descendant selector inside the query", async () => {
+      expect(
+        await flagged(
+          scene(
+            'gsap.set(document.querySelector("[data-composition-id=scene] .ov"), { opacity: 0 });',
+          ),
+        ),
+      ).toBe(false);
+    });
+
+    it("accepts a querySelector variable written without semicolons", async () => {
+      expect(
+        await flagged(
+          scene('const ov = root.querySelector(".ov")\n    gsap.set(ov, { opacity: 0 })'),
+        ),
+      ).toBe(false);
+    });
+
+    it("still flags an overlay nothing hides at zero", async () => {
+      expect(await flagged(scene(""))).toBe(true);
+    });
   });
 
   describe("gsap_fullscreen_overlay_starts_visible — the from() shape is not a defect", () => {
@@ -3777,6 +4562,20 @@ describe("gsap_group_selector_keyframes", () => {
     expect(finding?.message).toContain("shared keyframes");
   });
 
+  it("warns about a group tween inside another tween's callback", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#p", { x: 1, onStart() { tl.to("#a, #b", { keyframes: [{ x: 1 }, { x: 2 }] }); } }, 0);
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_group_selector_keyframes");
+    expect(finding?.message).toContain('"#a, #b"');
+  });
+
   it("does not warn when a tween uses a single selector with keyframes", async () => {
     const html = `
 <html><body>
@@ -3804,5 +4603,436 @@ describe("gsap_group_selector_keyframes", () => {
 </body></html>`;
     const result = await lintHyperframeHtml(html);
     expect(result.findings.some((f) => f.code === "gsap_group_selector_keyframes")).toBe(false);
+  });
+});
+
+describe("gsap_tween_exceeds_duration", () => {
+  it("warns when a counter proxy tween runs past the composition data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <span id="counter">0</span>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const state = { value: 0 };
+    tl.to(state, { value: 100, duration: 3 }, 3.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+    });
+    expect(finding?.message).toContain("6.5s");
+    expect(finding?.message).toContain("5s");
+  });
+
+  it("warns when a finite repeat causes a tween to overshoot data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="6">
+    <div id="pulse"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#pulse", { scale: 1.1, duration: 2, repeat: 3 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#pulse",
+    });
+    expect(finding?.message).toContain("8s");
+  });
+
+  it("warns when a tween runs past its target element's enclosing clip window", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="12">
+    <section id="beat-1" data-start="0" data-duration="4">
+      <span id="metric">0</span>
+    </section>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#metric", { opacity: 1, duration: 2.5 }, 3);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#metric",
+    });
+    expect(finding?.message).toContain("5.5s");
+    expect(finding?.message).toContain("0s to 4s");
+  });
+
+  it("does not warn when tweens finish within tolerance, repeat infinitely, or lack data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <section id="beat-1" data-start="0" data-duration="3">
+      <span id="metric">0</span>
+    </section>
+    <div id="spinner"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#metric", { opacity: 1, duration: 1 }, 2);
+    tl.to("#spinner", { rotation: 360, duration: 1, repeat: -1 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.some((f) => f.code === "gsap_tween_exceeds_duration")).toBe(false);
+  });
+
+  it("counts repeatDelay toward total duration and reports source line and column", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="pulse"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#pulse", { scale: 1.1, duration: 1, repeat: 2, repeatDelay: 2 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#pulse",
+      line: 9,
+    });
+    expect(finding?.column).toBeGreaterThan(0);
+    expect(finding?.message).toContain("7s");
+  });
+
+  it("checks nested child timelines added with tl.add(child, pos) and second timelines", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="nested"></div>
+    <div id="second"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const child = gsap.timeline();
+    child.to("#nested", { opacity: 1, duration: 2 }, 0);
+    tl.add(child, 4);
+    const secondary = gsap.timeline({ paused: true });
+    secondary.to("#second", { x: 100, duration: 2 }, 4.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(findings.map((f) => f.selector)).toEqual(["#nested", "#second"]);
+    expect(findings[0]?.message).toContain("6s");
+    expect(findings[0]?.line).toBe(11);
+    expect(findings[1]?.message).toContain("6.5s");
+    expect(findings[1]?.line).toBe(14);
+  });
+
+  it("reports the offending call's line and column in a multiline chained timeline", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="a"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#a", { opacity: 1, duration: 1 }, 0)
+      .to("#a", { x: 10, duration: 1 }, 1)
+      .to("#a", { y: 5, duration: 9 }, 2);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#a",
+      line: 11,
+      column: 8,
+    });
+  });
+
+  it("skips clip-local timelines (by id or data-composition-id), duplicate ids, and data-composition-src hosts", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="12">
+    <section id="clip-a" data-composition-id="scene-a" data-start="2" data-duration="4">
+      <span id="local-target">A</span>
+    </section>
+    <section data-start="0" data-duration="3">
+      <span id="dup">1</span>
+    </section>
+    <section data-start="4" data-duration="3">
+      <span id="dup">2</span>
+    </section>
+    <div id="ext-host" data-composition-src="./sub.html" data-start="0" data-duration="2">
+      <span id="ext-child">B</span>
+    </div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const localTl = gsap.timeline({ paused: true });
+    localTl.to("#local-target", { opacity: 1, duration: 1 }, 5.5);
+    localTl.to("#dup", { opacity: 1, duration: 2 }, 2.5);
+    localTl.to("#ext-child", { opacity: 1, duration: 2 }, 1.5);
+    window.__timelines["scene-a"] = localTl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.some((f) => f.code === "gsap_tween_exceeds_duration")).toBe(false);
+  });
+});
+
+describe("gsap_vars_array", () => {
+  const composition = (body: string, scriptAttrs = "") => `
+<html><body>
+<div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="4">
+  <h1 id="title">Title</h1>
+  <p id="line">Line</p>
+</div>
+<script${scriptAttrs}>
+  const title = document.getElementById("title");
+  const line = document.getElementById("line");
+  ${body}
+</script>
+</body></html>`;
+
+  const lintVarsArray = async (body: string, scriptAttrs?: string) =>
+    (await lintHyperframeHtml(composition(body, scriptAttrs))).findings.filter(
+      (f) => f.code === "gsap_vars_array",
+    );
+
+  it("errors when gsap.set gets its settings as an array, with an array target", async () => {
+    const findings = await lintVarsArray(`
+  gsap.set([title, line], [{ opacity: 0 }]);
+  const tl = gsap.timeline({ paused: true });
+  tl.to([title, line], { opacity: 1, duration: 1 }, 0);
+  window.__timelines = { c1: tl };`);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      severity: "error",
+      line: 11,
+      snippet: "gsap.set([title, line], [{ opacity: 0 }])",
+      fixHint: "Remove the square brackets around the settings object.",
+    });
+    expect(findings[0]?.message).toContain(
+      "GSAP settings must be an object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`.",
+    );
+    expect(findings[0]?.message).toContain('a CSS property named "0"');
+  });
+
+  it.each([
+    ["gsap.to", `gsap.to("#title", [{ x: 40, duration: 1 }]);`],
+    ["gsap.from", `gsap.from(title, [{ y: 20, duration: 1 }]);`],
+    ["window.gsap.set", `window.gsap.set("#title", [{ opacity: 0 }]);`],
+    [
+      "a timeline variable",
+      `const tl = gsap.timeline({ paused: true });
+  tl.to("#title", [{ x: 40, duration: 1 }], 0);`,
+    ],
+    [
+      "a timeline assigned after its declaration",
+      `let tl;
+  tl = gsap.timeline({ paused: true });
+  tl.set("#title", [{ opacity: 0 }], 0);`,
+    ],
+    [
+      "a call chained on gsap.timeline()",
+      `const tl = gsap.timeline({ paused: true }).to("#line", { x: 10, duration: 1 }).set("#title", [{ opacity: 0 }]);`,
+    ],
+    [
+      "a call chained on a timeline variable",
+      `const tl = gsap.timeline({ paused: true });
+  tl.to("#line", { x: 10, duration: 1 }, 0).from("#title", [{ y: 20, duration: 1 }], 0);`,
+    ],
+    [
+      "a name bound to a chained timeline",
+      `const root = gsap.timeline({ paused: true });
+  const scene = root.to("#line", { x: 10, duration: 1 });
+  scene.to("#title", [{ x: 40, duration: 1 }]);`,
+    ],
+  ])("errors on %s", async (_label, body) => {
+    const findings = await lintVarsArray(body);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("error");
+  });
+
+  it("errors in a module script", async () => {
+    const findings = await lintVarsArray(
+      `await document.fonts.ready;
+  gsap.set("#title", [{ opacity: 0 }]);`,
+      ' type="module"',
+    );
+    expect(findings).toHaveLength(1);
+  });
+
+  it("names which fromTo settings argument is an array", async () => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  tl.fromTo("#title", [{ opacity: 0 }], { opacity: 1, duration: 1 }, 0);
+  gsap.fromTo("#line", { opacity: 0 }, [{ opacity: 1, duration: 1 }]);
+  tl["fromTo"]("#line", { y: 0 }, [{ y: 20, duration: 1 }], 1);`);
+    expect(findings.map((f) => f.message.split(" as an array")[0])).toEqual([
+      "`tl.fromTo()` gets its from settings",
+      "`gsap.fromTo()` gets its to settings",
+      '`tl["fromTo"]()` gets its to settings',
+    ]);
+  });
+
+  it.each([
+    ["several objects", `gsap.to("#title", [{ x: 40 }, { duration: 1 }]);`],
+    ["a variable", `const vars = { x: 40 };\n  gsap.to("#title", [vars]);`],
+    ["a number", `gsap.to("#title", [0.5]);`],
+    ["a comma expression", `gsap.to("#title", [(0, { x: 40 })]);`],
+  ])("asks for one settings object when the array holds %s", async (_label, body) => {
+    const findings = await lintVarsArray(body);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("write `{ opacity: 0 }`, not `[{ opacity: 0 }]`");
+    expect(findings[0]?.fixHint).toMatch(/^Pass one settings object\./);
+    expect(findings[0]?.fixHint).toContain("keyframes: [...]");
+  });
+
+  it.each([
+    [
+      "a bracket-notation call",
+      `const tl = gsap.timeline({ paused: true });
+  tl["fromTo"](title, { y: 0 }, [{ y: 1 }]);`,
+    ],
+    ["a comment before the array", `gsap.set(title, /* hide */ [{ opacity: 0 }]);`],
+  ])("errors on %s as the only call in the script", async (_label, body) => {
+    expect(await lintVarsArray(body)).toHaveLength(1);
+  });
+
+  it("errors when every binding of a name is a timeline", async () => {
+    const findings = await lintVarsArray(`
+  let tl = gsap.timeline({ paused: true });
+  function reset() {
+    tl = gsap.timeline({ paused: true });
+  }
+  tl.set(title, [{ opacity: 0 }]);`);
+    expect(findings).toHaveLength(1);
+  });
+
+  it.each([
+    ["a const in an inner function", `function group() { const tl = new Map(); return tl; }`],
+    ["a parameter", `function group(tl) { return tl; }`],
+    ["a later assignment", `function reset() { tl = new Map(); }`],
+    ["a compound assignment", `function grow() { tl += 1; }`],
+    ["an update", `function bump() { tl++; }`],
+    ["a function name", `function outer() { function tl() {} return tl; }`],
+    ["a class name", `{ class tl {} }`],
+    ["a catch parameter", `try { title.focus(); } catch (tl) {}`],
+    ["a for-of variable", `for (const tl of [new Map()]) tl.clear();`],
+    ["a for-in target", `function keys(o) { for (tl in o); }`],
+    ["destructuring", `function pick(maps) { const { tl } = maps; return tl; }`],
+  ])("ignores a timeline name that is also bound by %s", async (_label, rebind) => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  ${rebind}
+  tl.set(1, [2, 3]);`);
+    expect(findings).toEqual([]);
+  });
+
+  it("does not check calls on a property such as scene.tl or this.tl", async () => {
+    const findings = await lintVarsArray(`
+  const scene = { tl: gsap.timeline({ paused: true }) };
+  scene.tl.set(title, [{ opacity: 0 }]);
+  class Card {
+    constructor() {
+      this.tl = gsap.timeline({ paused: true });
+      this.tl.set(title, [{ opacity: 0 }]);
+    }
+  }`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores a Map reached through an object returned by an arrow", async () => {
+    const findings = await lintVarsArray(`
+  const scene = { tl: gsap.timeline() };
+  const get = () => scene;
+  get().tl = new Map();
+  scene.tl.set(1, [1, 2]);`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores a name that a module imports", async () => {
+    const findings = await lintVarsArray(
+      `import { tl } from "./maps.js";
+  function scene() { const tl = gsap.timeline({ paused: true }); return tl; }
+  tl.set(1, [2, 3]);`,
+      ' type="module"',
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it("accepts array targets with object settings", async () => {
+    const findings = await lintVarsArray(`
+  gsap.set([title, line], { opacity: 0 });
+  gsap.set(["#title", "#line"], { y: 20 });
+  const tl = gsap.timeline({ paused: true });
+  tl.to([title, line], { opacity: 1, duration: 1 }, 0);
+  tl.fromTo([title], { x: 0 }, { x: 40, duration: 1 }, 1);
+  window.__timelines = { c1: tl };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("accepts arrays inside the settings object", async () => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  tl.to("#title", { keyframes: [{ x: 0 }, { x: 40 }], duration: 1 }, 0);
+  tl.to("#line", { keyframes: { x: [0, 40, 0] }, duration: 1 }, 1);
+  gsap.set("#line", { attr: { points: [0, 0, 10, 10].join(" ") } });
+  window.__timelines = { c1: tl };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores .set and .to on receivers that are not GSAP", async () => {
+    const findings = await lintVarsArray(`
+  const cache = new Map();
+  cache.set("title", [{ opacity: 0 }]);
+  const seen = new WeakMap();
+  seen.set(title, [{ x: 1 }]);
+  const router = { to: (path, steps) => steps };
+  router.to("/next", [{ step: 1 }]);
+  const tl = new Map();
+  tl.set("key", [{ value: 1 }]);
+  const store = { gsap: { set: () => {} } };
+  store.gsap.set("#title", [{ opacity: 0 }]);
+  const timeline = gsap.timeline({ paused: true });
+  timeline.to("#title", { opacity: 1, duration: 1 }, 0);
+  window.__timelines = { c1: timeline };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores an empty array and scripts that do not parse", async () => {
+    expect(await lintVarsArray(`gsap.set("#title", []);`)).toEqual([]);
+    expect(await lintVarsArray(`gsap.set("#title", [{ opacity: 0 }]`)).toEqual([]);
   });
 });

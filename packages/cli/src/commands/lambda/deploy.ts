@@ -12,10 +12,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { c } from "../../ui/colors.js";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { stagePrebuiltHandler } from "./prebuiltHandler.js";
 import { fetchStackOutputs, locateSamTemplate, samDeploy } from "./sam.js";
 import { repoRoot } from "./repoRoot.js";
-import { DEFAULT_STACK_NAME, writeStackOutputs } from "./state.js";
+import { DEFAULT_STACK_NAME, readStackOutputs, writeStackOutputs } from "./state.js";
+import { pushVideoImage, videoRepositoryName, type VideoArch } from "./videoImage.js";
+import { warmFunction } from "./warm.js";
 
 export interface DeployArgs {
   stackName: string;
@@ -25,8 +28,10 @@ export interface DeployArgs {
   reservedConcurrency?: number;
   chromeSource: "sparticuz" | "chrome-headless-shell";
   lambdaMemoryMb: number;
+  videoArch: VideoArch;
   /** Override the handler-ZIP rebuild step. Useful for CI runs that already built it. */
   skipBuild: boolean;
+  warm: boolean;
 }
 
 const DEFAULT_REGION = "us-east-1";
@@ -40,12 +45,31 @@ export async function runDeploy(args: Partial<DeployArgs> = {}): Promise<void> {
     reservedConcurrency: args.reservedConcurrency,
     chromeSource: args.chromeSource ?? "sparticuz",
     lambdaMemoryMb: args.lambdaMemoryMb ?? DEFAULT_MEMORY_MB,
+    videoArch: args.videoArch ?? "arm64",
     skipBuild: args.skipBuild ?? false,
+    warm: args.warm ?? true,
   };
 
-  const samDir = await prepareSamDir(repoRoot(), resolved);
+  if (resolved.chromeSource !== "sparticuz") {
+    throw new Error(
+      "[lambda deploy] chrome-headless-shell does not fit a Lambda ZIP function, so the handler ZIP " +
+        "ships @sparticuz/chromium. The arm64 video image (--video-arch arm64, the default) runs chrome-headless-shell.",
+    );
+  }
+  const root = repoRoot();
+  const samDir = await prepareSamDir(root, resolved);
+  const video =
+    resolved.videoArch === "arm64"
+      ? await pushVideoImage({
+          stackName: resolved.stackName,
+          region: resolved.region,
+          inCheckout: root !== undefined,
+        })
+      : undefined;
 
-  console.log(c.dim(`→ sam deploy (stack=${resolved.stackName} region=${resolved.region})`));
+  console.log(
+    c.dim(terminalText(`→ sam deploy (stack=${resolved.stackName} region=${resolved.region})`)),
+  );
   samDeploy({
     samDir,
     stackName: resolved.stackName,
@@ -54,6 +78,7 @@ export async function runDeploy(args: Partial<DeployArgs> = {}): Promise<void> {
     reservedConcurrency: resolved.reservedConcurrency,
     lambdaMemoryMb: resolved.lambdaMemoryMb,
     chromeSource: resolved.chromeSource,
+    videoImageUri: video?.imageUri,
   });
 
   console.log(c.dim("→ Reading stack outputs"));
@@ -71,46 +96,64 @@ export async function runDeploy(args: Partial<DeployArgs> = {}): Promise<void> {
     functionName: outputs.functionName,
     lambdaMemoryMb: resolved.lambdaMemoryMb,
     reservedConcurrency: outputs.reservedConcurrency,
+    videoFunctionName: outputs.videoFunctionName,
+    // Back on x86 the repository outlives the video function, so destroy still needs its name.
+    videoRepository:
+      video?.repositoryName ??
+      (readStackOutputs(resolved.stackName)?.videoRepository
+        ? videoRepositoryName(resolved.stackName)
+        : undefined),
     deployedAt: new Date().toISOString(),
   });
 
-  if (resolved.reservedConcurrency === -1) {
+  warmVideoFunction(outputs.videoFunctionName, resolved);
+  reportReservedConcurrency(outputs.reservedConcurrency, resolved);
+
+  console.log();
+  console.log(c.success("Stack deployed."));
+  console.log(`  ${c.dim("Bucket:")}         ${terminalText(outputs.bucketName)}`);
+  console.log(`  ${c.dim("State machine:")}  ${terminalText(outputs.stateMachineArn)}`);
+  console.log(`  ${c.dim("Function:")}       ${terminalText(outputs.functionName)}`);
+  if (outputs.videoFunctionName) {
+    console.log(`  ${c.dim("Video function:")} ${terminalText(outputs.videoFunctionName)} (arm64)`);
+  }
+  console.log(`  ${c.dim("State file:")}     ${terminalText(resolve(statePath))}`);
+  console.log();
+  console.log(c.dim(`Render with: hyperframes lambda render <project-dir>`));
+}
+
+function reportReservedConcurrency(kept: number | undefined, args: DeployArgs): void {
+  if (args.reservedConcurrency === -1) {
     console.log(
       c.warn(
         "Removed the stack's reserved concurrency; each render now sizes itself to the account.",
       ),
     );
-  } else if (
-    resolved.reservedConcurrency === undefined &&
-    outputs.reservedConcurrency !== undefined
-  ) {
+  } else if (args.reservedConcurrency === undefined && kept !== undefined) {
     console.log(
       c.warn(
-        `Kept the stack's reserved concurrency of ${outputs.reservedConcurrency}. Pass --concurrency=N to change it.`,
+        `Kept the stack's reserved concurrency of ${kept}. Pass --concurrency=N to change it.`,
       ),
     );
   }
+}
 
-  console.log();
-  console.log(c.success("Stack deployed."));
-  console.log(`  ${c.dim("Bucket:")}         ${outputs.bucketName}`);
-  console.log(`  ${c.dim("State machine:")}  ${outputs.stateMachineArn}`);
-  console.log(`  ${c.dim("Function:")}       ${outputs.functionName}`);
-  console.log(`  ${c.dim("State file:")}     ${resolve(statePath)}`);
-  console.log();
-  console.log(c.dim(`Render with: hyperframes lambda render <project-dir>`));
+function warmVideoFunction(functionName: string | undefined, args: DeployArgs): void {
+  if (!args.warm || !functionName) return;
+  console.log(c.dim("→ Warming up the video function"));
+  try {
+    warmFunction({ functionName, region: args.region, awsProfile: args.awsProfile });
+  } catch (error) {
+    console.log(
+      c.warn(terminalLines(`Warm-up skipped, the deploy is fine: ${(error as Error).message}`)),
+    );
+  }
 }
 
 /** Checkout: build the ZIP from source. Otherwise: stage the adapter's pinned prebuilt ZIP. */
 async function prepareSamDir(root: string | undefined, args: DeployArgs): Promise<string> {
-  if (!root) {
-    if (args.chromeSource !== "sparticuz") {
-      throw new Error(
-        "[lambda deploy] The prebuilt handler bundles sparticuz Chrome; --chrome-source=chrome-headless-shell needs a hyperframes checkout.",
-      );
-    }
-    return stagePrebuiltHandler();
-  }
+  if (!root) return stagePrebuiltHandler();
+  console.log(c.dim(terminalText(`→ Using the source checkout at ${root}`)));
   const samDir = dirname(locateSamTemplate(root));
   if (!args.skipBuild) {
     console.log(c.dim("→ Building handler ZIP"));

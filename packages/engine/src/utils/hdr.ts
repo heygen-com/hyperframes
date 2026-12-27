@@ -111,6 +111,17 @@ export function hdrFrameTagsFilter(transfer: HdrTransfer): string {
   return `setparams=color_primaries=${colorPrimaries}:color_trc=${colorTrc}:colorspace=${colorspace}:range=tv`;
 }
 
+/** Every encoder's stream colour tags: BT.709 limited range, or BT.2020 with its transfer for HDR. */
+export function streamColourTagArgs(hdr?: { transfer: HdrTransfer }): string[] {
+  const { colorPrimaries, colorTrc, colorspace } = hdr
+    ? getHdrEncoderColorParams(hdr.transfer)
+    : { colorPrimaries: "bt709", colorTrc: "bt709", colorspace: "bt709" };
+  return [
+    ...["-colorspace:v", colorspace, "-color_primaries:v", colorPrimaries],
+    ...["-color_trc:v", colorTrc, "-color_range", "tv"],
+  ];
+}
+
 export interface CompositionHdrInfo {
   hasHdr: boolean;
   dominantTransfer: HdrTransfer | null;
@@ -140,6 +151,22 @@ export function findHdrAutoPromotion(
         output: HDR_AUTO_PROMOTION_PIPELINE,
       }
     : null;
+}
+
+/** Grading is SDR-only, so in auto mode a composition with graded media renders SDR, as `--sdr` does. */
+export function gradingKeepsSdr(
+  hdrMode: "auto" | "force-hdr" | "force-sdr" | undefined,
+  media: {
+    videos: readonly { graded?: boolean }[];
+    images: readonly { graded?: boolean }[];
+    gradedCanvas?: boolean;
+  },
+): boolean {
+  return (
+    (hdrMode ?? "auto") === "auto" &&
+    (media.gradedCanvas === true ||
+      [...media.videos, ...media.images].some(({ graded }) => graded === true))
+  );
 }
 
 export function formatHdrAutoPromotionWarning(promotion: HdrAutoPromotion): string {

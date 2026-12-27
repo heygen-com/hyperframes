@@ -1,3 +1,4 @@
+import { StudioFileConflictError } from "./studioSaveDiagnostics";
 /**
  * setSlideshowManifest — Studio persist helper for the slideshow JSON island.
  *
@@ -25,10 +26,29 @@ import {
 } from "@hyperframes/core/slideshow";
 import type { CutoverDeps } from "./sdkCutover";
 import { persistSdkSerialize } from "./sdkCutover";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 // Matches ALL <script type="application/hyperframes-slideshow+json"> ... </script>
 // blocks (global + case-insensitive) so we can strip every stale island in one pass.
 const ISLAND_RE = slideshowIslandRegex("gi");
+
+class SlideshowConflictError extends Error {}
+
+export function isSlideshowConflict(error: unknown, expected: string | null) {
+  return (
+    error instanceof SlideshowConflictError ||
+    (error instanceof StudioFileConflictError &&
+      typeof error.currentContent === "string" &&
+      slideshowChanged(expected, error.currentContent))
+  );
+}
+
+function slideshowChanged(expected: string | null | undefined, current: string) {
+  return (
+    expected != null &&
+    JSON.stringify(expected.match(ISLAND_RE)) !== JSON.stringify(current.match(ISLAND_RE))
+  );
+}
 
 export function buildSlideshowIslandHtml(manifest: SlideshowManifest): string {
   // Stamp the schema version (preserve an existing one) so future schema
@@ -56,10 +76,12 @@ export interface PersistSlideshowArgs {
    * (e.g. per-keystroke notes changes) collapse to a single undo entry.
    */
   coalesceKey?: string;
+  baseline?: { html: string | null };
+  editIds: StudioEditIds;
 }
 
 export async function persistSlideshowManifest(args: PersistSlideshowArgs): Promise<void> {
-  const { manifest, originalContent, targetPath, deps, label, coalesceKey } = args;
+  const { manifest, originalContent, targetPath, deps, label, coalesceKey, editIds } = args;
 
   const islandHtml = buildSlideshowIslandHtml(manifest);
 
@@ -76,9 +98,15 @@ export async function persistSlideshowManifest(args: PersistSlideshowArgs): Prom
 
   await persistSdkSerialize(
     (current) => {
+      if (slideshowChanged(args.baseline?.html, current)) {
+        throw new SlideshowConflictError("Slideshow changed since it was opened");
+      }
       // Strip ALL existing islands (handles the case where two stale islands
       // accumulated) then insert exactly one fresh island.
-      const stripped = current.replace(ISLAND_RE, "");
+      const stripped = current.replace(ISLAND_RE, (island) => {
+        if (!parseSlideshowManifest(island)) throw new Error("Empty slideshow island");
+        return "";
+      });
       const bodyClose = stripped.lastIndexOf("</body>");
       return bodyClose !== -1
         ? stripped.slice(0, bodyClose) + islandHtml + "\n" + stripped.slice(bodyClose)
@@ -89,6 +117,7 @@ export async function persistSlideshowManifest(args: PersistSlideshowArgs): Prom
     deps,
     {
       label: label ?? "Edit slideshow",
+      editIds,
       ...(coalesceKey ? { coalesceKey } : {}),
     },
   );

@@ -212,6 +212,51 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(resolver.resolveStartForElement(wrapper)).toBe(4.619);
     });
 
+    describe.each([
+      ['data-composition-src="child.html"'],
+      ['data-composition-id="host"'],
+      ['data-composition-file="compositions/child.html"'],
+    ])("an inner root under a %s host", (marker) => {
+      it.each([0, 1, 2])("takes the host's start through %i neutral wrappers", (wrappers) => {
+        const open = "<section>".repeat(wrappers);
+        const close = "</section>".repeat(wrappers);
+        document.body.innerHTML = `
+          <div data-composition-id="root" data-start="0">
+            <div ${marker} data-start="5">
+              ${open}<div id="inner" data-composition-id="child"></div>${close}
+            </div>
+          </div>`;
+        const inner = document.getElementById("inner")!;
+        expect(createRuntimeStartTimeResolver({}).resolveStartForElement(inner)).toBe(5);
+      });
+    });
+
+    it("takes the nearest host, not an outer one, across a wrapper", () => {
+      document.body.innerHTML = `
+        <div data-composition-src="outer.html" data-start="2">
+          <div data-composition-id="outer">
+            <div data-composition-src="inner.html" data-start="3">
+              <canvas><div id="inner" data-composition-id="inner"></div></canvas>
+            </div>
+          </div>
+        </div>`;
+      const inner = document.getElementById("inner")!;
+      // The inner host's 3 s is local to the outer composition, which starts at 2 s.
+      expect(createRuntimeStartTimeResolver({}).resolveStartForElement(inner)).toBe(5);
+    });
+
+    it("takes a timed wrapper's start over its host's", () => {
+      document.body.innerHTML = `
+        <div data-composition-id="root" data-start="0">
+          <div data-composition-id="scene" data-start="5">
+            <section data-start="2"><div id="inner" data-composition-id="child"></div></section>
+          </div>
+        </div>`;
+      const inner = document.getElementById("inner")!;
+      // The wrapper shows the inner composition from 2 s into the scene; its clock starts then.
+      expect(createRuntimeStartTimeResolver({}).resolveStartForElement(inner)).toBe(7);
+    });
+
     it("keeps nested references in the host composition timeline", () => {
       const host = document.createElement("div");
       host.id = "slide-5";
@@ -275,6 +320,35 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(resolver.resolveStartForElement(video)).toBe(26);
     });
 
+    it("resolves a reference inside the referencing clip's own composition", () => {
+      const mount = (hostId: string, start: string) => {
+        const host = document.createElement("div");
+        host.id = hostId;
+        host.setAttribute("data-composition-id", "card");
+        host.setAttribute("data-start", start);
+        host.setAttribute("data-duration", "2");
+        document.body.appendChild(host);
+
+        const first = document.createElement("div");
+        first.id = "first";
+        first.setAttribute("data-start", "0");
+        first.setAttribute("data-duration", "1");
+        host.appendChild(first);
+
+        const second = document.createElement("div");
+        second.setAttribute("data-start", "first");
+        second.setAttribute("data-duration", "1");
+        host.appendChild(second);
+        return second;
+      };
+      const secondInA = mount("card-a", "0");
+      const secondInB = mount("card-b", "2");
+
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(resolver.resolveStartForElement(secondInA)).toBe(1);
+      expect(resolver.resolveStartForElement(secondInB)).toBe(3);
+    });
+
     it("returns fallback when reference target not found", () => {
       const el = document.createElement("div");
       el.setAttribute("data-start", "nonexistent");
@@ -294,6 +368,159 @@ describe("createRuntimeStartTimeResolver", () => {
       const second = resolver.resolveStartForElement(el);
       expect(first).toBe(second);
       expect(first).toBe(3.5);
+    });
+
+    it("resolves explicit data-start with caller fallbacks inside a start-less composition root", () => {
+      document.body.innerHTML =
+        '<div id="root" data-composition-id="main" data-duration="5">' +
+        '<div id="clip" data-start="2" data-duration="3"></div></div>';
+      const root = document.getElementById("root")!;
+      const clip = document.getElementById("clip")!;
+
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(resolver.resolveStartForElement(root, Number.NaN)).toBeNaN();
+      expect(resolver.resolveHostStartForElement(clip)).toBe(0);
+      expect(resolver.resolveStartForElement(clip, Number.NaN)).toBe(2);
+      expect(resolver.resolveStartForElement(clip, 3)).toBe(2);
+    });
+
+    it("does not cache a caller fallback on unresolved or inherited-host elements", () => {
+      document.body.innerHTML =
+        '<div id="plain"></div>' +
+        '<div id="dangling" data-start="missing"></div>' +
+        '<div data-composition-src="child.html"><div id="inner" data-composition-id="child"></div></div>';
+      const plain = document.getElementById("plain")!;
+      const dangling = document.getElementById("dangling")!;
+      const inner = document.getElementById("inner")!;
+
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(resolver.resolveStartForElement(plain, 0)).toBe(0);
+      expect(resolver.resolveStartForElement(plain, 3)).toBe(3);
+      expect(resolver.resolveStartForElement(plain, Number.NaN)).toBeNaN();
+
+      expect(resolver.resolveStartForElement(dangling, 0)).toBe(0);
+      expect(resolver.resolveStartForElement(dangling, 4)).toBe(4);
+      expect(resolver.resolveStartForElement(dangling, Number.NaN)).toBeNaN();
+
+      expect(resolver.resolveStartForElement(inner, 0)).toBe(0);
+      expect(resolver.resolveStartForElement(inner, 3)).toBe(3);
+      expect(resolver.resolveStartForElement(inner, Number.NaN)).toBeNaN();
+    });
+
+    it("keeps sub-composition media start and end-derived duration consistent in either lookup order", () => {
+      const mount = () => {
+        document.body.innerHTML =
+          '<div data-composition-id="main" data-start="0">' +
+          '<div data-composition-id="scene-local" data-start="5">' +
+          '<audio id="local" data-end="2"></audio>' +
+          '<div id="after-local" data-start="local"></div>' +
+          '<video id="global" data-start="7" data-end="10" data-hf-media-start-basis="global"></video>' +
+          '<div id="after-global" data-start="global"></div>' +
+          '<div id="lead" data-start="0" data-duration="2"></div>' +
+          '<audio id="global-ref" data-start="lead" data-end="10" data-hf-media-start-basis=" Global "></audio>' +
+          '<div id="after-global-ref" data-start="global-ref"></div>' +
+          "</div>" +
+          '<div data-composition-id="scene-inpoint" data-start="2" data-playback-start="5">' +
+          '<audio id="inpoint" data-end="6"></audio>' +
+          "</div></div>";
+        return {
+          local: document.getElementById("local")!,
+          afterLocal: document.getElementById("after-local")!,
+          global: document.getElementById("global")!,
+          afterGlobal: document.getElementById("after-global")!,
+          globalRef: document.getElementById("global-ref")!,
+          afterGlobalRef: document.getElementById("after-global-ref")!,
+          inpoint: document.getElementById("inpoint")!,
+        };
+      };
+
+      const durationFirst = createRuntimeStartTimeResolver({});
+      const first = mount();
+      expect(durationFirst.resolveDurationForElement(first.local)).toBe(2);
+      expect(durationFirst.resolveMediaStartForElement(first.local)).toBe(5);
+      expect(durationFirst.resolveStartForElement(first.afterLocal)).toBe(7);
+      expect(durationFirst.resolveDurationForElement(first.global)).toBe(3);
+      expect(durationFirst.resolveMediaStartForElement(first.global)).toBe(7);
+      expect(durationFirst.resolveStartForElement(first.afterGlobal)).toBe(10);
+      expect(durationFirst.resolveDurationForElement(first.globalRef)).toBe(3);
+      expect(durationFirst.resolveMediaStartForElement(first.globalRef)).toBe(7);
+      expect(durationFirst.resolveStartForElement(first.afterGlobalRef)).toBe(10);
+      expect(durationFirst.resolveDurationForElement(first.inpoint)).toBe(6);
+      expect(durationFirst.resolveMediaStartForElement(first.inpoint)).toBe(-3);
+
+      const startFirst = createRuntimeStartTimeResolver({});
+      const second = mount();
+      expect(startFirst.resolveMediaStartForElement(second.local)).toBe(5);
+      expect(startFirst.resolveDurationForElement(second.local)).toBe(2);
+      expect(startFirst.resolveStartForElement(second.afterLocal)).toBe(7);
+      expect(startFirst.resolveMediaStartForElement(second.global)).toBe(7);
+      expect(startFirst.resolveDurationForElement(second.global)).toBe(3);
+      expect(startFirst.resolveStartForElement(second.afterGlobal)).toBe(10);
+      expect(startFirst.resolveMediaStartForElement(second.globalRef)).toBe(7);
+      expect(startFirst.resolveDurationForElement(second.globalRef)).toBe(3);
+      expect(startFirst.resolveStartForElement(second.afterGlobalRef)).toBe(10);
+      expect(startFirst.resolveMediaStartForElement(second.inpoint)).toBe(-3);
+      expect(startFirst.resolveDurationForElement(second.inpoint)).toBe(6);
+    });
+
+    it("aligns relative references to start-less nested targets with timeline placement in either order", () => {
+      const mount = () => {
+        document.body.innerHTML =
+          '<div data-composition-id="main" data-start="0">' +
+          '<div data-composition-id="scene" data-start="5">' +
+          '<video id="first" data-duration="3"></video>' +
+          '<div id="after-video" data-start="first"></div>' +
+          '<img id="end-photo" data-end="9" />' +
+          '<div id="after-end-photo" data-start="end-photo"></div>' +
+          '<div id="end-box" data-end="9"></div>' +
+          '<div id="after-end-box" data-start="end-box"></div>' +
+          "</div>" +
+          '<div data-composition-id="inpoint-scene" data-start="5" data-duration="10" data-playback-start="1">' +
+          '<img id="photo" data-duration="3" />' +
+          '<div id="after-photo" data-start="photo"></div>' +
+          "</div></div>";
+        return {
+          first: document.getElementById("first")!,
+          afterVideo: document.getElementById("after-video")!,
+          endPhoto: document.getElementById("end-photo")!,
+          afterEndPhoto: document.getElementById("after-end-photo")!,
+          endBox: document.getElementById("end-box")!,
+          afterEndBox: document.getElementById("after-end-box")!,
+          photo: document.getElementById("photo")!,
+          afterPhoto: document.getElementById("after-photo")!,
+        };
+      };
+
+      const dependentFirst = createRuntimeStartTimeResolver({});
+      const domA = mount();
+      expect(dependentFirst.resolveStartForElement(domA.afterVideo)).toBe(8);
+      expect(dependentFirst.resolveMediaStartForElement(domA.first)).toBe(5);
+      expect(dependentFirst.resolveStartForElement(domA.afterEndPhoto)).toBe(9);
+      expect(dependentFirst.resolveDurationForElement(domA.endPhoto)).toBe(4);
+      expect(dependentFirst.resolveStartForElement(domA.afterEndBox)).toBe(9);
+      expect(dependentFirst.resolveDurationForElement(domA.endBox)).toBe(4);
+      expect(dependentFirst.resolveStartForElement(domA.afterPhoto)).toBe(8);
+
+      const targetFirst = createRuntimeStartTimeResolver({});
+      const domB = mount();
+      expect(targetFirst.resolveMediaStartForElement(domB.first)).toBe(5);
+      expect(targetFirst.resolveStartForElement(domB.afterVideo)).toBe(8);
+      expect(targetFirst.resolveStartForElement(domB.endPhoto, 5)).toBe(5);
+      expect(targetFirst.resolveDurationForElement(domB.endPhoto)).toBe(4);
+      expect(targetFirst.resolveStartForElement(domB.afterEndPhoto)).toBe(9);
+      expect(targetFirst.resolveStartForElement(domB.endBox, 5)).toBe(5);
+      expect(targetFirst.resolveDurationForElement(domB.endBox)).toBe(4);
+      expect(targetFirst.resolveStartForElement(domB.afterEndBox)).toBe(9);
+      expect(targetFirst.resolveStartForElement(domB.photo, 5)).toBe(5);
+      expect(targetFirst.resolveStartForElement(domB.afterPhoto)).toBe(8);
+    });
+
+    it("does not subtract a media element's own in-point as its enclosing host offset", () => {
+      document.body.innerHTML =
+        '<video id="self-host" data-composition-id="clip" data-start="1" data-media-start="4"></video>';
+      const el = document.getElementById("self-host")!;
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(resolver.resolveMediaStartForElement(el)).toBe(1);
     });
   });
 

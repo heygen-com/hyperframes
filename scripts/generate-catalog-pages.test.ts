@@ -21,10 +21,13 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import type { RegistryItem } from "../packages/core/src/registry/types.ts";
 import { prepareSrcForElement } from "../packages/player/src/shader-options.ts";
 import {
+  generateItemMdx,
   groupForItem,
   mdxStringAttribute,
+  mdxText,
   sectionEntry,
   stageProps,
   variableBootstrap,
@@ -32,6 +35,47 @@ import {
 } from "./generate-catalog-pages.ts";
 
 const here = join(fileURLToPath(import.meta.url), "..");
+
+describe("Studio catalog CTA", () => {
+  for (const kind of ["block", "component"] as const) {
+    it(`links the ${kind} to Studio once, below its description and before Install`, () => {
+      const base = {
+        name: "studio-cta-test",
+        title: 'Café & "Shapes" + 50% / 東京?',
+        description: "A catalog CTA fixture.",
+        files: [],
+      };
+      const manifest: RegistryItem =
+        kind === "block"
+          ? {
+              ...base,
+              type: "hyperframes:block",
+              dimensions: { width: 1920, height: 1080 },
+              duration: 5,
+            }
+          : { ...base, type: "hyperframes:component" };
+      const mdx = generateItemMdx(kind, manifest);
+      const link = /<a href="([^"]+)"[^>]*>Use this in Studio, free →<\/a>/g;
+      const matches = [...mdx.matchAll(link)];
+      assert.equal(matches.length, 1);
+      const href = matches[0]?.[1];
+      assert.ok(href);
+      const url = new URL(href.replace(/&amp;/g, "&"));
+      assert.equal(url.origin + url.pathname, "https://hyperframes.studio/agent");
+      assert.equal(url.searchParams.get("send"), "1");
+      assert.equal(url.searchParams.get("src"), `docs-${kind}-${manifest.name}`);
+      assert.equal(
+        url.searchParams.get("prompt"),
+        `Make a video with the ${manifest.title} ${kind}`,
+      );
+      assert.ok(mdx.indexOf(`<p>${manifest.description}</p>`) < mdx.indexOf("<a "));
+      assert.ok(mdx.indexOf("<a ") < mdx.indexOf('<CatalogSlot slot="install">'));
+      assert.ok(
+        mdx.includes(`Opens Studio with this ${kind} in the prompt · no credit card</span>`),
+      );
+    });
+  }
+});
 
 /** The player as the catalog uses it: no shader attributes at all, so its only
  *  effect on a src is whatever it does to the query it was handed. */
@@ -155,6 +199,38 @@ function formEncodingPlayer(src: string): string {
   return `${src.slice(0, index)}?${new URLSearchParams(src.slice(index + 1)).toString()}`;
 }
 
+describe("search title and description", () => {
+  const base = {
+    name: "seo-test",
+    type: "hyperframes:component" as const,
+    title: "Text Match Cut",
+    description: "The standfirst under the H1.",
+    files: [],
+  };
+  const frontmatter = (mdx: string) => mdx.split("---")[1] ?? "";
+
+  it("uses the short title and description when no seo fields are set", () => {
+    const fm = frontmatter(generateItemMdx("component", base));
+    assert.match(fm, /^title: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "The standfirst under the H1\."$/m);
+    assert.doesNotMatch(fm, /sidebarTitle/);
+  });
+
+  it("puts seoTitle and seoDescription in the frontmatter, keeping the H1, standfirst and nav label", () => {
+    const mdx = generateItemMdx("component", {
+      ...base,
+      seoTitle: "Text Match Cut Template: Free Animated Text Effect",
+      seoDescription: "A free text match cut template.",
+    });
+    const fm = frontmatter(mdx);
+    assert.match(fm, /^title: "Text Match Cut Template: Free Animated Text Effect"$/m);
+    assert.match(fm, /^sidebarTitle: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "A free text match cut template\."$/m);
+    assert.match(mdx, /<h1>Text Match Cut<\/h1>/);
+    assert.match(mdx, /<p>The standfirst under the H1\.<\/p>/);
+  });
+});
+
 describe("hfv round trip", () => {
   const assertDeclaredSurvives = (demoSrc: string): void => {
     const read = runBootstrap(queryOf(demoSrc));
@@ -205,6 +281,20 @@ describe("explorer producer", () => {
       "utf-8",
     );
     assert.match(source, /postMessage\(\{ hfVariables: values \}/);
+  });
+});
+
+describe("mdxText", () => {
+  it("escapes what would open markup or an expression, and every inline markdown marker", () => {
+    assert.equal(mdxText("@_blue_sweater_."), "@&#95;blue&#95;sweater&#95;.");
+    assert.equal(
+      mdxText("a & <b>{x}</b> *bold* `code` [l](u) ~s~ \\"),
+      "a &amp; &lt;b>&#123;x&#125;&lt;/b> &#42;bold&#42; &#96;code&#96; &#91;l&#93;(u) &#126;s&#126; &#92;",
+    );
+  });
+
+  it("leaves plain text alone", () => {
+    assert.equal(mdxText("Animated bar chart, 3 series"), "Animated bar chart, 3 series");
   });
 });
 
@@ -302,52 +392,6 @@ describe("stageProps recorded-clip guard", () => {
   it("offers the recorded fallback only when the manifest has a clip", () => {
     assert.ok(stageProps("block", frost).includes("  webgpu"));
     assert.deepEqual(stageProps("block", { ...frost, preview: undefined }), []);
-  });
-});
-
-describe("tile reveal", () => {
-  const source = readFileSync(join(here, "..", "docs", "snippets", "catalog-gallery.jsx"), "utf-8");
-  const fn = source.slice(
-    source.indexOf("const revealWhenPainted"),
-    source.indexOf("// END revealWhenPainted"),
-  );
-  const frames: Array<() => void> = [];
-  const revealWhenPainted = runInNewContext(`${fn} revealWhenPainted`, {
-    requestAnimationFrame: (cb: () => void) => frames.push(cb),
-  }) as (player: unknown, reveal: () => void) => void;
-  const player = (assetsReady: boolean) => {
-    const target = new EventTarget();
-    return Object.assign(target, { assetsReady });
-  };
-
-  it("keeps the poster until assetsready plus one frame, not at runtime ready", () => {
-    frames.length = 0;
-    const p = player(false);
-    let revealed = 0;
-    revealWhenPainted(p, () => revealed++);
-    p.dispatchEvent(new Event("ready"));
-    assert.equal(revealed + frames.length, 0);
-    p.dispatchEvent(new Event("assetsready"));
-    assert.equal(revealed, 0);
-    frames.forEach((f) => f());
-    assert.equal(revealed, 1);
-  });
-
-  it("reveals after one frame when the assets were already settled", () => {
-    frames.length = 0;
-    let revealed = 0;
-    revealWhenPainted(player(true), () => revealed++);
-    frames.forEach((f) => f());
-    assert.equal(revealed, 1);
-  });
-
-  it("wires the reveal into the ready handler and not a bare data-ready flip", () => {
-    const handler = source.slice(
-      source.indexOf("addEventListener('ready'"),
-      source.indexOf("player.setAttribute('srcdoc'"),
-    );
-    assert.match(handler, /revealWhenPainted\(/);
-    assert.doesNotMatch(handler.split("revealWhenPainted")[0] ?? "", /dataset\.ready = 'true'/);
   });
 });
 

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +10,7 @@ import { createDomEditSaveQueue } from "../utils/domEditSaveQueue";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { useDomEditCommits } from "./useDomEditCommits";
+import { UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -228,7 +228,7 @@ function renderDomEditCommits(
       applyDomSelection: vi.fn(),
       clearDomSelection: vi.fn(),
       refreshDomEditSelectionFromPreview: vi.fn(),
-      buildDomSelectionFromTarget: vi.fn(async (target: HTMLElement) =>
+      buildDomSelectionFromTarget: vi.fn(async (target) =>
         target === selection.element ? selection : null,
       ),
       onTrySdkPersist: options.onTrySdkPersist,
@@ -355,6 +355,7 @@ describe("useDomEditCommits z-index reorder persistence", () => {
             { file: "index.html", id: "b" },
             { file: "index.html", id: "c" },
           ],
+          editIds: [expect.stringMatching(UUID_PATTERN)],
         });
         // FIX: a z-only reorder must NOT remount the preview iframe ("the blink").
         // The live DOM + store already hold the final state and the server matched
@@ -455,7 +456,7 @@ describe("useDomEditCommits z-index reorder persistence", () => {
         expect.objectContaining({
           mutation_type: "z-reorder-unmatched",
           file_path: "index.html",
-          error_message: expect.stringContaining("b"),
+          error_key: "unknown",
         }),
       );
     } finally {
@@ -879,7 +880,7 @@ describe("useDomEditCommits rich-text persist handling", () => {
     document.body.replaceChildren();
   });
 
-  it("restores the session snapshot when rich-text persistence fails", async () => {
+  it("draws the file again when the first rich-text save of its target fails", async () => {
     stubPatchFetch({ ok: true, changed: false, matched: false });
     const previousHtml = '<span style="color: red">Before</span>';
     const html = '<span style="color: blue">After</span>';
@@ -892,10 +893,11 @@ describe("useDomEditCommits rich-text persist handling", () => {
         await rendered.hook.handleDomRichTextCommit({ element, html, previousHtml });
       });
 
-      expect(element.innerHTML).toBe(previousHtml);
+      await vi.waitFor(() => expect(rendered.reloadPreview).toHaveBeenCalledTimes(1));
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title"/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
     } finally {
       warnSpy.mockRestore();
@@ -957,6 +959,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title": Couldn't find this element/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
       expect(element.style.getPropertyValue("color")).toBe("red");
       expect(trackStudioEvent).toHaveBeenCalledWith(
@@ -1039,6 +1042,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.style.getPropertyValue("color")).toBe("red");
     } finally {
@@ -1316,6 +1320,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringContaining("Failed to read index.html (503)"),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "http" }),
       );
     } finally {
       cleanup();
@@ -1352,7 +1357,7 @@ describe("useDomEditCommits style persist handling", () => {
           else
             await rendered.hook.commitDomTextFields(
               selection,
-              [textField({ key: "self", value: "Card", source: "self", tagName: "div" })],
+              () => [textField({ key: "self", value: "Card", source: "self", tagName: "div" })],
               { importedFont },
             );
         });
@@ -1478,7 +1483,7 @@ describe("useDomEditCommits style persist handling", () => {
     }
   });
 
-  it("reverts and toasts a text commit when the server rejects the patch", async () => {
+  it("toasts and draws the file again when the server rejects a text commit's patch", async () => {
     stubPatchFetch(new Error("network down"));
     const { iframe, element } = createPreviewElement('<div data-hf-id="hf-card">Card</div>');
     const selection = createSelection(element, {
@@ -1494,8 +1499,9 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
-      expect(element.textContent).toBe("Card");
+      await vi.waitFor(() => expect(rendered.reloadPreview).toHaveBeenCalledTimes(1));
       expect(rendered.recordEdit).not.toHaveBeenCalled();
     } finally {
       rendered.cleanup();
@@ -1525,6 +1531,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title": Couldn't find this element/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
       expect(element.getAttribute("data-volume")).toBeNull();
     } finally {
@@ -1547,6 +1554,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.getAttribute("data-volume")).toBe("0.5");
     } finally {
@@ -1651,6 +1659,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.getAttribute("muted")).toBeNull();
     } finally {

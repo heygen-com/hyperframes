@@ -1,12 +1,25 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { existsSync, lstatSync, readFileSync, unlinkSync, readdirSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  unlinkSync,
+  readdirSync,
+  statSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StudioApiAdapter, RenderJobState } from "../types.js";
 import { VALID_CANVAS_RESOLUTIONS, type CanvasResolution } from "@hyperframes/parsers";
-import { formatRenderOutputTimestamp, parseFps } from "@hyperframes/core";
+import { formatRenderOutputTimestamp, parseFps, fpsToNumber } from "@hyperframes/core";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { RENDER_VARIABLES_FILE } from "@hyperframes/core/project-folders";
 import {
   folderGone,
+  isLinkFreeWithinProject,
   isPrivateProjectFile,
   mkdirWithinProject,
   resolveWithinProject,
@@ -14,12 +27,19 @@ import {
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { parseEncoderOptions, type EncoderOptionsBody } from "../helpers/encoderOptions.js";
+import { parseRenderRange } from "../helpers/renderRange.js";
+import { parseSingleByteRange } from "../helpers/mediaRange.js";
+import { serveWhileOpen } from "../helpers/servedFiles.js";
+import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
+
+const unseenByOtherApps = () => randomBytes(3).toString("hex");
 
 const VALID_RESOLUTIONS = new Set<string>(VALID_CANVAS_RESOLUTIONS);
 const RENDER_MIME: Record<string, string> = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
   ".mov": "video/quicktime",
+  ".gif": "image/gif",
 };
 const RENDER_EXTENSIONS = Object.keys(RENDER_MIME);
 const RENDER_ARTIFACT_EXTENSIONS = [...RENDER_EXTENSIONS, ".meta.json"];
@@ -35,6 +55,10 @@ function resolveRenderArtifacts(directories: readonly string[], jobId: string): 
   return artifacts.every((path) => path !== null) ? artifacts : null;
 }
 
+function fileWebStream(filePath: string, range?: { start: number; end: number }): ReadableStream {
+  return responseBody(serveWhileOpen(filePath, createReadStream(filePath, range)));
+}
+
 function contentDispositionHeader(disposition: "inline" | "attachment", filename: string): string {
   const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
   const encoded = encodeURIComponent(filename).replace(
@@ -46,9 +70,18 @@ function contentDispositionHeader(disposition: "inline" | "attachment", filename
 
 export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void {
   // Scoped job store — not shared across createStudioApi() calls
-  const renderJobs = new Map<string, RenderJobState & { createdAt: number }>();
+  const renderJobs = new Map<string, RenderJobState>();
+  const CANCEL_SETTLE_MS = 45_000;
 
-  // TTL cleanup for completed jobs (5 minutes)
+  const nextFreeRenderJobId = (baseId: string, ext: string, rendersDir: string): string => {
+    let jobId = baseId;
+    for (let n = 2; renderJobs.has(jobId) || existsSync(join(rendersDir, `${jobId}${ext}`)); n++) {
+      jobId = `${baseId}-${n}`;
+    }
+    return jobId;
+  };
+
+  // A finished job stays readable for 5 minutes after it finishes
   const TTL_MS = 300_000;
   const CLEANUP_INTERVAL_MS = 60_000;
   let cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -59,12 +92,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     !process.argv.includes("build");
 
   const cleanupFinishedJobs = () => {
-    const now = Date.now();
-    for (const [key, job] of renderJobs) {
-      if (job.status !== "rendering" && now - job.createdAt > TTL_MS) {
-        renderJobs.delete(key);
-      }
-    }
+    forgetJobsFinishedLongerThan(TTL_MS, renderJobs, (job) => job.status !== "rendering");
     if (renderJobs.size === 0 && cleanupTimer) {
       clearInterval(cleanupTimer);
       cleanupTimer = null;
@@ -110,17 +138,26 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
       gpu?: boolean;
       previewMotionBlur?: boolean;
       pageMotionBlur?: unknown;
+      start?: unknown;
+      end?: unknown;
     };
-    const VALID_FORMATS = new Set(["mp4", "webm", "mov"]);
-    const FORMAT_EXT: Record<string, string> = { mp4: ".mp4", webm: ".webm", mov: ".mov" };
-    const format = VALID_FORMATS.has(body.format ?? "") ? (body.format as string) : "mp4";
+    const VALID_FORMATS = ["mp4", "webm", "mov", "gif"] as const;
+    const FORMAT_EXT: Record<string, string> = {
+      mp4: ".mp4",
+      webm: ".webm",
+      mov: ".mov",
+      gif: ".gif",
+    };
+    const format = VALID_FORMATS.find((value) => value === body.format) ?? "mp4";
 
     // Default to 30 fps when unset or unparseable. The route stays lenient on
     // invalid fps values (matching the lenient handling of `resolution` and
     // `quality` already in this file) — the producer surfaces a clearer error
     // message if the caller really did mean to fail loudly.
     const fpsParse = body.fps === undefined ? null : parseFps(body.fps);
-    const fps = fpsParse && fpsParse.ok ? fpsParse.value : { num: 30, den: 1 };
+    const requestedFps = fpsParse && fpsParse.ok ? fpsParse.value : { num: 30, den: 1 };
+    const fps =
+      format === "gif" && fpsToNumber(requestedFps) > 30 ? { num: 30, den: 1 } : requestedFps;
     const quality = ["draft", "standard", "high"].includes(body.quality ?? "")
       ? (body.quality as string)
       : "standard";
@@ -151,6 +188,8 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
 
     const encoder = parseEncoderOptions(body, format);
     if (!encoder.ok) return c.json({ error: encoder.error }, 400);
+    const range = parseRenderRange(body);
+    if (!range.ok) return c.json({ error: range.error }, 400);
 
     const requestedPageMotionBlur = body.pageMotionBlur;
     if (requestedPageMotionBlur !== undefined && requestedPageMotionBlur !== "off") {
@@ -161,17 +200,20 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
         ? "off"
         : requestedPageMotionBlur;
 
-    const now = new Date();
-    const jobId = `${project.id}_${formatRenderOutputTimestamp(now)}`;
     const rendersDir = adapter.rendersDir(project);
     mkdirWithinProject(project.dir, rendersDir);
     const ext = FORMAT_EXT[format] ?? ".mp4";
+    const jobId = nextFreeRenderJobId(
+      `${project.id}_${formatRenderOutputTimestamp(new Date())}-${unseenByOtherApps()}`,
+      ext,
+      rendersDir,
+    );
     const outputPath = join(rendersDir, `${jobId}${ext}`);
 
     const jobState = adapter.startRender({
       project,
       outputPath,
-      format: format as "mp4" | "webm" | "mov",
+      format,
       fps,
       quality,
       jobId,
@@ -184,13 +226,30 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
         typeof body.telemetryDistinctId === "string" ? body.telemetryDistinctId : undefined,
       telemetryOptOut: body.telemetryOptOut === true,
       ...(pageMotionBlur === undefined ? {} : { pageMotionBlur }),
+      ...(range.range ? { range: range.range } : {}),
     });
-    (jobState as RenderJobState & { createdAt: number }).createdAt = Date.now();
-    renderJobs.set(jobId, jobState as RenderJobState & { createdAt: number });
+    renderJobs.set(jobId, jobState);
 
     ensureCleanupTimer();
 
     return c.json({ jobId, status: "rendering" });
+  });
+
+  api.put("/projects/:id/render-variables", async (c) => {
+    const project = await adapter.resolveProject(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const values: unknown = await c.req.json().catch(() => undefined);
+    if (!isVariablesPayload(values)) return c.json({ error: VARIABLES_PAYLOAD_ERROR }, 400);
+    if (folderGone(project.dir)) return projectDirMissing(c);
+    // The variable ids are the composition's, so a write through a link could put chosen JSON in package.json. A link
+    // on the way is refused; a link in the file's place is replaced by the rename, not written through.
+    const path = join(project.dir, RENDER_VARIABLES_FILE);
+    if (!isLinkFreeWithinProject(project.dir, dirname(path))) {
+      return c.json({ error: "forbidden", why: "link" }, 403);
+    }
+    mkdirWithinProject(project.dir, dirname(path));
+    replaceFileAtomically(path, JSON.stringify(values, null, 2) + "\n", 0o644);
+    return c.json({ path: RENDER_VARIABLES_FILE });
   });
 
   // SSE progress stream
@@ -223,13 +282,19 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
 
   // Cancel an in-flight render. Marks the job cancelled immediately (so the
   // SSE stream terminates) and invokes the adapter's abort hook when present.
-  api.post("/render/:jobId/cancel", (c) => {
+  api.post("/render/:jobId/cancel", async (c) => {
     const { jobId } = c.req.param();
     const job = renderJobs.get(jobId);
     if (!job) return c.json({ error: "not found" }, 404);
     if (job.status === "rendering") {
       job.status = "cancelled";
-      job.cancel?.();
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise((done) => (giveUp = setTimeout(done, CANCEL_SETTLE_MS)));
+      try {
+        await Promise.race([job.cancel?.(), late]);
+      } finally {
+        clearTimeout(giveUp);
+      }
     }
     return c.json({ status: job.status });
   });
@@ -247,44 +312,72 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     return (ext && RENDER_MIME[ext]) ?? "video/mp4";
   }
 
-  // Serve render inline (for in-browser playback — opens in a new tab)
-  // fallow-ignore-next-line code-duplication
-  api.get("/render/:jobId/view", (c) => {
-    const { jobId } = c.req.param();
-    const job = renderJobs.get(jobId);
-    if (!job?.outputPath || !isPlainFile(job.outputPath)) {
-      return c.json({ error: "not found" }, 404);
+  function renderFileResponse(
+    filePath: string,
+    disposition: "inline" | "attachment",
+    filename: string,
+    method: string,
+    range?: { header?: string; ifRange?: string },
+  ): Response {
+    const contentType = renderContentType(filePath);
+    const totalSize = statSync(filePath).size;
+    const baseHeaders = {
+      "Content-Type": contentType,
+      "Content-Disposition": contentDispositionHeader(disposition, filename),
+      ...(disposition === "inline" ? { "Accept-Ranges": "bytes" } : {}),
+    };
+    const parsedRange =
+      disposition === "inline" && method === "GET" && range?.ifRange === undefined
+        ? parseSingleByteRange(range?.header, totalSize)
+        : null;
+    if (parsedRange) {
+      if ("unsatisfiable" in parsedRange) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${totalSize}` },
+        });
+      }
+      const { start, end } = parsedRange;
+      return new Response(fileWebStream(filePath, { start, end }), {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Content-Length": String(end - start + 1),
+        },
+      });
     }
-    const contentType = renderContentType(job.outputPath);
-    const filename = job.outputPath.split("/").pop() ?? `render.mp4`;
-    const content = readFileSync(job.outputPath);
-    return new Response(content, {
-      headers: {
-        "Content-Type": contentType,
-        "Content-Disposition": contentDispositionHeader("inline", filename),
-        "Accept-Ranges": "bytes",
-        "Content-Length": String(content.length),
-      },
-    });
+    const headers = { ...baseHeaders, "Content-Length": String(totalSize) };
+    if (method === "HEAD" || totalSize === 0) return new Response(null, { headers });
+    return new Response(fileWebStream(filePath), { headers });
+  }
+
+  const serveJobOutput = (
+    jobId: string,
+    disposition: "inline" | "attachment",
+    method: string,
+    range?: { header?: string; ifRange?: string },
+  ): Response | null => {
+    const job = renderJobs.get(jobId);
+    if (!job?.outputPath || !isPlainFile(job.outputPath)) return null;
+    const filename = job.outputPath.split("/").pop() ?? "render.mp4";
+    return renderFileResponse(job.outputPath, disposition, filename, method, range);
+  };
+
+  api.get("/render/:jobId/view", (c) => {
+    return (
+      serveJobOutput(c.req.param("jobId"), "inline", c.req.method, {
+        header: c.req.header("Range"),
+        ifRange: c.req.header("If-Range"),
+      }) ?? c.json({ error: "not found" }, 404)
+    );
   });
 
-  // Download render
-  // fallow-ignore-next-line code-duplication
   api.get("/render/:jobId/download", (c) => {
-    const { jobId } = c.req.param();
-    const job = renderJobs.get(jobId);
-    if (!job?.outputPath || !isPlainFile(job.outputPath)) {
-      return c.json({ error: "not found" }, 404);
-    }
-    const contentType = renderContentType(job.outputPath);
-    const filename = job.outputPath.split("/").pop() ?? `render.mp4`;
-    const content = readFileSync(job.outputPath);
-    return new Response(content, {
-      headers: {
-        "Content-Type": contentType,
-        "Content-Disposition": contentDispositionHeader("attachment", filename),
-      },
-    });
+    return (
+      serveJobOutput(c.req.param("jobId"), "attachment", c.req.method) ??
+      c.json({ error: "not found" }, 404)
+    );
   });
 
   async function renderDirectories(jobId: string): Promise<string[]> {
@@ -327,15 +420,9 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     const fp = resolveWithinProject(rendersDir, filename);
     if (!fp || isPrivateProjectFile(project.dir, fp)) return c.json({ error: "forbidden" }, 403);
     if (!existsSync(fp)) return c.json({ error: "not found" }, 404);
-    const contentType = renderContentType(fp);
-    const content = readFileSync(fp);
-    return new Response(content, {
-      headers: {
-        "Content-Type": contentType,
-        "Content-Disposition": contentDispositionHeader("inline", filename),
-        "Accept-Ranges": "bytes",
-        "Content-Length": String(content.length),
-      },
+    return renderFileResponse(fp, "inline", filename, c.req.method, {
+      header: c.req.header("Range"),
+      ifRange: c.req.header("If-Range"),
     });
   });
 
@@ -346,14 +433,14 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     const rendersDir = adapter.rendersDir(project);
     if (!existsSync(rendersDir)) return c.json({ renders: [] });
     const files = readdirSync(rendersDir)
-      .filter((f) => f.endsWith(".mp4") || f.endsWith(".webm") || f.endsWith(".mov"))
+      .filter((f) => RENDER_EXTENSIONS.some((extension) => f.endsWith(extension)))
       .flatMap((f) => {
         const fp = resolveWithinProject(rendersDir, f);
         return fp && !isPrivateProjectFile(project.dir, fp) ? [{ f, fp }] : [];
       })
       .map(({ f, fp }) => {
         const stat = statSync(fp);
-        const rid = f.replace(/\.(mp4|webm|mov)$/, "");
+        const rid = f.replace(/\.(mp4|webm|mov|gif)$/, "");
         const metaPath = join(rendersDir, `${rid}.meta.json`);
         let status: "complete" | "failed" = "complete";
         let durationMs: number | undefined;
@@ -393,8 +480,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
           status: file.status,
           progress: 100,
           outputPath: file.path,
-          createdAt: file.createdAt,
-        } as RenderJobState & { createdAt: number });
+        });
       }
     }
     return c.json({ renders: files.map(({ path: _path, ...render }) => render) });

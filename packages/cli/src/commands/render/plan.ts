@@ -15,20 +15,25 @@ import {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   isVideoFrameFormat,
+  type ChromaSubsampling,
+  type ProresProfile,
   type VideoFrameFormat,
 } from "@hyperframes/engine";
 import { errorBox } from "../../ui/format.js";
+import { parseDeliveryFlags } from "../../utils/deliveryFlags.js";
 import { parseEnumFlag } from "../../cloud/parsing.js";
 import { failUsage } from "../../utils/commandResult.js";
 import { resolveProject } from "../../utils/project.js";
 import {
-  hasExplicitCompositionArg,
   parseGifLoopArg,
   parseHlsSegmentSecondsArg,
   resolveBrowserTimeoutMsArg,
-  resolveCompositionEntryArg,
   resolveDefaultFpsArg,
 } from "../../utils/renderArgs.js";
+import {
+  hasExplicitCompositionArg,
+  resolveCompositionEntryArg,
+} from "../../utils/compositionEntry.js";
 import { normalizeSkillSlug } from "../../telemetry/skill.js";
 import { loadProjectConfig } from "../../utils/projectConfig.js";
 import { type CatalogUsage, summarizeCatalogUsage } from "../../utils/catalogUsage.js";
@@ -77,18 +82,29 @@ export interface RenderCommandArgs {
   "page-motion-blur"?: string;
   workers?: string;
   docker?: boolean;
+  background?: boolean;
   hdr?: boolean;
   sdr?: boolean;
   crf?: string;
+  start?: string;
+  end?: string;
   "video-bitrate"?: string;
+  "keyframe-interval"?: string;
+  "max-bitrate"?: string;
+  "buffer-size"?: string;
+  "prores-profile"?: string;
   "vp9-cpu-used"?: string;
+  "chroma-subsampling"?: string;
   gpu?: boolean;
   "browser-gpu"?: boolean;
   quiet?: boolean;
   debug?: boolean;
   "best-effort"?: boolean;
+  wait?: boolean;
   strict?: boolean;
   "strict-all"?: boolean;
+  "include-outside-files"?: boolean;
+  "refuse-outside-files"?: boolean;
   "lint-verbose"?: boolean;
   "max-concurrent-renders"?: string;
   variables?: string;
@@ -116,6 +132,7 @@ export interface RenderPlan {
   renderTarget: string;
   fps: Fps;
   quality: RenderQuality;
+  qualityPreset: keyof typeof QUALITY_ALIASES;
   authoringSkill?: string;
   invalidAuthoringSkill?: string;
   /** Which resolution step provided authoringSkill: an explicit --skill flag, or the project's own config. */
@@ -152,6 +169,9 @@ export interface RenderPlan {
   /** Segmented capture: keep the segment directory after success. */
   keepSegments: boolean;
   bestEffort: boolean;
+  includeOutsideScripts: boolean;
+  refuseOutsideFiles: boolean;
+  waitForRenderSlot: boolean;
   batchJson: boolean;
   effectiveQuiet: boolean;
   strictAll: boolean;
@@ -159,6 +179,12 @@ export interface RenderPlan {
   crf?: number;
   vp9CpuUsed?: number;
   videoBitrate?: string;
+  keyframeIntervalSeconds?: number;
+  range?: RenderRange;
+  proresProfile?: ProresProfile;
+  maxBitrate?: string;
+  bufferSize?: string;
+  chromaSubsampling: ChromaSubsampling;
   hdrMode: HdrMode;
   pageSideCompositing: boolean;
   experimentalFastCapture: boolean;
@@ -195,6 +221,30 @@ function parseRenderFormat(input: string): RenderFormat | undefined {
   return RENDER_FORMATS.find((format) => format === input);
 }
 
+export interface RenderRange {
+  startSeconds: number;
+  endSeconds?: number;
+}
+
+function parseRenderRange(args: Pick<RenderCommandArgs, "start" | "end">): RenderRange | undefined {
+  if (args.start === undefined && args.end === undefined) return undefined;
+  const seconds = (flag: string, raw: string): number => {
+    const parsed = raw.trim() === "" ? Number.NaN : Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      errorBox(`Invalid ${flag}`, `Got "${raw}". Must be a number of seconds, 0 or more.`);
+      failUsage();
+    }
+    return parsed;
+  };
+  const startSeconds = args.start === undefined ? 0 : seconds("--start", args.start);
+  const endSeconds = args.end === undefined ? undefined : seconds("--end", args.end);
+  if (endSeconds !== undefined && endSeconds <= startSeconds) {
+    errorBox("Invalid range", `--end (${endSeconds}) must be after --start (${startSeconds}).`);
+    failUsage();
+  }
+  return { startSeconds, endSeconds };
+}
+
 function positiveInteger(raw: string, title: string, message: string, min = 1): number {
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < min) {
@@ -224,6 +274,31 @@ function resolveHfEnvOverrides(): readonly string[] {
     .slice(0, MAX_REPORTED_ENV_OVERRIDES);
 }
 
+/** 4:4:4 needs SDR MP4 from the software encoder; the producer refuses other pairings too. */
+function parseChromaSubsamplingArg(
+  args: RenderCommandArgs,
+  format: RenderFormat,
+): ChromaSubsampling {
+  const raw = args["chroma-subsampling"] ?? "420";
+  if (raw !== "420" && raw !== "444") {
+    errorBox("Invalid chroma-subsampling", `Got "${raw}". Must be 420 or 444.`);
+    failUsage();
+  }
+  if (raw === "420") return raw;
+  const conflict =
+    format !== "mp4" ? `--format ${format}` : args.gpu ? "--gpu" : args.hdr ? "--hdr" : undefined;
+  if (conflict) {
+    errorBox(
+      "Unsupported 4:4:4 output",
+      `--chroma-subsampling 444 cannot be combined with ${conflict}. ` +
+        "4:4:4 needs SDR MP4 from the software encoder (libx264).",
+      `Drop ${conflict}, or drop --chroma-subsampling 444.`,
+    );
+    failUsage();
+  }
+  return raw;
+}
+
 /** Parse and validate command input into an immutable execution plan. */
 // fallow-ignore-next-line complexity
 export function createRenderPlan(args: RenderCommandArgs, now = new Date()): RenderPlan {
@@ -232,7 +307,10 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   });
   const hfEnvOverrides = resolveHfEnvOverrides();
   const hasExplicitComposition = hasExplicitCompositionArg(args.composition);
-  const project = resolveProject(args.dir, { requireIndex: !hasExplicitComposition });
+  const project = resolveProject(args.dir, {
+    requireIndex: !hasExplicitComposition,
+    entry: hasExplicitComposition ? args.composition : undefined,
+  });
   const entryFile = resolveCompositionEntryArg(args.composition, project.dir, statSync);
   const renderTarget = entryFile ? resolve(project.dir, entryFile) : project.indexPath;
   const fpsArg = resolveDefaultFpsArg(args.fps, project.dir, project.indexPath, entryFile);
@@ -303,6 +381,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   }
   const hlsSegmentSeconds =
     format === "hls" ? (hlsSegmentParse.value ?? DEFAULT_HLS_SEGMENT_SECONDS) : undefined;
+  const chromaSubsampling = parseChromaSubsamplingArg(args, format);
 
   const videoFrameFormatRaw = args["video-frame-format"] ?? "auto";
   if (!isVideoFrameFormat(videoFrameFormatRaw)) {
@@ -320,8 +399,9 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     if (!outputResolution) {
       errorBox(
         "Invalid resolution",
-        `Got "${args.resolution}". Must be one of: landscape, portrait, landscape-4k, portrait-4k, square, square-4k ` +
-          `(or aliases 1080p, 4k, uhd, 1080p-square, square-1080p, 4k-square).`,
+        `Got "${args.resolution}". Must be one of: landscape, portrait, landscape-4k, portrait-4k, square, square-4k, ` +
+          `landscape-1440p, portrait-1440p, square-1440p ` +
+          `(or aliases 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square).`,
       );
       failUsage();
     }
@@ -445,7 +525,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
         )
       : 1;
 
-  const rendersDir = resolve("renders");
+  const rendersDir = join(project.dir, "renders");
   const ext = FORMAT_EXT[format];
   const timestamp = formatRenderOutputTimestamp(now);
   const batchOutputTemplate = args.output
@@ -463,6 +543,18 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
       "Browser GPU is local-only",
       "--browser-gpu uses the host Chrome GPU backend. Docker mode keeps browser rendering deterministic and does not expose a cross-platform Chrome GPU backend.",
       "Run without --docker, or use --gpu for Docker GPU encoding where your Docker host supports GPU passthrough.",
+    );
+    failUsage();
+  }
+
+  const readsStdin = [args.variables, args["variables-file"]].some((arg) => arg?.trim() === "-");
+  if (args.background && (useDocker || readsStdin)) {
+    errorBox(
+      "Conflicting flags",
+      useDocker
+        ? "--background cannot be combined with --docker."
+        : "--background cannot read variables from stdin.",
+      useDocker ? "Drop one of them." : "Save them to a file and pass --variables-file <file>.",
     );
     failUsage();
   }
@@ -508,12 +600,32 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     const flag = crf !== undefined ? "--crf" : "--video-bitrate";
     errorBox(
       "Unsupported ProRes rate control",
-      `${flag} does not apply to MOV. MOV uses a fixed alpha-preserving ProRes 4444 profile.`,
+      `${flag} does not apply to MOV. MOV rate is set by the ProRes profile; see --prores-profile.`,
       `Remove ${flag}, or choose MP4/WebM when you need CRF or target-bitrate control.`,
     );
     failUsage();
   }
 
+  const delivery = parseDeliveryFlags(args);
+  const { proresProfile, ...mp4Delivery } = delivery;
+  if (proresProfile !== undefined && format !== "mov") {
+    errorBox(
+      "ProRes profile applies to MOV",
+      `--prores-profile sets the ProRes profile of a MOV file, not ${format}.`,
+      "Remove it, or render --format mov.",
+    );
+    failUsage();
+  }
+  if (Object.keys(mp4Delivery).length > 0 && format !== "mp4") {
+    errorBox(
+      "Delivery options apply to MP4",
+      "--keyframe-interval, --max-bitrate and --buffer-size set how the MP4 encoder delivers the file.",
+      "Remove them, or render --format mp4.",
+    );
+    failUsage();
+  }
+
+  const range = parseRenderRange(args);
   const quiet = args.quiet ?? false;
   const batchJson = args.json ?? false;
   return Object.freeze({
@@ -522,6 +634,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     renderTarget,
     fps,
     quality,
+    qualityPreset: qualityRaw as keyof typeof QUALITY_ALIASES,
     authoringSkill,
     invalidAuthoringSkill,
     authoringSkillSource,
@@ -553,13 +666,19 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     resumeSegments: args.resume ?? false,
     keepSegments: args["keep-segments"] ?? false,
     bestEffort: args["best-effort"] ?? true,
+    includeOutsideScripts: args["include-outside-files"] ?? false,
+    refuseOutsideFiles: args["refuse-outside-files"] ?? false,
+    waitForRenderSlot: args.wait ?? true,
     batchJson,
-    effectiveQuiet: quiet || (batchPath != null && batchJson),
+    effectiveQuiet: quiet || batchJson,
     strictAll: args["strict-all"] ?? false,
     strictErrors: (args.strict ?? false) || (args["strict-all"] ?? false),
     crf,
     vp9CpuUsed,
     videoBitrate,
+    ...delivery,
+    range,
+    chromaSubsampling,
     hdrMode: args.sdr ? "force-sdr" : args.hdr ? "force-hdr" : "auto",
     pageSideCompositing: args["page-side-compositing"] !== false,
     experimentalFastCapture: args["experimental-fast-capture"] === true,

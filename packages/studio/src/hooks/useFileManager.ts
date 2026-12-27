@@ -10,14 +10,9 @@ import { useEditorSave } from "./useEditorSave";
 import { useProjectFileWriter } from "./useProjectFileWriter";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { encodeUrlPath } from "@hyperframes/parsers";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 // ── Types ──
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 interface UseFileManagerOptions {
   projectId: string | null;
@@ -129,7 +124,7 @@ export function useFileManager({
       if (!pid) return;
       revealAbortRef.current?.abort();
       revealAbortRef.current = null;
-      revealRequestIdRef.current++;
+      const requestId = ++revealRequestIdRef.current;
       // Skip fetching binary content for media files — just set the path for preview
       if (isMediaFile(path)) {
         setEditingFile({ path, content: null });
@@ -141,12 +136,14 @@ export function useFileManager({
           return r.json();
         })
         .then((data: { content?: string; version?: string }) => {
+          if (requestId !== revealRequestIdRef.current) return;
           if (data.content != null) {
             fileVersions.set(path, data.version ?? null);
             setEditingFile({ path, content: data.content });
           }
         })
         .catch((err: unknown) => {
+          if (requestId !== revealRequestIdRef.current) return;
           showToast(err instanceof Error ? err.message : `Failed to load ${path}`, "error");
         });
     },
@@ -334,6 +331,15 @@ export function useFileManager({
         }
         await refreshFileTree();
         setRefreshKey((k) => k + 1);
+        const data = await res.json().catch(() => null);
+        const unchanged: unknown = data?.unchangedReferences;
+        if (Array.isArray(unchanged) && unchanged.length > 0) {
+          const more = unchanged.length > 5 ? ` and ${unchanged.length - 5} more` : "";
+          showToast(
+            `Renamed. These files still use the old name, so update them by hand: ${unchanged.slice(0, 5).join(", ")}${more}`,
+            "info",
+          );
+        }
       } else {
         const err = await res.json().catch(() => ({ error: "unknown" }));
         console.error(`Rename failed: ${err.error}`);

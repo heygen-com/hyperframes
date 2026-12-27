@@ -9,7 +9,8 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, HAS_FFMPEG, frameLevels } from "./frameLevelsTestFixtures.js";
+import { frameLevels } from "./frameLevelsTestFixtures.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 64;
 const HEIGHT = 36;
@@ -84,7 +85,7 @@ const SHAPES = {
 
 let root: string;
 
-describe.skipIf(!HAS_FFMPEG)("color-graded <img> hidden at first, then shown — real render", () => {
+describe.skipIf(NO_FFMPEG)("color-graded <img> hidden at first, then shown — real render", () => {
   const levels = new Map<string, number[]>();
 
   beforeAll(async () => {

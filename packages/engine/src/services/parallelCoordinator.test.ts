@@ -1,4 +1,7 @@
-import { cpus, totalmem } from "os";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { stat } from "fs/promises";
+import { availableParallelism, tmpdir, totalmem } from "os";
+import { join } from "path";
 import { getHeapStatistics } from "v8";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
@@ -6,22 +9,111 @@ import {
   computeWorkerSizing,
   createPoolFailureHandler,
   distributeFrames,
+  distributeFramesInterleaved,
   expectedFramesForTask,
+  resolveInterleaveBlockSize,
   flagSilentWorkerExits,
+  formatPoolFailure,
   formatWorkerFailure,
   isFfmpegInfrastructureFailure,
   isPoolFatalWorkerFailure,
+  mergeWorkerFrames,
   selectVerifySampleIndicesForTask,
   selectWorkerDiagnostics,
   shouldDisableBrowserPoolForParallelWorker,
   shouldVerifyWorkerGpu,
+  shrinkTasks,
   synthesizeSilentWorkerExitError,
   withParallelWorkerDeadline,
   resolveParallelDeVerifySamples,
   type WorkerResult,
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
-import { CaptureFailure } from "./captureFailure.js";
+import { CaptureFailure, classifyCaptureFailure } from "./captureFailure.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
+
+describe("mergeWorkerFrames", () => {
+  it("moves only the listed frames, leaving any other file in a worker's folder behind", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-only-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (const name of ["frame_000000.jpg", "frame_000001.jpg"])
+      writeFileSync(join(worker, name), name);
+    const out = join(root, "frames");
+    const task = { workerId: 0, startFrame: 0, endFrame: 2, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const merged = await mergeWorkerFrames(
+      root,
+      [task],
+      out,
+      new Set([join(worker, "frame_000000.jpg")]),
+    );
+    expect([merged, readdirSync(out), readdirSync(worker)]).toEqual([
+      1,
+      ["frame_000000.jpg"],
+      ["frame_000001.jpg"],
+    ]);
+  });
+
+  it("waits out a folder that refuses every move once, and a frame that can't be read for a moment", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-refused-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 0; i < 80; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    chmodSync(worker, 0o555);
+    const alsoHeld = join(worker, "frame_79.jpg");
+    chmodSync(alsoHeld, 0o000);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const task = { workerId: 0, startFrame: 0, endFrame: 80, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const out = join(root, "frames");
+    let waited = 0;
+    let done = false;
+    try {
+      const merging = mergeWorkerFrames(root, [task], out).finally(() => (done = true));
+      while (!done) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (vi.getTimerCount() === 0) continue;
+        vi.advanceTimersByTime(10);
+        waited += 10;
+        if (waited === 1500) chmodSync(alsoHeld, 0o644);
+      }
+      expect(await merging).toBe(80);
+    } finally {
+      vi.useRealTimers();
+      platform.mockRestore();
+      chmodSync(worker, 0o755);
+    }
+    expect(readdirSync(out)).toHaveLength(80);
+    expect(waited).toBeLessThan(3000);
+  });
+
+  it("moves and reports nothing more once a frame could not be moved", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-fails-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 100; i < 500; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    const out = join(root, "frames");
+    const task = { workerId: 0, startFrame: 0, endFrame: 400, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const reports: number[] = [];
+    await expect(
+      mergeWorkerFrames(root, [task], out, undefined, (done) => {
+        reports.push(done);
+        if (done === 1) rmSync(join(worker, "frame_120.jpg"));
+      }),
+    ).rejects.toThrow("frame_120.jpg");
+    const atFailure = [reports.length, readdirSync(out).length];
+    expect(reports.length).toBeLessThan(400 - 8);
+    // As many file calls as moves that could still be under way.
+    for (let i = 0; i < 400; i++) await stat(worker);
+    expect([reports.length, readdirSync(out).length]).toEqual(atFailure);
+  });
+});
 
 describe("parallel worker phase deadline", () => {
   it("fails a wedged operation with phase and browser diagnostics before the aggregate watchdog", async () => {
@@ -47,6 +139,119 @@ describe("parallel worker phase deadline", () => {
       await assertion;
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("a worker phase started after the pool was cancelled", () => {
+  it("rejects as cancelled and leaves no unhandled rejection when the phase fails later", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      let failPhase!: (error: Error) => void;
+      const phase = new Promise<void>((_, reject) => (failPhase = reject));
+      const diagnostic = {
+        workerId: 1,
+        phase: "session_init" as const,
+        browserExecutable: "chrome",
+        browserVersion: "unknown",
+        canvasDrawElement: false,
+        gpuBackend: "unknown",
+      };
+      await expect(
+        withParallelWorkerDeadline(phase, diagnostic, 0, controller.signal),
+      ).rejects.toThrow("Parallel worker cancelled");
+      failPhase(new Error("page failed to load"));
+      await new Promise((settle) => setImmediate(settle));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});
+
+describe("shrinkTasks", () => {
+  it("re-splits an interleaved pool across the kept workers, covering every frame once", () => {
+    const tasks = distributeFramesInterleaved(10, 4, "/tmp/work", 100);
+    expect(shrinkTasks(tasks, 2)).toBe(true);
+    const frames = tasks.flatMap((task) => {
+      const out: number[] = [];
+      for (let f = task.startFrame; f < task.endFrame; f += task.frameStride ?? 1) out.push(f);
+      return out;
+    });
+    expect(tasks.map((task) => task.outputDir)).toEqual([
+      join("/tmp/work", "worker-0"),
+      join("/tmp/work", "worker-1"),
+    ]);
+    expect(frames.sort((a, b) => a - b)).toEqual(Array.from({ length: 10 }, (_, i) => 100 + i));
+  });
+
+  it("leaves a pool it cannot re-split unchanged", () => {
+    const tasks = distributeFrames(10, 3, "/tmp/work");
+    tasks[1]!.startFrame = 5;
+    const before = structuredClone(tasks);
+    expect(shrinkTasks(tasks, 2)).toBe(false);
+    expect(tasks).toEqual(before);
+  });
+
+  it("re-splits a block-interleaved pool while preserving blockSize and disjoint frame coverage", () => {
+    const tasks = distributeFramesInterleaved(75, 4, "/tmp/work", 10, 8);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 32, 8],
+      [18, 32, 8],
+      [26, 32, 8],
+      [34, 32, 8],
+    ]);
+    expect(shrinkTasks(tasks, 2)).toBe(true);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 16, 8],
+      [18, 16, 8],
+    ]);
+    const visited = tasks.flatMap((t) => {
+      const out: number[] = [];
+      const stride = t.frameStride ?? 1;
+      const block = t.frameBlockSize ?? 1;
+      for (let b = t.startFrame; b < t.endFrame; b += stride) {
+        for (let f = b; f < Math.min(b + block, t.endFrame); f++) out.push(f);
+      }
+      expect(expectedFramesForTask(t)).toBe(out.length);
+      return out;
+    });
+    expect(visited.sort((a, b) => a - b)).toEqual(Array.from({ length: 75 }, (_, i) => 10 + i));
+  });
+});
+
+describe("block-interleaved streaming distribution", () => {
+  it("clamps resolveInterleaveBlockSize to 16 and keeps every worker busy on short renders", () => {
+    expect(resolveInterleaveBlockSize(450, 4)).toBe(16);
+    expect(resolveInterleaveBlockSize(12, 4)).toBe(3);
+    expect(resolveInterleaveBlockSize(3, 4)).toBe(1);
+    expect(resolveInterleaveBlockSize(100, 1)).toBe(1);
+  });
+
+  it("partitions every frame and verify sample index exactly once across uneven remainders", () => {
+    for (const [total, workers, block] of [
+      [9, 4, 2],
+      [10, 4, 2],
+      [64, 4, 16],
+      [168, 4, 16],
+      [450, 4, 16],
+      [100, 3, 16],
+    ] as const) {
+      const tasks = distributeFramesInterleaved(total, workers, "/tmp/work", 5, block);
+      const allFrames = Array.from({ length: total }, (_, i) => 5 + i);
+      const selected = tasks.flatMap((t) => selectVerifySampleIndicesForTask(allFrames, t));
+      expect(selected.sort((a, b) => a - b)).toEqual(allFrames);
+      const expectedSum = tasks.reduce((sum, t) => sum + expectedFramesForTask(t), 0);
+      expect(expectedSum).toBe(total);
+      for (const task of tasks) {
+        expect(expectedFramesForTask(task)).toBe(
+          selectVerifySampleIndicesForTask(allFrames, task).length,
+        );
+      }
     }
   });
 });
@@ -130,9 +335,15 @@ describe("calculateOptimalWorkers", () => {
   });
 });
 
+vi.mock("fs", async () => (await import("./__fixtures__/noCgroupFs.js")).fsWithoutCgroup());
 vi.mock("os", async (importOriginal) => {
   const os = await importOriginal<typeof import("os")>();
-  return { ...os, default: os, cpus: vi.fn(os.cpus), totalmem: vi.fn(os.totalmem) };
+  return {
+    ...os,
+    default: os,
+    availableParallelism: vi.fn(os.availableParallelism),
+    totalmem: vi.fn(os.totalmem),
+  };
 });
 vi.mock("v8", async (importOriginal) => {
   const v8 = await importOriginal<typeof import("v8")>();
@@ -141,23 +352,21 @@ vi.mock("v8", async (importOriginal) => {
 
 describe("computeWorkerSizing", () => {
   afterEach(() => {
-    vi.mocked(cpus).mockRestore();
+    vi.mocked(availableParallelism).mockRestore();
     vi.mocked(totalmem).mockRestore();
     vi.mocked(getHeapStatistics).mockRestore();
   });
 
   // The field case: a 24GB 14-core Mac, Node's default ~4GB heap, a long 1080x1920 project.
   it("never auto-picks more workers than the V8 heap can feed", () => {
-    vi.mocked(cpus).mockReturnValue(
-      Array.from({ length: 14 }, () => ({}) as ReturnType<typeof cpus>[number]),
-    );
+    vi.mocked(availableParallelism).mockReturnValue(14);
     vi.mocked(totalmem).mockReturnValue(24 * 1024 ** 3);
     vi.mocked(getHeapStatistics).mockReturnValue({
-      heap_size_limit: 4192 * 1024 ** 2,
+      heap_size_limit: 2096 * 1024 ** 2,
     } as ReturnType<typeof getHeapStatistics>);
     const sizing = computeWorkerSizing(1300, undefined, { concurrency: "auto" });
-    expect(sizing.heapBasedWorkers).toBe(4);
-    expect(sizing.workers).toBe(4);
+    expect(sizing.heapBasedWorkers).toBe(3);
+    expect(sizing.workers).toBe(3);
     expect(sizing.boundBy).toBe("heap");
     expect(sizing.exceedsHeapAdvisory).toBe(false);
     expect(computeWorkerSizing(1300, 6, { concurrency: "auto" }).workers).toBe(6);
@@ -165,6 +374,47 @@ describe("computeWorkerSizing", () => {
       heap_size_limit: 8192 * 1024 ** 2,
     } as ReturnType<typeof getHeapStatistics>);
     expect(computeWorkerSizing(1300, undefined, { concurrency: "auto" }).workers).toBe(5);
+  });
+
+  it("keeps the desktop app's 4,192 MB heap at the old per-worker figure (#5149)", () => {
+    vi.mocked(availableParallelism).mockReturnValue(14);
+    vi.mocked(totalmem).mockReturnValue(24 * 1024 ** 3);
+    vi.mocked(getHeapStatistics).mockReturnValue({
+      heap_size_limit: 4192 * 1024 ** 2,
+    } as ReturnType<typeof getHeapStatistics>);
+    expect(computeWorkerSizing(1300, undefined, { concurrency: "auto" }).heapBasedWorkers).toBe(9);
+    Object.defineProperty(process.versions, "electron", { value: "44.2.0", configurable: true });
+    try {
+      const sizing = computeWorkerSizing(1300, undefined, { concurrency: "auto" });
+      expect(sizing.heapBasedWorkers).toBe(4);
+      expect(sizing.workers).toBe(4);
+      expect(sizing.boundBy).toBe("heap");
+    } finally {
+      delete (process.versions as Record<string, string | undefined>).electron;
+    }
+    // A packaged app runs the CLI on its own plain Node, tagged as the desktop client.
+    vi.stubEnv("HYPERFRAMES_CLIENT", "desktop/1.4.0/stable");
+    try {
+      expect(computeWorkerSizing(1300, undefined, { concurrency: "auto" }).heapBasedWorkers).toBe(
+        4,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sizes Apple-GPU disk capture by its own heap and core budget", () => {
+    vi.mocked(availableParallelism).mockReturnValue(14);
+    vi.mocked(totalmem).mockReturnValue(24 * 1024 ** 3);
+    vi.mocked(getHeapStatistics).mockReturnValue({
+      heap_size_limit: 4192 * 1024 ** 2,
+    } as ReturnType<typeof getHeapStatistics>);
+    const apple = { concurrency: "auto" as const, appleGpuDiskCapture: true };
+    const sizing = computeWorkerSizing(1300, undefined, apple);
+    expect(sizing.workers).toBe(8);
+    expect(sizing.boundBy).toBe("memory");
+    expect(sizing.exceedsHeapAdvisory).toBe(false);
+    expect(computeWorkerSizing(1300, undefined, { ...apple, coresPerWorker: 4 }).workers).toBe(3);
   });
 
   it("matches calculateOptimalWorkers and reports every constraint", () => {
@@ -240,6 +490,35 @@ describe("worker failure diagnostics", () => {
       "[Browser:HTTP404] GET https://cdn.example.com/missing.png resource=image Not Found",
       "[FrameCapture:ERROR] page.goto failed mode=screenshot timeoutMs=60000 elapsedMs=60001 url=http://127.0.0.1:4173/index.html error=timeout",
     ]);
+  });
+
+  it("names the worker that failed and counts the peers it stopped", () => {
+    const worker = (workerId: number, failure: CaptureFailure): WorkerResult => ({
+      workerId,
+      framesCaptured: 0,
+      startFrame: 0,
+      endFrame: 30,
+      durationMs: 10,
+      error: failure.message,
+      failure,
+    });
+    const stopped = (workerId: number) =>
+      worker(
+        workerId,
+        new CaptureFailure({ kind: "cancelled", message: "Parallel worker cancelled" }),
+      );
+    const cause = worker(3, new CaptureFailure({ kind: "io", message: "disk is full" }));
+
+    expect(formatPoolFailure([stopped(0), stopped(1), cause, stopped(4)])).toBe(
+      "Worker 3: disk is full (3 other workers were stopped after this failure)",
+    );
+    expect(formatPoolFailure([cause, stopped(4)])).toBe(
+      "Worker 3: disk is full (1 other worker was stopped after this failure)",
+    );
+    expect(formatPoolFailure([cause])).toBe("Worker 3: disk is full");
+    expect(formatPoolFailure([stopped(0), stopped(1)])).toBe(
+      "Worker 0: Parallel worker cancelled; Worker 1: Parallel worker cancelled",
+    );
   });
 
   it("adds compact diagnostics to the worker failure message", () => {
@@ -548,6 +827,50 @@ describe("isPoolFatalWorkerFailure", () => {
     expect(isPoolFatalWorkerFailure(failure("authoring"), true)).toBe(true);
     // Cancelled means the pool is already aborting: nothing to propagate.
     expect(isPoolFatalWorkerFailure(failure("cancelled"), true)).toBe(false);
+  });
+});
+
+describe("the failure a pool reports when one page is busy", () => {
+  const busyPage = () =>
+    classifyCaptureFailure(new PageScriptBusyError(45_000, { step: "seeking the timeline" }));
+  const timeout = new Error("Runtime.callFunctionOn timed out");
+
+  it("keeps a peer's timeout that came before any stop, over a busy page that came after", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const first = classifyCaptureFailure(timeout, { signal: new AbortController().signal });
+    handler.onFailure(first);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(first);
+  });
+
+  it("keeps an unrelated timeout that lands after the caller's stop, over a busy page", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const unrelated = classifyCaptureFailure(timeout, { signal: stop.signal });
+    handler.onFailure(unrelated);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(unrelated);
+  });
+
+  it("names the busy page over a peer's failure that the caller's stop caused", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const cancelled = new Error("Parallel worker cancelled", { cause: stop.signal.reason });
+    handler.onFailure(classifyCaptureFailure(cancelled, { signal: stop.signal }));
+    const busy = busyPage();
+    handler.onFailure(busy);
+    expect(handler.firstFatalFailure()).toBe(busy);
   });
 });
 

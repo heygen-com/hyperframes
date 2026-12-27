@@ -26,6 +26,7 @@ const FIXED_INPUT = {
   // flip between linux/amd64 and linux/arm64 depending on the host running
   // the test).
   platform: "linux/amd64",
+  hostEnv: {},
 };
 
 describe("buildDockerRunArgs", () => {
@@ -68,12 +69,57 @@ describe("buildDockerRunArgs", () => {
     `);
   });
 
+  it("forwards the host's render-network restriction into the container only when it is set", () => {
+    const envArgs = (hostEnv: Record<string, string | undefined>) => {
+      const args = buildDockerRunArgs({ ...FIXED_INPUT, hostEnv, options: BASE });
+      const beforeImage = args.slice(0, args.indexOf(FIXED_INPUT.imageTag));
+      return beforeImage.filter((_, i) => beforeImage[i - 1] === "-e");
+    };
+    expect(
+      envArgs({
+        PRODUCER_RESTRICT_PAGE_NETWORK: "Yes",
+        PRODUCER_NON_PUBLIC_CIDRS: "192.160.0.0/16,fd00::/8",
+      }),
+    ).toEqual([
+      "PRODUCER_RESTRICT_PAGE_NETWORK=Yes",
+      "PRODUCER_NON_PUBLIC_CIDRS=192.160.0.0/16,fd00::/8",
+    ]);
+    expect(envArgs({ PRODUCER_RESTRICT_PAGE_NETWORK: "maybe" })).toEqual([
+      "PRODUCER_RESTRICT_PAGE_NETWORK=maybe",
+    ]);
+    expect(envArgs({})).toEqual([]);
+    expect(envArgs({ PRODUCER_RESTRICT_PAGE_NETWORK: " ", PRODUCER_NON_PUBLIC_CIDRS: "" })).toEqual(
+      [],
+    );
+  });
+
+  it("forwards the host's VP9 deadline and cpu-used into the container", () => {
+    const args = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      hostEnv: { PRODUCER_VP9_DEADLINE: "realtime", PRODUCER_VP9_CPU_USED: "6" },
+      options: BASE,
+    });
+    const beforeImage = args.slice(0, args.indexOf(FIXED_INPUT.imageTag));
+    expect(beforeImage).toContain("PRODUCER_VP9_DEADLINE=realtime");
+    expect(beforeImage).toContain("PRODUCER_VP9_CPU_USED=6");
+  });
+
   it("tells the container its output reaches a terminal only when the host's stdout is one", () => {
     const flags = (hostStdoutIsTty?: boolean) =>
       buildDockerRunArgs({ ...FIXED_INPUT, hostStdoutIsTty, options: BASE }).slice(0, 4);
     expect(flags(true)).toEqual(["run", "--rm", "-e", "HYPERFRAMES_STDOUT_IS_TTY=1"]);
     expect(flags(false)).toEqual(["run", "--rm", "--platform", "linux/amd64"]);
     expect(flags(undefined)).toEqual(["run", "--rm", "--platform", "linux/amd64"]);
+  });
+
+  it("forwards --chroma-subsampling only for 4:4:4, keeping the default argv unchanged", () => {
+    const args = (chromaSubsampling?: "420" | "444") =>
+      buildDockerRunArgs({ ...FIXED_INPUT, options: { ...BASE, chromaSubsampling } });
+    const at = args("444").indexOf("--chroma-subsampling");
+    expect(at).toBeGreaterThan(-1);
+    expect(args("444")[at + 1]).toBe("444");
+    expect(args("420")).toEqual(args(undefined));
+    expect(args("420")).not.toContain("--chroma-subsampling");
   });
 
   it("omits --workers when auto sizing should happen inside the container", () => {
@@ -193,6 +239,7 @@ describe("buildDockerRunArgs", () => {
         quiet: true,
         debug: true,
         bestEffort: false,
+        strictVariables: true,
         entryFile: "compositions/intro.html",
         experimentalFastCapture: true,
       },
@@ -213,6 +260,7 @@ describe("buildDockerRunArgs", () => {
     expect(args).toContain("--quiet");
     expect(args).toContain("--debug");
     expect(args).toContain("--no-best-effort");
+    expect(args).toContain("--strict-variables");
     expect(args).toContain("--gpu");
     expect(args).toContain("--no-browser-gpu");
     expect(args).toContain("--hdr");
@@ -234,6 +282,20 @@ describe("buildDockerRunArgs", () => {
       options: { ...BASE, bestEffort: false },
     });
     expect(strict).toContain("--no-best-effort");
+  });
+
+  it("forwards --strict-variables only when enabled", () => {
+    const on = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictVariables: true },
+    });
+    expect(on).toContain("--strict-variables");
+
+    const off = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictVariables: false },
+    });
+    expect(off).not.toContain("--strict-variables");
   });
 
   it("forwards --experimental-fast-capture only when enabled", () => {
@@ -294,6 +356,20 @@ describe("buildDockerRunArgs", () => {
     expect(args[formatIdx + 1]).toBe("gif");
     expect(loopIdx).toBeGreaterThanOrEqual(0);
     expect(args[loopIdx + 1]).toBe("0");
+  });
+
+  it("forwards the delivery options to the container only when set", () => {
+    const args = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, keyframeIntervalSeconds: 2, maxBitrate: "8M", bufferSize: "12M" },
+    });
+    const after = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(after("--keyframe-interval")).toBe("2");
+    expect(after("--max-bitrate")).toBe("8M");
+    expect(after("--buffer-size")).toBe("12M");
+    const plain = buildDockerRunArgs({ ...FIXED_INPUT, options: BASE });
+    expect(plain).not.toContain("--max-bitrate");
+    expect(plain).not.toContain("--keyframe-interval");
   });
 
   it("forwards --video-bitrate to the container when set", () => {
@@ -479,6 +555,19 @@ describe("buildDockerRunArgs", () => {
   it("omits --no-page-side-compositing when pageSideCompositing is not explicitly false", () => {
     const args = buildDockerRunArgs({ ...FIXED_INPUT, options: BASE });
     expect(args).not.toContain("--no-page-side-compositing");
+  });
+
+  it("passes the host's refusal of outside files into the container", () => {
+    const refused = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, refuseOutsideFiles: true },
+    });
+    expect(refused.indexOf("--refuse-outside-files")).toBeGreaterThan(
+      refused.indexOf(FIXED_INPUT.imageTag),
+    );
+    expect(
+      buildDockerRunArgs({ ...FIXED_INPUT, options: { ...BASE, refuseOutsideFiles: false } }),
+    ).toEqual(buildDockerRunArgs({ ...FIXED_INPUT, options: BASE }));
   });
 
   // Regression for #1193: an arm64 host (Apple Silicon) was being pinned to

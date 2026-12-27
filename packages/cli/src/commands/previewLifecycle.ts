@@ -7,12 +7,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { devNull, homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
   activeServerOnPort,
@@ -20,10 +19,26 @@ import {
   scanActiveServers,
   type ActiveServer,
 } from "../server/portUtils.js";
+import { terminalText } from "@hyperframes/core";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
+import { windowsLocalAppData } from "../utils/windowsAppData.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
+
+export const PREVIEW_PROJECT_NAME_ENV = "HYPERFRAMES_PREVIEW_PROJECT_NAME";
+export const PREVIEW_PROJECT_DIR_ENV = "HYPERFRAMES_PREVIEW_PROJECT_DIR";
+
+export function takeHandedProjectName(dir: string): string | undefined {
+  const name = process.env[PREVIEW_PROJECT_NAME_ENV];
+  const madeFor = process.env[PREVIEW_PROJECT_DIR_ENV];
+  delete process.env[PREVIEW_PROJECT_NAME_ENV];
+  delete process.env[PREVIEW_PROJECT_DIR_ENV];
+  return name && madeFor && resolve(madeFor) === resolve(dir) ? basename(name) : undefined;
+}
 
 export class PreviewPortUnavailableError extends Error {
   readonly requestedPort: number;
@@ -47,6 +62,11 @@ export interface PreviewSession {
   logPath: string;
 }
 
+type PreviewStatus = Pick<PreviewSession, "port" | "projectDir"> & {
+  pid: number | null;
+  logPath?: string;
+};
+
 type SpawnResult = {
   pid?: number;
   unref(): void;
@@ -57,6 +77,7 @@ type SpawnPreview = (
   args: string[],
   options: {
     detached: boolean;
+    windowsHide: boolean;
     stdio: ["ignore", number, number];
     env: NodeJS.ProcessEnv;
   },
@@ -64,6 +85,7 @@ type SpawnPreview = (
 
 interface LifecycleDependencies {
   argv?: string[];
+  projectName?: string;
   execPath?: string;
   scan?: (startPort?: number) => Promise<ActiveServer[]>;
   spawn?: SpawnPreview;
@@ -81,7 +103,12 @@ interface LifecycleDependencies {
 }
 
 function defaultStateHome(): string {
-  return process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return (
+    namedCacheDir("state") ||
+    process.env.XDG_STATE_HOME ||
+    windowsLocalAppData() ||
+    join(homedir(), ".local", "state")
+  );
 }
 
 function normalized(path: string): string {
@@ -98,6 +125,53 @@ export function previewSessionPath(projectDir: string, stateHome = defaultStateH
   return join(sessionDirectory(stateHome), `${key}.json`);
 }
 
+function previewPortHintPath(projectDir: string, stateHome = defaultStateHome()): string {
+  return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".port");
+}
+
+function validPort(value: unknown): number | null {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+export function recordPreviewPort(
+  projectDir: string,
+  port: number,
+  stateHome = defaultStateHome(),
+): () => void {
+  const path = previewPortHintPath(projectDir, stateHome);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${port}\n`, { mode: 0o600 });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      if (readFileSync(path, "utf8").trim() === String(port)) rmSync(path, { force: true });
+    } catch {}
+  };
+}
+
+export function recordedPreviewPorts(projectDir: string, stateHome = defaultStateHome()): number[] {
+  const ports = new Set<number>();
+  try {
+    const session: unknown = JSON.parse(
+      readFileSync(previewSessionPath(projectDir, stateHome), "utf8"),
+    );
+    const port =
+      typeof session === "object" && session !== null && "port" in session
+        ? validPort(session.port)
+        : null;
+    if (port !== null) ports.add(port);
+  } catch {}
+  try {
+    const port = validPort(readFileSync(previewPortHintPath(projectDir, stateHome), "utf8").trim());
+    if (port !== null) ports.add(port);
+  } catch {}
+  return [...ports];
+}
+
 function previewLogPath(projectDir: string, stateHome = defaultStateHome()): string {
   return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".log");
 }
@@ -105,19 +179,9 @@ function previewLogPath(projectDir: string, stateHome = defaultStateHome()): str
 export function writePreviewSession(session: PreviewSession, stateHome = defaultStateHome()): void {
   const path = previewSessionPath(session.projectDir, stateHome);
   mkdirSync(dirname(path), { recursive: true });
-  // Written through a temp file and renamed: every reader deletes this record
-  // when it fails to parse, so a concurrent reader catching a half-written file
-  // would destroy a live server's only ownership proof. `rename` is atomic
-  // within a directory, so a reader sees either the old record or the new one.
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
-  } finally {
-    // A failed rename would otherwise orphan the temp file. The `.json` filter
-    // hides it from the lister, so it accumulates silently.
-    rmSync(temporary, { force: true });
-  }
+  // Every reader deletes a record that fails to parse, so a half-written one would lose a live server's only
+  // proof of ownership.
+  replaceFileAtomically(path, `${JSON.stringify(session, null, 2)}\n`, 0o600);
 }
 
 function readPreviewSession(
@@ -227,6 +291,24 @@ async function stopProcess(pid: number): Promise<void> {
 
 const delay = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
+function openLog(logPath: string): number {
+  try {
+    mkdirSync(dirname(logPath), { recursive: true });
+    return openSync(logPath, "a", 0o600);
+  } catch (error) {
+    console.warn(
+      `[hyperframes] background preview log not written: cannot open ${terminalText(logPath)} (${terminalText(String(error))})`,
+    );
+    return openSync(devNull, "a");
+  }
+}
+
+/** On Windows a preview says who it is only once it runs: readyPreviewSession asks then. */
+function identityAtSpawn(pid: number, dependencies: LifecycleDependencies): string | undefined {
+  if (process.platform === "win32") return undefined;
+  return (dependencies.identity ?? processIdentity)(pid) ?? undefined;
+}
+
 function spawnDetachedPreview(
   projectDir: string,
   stateHome: string,
@@ -238,8 +320,7 @@ function spawnDetachedPreview(
   exitedWith: () => string | null;
 } {
   const logPath = previewLogPath(projectDir, stateHome);
-  mkdirSync(dirname(logPath), { recursive: true });
-  const logFd = openSync(logPath, "a", 0o600);
+  const logFd = openLog(logPath);
   const spawn = dependencies.spawn ?? (nodeSpawn as unknown as SpawnPreview);
   let child: SpawnResult;
   try {
@@ -248,8 +329,16 @@ function spawnDetachedPreview(
       buildBackgroundPreviewArgs(dependencies.argv ?? process.argv.slice(1)),
       {
         detached: true,
+        windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: process.env,
+        env: {
+          ...projectEnvForChild(),
+          HYPERFRAMES_RENDER_OWNER_PID: undefined,
+          ...(dependencies.projectName && {
+            [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
+            [PREVIEW_PROJECT_DIR_ENV]: projectDir,
+          }),
+        },
       },
     );
   } finally {
@@ -263,10 +352,20 @@ function spawnDetachedPreview(
   child.unref();
   return {
     pid: child.pid,
-    wrapperIdentity: (dependencies.identity ?? processIdentity)(child.pid) ?? undefined,
+    wrapperIdentity: identityAtSpawn(child.pid, dependencies),
     logPath,
     exitedWith: () => exit,
   };
+}
+
+function startedBy(
+  server: ActiveServer,
+  wrapperPid: number,
+  dependencies: LifecycleDependencies,
+): boolean {
+  const pid = Number(server.pid);
+  if (pid === wrapperPid || server.wrapperPid === wrapperPid) return true;
+  return (dependencies.isDescendant ?? isProcessDescendant)(pid, wrapperPid);
 }
 
 function startedServer(
@@ -276,13 +375,25 @@ function startedServer(
   launchedPid: number,
   dependencies: LifecycleDependencies,
 ): ActiveServer | null {
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  const ours = (server: ActiveServer) => {
-    const pid = Number(server.pid);
-    return pid === launchedPid || isDescendant(pid, launchedPid);
-  };
-  const candidates = servers.filter((server) => !preLaunchPorts.has(server.port) && ours(server));
+  const candidates = servers.filter(
+    (server) => !preLaunchPorts.has(server.port) && startedBy(server, launchedPid, dependencies),
+  );
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
+}
+
+const kebabFlag = (flag: string) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
+export function withProjectFolder(
+  rawArgs: readonly string[],
+  projectDir: string,
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const typed = rawArgs.findIndex(
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(kebabFlag(rawArgs[at - 1] ?? "")),
+  );
+  return typed < 0
+    ? [projectDir, ...rawArgs]
+    : rawArgs.map((arg, at) => (at === typed ? projectDir : arg));
 }
 
 export function buildBackgroundPreviewArgs(argv: string[]): string[] {
@@ -300,25 +411,66 @@ export function buildBackgroundPreviewArgs(argv: string[]): string[] {
   return [...filtered, "--foreground", "--no-open", "--force-new"];
 }
 
+function statusServer(
+  servers: ActiveServer[],
+  projectDir: string,
+  saved: PreviewSession | null,
+  preferredPort: number | undefined,
+): ActiveServer | null {
+  const candidates = sameProjectServers(servers, projectDir).filter((server) => server.proven);
+  return (
+    candidates.find((server) => server.port === preferredPort) ??
+    candidates.find((server) => server.port === saved?.port) ??
+    candidates[0] ??
+    null
+  );
+}
+
+function isCurrentPreviewWrapper(
+  saved: PreviewSession,
+  dependencies: LifecycleDependencies,
+): boolean {
+  return (
+    !!saved.wrapperIdentity &&
+    (dependencies.identity ?? processIdentity)(saved.pid) === saved.wrapperIdentity
+  );
+}
+
+function managedStatusLogPath(
+  server: ActiveServer,
+  saved: PreviewSession | null,
+  dependencies: LifecycleDependencies,
+): string | undefined {
+  if (!saved || saved.port !== server.port || server.pidSource !== "os") {
+    return undefined;
+  }
+  if (!isCurrentPreviewWrapper(saved, dependencies)) {
+    return undefined;
+  }
+  return startedBy(server, saved.pid, dependencies) ? saved.logPath : undefined;
+}
+
 export async function readBackgroundPreviewStatus(
   projectDir: string,
   startPort: number,
   dependencies: LifecycleDependencies = {},
-): Promise<PreviewSession | null> {
-  const scan = dependencies.scan ?? scanActiveServers;
-  const stateHome = dependencies.stateHome ?? defaultStateHome();
-  const saved = readPreviewSession(projectDir, stateHome);
-  const server = matchingServer(await scan(saved?.port ?? startPort), projectDir);
+): Promise<PreviewStatus | null> {
+  const { stateHome, saved, scanned } = await readPreviewLifecycleState(
+    projectDir,
+    startPort,
+    dependencies,
+  );
+  const server = statusServer(scanned, projectDir, saved, dependencies.preferredPort);
   if (server) {
-    const pid = Number(server.pid ?? saved?.pid);
-    if (Number.isInteger(pid) && pid > 0) {
-      return {
-        pid,
-        port: server.port,
-        projectDir: resolve(projectDir),
-        logPath: saved?.logPath ?? previewLogPath(projectDir, stateHome),
-      };
-    }
+    const listenerPid = Number(server.pid);
+    const pid = Number.isInteger(listenerPid) && listenerPid > 0 ? listenerPid : null;
+    const logPath = pid === null ? undefined : managedStatusLogPath(server, saved, dependencies);
+    return {
+      pid,
+      port: server.port,
+      projectDir: resolve(projectDir),
+      ...(logPath ? { logPath } : {}),
+    };
   }
 
   // A missed probe is not proof the preview is gone: a server whose event loop
@@ -368,10 +520,8 @@ function wrapperProcessIsAlive(
 
   const identity = (dependencies.identity ?? processIdentity)(saved.pid);
   // No answer is NOT the same as a different answer. `processIdentity` catches
-  // every failure into `null`, and on two of three platforms that failure is a
-  // subprocess timeout on a live process — `ps -o lstart=` and PowerShell's CIM
-  // query both run on a 2 s budget, under the very load that made the HTTP
-  // probe miss in the first place. Treating that as "recycled" would destroy
+  // every failure into `null`: on macOS a timeout of `ps -o lstart=`, on Windows
+  // missed beats, both under the very load that made the HTTP probe miss. Treating that as "recycled" would destroy
   // the only PID-reuse guard `--stop` has, which is the loss this whole path
   // exists to prevent. The PID is signalable, so keep the record.
   if (identity === null) return true;
@@ -381,7 +531,7 @@ function wrapperProcessIsAlive(
 
 export async function listBackgroundPreviewStatuses(
   dependencies: LifecycleDependencies = {},
-): Promise<PreviewSession[]> {
+): Promise<PreviewStatus[]> {
   const stateHome = dependencies.stateHome ?? defaultStateHome();
   const directory = sessionDirectory(stateHome);
   let files: string[];
@@ -404,7 +554,7 @@ export async function listBackgroundPreviewStatuses(
       }),
     ),
   );
-  return statuses.filter((status): status is PreviewSession => status !== null);
+  return statuses.filter((status): status is PreviewStatus => status !== null);
 }
 
 function readyPreviewSession(
@@ -430,6 +580,7 @@ function readyPreviewSession(
 }
 
 function ownedStopTargetPid(
+  server: ActiveServer,
   saved: PreviewSession | null,
   liveServerPid: number,
   dependencies: LifecycleDependencies,
@@ -437,9 +588,25 @@ function ownedStopTargetPid(
   if (!saved?.wrapperIdentity) return liveServerPid;
   const identity = dependencies.identity ?? processIdentity;
   if (identity(saved.pid) !== saved.wrapperIdentity) return liveServerPid;
-  if (saved.pid === liveServerPid) return saved.pid;
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  return isDescendant(liveServerPid, saved.pid) ? saved.pid : liveServerPid;
+  return startedBy(server, saved.pid, dependencies) ? saved.pid : liveServerPid;
+}
+
+function provenStopTargetPid(
+  projectDir: string,
+  server: ActiveServer,
+  saved: PreviewSession | null,
+  liveServerPid: number,
+  dependencies: LifecycleDependencies,
+): number {
+  if (server.pidSource === "os" && server.proven)
+    return ownedStopTargetPid(server, saved, liveServerPid, dependencies);
+  const reusedPidReadsAsOurs = process.platform === "win32";
+  const placed = saved && (!reusedPidReadsAsOurs || startedBy(server, saved.pid, dependencies));
+  if (placed && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
+  throw new Error(
+    `preview ownership could not be proven for ${resolve(projectDir)}: the server on port ${server.port} is not a preview this user started, ` +
+      "or the system did not say which process it is. Stop that preview from the terminal it runs in.",
+  );
 }
 
 async function stopOwnedPreviewBeforeReplacement(
@@ -469,6 +636,21 @@ function savedOwnedPreview(
   return matchingServer(savedPortServers, projectDir);
 }
 
+function isPortInScanRange(port: number, scanStart: number): boolean {
+  return port >= scanStart && port < scanStart + MAX_PORT_SCAN;
+}
+
+async function addSavedPortServer(
+  scanned: ActiveServer[],
+  savedPort: number | undefined,
+  scanStart: number,
+  dependencies: LifecycleDependencies,
+): Promise<void> {
+  if (savedPort === undefined || isPortInScanRange(savedPort, scanStart)) return;
+  const server = await (dependencies.probe ?? activeServerOnPort)(savedPort);
+  if (server) scanned.push(server);
+}
+
 async function readPreviewLifecycleState(
   projectDir: string,
   startPort: number,
@@ -477,9 +659,10 @@ async function readPreviewLifecycleState(
   const scan = dependencies.scan ?? scanActiveServers;
   const stateHome = dependencies.stateHome ?? defaultStateHome();
   const saved = readPreviewSession(projectDir, stateHome);
-  const scanStart = saved?.port ?? startPort;
+  const scanStart = dependencies.preferredPort ?? saved?.port ?? startPort;
   const scanned = await scan(scanStart);
-  return { scan, stateHome, saved, scanStart, scanned };
+  await addSavedPortServer(scanned, saved?.port, scanStart, dependencies);
+  return { scan, stateHome, saved, scanned };
 }
 
 function unmetPreferredPort(port: number, preferredPort: number | undefined): number | undefined {
@@ -495,7 +678,7 @@ function reuseExistingPreview(
   candidates: ActiveServer[],
   dependencies: LifecycleDependencies,
 ): Extract<BackgroundPreviewResult, { type: "reused" }> | null {
-  if (!reusableExisting || dependencies.forceNew) return null;
+  if (!reusableExisting?.proven || dependencies.forceNew) return null;
   const unmet = unmetPreferredPort(reusableExisting.port, dependencies.preferredPort);
   if (unmet !== undefined) {
     throw new PreviewServerPortMismatchError(
@@ -512,33 +695,19 @@ function reuseExistingPreview(
   };
 }
 
-// The scan only covers scanStart..+MAX_PORT_SCAN-1; an explicit --port outside it is probed directly.
-async function addPreferredPortServer(
-  scanned: ActiveServer[],
-  scanStart: number,
-  dependencies: LifecycleDependencies,
-): Promise<void> {
-  const preferred = dependencies.preferredPort;
-  if (preferred === undefined) return;
-  if (preferred >= scanStart && preferred < scanStart + MAX_PORT_SCAN) return;
-  const server = await (dependencies.probe ?? activeServerOnPort)(preferred);
-  if (server) scanned.push(server);
-}
-
 export async function startBackgroundPreview(
   projectDir: string,
   startPort: number,
   dependencies: LifecycleDependencies = {},
 ): Promise<BackgroundPreviewResult> {
-  const { scan, stateHome, saved, scanStart, scanned } = await readPreviewLifecycleState(
+  const launchStart = dependencies.preferredPort ?? startPort;
+  const { scan, stateHome, saved, scanned } = await readPreviewLifecycleState(
     projectDir,
     startPort,
     dependencies,
   );
-  await addPreferredPortServer(scanned, scanStart, dependencies);
-  // Always inspect a saved custom port first. `--force-new --port <new>` must
-  // replace that owned server before recording the replacement, otherwise the
-  // single per-project ownership record would orphan the old listener.
+  // A saved custom port stays eligible for replacement even outside the scan
+  // window, or overwriting the ownership record would orphan its listener.
   const candidates = policyMatchingServers(scanned, projectDir, dependencies.browserGpuMode);
   // A policy-matching server on the explicit --port satisfies it even when it is not the owned one,
   // so `--port 3003` reuses the 3003 sibling instead of reporting a mismatch against the owned 3002.
@@ -560,7 +729,7 @@ export async function startBackgroundPreview(
   // Snapshot every same-project listener in the prospective launch range only
   // after the owned listener is gone. Readiness must identify a newly appeared
   // server, never a pre-existing unmanaged sibling.
-  const preLaunchPorts = sameProjectPorts(await scan(startPort), projectDir);
+  const preLaunchPorts = sameProjectPorts(await scan(launchStart), projectDir);
 
   const { pid, wrapperIdentity, logPath, exitedWith } = spawnDetachedPreview(
     projectDir,
@@ -571,7 +740,7 @@ export async function startBackgroundPreview(
   const kill = dependencies.kill ?? stopProcess;
   const server = await awaitStartedServer(
     projectDir,
-    startPort,
+    launchStart,
     preLaunchPorts,
     pid,
     exitedWith,
@@ -592,7 +761,7 @@ export async function startBackgroundPreview(
   if (unmet !== undefined) {
     // Wait until it stops answering so a concurrent launch or --status cannot adopt a dying server.
     await kill(pid);
-    if (!(await awaitServerGone(projectDir, startPort, server.port, dependencies))) {
+    if (!(await awaitServerGone(projectDir, server.port, dependencies))) {
       throw new Error(
         `background preview on port ${server.port} did not stop after failing to bind port ${unmet}; see ${logPath}`,
       );
@@ -615,10 +784,14 @@ export async function startBackgroundPreview(
   };
 }
 
-function logTail(logPath: string): string {
+export function logTail(logPath: string, count = 5): string {
   try {
     const text = stripVTControlCharacters(readFileSync(logPath, "utf8"));
-    const lines = text.trimEnd().split("\n").slice(-5);
+    const lines = text
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !line.startsWith("@hf-"))
+      .slice(-count);
     return lines.join("").trim() ? `\n${lines.join("\n")}` : "";
   } catch {
     return "";
@@ -654,14 +827,12 @@ export async function stopBackgroundPreview(
   startPort: number,
   dependencies: LifecycleDependencies = {},
 ): Promise<boolean> {
-  const { stateHome, saved, scanStart, scanned } = await readPreviewLifecycleState(
-    projectDir,
-    startPort,
-    dependencies,
-  );
+  const stateHome = dependencies.stateHome ?? defaultStateHome();
+  const saved = readPreviewSession(projectDir, stateHome);
+  const scan = dependencies.scan ?? scanActiveServers;
   const server = saved
-    ? matchingServerAtPort(scanned, projectDir, saved.port)
-    : matchingServer(scanned, projectDir);
+    ? await probeMatchingServerAtPort(projectDir, saved.port, dependencies)
+    : matchingServer(await scan(dependencies.preferredPort ?? startPort), projectDir);
   if (!server) {
     removePreviewSession(projectDir, stateHome);
     return false;
@@ -675,25 +846,32 @@ export async function stopBackgroundPreview(
   }
 
   const kill = dependencies.kill ?? stopProcess;
-  await kill(ownedStopTargetPid(saved, pid, dependencies));
+  await kill(provenStopTargetPid(projectDir, server, saved, pid, dependencies));
 
-  if (!(await awaitServerGone(projectDir, scanStart, server.port, dependencies))) {
+  if (!(await awaitServerGone(projectDir, server.port, dependencies))) {
     throw new Error(`background preview did not stop for ${resolve(projectDir)}`);
   }
   removePreviewSession(projectDir, stateHome);
   return true;
 }
 
+async function probeMatchingServerAtPort(
+  projectDir: string,
+  port: number,
+  dependencies: LifecycleDependencies,
+): Promise<ActiveServer | null> {
+  const server = await (dependencies.probe ?? activeServerOnPort)(port);
+  return matchingServerAtPort(server ? [server] : [], projectDir, port);
+}
+
 async function awaitServerGone(
   projectDir: string,
-  scanStart: number,
   port: number,
   dependencies: LifecycleDependencies,
 ): Promise<boolean> {
-  const scan = dependencies.scan ?? scanActiveServers;
   const sleep = dependencies.sleep ?? delay;
   for (let attempt = 0; attempt < 25; attempt++) {
-    if (!matchingServerAtPort(await scan(scanStart), projectDir, port)) return true;
+    if (!(await probeMatchingServerAtPort(projectDir, port, dependencies))) return true;
     await sleep(100);
   }
   return false;

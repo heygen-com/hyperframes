@@ -1,5 +1,6 @@
-import { join, resolve } from "node:path";
-import { defineCommand } from "citty";
+import { join, relative, resolve } from "node:path";
+import { parseFpsWithDefault, terminalText } from "@hyperframes/core";
+import { defineCommand } from "../utils/defineCommand.js";
 import type {
   AnalysisQuality,
   AudioCapability,
@@ -8,18 +9,25 @@ import type {
 import type { Example } from "./_examples.js";
 import { DEFAULT_CAPABILITIES, type AnalyzeOptions } from "../audio/analysis/analyze.js";
 import { formatReport } from "../audio/analysis/format.js";
+import { refuseUnadmittedFilmSources } from "../audio/analysis/filmSources.js";
 import { analyzeTargets, previewTarget } from "../audio/analysis/run.js";
 import { filmTargets, type AudioTarget, type FilmQuery } from "../audio/analysis/targets.js";
 import { formatRead } from "../audio/read/format.js";
 import { readAudio } from "../audio/read/read.js";
+import { LAYERS, type Layer } from "../audio/read/types.js";
 import { describeProject } from "../timeline/describeProject.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
+import { createRenderCancellationScope } from "../utils/renderCancellation.js";
+import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { withMeta } from "../utils/updateCheck.js";
 
 export const examples: Example[] = [
+  ["Save the film mix without encoding video", "hyperframes audio --export-mix review.m4a"],
   ["Where a sound effect lands, its hits and loudness", "hyperframes audio sfx/whoosh.mp3"],
   [
     "Where a file not in the film yet would land if it started at 4.2 s",
@@ -104,6 +112,9 @@ function filmQuery(args: AudioFlags): FilmQuery | null {
 }
 
 interface AudioFlags {
+  full?: boolean;
+  "export-mix"?: string;
+  fps?: string;
   dir?: string;
   element?: string;
   at?: string;
@@ -122,6 +133,7 @@ interface AudioFlags {
   "silence-db"?: string;
   read?: boolean;
   transcript?: string;
+  layer?: string;
   json?: boolean;
 }
 
@@ -171,7 +183,12 @@ async function clipTargets(flags: AudioFlags, query: FilmQuery | null): Promise<
   const project = resolveProject(flags.dir);
   ensureDOMParser();
   const timeline = await describeProject(project.indexPath);
-  return filmTargets(project.dir, timeline, query ?? { by: "all" });
+  const targets = filmTargets(project.dir, timeline, query ?? { by: "all" });
+  return refuseUnadmittedFilmSources(project.dir, targets, () =>
+    outsideAssetsAllowed(project.dir, relative(project.dir, project.indexPath), (line) =>
+      console.warn(terminalText(line)),
+    ),
+  );
 }
 
 function readQuality(files: string[], flags: AudioFlags): AnalysisQuality {
@@ -181,19 +198,100 @@ function readQuality(files: string[], flags: AudioFlags): AnalysisQuality {
   return parseQuality(flags);
 }
 
+function parseLayer(flags: AudioFlags): Layer | undefined {
+  if (flags.layer === undefined) return undefined;
+  if (!flags.read) throw new CliUsageError("--layer only works with --read");
+  if (!LAYERS.includes(flags.layer as Layer))
+    throw new CliUsageError(`--layer is ${LAYERS.join(", ")}; got ${flags.layer}`);
+  return flags.layer as Layer;
+}
+
 async function read(files: string[], flags: AudioFlags) {
   const quality = readQuality(files, flags);
   const range = pair("range", flags.range);
+  const layer = parseLayer(flags);
   const result = await readAudio(resolve(process.cwd(), files[0]!), files[0]!, {
     cacheDir: join(resolve(flags.dir ?? process.cwd()), ".hyperframes", "read-audio"),
     transcript: flags.transcript ? resolve(process.cwd(), flags.transcript) : undefined,
     quality,
+    layer,
   });
   if (flags.json) {
     console.log(JSON.stringify(withMeta(result)));
     return;
   }
-  console.log(`${formatRead(result.analysis, range)}\n\nwhole recording: ${result.textPath}`);
+  console.log(
+    `${formatRead(result.analysis, range)}\n\nwhole recording: ${terminalText(result.textPath)}`,
+  );
+}
+
+async function exportMix(files: string[], flags: AudioFlags, output: string) {
+  if (!output.toLowerCase().endsWith(".m4a"))
+    throw new CliUsageError("--export-mix requires an .m4a destination");
+  if (files.length) throw new CliUsageError("--export-mix takes a project via --dir, not files");
+  for (const key of [
+    "read",
+    "full",
+    "layer",
+    "transcript",
+    "element",
+    "at",
+    "range",
+    "place-at",
+    "skip-file-seconds",
+    "only",
+    "quality",
+    "provider",
+    "onset-method",
+    "threshold",
+    "band",
+    "hop-ms",
+    "onset-ratio",
+    "tail-db",
+    "silence-db",
+  ] as const) {
+    if (flags[key] !== undefined && flags[key] !== false)
+      throw new CliUsageError(`--export-mix cannot be combined with --${key}`);
+  }
+  const rate = parseFpsWithDefault(flags.fps);
+  if (!rate.ok) throw new CliUsageError("--fps requires a positive integer or fraction");
+  const project = resolveProject(flags.dir);
+  const path = resolve(output);
+  const { exportAudioMix } = await import("@hyperframes/producer");
+  ensureDOMParser();
+  const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(
+    project.dir,
+    relative(project.dir, project.indexPath),
+  );
+  const spin = lineSpinner();
+  const cancellation = createRenderCancellationScope({ detached: true });
+  spin.start("Mixing the sound...");
+  try {
+    await exportAudioMix(project.dir, path, {
+      fps: rate.value,
+      allowOutsideProjectAssets,
+      signal: cancellation.signal,
+      onProgress: (_job, message) => spin.message(terminalText(message)),
+    });
+  } finally {
+    cancellation.dispose();
+  }
+  console.log(
+    flags.json ? JSON.stringify(withMeta({ path })) : `Saved audio mix to ${terminalText(path)}`,
+  );
+}
+
+async function analyze(files: string[], flags: AudioFlags) {
+  const query = filmQuery(flags);
+  if (files.length && query) throw new CliUsageError("give files or a film query, not both");
+  const targets = files.length ? await fileTargets(files, flags) : await clipTargets(flags, query);
+  const report = await analyzeTargets(
+    targets,
+    analyzeRequest(flags),
+    Boolean(flags.full),
+    join(resolve(flags.dir ?? process.cwd()), ".hyperframes", "audio-kind"),
+  );
+  console.log(flags.json ? JSON.stringify(withMeta(report)) : formatReport(report));
 }
 
 export default defineCommand({
@@ -202,6 +300,14 @@ export default defineCommand({
     description: "Measure how sound moves in time: where it lands, its hits, loudness and silence",
   },
   args: {
+    "export-mix": {
+      type: "string",
+      description: "Save the full composition mix to a new .m4a file without rendering video",
+    },
+    fps: {
+      type: "string",
+      description: "Timebase for --export-mix, e.g. 30 (default) or 30000/1001",
+    },
     files: { type: "positional", description: "Audio or video files to analyze", required: false },
     dir: { type: "string", description: "Project directory, for film queries (default: current)" },
     element: {
@@ -259,6 +365,11 @@ export default defineCommand({
       type: "string",
       description: "With --read: the recording's transcript (default <file>.transcript.json)",
     },
+    layer: {
+      type: "string",
+      description:
+        "With --read: the file holds only this layer (music, sfx or voice); it is read whole, with no separation",
+    },
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   setup({ rawArgs, cmd }) {
@@ -267,14 +378,11 @@ export default defineCommand({
   async run({ args }) {
     const flags = args as unknown as AudioFlags;
     const files = args._.map(String);
+    if (flags["export-mix"] !== undefined) return exportMix(files, flags, flags["export-mix"]);
+    if (flags.fps !== undefined) throw new CliUsageError("--fps requires --export-mix");
     if (flags.read) return read(files, flags);
+    if (flags.layer !== undefined) throw new CliUsageError("--layer only works with --read");
     if (flags.transcript) throw new CliUsageError("--transcript only works with --read");
-    const query = filmQuery(flags);
-    if (files.length && query) throw new CliUsageError("give files or a film query, not both");
-    const targets = files.length
-      ? await fileTargets(files, flags)
-      : await clipTargets(flags, query);
-    const report = await analyzeTargets(targets, analyzeRequest(flags), Boolean(args.full));
-    console.log(args.json ? JSON.stringify(withMeta(report)) : formatReport(report));
+    return analyze(files, flags);
   },
 });

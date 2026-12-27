@@ -2,6 +2,8 @@
 // packages/core/src/mediaGradeAnalyzer.vendoredParity.test.ts guards behavior drift.
 import { execFileSync } from "node:child_process";
 import { basename, extname } from "node:path";
+import { selfContainedInput } from "./ff-binaries.mjs";
+import { assertLiteralMediaPath } from "./literal-media-input.mjs";
 
 const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"]);
 const SAMPLE_FRAMES = 5;
@@ -38,6 +40,7 @@ function probeMedia(mediaPath, ffprobePath) {
       [
         "-v",
         "error",
+        ...selfContainedInput(mediaPath),
         "-select_streams",
         "v:0",
         "-show_entries",
@@ -212,48 +215,62 @@ export function summarizeMediaTreatmentAnalysis(probe, frames) {
   };
 }
 
-export function analyzeMediaGrade(
-  mediaPath,
-  { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe" } = {},
-) {
+export function gradeSampleTimes(duration) {
+  return Array.from({ length: SAMPLE_FRAMES }, (_, i) => (duration * (i + 0.5)) / SAMPLE_FRAMES);
+}
+
+function readSignalStats(ffmpegPath, mediaPath, seekSeconds, frames) {
+  const timeoutMs = Number(process.env.HYPERFRAMES_ANALYZE_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
+  const keyframeSeek =
+    seekSeconds === null ? [] : ["-noaccurate_seek", "-ss", seekSeconds.toFixed(3)];
   try {
-    const probe = probeMedia(mediaPath, ffprobePath);
-    const isImage = IMAGE_EXT.has(extname(mediaPath).toLowerCase());
-    const fps =
-      !isImage && probe.duration
-        ? Math.max(0.1, Math.min(2, SAMPLE_FRAMES / probe.duration))
-        : null;
-    const filters = [
-      fps ? `fps=${fps.toFixed(4)}` : null,
-      "format=yuv444p",
-      "signalstats",
-      "metadata=print:file=-",
-    ]
-      .filter(Boolean)
-      .join(",");
-    const raw = execFileSync(
+    return execFileSync(
       ffmpegPath,
       [
         "-hide_banner",
         "-nostdin",
         "-v",
         "error",
+        ...keyframeSeek,
+        ...selfContainedInput(mediaPath),
         "-i",
         mediaPath,
         "-vf",
-        filters,
+        `trim=end_frame=${frames},format=yuv444p,signalstats,metadata=print:file=-`,
         "-frames:v",
-        String(SAMPLE_FRAMES),
+        String(frames),
         "-f",
         "null",
         "-",
       ],
-      {
-        encoding: "utf8",
-        timeout: Number(process.env.HYPERFRAMES_ANALYZE_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
+      { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] },
     );
+  } catch (error) {
+    if (error.code !== "ETIMEDOUT") throw error;
+    const target =
+      seekSeconds === null
+        ? `the first ${frames} frames`
+        : `the frame at ${seekSeconds.toFixed(1)}s`;
+    throw new Error(
+      `FFmpeg took longer than ${timeoutMs / 1000}s to measure ${target}; set HYPERFRAMES_ANALYZE_TIMEOUT_MS to allow more`,
+    );
+  }
+}
+
+export function analyzeMediaGrade(
+  mediaPath,
+  { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe" } = {},
+) {
+  try {
+    assertLiteralMediaPath(mediaPath);
+    const probe = probeMedia(mediaPath, ffprobePath);
+    const isImage = IMAGE_EXT.has(extname(mediaPath).toLowerCase());
+    const raw =
+      !isImage && probe.duration
+        ? gradeSampleTimes(probe.duration)
+            .map((time) => readSignalStats(ffmpegPath, mediaPath, time, 1))
+            .join("\n")
+        : readSignalStats(ffmpegPath, mediaPath, null, SAMPLE_FRAMES);
     return summarizeMediaTreatmentAnalysis(probe, parseMediaTreatmentSignalStats(raw));
   } catch (error) {
     throw new Error(`grade analysis failed for ${mediaPath}: ${error.message}`);

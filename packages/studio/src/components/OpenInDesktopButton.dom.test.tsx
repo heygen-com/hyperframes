@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 
 /**
- * "Install the desktop app": shown where the preview server has the app or its download to offer. With the app ready a
- * press opens the project in it; otherwise it opens the guide card (download, install, open).
+ * "Make editing easier" / "Open in desktop app": shown where the preview server has the app or its download to offer.
+ * With the app ready a press opens the project in it; otherwise in the header it shows the glowing aurora pill and
+ * 5-scene Desktop card (with install detection while open).
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,7 +12,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const showToast = vi.fn();
-vi.mock("../contexts/StudioContext", () => ({ useStudioShellContext: () => ({ showToast }) }));
+vi.mock("../contexts/StudioContext", () => ({
+  useStudioShellContext: () => ({ showToast, renderQueue: { jobs: [] } }),
+}));
 const track = vi.fn();
 vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: track }));
 const FOLDER = "/work/launch-teaser";
@@ -24,6 +27,7 @@ vi.mock("../utils/clipboard", () => ({
 }));
 
 const { OpenInDesktopButton } = await import("./OpenInDesktopButton");
+const { resetDesktopCardStore } = await import("./desktop-card/desktopCardStore");
 const { resolveTabId } = await import("../telemetry/tabId");
 const tagged = (url: string) => {
   const withId = new URL(url);
@@ -52,21 +56,30 @@ function serve(get: Response | null, post?: unknown) {
   );
 }
 
-async function mount(): Promise<HTMLElement> {
+async function mount(placement?: "storyboard"): Promise<HTMLElement> {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   mounted = { root, host };
-  await act(async () => root.render(<OpenInDesktopButton />));
+  await act(async () => root.render(<OpenInDesktopButton placement={placement} />));
   return host;
 }
 
 const button = () =>
   document.querySelector<HTMLButtonElement>('[data-testid="header-open-in-desktop"]');
+const showcaseCard = () => document.querySelector<HTMLElement>('[data-testid="desktop-app-card"]');
+const showcaseCta = () =>
+  document.querySelector<HTMLButtonElement>('[data-testid="desktop-app-card-cta"]');
+const guide = () => document.querySelector<HTMLElement>('[data-testid="desktop-guide"]');
+const stepState = (n: number) =>
+  guide()?.querySelector<HTMLElement>(`[data-step="${n}"]`)?.dataset.state ?? null;
+const cardButton = (text: string) =>
+  [...(guide()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text) ?? null;
 
 let reveal: (() => void) | null = null;
 
 beforeEach(() => {
+  resetDesktopCardStore();
   showToast.mockReset();
   track.mockReset();
   reveal = null;
@@ -86,61 +99,8 @@ beforeEach(() => {
 
 const events = (name: string) =>
   track.mock.calls.filter(([event]) => event === name).map(([, props]) => props);
-const MAC = { os: "darwin", app_installed: true, download_available: true };
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  if (!mounted) return;
-  const { root, host } = mounted;
-  mounted = null;
-  act(() => root.unmount());
-  host.remove();
-});
-
-it("stays hidden where the server has no hand-off (the desktop's own Studio)", async () => {
-  serve(null);
-  await mount();
-  expect(button()).toBeNull();
-});
-
-it("stays hidden when the app has no build for this machine (Windows)", async () => {
-  serve(Response.json({ available: false, handoff: true, downloadUrl: null }));
-  await mount();
-  expect(button()).toBeNull();
-});
-
-it("with the app installed but no download (Windows), shows only once the app can take the project", async () => {
-  serve(Response.json({ available: true, handoff: false, downloadUrl: null }));
-  await mount();
-  expect(button()).toBeNull();
-});
-
-it("opens the project in an installed app that has no download (Windows)", async () => {
-  serve(Response.json({ available: true, handoff: true, downloadUrl: null }), {
-    opened: true,
-    app: "the HyperFrames desktop app",
-  });
-  await mount();
-  await act(async () => button()!.click());
-  expect(posts).toBe(1);
-});
-
-/** Runs `body` with the poll and slow-download timers under test control. */
-async function withFakeTimers(body: () => Promise<void>) {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
-  try {
-    await body();
-  } finally {
-    vi.useRealTimers();
-  }
-}
-
-const guide = () => document.querySelector<HTMLElement>('[data-testid="desktop-guide"]');
-const stepState = (n: number) =>
-  guide()?.querySelector<HTMLElement>(`[data-step="${n}"]`)?.dataset.state ?? null;
-const cardButton = (text: string) =>
-  [...(guide()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text) ?? null;
-const noApp = { os: "darwin", app_installed: false, download_available: true };
+const MAC = { os: "darwin", app_installed: true, download_available: true, placement: "header" };
+const noApp = { os: "darwin", app_installed: false, download_available: true, placement: "header" };
 const routeBody = (over: Record<string, unknown> = {}) => ({
   ...noApp,
   available: true,
@@ -150,11 +110,59 @@ const routeBody = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-it("reads 'Install the desktop app' beside Framey, and 'Open in desktop app' once the app takes projects", async () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+  if (mounted) {
+    const { root, host } = mounted;
+    mounted = null;
+    act(() => root.unmount());
+    host.remove();
+  }
+  resetDesktopCardStore();
+});
+
+async function withFakeTimers(body: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+  try {
+    await body();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it("stays hidden where the server has no hand-off (the desktop's own Studio)", async () => {
+  serve(null);
+  await mount();
+  expect(button()).toBeNull();
+});
+
+it("stays hidden when the app has no build for this machine (FreeBSD)", async () => {
+  serve(Response.json({ available: false, handoff: true, downloadUrl: null }));
+  await mount();
+  expect(button()).toBeNull();
+});
+
+it("with the app installed but no download (FreeBSD), shows only once the app can take the project", async () => {
+  serve(Response.json({ available: true, handoff: false, downloadUrl: null }));
+  await mount();
+  expect(button()).toBeNull();
+});
+
+it("opens the project in an installed app that has no download (FreeBSD)", async () => {
+  serve(Response.json({ available: true, handoff: true, downloadUrl: null }), {
+    opened: true,
+    app: "the HyperFrames desktop app",
+  });
+  await mount();
+  await act(async () => button()!.click());
+  expect(posts).toBe(1);
+});
+
+it("reads 'Make editing easier' when not installed, and 'Open in desktop app' once the app takes projects", async () => {
   serve(Response.json(routeBody()));
   await mount();
-  expect(button()!.textContent).toBe("Install the desktop app");
-  expect(button()!.querySelector("svg .hf-framey-eye")).not.toBeNull();
+  expect(button()!.getAttribute("aria-label")).toBe("Make editing easier");
+  expect(button()!.className).toContain("hf-trim");
   act(() => mounted!.root.unmount());
   mounted = null;
 
@@ -163,47 +171,48 @@ it("reads 'Install the desktop app' beside Framey, and 'Open in desktop app' onc
   expect(button()!.textContent).toBe("Open in desktop app");
 });
 
-it("without the app, a press opens the guide at step 1 and hands nothing over", async () => {
+it("without the app, a press opens the 5-scene Desktop card and hands nothing over", async () => {
   serve(Response.json(routeBody()), { opened: true });
   await mount();
+  expect(showcaseCard()!.dataset.open).toBe("false");
   await act(async () => button()!.click());
-  expect(guide()).not.toBeNull();
-  expect([stepState(1), stepState(2), stepState(3)]).toEqual(["now", "todo", "todo"]);
-  expect(cardButton("Open in desktop app")!.disabled).toBe(true);
+  expect(showcaseCard()!.dataset.open).toBe("true");
+  expect(showcaseCta()!.textContent).toBe("Download free for Mac");
+  expect(document.querySelectorAll('[data-testid="desktop-app-card-segs"] button')).toHaveLength(5);
   expect(posts).toBe(0);
-  expect(events("desktop_cta_guide")).toEqual([{ step: "opened", ...noApp }]);
+  expect(events("desktop_cta_guide")).toEqual([{ step: "opened", ...noApp, source: "header" }]);
 });
 
-it("step 1 opens the tagged download in a new tab, then the button says what is left", async () => {
+it("card CTA opens the tagged download in a new tab and switches to 'Download started'", async () => {
   const opened: string[] = [];
   const tab = { opener: {} as unknown };
   vi.stubGlobal("open", (url: string) => (opened.push(url), tab));
   serve(Response.json(routeBody()));
   await mount();
   await act(async () => button()!.click());
-  await act(async () => cardButton("Download for Mac")!.click());
+  await act(async () => showcaseCta()!.click());
   expect(opened).toEqual([tagged(DOWNLOAD)]);
   expect(tab.opener).toBeNull();
-  expect([stepState(1), stepState(2)]).toEqual(["done", "now"]);
-  expect(guide()!.textContent).toContain("Looking for the app…");
-  expect(button()!.textContent).toBe("Finish installing2 of 3");
-  expect(events("desktop_cta_outcome")).toEqual([{ outcome: "sent_to_download", ...noApp }]);
+  expect(showcaseCta()!.textContent).toBe("Download started");
+  expect(events("desktop_cta_outcome")).toEqual([
+    { outcome: "sent_to_download", ...noApp, source: "header" },
+  ]);
   expect(events("desktop_cta_guide").map((e) => (e as { step: string }).step)).toEqual([
     "opened",
     "download_opened",
   ]);
 });
 
-it("names the download when the browser blocks the new tab, and leaves step 1 to do", async () => {
+it("names the download when the browser blocks the new tab and leaves the CTA label intact", async () => {
   vi.stubGlobal("open", () => null);
   serve(Response.json(routeBody()));
   await mount();
   await act(async () => button()!.click());
-  await act(async () => cardButton("Download for Mac")!.click());
+  await act(async () => showcaseCta()!.click());
   expect(showToast).toHaveBeenCalledWith(`Get the HyperFrames desktop app at ${DOWNLOAD}`, "info");
-  expect(stepState(1)).toBe("now");
+  expect(showcaseCta()!.textContent).toBe("Download free for Mac");
   expect(events("desktop_cta_outcome")).toEqual([
-    { outcome: "failed", reason: "download_tab_blocked", ...noApp },
+    { outcome: "failed", reason: "download_tab_blocked", ...noApp, source: "header" },
   ]);
 });
 
@@ -226,7 +235,7 @@ it("finds the install only from the preview server, asking only while the card i
     expect(gets).toBe(1);
 
     await act(async () => button()!.click());
-    await act(async () => cardButton("Download for Mac")!.click());
+    await act(async () => showcaseCta()!.click());
     await act(async () => vi.advanceTimersByTime(2000));
     const asked = gets;
     expect(asked).toBeGreaterThan(1);
@@ -236,15 +245,18 @@ it("finds the install only from the preview server, asking only while the card i
 
     answer = routeBody({ handoff: true, installed: true });
     await act(async () => vi.advanceTimersByTime(2000));
-    expect([stepState(2), stepState(3)]).toEqual(["done", "now"]);
-    expect(cardButton("Open in desktop app")!.disabled).toBe(false);
     expect(button()!.textContent).toBe("Open in desktop app");
-    expect(guide()!.querySelector('svg[data-mood="found"]')).not.toBeNull();
     const detected = events("desktop_cta_guide").filter(
       (e) => (e as { step: string }).step === "install_detected",
     );
     expect(detected).toEqual([
-      { step: "install_detected", os: "darwin", app_installed: true, download_available: true },
+      {
+        step: "install_detected",
+        os: "darwin",
+        app_installed: true,
+        download_available: true,
+        placement: "header",
+      },
     ]);
     const settled = gets;
     await act(async () => vi.advanceTimersByTime(10_000));
@@ -266,16 +278,16 @@ it("records the install once per page, even when the app goes and comes back", (
     await act(async () => button()!.click());
     answer = routeBody({ handoff: true, installed: true });
     await act(async () => vi.advanceTimersByTime(2000));
-    expect(stepState(2)).toBe("done");
+    expect(button()!.textContent).toBe("Open in desktop app");
 
-    // The app is removed: the hand-off finds it gone, and the server stops reporting it.
+    // The app is removed: hand-off finds it gone and reopens the showcase card.
     answer = routeBody();
-    await act(async () => cardButton("Open in desktop app")!.click());
-    expect(stepState(2)).toBe("todo");
-    // Installed again: the card finds it a second time.
+    await act(async () => button()!.click());
+    expect(showcaseCard()!.dataset.open).toBe("true");
+    // Installed again: detected without double-counting install_detected.
     answer = routeBody({ handoff: true, installed: true });
     await act(async () => vi.advanceTimersByTime(2000));
-    expect(stepState(2)).toBe("done");
+    expect(button()!.textContent).toBe("Open in desktop app");
 
     const detected = events("desktop_cta_guide").filter(
       (e) => (e as { step: string }).step === "install_detected",
@@ -295,7 +307,7 @@ it("stops asking the preview server when the card closes", () =>
     await act(async () => vi.advanceTimersByTime(4000));
     expect(gets).toBeGreaterThan(2);
     await act(async () => button()!.click());
-    expect(guide()).toBeNull();
+    expect(showcaseCard()!.dataset.open).toBe("false");
     const closedAt = gets;
     await act(async () => vi.advanceTimersByTime(10_000));
     expect(gets).toBe(closedAt);
@@ -347,7 +359,7 @@ it("a failed hand-off opens the card at step 3 with the folder to copy and Try a
   expect(posts).toBe(2);
 });
 
-it("a hand-off that finds the app gone goes back to the download step", async () => {
+it("a hand-off that finds the app gone falls back to the Make editing easier pill and opens the card", async () => {
   serve(Response.json(routeBody({ handoff: true, installed: true })), {
     opened: false,
     reason: "not-installed",
@@ -355,12 +367,12 @@ it("a hand-off that finds the app gone goes back to the download step", async ()
   });
   await mount();
   await act(async () => button()!.click());
-  expect([stepState(1), stepState(3)]).toEqual(["now", "todo"]);
-  expect(button()!.textContent).toBe("Install the desktop app");
+  expect(button()!.getAttribute("aria-label")).toBe("Make editing easier");
+  expect(showcaseCard()!.dataset.open).toBe("true");
 });
 
 it("where the app is installed but cannot take a project (Linux), step 3 shows the folder to drop in", async () => {
-  const linux = { os: "linux", app_installed: true, download_available: true };
+  const linux = { os: "linux", app_installed: true, download_available: true, placement: "header" };
   serve(
     Response.json({
       ...linux,
@@ -379,6 +391,35 @@ it("where the app is installed but cannot take a project (Linux), step 3 shows t
   expect(guide()!.querySelector('[data-testid="desktop-guide-folder"]')!.textContent).toBe(FOLDER);
   expect(cardButton("Open in desktop app")).toBeNull();
   expect(posts).toBe(0);
+});
+
+it("on Windows, the card names 'Download free for Windows' and opens it tagged", async () => {
+  const opened: string[] = [];
+  vi.stubGlobal("open", (url: string) => (opened.push(url), { opener: {} }));
+  serve(
+    Response.json({
+      available: true,
+      handoff: false,
+      downloadUrl: `${DOWNLOAD}?os=windows`,
+      os: "win32",
+      installed: false,
+    }),
+  );
+  await mount();
+  expect(button()).not.toBeNull();
+  await act(async () => button()!.click());
+  expect(showcaseCta()!.textContent).toBe("Download free for Windows");
+  await act(async () => showcaseCta()!.click());
+  expect(opened).toEqual([tagged(`${DOWNLOAD}?os=windows`)]);
+  expect(events("desktop_cta_eligibility")).toEqual([
+    {
+      eligibility: "download",
+      os: "win32",
+      app_installed: false,
+      download_available: true,
+      placement: "header",
+    },
+  ]);
 });
 
 it("counts where the button can show, the app here, and platforms with no app", async () => {
@@ -402,7 +443,7 @@ it("counts where the button can show, the app here, and platforms with no app", 
       available: false,
       handoff: false,
       downloadUrl: null,
-      os: "win32",
+      os: "freebsd",
       installed: false,
     }),
   );
@@ -411,12 +452,51 @@ it("counts where the button can show, the app here, and platforms with no app", 
   expect(events("desktop_cta_eligibility")).toEqual([
     {
       eligibility: "no_app_for_platform",
-      os: "win32",
+      os: "freebsd",
       app_installed: false,
       download_available: false,
+      placement: "header",
     },
   ]);
   expect(events("desktop_cta_impression")).toEqual([]);
+});
+
+it("tells the storyboard's button from the header's in every funnel event", async () => {
+  serve(
+    Response.json({
+      ...MAC,
+      available: true,
+      handoff: true,
+      downloadUrl: DOWNLOAD,
+      installed: true,
+    }),
+    { opened: true },
+  );
+  await mount("storyboard");
+  const storyboardButton = document.querySelector<HTMLButtonElement>(
+    '[data-testid="storyboard-open-in-desktop"]',
+  );
+  expect(storyboardButton).not.toBeNull();
+  await act(async () => storyboardButton!.click());
+  const placements = track.mock.calls
+    .filter(([event]) => String(event).startsWith("desktop_cta"))
+    .map(([, props]) => (props as { placement?: string }).placement);
+  expect(placements.length).toBeGreaterThan(0);
+  expect(new Set(placements)).toEqual(new Set(["storyboard"]));
+  expect(postBodies).toEqual([{ cta: resolveTabId(), doc: "storyboard" }]);
+});
+
+it("asks the storyboard's visitor to comment on the board in the app, not to edit the video", async () => {
+  serve(Response.json({ ...MAC, available: true, handoff: false, downloadUrl: DOWNLOAD }));
+  await mount("storyboard");
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="storyboard-open-in-desktop"]')!
+      .click(),
+  );
+  expect(guide()!.textContent).toContain("Comment on this storyboard in the desktop app");
+  expect(guide()!.textContent).toContain("then press Build");
+  expect(guide()!.textContent).not.toContain("Edit this video");
 });
 
 it("records one impression, only once the button is on screen", async () => {
@@ -490,7 +570,12 @@ it("records a press the preview server never answered as failed", async () => {
 });
 
 it("records the download press as sent to the download, never as an install", async () => {
-  const linux = { os: "linux", app_installed: false, download_available: true };
+  const linux = {
+    os: "linux",
+    app_installed: false,
+    download_available: true,
+    placement: "header",
+  };
   vi.stubGlobal("open", () => ({ opener: null }));
   serve(
     Response.json({
@@ -503,9 +588,14 @@ it("records the download press as sent to the download, never as an install", as
   );
   await mount();
   await act(async () => button()!.click());
-  await act(async () => cardButton("Download for Linux")!.click());
-  expect(events("toolbar_action")).toEqual([{ action: "get_desktop_app", ...linux }]);
-  expect(events("desktop_cta_outcome")).toEqual([{ outcome: "sent_to_download", ...linux }]);
+  expect(showcaseCta()!.textContent).toBe("Download free for Linux");
+  await act(async () => showcaseCta()!.click());
+  expect(events("toolbar_action")).toEqual([
+    { action: "get_desktop_app", ...linux, source: "header" },
+  ]);
+  expect(events("desktop_cta_outcome")).toEqual([
+    { outcome: "sent_to_download", ...linux, source: "header" },
+  ]);
   const sent = JSON.stringify(track.mock.calls);
   expect(sent).not.toMatch(/"(outcome|step)":"[a-z_]*install/);
   expect(sent).not.toContain("/");

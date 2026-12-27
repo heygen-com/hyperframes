@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>Agent Cursor</h1>
+  <p>An AI agent operating a UI: a cursor with an accent name label that types out each step, clicks each target with a small ring, and ends on a check.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-agent-cursor&amp;prompt=Make%20a%20video%20with%20the%20Agent%20Cursor%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/components/agent-cursor.json"
   compositionId="agent-cursor"
   compositionSrc="compositions/components/agent-cursor.html"
   title="Agent Cursor"
-  description="An AI agent operating a UI: a cursor with an accent name label that types out each step, clicks each target with a small ring, and ends on a check."
   variables={[{"id":"agent_name","type":"string","role":"content","label":"Agent name","default":"Agent"},{"id":"steps","type":"string","role":"content","label":"Status steps","description":"Comma-separated: a reading line, one line per target, then a done line.","default":"Reading the page,Opening Settings,Turning on backups,Done"},{"id":"targets","type":"string","role":"layout","label":"Click targets","description":"Semicolon-separated x,y points in percent of the frame.","default":"25,47;76,30"},{"id":"accent","type":"color","role":"style","label":"Accent","default":"#0a84ff"}]}
   meta={{"category":"Cursors","badge":"Stable","codeLines":398}}
   attribution={{"path":"registry/components/agent-cursor","tags":["cursor","motion-primitive","agent","ai","status","click"]}}
@@ -433,7 +441,9 @@ That writes one file: `compositions/components/agent-cursor.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Paste it into your composition
 
@@ -472,9 +482,7 @@ Tagged `cursor` `motion-primitive` `agent` `ai` `status` `click`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

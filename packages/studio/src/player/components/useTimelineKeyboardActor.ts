@@ -1,4 +1,7 @@
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useCallback, useMemo, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
+import { matchesKey } from "./studioShortcuts";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import { RULER_H, TRACK_H, type TimelineRowGeometry } from "./timelineLayout";
 import {
@@ -24,24 +27,12 @@ type ClipPickupAction =
   | { kind: "focus" }
   | { kind: "consume" };
 
-function clipPickupKeyboardAction(event: {
-  key: string;
-  repeat: boolean;
-}): ClipPickupAction | null {
-  switch (event.key) {
-    case "ArrowUp":
-      return { kind: "move", step: -1 };
-    case "ArrowDown":
-      return { kind: "move", step: 1 };
-    case "Enter":
-      return { kind: event.repeat ? "focus" : "commit" };
-    case "Escape":
-      return { kind: "cancel" };
-    case " ":
-      return { kind: "consume" };
-    default:
-      return null;
-  }
+function clipPickupKeyboardAction(event: globalThis.KeyboardEvent): ClipPickupAction | null {
+  if (matchesKey(event, "pickupUp")) return { kind: "move", step: -1 };
+  if (matchesKey(event, "pickupDown")) return { kind: "move", step: 1 };
+  if (matchesKey(event, "pickupDrop")) return { kind: event.repeat ? "focus" : "commit" };
+  if (matchesKey(event, "cancel")) return { kind: "cancel" };
+  return matchesKey(event, "pickupClip") ? { kind: "consume" } : null;
 }
 
 export function handleClipPickupKeyboardEvent(
@@ -177,6 +168,7 @@ export function useTimelineKeyboardActor({
     // One handler owns navigation, context-menu, and disclosure keyboard semantics.
     // fallow-ignore-next-line complexity
     (event: KeyboardEvent<HTMLElement>) => {
+      if (playsFromPointerClip(event)) return;
       const targetElement = timelineKeyboardEventTarget(event.target, event.currentTarget);
       const id = targetElement?.dataset.timelineFocusId;
       if (!targetElement || !id) return;
@@ -231,4 +223,33 @@ export function useTimelineKeyboardActor({
   );
 
   return { rovingTargetId, onFocus, onKeyDown };
+}
+
+export function listenForClipPickup(
+  scrollRef: RefObject<HTMLDivElement | null>,
+  handleKey: (event: globalThis.KeyboardEvent) => void,
+  cancelPickup: () => void,
+) {
+  const onKey = (event: globalThis.KeyboardEvent) => {
+    if (
+      event.key === "Tab" ||
+      (isTimelineNavigationKey(event.key) &&
+        !playsFromPointerClip(event) &&
+        !isTypingTarget(event.target) &&
+        event.target instanceof Node &&
+        scrollRef.current?.contains(event.target))
+    )
+      scrollRef.current?.removeAttribute("data-timeline-pointer");
+    if (!isTypingTarget(event.target)) handleKey(event);
+  };
+  const onPress = (event: PointerEvent) => {
+    scrollRef.current?.setAttribute("data-timeline-pointer", "");
+    if (event.target instanceof Node && scrollRef.current?.contains(event.target)) cancelPickup();
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("pointerdown", onPress, true);
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPress, true);
+  };
 }

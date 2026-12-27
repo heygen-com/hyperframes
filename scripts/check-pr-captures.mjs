@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// Fail a PR touching packages/studio or packages/player unless its body has Before and After sections with media.
+// Fail a PR touching packages/studio or packages/player unless its body, or one comment by its author, has Before
+// and After sections with media.
 // Markdown and tests under them are not behaviour a user sees, so they are not watched.
-// usage: node scripts/check-pr-captures.mjs --base origin/main --head <sha>; the body arrives in the env (see main).
+// usage: node scripts/check-pr-captures.mjs --base origin/main --head <sha>; the body, author and comments file arrive
+// in the env (see main).
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 export const WATCHED_PREFIXES = ["packages/studio/", "packages/player/"];
-export const NO_VISIBLE_CHANGE_MAX_LINES = 20;
 export const VISUAL_EXTENSIONS = [".tsx", ".css", ".html"];
 
 const MEDIA_PATH = /\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm)$/i;
@@ -125,20 +127,18 @@ function findSection(sections, name) {
 
 function parseRecord(record) {
   const [added, deleted, ...rest] = record.split("\t");
-  const binary = added === "-" || deleted === "-";
-  const lines = binary ? NO_VISIBLE_CHANGE_MAX_LINES : Number(added) + Number(deleted);
-  return { path: rest.join("\t"), lines };
+  return { path: rest.join("\t"), binary: added === "-" || deleted === "-" };
 }
 
 const DOC_FILE = /\.mdx?$/i;
-const TEST_PATH = /\/(?:tests|__tests__)\/|\.(?:test|spec)\./;
+const TEST_PATH = /\/(?:tests|__tests__)\/|\.(?:test|spec)(?:-helpers)?\./;
 const isWatched = (path) =>
   path !== "" &&
   WATCHED_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
   !DOC_FILE.test(path) &&
   !TEST_PATH.test(path);
 
-/** Parse `git diff --numstat -z --no-renames`, keeping watched paths. A binary file counts as a full budget. */
+/** Parse `git diff --numstat -z --no-renames`, keeping watched paths. A binary file (an image) counts as visual. */
 export const parseNumstat = (numstat) =>
   numstat
     .split("\0")
@@ -147,26 +147,64 @@ export const parseNumstat = (numstat) =>
 
 const isVisualFile = (path) => VISUAL_EXTENSIONS.some((ext) => path.endsWith(ext));
 
+const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
+
+/** A .tsx file as it renders: compiled without its types (and so without imports used only as types or not at all),
+ *  each component's props default dropped (React always passes props), then printed. */
+function renderedShape(source) {
+  // CI's capture job installs only typescript and finds it through NODE_PATH, which require honours.
+  const ts = createRequire(import.meta.url)("typescript");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.Preserve,
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
+    },
+  });
+  const file = ts.createSourceFile(
+    "shape.jsx",
+    outputText,
+    ts.ScriptTarget.ESNext,
+    true,
+    ts.ScriptKind.JSX,
+  );
+  const calleeName = (call) => call.expression.name?.text ?? call.expression.text;
+  const isComponent = (fn) =>
+    /^[A-Z]/.test(fn.name?.text ?? "") ||
+    (ts.isCallExpression(fn.parent) && COMPONENT_WRAPPERS.has(calleeName(fn.parent)));
+  const cuts = [];
+  const visit = (node) => {
+    const props = ts.isFunctionLike(node) && isComponent(node) ? node.parameters?.[0] : undefined;
+    if (props?.initializer) cuts.push([props.name.end, props.initializer.end]);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const kept = cuts.reduceRight(
+    (text, [from, to]) => text.slice(0, from) + text.slice(to),
+    outputText,
+  );
+  const printer = ts.createPrinter({ removeComments: true });
+  return printer.printFile(
+    ts.createSourceFile("shape.jsx", kept, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JSX),
+  );
+}
+
+/** Whether two versions of a .tsx file render the same: they differ only in types, unused imports or props defaults. */
+export const rendersSame = (before, after) => renderedShape(before) === renderedShape(after);
+
 /** Why a "No visible change" declaration does not hold for this diff; empty means it holds. */
 export function noVisibleChangeFailures(files) {
-  const failures = [];
-  const lines = files.reduce((sum, file) => sum + file.lines, 0);
-  if (lines >= NO_VISIBLE_CHANGE_MAX_LINES) {
-    failures.push(
-      `the diff changes ${lines} lines under packages/studio and packages/player; the limit is under ${NO_VISIBLE_CHANGE_MAX_LINES}`,
-    );
-  }
-  const visual = files.filter((file) => isVisualFile(file.path));
-  if (visual.length > 0) {
-    failures.push(
-      `the diff touches ${VISUAL_EXTENSIONS.join(", ")} files: ${visual.map((file) => file.path).join(", ")}`,
-    );
-  }
-  return failures;
+  const visual = files.filter(
+    (file) => file.binary || (isVisualFile(file.path) && !file.rendersSame),
+  );
+  if (visual.length === 0) return [];
+  return [
+    `the diff touches ${VISUAL_EXTENSIONS.join(", ")} or binary files: ${visual.map((file) => file.path).join(", ")}`,
+  ];
 }
 
 function sectionProblem(section, name) {
-  if (!section) return `the body has no "${name}" heading`;
+  if (!section) return `no "${name}" heading`;
   return hasMedia(section.text) ? null : `the "${name}" section has no image or video`;
 }
 
@@ -457,19 +495,40 @@ function readNumstat(base, head) {
   }
 }
 
-function printFailure(problems, prNumber) {
-  console.error(
-    "This PR changes packages/studio or packages/player, so its body must show the behaviour.",
-  );
-  for (const problem of problems) console.error(`  - ${problem}`);
+/** Each .tsx file marked with whether it renders the same at the merge base and the head; an added or deleted one
+ *  does not. */
+function withRenderedShape(files, base, head) {
+  const git = (...args) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const show = (ref, path) => {
+    try {
+      return git("show", `${ref}:${path}`);
+    } catch {
+      return null;
+    }
+  };
+  const mergeBase = git("merge-base", base, head).trim();
+  return files.map((file) => {
+    if (file.binary || !file.path.endsWith(".tsx")) return file;
+    const [before, after] = [show(mergeBase, file.path), show(head, file.path)];
+    return {
+      ...file,
+      rendersSame: before !== null && after !== null && rendersSame(before, after),
+    };
+  });
+}
+
+function printFailure(prNumber) {
   console.error("\nAdd '## Before' and '## After' sections, each with an image or video, then:");
   console.error(`  ${attachCommand(prNumber)}`);
-  console.error("Only the PR description counts; captures posted as comments are not read.");
+  console.error(
+    "The PR description counts, and so does one comment by the PR's author on its own; nobody else's comment counts.",
+  );
   console.error(
     "Edit the body text first: gh pr edit --body-file replaces the body and drops attachments.",
   );
   console.error(
-    `A change with no visible effect (under ${NO_VISIBLE_CHANGE_MAX_LINES} lines, no .tsx/.css/.html; tests and Markdown are not counted) may instead add a '## No visible change' section.`,
+    "A change with no visible effect (no .tsx/.css/.html or binary files; tests and Markdown are not counted) may instead add a '## No visible change' section.",
   );
 }
 
@@ -497,26 +556,74 @@ function reportCaptureProblems({ unreadable, identical, refused, notices }, env)
   printList("Links the duplicate check could not compare:", notices, console.log);
 }
 
-const prFromEnv = (env) => ({ body: env.PR_BODY ?? "", number: env.PR_NUMBER ?? "<number>" });
-const findProblems = (body, files) =>
-  files.length > 0 ? duplicateCaptureProblems(body) : noProblems();
+/** The description, then each comment by the PR's author; each is checked alone, never joined to the body. */
+export function captureSources(body, comments, author) {
+  const own = author ? comments.filter((comment) => comment.user?.login === author) : [];
+  return [
+    { label: "the PR description", text: body },
+    ...own.map((comment) => ({ label: `comment ${comment.html_url}`, text: comment.body ?? "" })),
+  ];
+}
+
+/** The verdict for one source: the section check, then the duplicate check only when the sections hold. */
+export async function checkSource(text, files, download, env) {
+  const { ok, problems } = evaluate({ body: text, files });
+  if (!ok) return { ok: false, problems };
+  const found = await duplicateCaptureProblems(text, download);
+  return { ok: !blocking(found.unreadable, [...found.identical, ...found.refused], env), found };
+}
+
+/** `gh api --paginate --slurp` gives one array per page. Unset means no comments (a local run). */
+function readComments(path) {
+  if (!path) return [];
+  try {
+    return JSON.parse(readFileSync(path, "utf8")).flat();
+  } catch (error) {
+    console.error(`cannot read the PR comments from ${path}: ${error.message}`);
+    return process.exit(2);
+  }
+}
+
+function reportSource(label, verdict, env) {
+  console.error(`${label}:`);
+  if (verdict.found) reportCaptureProblems(verdict.found, env);
+  else printList("does not show the behaviour:", verdict.problems);
+}
 
 async function main() {
   const args = process.argv.slice(2);
   const numstat = readNumstat(flag(args, "--base", "origin/main"), flag(args, "--head", "HEAD"));
-  const { body, number } = prFromEnv(process.env);
-  const files = parseNumstat(numstat);
-  const { ok, problems } = evaluate({ body, files });
-  if (!ok) {
-    printFailure(problems, number);
+  const env = process.env;
+  const files = withRenderedShape(
+    parseNumstat(numstat),
+    flag(args, "--base", "origin/main"),
+    flag(args, "--head", "HEAD"),
+  );
+  const sources = captureSources(
+    env.PR_BODY ?? "",
+    readComments(env.PR_COMMENTS_FILE),
+    env.PR_AUTHOR,
+  );
+  const download = perCheckDownloader();
+  const failed = [];
+  for (const source of files.length > 0 ? sources : []) {
+    const verdict = await checkSource(source.text, files, download, env);
+    if (verdict.ok) {
+      if (verdict.found) reportCaptureProblems(verdict.found, env);
+      console.log(`packages/studio and packages/player: captures present in ${source.label}.`);
+      return;
+    }
+    failed.push([source.label, verdict]);
+  }
+  if (failed.length > 0) {
+    console.error(
+      "This PR changes packages/studio or packages/player, so its body or its author's comment must show the behaviour.",
+    );
+    for (const [label, verdict] of failed) reportSource(label, verdict, env);
+    printFailure(env.PR_NUMBER ?? "<number>");
     process.exit(1);
   }
-  const found = await findProblems(body, files);
-  reportCaptureProblems(found, process.env);
-  if (blocking(found.unreadable, [...found.identical, ...found.refused], process.env)) {
-    process.exit(1);
-  }
-  console.log("packages/studio and packages/player: captures present, or nothing to show.");
+  console.log("packages/studio and packages/player: nothing to show.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)

@@ -1,5 +1,8 @@
-import { existsSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { sameFile } from "../utils/sameFile.js";
+import { existsSync, statSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { dirname, extname, join, resolve } from "node:path";
+import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
   createRenderCancellationScope,
@@ -12,6 +15,7 @@ import {
   formatVtt,
   loadTranscript,
   patchCaptionHtml,
+  type CaptionPatch,
   type TranscriptFormat,
   type Word,
 } from "../whisper/normalize.js";
@@ -32,13 +36,15 @@ import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import {
   transcribe as transcribeWithWhisper,
   type TranscribeProgress,
+  removePreparedWav,
 } from "../whisper/transcribe.js";
+import { PLAYLIST_LEAVES_FOLDER, playlistLeavingItsFolder } from "../utils/playlistInput.js";
 
 // Smallest accepted whisper timeout. Below it the whisper spawn has no realistic chance of
 // finishing even on the fastest hardware for the shortest clip.
 export const MIN_TIMEOUT_MS = 5000;
 
-export type TranscribeEngine = "auto" | "parakeet" | "whisper";
+export type TranscribeEngine = "auto" | "parakeet" | "whisper" | "heygen";
 export type CaptionFormat = "srt" | "vtt";
 /** The program that does the work: Parakeet runs on sherpa-onnx or parakeet-mlx. */
 export type TranscribeRunner = ParakeetRunner | "whisper";
@@ -69,8 +75,10 @@ export interface TranscribeOptions {
   input: string;
   /** Where transcript.json goes; caption scripts in this folder's .html files are patched. Default: the input's folder. */
   dir?: string;
-  /** Default "auto": Parakeet when installed and it covers `language`, else whisper. */
+  /** Default "auto": Parakeet when installed and it covers `language`, else whisper; "heygen" runs on HeyGen. */
   engine?: TranscribeEngine;
+  /** HeyGen only: label each word with its speaker. */
+  speakers?: boolean;
   /** Whisper model. Parakeet has its own fixed model. */
   model?: string;
   language?: string;
@@ -97,16 +105,23 @@ export interface TranscribeOptions {
 export type TranscribeResult =
   | {
       kind: "transcribed";
-      engine: "parakeet" | "whisper";
+      engine: "parakeet" | "whisper" | "heygen";
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
+      captionFiles: CaptionPatch;
       durationSeconds: number;
       speechOnsetSeconds: number | null;
       transcriptPath: string;
       captions?: { format: CaptionFormat; outputPath: string };
     }
-  | { kind: "imported"; format: TranscriptFormat; wordCount: number; transcriptPath: string }
+  | {
+      kind: "imported";
+      format: TranscriptFormat;
+      wordCount: number;
+      captionFiles: CaptionPatch;
+      transcriptPath: string;
+    }
   | { kind: "exported"; format: CaptionFormat; wordCount: number; outputPath: string };
 
 export type TranscribeErrorCode =
@@ -174,6 +189,9 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   if (!existsSync(inputPath)) {
     throw new TranscribeError("input_not_found", `File not found: ${options.input}`);
   }
+  if (await playlistLeavingItsFolder([inputPath])) {
+    throw new TranscribeError("failed", `${options.input} ${PLAYLIST_LEAVES_FOLDER}`);
+  }
 
   // Default to the directory containing the input file so transcript.json
   // lands next to narration.wav regardless of where the command is run from.
@@ -240,21 +258,6 @@ function overwriteProblem(outPath: string, keep: string[]): string | undefined {
   return hit && `The caption file would overwrite ${hit}; choose another file with --output`;
 }
 
-function sameFile(out: string, file: string): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const [a, b] = [statSync(out, { bigint: true }), statSync(file, { bigint: true })];
-    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
-  }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  return (
-    realDir(out) === realDir(file) && basename(out).toLowerCase() === basename(file).toLowerCase()
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Import and export existing transcripts
 // ---------------------------------------------------------------------------
@@ -276,9 +279,9 @@ function importTranscript(inputPath: string, dir: string): TranscribeResult {
   const { words, format } = readTranscript(inputPath);
 
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
-  writeFileSync(transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
-  return { kind: "imported", format, wordCount: words.length, transcriptPath };
+  replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
+  const captionFiles = patchCaptionHtml(dir, words);
+  return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {
@@ -315,7 +318,7 @@ function writeCaptionSidecar(
   const preGrouped = preserveCues || phraseLevelSource;
   const content =
     to === "srt" ? formatSrt(words, { preGrouped }) : formatVtt(words, { preGrouped });
-  writeFileSync(outPath, content);
+  replaceFileAtomically(outPath, content);
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +370,71 @@ function failureMessage(err: unknown): string {
   return stderr ? `${base}\n${stderr}` : base;
 }
 
+interface EngineTranscript {
+  transcriptPath: string;
+  model: string;
+  detectedLanguage: string | null;
+  durationSeconds: number;
+  speechOnsetSeconds: number | null;
+}
+
+/** Every engine's words end the same way: normalized, patched into caption scripts, and as a sidecar if asked. */
+function finishTranscript(
+  result: EngineTranscript,
+  engine: "parakeet" | "whisper" | "heygen",
+  dir: string,
+  sidecar: CaptionSidecar | undefined,
+): TranscribeResult {
+  const { words } = loadTranscript(result.transcriptPath);
+
+  replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
+  const captionFiles = patchCaptionHtml(dir, words);
+  if (sidecar) {
+    try {
+      writeCaptionSidecar(words, sidecar, false);
+    } catch (err) {
+      throw new TranscribeError(
+        "caption_write_failed",
+        `Transcript saved to ${result.transcriptPath}, but the caption file ${sidecar.outPath} could not be written: ${normalizeErrorMessage(err)}`,
+        { cause: err, transcriptPath: result.transcriptPath },
+      );
+    }
+  }
+
+  return {
+    kind: "transcribed",
+    engine,
+    model: result.model,
+    detectedLanguage: result.detectedLanguage,
+    wordCount: words.length,
+    captionFiles,
+    durationSeconds: result.durationSeconds,
+    speechOnsetSeconds: result.speechOnsetSeconds,
+    transcriptPath: result.transcriptPath,
+    ...(sidecar && { captions: { format: sidecar.to, outputPath: sidecar.outPath } }),
+  };
+}
+
+async function transcribeOnHeygen(
+  inputPath: string,
+  dir: string,
+  sidecar: CaptionSidecar | undefined,
+  options: TranscribeRequest,
+): Promise<TranscribeResult> {
+  try {
+    const result = await transcribeWithHeygen(inputPath, join(dir, TRANSCRIPT_FILE), {
+      diarize: options.speakers,
+      onStatus: options.onStatus,
+    });
+    return finishTranscript(result, "heygen", dir, sidecar);
+  } catch (err) {
+    if (err instanceof TranscribeError) throw err;
+    const fix =
+      err instanceof Error && "fix" in err && typeof err.fix === "string" ? ` Fix: ${err.fix}` : "";
+    throw new TranscribeError("failed", `${normalizeErrorMessage(err)}.${fix}`, { cause: err });
+  }
+}
+
 // fallow-ignore-next-line complexity
 async function transcribeAudio(
   inputPath: string,
@@ -375,10 +443,11 @@ async function transcribeAudio(
   options: TranscribeRequest,
 ): Promise<TranscribeResult> {
   const engine = (options.engine ?? "auto").toLowerCase();
+  if (engine === "heygen") return transcribeOnHeygen(inputPath, dir, sidecar, options);
   if (engine !== "auto" && engine !== "parakeet" && engine !== "whisper") {
     throw new TranscribeError(
       "invalid_option",
-      `Unknown --engine: ${options.engine}. Use auto, parakeet, or whisper.`,
+      `Unknown --engine: ${options.engine}. Use auto, parakeet, whisper, or heygen.`,
     );
   }
   const unsupported = sherpaUnsupportedReason();
@@ -488,33 +557,7 @@ async function transcribeAudio(
       }
     }
 
-    const { words } = loadTranscript(result.transcriptPath);
-
-    writeFileSync(result.transcriptPath, JSON.stringify(words, null, 2));
-    patchCaptionHtml(dir, words);
-    if (sidecar) {
-      try {
-        writeCaptionSidecar(words, sidecar, false);
-      } catch (err) {
-        throw new TranscribeError(
-          "caption_write_failed",
-          `Transcript saved to ${result.transcriptPath}, but the caption file ${sidecar.outPath} could not be written: ${normalizeErrorMessage(err)}`,
-          { cause: err, transcriptPath: result.transcriptPath },
-        );
-      }
-    }
-
-    return {
-      kind: "transcribed",
-      engine: engineOf(runner),
-      model: result.model,
-      detectedLanguage: result.detectedLanguage,
-      wordCount: words.length,
-      durationSeconds: result.durationSeconds,
-      speechOnsetSeconds: result.speechOnsetSeconds,
-      transcriptPath: result.transcriptPath,
-      ...(sidecar && { captions: { format: sidecar.to, outputPath: sidecar.outPath } }),
-    };
+    return finishTranscript(result, engineOf(runner), dir, sidecar);
   } catch (err) {
     if (err instanceof TranscribeError) throw err;
     if (err instanceof DecodeCancelled || cancellation?.signal.aborted) {
@@ -533,6 +576,6 @@ async function transcribeAudio(
     throw new TranscribeError("failed", message, { cause: err });
   } finally {
     cancellation?.dispose();
-    if (wavPath !== inputPath) rmSync(wavPath, { force: true });
+    removePreparedWav(wavPath, inputPath);
   }
 }

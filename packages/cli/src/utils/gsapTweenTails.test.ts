@@ -41,6 +41,20 @@ describe("findTweenTails", () => {
   it("leaves a later tween that ends after the earlier one", () => {
     expect(findTweenTails([record(0, 1), record(0.5, 1.2)])).toEqual([]);
   });
+
+  it("keeps the original order when records from different targets are interleaved", () => {
+    const tails = findTweenTails([
+      record(0.5, 0.9, { target: 0, label: "#first" }),
+      record(0, 1, { target: 1, label: "#second" }),
+      record(0, 1, { target: 0, label: "#first" }),
+      record(0.5, 0.9, { target: 1, label: "#second" }),
+    ]);
+
+    expect(tails.map(({ label, earlier, later }) => [label, earlier.start, later.start])).toEqual([
+      ["#second", 0, 0.5],
+      ["#first", 0, 0.5],
+    ]);
+  });
 });
 
 type FakeAnimation = {
@@ -115,6 +129,29 @@ describe("collectTweenRecords", () => {
     expect(records[0]!.start).toBeCloseTo(11.855, 6);
     expect(records[0]!.end).toBeCloseTo(12.555, 6);
     expect(findTweenTails(records)).toHaveLength(1);
+  });
+
+  it("ignores rendering flags when finding shared tween properties", () => {
+    const target = {};
+    const main = fakeTimeline(0);
+    fakeTween(main, target, { x: 200, duration: 1, force3D: false, autoRound: false }, 0);
+    fakeTween(main, target, { opacity: 0.5, duration: 0.4, force3D: false, autoRound: false }, 0.5);
+    (window as unknown as { __timelines: Record<string, unknown> }).__timelines = { main };
+
+    expect(collectTweenRecords().map(({ properties }) => properties)).toEqual([["x"], ["opacity"]]);
+    expect(findTweenTails(collectTweenRecords())).toEqual([]);
+  });
+
+  it("still reports a shared animated property when rendering flags are present", () => {
+    const target = {};
+    const main = fakeTimeline(0);
+    fakeTween(main, target, { opacity: 1, duration: 1, force3D: false, autoRound: false }, 0);
+    fakeTween(main, target, { opacity: 0.5, duration: 0.4, force3D: false, autoRound: false }, 0.5);
+    (window as unknown as { __timelines: Record<string, unknown> }).__timelines = { main };
+
+    expect(findTweenTails(collectTweenRecords())).toEqual([
+      expect.objectContaining({ properties: ["opacity"] }),
+    ]);
   });
 
   it("returns nothing when no timeline is registered", () => {

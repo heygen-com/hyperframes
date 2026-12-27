@@ -1,5 +1,7 @@
 import { END_CARD_HOLD_SEC, type Canvas } from "./motionAudit.js";
+import { detectBlankSpans, type StageProbe } from "./blankSpan.js";
 import type { CheckBbox, CraftFinding, CraftFrame, CraftResult } from "./checkTypes.js";
+import { filmFinding, ZERO_BBOX } from "./craftFinding.js";
 
 /**
  * Craft thresholds. Line holds follow the skills' target of 0.5 s + 0.3 s a word and warn
@@ -28,17 +30,24 @@ const CRAFT_THRESHOLDS = {
 } as const;
 
 const T = CRAFT_THRESHOLDS;
-const ZERO_BBOX: CheckBbox = { x: 0, y: 0, width: 0, height: 0 };
-const WORD_RUNS = /[\p{L}\p{M}\p{N}%$]+/gu;
+const WORD_CHARS = "[\\p{L}\\p{M}\\p{N}%$]+";
+const CONTRACTION_TAIL = "['’][\\p{L}\\p{M}\\p{N}]+";
+const DIGIT_SEPARATOR_TAIL = `(?<=\\p{N})[.,](?=\\p{N})${WORD_CHARS}`;
+const WORD_RUNS = new RegExp(`${WORD_CHARS}(?:${CONTRACTION_TAIL}|${DIGIT_SEPARATOR_TAIL})*`, "gu");
 // Chinese and Japanese have no spaces; a dictionary segmenter counts their words like an English line's.
 const WORD_SEGMENTER = new Intl.Segmenter("ja", { granularity: "word" });
+const UNSPACED_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
 /** Words a viewer reads: letter/number runs, with CJK runs split into dictionary words. */
 export function readingWords(text: string): number {
   const runs = text.toLowerCase().normalize("NFC").match(WORD_RUNS) ?? [];
   return runs.reduce(
     (count, run) =>
-      count + Math.max(1, [...WORD_SEGMENTER.segment(run)].filter((s) => s.isWordLike).length),
+      count +
+      (UNSPACED_SCRIPT.test(run)
+        ? Math.max(1, [...WORD_SEGMENTER.segment(run)].filter((s) => s.isWordLike).length)
+        : 1),
     0,
   );
 }
@@ -59,6 +68,7 @@ export interface CraftAuditInput {
   duration: number;
   canvas: Canvas;
   soundSources: number | null;
+  blankAllowed: boolean;
   /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
 }
@@ -66,15 +76,22 @@ export interface CraftAuditInput {
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
 export type CraftProbe = (time: number) => Promise<CraftFrame>;
 
-export async function auditCraft(input: CraftAuditInput, probe?: CraftProbe): Promise<CraftResult> {
+export async function auditCraft(
+  input: CraftAuditInput,
+  probe?: CraftProbe,
+  stageLook?: StageProbe,
+): Promise<CraftResult> {
   const frames = [...input.frames].sort((a, b) => a.time - b.time);
   const step = sampleStep(frames);
   const findings: CraftFinding[] = [
-    ...detectFirstFrameEmpty(frames),
+    ...(await detectFirstFrameEmpty(frames, stageLook)),
     ...(await detectLineUnread(frames, input.duration, input.canvas, probe)),
     ...(input.stillnessJudgedElsewhere ? [] : detectDeadStretches(frames, input.duration)),
     ...detectTextBelowFloor(frames, input.duration, input.canvas),
     ...detectFilmSilent(input.duration, input.soundSources),
+    ...(probe && stageLook && !input.blankAllowed
+      ? await detectBlankSpans(frames, probe, stageLook)
+      : []),
   ].sort((a, b) => a.time - b.time);
   return { enabled: true, step, samples: frames.length, findings };
 }
@@ -92,30 +109,26 @@ function seconds(value: number): string {
   return `${value.toFixed(2)} s`;
 }
 
-function filmFinding(
-  code: CraftFinding["code"],
-  time: number,
-  message: string,
-  extra: Partial<CraftFinding> = {},
-): CraftFinding {
-  return {
-    code,
-    severity: "warning",
-    message,
-    selector: "[data-composition-id]",
-    dataAttributes: {},
-    sourceFile: "index.html",
-    bbox: ZERO_BBOX,
-    time,
-    ...extra,
-  };
-}
-
 // ---------- first_frame_empty ----------
 
-export function detectFirstFrameEmpty(frames: CraftFrame[]): CraftFinding[] {
+export async function detectFirstFrameEmpty(
+  frames: CraftFrame[],
+  stageLook?: StageProbe,
+): Promise<CraftFinding[]> {
   const first = frames[0];
-  if (!first || first.time > 1e-3 || first.painted) return [];
+  if (!first || first.time > 1e-3) return [];
+  if (first.painted && !first.coveredBy) return [];
+  const look = await stageLook?.(0);
+  if (look === "content" || look === "unavailable") return [];
+  if (first.coveredBy) {
+    return [
+      filmFinding(
+        "first_frame_empty",
+        0,
+        `Frame 0 is covered by ${first.coveredBy}: an opaque element over the canvas hides every other clip, and the first frame is the thumbnail on social players. Move it below the content; see canvas_covered.`,
+      ),
+    ];
+  }
   return [
     filmFinding(
       "first_frame_empty",
@@ -171,7 +184,7 @@ export function detectDeadStretches(frames: CraftFrame[], duration: number): Cra
   return findings;
 }
 
-function deadStretch(start: number, end: number): CraftFinding {
+export function deadStretch(start: number, end: number): CraftFinding {
   const length = end - start;
   return filmFinding(
     "dead_stretch",
@@ -195,8 +208,9 @@ interface CraftRect {
   bottom: number;
 }
 
-interface BlockTrack {
-  key: number;
+export interface BlockTrack {
+  order: number;
+  blockKeys: Set<number>;
   selector: string;
   sourceFile: string;
   /** Frame index → what the block showed there. */
@@ -217,14 +231,13 @@ function readableBlocks(frame: CraftFrame, readHeight: number): Map<number, Bloc
     const block = blocks.get(part.block);
     if (!block) {
       blocks.set(part.block, {
-        text: part.text,
+        text: part.blockText,
         rect,
         selector: part.blockSelector,
         sourceFile: part.sourceFile,
       });
       continue;
     }
-    block.text = `${block.text} ${part.text}`;
     block.rect = {
       left: Math.min(block.rect.left, rect.left),
       top: Math.min(block.rect.top, rect.top),
@@ -243,21 +256,71 @@ interface Anchor {
   sourceFile: string;
 }
 
-function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
-  const tracks = new Map<number, BlockTrack>();
+export function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
+  const tracks: BlockTrack[] = [];
+  const byKey = new Map<number, BlockTrack>();
+  const seenAt = new Map<number, BlockTrack[]>();
   frames.forEach((frame, index) => {
+    seenAt.delete(index - 2);
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      const track = tracks.get(key) ?? {
-        key,
-        selector: block.selector,
-        sourceFile: block.sourceFile,
-        seen: new Map<number, BlockFrame>(),
-      };
+      let track = byKey.get(key) ?? trackContinuedBy(seenAt, index, block);
+      if (!track) {
+        track = {
+          order: tracks.length,
+          blockKeys: new Set(),
+          selector: block.selector,
+          sourceFile: block.sourceFile,
+          seen: new Map(),
+        };
+        tracks.push(track);
+      }
+      track.blockKeys.add(key);
+      byKey.set(key, track);
+      if (!track.seen.has(index)) {
+        let bucket = seenAt.get(index);
+        if (!bucket) {
+          bucket = [];
+          seenAt.set(index, bucket);
+        }
+        bucket.push(track);
+      }
       track.seen.set(index, { text: block.text, rect: block.rect });
-      tracks.set(key, track);
     }
   });
-  return [...tracks.values()];
+  return tracks;
+}
+
+function matchesContinuation(track: BlockTrack, index: number, block: BlockFrame): boolean {
+  const last = track.seen.get(index) ?? track.seen.get(index - 1);
+  return !!last && last.text === block.text && sameBox(last.rect, block.rect);
+}
+
+function trackContinuedBy(
+  seenAt: Map<number, BlockTrack[]>,
+  index: number,
+  block: BlockFrame,
+): BlockTrack | undefined {
+  let best: BlockTrack | undefined;
+  const check = (candidates: BlockTrack[] | undefined) => {
+    if (!candidates) return;
+    for (const track of candidates) {
+      if (best && track.order >= best.order) continue;
+      if (matchesContinuation(track, index, block)) best = track;
+    }
+  };
+  check(seenAt.get(index));
+  check(seenAt.get(index - 1));
+  return best;
+}
+
+const SAME_BOX_OVERLAP = 0.9;
+
+function sameBox(a: CraftRect, b: CraftRect): boolean {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) return false;
+  const area = (rect: CraftRect) => (rect.right - rect.left) * (rect.bottom - rect.top);
+  return (width * height) / Math.max(area(a), area(b)) >= SAME_BOX_OVERLAP;
 }
 
 /** Maximal runs of consecutive frame indices. */
@@ -292,6 +355,7 @@ interface LineCandidate {
   floor: number;
   window: LineWindow;
   firstIndex: number;
+  lastIndex: number;
 }
 
 /** A run that reaches the last sample lasts to the film's end; one at sample 0 starts exactly there. */
@@ -339,19 +403,41 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
     const floor = lineFloorSec(words, finalLine);
     // Clearly long enough even at the shortest the grid allows.
     if (window.endIn - window.startIn >= floor) continue;
-    candidates.push({ track, words, text, finalLine, floor, window, firstIndex: run[0] });
+    candidates.push({
+      track,
+      words,
+      text,
+      finalLine,
+      floor,
+      window,
+      firstIndex: run[0],
+      lastIndex: run[1],
+    });
   }
   return candidates;
 }
 
+function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
+  if (!probe) return undefined;
+  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
+  const seen = new Map<number, Set<number>>();
+  return async (time: number) => {
+    const existing = seen.get(time);
+    if (existing) return existing;
+    const blocks = new Set(readableBlocks(await probe(time), readHeight).keys());
+    seen.set(time, blocks);
+    return blocks;
+  };
+}
+
 async function refineWindow(
   candidate: LineCandidate,
-  probe: CraftProbe,
-  canvas: Canvas,
+  blocksAt: NonNullable<ReturnType<typeof lineProbe>>,
 ): Promise<LineWindow> {
-  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
-  const visibleAt = async (time: number) =>
-    readableBlocks(await probe(time), readHeight).has(candidate.track.key);
+  const visibleAt = async (time: number) => {
+    const blocks = await blocksAt(time);
+    return [...candidate.track.blockKeys].some((key) => blocks.has(key));
+  };
   const window = { ...candidate.window };
   for (let step = 0; step < T.refineSteps; step += 1) {
     if (window.startIn > window.startOut) {
@@ -368,25 +454,106 @@ async function refineWindow(
   return window;
 }
 
+/** A candidate that still warns after its window is re-measured. */
+interface FailingLine {
+  candidate: LineCandidate;
+  window: LineWindow;
+  held: number;
+  error: number;
+}
+
 export async function detectLineUnread(
   frames: CraftFrame[],
   duration: number,
   canvas: Canvas,
   probe?: CraftProbe,
 ): Promise<CraftFinding[]> {
-  const findings: CraftFinding[] = [];
   const candidates = lineCandidates(frames, duration, canvas);
+  const blocksAt = lineProbe(probe, canvas);
+  const failing: FailingLine[] = [];
   for (const [index, candidate] of candidates.entries()) {
     const window =
-      probe && index < T.maxRefinedLines
-        ? await refineWindow(candidate, probe, canvas)
+      blocksAt && index < T.maxRefinedLines
+        ? await refineWindow(candidate, blocksAt)
         : candidate.window;
     const held = windowSeconds(window);
     if (held >= candidate.floor - T.measureToleranceSec) continue;
     const error = Math.max(window.startIn - window.startOut, window.endOut - window.endIn) / 2;
-    findings.push(lineUnreadFinding(candidate, window, held, error));
+    failing.push({ candidate, window, held, error });
+  }
+  const cards = groupClosingCards(
+    failing.filter((entry) => entry.candidate.finalLine),
+    sampleStep(frames),
+  );
+  const cardOf = new Map<FailingLine, FailingLine[]>();
+  for (const group of cards) for (const entry of group) cardOf.set(entry, group);
+  const findings: CraftFinding[] = [];
+  for (const entry of failing) {
+    const group = cardOf.get(entry);
+    if (!group || group.length === 1) {
+      findings.push(
+        lineUnreadFinding(entry.candidate, entry.window, entry.held, entry.error, frames),
+      );
+      continue;
+    }
+    if (group[0] !== entry) continue;
+    findings.push(closingCardFinding(group, frames));
   }
   return findings;
+}
+
+const CAPTIONS_EXEMPT = `or, if it is a caption timed to speech, put data-track-kind="captions" on its clip or host so this check skips it`;
+
+/** Final lines that start together are one closing card; a line that starts later keeps its own finding. */
+function groupClosingCards(failing: FailingLine[], step: number): FailingLine[][] {
+  const sorted = [...failing].sort(
+    (a, b) =>
+      a.window.startIn - b.window.startIn ||
+      a.candidate.track.selector.localeCompare(b.candidate.track.selector),
+  );
+  const groups: FailingLine[][] = [];
+  for (const entry of sorted) {
+    const first = groups[groups.length - 1]?.[0];
+    if (first && entry.window.startIn - first.window.startIn <= step) {
+      groups[groups.length - 1]?.push(entry);
+    } else {
+      groups.push([entry]);
+    }
+  }
+  return groups;
+}
+
+function closingCardFinding(group: FailingLine[], frames: CraftFrame[]): CraftFinding {
+  const anchor = [...group].sort(
+    (a, b) =>
+      b.candidate.floor - a.candidate.floor ||
+      b.candidate.words - a.candidate.words ||
+      a.window.startIn - b.window.startIn ||
+      a.candidate.track.selector.localeCompare(b.candidate.track.selector),
+  )[0];
+  if (!anchor) throw new Error("closing card group is empty");
+  const { candidate, window, held, error } = anchor;
+  const measured = `${seconds(held)} (±${Math.max(0.01, error).toFixed(2)} s)`;
+  const elements = [...group]
+    .sort(
+      (a, b) =>
+        b.candidate.floor - a.candidate.floor ||
+        a.window.startIn - b.window.startIn ||
+        a.candidate.track.selector.localeCompare(b.candidate.track.selector),
+    )
+    .map((entry) => ({
+      selector: entry.candidate.track.selector,
+      text: entry.candidate.text,
+      words: entry.candidate.words,
+      time: round(entry.window.startIn),
+      seconds: round(entry.held),
+    }));
+  const finding = lineUnreadFinding(candidate, window, held, error, frames);
+  return {
+    ...finding,
+    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`,
+    elements,
+  };
 }
 
 function lineUnreadFinding(
@@ -394,6 +561,7 @@ function lineUnreadFinding(
   window: LineWindow,
   held: number,
   error: number,
+  frames: CraftFrame[],
 ): CraftFinding {
   const { track, words, text, finalLine, floor } = candidate;
   const quoted = quote(text, 60);
@@ -401,8 +569,8 @@ function lineUnreadFinding(
   const measured = `${seconds(held)} (±${Math.max(0.01, error).toFixed(2)} s)`;
   const target = lineTargetSec(words);
   const message = finalLine
-    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`
-    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes; see references/motion.md.`;
+    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`
+    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes, ${CAPTIONS_EXEMPT}; see references/motion.md.`;
   const firstSeen = track.seen.get(candidate.firstIndex);
   const rect = firstSeen?.rect;
   return {
@@ -420,7 +588,41 @@ function lineUnreadFinding(
     words,
     seconds: round(held),
     floorSeconds: round(floor),
+    measured: measuredAround(frames, track.blockKeys, candidate.firstIndex, candidate.lastIndex),
   };
+}
+
+const MEASURED_SPAN = 3;
+
+/** The samples at both ends of the line's run, as the sampler measured them. */
+function measuredAround(
+  frames: CraftFrame[],
+  keys: Set<number>,
+  first: number,
+  last: number,
+): NonNullable<CraftFinding["measured"]> {
+  const indices = new Set<number>();
+  for (const edge of [first, last]) {
+    for (let at = edge - MEASURED_SPAN; at <= edge + MEASURED_SPAN; at += 1) indices.add(at);
+  }
+  const out: NonNullable<CraftFinding["measured"]> = [];
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const frame = frames[index];
+    if (!frame) continue;
+    const parts = frame.parts.filter((part) => keys.has(part.block) && !part.captions);
+    if (parts.length === 0) {
+      out.push({ time: round(frame.time), opacity: null, heightPx: null });
+      continue;
+    }
+    const top = Math.min(...parts.map((part) => part.rect.top));
+    const bottom = Math.max(...parts.map((part) => part.rect.top + part.rect.height));
+    out.push({
+      time: round(frame.time),
+      opacity: round(Math.max(...parts.map((part) => part.opacity))),
+      heightPx: Math.round(bottom - top),
+    });
+  }
+  return out;
 }
 
 // ---------- text_below_floor ----------
@@ -483,21 +685,23 @@ export function detectTextBelowFloor(
     });
   }
   const shortSide = Math.min(canvas.width, canvas.height);
-  return groupBySourceFile(small).map((group) => smallTextFinding(group, floorPx, shortSide));
+  return groupBySize(small).map((group) => smallTextFinding(group, floorPx, shortSide));
 }
 
 function longestRun(runs: [number, number][]): [number, number] {
   return runs.reduce((best, run) => (run[1] - run[0] > best[1] - best[0] ? run : best), [0, -1]);
 }
 
-/** One finding per file (a scene, with sub-compositions), anchored on its smallest text. */
-function groupBySourceFile(small: SmallText[]): SmallText[][] {
-  const groups = new Map<string, SmallText[]>();
-  for (const entry of small)
-    groups.set(entry.sourceFile, [...(groups.get(entry.sourceFile) ?? []), entry]);
-  return [...groups.values()].map((group) =>
-    group.sort((a, b) => a.fontPx - b.fontPx || a.time - b.time),
-  );
+// One finding per rounded size across files: a style shared by many scene files is one fix, not one per file.
+function groupBySize(small: SmallText[]): SmallText[][] {
+  const groups = new Map<number, SmallText[]>();
+  for (const entry of small) {
+    const size = Math.round(entry.fontPx);
+    groups.set(size, [...(groups.get(size) ?? []), entry]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, group]) => group.sort((a, b) => a.fontPx - b.fontPx || a.time - b.time));
 }
 
 function quote(text: string, max: number): string {
@@ -507,10 +711,14 @@ function quote(text: string, max: number): string {
 function smallTextFinding(group: SmallText[], floorPx: number, shortSide: number): CraftFinding {
   const [smallest] = group;
   if (!smallest) throw new Error("text_below_floor group is empty");
+  const size = Math.round(smallest.fontPx);
+  const files = new Set(group.map((entry) => entry.sourceFile)).size;
   const subject =
     group.length === 1
-      ? `${quote(smallest.text, 48)} renders at ${Math.round(smallest.fontPx)} px for ${seconds(smallest.seconds)}`
-      : `${group.length} text elements stay under it for 0.5 s or more, the smallest ${quote(smallest.text, 40)} at ${Math.round(smallest.fontPx)} px`;
+      ? `${quote(smallest.text, 48)} renders at ${size} px for ${seconds(smallest.seconds)}`
+      : files === 1
+        ? `${group.length} text elements stay under it for 0.5 s or more, all at about ${size} px (e.g. ${quote(smallest.text, 40)})`
+        : `${group.length} text elements in ${files} files stay under it for 0.5 s or more, all at about ${size} px (e.g. ${quote(smallest.text, 40)} in ${smallest.sourceFile})`;
   const byTime = [...group].sort((a, b) => a.time - b.time);
   return {
     code: "text_below_floor",
@@ -532,6 +740,7 @@ function smallTextFinding(group: SmallText[], floorPx: number, shortSide: number
       fontPx: round(entry.fontPx),
       time: round(entry.time),
       seconds: round(entry.seconds),
+      sourceFile: entry.sourceFile,
     })),
   };
 }

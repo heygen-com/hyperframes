@@ -1,13 +1,14 @@
+import { studioEditPutBack } from "./studioPendingEdits";
 import {
-  getStudioSaveErrorMessage,
   getStudioSaveStatusCode,
+  studioSaveErrorCodes,
   StudioFileConflictError,
   type StudioSaveDrainResult,
 } from "./studioSaveDiagnostics";
 
-interface DomEditSaveQueueOpenEvent {
+export interface DomEditSaveQueueOpenEvent {
   consecutiveFailures: number;
-  errorMessage: string;
+  errorCodes: ReturnType<typeof studioSaveErrorCodes>;
   statusCode: number | null;
 }
 
@@ -43,13 +44,13 @@ export function createDomEditSaveQueue(options: DomEditSaveQueueOptions = {}): D
   let queuedCount = 0;
   let consecutiveFailures = 0;
   let breakerOpen = false;
-  let drainError: unknown = null;
+  let failures: unknown[] = [];
 
   const reset = (notify = true) => {
     const wasOpen = breakerOpen;
     consecutiveFailures = 0;
     breakerOpen = false;
-    drainError = null;
+    failures = [];
     if (notify && wasOpen) options.onReset?.();
   };
 
@@ -58,7 +59,7 @@ export function createDomEditSaveQueue(options: DomEditSaveQueueOptions = {}): D
     breakerOpen = true;
     options.onOpen?.({
       consecutiveFailures,
-      errorMessage: getStudioSaveErrorMessage(error),
+      errorCodes: studioSaveErrorCodes(error),
       statusCode: getStudioSaveStatusCode(error) ?? null,
     });
   };
@@ -68,11 +69,11 @@ export function createDomEditSaveQueue(options: DomEditSaveQueueOptions = {}): D
       const result = await save();
       if (!breakerOpen) {
         consecutiveFailures = 0;
-        drainError = null;
+        failures = [];
       }
       return result;
     } catch (error) {
-      drainError = error;
+      failures.push(error);
       consecutiveFailures += 1;
       if (getStudioSaveStatusCode(error) === 409 || consecutiveFailures >= failureThreshold)
         open(error);
@@ -99,11 +100,10 @@ export function createDomEditSaveQueue(options: DomEditSaveQueueOptions = {}): D
 
     async waitForIdle(): Promise<DomEditSaveDrainResult> {
       await tail.catch(() => undefined);
-      if (drainError instanceof StudioFileConflictError) {
-        return { status: "conflict", error: drainError };
-      }
-      if (drainError != null) return { status: "failed", error: drainError };
-      return { status: "clean" };
+      const unsaved = failures.filter((error) => breakerOpen || !studioEditPutBack(error));
+      const error = unsaved.at(-1);
+      if (error instanceof StudioFileConflictError) return { status: "conflict", error };
+      return unsaved.length ? { status: "failed", error } : { status: "clean" };
     },
 
     isIdle: () => queuedCount === 0,

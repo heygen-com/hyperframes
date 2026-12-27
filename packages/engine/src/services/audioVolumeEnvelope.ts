@@ -1,25 +1,16 @@
 /**
- * Sample-accurate volume automation.
- *
- * The audio mixer's primary path for time-varying volume bakes the envelope
- * directly into the prepared PCM rather than encoding it as an FFmpeg `volume`
- * expression. The expression approach nests one `if(lt(t,...))` per keyframe and
- * overflows FFmpeg's expression evaluator past ~95 levels (a dense GSAP fade
- * emits hundreds of keyframes), which fails the whole mix and drops the audio
- * track. Multiplying the samples in-house has no such ceiling, is exact at every
- * sample, and keeps the downstream ffmpeg `amix`/AAC encode untouched — so the
- * output (and the golden baselines) only change where a fade is actually applied.
- *
- * The prepared tracks are always `pcm_s16le`, 48 kHz, stereo (see
- * `extractAudioSegment`). Anything else is rejected so
- * the caller can fall back to the expression path rather than corrupting audio.
+ * Bake volume automation into PCM without FFmpeg's expression nesting limit.
+ * Prepared tracks use float WAVs so a boost keeps its headroom until downstream
+ * group and master gain. The reader also accepts 16-bit PCM.
  */
 
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { readFileSync, rmSync, writeFileSync } from "fs";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { dirname, join } from "path";
 import type { AudioVolumeKeyframe } from "./audioMixer.types.js";
 import { normaliseEnvelope } from "@hyperframes/core/media-volume-envelope";
 import { riffChunks, wavFormatTag } from "./wavChunks.js";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 
 const PCM_FORMAT = 1; // WAVE_FORMAT_PCM
 const FLOAT_FORMAT = 3; // WAVE_FORMAT_IEEE_FLOAT
@@ -144,6 +135,7 @@ function scaleSamples(
 
   for (let frame = 0; frame < frameCount; frame += 1) {
     const gain = gainAt(frame / sampleRate);
+    if (gain === 1) continue;
     const base = dataOffset + frame * frameBytes;
     for (let channel = 0; channel < numChannels; channel += 1) {
       scaleOne(base + channel * bytesPerSample, gain);
@@ -176,10 +168,10 @@ export function applyVolumeEnvelopeToWav(
 
     // A private sibling directory owns the staging file; the same-filesystem
     // rename keeps a failed write from truncating the original WAV.
-    stagingDir = mkdtempSync(join(dirname(wavPath), ".hf-volume-"));
+    stagingDir = createStagingDir(dirname(wavPath), ".hf-volume-");
     const tempPath = join(stagingDir, "audio.wav");
     writeFileSync(tempPath, buffer, { flag: "wx" });
-    renameSync(tempPath, wavPath);
+    renameWithRetry(tempPath, wavPath);
     return true;
   } catch {
     // Any read/parse/write failure → leave the file untouched and let the

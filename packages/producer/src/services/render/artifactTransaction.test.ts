@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   existsSync,
   lstatSync,
@@ -10,13 +10,15 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
+import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import {
   ArtifactTransaction,
   buildArtifactExpectation,
   type ArtifactDurationProbe,
 } from "./artifactTransaction.js";
+import { createRenderWorkDir } from "./renderDirOwner.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
@@ -26,7 +28,32 @@ function transactionDirectories(dir: string): string[] {
   return readdirSync(dir).filter((name) => name.includes(".hf-transaction-"));
 }
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
+
 describe("ArtifactTransaction", () => {
+  it("leaves the output's folder alone when it exists, as a Windows drive root must be", () => {
+    const dir = tempDir();
+    vi.mocked(mkdirSync).mockClear();
+    const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file");
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    transaction.rollback();
+  });
+
+  it("leaves the temp folder alone when it exists, as one that is a drive root must be", () => {
+    const [temp, output] = [tempDir(), tempDir()];
+    vi.mocked(mkdirSync).mockClear();
+    const workDir = createRenderWorkDir(join(temp, "hf-render-"), output);
+
+    expect(dirname(workDir)).toBe(temp);
+    expect(
+      vi.mocked(mkdirSync).mock.calls.filter(([path]) => basename(String(path)) === basename(temp)),
+    ).toEqual([]);
+  });
+
   it("uses a private, atomically reserved sibling directory", () => {
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
@@ -41,6 +68,48 @@ describe("ArtifactTransaction", () => {
 
     transaction.rollback();
     expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it("creates missing parent directories for the sibling transaction directory", async () => {
+    const root = tempDir();
+    try {
+      const destination = join(root, "nested", "missing", "render.mp4");
+      expect(existsSync(dirname(destination))).toBe(false);
+
+      const transaction = new ArtifactTransaction(destination, "file");
+      expect(existsSync(dirname(destination))).toBe(true);
+      expect(existsSync(dirname(transaction.stagingPath))).toBe(true);
+
+      writeFileSync(transaction.stagingPath, "recovered-bytes");
+      await transaction.commit();
+
+      expect(readFileSync(destination, "utf8")).toBe("recovered-bytes");
+      expect(transactionDirectories(dirname(destination))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("caps the staging directory stem so a long output name stays under 259 characters", async () => {
+    const root = tempDir();
+    const stem = "deliverable-".repeat(6).slice(0, 65);
+    // The same 200-character output path wherever the system's temp folder is.
+    const pad = 200 - root.length - `/${stem}.mov`.length - 2;
+    const deepDir = join(root, "a".repeat(Math.ceil(pad / 2)), "b".repeat(Math.floor(pad / 2)));
+    mkdirSync(deepDir, { recursive: true });
+    const destination = join(deepDir, `${stem}.mov`);
+    expect(destination.length).toBe(200);
+
+    const transaction = new ArtifactTransaction(destination, "file");
+    const txDirName = basename(dirname(transaction.stagingPath));
+
+    expect(RENDER_TEMP_DIR.test(txDirName)).toBe(true);
+    expect(transaction.stagingPath.length).toBeLessThanOrEqual(259);
+
+    writeFileSync(transaction.stagingPath, "mov-bytes");
+    await transaction.commit();
+    expect(readFileSync(destination, "utf8")).toBe("mov-bytes");
+    expect(transactionDirectories(deepDir)).toEqual([]);
   });
 
   it("atomically replaces a file only after validation", async () => {
@@ -211,13 +280,6 @@ describe("ArtifactTransaction", () => {
   });
 
   // ── #3395: validate() must catch a truncated render before commit() ───────
-  // `ArtifactTransaction.validate()` previously only checked "file exists and
-  // is non-empty". A multi-worker encode that drops ~326 frames reported
-  // success because the file is readable and not empty — the gate the
-  // reporter (miguel-heygen, #3395) named. The fix adds an expected-duration
-  // probe when the caller passes an expectation; the cases below exercise
-  // the truncate path against the frame-tolerance default and the off-by-one
-  // boundaries the gate must NOT trip on.
 
   const neverCalled: ArtifactDurationProbe = () => {
     throw new Error("duration probe must not be called for non-file artifacts");
@@ -226,10 +288,14 @@ describe("ArtifactTransaction", () => {
   it("does not probe duration when the caller passes no expectation", async () => {
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
-    const transaction = new ArtifactTransaction(destination, "file", undefined, neverCalled);
+    const debug = vi.fn();
+    const transaction = new ArtifactTransaction(destination, "file", undefined, neverCalled, {
+      debug,
+    });
     writeFileSync(transaction.stagingPath, "any-non-empty-bytes");
 
     await expect(transaction.validate()).resolves.toBeUndefined();
+    expect(debug).not.toHaveBeenCalled();
 
     transaction.rollback();
   });
@@ -246,6 +312,269 @@ describe("ArtifactTransaction", () => {
     transaction.rollback();
   });
 
+  it.each([
+    { expectedFrames: 120, capturedFrames: 118, accepted: false },
+    { expectedFrames: 120, capturedFrames: 119, accepted: true },
+    { expectedFrames: 1000, capturedFrames: 998, accepted: true },
+    { expectedFrames: 1000, capturedFrames: 997, accepted: false },
+  ])(
+    "validates $capturedFrames PNG frames against an expectation of $expectedFrames",
+    async ({ expectedFrames, capturedFrames, accepted }) => {
+      const dir = tempDir();
+      const destination = join(dir, "frames");
+      mkdirSync(destination);
+      writeFileSync(join(destination, "frame_000001.png"), "existing-frame");
+      const transaction = new ArtifactTransaction(destination, "directory", undefined, neverCalled);
+      mkdirSync(transaction.stagingPath);
+      for (let frame = 1; frame <= capturedFrames; frame++) {
+        writeFileSync(
+          join(transaction.stagingPath, `frame_${String(frame).padStart(6, "0")}.png`),
+          "frame",
+        );
+      }
+
+      try {
+        const validation = transaction.validate({
+          expectedDurationSeconds: expectedFrames / 30,
+          fps: 30,
+          expectedFrames,
+        });
+        if (accepted) await expect(validation).resolves.toBeUndefined();
+        else await expect(validation).rejects.toThrow(/truncated.*frames/);
+        expect(readFileSync(join(destination, "frame_000001.png"), "utf8")).toBe("existing-frame");
+      } finally {
+        transaction.rollback();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("does not count audio sidecars or unrelated files as PNG frames", async () => {
+    const dir = tempDir();
+    const transaction = new ArtifactTransaction(
+      join(dir, "frames"),
+      "directory",
+      undefined,
+      neverCalled,
+    );
+    mkdirSync(transaction.stagingPath);
+    writeFileSync(join(transaction.stagingPath, "frame_000001.png"), "frame");
+    writeFileSync(join(transaction.stagingPath, "audio.m4a"), "sidecar");
+    writeFileSync(join(transaction.stagingPath, "poster.png"), "poster");
+    const nested = join(transaction.stagingPath, "notes");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "frame_000002.png"), "unrelated-frame");
+
+    try {
+      await expect(
+        transaction.validate({ expectedDurationSeconds: 0.3, fps: 10, expectedFrames: 3 }),
+      ).rejects.toThrow(/truncated.*3 frames.*1 frames/);
+    } finally {
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an expected PNG sequence containing only a sidecar", async () => {
+    const dir = tempDir();
+    const transaction = new ArtifactTransaction(
+      join(dir, "frames"),
+      "directory",
+      undefined,
+      neverCalled,
+    );
+    mkdirSync(transaction.stagingPath);
+    writeFileSync(join(transaction.stagingPath, "audio.m4a"), "sidecar");
+
+    try {
+      await expect(
+        transaction.validate({ expectedDurationSeconds: 0.3, fps: 10, expectedFrames: 3 }),
+      ).rejects.toThrow(/truncated.*3 frames.*0 frames/);
+    } finally {
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retains the one-frame tolerance for long video artifacts", async () => {
+    const dir = tempDir();
+    const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 1000, frames: 9980 });
+    const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file", undefined, probe);
+    writeFileSync(transaction.stagingPath, "video");
+
+    try {
+      await expect(
+        transaction.validate({ expectedDurationSeconds: 1000, fps: 10, expectedFrames: 10000 }),
+      ).rejects.toThrow(/truncated.*10000 frames.*9980 frames/);
+    } finally {
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+    "reports an unavailable frame-count check at debug level for %s frames",
+    async (frames) => {
+      const dir = tempDir();
+      const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4, frames });
+      const debug = vi.fn();
+      const transaction = new ArtifactTransaction(
+        join(dir, "render.webm"),
+        "file",
+        undefined,
+        probe,
+        { debug },
+      );
+      writeFileSync(transaction.stagingPath, "video");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      try {
+        await expect(
+          transaction.validate({ expectedDurationSeconds: 4, fps: 30, expectedFrames: 120 }),
+        ).resolves.toBeUndefined();
+        expect(debug).toHaveBeenCalledExactlyOnceWith(
+          "[Render] Frame-count validation skipped: no usable frame count was reported.",
+          {
+            event: "artifact_frame_count_unavailable",
+            artifact: transaction.destinationPath,
+            expectedFrames: 120,
+          },
+        );
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        transaction.rollback();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("keeps stdout and stderr quiet when frame counts are unavailable with the default logger", async () => {
+    const dir = tempDir();
+    const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4 });
+    const transaction = new ArtifactTransaction(join(dir, "render.webm"), "file", undefined, probe);
+    writeFileSync(transaction.stagingPath, "video");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const consoleWrites = (["log", "info", "debug", "warn", "error"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+
+    try {
+      await expect(
+        transaction.validate({ expectedDurationSeconds: 4, fps: 30, expectedFrames: 120 }),
+      ).resolves.toBeUndefined();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+      for (const write of consoleWrites) expect(write).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      for (const write of consoleWrites) write.mockRestore();
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not report unavailable frame counts when only duration is expected", async () => {
+    const dir = tempDir();
+    const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4 });
+    const debug = vi.fn();
+    const transaction = new ArtifactTransaction(
+      join(dir, "render.webm"),
+      "file",
+      undefined,
+      probe,
+      {
+        debug,
+      },
+    );
+    writeFileSync(transaction.stagingPath, "video");
+
+    try {
+      await expect(transaction.validate({ expectedDurationSeconds: 4 })).resolves.toBeUndefined();
+      expect(debug).not.toHaveBeenCalled();
+    } finally {
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([120, 119, 90])(
+    "checks a reported count of %s without an unavailable-count event",
+    async (frames) => {
+      const dir = tempDir();
+      const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4, frames });
+      const debug = vi.fn();
+      const transaction = new ArtifactTransaction(
+        join(dir, "render.mp4"),
+        "file",
+        undefined,
+        probe,
+        {
+          debug,
+        },
+      );
+      writeFileSync(transaction.stagingPath, "video");
+
+      try {
+        const validation = transaction.validate({
+          expectedDurationSeconds: 4,
+          fps: 30,
+          expectedFrames: 120,
+        });
+        // The staged file is not a real video, so how the frame was lost cannot be told.
+        if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
+        else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
+        expect(debug).not.toHaveBeenCalled();
+      } finally {
+        transaction.rollback();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([1920, 1280])(
+    "preserves validation with a throwing logger and a probed width of %s",
+    async (width) => {
+      const dir = tempDir();
+      const probe: ArtifactDurationProbe = async () => ({
+        durationSeconds: 4,
+        width,
+        height: 1080,
+      });
+      const debug = vi.fn(() => {
+        throw new Error("debug sink unavailable");
+      });
+      const transaction = new ArtifactTransaction(
+        join(dir, "render.webm"),
+        "file",
+        undefined,
+        probe,
+        {
+          debug,
+        },
+      );
+      writeFileSync(transaction.stagingPath, "video");
+
+      try {
+        const validation = transaction.validate({
+          expectedDurationSeconds: 4,
+          fps: 30,
+          expectedFrames: 120,
+          expectedWidth: 1920,
+          expectedHeight: 1080,
+        });
+        if (width === 1920) await expect(validation).resolves.toBeUndefined();
+        else await expect(validation).rejects.toThrow("expected 1920x1080, probed 1280x1080");
+        expect(debug).toHaveBeenCalledOnce();
+      } finally {
+        transaction.rollback();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("rejects a video whose probed duration is far shorter than the captured duration", async () => {
     // Field packet from #3395: expected 52.2s (1566 frames), artifact
     // contained 41.333s (1240 frames). The gate must catch the 11s
@@ -256,7 +585,10 @@ describe("ArtifactTransaction", () => {
       expect(path).toBe(transaction.stagingPath);
       return { durationSeconds: 41.333 };
     };
-    const transaction = new ArtifactTransaction(destination, "file", undefined, probedShortfall);
+    const debug = vi.fn();
+    const transaction = new ArtifactTransaction(destination, "file", undefined, probedShortfall, {
+      debug,
+    });
     writeFileSync(transaction.stagingPath, "fake-mp4-bytes-that-are-non-empty");
 
     await expect(
@@ -266,6 +598,7 @@ describe("ArtifactTransaction", () => {
         expectedFrames: 1566,
       }),
     ).rejects.toThrow(/truncated/);
+    expect(debug).not.toHaveBeenCalled();
 
     transaction.rollback();
   });
@@ -335,10 +668,8 @@ describe("ArtifactTransaction", () => {
   });
 
   it("rejects a video whose probed frame count is far short of the captured frame count", async () => {
-    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566) are
-    // both well beyond the single-frame tolerance, so the frame-count check
-    // must catch them even when container duration is reported correctly
-    // (the truncation mode that motivated this fix in the first place).
+    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the frame count must
+    // catch them even when the container duration is right.
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({
@@ -391,12 +722,14 @@ describe("ArtifactTransaction", () => {
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 0 });
-    const transaction = new ArtifactTransaction(destination, "file", undefined, probe);
+    const debug = vi.fn();
+    const transaction = new ArtifactTransaction(destination, "file", undefined, probe, { debug });
     writeFileSync(transaction.stagingPath, "fake-mp4-bytes-that-are-non-empty");
 
-    await expect(transaction.validate({ expectedDurationSeconds: 10.0, fps: 30 })).rejects.toThrow(
-      /no usable duration/,
-    );
+    await expect(
+      transaction.validate({ expectedDurationSeconds: 10.0, fps: 30, expectedFrames: 300 }),
+    ).rejects.toThrow(/no usable duration/);
+    expect(debug).not.toHaveBeenCalled();
 
     transaction.rollback();
   });
@@ -460,24 +793,36 @@ describe("ArtifactTransaction", () => {
   // ffprobe reports `nb_frames=N/A` through the hls demuxer, so the frame
   // check is inert for a playlist probe. Assert it stays inert rather than
   // failing a package whose duration is correct.
-  it("passes an HLS package whose probe reports no frame count", async () => {
+  it("reports a skipped HLS frame-count check without rejecting the package", async () => {
     const dir = tempDir();
     const destination = join(dir, "render-hls");
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4.0 });
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe);
+    const debug = vi.fn();
+    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe, {
+      debug,
+    });
     stageHlsDirectory(transaction);
-
-    await expect(
-      transaction.validate({
-        expectedDurationSeconds: 4.0,
-        fps: 30,
-        expectedFrames: 120,
-        probeTarget: "video.m3u8",
-        requiredFiles: ["master.m3u8"],
-      }),
-    ).resolves.toBeUndefined();
-
-    transaction.rollback();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        transaction.validate({
+          expectedDurationSeconds: 4.0,
+          fps: 30,
+          expectedFrames: 120,
+          probeTarget: "video.m3u8",
+          requiredFiles: ["master.m3u8"],
+        }),
+      ).resolves.toBeUndefined();
+      expect(debug).toHaveBeenCalledExactlyOnceWith(
+        "[Render] Frame-count validation skipped: no usable frame count was reported.",
+        { event: "artifact_frame_count_unavailable", artifact: destination, expectedFrames: 120 },
+      );
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      transaction.rollback();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects an HLS package with no master playlist before probing", async () => {
@@ -523,8 +868,15 @@ describe("buildArtifactExpectation", () => {
   const base = { durationSeconds: 4, fps: 30, expectedFrames: 120 };
 
   it("returns no expectation for the formats with nothing probeable", () => {
-    expect(buildArtifactExpectation({ ...base, outputFormat: "png-sequence" })).toBeUndefined();
     expect(buildArtifactExpectation({ ...base, outputFormat: "gif" })).toBeUndefined();
+  });
+
+  it("passes the captured frame count for PNG sequences without a duration probe target", () => {
+    expect(buildArtifactExpectation({ ...base, outputFormat: "png-sequence" })).toEqual({
+      expectedDurationSeconds: 4,
+      fps: 30,
+      expectedFrames: 120,
+    });
   });
 
   it("returns no expectation when the pipeline has no usable duration", () => {

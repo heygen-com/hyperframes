@@ -1,3 +1,5 @@
+import { setRuntimeVolume } from "./runtimeVolume.js";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   attachElementFxChain,
   readElementAutomation,
@@ -14,11 +16,18 @@ import {
   resolveMasterBusElement,
 } from "../audioGroups.js";
 import { swallow } from "./diagnostics";
+import { reportMediaLoadFailure } from "./mediaLoadFailure";
 import { createLevelTap, type LevelTap, type StereoLevel } from "./levelTap.js";
 import { clampAudioGain } from "../audioGain.js";
 import { getDebugSurface } from "./globals.js";
-import { readElementPlaybackRate } from "./media.js";
+import { readElementPlaybackRate, readElementRateSpec } from "./media.js";
+import { rateAt, sourceTimeAt, timeAtSourceTime } from "../speedRamp.js";
 import { classifyWebAudioMediaRoute, reportWebAudioMediaRoute } from "./webAudioRoute.js";
+import { assetUrl } from "./assetUrl.js";
+import { mediaElementTime } from "./mediaClock.js";
+import { sourceLengthOf } from "./sourceLength.js";
+import { clampFadesToDuration, fadeGain, readElementFades } from "../audioFade.js";
+import { AudioTooLong, assertDecodeFits, unreadFits } from "../audioDecode.js";
 
 const MASTER_FX_ATTRS: FxAttributes = { automation: null };
 
@@ -86,9 +95,56 @@ function startBoundedSource(
   const remaining = (clipDuration - from) * mediaRate;
   if (hasBound && remaining <= 0) return false;
   const when = from > elapsed ? scheduledAt + (from - elapsed) / globalRate : 0;
-  if (hasBound) node.start(when, from * mediaRate + mediaStart, remaining);
-  else node.start(when, from * mediaRate + mediaStart);
+  let offset = from * mediaRate + mediaStart;
+  if (node.loop)
+    offset = node.loopStart + ((offset - node.loopStart) % (node.loopEnd - node.loopStart));
+  if (hasBound) node.start(when, offset, remaining);
+  else node.start(when, offset);
   return true;
+}
+
+type BookedFades = { node: GainNode; rebook(timing: AutomationTiming): void };
+
+/**
+ * The clip's `data-fade-in` / `data-fade-out` booked on their own gain on the audio clock, from where the clip starts
+ * sounding (`from`, clip seconds). A per-tick volume write is 50 ms apart, coarser than a fade: stepped, the clip
+ * starts and stops at full level and clicks at every cut. Null when the clip has no fade, or a fade-out with no end
+ * to book it against, which the per-tick volume keeps.
+ */
+function bookedFades(
+  ctx: AudioContext,
+  el: HTMLMediaElement,
+  timing: AutomationTiming,
+  from: number,
+  clipDuration: number,
+): BookedFades | null {
+  const fades = clampFadesToDuration(readElementFades(el), clipDuration);
+  if (fades.fadeIn <= 0 && fades.fadeOut <= 0) return null;
+  if (fades.fadeOut > 0 && !Number.isFinite(clipDuration)) return null;
+  const node = ctx.createGain();
+  const gain = node.gain;
+  const level = (clipSeconds: number) => fadeGain(clipSeconds, clipDuration, fades);
+  const book = (t: AutomationTiming) => {
+    const start = Math.max(from, t.elapsed);
+    const at = (clipSeconds: number) =>
+      t.scheduledAt + Math.max(0, clipSeconds - t.elapsed) / t.rate;
+    gain.value = level(start);
+    gain.setValueAtTime(level(start), at(start));
+    if (fades.fadeIn > start) gain.linearRampToValueAtTime(level(fades.fadeIn), at(fades.fadeIn));
+    if (fades.fadeOut > 0) {
+      const hold = clipDuration - fades.fadeOut;
+      if (hold > start && hold > fades.fadeIn) gain.setValueAtTime(level(hold), at(hold));
+      gain.linearRampToValueAtTime(0, at(clipDuration));
+    }
+  };
+  book(timing);
+  return {
+    node,
+    rebook: (t) => {
+      gain.cancelScheduledValues(0);
+      book(t);
+    },
+  };
 }
 
 // Clip gain, FX, then the volume lane on its own gain ahead of `gainNode` (all but the lane
@@ -99,17 +155,25 @@ function attachClipStages(
   source: AudioNode,
   gainNode: GainNode,
   timing: AutomationTiming,
-): { fx: ElementFxHandle | null; laneNode: GainNode; clipGainNode: GainNode } {
+  span: { from: number; clipDuration: number },
+): {
+  fx: ElementFxHandle | null;
+  laneNode: GainNode;
+  clipGainNode: GainNode;
+  fades: BookedFades | null;
+} {
   const laneNode = ctx.createGain();
   laneNode.connect(gainNode);
   const clipGainNode = ctx.createGain();
-  source.connect(clipGainNode);
+  const fades = bookedFades(ctx, el, timing, span.from, span.clipDuration);
+  if (fades) source.connect(fades.node);
+  (fades?.node ?? source).connect(clipGainNode);
   const fx = attachElementFxChain(ctx, el, clipGainNode, laneNode, timing, undefined, {
     param: laneNode.gain,
     gain: () => readAudioGroupVolume(el),
     gainAhead: true,
   });
-  return { fx, laneNode, clipGainNode };
+  return { fx, laneNode, clipGainNode, fades };
 }
 
 type ScheduledSourceBase = {
@@ -121,6 +185,13 @@ type ScheduledSourceBase = {
   clipGainNode: GainNode;
   /** FX chain spliced between source and gain, when the element carries one. */
   fx?: ElementFxHandle | null;
+  /** The clip's fades booked on the audio clock, between the source and its clip gain; absent without a fade. */
+  fades?: BookedFades | null;
+  /** Stops re-aiming the lane and fades at a routed element's own position. */
+  unfollow?: () => void;
+  /** A routed element's first stage: unity except while `seekUnderDip` hides a seek. */
+  dipNode?: GainNode;
+  dipping?: boolean;
   compositionStart: number;
   mediaStart: number;
   scheduledAt: number;
@@ -145,14 +216,48 @@ function isBufferSource(
   return source.sourceKind === "buffer";
 }
 
+const decodeKey = (el: HTMLMediaElement): string | null => {
+  const src = el.currentSrc || el.getAttribute("src");
+  if (!src) return null;
+  try {
+    const url = new URL(assetUrl(src));
+    url.hash = "";
+    return url.href;
+  } catch {
+    return src;
+  }
+};
+
+const DIP_SECONDS = 0.015;
+/** A dipped seek comes back up when the element lands, or when it can no longer land. */
+const DIP_END_EVENTS = ["seeked", "error", "emptied", "abort"] as const;
+
+/** Where a routed element starts sounding or jumps; a pause needs nothing, no audio flows until `playing`. */
+const FOLLOWED_EVENTS = ["playing", "seeked", "ratechange"] as const;
+
 // A pause to scrub or a reschedule mid-play keeps the output awake; a real idle lets it sleep.
 const IDLE_SUSPEND_MS = 10000;
+const SHORT_DECODE_SECONDS = 0.25;
+const DECODE_BUDGET_BYTES = 256 * 1024 * 1024;
+const ASSUMED_CHANNELS = 2;
+const BYTES_PER_SAMPLE = 4;
 
 export class WebAudioTransport {
+  /** Request options for every decode fetch, over `cache: "no-store"`. */
+  private readonly _fetchInit: RequestInit;
+  /** Aborted by `destroy()`, so a fetch or decode still in flight reports and keeps nothing for a gone player. */
+  private _fetches = new AbortController();
+  private readonly _busDocument: Document | null | undefined;
+  private _givenContext: AudioContext | null;
   private _ctx: AudioContext | null = null;
   private _bufferCache = new Map<string, AudioBuffer>();
+  private _decoding = new Map<string, Promise<AudioBuffer | null>>();
+  private _pendingDecodeBytes = new Map<string, number>();
   private _failedSrcs = new Set<string>();
   private _mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
+  private _handedOver = new Set<HTMLMediaElement>();
+  /** Where each element ever captured sends its sound now; capture takes its native output for good. */
+  private _captureOut = new WeakMap<HTMLMediaElement, "graph" | "direct" | "none">();
   private _activeSources: ScheduledSource[] = [];
   private _masterGain: GainNode | null = null;
   /** Where the master bus chain lands; the program meter taps here. */
@@ -206,8 +311,24 @@ export class WebAudioTransport {
   private _restTimer: ReturnType<typeof setTimeout> | null = null;
 
   async init(): Promise<boolean> {
+    return this.open();
+  }
+
+  /** `context`: one the caller opened inside a tap, which Safari only lets sound when made there. */
+  constructor(
+    opts: { fetchInit?: RequestInit; busDocument?: Document | null; context?: AudioContext } = {},
+  ) {
+    this._fetchInit = opts.fetchInit ?? {};
+    this._busDocument = opts.busDocument;
+    this._givenContext = opts.context ?? null;
+  }
+
+  /** Builds the context on the calling thread: on Windows that opens the audio device and can block seconds. */
+  open(): boolean {
+    if (this._ctx) return true;
     try {
-      this._ctx = new AudioContext();
+      this._ctx = this._givenContext ?? new AudioContext();
+      this._givenContext = null;
       this._ctx.onstatechange = () => this.rest();
       this._masterGain = this._ctx.createGain();
       this._busOut = this._ctx.createGain();
@@ -230,10 +351,10 @@ export class WebAudioTransport {
   }
 
   private rest(): void {
-    if (this._restTimer !== null) clearTimeout(this._restTimer);
+    if (this._restTimer !== null) wallClearTimeout(this._restTimer);
     this._restTimer = null;
     if (!this._ctx || this._ctx.state !== "running" || this._suspendPending) return;
-    this._restTimer = setTimeout(() => {
+    this._restTimer = wallSetTimeout(() => {
       this._restTimer = null;
       this.suspendIfIdle();
     }, IDLE_SUSPEND_MS);
@@ -260,44 +381,138 @@ export class WebAudioTransport {
     return this._rateAnchorComp + (this._ctx.currentTime - this._rateAnchorCtx) * this._rate;
   }
 
-  async decodeAudioElement(el: HTMLMediaElement): Promise<AudioBuffer | null> {
-    const src = el.currentSrc || el.getAttribute("src");
-    if (!src) return null;
-    if (this._bufferCache.has(src)) return this._bufferCache.get(src)!;
-    if (this._failedSrcs.has(src)) return null;
-    if (!this._ctx) return null;
+  /** Drops decoded audio no listed element still points at. A playing source holds its own buffer. */
+  releaseDecodedExcept(els: readonly HTMLMediaElement[]): void {
+    const live = new Set(els.map(decodeKey));
+    for (const src of [...this._bufferCache.keys()]) {
+      if (!live.has(src)) this._bufferCache.delete(src);
+    }
+  }
 
-    // Fetch the bytes. A network error or non-OK status (e.g. a 404 for an
-    // asset that simply has not been uploaded yet) is TRANSIENT — return null
-    // WITHOUT blacklisting, so the next play/seek generation retries once the
-    // asset becomes available. (Previously these were added to `_failedSrcs`,
-    // which is never cleared, permanently silencing a merely-late track.)
-    let arrayBuffer: ArrayBuffer;
+  /** One fetch and decode per source at a time: a play and a seek scheduling together share it. */
+  decodeAudioElement(el: HTMLMediaElement): Promise<AudioBuffer | null> {
+    const src = decodeKey(el);
+    if (!src) return Promise.resolve(null);
+    const pending = this._decoding.get(src);
+    if (pending) return pending;
+    this._pendingDecodeBytes.set(src, this.estimateDecodedBytes(el.duration));
+    const decoding = this.fetchAndDecode(src, el).finally(() => {
+      this._decoding.delete(src);
+      this._pendingDecodeBytes.delete(src);
+    });
+    this._decoding.set(src, decoding);
+    return decoding;
+  }
+
+  fitsDecodeBudget(el: HTMLMediaElement): boolean {
+    const src = decodeKey(el);
+    if (!src) return false;
+    if (this._bufferCache.has(src) || this._decoding.has(src)) return true;
+    if (!Number.isFinite(el.duration)) return false;
+    return this.decodedBytes() + this.estimateDecodedBytes(el.duration) <= DECODE_BUDGET_BYTES;
+  }
+
+  private estimateDecodedBytes(seconds: number): number {
+    const rate = this._ctx?.sampleRate ?? 48000;
+    if (!Number.isFinite(seconds)) return 0;
+    return seconds * rate * ASSUMED_CHANNELS * BYTES_PER_SAMPLE;
+  }
+
+  private decodedBytes(): number {
+    let bytes = 0;
+    for (const buffer of this._bufferCache.values())
+      bytes += buffer.length * buffer.numberOfChannels * BYTES_PER_SAMPLE;
+    for (const pending of this._pendingDecodeBytes.values()) bytes += pending;
+    return bytes;
+  }
+
+  /** Whether its length was read, for a source that has not failed for good and is not too long to decode. */
+  private async mayDecode(src: string, el: HTMLMediaElement): Promise<"read" | "unread" | null> {
+    if (this._failedSrcs.has(src)) return null;
+    try {
+      return await assertDecodeFits(src, el.duration);
+    } catch (err) {
+      if (!(err instanceof AudioTooLong)) throw err;
+      this._failedSrcs.add(src);
+      return null;
+    }
+  }
+
+  // Fetch the bytes. A network error or non-OK status (e.g. a 404 for an
+  // asset that simply has not been uploaded yet) is TRANSIENT — return null
+  // WITHOUT blacklisting, so the next play/seek generation retries once the
+  // asset becomes available.
+  private async fetchBytes(
+    src: string,
+    el: HTMLMediaElement,
+    signal: AbortSignal,
+  ): Promise<ArrayBuffer | null> {
+    if (signal.aborted) return null;
     try {
       // `no-store`: a retry must actually re-request the asset — not replay a
       // cached 404/stale response from the failed attempt that we chose not to
       // blacklist.
-      const response = await fetch(src, { cache: "no-store" });
+      const response = await fetch(src, { cache: "no-store", ...this._fetchInit, signal });
+      if (signal.aborted) return null;
       if (!response.ok) {
         swallow("webAudioTransport.fetch", new Error(`${response.status} ${src}`));
+        reportMediaLoadFailure(el, "fetch", response.status);
         return null;
       }
-      arrayBuffer = await response.arrayBuffer();
+      return await response.arrayBuffer();
     } catch (err) {
       swallow("webAudioTransport.fetch", err);
+      if (!signal.aborted) reportMediaLoadFailure(el, "fetch", null);
       return null;
     }
+  }
 
-    // A decode failure means the bytes themselves are unusable (corrupt or an
-    // unsupported codec) — that IS permanent, so blacklist to avoid re-decoding
-    // the same bad payload on every generation.
+  private async fetchAndDecode(src: string, el: HTMLMediaElement): Promise<AudioBuffer | null> {
+    if (this._bufferCache.has(src)) return this._bufferCache.get(src)!;
+    const { signal } = this._fetches;
+    if (!this._ctx) return null;
+    const length = await this.mayDecode(src, el);
+    if (!length) return null;
+
+    const arrayBuffer = await this.fetchBytes(src, el, signal);
+    if (!arrayBuffer) return null;
+
+    // A source whose length can't be read and whose bytes could pass the budget plays through its element.
+    if (length === "unread" && !unreadFits(arrayBuffer.byteLength)) {
+      this._failedSrcs.add(src);
+      return null;
+    }
+    return this.decode(src, el, arrayBuffer, signal);
+  }
+
+  // A decode failure means the bytes themselves are unusable (corrupt or an
+  // unsupported codec) — that IS permanent, so blacklist to avoid re-decoding
+  // the same bad payload on every generation.
+  private async decode(
+    src: string,
+    el: HTMLMediaElement,
+    arrayBuffer: ArrayBuffer,
+    signal: AbortSignal,
+  ): Promise<AudioBuffer | null> {
+    if (!this._ctx) return null;
     try {
       const audioBuffer = await this._ctx.decodeAudioData(arrayBuffer);
+      if (signal.aborted) return null;
+      // A file whose container timescale disagrees with its stream decodes short; its element plays it whole.
+      if (
+        Number.isFinite(el.duration) &&
+        el.duration - audioBuffer.duration > SHORT_DECODE_SECONDS
+      ) {
+        this._failedSrcs.add(src);
+        return null;
+      }
       this._bufferCache.set(src, audioBuffer);
       return audioBuffer;
     } catch (err) {
-      this._failedSrcs.add(src);
       swallow("webAudioTransport.decode", err);
+      if (signal.aborted) return null;
+      this._failedSrcs.add(src);
+      reportMediaLoadFailure(el, "decode", null, arrayBuffer.byteLength);
       return null;
     }
   }
@@ -358,6 +573,7 @@ export class WebAudioTransport {
         } catch {
           // Already torn down.
         }
+        this._captureOut.set(el, "none");
         this._mediaElementSources.delete(el);
         reportWebAudioMediaRoute(el, route);
         return null;
@@ -372,6 +588,7 @@ export class WebAudioTransport {
     }
     const sourceNode = this._ctx.createMediaElementSource(el);
     this._mediaElementSources.set(el, sourceNode);
+    this._captureOut.set(el, "none");
     if (!el.paused) this._playingCaptured.add(el);
     el.addEventListener("play", () => {
       this._playingCaptured.add(el);
@@ -395,11 +612,12 @@ export class WebAudioTransport {
   async scheduleMediaElementPlayback(
     el: HTMLMediaElement,
     compositionStart: number,
-    _mediaStart: number,
+    mediaStart: number,
     compositionTime: number,
     volume: number,
     generation: number,
     rate = 1,
+    clipDuration = Number.POSITIVE_INFINITY,
   ): Promise<ScheduledSource | null> {
     if (!this._ctx || !this._masterGain) return null;
     if (generation !== this._playGeneration) return null;
@@ -411,6 +629,7 @@ export class WebAudioTransport {
       const sourceNode = this.acquireMediaElementSource(el);
       if (!sourceNode) return null;
       sourceNode.disconnect();
+      this._captureOut.set(el, "none");
 
       const safeRate = normalizeRate(rate);
       const gainNode = this._ctx.createGain();
@@ -426,12 +645,15 @@ export class WebAudioTransport {
       gainNode.connect(
         this.resolveDestination(el, scheduledAt, compositionTime, safeRate) ?? this._masterGain,
       );
-      const { fx, laneNode, clipGainNode } = attachClipStages(
+      const dipNode = this._ctx.createGain();
+      sourceNode.connect(dipNode);
+      const { fx, laneNode, clipGainNode, fades } = attachClipStages(
         this._ctx,
         el,
-        sourceNode,
+        dipNode,
         gainNode,
         timing,
+        { from: Math.max(elapsed, 0), clipDuration },
       );
 
       this._rate = safeRate;
@@ -440,6 +662,8 @@ export class WebAudioTransport {
 
       const scheduled: ScheduledSource = {
         fx,
+        fades,
+        dipNode,
         el,
         sourceNode,
         sourceKind: "media-element",
@@ -447,17 +671,19 @@ export class WebAudioTransport {
         laneNode,
         clipGainNode,
         compositionStart,
-        mediaStart: _mediaStart,
+        mediaStart,
         scheduledAt,
         priorMuted: el.muted,
         priorVolume: el.volume,
         mediaPlaybackRate: readElementPlaybackRate(el),
         bounded: false,
+        unfollow: this.followElement(el, compositionStart, mediaStart, fx, fades),
       };
       // Chrome applies HTMLMediaElement.volume before MediaElementAudioSource.
       // Keep that upstream stage at unity so the existing downstream gain is
       // the single owner of author × user volume and automation.
-      el.volume = 1;
+      setRuntimeVolume(el, 1);
+      this._captureOut.set(el, "graph");
       this._activeSources.push(scheduled);
       this._paused = false;
       return scheduled;
@@ -465,6 +691,79 @@ export class WebAudioTransport {
       swallow("webAudioTransport.mediaElementSource", err);
       return null;
     }
+  }
+
+  /**
+   * A routed element keeps its own time: it starts late, is seeked and is steered by rate. Its lane and fades were
+   * booked against the context clock, so each time it starts or moves they are re-aimed at where it actually is.
+   */
+  private followElement(
+    el: HTMLMediaElement,
+    compositionStart: number,
+    mediaStart: number,
+    fx: ElementFxHandle | null,
+    fades: BookedFades | null,
+  ): () => void {
+    const retime = () => {
+      if (el.paused || !this._ctx) return;
+      const spec = readElementRateSpec(el);
+      let source = el.currentTime - mediaStart;
+      const loopLength = el.duration - mediaStart;
+      // A looping element's position wraps: it is on the pass nearest where the transport expects it.
+      if (el.loop && loopLength > 0) {
+        const expected = sourceTimeAt(spec, this.getTime() - compositionStart);
+        source += Math.round((expected - source) / loopLength) * loopLength;
+      }
+      const elapsed = timeAtSourceTime(spec, source);
+      const rate = el.playbackRate / rateAt(spec, elapsed);
+      // Stopped at rate 0, or with no position yet: no audio moves, so there is nothing to aim at.
+      if (!(rate > 0) || !Number.isFinite(elapsed)) return;
+      const timing: AutomationTiming = { scheduledAt: this._ctx.currentTime, elapsed, rate };
+      fx?.retime(timing);
+      fades?.rebook(timing);
+    };
+    for (const type of FOLLOWED_EVENTS) el.addEventListener(type, retime);
+    return () => {
+      for (const type of FOLLOWED_EVENTS) el.removeEventListener(type, retime);
+    };
+  }
+
+  /**
+   * Seek a sounding routed element under a short gain dip: down, seek, and back up once it has landed, so the jump
+   * is neither a click nor a tempo change. False when the element is not routed and has no dip to hide it under.
+   */
+  seekUnderDip(el: HTMLMediaElement, target: number): boolean {
+    const source = this._activeSources.find((s) => s.el === el && s.sourceKind === "media-element");
+    const ctx = this._ctx;
+    if (!ctx || !source?.dipNode) return false;
+    if (source.dipping) return true;
+    source.dipping = true;
+    const gain = source.dipNode.gain;
+    const ramp = (to: number) => {
+      const now = ctx.currentTime;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(to, now + DIP_SECONDS);
+    };
+    const rise = () => {
+      for (const type of DIP_END_EVENTS) el.removeEventListener(type, rise);
+      source.dipping = false;
+      ramp(1);
+    };
+    ramp(0);
+    wallSetTimeout(() => {
+      // A stop or a new pass in the meantime owns the element now.
+      if (!this._activeSources.includes(source)) return;
+      for (const type of DIP_END_EVENTS) el.addEventListener(type, rise);
+      try {
+        // Where the element would be by now had it been on time.
+        el.currentTime = mediaElementTime(target + DIP_SECONDS * el.playbackRate);
+      } catch (err) {
+        swallow("webAudioTransport.seekUnderDip", err);
+        rise();
+      }
+    }, DIP_SECONDS * 1000);
+    return true;
   }
 
   /**
@@ -672,10 +971,12 @@ export class WebAudioTransport {
   ): GainNode | null {
     if (!this._masterGain) return null;
     const groupTiming: AutomationTiming = { scheduledAt, elapsed: compositionTime, rate: safeRate };
-    this.ensureMasterBus(el.ownerDocument, groupTiming);
+    const doc = this._busDocument === undefined ? el.ownerDocument : this._busDocument;
+    if (!doc) return this._masterGain;
+    this.ensureMasterBus(doc, groupTiming);
     const groupId = audioGroupOf(el);
     if (!groupId) return this._masterGain;
-    return this.groupInput(groupId, el.ownerDocument, groupTiming) ?? this._masterGain;
+    return this.groupInput(groupId, doc, groupTiming) ?? this._masterGain;
   }
 
   /**
@@ -701,6 +1002,7 @@ export class WebAudioTransport {
     try {
       sourceNode.disconnect();
       scheduled.fx?.dispose();
+      scheduled.fades?.node.disconnect();
       scheduled.clipGainNode.disconnect();
       scheduled.laneNode.disconnect();
       scheduled.gainNode.disconnect();
@@ -744,6 +1046,13 @@ export class WebAudioTransport {
       const sourceNode = this._ctx.createBufferSource();
       sourceNode.buffer = buffer;
       sourceNode.playbackRate.value = sourceRate;
+      const sourceLength = sourceLengthOf(el);
+      const loopEnd = Number.isFinite(sourceLength) ? sourceLength : buffer.duration;
+      if (el.loop && loopEnd > mediaStart) {
+        sourceNode.loop = true;
+        sourceNode.loopStart = mediaStart;
+        sourceNode.loopEnd = loopEnd;
+      }
 
       const gainNode = this._ctx.createGain();
       gainNode.gain.value = volume;
@@ -759,12 +1068,14 @@ export class WebAudioTransport {
       gainNode.connect(
         this.resolveDestination(el, scheduledAt, compositionTime, safeRate) ?? this._masterGain,
       );
-      const { fx, laneNode, clipGainNode } = attachClipStages(
+      const headCut = windowStart - compositionStart;
+      const { fx, laneNode, clipGainNode, fades } = attachClipStages(
         this._ctx,
         el,
         sourceNode,
         gainNode,
         timing,
+        { from: Math.max(elapsed, headCut, 0), clipDuration },
       );
 
       this._rate = safeRate;
@@ -779,12 +1090,13 @@ export class WebAudioTransport {
           globalRate: safeRate,
           mediaRate,
           clipDuration,
-          headCut: windowStart - compositionStart,
+          headCut,
         })
       ) {
         // Playhead already past the clip end — discard the nodes we built.
         sourceNode.disconnect();
         fx?.dispose();
+        fades?.node.disconnect();
         clipGainNode.disconnect();
         laneNode.disconnect();
         gainNode.disconnect();
@@ -797,6 +1109,7 @@ export class WebAudioTransport {
 
       const scheduled: ScheduledSource = {
         fx,
+        fades,
         el,
         sourceNode,
         sourceKind: "buffer",
@@ -825,13 +1138,27 @@ export class WebAudioTransport {
     }
   }
 
+  /** Drops the routed element's source once a decoded buffer plays in its place; it stays silent until a stop. */
+  releaseRouted(el: HTMLMediaElement): void {
+    const routed = this._activeSources.find((s) => s.el === el && s.sourceKind === "media-element");
+    if (!routed) return;
+    this._activeSources.splice(this._activeSources.indexOf(routed), 1);
+    this.dispose(routed, false);
+    this._handedOver.add(el);
+  }
+
+  /** A decoded buffer plays what an element carried: it cannot hold pitch through a speed change. */
+  hasHandedOverSources(): boolean {
+    return this._activeSources.some((s) => isBufferSource(s) && this._handedOver.has(s.el));
+  }
+
   /**
    * Rebases the composition-time reference frame before swapping rate so
    * `getTime()` stays continuous across the change. Sources scheduled to
    * start in the future keep their original wallclock start time — callers
    * that need rate-correct future starts should `stopAll()` and reschedule.
    *
-   * Each source's FX automation is re-aimed too. Lanes are committed to
+   * Each decoded source's FX automation is re-aimed too. Lanes are committed to
    * absolute context times when the source is scheduled, so bumping only
    * `playbackRate` left every automated parameter running its original plan
    * over audio moving at a different speed. The `stopAll()`+reschedule recovery
@@ -847,12 +1174,18 @@ export class WebAudioTransport {
       this._rateAnchorCtx = this._ctx.currentTime;
     }
     this._rate = safeRate;
+    // A routed element is not touched: its rate change re-aims its own lane and fades (`followElement`).
     for (const source of this._activeSources) {
+      if (!isBufferSource(source)) continue;
       try {
-        if (isBufferSource(source)) {
-          source.sourceNode.playbackRate.value = safeRate * source.mediaPlaybackRate;
-        }
+        source.sourceNode.playbackRate.value = safeRate * source.mediaPlaybackRate;
         source.fx?.setRate(safeRate);
+        if (this._ctx && !this._paused)
+          source.fades?.rebook({
+            scheduledAt: this._ctx.currentTime,
+            elapsed: this.getTime() - source.compositionStart,
+            rate: safeRate,
+          });
       } catch (err) {
         swallow("webAudioTransport.setRate", err);
       }
@@ -883,28 +1216,62 @@ export class WebAudioTransport {
   }
 
   stopAll(): void {
-    for (const source of this._activeSources) {
-      try {
-        if (isBufferSource(source)) source.sourceNode.stop();
-        source.sourceNode.disconnect();
-        source.fx?.dispose();
-        source.clipGainNode.disconnect();
-        source.laneNode.disconnect();
-        source.gainNode.disconnect();
-      } catch {
-        // already stopped
-      }
-      if (isBufferSource(source)) source.el.muted = source.priorMuted;
-      else {
-        source.el.volume = source.priorVolume;
-        // Captured, it has no native output; outside a play it sounds through the destination.
-        if (this._ctx) source.sourceNode.connect(this._ctx.destination);
-      }
-    }
+    for (const source of this._activeSources) this.dispose(source);
     this._activeSources = [];
+    this.reconnectHandedOver();
     this._paused = true;
     this._playGeneration += 1;
     this.rest();
+  }
+
+  private reconnectHandedOver(): void {
+    for (const el of this._handedOver) {
+      try {
+        const node = this._mediaElementSources.get(el);
+        if (this._ctx && node) {
+          node.connect(this._ctx.destination);
+          this._captureOut.set(el, "direct");
+        }
+      } catch (err) {
+        swallow("webAudioTransport.reconnectHandedOver", err);
+      }
+    }
+    this._handedOver.clear();
+  }
+
+  /** Stops what plays from media gone from the page, without sending it to the destination as a stop does. */
+  releaseDetached(): void {
+    this._activeSources = this._activeSources.filter((source) => {
+      if (source.el.isConnected) return true;
+      this.dispose(source, false);
+      return false;
+    });
+  }
+
+  private dispose(source: ScheduledSource, keepsSounding = true): void {
+    source.unfollow?.();
+    try {
+      if (isBufferSource(source)) source.sourceNode.stop();
+      source.sourceNode.disconnect();
+      source.fx?.dispose();
+      source.fades?.node.disconnect();
+      source.dipNode?.disconnect();
+      source.clipGainNode.disconnect();
+      source.laneNode.disconnect();
+      source.gainNode.disconnect();
+    } catch {
+      // already stopped
+    }
+    if (isBufferSource(source)) source.el.muted = source.priorMuted;
+    else {
+      setRuntimeVolume(source.el, source.priorVolume);
+      this._captureOut.set(source.el, "none");
+      // Captured, it has no native output; outside a play it sounds through the destination.
+      if (this._ctx && keepsSounding) {
+        source.sourceNode.connect(this._ctx.destination);
+        this._captureOut.set(source.el, "direct");
+      }
+    }
   }
 
   setVolume(volume: number): void {
@@ -923,13 +1290,17 @@ export class WebAudioTransport {
    * divergence this ceiling exists to close. Automation lanes hid it, because
    * they schedule ramps onto the param directly and never pass through here.
    */
-  setElementVolume(el: HTMLMediaElement, volume: number, clipGain = 1): void {
-    const safeVolume = clampAudioGain(volume);
+  setElementVolume(
+    el: HTMLMediaElement,
+    volume: number,
+    clipGain = 1,
+    unfadedVolume = volume,
+  ): void {
     for (const source of this._activeSources) {
       if (source.el !== el) continue;
       try {
-        if (source.sourceKind === "media-element") source.el.volume = 1;
-        source.gainNode.gain.value = safeVolume;
+        if (source.sourceKind === "media-element") setRuntimeVolume(source.el, 1);
+        source.gainNode.gain.value = clampAudioGain(source.fades ? unfadedVolume : volume);
         source.clipGainNode.gain.value = clampAudioGain(clipGain);
       } catch (err) {
         swallow("webAudioTransport.setElementVolume", err);
@@ -962,7 +1333,22 @@ export class WebAudioTransport {
     return !this._paused && this._activeSources.some((source) => source.el === el);
   }
 
+  /** The graph this element's sound depends on, whether anything carries it to the output, and whether a decoded
+   *  buffer plays it in the element's place. */
+  graphFor(
+    el: HTMLMediaElement,
+  ): { context: AudioContext; routed: boolean; buffered: boolean } | null {
+    if (!this._ctx) return null;
+    if (this.ownsElement(el)) return { context: this._ctx, routed: true, buffered: true };
+    const out = this._captureOut.get(el);
+    return out === undefined
+      ? null
+      : { context: this._ctx, routed: out !== "none", buffered: false };
+  }
+
   destroy(): void {
+    this._fetches.abort();
+    this._fetches = new AbortController();
     this.stopAll();
     this.stopMetering();
     for (const group of this._groups.values()) group.dispose();
@@ -972,9 +1358,10 @@ export class WebAudioTransport {
     this._bufferCache.clear();
     this._failedSrcs.clear();
     this._mediaElementSources = new WeakMap();
+    this._captureOut = new WeakMap();
     this._playingCaptured.clear();
     this._suspendPending = false;
-    if (this._restTimer !== null) clearTimeout(this._restTimer);
+    if (this._restTimer !== null) wallClearTimeout(this._restTimer);
     this._restTimer = null;
     if (this._ctx) {
       try {

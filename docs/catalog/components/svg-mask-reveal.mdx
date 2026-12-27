@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>SVG Mask Reveal</h1>
+  <p>A soft token-colored sweep reveals media only through an editable SVG wordmark mask.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-svg-mask-reveal&amp;prompt=Make%20a%20video%20with%20the%20SVG%20Mask%20Reveal%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/components/svg-mask-reveal.json"
   compositionId="svg-mask-reveal"
   compositionSrc="compositions/components/svg-mask-reveal.html"
   title="SVG Mask Reveal"
-  description="A soft token-colored sweep reveals media only through an editable SVG wordmark mask."
   variables={[{"id":"text","type":"string","role":"content","label":"Wordmark","description":"Text used as the SVG mask window.","default":"REVEAL","maxLength":16},{"id":"revealProgress","type":"number","role":"content","label":"Reveal progress","description":"Final revealed width of the wordmark.","default":100,"min":0,"max":100,"step":1,"unit":"%"},{"id":"featherPx","type":"number","role":"style","label":"Edge feather","description":"Softness of the traveling reveal edge.","default":24,"min":0,"max":120,"step":1,"unit":"px"}]}
   meta={{"category":"Effects","badge":"Stable","codeLines":316}}
   attribution={{"path":"registry/components/svg-mask-reveal","tags":["effect","svg","mask","wordmark","reveal","exhibit"]}}
@@ -105,9 +113,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             container-type: size;
             isolation: isolate;
             overflow: hidden;
-            background: var(--bg);
-            color: var(--fg);
-            font-family: var(--font-body);
+            background: var(--bg, #101d31);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
           }
 
           .smr-clip,
@@ -134,20 +142,20 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           }
 
           .smr-media-start {
-            stop-color: var(--brand);
+            stop-color: var(--brand, #ff7a33);
           }
 
           .smr-media-middle {
-            stop-color: var(--accent);
+            stop-color: var(--accent, #22d3ee);
           }
 
           .smr-media-end {
-            stop-color: var(--fg);
+            stop-color: var(--fg, #f8fafc);
           }
 
           .smr-mask-text {
-            fill: var(--fg);
-            font-family: var(--font-display);
+            fill: var(--fg, #f8fafc);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
             font-size: 240px;
             font-weight: 850;
             letter-spacing: 0.02em;
@@ -160,9 +168,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
           .smr-outline {
             fill: none;
-            stroke: var(--border);
+            stroke: var(--border, rgba(248, 250, 252, 0.22));
             stroke-width: 2;
-            font-family: var(--font-display);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
             font-size: 240px;
             font-weight: 850;
             letter-spacing: 0.02em;
@@ -351,7 +359,9 @@ That writes one file: `compositions/components/svg-mask-reveal.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Paste it into your composition
 
@@ -389,9 +399,7 @@ Tagged `effect` `svg` `mask` `wordmark` `reveal` `exhibit`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

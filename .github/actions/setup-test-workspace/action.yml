@@ -1,0 +1,132 @@
+name: Set up the test workspace
+description: Bun, Node, FFmpeg, Chrome, dependencies and the package builds the Linux test jobs need.
+inputs:
+  chrome:
+    description: Install Chrome (path in the chrome-path output).
+    default: "false"
+  engine:
+    description: Build @hyperframes/engine.
+    default: "false"
+  headless-shell:
+    description: Install chrome-headless-shell (path in the headless-shell-path output), the only build with BeginFrame.
+    default: "false"
+  headless-shell-version:
+    description: Pinned chrome-headless-shell version for BeginFrame test runs.
+    default: "158.0.8127.107"
+  pinned-headless-shell:
+    description: Install the engine's pinned chrome-headless-shell into Puppeteer's cache.
+    default: "false"
+  puppeteer-chrome:
+    description: Install Puppeteer's pinned Chrome into Puppeteer's cache.
+    default: "false"
+outputs:
+  chrome-path:
+    description: Path of the installed Chrome, when `chrome` is true.
+    value: ${{ steps.chrome.outputs.chrome-path }}
+  headless-shell-path:
+    description: Path of chrome-headless-shell, when `headless-shell` is true.
+    value: ${{ steps.shell.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 22
+    - name: Restore Bun cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-v2-${{ runner.os }}-
+          bun-${{ runner.os }}-
+    - uses: ./.github/actions/install-ffmpeg-linux
+    - uses: ./.github/actions/prepare-ffmpeg-bin
+    - id: chrome
+      if: inputs.chrome == 'true'
+      uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
+      with:
+        chrome-version: stable
+    - shell: bash
+      env:
+        PUPPETEER_SKIP_DOWNLOAD: "true"
+      run: bash scripts/ci/install-workspace-dependencies.sh
+    - id: shell-cache
+      if: inputs.headless-shell == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
+    - id: shell
+      if: inputs.headless-shell == 'true'
+      shell: bash
+      env:
+        SHELL_VERSION: ${{ inputs.headless-shell-version }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/headless-shell"
+        bin=""
+        if [ -d "$dir" ]; then
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
+        fi
+        if [ -z "$bin" ]; then
+          bunx @puppeteer/browsers@3.2.2 install "chrome-headless-shell@${SHELL_VERSION}" --path "$dir"
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
+        fi
+        test -n "$bin"
+        echo "path=$bin" >> "$GITHUB_OUTPUT"
+    - if: inputs.headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
+    - id: pinned-shell-cache
+      if: inputs.pinned-headless-shell == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer/chrome-headless-shell
+        key: puppeteer-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/engine/src/services/chromeHostCeiling.ts') }}
+    - if: inputs.pinned-headless-shell == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "$(find "$HOME/.cache/puppeteer/chrome-headless-shell" -type f -name chrome-headless-shell -print -quit 2>/dev/null || true)" ]; then
+          bash scripts/ci/install-pinned-headless-shell.sh
+        fi
+    - if: inputs.pinned-headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pinned-shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer/chrome-headless-shell
+        key: puppeteer-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/engine/src/services/chromeHostCeiling.ts') }}
+    - id: puppeteer-chrome-cache
+      if: inputs.puppeteer-chrome == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer/chrome
+        key: puppeteer-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/producer/package.json', 'bun.lock') }}
+    - if: inputs.puppeteer-chrome == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "$(find "$HOME/.cache/puppeteer/chrome" -type f -name chrome -print -quit 2>/dev/null || true)" ]; then
+          ./packages/producer/node_modules/.bin/puppeteer browsers install chrome
+        fi
+    - if: inputs.puppeteer-chrome == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.puppeteer-chrome-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer/chrome
+        key: puppeteer-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/producer/package.json', 'bun.lock') }}
+    - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
+      run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+    - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
+      run: bun run --cwd packages/core build
+    - if: inputs.engine == 'true'
+      shell: bash
+      env:
+        HF_SKIP_DTS: "1"
+      run: bun run --filter @hyperframes/engine build

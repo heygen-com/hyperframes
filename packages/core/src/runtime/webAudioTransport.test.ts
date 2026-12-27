@@ -1,7 +1,14 @@
-// fallow-ignore-file code-duplication complexity
-import { beforeEach, describe, it, expect, vi } from "vitest";
+// fallow-ignore-file complexity
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { MAX_AUDIO_GAIN } from "../audioGain.js";
+import { mediaElementTime } from "./mediaClock";
+import { reportMediaLoadFailure } from "./mediaLoadFailure";
 import { WebAudioTransport } from "./webAudioTransport";
+
+vi.mock("./mediaLoadFailure", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./mediaLoadFailure")>();
+  return { ...real, reportMediaLoadFailure: vi.fn(real.reportMediaLoadFailure) };
+});
 
 function createMockAudioContext(currentTime = 100) {
   const startFn = vi.fn();
@@ -70,6 +77,7 @@ const mockEl = {
   volume: 0.4,
   paused: true,
   addEventListener: () => {},
+  removeEventListener: () => {},
   getAttribute: (name: string) => (name === "data-playback-rate" ? "1" : null),
 } as unknown as HTMLMediaElement;
 
@@ -110,6 +118,119 @@ describe("WebAudioTransport author gain vs user volume", () => {
     transport.setVolume(99);
 
     expect(monitor.gain.value).toBe(1);
+  });
+});
+
+describe("WebAudioTransport graphFor", () => {
+  it("is null for an element never captured, and routed through the graph while one plays", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    expect(transport.graphFor(mockEl)).toBeNull();
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: true,
+      buffered: false,
+    });
+  });
+
+  it("stays routed straight to the output after a stop, a later refused resume included", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    mock.ctx.state = "suspended";
+    mock.ctx.resume = vi.fn(() => Promise.reject(new Error("refused")));
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(mock.mediaElementSourceNode.connect).toHaveBeenLastCalledWith(mock.ctx.destination);
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: true,
+      buffered: false,
+    });
+  });
+
+  it("is unrouted when a schedule fails after taking the element off its route", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    mock.ctx.createGain = vi.fn(() => {
+      throw new Error("no gain");
+    }) as never;
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: false,
+      buffered: false,
+    });
+  });
+
+  it("is unrouted when wiring fails after the element joined its first stage", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    let made = 0;
+    mock.ctx.createGain = vi.fn(() => {
+      made += 1;
+      if (made === 3) throw new Error("no lane");
+      return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    }) as never;
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(mock.mediaElementSourceNode.connect).toHaveBeenCalled();
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: false,
+      buffered: false,
+    });
+  });
+
+  it("says a decoded buffer plays an element it owns", () => {
+    const { transport, mock } = setupTransport(100);
+    const el = { muted: true } as HTMLMediaElement;
+    transport["_activeSources"] = [{ el, sourceKind: "buffer" }] as never;
+    transport["_paused"] = false;
+    expect(transport.graphFor(el)).toEqual({ context: mock.ctx, routed: true, buffered: true });
+  });
+
+  it("is unrouted once handed to a decoded buffer, until a stop wires it to the output", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.releaseRouted(mockEl);
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: false,
+      buffered: false,
+    });
+  });
+
+  it("keeps a handed-over element routed straight to the output after a stop and a refused resume", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.releaseRouted(mockEl);
+    transport.stopAll();
+    mock.ctx.state = "suspended";
+    mock.ctx.resume = vi.fn(() => Promise.reject(new Error("refused")));
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: true,
+      buffered: false,
+    });
+  });
+
+  it("keeps a captured element whose new source the graph cannot carry, unrouted", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    const el = document.createElement("audio");
+    el.setAttribute("src", "assets/song.mp3");
+    await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    el.setAttribute("src", "https://cdn.example.com/track.mp3");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(el)).toEqual({ context: mock.ctx, routed: false, buffered: false });
   });
 });
 
@@ -160,6 +281,66 @@ describe("WebAudioTransport", () => {
       expect(transport.routesElement(mockEl)).toBe(false);
     });
 
+    it("stops what plays from media gone from the page without sending it to the destination", async () => {
+      const { transport, mock, gen } = setupTransport(100);
+      const nodes: Array<{
+        connect: ReturnType<typeof vi.fn>;
+        disconnect: ReturnType<typeof vi.fn>;
+      }> = [];
+      mock.ctx.createMediaElementSource = vi.fn(() => {
+        nodes.push({ connect: vi.fn(), disconnect: vi.fn() });
+        return nodes.at(-1)!;
+      }) as never;
+      const media = () =>
+        ({ ...mockEl, isConnected: true }) as HTMLMediaElement & { isConnected: boolean };
+      const [gone, kept] = [media(), media()];
+      for (const el of [gone, kept])
+        await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, gen, 1);
+      for (const node of nodes) {
+        node.connect.mockClear();
+        node.disconnect.mockClear();
+      }
+      gone.isConnected = false;
+      transport.releaseDetached();
+
+      const touched = nodes.map((n) => [
+        n.disconnect.mock.calls.length > 0,
+        n.connect.mock.calls.length > 0,
+      ]);
+      expect(touched).toEqual([
+        [true, false],
+        [false, false],
+      ]);
+      expect([transport.routesElement(gone), transport.routesElement(kept)]).toEqual([false, true]);
+    });
+
+    it("keeps a routed element silent once a decoded buffer plays in its place", async () => {
+      const { transport, mock, gen } = setupTransport(100);
+      const node = { connect: vi.fn(), disconnect: vi.fn() };
+      mock.ctx.createMediaElementSource = vi.fn(() => node) as never;
+      await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+      node.connect.mockClear();
+      node.disconnect.mockClear();
+
+      transport.releaseRouted(mockEl);
+
+      expect(node.disconnect).toHaveBeenCalled();
+      expect(node.connect).not.toHaveBeenCalled();
+    });
+
+    it("sounds a handed-over element through the output again once playback stops", async () => {
+      const { transport, mock, gen } = setupTransport(100);
+      const node = { connect: vi.fn(), disconnect: vi.fn() };
+      mock.ctx.createMediaElementSource = vi.fn(() => node) as never;
+      await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+      transport.releaseRouted(mockEl);
+      node.connect.mockClear();
+
+      transport.stopAll();
+
+      expect(node.connect).toHaveBeenCalledWith(mock.ctx.destination);
+    });
+
     it("creates one MediaElementAudioSourceNode per element and context", async () => {
       const { transport, mock } = setupTransport(100);
 
@@ -172,17 +353,12 @@ describe("WebAudioTransport", () => {
       expect(mock.ctx.createMediaElementSource).toHaveBeenCalledTimes(1);
     });
 
-    it("re-aims FX automation on a global-rate change without resampling the native source", async () => {
+    it("does not resample the native source on a global-rate change", async () => {
       const { transport, mock, gen } = setupTransport(100);
       await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
-      const active = (transport as unknown as { _activeSources: { fx?: unknown }[] })
-        ._activeSources;
-      const setRate = vi.fn();
-      active[0]!.fx = { dispose: vi.fn(), setRate };
 
       transport.setRate(2);
 
-      expect(setRate).toHaveBeenCalledWith(2);
       expect(mock.ctx.createBufferSource).not.toHaveBeenCalled();
     });
 
@@ -483,6 +659,31 @@ describe("WebAudioTransport", () => {
       await transport.schedulePlayback(mockEl, mockBuffer, 10, 1.5, () => 2, 1, gen);
 
       expect(mock.startFn).toHaveBeenCalledWith(108, 1.5);
+    });
+
+    // fails without the fix: the buffer played a looped clip's source once, from past its end.
+    it("loops a looping element's buffer over [mediaStart, end], from the pass the playhead is in", async () => {
+      const { transport, mock, gen } = setupTransport(100);
+      const looping = { ...mockEl, loop: true, duration: 10 } as HTMLMediaElement;
+      const buffer = { duration: 10 } as AudioBuffer;
+
+      // 20 s into a clip whose source loops 2..10 s: two passes and 4 s in, so 6 s into the file.
+      await transport.schedulePlayback(looping, buffer, 0, 2, () => 20, 1, gen, 1, 30);
+
+      expect(mock.sourceNode).toMatchObject({ loop: true, loopStart: 2, loopEnd: 10 });
+      expect(mock.startFn).toHaveBeenCalledWith(0, 6, 10);
+    });
+
+    it("loops at the element's length, which media sync wraps at, when the decoded buffer runs longer", async () => {
+      const { transport, mock, gen } = setupTransport(100);
+      const looping = { ...mockEl, loop: true, duration: 9.5 } as HTMLMediaElement;
+      const buffer = { duration: 10 } as AudioBuffer;
+
+      // Passes of 7.5 s (2..9.5): 20 s in is two passes and 5 s, so 7 s into the file.
+      await transport.schedulePlayback(looping, buffer, 0, 2, () => 20, 1, gen, 1, 30);
+
+      expect(mock.sourceNode).toMatchObject({ loop: true, loopStart: 2, loopEnd: 9.5 });
+      expect(mock.startFn).toHaveBeenCalledWith(0, 7, 10);
     });
 
     it("starts clips at exact composition start time immediately", async () => {
@@ -859,8 +1060,8 @@ describe("WebAudioTransport", () => {
       return { ctx, gainNodes, analysers, masterGain, monitorGain, mediaElementSource };
     }
 
-    function setupGroupTransport(currentTime = 100) {
-      const transport = new WebAudioTransport();
+    function setupGroupTransport(currentTime = 100, opts?: { busDocument?: Document | null }) {
+      const transport = new WebAudioTransport(opts);
       const mock = createGroupMockAudioContext(currentTime);
       (transport as unknown as { _ctx: unknown })._ctx = mock.ctx;
       (transport as unknown as { _masterGain: unknown })._masterGain = mock.masterGain;
@@ -959,6 +1160,7 @@ describe("WebAudioTransport", () => {
       const settle = () => new Promise((r) => setTimeout(r, 0));
 
       // An unbounded media-element clip: the runtime does not stopAll and reschedule it on a rate change.
+      // Its gains in creation order: element gain, seek dip, lane, clip gain (then fades, when it has them).
       async function playBed(automation?: string, volume?: string) {
         const setup = setupGroupTransport();
         const el = groupedAudioEl("bed");
@@ -966,7 +1168,7 @@ describe("WebAudioTransport", () => {
         if (volume) el.setAttribute("data-volume", volume);
         await setup.transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, setup.gen);
         expect(setup.transport.hasBoundedActiveSources()).toBe(false);
-        return { ...setup, el, laneGain: setup.mock.gainNodes[1]! };
+        return { ...setup, el, laneGain: setup.mock.gainNodes[2]! };
       }
 
       // Gain 2 times a 0 -> 3 ramp crosses the ceiling at 6.635 s; the product holds there after.
@@ -981,7 +1183,7 @@ describe("WebAudioTransport", () => {
         transport.setElementVolume(el, 1, 2);
         const booked = (laneGain.gain as unknown as { setValueAtTime: ReturnType<typeof vi.fn> })
           .setValueAtTime.mock.calls;
-        expect(mock.gainNodes[2]!.gain.value * booked[0]![0]).toBeCloseTo(MAX_AUDIO_GAIN, 9);
+        expect(mock.gainNodes[3]!.gain.value * booked[0]![0]).toBeCloseTo(MAX_AUDIO_GAIN, 9);
       });
 
       it("holds a clip's gain times its lane under the ceiling, with data-volume played ahead", async () => {
@@ -1016,7 +1218,7 @@ describe("WebAudioTransport", () => {
         const booked = (laneGain.gain as unknown as { setValueAtTime: ReturnType<typeof vi.fn> })
           .setValueAtTime.mock.calls;
         expect(booked.at(-1)).toEqual([1, 100]);
-        expect(mock.gainNodes[2]!.gain.value * booked.at(-1)![0]).toBe(2);
+        expect(mock.gainNodes[3]!.gain.value * booked.at(-1)![0]).toBe(2);
       });
 
       it("restores the static group gain after its playing volume lane is removed", async () => {
@@ -1047,12 +1249,18 @@ describe("WebAudioTransport", () => {
         ]);
       });
 
-      it("re-aims a clip's lane at a new rate", async () => {
-        const { transport, laneGain } = await playBed(FADE);
+      it("re-aims a clip's lane at a new rate when its element takes it, not before", async () => {
+        const { transport, el, laneGain } = await playBed(FADE);
         expect(rampsAfter(laneGain, 0)).toContainEqual([1, 103]);
         const before = param(laneGain).linearRampToValueAtTime.mock.calls.length;
 
         transport.setRate(2);
+        expect(rampsAfter(laneGain, before)).toEqual([]);
+        Object.defineProperties(el, {
+          paused: { value: false, configurable: true },
+          playbackRate: { value: 2, configurable: true },
+        });
+        el.dispatchEvent(new Event("ratechange"));
 
         expect(rampsAfter(laneGain, before)).toContainEqual([1, 101.5]);
       });
@@ -1117,6 +1325,149 @@ describe("WebAudioTransport", () => {
         );
         await settle();
         expect(rampsAfter(fader, before)).toContainEqual([0.25, 102]);
+      });
+
+      describe("a routed clip's lane and fades follow its element", () => {
+        // Routed at context 100, 0.1 s before its window opens at timeline 4 and source 8.
+        async function routeTake(extra: Record<string, string> = {}) {
+          const setup = setupGroupTransport();
+          const el = groupedAudioEl("take");
+          el.setAttribute("data-automation", FADE);
+          for (const [name, value] of Object.entries(extra)) el.setAttribute(name, value);
+          await setup.transport.scheduleMediaElementPlayback(el, 4, 8, 3.9, 1, setup.gen, 1, 2);
+          const [laneGain, fadeGain] = [setup.mock.gainNodes[2]!, setup.mock.gainNodes[4]];
+          const at = (ctxTime: number, currentTime: number, playbackRate = 1, paused = false) => {
+            setup.mock.ctx.currentTime = ctxTime;
+            Object.defineProperties(el, {
+              currentTime: { value: currentTime, configurable: true },
+              playbackRate: { value: playbackRate, configurable: true },
+              paused: { value: paused, configurable: true },
+            });
+          };
+          return { ...setup, el, laneGain, fadeGain, at };
+        }
+        const peakAfter = (node: { gain: unknown }, from: number) =>
+          rampsAfter(node, from).find(([value]) => value === 1)?.[1];
+
+        it("books the lane where the element starts sounding, not where the clock put it", async () => {
+          const { el, laneGain, at } = await routeTake();
+          expect(peakAfter(laneGain, 0)).toBeCloseTo(103.1, 9);
+
+          const before = param(laneGain).linearRampToValueAtTime.mock.calls.length;
+          at(100.155, 8);
+          el.dispatchEvent(new Event("playing"));
+
+          expect(peakAfter(laneGain, before)).toBeCloseTo(103.155, 9);
+        });
+
+        it("re-books the fades from the element too", async () => {
+          const { el, fadeGain, at } = await routeTake({ "data-fade-out": "0.03" });
+          expect(rampsAfter(fadeGain!, 0).at(-1)).toEqual([0, expect.closeTo(102.1, 9)]);
+
+          const before = param(fadeGain!).linearRampToValueAtTime.mock.calls.length;
+          at(100.155, 8);
+          el.dispatchEvent(new Event("playing"));
+
+          expect(rampsAfter(fadeGain!, before).at(-1)).toEqual([0, expect.closeTo(102.155, 9)]);
+        });
+
+        it("re-books the lane after the element is seeked and when its rate is steered", async () => {
+          const { el, laneGain, at } = await routeTake();
+          let before = param(laneGain).linearRampToValueAtTime.mock.calls.length;
+          at(100.2, 8.2);
+          el.dispatchEvent(new Event("seeked"));
+          expect(peakAfter(laneGain, before)).toBeCloseTo(103, 9);
+
+          before = param(laneGain).linearRampToValueAtTime.mock.calls.length;
+          at(100.3, 8.3, 1.03);
+          el.dispatchEvent(new Event("ratechange"));
+          expect(peakAfter(laneGain, before)).toBeCloseTo(100.3 + 2.7 / 1.03, 9);
+        });
+
+        it("books a looping element's lane on the pass the transport is in", async () => {
+          const { el, laneGain, at } = await routeTake();
+          Object.defineProperties(el, {
+            loop: { value: true, configurable: true },
+            duration: { value: 10, configurable: true },
+          });
+          const before = param(laneGain).linearRampToValueAtTime.mock.calls.length;
+          at(102.2, 8.1);
+          el.dispatchEvent(new Event("playing"));
+
+          expect(peakAfter(laneGain, before)).toBeCloseTo(103.1, 9);
+        });
+
+        it("leaves the lane alone while the element is paused and once the clip is stopped", async () => {
+          const { transport, el, laneGain, fadeGain, at } = await routeTake({
+            "data-fade-out": "0.03",
+          });
+          const booked = () =>
+            [laneGain, fadeGain!].map(
+              (node) => param(node).linearRampToValueAtTime.mock.calls.length,
+            );
+          const before = booked();
+          at(100.2, 8, 1, true);
+          el.dispatchEvent(new Event("seeked"));
+          transport.stopAll();
+          at(100.3, 8.1);
+          el.dispatchEvent(new Event("playing"));
+
+          expect(booked()).toEqual(before);
+        });
+
+        describe("a seek while it sounds", () => {
+          beforeEach(() => vi.useFakeTimers());
+          afterEach(() => vi.useRealTimers());
+          type Dip = Record<"linearRampToValueAtTime", ReturnType<typeof vi.fn>>;
+          const dipRamps = (node: { gain: unknown }) =>
+            (node.gain as Dip).linearRampToValueAtTime.mock.calls;
+
+          it("dips, seeks once the dip is down, and comes back up when the element lands", async () => {
+            const { transport, el, mock, at } = await routeTake();
+            const dip = mock.gainNodes[1]!;
+            at(100.5, 8.35);
+            const seek = vi.fn();
+            Object.defineProperty(el, "currentTime", {
+              get: () => 8.35,
+              set: seek,
+              configurable: true,
+            });
+
+            expect(transport.seekUnderDip(el, 8.5)).toBe(true);
+            expect(dipRamps(dip)).toEqual([[0, expect.closeTo(100.515, 9)]]);
+            expect(transport.seekUnderDip(el, 8.51)).toBe(true);
+            vi.advanceTimersByTime(14);
+            expect(seek).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(1);
+            expect(seek).toHaveBeenCalledExactlyOnceWith(mediaElementTime(8.5 + 0.015));
+
+            mock.ctx.currentTime = 100.54;
+            el.dispatchEvent(new Event("seeked"));
+            expect(dipRamps(dip).at(-1)).toEqual([1, expect.closeTo(100.555, 9)]);
+            el.dispatchEvent(new Event("seeked"));
+            expect(dipRamps(dip)).toHaveLength(2);
+          });
+
+          it("leaves the element alone when the clip is stopped during the dip", async () => {
+            const { transport, el, at } = await routeTake();
+            at(100.5, 8.35);
+            const seek = vi.fn();
+            Object.defineProperty(el, "currentTime", {
+              get: () => 8.35,
+              set: seek,
+              configurable: true,
+            });
+            transport.seekUnderDip(el, 8.5);
+            transport.stopAll();
+            vi.advanceTimersByTime(15);
+            expect(seek).not.toHaveBeenCalled();
+          });
+
+          it("has no dip for an element it does not route", () => {
+            const { transport } = setupGroupTransport();
+            expect(transport.seekUnderDip(groupedAudioEl("loose"), 1)).toBe(false);
+          });
+        });
       });
     });
 
@@ -1186,7 +1537,7 @@ describe("WebAudioTransport", () => {
 
       transport.setElementVolume(el, 0.8, 0.5);
 
-      const [gain, , clipGain] = mock.gainNodes;
+      const [gain, , , clipGain] = mock.gainNodes;
       expect(clipGain!.gain.value).toBe(0.5);
       expect(gain!.gain.value).toBe(0.8);
     });
@@ -1197,10 +1548,14 @@ describe("WebAudioTransport", () => {
 
       await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, gen, 1);
 
-      expect(mock.gainNodes).toHaveLength(3);
-      expect(mock.gainNodes[0]!.connect).toHaveBeenCalledWith(mock.masterGain);
-      expect(mock.gainNodes[1]!.connect).toHaveBeenCalledWith(mock.gainNodes[0]);
-      expect(mock.gainNodes[2]!.connect).toHaveBeenCalledWith(mock.gainNodes[1]);
+      // Element gain to master, seek dip, lane into the element gain, clip gain into the lane.
+      const [gain, dip, lane, clipGain] = mock.gainNodes;
+      expect(mock.gainNodes).toHaveLength(4);
+      expect(gain!.connect).toHaveBeenCalledWith(mock.masterGain);
+      expect(lane!.connect).toHaveBeenCalledWith(gain);
+      expect(clipGain!.connect).toHaveBeenCalledWith(lane);
+      expect(mock.mediaElementSource.connect).toHaveBeenCalledWith(dip);
+      expect(dip!.connect).toHaveBeenCalledWith(clipGain);
     });
 
     it("two members of the same group land on ONE shared group gain, not master directly", async () => {
@@ -1384,6 +1739,30 @@ describe("WebAudioTransport", () => {
         // Wired into the chain's input, not straight to the bus output.
         expect(masterGain.connect).toHaveBeenCalledTimes(1);
         expect(masterGain.connect).not.toHaveBeenCalledWith(busOut);
+      });
+
+      // fails without the fix: the transport built its own context, which Safari keeps silent outside a tap.
+      it("plays on the context it is handed instead of making one", () => {
+        const made = vi.fn();
+        vi.stubGlobal("AudioContext", made);
+        const { ctx } = createMockAudioContext();
+        const transport = new WebAudioTransport({ context: ctx as unknown as AudioContext });
+
+        expect(transport.open()).toBe(true);
+
+        expect(transport.context).toBe(ctx);
+        expect(made).not.toHaveBeenCalled();
+        vi.unstubAllGlobals();
+      });
+
+      it("reads no master chain from the page when it is given no bus document", async () => {
+        document.body.innerHTML = `<div id="root" data-composition-id="main" data-fx-chain='${GAIN_CHAIN}'></div>`;
+        const setup = setupGroupTransport(100, { busDocument: null });
+        const busOut = withBusOut(setup);
+
+        await scheduleGrouped(setup.transport, setup.gen, "a");
+
+        expect(setup.mock.masterGain.disconnect).not.toHaveBeenCalledWith(busOut);
       });
 
       it("feeds grouped members through the same master bus", async () => {
@@ -1583,6 +1962,57 @@ describe("WebAudioTransport", () => {
     });
   });
 
+  describe("decode budget", () => {
+    const audio = (src: string, duration: number) =>
+      ({
+        tagName: "AUDIO",
+        getAttribute: (name: string) => (name === "src" ? src : null),
+        currentSrc: "",
+        duration,
+      }) as unknown as HTMLMediaElement;
+    const transport = () => {
+      const t = new WebAudioTransport();
+      (t as unknown as { _ctx: unknown })._ctx = { sampleRate: 48000, decodeAudioData: vi.fn() };
+      return t;
+    };
+
+    it("takes a ten minute source and refuses a one hour one", () => {
+      const t = transport();
+      expect(t.fitsDecodeBudget(audio("a.mp4", 600))).toBe(true);
+      expect(t.fitsDecodeBudget(audio("b.mp4", 3600))).toBe(false);
+    });
+
+    it("counts a source that is decoding against the next one", async () => {
+      const t = transport();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise(() => {})),
+      );
+      void t.decodeAudioElement(audio("a.mp4", 600));
+      expect(t.fitsDecodeBudget(audio("a.mp4", 600))).toBe(true);
+      expect(t.fitsDecodeBudget(audio("b.mp4", 100))).toBe(false);
+      expect(t.fitsDecodeBudget(audio("c.mp4", 10))).toBe(true);
+      // The decode is still in flight: unstubbed, it would reach the real network after this test.
+      t.destroy();
+      vi.unstubAllGlobals();
+    });
+
+    it("leaves a clip that has not loaded to its source", () => {
+      expect(transport().fitsDecodeBudget(audio("a.mp4", Number.NaN))).toBe(false);
+    });
+
+    it("never fetches an hour-long source, too long to decode in the page, on a path that skips the budget", async () => {
+      vi.stubGlobal("mediaHeaderSeconds", () => 3600);
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const t = transport();
+      await expect(t.decodeAudioElement(audio("long.mp4", Number.NaN))).resolves.toBeNull();
+      await expect(t.decodeAudioElement(audio("hour.mp4", 3600))).resolves.toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    });
+  });
+
   describe("decodeAudioElement retry policy (late-asset self-heal)", () => {
     function transportWithDecode(decodeImpl: () => Promise<AudioBuffer>) {
       const transport = new WebAudioTransport();
@@ -1592,11 +2022,82 @@ describe("WebAudioTransport", () => {
     }
     const el = (src: string) =>
       ({
+        tagName: "AUDIO",
         getAttribute: (name: string) => (name === "src" ? src : null),
         currentSrc: "",
       }) as unknown as HTMLMediaElement;
     const failedSrcs = (t: WebAudioTransport) =>
       (t as unknown as { _failedSrcs: Set<string> })._failedSrcs;
+    // Keys are resolved against the document, so one asset has one key however it is written.
+    const key = (src: string) => new URL(src, document.baseURI).href;
+
+    // fails without the fix: a fetch that settled after destroy() reported a load failure for a torn-down
+    // player; in this file's runs that report reached `window` after the test environment was gone.
+    it("makes no request for a decode started just before destroy()", async () => {
+      const transport = transportWithDecode(async () => ({}) as AudioBuffer);
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(8),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      const decoded = transport.decodeAudioElement(el("early.wav"));
+      transport.destroy();
+      expect(await decoded).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    });
+
+    it("reports nothing for a decode fetch that settles after destroy()", async () => {
+      const transport = transportWithDecode(async () => ({}) as AudioBuffer);
+      let fail = (_reason: unknown) => {};
+      let fetched = () => {};
+      const started = new Promise<void>((resolve) => (fetched = resolve));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_src: string, init: RequestInit) =>
+            new Promise((_, reject) => {
+              fail = reject;
+              init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+              fetched();
+            }),
+        ),
+      );
+      vi.mocked(reportMediaLoadFailure).mockClear();
+      const decoded = transport.decodeAudioElement(el("late.wav"));
+      await started;
+      transport.destroy();
+      fail(new TypeError("fetch failed"));
+      expect(await decoded).toBeNull();
+      expect(reportMediaLoadFailure).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    });
+
+    it("reports and keeps nothing for a decode that settles after destroy()", async () => {
+      let fail = (_reason: unknown) => {};
+      let decoding = () => {};
+      const started = new Promise<void>((resolve) => (decoding = resolve));
+      const transport = transportWithDecode(
+        () =>
+          new Promise<AudioBuffer>((_, reject) => {
+            fail = reject;
+            decoding();
+          }),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })),
+      );
+      vi.mocked(reportMediaLoadFailure).mockClear();
+      const decoded = transport.decodeAudioElement(el("late.wav"));
+      await started;
+      transport.destroy();
+      fail(new DOMException("The context was closed", "InvalidStateError"));
+      expect(await decoded).toBeNull();
+      expect(reportMediaLoadFailure).not.toHaveBeenCalled();
+      expect(failedSrcs(transport).size).toBe(0);
+      vi.unstubAllGlobals();
+    });
 
     it("does NOT blacklist a transient fetch failure — a later play retries and succeeds", async () => {
       const transport = transportWithDecode(async () => ({}) as AudioBuffer);
@@ -1608,11 +2109,52 @@ describe("WebAudioTransport", () => {
 
       const first = await transport.decodeAudioElement(el("tts.wav"));
       expect(first).toBeNull();
-      expect(failedSrcs(transport).has("tts.wav")).toBe(false); // not permanently silenced
+      expect(failedSrcs(transport).has(key("tts.wav"))).toBe(false); // not permanently silenced
 
       const second = await transport.decodeAudioElement(el("tts.wav"));
       expect(second).not.toBeNull(); // self-heals once the asset is available
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      vi.unstubAllGlobals();
+    });
+
+    // fails without the fix: a player decoding a sealed film's files could not keep its fetches on the host.
+    it("sends every decode fetch with the request options it was made with, over no-store", async () => {
+      const transport = new WebAudioTransport({
+        fetchInit: { method: "GET", credentials: "same-origin", redirect: "error" },
+      });
+      (transport as unknown as { _ctx: unknown })._ctx = {
+        state: "running",
+        decodeAudioData: vi.fn(async () => ({}) as AudioBuffer),
+      };
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(8),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      await transport.decodeAudioElement(el("bed.m4a"));
+      expect(fetchMock).toHaveBeenCalledWith(key("bed.m4a"), {
+        cache: "no-store",
+        method: "GET",
+        credentials: "same-origin",
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+      });
+      vi.unstubAllGlobals();
+    });
+
+    it("decodes a file once for clips that open at different in-points of it", async () => {
+      const transport = transportWithDecode(async () => ({}) as AudioBuffer);
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(8),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      await Promise.all([
+        transport.decodeAudioElement(el("take.wav#t=10")),
+        transport.decodeAudioElement(el("take.wav#t=90")),
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]![0]).toBe(key("take.wav"));
       vi.unstubAllGlobals();
     });
 
@@ -1627,12 +2169,204 @@ describe("WebAudioTransport", () => {
 
       const first = await transport.decodeAudioElement(el("corrupt.wav"));
       expect(first).toBeNull();
-      expect(failedSrcs(transport).has("corrupt.wav")).toBe(true); // bad data is permanent
+      expect(failedSrcs(transport).has(key("corrupt.wav"))).toBe(true); // bad data is permanent
 
       const second = await transport.decodeAudioElement(el("corrupt.wav"));
       expect(second).toBeNull();
       expect(fetchMock).toHaveBeenCalledTimes(1); // short-circuited, no re-fetch
       vi.unstubAllGlobals();
     });
+
+    it("hands a clip that decodes short to its element, and keeps one short only by its priming", async () => {
+      // Measured in Chromium 156 and WebKit 27.2: a 4 s AAC file whose mdhd timescale says 44.1 kHz over a
+      // 48 kHz stream decodes to 3.669 s; Apple's HE-AAC of the same tone decodes to 4.0 s under a 4.133 s element.
+      const withDuration = (src: string, duration: number) =>
+        Object.assign(el(src), { duration }) as HTMLMediaElement;
+      const transport = transportWithDecode(async () => ({ duration: 3.669 }) as AudioBuffer);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+      vi.stubGlobal("fetch", fetchMock);
+      expect(await transport.decodeAudioElement(withDuration("vo.m4a", 4))).toBeNull();
+      expect(failedSrcs(transport).has(key("vo.m4a"))).toBe(true);
+
+      const primed = transportWithDecode(async () => ({ duration: 4 }) as AudioBuffer);
+      expect(await primed.decodeAudioElement(withDuration("he.m4a", 4.133))).not.toBeNull();
+      expect(await primed.decodeAudioElement(withDuration("rec.webm", Infinity))).not.toBeNull();
+      vi.unstubAllGlobals();
+    });
+
+    it("fetches and decodes a source once when a play and a seek both ask before it decodes", async () => {
+      const decoded = {} as AudioBuffer;
+      const transport = transportWithDecode(async () => decoded);
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(8),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const both = await Promise.all([
+        transport.decodeAudioElement(el("sfx.wav")),
+        transport.decodeAudioElement(el("sfx.wav")),
+      ]);
+      expect(both).toEqual([decoded, decoded]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps a listed clip's decoded audio while its load is between resources", async () => {
+      // An in-place sub-composition reload resets the root voiceover's resource selection, so
+      // `currentSrc` reads empty and the relative attribute behind it keyed a second cache slot:
+      // the release pass then dropped the buffer of a clip it was handed as live.
+      const transport = transportWithDecode(async () => ({}) as AudioBuffer);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+      vi.stubGlobal("fetch", fetchMock);
+      const vo = document.createElement("audio");
+      vo.setAttribute("src", "vo.mp3");
+      let currentSrc = new URL("vo.mp3", document.baseURI).href;
+      Object.defineProperty(vo, "currentSrc", { configurable: true, get: () => currentSrc });
+
+      expect(await transport.decodeAudioElement(vo)).not.toBeNull();
+      currentSrc = "";
+      transport.releaseDecodedExcept([vo]);
+      currentSrc = new URL("vo.mp3", document.baseURI).href;
+
+      expect(await transport.decodeAudioElement(vo)).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1); // the buffer it was told to keep is still there
+      vi.unstubAllGlobals();
+    });
+
+    it("keys a clip whose src cannot be read as a URL without throwing", () => {
+      const transport = transportWithDecode(async () => ({}) as AudioBuffer);
+      const bad = document.createElement("audio");
+      bad.setAttribute("src", "http://localhost:PORT/vo.mp3");
+
+      expect(() => transport.releaseDecodedExcept([bad])).not.toThrow();
+    });
+  });
+});
+
+describe("WebAudioTransport clip fades on the audio clock", () => {
+  type Param = {
+    value: number;
+    setValueAtTime: ReturnType<typeof vi.fn>;
+    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+    cancelScheduledValues: ReturnType<typeof vi.fn>;
+  };
+  const param = (): Param => ({
+    value: 1,
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
+  });
+  /** A context whose gains record their automation; the element gain is the first one made. */
+  function setup(currentTime = 100) {
+    const { transport, mock, gen } = setupTransport(currentTime);
+    const gains: {
+      gain: Param;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    mock.ctx.createGain = vi.fn(() => {
+      const node = { gain: param(), connect: vi.fn(), disconnect: vi.fn() };
+      gains.push(node);
+      return node;
+    }) as never;
+    const booked = () => gains.find((g) => g.gain.setValueAtTime.mock.calls.length > 0)?.gain;
+    return { transport, mock, gen, gains, booked };
+  }
+  const faded = (fadeIn = "0.02", fadeOut = "0.02") =>
+    ({
+      muted: false,
+      volume: 1,
+      paused: true,
+      addEventListener: () => {},
+      getAttribute: (name: string) =>
+        ({ "data-playback-rate": "1", "data-fade-in": fadeIn, "data-fade-out": fadeOut })[name] ??
+        null,
+    }) as unknown as HTMLMediaElement;
+
+  it("a decoded clip ramps in over its fade-in from its start and out to silence at its end", async () => {
+    const { transport, gen, booked } = setup(100);
+    await transport.schedulePlayback(faded(), mockBuffer, 5, 0, () => 5, 1, gen, 1, 1);
+    const gain = booked();
+    expect(gain?.setValueAtTime.mock.calls).toEqual([
+      [0, 100],
+      [1, expect.closeTo(100.98, 9)],
+    ]);
+    expect(gain?.linearRampToValueAtTime.mock.calls).toEqual([
+      [1, expect.closeTo(100.02, 9)],
+      [0, expect.closeTo(101, 9)],
+    ]);
+  });
+
+  it("a clip started halfway through its fade-in starts at half level", async () => {
+    const { transport, gen, booked } = setup(100);
+    await transport.schedulePlayback(faded(), mockBuffer, 5, 0, () => 5.01, 1, gen, 1, 1);
+    const gain = booked();
+    expect(gain?.setValueAtTime.mock.calls[0]).toEqual([expect.closeTo(0.5, 9), 100]);
+    expect(gain?.linearRampToValueAtTime.mock.calls[0]).toEqual([1, expect.closeTo(100.01, 9)]);
+  });
+
+  it("a captured media element books its fades the same way", async () => {
+    const { transport, gen, booked } = setup(100);
+    await transport.scheduleMediaElementPlayback(faded(), 5, 0, 5, 1, gen, 1, 1);
+    expect(booked()?.linearRampToValueAtTime.mock.calls).toEqual([
+      [1, expect.closeTo(100.02, 9)],
+      [0, expect.closeTo(101, 9)],
+    ]);
+  });
+
+  it("a clip scheduled ahead of its start holds its fade-in's first level until it starts", async () => {
+    const { transport, gen, booked } = setup(100);
+    await transport.schedulePlayback(faded(), mockBuffer, 5, 0, () => 4.9, 1, gen, 1, 1);
+    const gain = booked();
+    expect(gain?.value).toBe(0);
+    expect(gain?.setValueAtTime.mock.calls[0]).toEqual([0, expect.closeTo(100.1, 9)]);
+  });
+
+  it("a fade-out with no clip end books nothing, so the per-tick volume keeps the fade", async () => {
+    const { transport, gen, gains, booked } = setup(100);
+    const el = faded("0.02", "2");
+    await transport.scheduleMediaElementPlayback(el, 5, 0, 5, 1, gen, 1);
+    expect(booked()).toBeUndefined();
+    transport.setElementVolume(el, 0.4, 1, 0.8);
+    expect(gains[0]!.gain.value).toBeCloseTo(0.4, 9);
+  });
+
+  it("a rate change rebooks a decoded clip's fades on the new rate from where the clip is", async () => {
+    const { transport, mock, gen, booked } = setup(100);
+    await transport.schedulePlayback(faded("0.02", "1"), mockBuffer, 5, 0, () => 5, 1, gen, 2, 10);
+    const gain = booked()!;
+    mock.ctx.currentTime = 101;
+    transport.setRate(1);
+    expect(gain.cancelScheduledValues).toHaveBeenCalled();
+    expect(gain.linearRampToValueAtTime.mock.calls.at(-1)).toEqual([
+      0,
+      expect.closeTo(101 + (10 - 2), 9),
+    ]);
+  });
+
+  it("a clip without fades books nothing", async () => {
+    const { transport, gen, booked } = setup(100);
+    await transport.schedulePlayback(faded("", ""), mockBuffer, 5, 0, () => 5, 1, gen, 1, 1);
+    expect(booked()).toBeUndefined();
+  });
+
+  it("the per-tick volume leaves out the fade where it is booked, and keeps it where it is not", async () => {
+    const { transport, gen, gains } = setup(100);
+    const withFades = faded();
+    await transport.schedulePlayback(withFades, mockBuffer, 5, 0, () => 5, 1, gen, 1, 1);
+    const elementGain = gains[0]!.gain;
+    transport.setElementVolume(withFades, 0.4, 1, 0.8);
+    expect(elementGain.value).toBeCloseTo(0.8, 9);
+
+    const second = setup(100);
+    const plain = faded("", "");
+    await second.transport.schedulePlayback(plain, mockBuffer, 5, 0, () => 5, 1, second.gen, 1, 1);
+    second.transport.setElementVolume(plain, 0.4, 1, 0.8);
+    expect(second.gains[0]!.gain.value).toBeCloseTo(0.4, 9);
   });
 });

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { accurate } from "./ratchet.mjs";
-import { entry, score, slowRunner, UNDO_WRITE_MAX_MS } from "./report.mjs";
+import {
+  entry,
+  exitCodeFor,
+  HARNESS_ERROR_EXIT,
+  score,
+  slowRunner,
+  UNDO_WRITE_MAX_MS,
+} from "./report.mjs";
 
 const frames = { intervals: [16, 17, 16], work: [2, 3, 2] };
 const result = (undo) => ({
@@ -62,18 +69,71 @@ describe("a case's verdict", () => {
 });
 
 describe("the slow runner check", () => {
-  it("stops a shard whose first four cases ran about 6x slower than a healthy runner", () => {
+  // Each case's usual seconds is 20 here; the grid's own come from timings.json.
+  const at = (...seconds) => seconds.map((s, i) => ({ id: `case-${i}`, seconds: s }));
+  const usual = () => 20;
+
+  it("stops a shard whose first four cases ran about 5x slower than usual", () => {
     // A merge queue shard that ran into its timeout: its first cases, in seconds.
-    expect(slowRunner([95.5, 133.7, 57.9, 107.5, 91.6])).toBe(95.5);
+    expect(slowRunner(at(95.5, 133.7, 57.9, 107.5, 91.6), usual)).toBeCloseTo(4.775);
   });
 
   it("lets a healthy runner through, including one slow case among its first four", () => {
-    // The slowest first four of 20 healthy shards had a 22 s median; one healthy case took 92.7 s.
-    expect(slowRunner([22, 21.4, 19.8, 23.1])).toBeNull();
-    expect(slowRunner([14, 92.7, 16.3, 15.2])).toBeNull();
+    expect(slowRunner(at(22, 21.4, 19.8, 23.1), usual)).toBeNull();
+    expect(slowRunner(at(14, 92.7, 16.3, 15.2), usual)).toBeNull();
+  });
+
+  it("judges speed, not how long the cases are", () => {
+    const long = [
+      { id: "a", seconds: 90 },
+      { id: "b", seconds: 84 },
+      { id: "c", seconds: 88 },
+      { id: "d", seconds: 86 },
+    ];
+    expect(slowRunner(long, () => 60)).toBeNull();
   });
 
   it("waits for four cases before judging", () => {
-    expect(slowRunner([95.5, 133.7, 107.5])).toBeNull();
+    expect(slowRunner(at(95.5, 133.7, 107.5), usual)).toBeNull();
+  });
+});
+
+describe("the crop check", () => {
+  const crop = (px) => score({ id: "case" }, { ...result({}), crop: px });
+
+  it("passes a cropped case whose saved crop followed the box, and leaves other cases alone", () => {
+    expect(crop(0.01).checks.crop).toBe(true);
+    expect(score({ id: "case" }, result({})).checks.crop).toBe(true);
+  });
+
+  it("fails a crop left at its old insets, and banks it as failing", () => {
+    expect(crop(8.67).pass).toBe(false);
+    expect(accurate(entry({ ...crop(8.67), id: "case" }))).toBe(false);
+  });
+});
+
+// fails without the fix: a selection the Escape left showed only as 28 to 40 px of crop, drop and reload.
+describe("the Escape check", () => {
+  it("fails a case whose Escape left the target selected, by that name, and banks it as failing", () => {
+    const left = score({ id: "case" }, { ...result({}), leftSelected: true });
+    expect(left.checks.escape).toBe(false);
+    expect(left.pass).toBe(false);
+    expect(accurate(entry({ ...left, id: "case" }))).toBe(false);
+  });
+
+  it("passes a case the Escape deselected, and entries from before the check", () => {
+    expect(score({ id: "case" }, { ...result({}), leftSelected: false }).checks.escape).toBe(true);
+    expect(score({ id: "case" }, result({})).checks.escape).toBe(true);
+  });
+});
+
+describe("the run's exit code", () => {
+  it("fails a run in which the harness could not measure a case, apart from inaccurate cases", () => {
+    const measured = { id: "a", checks: { tracking: false } };
+    const broken = { id: "b", error: "studio exited 1: moduleResolve" };
+    expect(exitCodeFor([measured])).toBe(0);
+    expect(exitCodeFor([measured, broken])).toBe(HARNESS_ERROR_EXIT);
+    expect(HARNESS_ERROR_EXIT).not.toBe(0);
+    expect(HARNESS_ERROR_EXIT).not.toBe(75);
   });
 });

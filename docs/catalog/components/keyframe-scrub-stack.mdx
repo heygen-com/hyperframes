@@ -7,12 +7,20 @@ mode: "frame"
 import { CatalogDetail, CatalogSlot } from "/snippets/catalog-detail.jsx";
 import { InstallCommand } from "/snippets/install-command.jsx";
 
+<div className="hf-ve-static-head not-prose">
+  <h1>Keyframe Scrub Stack</h1>
+  <p>A keyframe-sequenced stack of cards with offset timing and easing presets.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-keyframe-scrub-stack&amp;prompt=Make%20a%20video%20with%20the%20Keyframe%20Scrub%20Stack%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
+</div>
+
 <CatalogDetail
   previewSrc="/public/catalog/components/keyframe-scrub-stack.json"
   compositionId="keyframe-scrub-stack"
   compositionSrc="compositions/components/keyframe-scrub-stack.html"
   title="Keyframe Scrub Stack"
-  description="A keyframe-sequenced stack of cards with offset timing and easing presets."
   variables={[]}
   meta={{"category":"Effects","badge":"Stable","codeLines":84}}
   attribution={{"path":"registry/components/keyframe-scrub-stack","tags":["advanced-motion","anime-inspired","hyperframes-native"]}}
@@ -119,7 +127,9 @@ That writes one file: `compositions/components/keyframe-scrub-stack.html`.
 
 </CatalogSlot>
 
-<CatalogSlot slot="docs">
+</CatalogDetail>
+
+<div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
 ## Paste it into your composition
 
@@ -136,9 +146,7 @@ Tagged `advanced-motion` `anime-inspired` `hyperframes-native`.
 ## Related topics
 
 - [Browse the complete Catalog](/catalog)
-- [Add assets and Catalog items in Studio](/studio/assets-and-blocks)
-- [Build a richer composition](/go-further)
+- [Add assets and Catalog items in the browser editor](/studio/assets-and-blocks)
+- [Put blocks together into one video](/concepts/compositions)
 
-</CatalogSlot>
-
-</CatalogDetail>
+</div>

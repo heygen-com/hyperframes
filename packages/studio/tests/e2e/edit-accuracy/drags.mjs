@@ -54,11 +54,23 @@ const FAST_KEYS = [
   { do: "drag", gesture: "move", by: [-50, 20] },
 ];
 
+/** Edits begun while Add keyframe is still saving: they must join the new tween, not the box's own place. */
+const WHILE_KEY_SAVES = {
+  nudge: { do: "nudge", count: 3 },
+  rotate: { do: "drag", gesture: "rotate" },
+};
+
 /** On a GSAP-tweened box: a resize, then a drag (with or without an undo between) must save where it is let go. */
 const GSAP_SEQUENCES = {
   resizeundodrag: [{ do: "drag", gesture: "resize" }, { do: "undo" }, MOVE],
   resizedrag: [{ do: "drag", gesture: "resize" }, MOVE],
 };
+
+/** On a GSAP-scaled box: a second resize must start from the box the first one saved. */
+const SCALE_TWICE = [
+  { do: "drag", gesture: "resize" },
+  { do: "drag", gesture: "resize" },
+];
 
 /** A box a timeline set holds: a second resize and drag after the first pair must save too. */
 const HELD_TWICE = [
@@ -113,6 +125,16 @@ export function dragCases() {
     })),
   );
   const fastKeys = [row("seqfastkeys", pxRoot(), FAST_KEYS)];
+  const heldKeys = Object.entries(WHILE_KEY_SAVES).map(([name, step]) => ({
+    ...row(`seqheldkey${name}`, pxRoot(), [
+      { do: "drag", gesture: "move", by: [90, -40] },
+      { do: "autokey" },
+      { do: "addkey" },
+      { do: "seek", time: 2 },
+      step,
+    ]),
+    slowSaves: 300,
+  }));
   // Saves slowed as on a busy machine: each press lands before the previous save does.
   const heldTwice = ["root", "nested"].map((nesting) => ({
     ...row("seqheldtwice", pxRoot({ nesting }), HELD_TWICE, "tlhold"),
@@ -125,6 +147,10 @@ export function dragCases() {
       settle: true,
     })),
   );
+  const scaleTwice = ["root", "nested"].map((nesting) => ({
+    ...row("seqscaletwice", pxRoot({ nesting }), SCALE_TWICE, "scale"),
+    settle: true,
+  }));
   // Rotate on the common centring idiom, a transform rather than the translate property.
   const centred = [0, 30].flatMap((rotation) =>
     ["root", "nested"].map((nesting) => ({
@@ -138,6 +164,8 @@ export function dragCases() {
     ...sequences,
     ...plainToKeys,
     ...fastKeys,
+    ...heldKeys,
+    ...scaleTwice,
     ...heldTwice,
     ...gsapSequences,
     ...texts,

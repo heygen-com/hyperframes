@@ -1,4 +1,5 @@
 import { memo, useContext, type MouseEvent } from "react";
+import { QuickShare } from "./share/QuickShare";
 import { Camera } from "../icons/SystemIcons";
 import { useStudioShellContext } from "../contexts/StudioContext";
 import { usePanelLayoutContext } from "../contexts/PanelLayoutContext";
@@ -19,6 +20,7 @@ interface StudioHeaderProps {
   inspectorButtonActive: boolean;
   inspectorPanelActive: boolean;
   onExport?: () => void;
+  beforeShare?: () => Promise<void>;
 }
 
 /**
@@ -45,6 +47,7 @@ export const StudioHeader = memo(function StudioHeader({
   inspectorButtonActive,
   inspectorPanelActive,
   onExport,
+  beforeShare,
 }: StudioHeaderProps) {
   const showThemeToggle = useContext(ShowThemeToggle);
   const { projectId, renderQueue } = useStudioShellContext();
@@ -55,12 +58,12 @@ export const StudioHeader = memo(function StudioHeader({
   return (
     <div className="flex items-center justify-between h-10 px-3 bg-surface border-b border-border-strong shrink-0">
       {/* Left: logo + project name */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <HyperframesLogo />
-        <span className="text-text-5 select-none" aria-hidden="true">
-          |
+        <span className="text-step-13 text-text-5 select-none" aria-hidden="true">
+          /
         </span>
-        <span className="text-step-11 font-medium text-text-1">{projectId}</span>
+        <span className="text-step-12 font-medium text-text-1">{projectId}</span>
       </div>
       {/* Right: toolbar buttons */}
       <div className="flex items-center gap-3">
@@ -153,6 +156,7 @@ export const StudioHeader = memo(function StudioHeader({
         {showThemeToggle && <ThemeToggle />}
         <Dock.WindowMenu />
         <OpenInDesktopButton />
+        <QuickShare beforeShare={beforeShare} />
         <Tooltip
           label={
             ffmpegMissing

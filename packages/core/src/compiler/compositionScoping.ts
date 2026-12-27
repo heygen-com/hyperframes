@@ -1,5 +1,6 @@
 import { getSvgSelectorAliasesScript } from "../generated/svg-selector-aliases-inline";
 import postcss, { type AtRule, type Node, type Rule } from "postcss";
+import { parseCss as parseProjectCss } from "@hyperframes/parsers/postcss";
 import { escapeCssIdentifier, replaceSelectorIdTokens } from "./selectorIdTokens";
 import { SCENE_PARTS_META } from "../sceneParts";
 
@@ -11,7 +12,7 @@ function escapeRegExp(value: string): string {
 }
 
 function escapeCssAttributeValue(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/</g, "\\3c ");
 }
 
 function getAuthoredRootIdSelectorForms(authoredRootId: string): string[] {
@@ -48,7 +49,44 @@ function compositionBoxSelector(scope: string): string {
   return `${scope}:not(:has([${INNER_ROOT_ATTR}])), ${scope} > [${INNER_ROOT_ATTR}]`;
 }
 
+function dropRootCompositionIdAttr(
+  selector: string,
+  authoredRootId: string | null | undefined,
+  compositionId: string,
+): string {
+  const trimmed = authoredRootId?.trim();
+  if (!trimmed) return selector;
+  const authored = escapeRegExp(`[${AUTHORED_ROOT_ID_ATTR}="${escapeCssAttributeValue(trimmed)}"]`);
+  const quotedCompId = escapeRegExp(compositionId);
+  const comp = String.raw`\[\s*data-composition-id\s*=\s*(?:"${quotedCompId}"|'${quotedCompId}')\s*\]`;
+  return selector.replace(new RegExp(`(${authored})${comp}|${comp}(${authored})`, "g"), "$1$2");
+}
+
 function scopeSelector(
+  selector: string,
+  scope: string,
+  compositionId: string,
+  authoredRootId?: string | null,
+  compoundAuthoredRoot?: boolean,
+  scopeRootSelectors?: boolean,
+): string {
+  const authored = normalizeAuthoredRootIdSelector(selector, authoredRootId);
+  const wrapperAlone = dropRootCompositionIdAttr(authored, authoredRootId, compositionId);
+  const scopeOnce = (text: string) =>
+    scopeSelectorOnce(
+      text,
+      scope,
+      compositionId,
+      authoredRootId,
+      compoundAuthoredRoot,
+      scopeRootSelectors,
+    );
+  if (wrapperAlone === authored) return scopeOnce(selector);
+  // A named host carries the id, the preserved inner root the authored id; an anonymous host's wrapper carries both.
+  return `${scopeOnce(authored).trim()}, ${scopeOnce(wrapperAlone).trim()}`;
+}
+
+function scopeSelectorOnce(
   selector: string,
   scope: string,
   compositionId: string,
@@ -97,10 +135,13 @@ function scopeSelector(
       // sits nested inside the host and would inherit the effect twice.
       return compositionBoxSelector(scope);
     }
-    return selectorWithoutRootTiming.replace(compositionIdPattern, scope);
+    return selectorWithoutRootTiming.replace(compositionIdPattern, () => scope);
   }
-  const leading = selectorWithoutRootTiming.match(/^\s*/)?.[0] ?? "";
-  const trailing = selectorWithoutRootTiming.match(/\s*$/)?.[0] ?? "";
+  const leading = selectorWithoutRootTiming.slice(
+    0,
+    selectorWithoutRootTiming.length - selectorWithoutRootTiming.trimStart().length,
+  );
+  const trailing = selectorWithoutRootTiming.slice(selectorWithoutRootTiming.trimEnd().length);
   if (compoundAuthoredRoot) {
     const authoredRootAttr = authoredRootId
       ? `[${AUTHORED_ROOT_ID_ATTR}="${escapeCssAttributeValue(authoredRootId)}"]`
@@ -120,10 +161,31 @@ function normalizeCompositionRootSelector(
 ): string {
   const quotedCompId = escapeRegExp(compositionId);
   const compAttr = String.raw`\[\s*data-composition-id\s*=\s*(?:"${quotedCompId}"|'${quotedCompId}')\s*\]`;
-  const timingAttr = String.raw`\s*\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
-  return selector
-    .replace(new RegExp(`${compAttr}(?:${timingAttr})+`, "g"), scope)
-    .replace(new RegExp(`(?:${timingAttr})+${compAttr}`, "g"), scope);
+  const firstTimingAttr = String.raw`\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
+  const timingAttr = String.raw`\s*${firstTimingAttr}`;
+  const rootThenTiming = selector.replace(
+    new RegExp(`${compAttr}(?:${timingAttr})+`, "g"),
+    () => scope,
+  );
+
+  // A pattern that needs the root at the end starts again at every attribute and space of a run with no root.
+  const timingRunThenMaybeRoot = new RegExp(
+    `${firstTimingAttr}(?:${timingAttr})*(${compAttr})?`,
+    "g",
+  );
+  let scoped = "";
+  let kept = 0;
+  for (const run of rootThenTiming.matchAll(timingRunThenMaybeRoot)) {
+    const rootFollows = run[1] !== undefined;
+    if (!rootFollows) continue;
+    let replaceFrom = run.index;
+    while (replaceFrom > kept && rootThenTiming[replaceFrom - 1]?.trim() === "") {
+      replaceFrom -= 1;
+    }
+    scoped += rootThenTiming.slice(kept, replaceFrom) + scope;
+    kept = run.index + run[0].length;
+  }
+  return kept === 0 ? rootThenTiming : scoped + rootThenTiming.slice(kept);
 }
 
 const GLOBAL_AT_RULES = new Set(["keyframes", "-webkit-keyframes", "font-face"]);
@@ -161,7 +223,12 @@ function isNestedInsideAnotherRule(rule: Rule): boolean {
   return false;
 }
 
-type ScopeOptions = { compoundAuthoredRoot?: boolean; scopeRootSelectors?: boolean };
+type ScopeOptions = {
+  compoundAuthoredRoot?: boolean;
+  scopeRootSelectors?: boolean;
+  /** Told the sheet's size, an upper bound for each rule before it is scoped, then the correction. */
+  charge?: (bytes: number) => void;
+};
 
 export function scopeCssToComposition(
   css: string,
@@ -176,12 +243,31 @@ export function scopeCssToComposition(
     scopeSelectorOverride ||
     `[data-composition-id="${escapeCssAttributeValue(trimmedCompositionId)}"]`;
   const root = parseCss(css);
-  return root ? scopeParsedCss(root, scope, trimmedCompositionId, authoredRootId, options) : "";
+  return root
+    ? scopeParsedCss(root, css.length, scope, trimmedCompositionId, authoredRootId, options)
+    : "";
+}
+
+/** Up to two forms per selector, each with the scope per id mention plus twice, and an attribute per `#`. */
+function scopedSelectorsBound(
+  selectors: readonly string[],
+  scope: string,
+  authoredRootId: string | null | undefined,
+): number {
+  const authoredAttribute = 26 + 2 * (authoredRootId?.trim().length ?? 0);
+  let bound = 0;
+  for (const selector of selectors) {
+    const mentions = selector.split("data-composition-id").length - 1;
+    const hashes = selector.split("#").length - 1;
+    const form = selector.length + hashes * authoredAttribute + (mentions + 2) * scope.length + 64;
+    bound += 2 * form + 2;
+  }
+  return bound;
 }
 
 function parseCss(css: string): postcss.Root | null {
   try {
-    return postcss.parse(css);
+    return parseProjectCss(css);
   } catch {
     return null;
   }
@@ -197,13 +283,24 @@ function forEachScopedRule(root: postcss.Root, visit: (rule: Rule) => void): voi
 
 function scopeParsedCss(
   root: postcss.Root,
+  cssLength: number,
   scope: string,
   compositionId: string,
   authoredRootId: string | null | undefined,
   options: ScopeOptions | undefined,
 ): string {
+  const charge = options?.charge;
+  charge?.(cssLength);
   forEachScopedRule(root, (rule) => {
-    rule.selectors = rule.selectors.map((selector) =>
+    const authored = rule.selector.length;
+    const selectors = rule.selectors;
+    // postcss re-joins the list with the first separator in the authored selector.
+    const separator = selectors.length > 1 ? (rule.selector.match(/,\s*/)?.[0].length ?? 1) : 0;
+    const reserved = charge
+      ? scopedSelectorsBound(selectors, scope, authoredRootId) + (selectors.length - 1) * separator
+      : 0;
+    charge?.(reserved);
+    rule.selectors = selectors.map((selector) =>
       scopeSelector(
         selector,
         scope,
@@ -213,6 +310,7 @@ function scopeParsedCss(
         options?.scopeRootSelectors,
       ),
     );
+    charge?.(rule.selector.length - authored - reserved);
   });
   return root.toResult({ map: false }).css;
 }
@@ -258,9 +356,20 @@ export function createCompositionCssScoper(): typeof scopeCssToComposition {
       template = scopeTemplate(css, trimmedId, authoredRootId, options);
       templates.set(key, template);
     }
-    return template === null
-      ? scopeCssToComposition(css, compositionId, scopeSelectorOverride, authoredRootId, options)
-      : template.split(PLACEHOLDER_SCOPE).join(scope);
+    if (template === null) {
+      return scopeCssToComposition(
+        css,
+        compositionId,
+        scopeSelectorOverride,
+        authoredRootId,
+        options,
+      );
+    }
+    const pieces = template.split(PLACEHOLDER_SCOPE);
+    options?.charge?.(
+      template.length + (pieces.length - 1) * (scope.length - PLACEHOLDER_SCOPE.length),
+    );
+    return pieces.join(scope);
   };
 }
 
@@ -281,7 +390,8 @@ function scopeTemplate(
   });
   return rawSelector
     ? null
-    : scopeParsedCss(root, PLACEHOLDER_SCOPE, compositionId, authoredRootId, options);
+    : // The cached template stays in memory for the render, so it is charged as well as each join.
+      scopeParsedCss(root, css.length, PLACEHOLDER_SCOPE, compositionId, authoredRootId, options);
 }
 
 function isFontFaceAtRule(node: { type: string; name?: string }): node is AtRule {
@@ -320,7 +430,7 @@ function dropFontFaces(styleTexts: string[], hoisted?: string[]): string[] {
       if (!css || !/@font-face/i.test(css)) return css;
       let root: postcss.Root;
       try {
-        root = postcss.parse(css);
+        root = parseProjectCss(css);
       } catch {
         return css; // unparseable text ships as authored and takes no part
       }
@@ -375,55 +485,43 @@ const SCOPED_HYPERFRAMES_EXPRESSION = `!__hfBaseHyperframes
         },
       })`;
 
-export function scopedModulePrelude(
-  timelineCompositionId: string,
-  compositionSrc?: string | null,
-): string {
-  return `const __hyperframes = (function(__hfBaseHyperframes, __hfTimelineCompId, __hfCompositionSrc) {
-  return ${SCOPED_HYPERFRAMES_EXPRESSION};
-})(window.__hyperframes, ${jsonScriptLiteral(timelineCompositionId)}, ${jsonScriptLiteral(compositionSrc?.trim() || null)});
-${wrapScopedCompositionScript("", timelineCompositionId)}
-`;
+export const AUTHORED_SOURCE_BEGIN = "/*hf-authored-begin*/";
+export const AUTHORED_SOURCE_END = "/*hf-authored-end*/";
+
+const SCOPED_RUNTIME_ATTR = "data-hf-scoped-runtime";
+
+export interface WrapScopedScriptOptions {
+  sharedRuntime?: boolean;
 }
 
-export function wrapScopedCompositionScript(
-  source: string,
-  compositionId: string,
-  errorLabel = "[HyperFrames] composition script error:",
-  scopeSelectorOverride?: string,
-  timelineCompositionId = compositionId,
-  authoredRootId?: string | null,
-  compositionSrc?: string | null,
-): string {
-  const compositionIdLiteral = jsonScriptLiteral(compositionId);
-  const timelineCompositionIdLiteral = jsonScriptLiteral(timelineCompositionId);
-  const errorLabelLiteral = jsonScriptLiteral(errorLabel);
-  const escapedCompositionId = escapeRegExp(compositionId);
-  const authoredRootIdLiteral = jsonScriptLiteral(authoredRootId?.trim() || null);
-  const scopeSelectorLiteral = jsonScriptLiteral(scopeSelectorOverride ?? null);
-  const rootSelectorPatternLiteral = jsonScriptLiteral(
-    String.raw`\[\s*data-composition-id\s*=\s*(?:"${escapedCompositionId}"|'${escapedCompositionId}')\s*\]`,
-  );
+let cachedScopedRuntimeScript: string | null = null;
+
+function buildScopedRuntimeInstallerExpression(): string {
+  const authoredRootAttrLiteral = jsonScriptLiteral(AUTHORED_ROOT_ID_ATTR);
+  const scenePartsSelectorLiteral = jsonScriptLiteral(`meta[name="${SCENE_PARTS_META}"]`);
   const timingSelectorPatternLiteral = jsonScriptLiteral(
     String.raw`\s*\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`,
   );
-  const aliasInstallerOutsideAuthoredStrictness = `(function(){ ${getSvgSelectorAliasesScript()} })();`;
-  return `(function(){
-  ${aliasInstallerOutsideAuthoredStrictness}
-  var __hfCompId = ${compositionIdLiteral};
-  var __hfTimelineCompId = ${timelineCompositionIdLiteral};
-  var __hfErrorLabel = ${errorLabelLiteral};
-  var __hfAuthoredRootId = ${authoredRootIdLiteral};
-  var __hfCompositionSrc = ${jsonScriptLiteral(compositionSrc?.trim() || null)};
-  var __hfAuthoredRootAttr = ${jsonScriptLiteral(AUTHORED_ROOT_ID_ATTR)};
+  const aliasScript = getSvgSelectorAliasesScript().replace(/<\/(script)/gi, "<\\/$1");
+  return `function(window, __hfBaseGsap, __hfCompId, __hfTimelineCompId, __hfErrorLabel, __hfScopeOverride, __hfAuthoredRootId, __hfCompositionSrc, __hfAuthoredFn) {
+  if (!window.__hfSvgSelectorAliases) {
+    (function(window){ ${aliasScript} })(window);
+  }
+  var __hfAuthoredRootAttr = ${authoredRootAttrLiteral};
   var __hfEscapeAttr = function(value) {
     return (value + "").replace(/\\\\/g, "\\\\\\\\").replace(/"/g, "\\\\\\"");
   };
-  var __hfRootSelector = ${scopeSelectorLiteral} || (__hfCompId
+  var __hfEscapeRegExp = function(value) {
+    return (value + "").replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
+  };
+  var __hfRootSelector = __hfScopeOverride || (__hfCompId
     ? '[data-composition-id="' + __hfEscapeAttr(__hfCompId) + '"]'
     : "");
   var __hfRoot = null;
-  var __hfRootSelectorPattern = ${rootSelectorPatternLiteral};
+  var __hfEscComp = __hfEscapeRegExp(__hfCompId);
+  var __hfRootSelectorPattern = '\\\\[\\\\s*data-composition-id\\\\s*=\\\\s*(?:"' + __hfEscComp + '"|\\'' + __hfEscComp + '\\')\\\\s*\\\\]';
+  var __hfEscTlComp = __hfEscapeRegExp(__hfTimelineCompId);
+  var __hfTimelineRootSelectorPattern = '\\\\[\\\\s*data-composition-id\\\\s*=\\\\s*(?:"' + __hfEscTlComp + '"|\\'' + __hfEscTlComp + '\\')\\\\s*\\\\]';
   var __hfTimingSelectorPattern = ${timingSelectorPatternLiteral};
   var __hfAuthoredRootSelector = __hfAuthoredRootId
     ? "[" + __hfAuthoredRootAttr + '="' + __hfEscapeAttr(__hfAuthoredRootId) + '"]'
@@ -431,11 +529,16 @@ export function wrapScopedCompositionScript(
   var __hfAuthoredRootEntries = __hfAuthoredRootSelector
     ? [{ id: __hfAuthoredRootId, replacement: __hfAuthoredRootSelector }]
     : [];
+  var __hfRootSelectorText = function() { return __hfRootSelector; };
   var __hfNormalizeSelector = function(selector) {
     if (!__hfCompId || typeof selector !== "string") return selector;
     var normalized = selector
-      .replace(new RegExp(__hfRootSelectorPattern + '(?:' + __hfTimingSelectorPattern + ')+', 'g'), __hfRootSelector)
-      .replace(new RegExp('(?:' + __hfTimingSelectorPattern + ')+' + __hfRootSelectorPattern, 'g'), __hfRootSelector);
+      .replace(new RegExp(__hfRootSelectorPattern + '(?:' + __hfTimingSelectorPattern + ')+', 'g'), __hfRootSelectorText)
+      .replace(new RegExp('(?:' + __hfTimingSelectorPattern + ')+' + __hfRootSelectorPattern, 'g'), __hfRootSelectorText)
+      .replace(new RegExp(__hfRootSelectorPattern, 'g'), __hfRootSelectorText);
+    if (__hfTimelineCompId !== __hfCompId) {
+      normalized = normalized.replace(new RegExp(__hfTimelineRootSelectorPattern, 'g'), __hfRootSelectorText);
+    }
     return window.__hfSvgSelectorAliases.rewrite(normalized, __hfAuthoredRootEntries);
   };
   var __hfFindRoot = function() {
@@ -488,7 +591,7 @@ export function wrapScopedCompositionScript(
   };
   var __hfScopedDocument = typeof Proxy === "function"
     ? new Proxy(window.document, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "querySelector") return __hfQueryOne;
           if (prop === "querySelectorAll") return __hfQueryAll;
           if (prop === "getElementById") return __hfGetElementById;
@@ -505,21 +608,17 @@ export function wrapScopedCompositionScript(
     }
     if (!__hfTimelineRegistryProxy) {
       __hfTimelineRegistryProxy = new Proxy(window.__timelines, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop !== __hfCompId) {
             return Reflect.get(target, prop, target);
           }
           var runtimeValue = Reflect.get(target, __hfTimelineCompId, target);
           return runtimeValue === undefined ? Reflect.get(target, prop, target) : runtimeValue;
         },
-        set: function(target, prop, value, receiver) {
+        set: function(target, prop, value) {
           if (prop !== __hfCompId) {
             return Reflect.set(target, prop, value, target);
           }
-          // The authored node remains in the compiled DOM when its local id
-          // differs from the runtime mount id, so readiness legitimately sees
-          // both compositions. Publish the same timeline under both identities,
-          // unless another mount of the same file already owns the authored one.
           var authoredValue = Reflect.get(target, __hfCompId, target);
           var ownsAuthored =
             authoredValue === undefined ||
@@ -532,43 +631,20 @@ export function wrapScopedCompositionScript(
     }
     return __hfTimelineRegistryProxy;
   };
+  var __hfBaseHyperframes = window.__hyperframes;
+  var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfScopedWindow = typeof Proxy === "function"
     ? new Proxy(window, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "__timelines") return __hfGetTimelineRegistry();
-          // Inside a sub-composition, __hyperframes is passed as a bare script
-          // param bound to the SCOPED variant (per-comp getVariables). But
-          // authors routinely write the documented window.__hyperframes.
-          // getVariables() form, which would otherwise fall through to the host
-          // page's base __hyperframes and return the WRONG (or empty) variables
-          // for this instance. Route it to the scoped variant too so both
-          // spellings resolve to this composition's own variables.
-          // (__hfScopedHyperframes is a hoisted var assigned below, before any
-          // sub-comp script -- the only code that reads this -- runs.)
           if (prop === "__hyperframes") return __hfScopedHyperframes;
-          // Native window methods must stay bound to the real window. Handed
-          // back unbound, "this" at call time is this Proxy and Chrome rejects
-          // it with "Illegal invocation", which broke window.addEventListener,
-          // setTimeout, matchMedia and getComputedStyle inside every
-          // sub-composition -- including the window.addEventListener("hf-seek",
-          // ...) form the Three.js and TypeGPU adapters document. The sibling
-          // document and gsap proxies here already bind.
-          //
-          // Only bind non-constructors. Function.prototype.bind drops static
-          // members, so binding a class exposed on window (window.Texts and
-          // friends) would silently strip its statics. Built-in methods have
-          // no .prototype; classes and constructor functions do.
           var value = Reflect.get(target, prop, target);
           return typeof value === "function" && value.prototype === undefined
             ? value.bind(target)
             : value;
         },
-        set: function(target, prop, value, receiver) {
+        set: function(target, prop, value) {
           if (prop === "__timelines") {
-            // Common authoring boilerplate assigns the registry back to
-            // itself (window.__timelines = window.__timelines || {}). The
-            // getter above returns our proxy; do not replace the canonical
-            // registry with that proxy or later wrappers will stack proxies.
             if (value === __hfTimelineRegistryProxy) return true;
             target.__timelines = value || {};
             __hfTimelineRegistryProxy = null;
@@ -579,16 +655,20 @@ export function wrapScopedCompositionScript(
       })
     : window;
   var __hfResolveGsapTarget = function(target) {
-    if (typeof target === "string") return __hfQueryAll(target);
-    if (!Array.isArray(target)) return target;
-    return target.reduce(function(resolved, item) {
+    if (typeof target !== "string" && !Array.isArray(target)) return target;
+    var resolved = typeof target === "string" ? __hfQueryAll(target) : target.reduce(function(acc, item) {
       if (typeof item === "string") {
-        return resolved.concat(Array.prototype.slice.call(__hfQueryAll(item)));
+        return acc.concat(Array.prototype.slice.call(__hfQueryAll(item)));
       }
-      resolved.push(item);
-      return resolved;
+      acc.push(item);
+      return acc;
     }, []);
-
+    if (!resolved.length) {
+      var originalTarget = String(target);
+      resolved = [];
+      resolved.toString = function() { return originalTarget; };
+    }
+    return resolved;
   };
   var __hfScopeTimeline = function(timeline) {
     if (!timeline || timeline.__hfScopedCompositionRoot === __hfFindRoot()) return timeline;
@@ -606,18 +686,13 @@ export function wrapScopedCompositionScript(
         value: __hfFindRoot(),
         configurable: true,
       });
-    } catch {
-      // Best-effort: timelines coming from user code may have a frozen target
-      // or a non-extensible defineProperty path. Swallow — the scoped root
-      // is an enrichment, not a correctness invariant for playback.
-    }
+    } catch {}
     return timeline;
   };
-  var __hfBaseGsap = typeof gsap === "undefined" ? window.gsap : gsap;
   var __hfScopedGsap = !__hfBaseGsap || typeof Proxy !== "function"
     ? __hfBaseGsap
     : new Proxy(__hfBaseGsap, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "timeline") {
             return function() {
               return __hfScopeTimeline(target.timeline.apply(target, arguments));
@@ -632,7 +707,7 @@ export function wrapScopedCompositionScript(
           }
           if (prop === "utils" && target.utils && typeof Proxy === "function") {
             return new Proxy(target.utils, {
-              get: function(utilsTarget, utilsProp, utilsReceiver) {
+              get: function(utilsTarget, utilsProp) {
                 if (utilsProp === "toArray") {
                   return function(firstArg) {
                     var args = Array.prototype.slice.call(arguments);
@@ -664,48 +739,100 @@ export function wrapScopedCompositionScript(
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
-  var __hfBaseHyperframes = window.__hyperframes;
-  var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfRun = function() {
     var report = window.__hfScriptState;
     if (typeof report === "function") report("start", __hfCompositionSrc || "index.html");
     try {
-      (function(document, gsap, window, __hyperframes) {
-${source.replace(/<\/(script)/gi, "<\\/$1")}
-      }).call(window, __hfScopedDocument, __hfScopedGsap, __hfScopedWindow, __hfScopedHyperframes);
+      __hfAuthoredFn.call(window, __hfScopedDocument, __hfScopedGsap, __hfScopedWindow, __hfScopedHyperframes);
     } catch (_err) {
       console.error(__hfErrorLabel, __hfCompId, _err);
     } finally {
       if (typeof report === "function") report("finish", __hfCompositionSrc || "index.html");
     }
   };
-  // What the script started on the global gsap timeline, by any route, for a scene swap to revert.
-  // Only a page with a scene manifest can swap; elsewhere the first script stores null and none records.
   var __hfRecordAnimations = function(run) {
     if (window.__hfSceneAnimations === undefined) {
-      window.__hfSceneAnimations = window.document.querySelector(${jsonScriptLiteral(`meta[name="${SCENE_PARTS_META}"]`)})
+      window.__hfSceneAnimations = window.document.querySelector(${scenePartsSelectorLiteral})
         ? {}
         : null;
     }
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
-    // A set completes as it is made and would leave the timeline before the diff below.
+    var before = new Set(globalTimeline.getChildren(false));
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
     run();
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
-      // Dropped as the timeline drops a finished tween (it keeps a paused one); moved back, a tween re-adds itself.
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
     });
   };
   __hfFindRoot();
   __hfRecordAnimations(__hfRun);
+}`;
+}
+
+export function buildScopedCompositionRuntimeScript(): string {
+  if (cachedScopedRuntimeScript === null) {
+    cachedScopedRuntimeScript = `(function(){if(!window.__hfRunScopedComposition){window.__hfRunScopedComposition=${buildScopedRuntimeInstallerExpression()};}})();\n${AUTHORED_SOURCE_BEGIN}${AUTHORED_SOURCE_END}`;
+  }
+  return cachedScopedRuntimeScript;
+}
+
+export function emitScopedCompositionRuntimeScript(document: Document): void {
+  if (!document.head) return;
+  if (document.head.querySelector(`script[${SCOPED_RUNTIME_ATTR}]`)) return;
+  const script = document.createElement("script");
+  script.setAttribute(SCOPED_RUNTIME_ATTR, "1");
+  script.textContent = buildScopedCompositionRuntimeScript();
+  document.head.appendChild(script);
+}
+
+export function scopedModulePrelude(
+  timelineCompositionId: string,
+  compositionSrc?: string | null,
+  options?: WrapScopedScriptOptions,
+): string {
+  return `const __hyperframes = (function(__hfBaseHyperframes, __hfTimelineCompId, __hfCompositionSrc) {
+  return ${SCOPED_HYPERFRAMES_EXPRESSION};
+})(window.__hyperframes, ${jsonScriptLiteral(timelineCompositionId)}, ${jsonScriptLiteral(compositionSrc?.trim() || null)});
+${wrapScopedCompositionScript("", timelineCompositionId, undefined, undefined, timelineCompositionId, undefined, undefined, options)}
+`;
+}
+
+export function wrapScopedCompositionScript(
+  source: string,
+  compositionId: string,
+  errorLabel = "[HyperFrames] composition script error:",
+  scopeSelectorOverride?: string,
+  timelineCompositionId = compositionId,
+  authoredRootId?: string | null,
+  compositionSrc?: string | null,
+  options?: WrapScopedScriptOptions,
+): string {
+  const compositionIdLiteral = jsonScriptLiteral(compositionId);
+  const timelineCompositionIdLiteral = jsonScriptLiteral(timelineCompositionId);
+  const errorLabelLiteral = jsonScriptLiteral(errorLabel);
+  const authoredRootIdLiteral = jsonScriptLiteral(authoredRootId?.trim() || null);
+  const scopeSelectorLiteral = jsonScriptLiteral(scopeSelectorOverride ?? null);
+  const compositionSrcLiteral = jsonScriptLiteral(compositionSrc?.trim() || null);
+  const escapedSource = source.replace(/<\/(script)/gi, "<\\/$1");
+  const ensureRunner = options?.sharedRuntime
+    ? ""
+    : `  if (!window.__hfRunScopedComposition) { window.__hfRunScopedComposition = ${buildScopedRuntimeInstallerExpression()}; }\n`;
+  return `(function(){
+${ensureRunner}  var __hfCompId = ${compositionIdLiteral};
+  var __hfTimelineCompId = ${timelineCompositionIdLiteral};
+  var __hfCompositionSrc = ${compositionSrcLiteral};
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, ${errorLabelLiteral}, ${scopeSelectorLiteral}, ${authoredRootIdLiteral}, __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+${AUTHORED_SOURCE_BEGIN}
+${escapedSource}
+${AUTHORED_SOURCE_END}
+  }));
 })();`;
 }
 
@@ -736,4 +863,16 @@ export function buildVariablesByCompScript(
   if (!variablesByComp || Object.keys(variablesByComp).length === 0) return null;
   const json = jsonScriptLiteral(variablesByComp);
   return `window.__hfVariablesByComp = Object.assign({}, window.__hfVariablesByComp || {}, ${json});`;
+}
+
+/** Writes the table in <head>, so it exists before the composition scripts, which wait for web fonts. */
+export function emitVariablesByCompScript(
+  document: Document,
+  variablesByComp: Record<string, Record<string, unknown>>,
+): void {
+  const text = buildVariablesByCompScript(variablesByComp);
+  if (!text || !document.head) return;
+  const script = document.createElement("script");
+  script.textContent = text;
+  document.head.appendChild(script);
 }

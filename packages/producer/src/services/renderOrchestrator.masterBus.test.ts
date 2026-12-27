@@ -72,6 +72,13 @@ vi.mock("./render/stages/audioStage.js", () => ({
     throw new Error("audio stage reached");
   },
 }));
+// The mix runs while capture sets up, so setup stops at its first step; the failed mix is still the render's error.
+vi.mock("./fileServer.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./fileServer.js")>()),
+  createFileServer: async () => {
+    throw new Error("capture setup reached");
+  },
+}));
 
 const dirs: string[] = [];
 afterEach(() => {

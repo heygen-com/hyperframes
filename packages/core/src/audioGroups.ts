@@ -12,7 +12,7 @@
 import { HF_AUDIO_FX_ATTR } from "./audioFx.js";
 import { AUDIO_GROUP_RENDER_ID_ATTR, MEDIA_RENDER_ID_ATTR } from "./compiler/mediaRenderIds.js";
 import { HF_AUDIO_AUTOMATION_ATTR } from "./audioAutomation.js";
-import { isAudibleVideoElement } from "./audibleVideo.js";
+import { isAudibleVideoElement } from "./audibleMediaSelector.js";
 
 export const HF_AUDIO_GROUP_TAG = "hf-audio-group";
 export const HF_AUDIO_GROUP_ATTR = "data-audio-group";
@@ -119,13 +119,23 @@ export function isMemberGroupHidden(
   doc: Pick<Document, "getElementById"> | null | undefined,
   el: Element | null | undefined,
 ): boolean {
+  return resolveMemberGroupElement(doc, el)?.hasAttribute("data-hidden") ?? false;
+}
+
+export function isSilencedByHidden(el: Element): boolean {
+  return el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
+}
+
+export function resolveMemberGroupElement(
+  doc: Pick<Document, "getElementById"> | null | undefined,
+  el: Element | null | undefined,
+): Element | null {
   // A compiler stamp identifies the bus INSTANCE. The author id is only unique
   // within one composition file, so resolving by it in an inlined document made
   // every repeated sub-composition consult the first instance's mute state.
   const groupId =
     el?.getAttribute?.(AUDIO_GROUP_RENDER_ID_ATTR) ?? el?.getAttribute?.(HF_AUDIO_GROUP_ATTR);
-  if (!groupId) return false;
-  return resolveGroupElement(doc, groupId)?.hasAttribute("data-hidden") ?? false;
+  return groupId ? (resolveGroupElement(doc, groupId) ?? null) : null;
 }
 
 /**
@@ -236,13 +246,9 @@ function isGroupableMember(el: Element): boolean {
 /**
  * Make `<hf-audio-group>` inert, once per document.
  *
- * The element is metadata — an id, a label, a chain, an automation lane — and
- * carries no content, but "no content" is not "no box": it is still an unknown
- * custom element, so in a flex or grid composition root it counts as an item
- * (taking a `gap`, shifting `justify-content`, moving every `:nth-child` after
- * it), and in inline formatting it can still open a line box. Authored layout
- * would shift by adding a group, which is not something a mixing decision is
- * allowed to do.
+ * An unknown custom element still makes a box (a flex or grid item, a line box), and a
+ * mixing decision must not shift authored layout. `contents`, not `none`: what sits
+ * inside one (a self-closed `<hf-audio-group />` takes in every later sibling) still renders, unless muted.
  *
  * `!important` because an author rule can outrank a bare type selector on
  * specificity — inertness here is a contract, not a default. Emitted from the
@@ -253,6 +259,6 @@ export function ensureAudioGroupInertStyle(doc: Document): void {
   if (!doc?.head || doc.getElementById(styleId)) return;
   const style = doc.createElement("style");
   style.id = styleId;
-  style.textContent = `${HF_AUDIO_GROUP_TAG}{display:none!important}`;
+  style.textContent = `${HF_AUDIO_GROUP_TAG}{display:contents!important}${HF_AUDIO_GROUP_TAG}[data-hidden]{display:none!important}`;
   doc.head.appendChild(style);
 }

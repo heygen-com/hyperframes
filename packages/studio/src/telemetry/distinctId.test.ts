@@ -12,6 +12,7 @@ import {
 function clearCliId(): void {
   delete window.__HF_CLI_DISTINCT_ID;
 }
+afterEach(clearCliId);
 
 describe("resolveStudioDistinctId", () => {
   beforeEach(() => {
@@ -21,7 +22,6 @@ describe("resolveStudioDistinctId", () => {
   });
 
   afterEach(() => {
-    clearCliId();
     __resetStudioDistinctIdForTests();
   });
 
@@ -69,6 +69,8 @@ describe("resolveStudioDistinctId", () => {
 
   it("memoizes the resolved id within a session", () => {
     const first = resolveStudioDistinctId();
+    expect(typeof first).toBe("string");
+    expect(first.length).toBeGreaterThan(0);
     localStorage.setItem(DISTINCT_ID_KEY, "changed-underneath");
     expect(resolveStudioDistinctId()).toBe(first);
   });

@@ -1,61 +1,82 @@
+import { existsSync } from "node:fs";
+import { relative } from "node:path";
 import {
   extractMediaMetadata,
+  isMediaInputRejected,
+  probeMediaProfile,
   findHdrAutoPromotion,
-  resolveProjectRelativeSrc,
+  gradingKeepsSdr,
+  sanitizeHdrAutoPromotionAsset,
   type HdrAutoPromotion,
 } from "@hyperframes/engine";
-import type { ProjectDir } from "./project.js";
 import { loadProducer } from "./producer.js";
+import type { ProjectDir } from "./project.js";
+import { isRemoteMediaSrc, mediaPath, type ProjectMedia } from "./projectMedia.js";
 
 type ExtractMetadata = typeof extractMediaMetadata;
-type MediaSource = { src: string };
-type RenderMedia = { videos: readonly MediaSource[]; images: readonly MediaSource[] };
 
-interface InspectHdrAutoPromotionDependencies {
-  bundleHtml(projectDir: string): Promise<string>;
-  collectMedia(html: string): RenderMedia | Promise<RenderMedia>;
+type VideoInspection = { unreadable: string[]; unchecked: string[] };
+
+async function movingVideo(
+  path: string,
+  dir: string,
+  inspection: VideoInspection,
+): Promise<boolean> {
+  let profile;
+  try {
+    profile = await probeMediaProfile(path);
+  } catch (error) {
+    if (existsSync(path)) {
+      const files = isMediaInputRejected(error) ? inspection.unreadable : inspection.unchecked;
+      files.push(relative(dir, path));
+    }
+    return false;
+  }
+  if (profile.visualKind === "moving") return true;
+  const { mediaProfileMatchesElementType } = await loadProducer();
+  if (!mediaProfileMatchesElementType("video", profile))
+    inspection.unreadable.push(relative(dir, path));
+  return false;
 }
-
-async function bundleProjectHtml(projectDir: string): Promise<string> {
-  const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-  return bundleToSingleHtml(projectDir);
-}
-
-async function collectBundledRenderMedia(html: string): Promise<RenderMedia> {
-  const producer = (await loadProducer()) as {
-    collectRenderMedia?: (source: string) => RenderMedia;
-  };
-  if (!producer.collectRenderMedia) throw new Error("Render media collector unavailable");
-  return producer.collectRenderMedia(html);
-}
-
-const DEFAULT_DEPENDENCIES: InspectHdrAutoPromotionDependencies = {
-  bundleHtml: bundleProjectHtml,
-  collectMedia: collectBundledRenderMedia,
-};
 
 export async function inspectHdrAutoPromotion(
   project: ProjectDir,
+  media: Pick<ProjectMedia, "videos" | "images">,
   extractMetadata: ExtractMetadata = extractMediaMetadata,
-  dependencies: InspectHdrAutoPromotionDependencies = DEFAULT_DEPENDENCIES,
+  inspection?: VideoInspection,
 ): Promise<HdrAutoPromotion | null> {
+  const graded = gradingKeepsSdr("auto", media);
+  if (graded && !inspection) return null;
+  const seen = new Set<string>();
   const assets: Array<{
     asset: string;
     colorSpace: Awaited<ReturnType<typeof extractMediaMetadata>>["colorSpace"];
   }> = [];
-  const media = await dependencies.collectMedia(await dependencies.bundleHtml(project.dir));
-  for (const { src } of [...media.videos, ...media.images]) {
-    const path = /^https?:\/\//i.test(src)
-      ? src
-      : resolveProjectRelativeSrc(src, project.dir, project.dir);
+  for (const source of graded ? media.videos : [...media.videos, ...media.images]) {
+    const { src } = source;
+    const path = mediaPath(src, project.dir);
+    if (path === null || seen.has(path)) continue;
+    seen.add(path);
+    if (inspection && "hasAudio" in source && !(await movingVideo(path, project.dir, inspection)))
+      continue;
+    if (graded) continue;
     try {
-      assets.push({
-        asset: src,
-        colorSpace: (await extractMetadata(path)).colorSpace,
-      });
+      assets.push({ asset: src, colorSpace: (await extractMetadata(path)).colorSpace });
     } catch {
       continue;
     }
   }
   return findHdrAutoPromotion(assets);
+}
+
+export function remoteMediaNotInspected(media: Pick<ProjectMedia, "videos" | "images">): string[] {
+  if (gradingKeepsSdr("auto", media)) return [];
+  const remote = [...media.videos, ...media.images].filter(({ src }) => isRemoteMediaSrc(src));
+  return [
+    ...new Set(remote.map(({ src }) => withoutCredentials(sanitizeHdrAutoPromotionAsset(src)))),
+  ];
+}
+
+function withoutCredentials(url: string): string {
+  return url.replace(/^(https?:\/\/)[^/@]*@/i, "$1");
 }

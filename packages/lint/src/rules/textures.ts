@@ -1,4 +1,5 @@
 import postcss from "postcss";
+import { styleRoot } from "../styleRoots";
 import type { LintContext, HyperframeLintFinding, OpenTag } from "../context";
 import { readAttr, truncateSnippet } from "../utils";
 
@@ -25,7 +26,7 @@ function hasInlineMaskImage(tag: OpenTag): boolean {
 
 function hasInlineDropShadow(tag: OpenTag): boolean {
   const style = readAttr(tag.raw, "style") ?? "";
-  return /\bfilter\s*:\s*[^;]*\bdrop-shadow\s*\(/i.test(style);
+  return /\bfilter\s*:[^;]*\bdrop-shadow\s*\(/i.test(style);
 }
 
 function classNamesInSelector(selector: string): string[] {
@@ -70,7 +71,7 @@ function collectTextureCss(styles: LintContext["styles"]): {
   for (const style of styles) {
     let root: postcss.Root;
     try {
-      root = postcss.parse(style.content);
+      root = styleRoot(style);
     } catch {
       continue;
     }

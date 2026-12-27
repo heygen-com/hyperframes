@@ -1,13 +1,30 @@
+import type { ReferenceBackgroundResult } from "@hyperframes/producer";
 import { captureArtifactRevision } from "../utils/artifactCapture.js";
 import { recordRenderSuccess, registerRenderOutput } from "@hyperframes/studio-server/history";
-import { failCommand, requestCliExit, scheduleCliExit } from "../utils/commandResult.js";
-import { defineCommand } from "citty";
+import { resolveGsapVendorDir } from "../server/gsapVendor.js";
+import {
+  CliRuntimeError,
+  commandResultForError,
+  failCommand,
+  requestCliExit,
+  scheduleCliExit,
+  setCommandExitCode,
+} from "../utils/commandResult.js";
+import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
-import { createRenderPlan, resolveBrowserGpuForCli, type RenderFormat } from "./render/plan.js";
+import {
+  createRenderPlan,
+  resolveBrowserGpuForCli,
+  type RenderFormat,
+  type RenderPlan,
+  type RenderRange,
+} from "./render/plan.js";
 import { seedProjectAuthoringSkill } from "../utils/projectConfig.js";
+import { deliveryFlagArgs } from "../utils/deliveryFlags.js";
 import type { CatalogUsage } from "../utils/catalogUsage.js";
 import { presentRenderPlan } from "./render/present.js";
+import { acquireRenderSlot } from "./render/renderSlot.js";
 import { executeRenderPlan, renderLintContinuationHint, runRenderLint } from "./render/execute.js";
 // Test-only seams retained at the command boundary for render behavior tests.
 export { resolveBrowserGpuForCli, renderLintContinuationHint, runRenderLint };
@@ -34,6 +51,10 @@ export const examples: Example[] = [
     "hyperframes render --format hls --output stream/",
   ],
   ["High quality at 60fps", "hyperframes render --fps 60 --quality high --output hd.mp4"],
+  [
+    "Keep a long render running after this command exits",
+    "hyperframes render --background --output output.mp4",
+  ],
   ["Deterministic render via Docker", "hyperframes render --docker --output deterministic.mp4"],
   ["Parallel rendering with 6 workers", "hyperframes render --workers 6 --output fast.mp4"],
   ["Opt out of browser GPU render", "hyperframes render --no-browser-gpu --output cpu.mp4"],
@@ -63,6 +84,7 @@ import { freemem, tmpdir } from "node:os";
 import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
 import {
@@ -74,7 +96,9 @@ import {
   errorBox,
 } from "../ui/format.js";
 import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
-import { renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
+import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
+import { sourceFailureHint } from "./render/sourceFailureHint.js";
+import { missingPathKind } from "../telemetry/missingPathKind.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
 import {
   trackRenderComplete,
@@ -84,8 +108,12 @@ import {
   type RenderEnvironmentTelemetryPayload,
 } from "../telemetry/events.js";
 import { maybePromptRenderFeedback } from "../telemetry/feedback.js";
+import { renderMotionBlurTelemetryPayload } from "../telemetry/renderMotionBlur.js";
 import {
   readConfigFresh,
+  releaseDeParallelRouterLatch,
+  type DeRouterBreaker,
+  type DeRouterRevert,
   recordRecentRender,
   writeConfig,
   writeConfigWithResult,
@@ -99,8 +127,19 @@ import {
 } from "../telemetry/renderCpu.js";
 import { bytesToMb } from "../telemetry/system.js";
 import { VERSION } from "../version.js";
+import { hyperframesConfigDir } from "../utils/configDir.js";
+import {
+  afterCleanRender,
+  afterRevert,
+  forVersion,
+  isRouterOff,
+} from "./render/deRouterBreaker.js";
 import { isDevMode } from "../utils/env.js";
-import { buildDockerRunArgs, resolveDockerPlatform } from "../utils/dockerRunArgs.js";
+import {
+  buildDockerRunArgs,
+  resolveDockerPlatform,
+  type DockerRenderOptions,
+} from "../utils/dockerRunArgs.js";
 import { createStderrTail, DockerRenderExitError } from "../utils/dockerStderrTail.js";
 import type { BrowserInstallFacts } from "../browser/installFacts.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
@@ -111,6 +150,7 @@ import {
 import { runEnvironmentChecks } from "../browser/preflight.js";
 import {
   detectH264EncoderModeForRender,
+  FFMPEG_PATH_ENV,
   getFFmpegInstallHint,
   H264EncoderUnavailableError,
   type H264EncoderMode,
@@ -118,20 +158,33 @@ import {
 import { chromeLaunchRemediation } from "../browser/linuxDeps.js";
 import { macosOldChromeCrashRemediation } from "../browser/macosOldChromeCrash.js";
 import { windowsChromeCrashRemediation } from "../browser/windowsCrash.js";
-import { sandboxDeniedRemediation } from "../browser/sandboxDenied.js";
 import { killOrphanedProcessesForRender } from "../utils/orphanCleanup.js";
-import { createRenderCancellationScope } from "../utils/renderCancellation.js";
+import {
+  createRenderCancellationScope,
+  renderCancellationAdvice,
+} from "../utils/renderCancellation.js";
+import { audioLoweredWarning } from "../utils/audioLoweredWarning.js";
 import {
   markRenderSucceeded,
   runPostRenderStep,
   runPostRenderStepAsync,
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
-import { EXTRACT_CACHE_DIR_DISABLED_ALIASES, type VideoFrameFormat } from "@hyperframes/engine";
+import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
+import { jsonFailure, recordFailure } from "../utils/jsonError.js";
+import {
+  EXTRACT_CACHE_DIR_DISABLED_ALIASES,
+  sandboxDeniedRemediation,
+  type PageMotionBlurSummary,
+  type ProresProfile,
+  type VideoFrameFormat,
+} from "@hyperframes/engine";
 import {
   checkOutputResolutionCompatibility,
   suggestMatchingPreset,
   fpsToNumber,
+  terminalLines,
+  terminalText,
   type CanvasResolution,
   type OutputResolutionIssueKind,
   type Fps,
@@ -159,7 +212,7 @@ export default defineCommand({
     output: {
       type: "string",
       alias: "o",
-      description: "Output path (default: renders/<name>.mp4)",
+      description: "Output path (default: renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>)",
     },
     fps: {
       type: "string",
@@ -178,14 +231,14 @@ export default defineCommand({
       type: "string",
       alias: "q",
       description:
-        "Quality: draft, looks, delivery, or standard/high. looks is the default (CRF 16). delivery is high. MOV always uses the fixed alpha-preserving ProRes 4444 profile.",
+        "Quality: draft, looks, delivery, or standard/high. looks is the default (CRF 16). delivery is high. MOV uses ProRes 4444 with alpha unless --prores-profile picks a 422 profile.",
       default: "looks",
     },
     skill: {
       type: "string",
       description:
         "Authoring skill that initiated this render (e.g. hyperframes). " +
-        "Recorded on anonymous render telemetry for per-skill usage breakdowns; ignored unless it is a slug.",
+        "Recorded on render telemetry for per-skill usage breakdowns; ignored unless it is a slug.",
     },
     format: {
       type: "string",
@@ -210,7 +263,7 @@ export default defineCommand({
     "video-frame-format": {
       type: "string",
       description:
-        "Source video frame extraction format: auto, jpg, png (default: auto). " +
+        "Source video frame extraction format: auto, jpg, png. " +
         "Use png for UI recordings, screen captures, and color-sensitive source videos; " +
         "alpha-capable sources always extract as PNG.",
       default: "auto",
@@ -232,6 +285,13 @@ export default defineCommand({
       description: "Use Docker for deterministic render",
       default: false,
     },
+    background: {
+      type: "boolean",
+      description:
+        "Return within a few seconds and keep the render running, or waiting its turn, after this command and the shell that started it exit. " +
+        "Prints its process id, where the output goes, its log file and the command that stops it. Not with --docker.",
+      default: false,
+    },
     hdr: {
       type: "boolean",
       description: "Force HDR output even if no HDR sources are detected",
@@ -247,15 +307,33 @@ export default defineCommand({
       description:
         "Override MP4/WebM encoder CRF. Mutually exclusive with --video-bitrate; unsupported for MOV.",
     },
+    start: {
+      type: "string",
+      description:
+        "Render from this second of the film. The clip starts at 0 and carries the audio of that part.",
+    },
+    end: {
+      type: "string",
+      description: "Render up to this second of the film (default: the end).",
+    },
     "video-bitrate": {
       type: "string",
       description:
         "Target MP4/WebM video bitrate such as 10M. Mutually exclusive with --crf; unsupported for MOV.",
     },
+    ...deliveryFlagArgs,
     "vp9-cpu-used": {
       type: "string",
       description:
         "libvpx-vp9 -cpu-used value for WebM encodes (-8 to 8). Higher is faster with a larger quality/size tradeoff. Env: PRODUCER_VP9_CPU_USED.",
+    },
+    "chroma-subsampling": {
+      type: "string",
+      description:
+        "MP4 chroma: 420 (default) or 444. 444 keeps full-resolution colour for thin coloured " +
+        "text and UI (yuv444p, lossless PNG capture, slower). Software encoder and SDR MP4 only; " +
+        "many players cannot decode 4:4:4.",
+      default: "420",
     },
     gpu: { type: "boolean", description: "Use GPU encoding", default: false },
     "browser-gpu": {
@@ -285,10 +363,35 @@ export default defineCommand({
         "Allow output with structured capture-readiness warnings (default). Use --no-best-effort to fail on missing or unready media.",
       default: true,
     },
+    wait: {
+      type: "boolean",
+      description:
+        "Wait while another render of this user account runs, then start (default): renders side by " +
+        "side starve each other. Use --no-wait to fail at once instead. Env: HYPERFRAMES_RENDER_LOCK=off " +
+        "lets renders run side by side; HYPERFRAMES_RENDER_LOCK_DIR set to one folder in every account " +
+        "shares the slot across user accounts.",
+      default: true,
+    },
     strict: {
       type: "boolean",
       description: "Fail render on lint errors",
       default: false,
+    },
+    "include-outside-files": {
+      type: "boolean",
+      description:
+        "Also run .js and .mjs scripts the project references from outside its folder, bring in its other outside files " +
+        "even when the project is not your own, and list it as your own. A received project whose record lists more " +
+        "than media, fonts and images, and a --docker render, leave outside files out either way.",
+      default: false,
+    },
+    "refuse-outside-files": {
+      type: "boolean",
+      description:
+        "Leave out every file the project references from outside its folder. A --docker render always " +
+        "passes it into the container.",
+      default: false,
+      hidden: true,
     },
     "strict-all": {
       type: "boolean",
@@ -302,7 +405,7 @@ export default defineCommand({
     variables: {
       type: "string",
       description:
-        'JSON object of variable values, merged over the composition\'s data-composition-variables defaults. Example: --variables \'{"title":"Hello"}\'. Read inside the composition via window.__hyperframes.getVariables().',
+        'JSON object of variable values, merged over the composition\'s data-composition-variables defaults. Example: --variables \'{"title":"Hello"}\'. Also a JSON file path, or - for stdin. Read inside the composition via window.__hyperframes.getVariables().',
     },
     "variables-file": {
       type: "string",
@@ -332,13 +435,14 @@ export default defineCommand({
     },
     json: {
       type: "boolean",
-      description: "With --batch, emit exactly one final JSON result document.",
+      description:
+        "With --batch, emit exactly one final JSON result document. Without --batch, print no progress, and on failure print the JSON error envelope.",
       default: false,
     },
     resolution: {
       type: "string",
       description:
-        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160). Aliases: 1080p, 4k, uhd, 1080p-square, square-1080p, 4k-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; the scale must be an integer multiple. Not yet supported with --hdr.",
+        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160), landscape-1440p (2560x1440), portrait-1440p (1440x2560), square-1440p (1440x1440). Aliases: 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; any scale works (1080p to 1440p is 4/3). Not yet supported with --hdr.",
     },
     "page-side-compositing": {
       type: "boolean",
@@ -383,14 +487,14 @@ export default defineCommand({
       description:
         "Segmented capture only (HF_SEGMENTED_CAPTURE=true): reuse segments a " +
         "previous run of the same composition and settings already finished, " +
-        "recorded in renders/.hf-segments/<hash>/segments.json. Each reused " +
+        "recorded in the local HyperFrames cache. Each reused " +
         "segment is re-validated before it is skipped.",
       default: false,
     },
     "keep-segments": {
       type: "boolean",
       description:
-        "Segmented capture only: keep renders/.hf-segments/<hash> after a " +
+        "Segmented capture only: keep locally cached segments after a " +
         "successful render instead of deleting it.",
       default: false,
     },
@@ -425,13 +529,15 @@ export default defineCommand({
         `during long renders). Pass ${EXTRACT_CACHE_DIR_DISABLED_ALIASES.map((a) => `"${a}"`).join(" / ")} to ` +
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
-        "<tmpdir>/hyperframes-extract-cache-<uid>. " +
+        "<tmpdir>/hyperframes-extract-cache-<uid>, on Windows in %LOCALAPPDATA%\\hyperframes\\work. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },
   // Keep the transport adapter thin: each phase has one ownership boundary.
   async run({ args }) {
-    const plan = createRenderPlan(args);
+    const now = launcherStartTime() ?? new Date();
+    const plan = createRenderPlan(args, now);
+    if (args.background) return renderInBackground(plan, now);
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -444,6 +550,7 @@ export default defineCommand({
           renderDocker,
           renderLocal,
           checkResolution: checkRenderResolutionPreflight,
+          acquireRenderSlot,
         },
         cancellation,
       );
@@ -452,6 +559,9 @@ export default defineCommand({
         const reason = cancellation.signal.reason;
         const message = reason instanceof Error ? reason.message : String(reason);
         process.stderr.write(`Render cancelled: ${message}\n`);
+        const advice = renderCancellationAdvice(message);
+        if (advice) process.stderr.write(`${terminalLines(advice)}\n`);
+        recordFailure(`Render cancelled: ${message}`);
         requestCliExit(1);
       }
       throw error;
@@ -461,7 +571,71 @@ export default defineCommand({
   },
 });
 
-export interface SingleRenderResult {
+/** A background render names its default output after the time its launcher already reported. */
+function launcherStartTime(): Date | undefined {
+  const time = process.env.HYPERFRAMES_RENDER_STARTED_AT ?? "";
+  delete process.env.HYPERFRAMES_RENDER_STARTED_AT;
+  const launched = process.env.HYPERFRAMES_RENDER_DETACHED === "1" && /^\d{13}$/.test(time);
+  return launched ? new Date(Number(time)) : undefined;
+}
+
+/** Where to find the result: the file, or the manifest that lists a batch's files. */
+async function backgroundRenderResult(plan: RenderPlan) {
+  const { outputPath } = plan;
+  if (!plan.batchPath) return { json: { outputPath }, line: `Output: ${outputPath}` };
+  const { prepareBatchRender, exitBatchRenderInputError } = await import("./batchRender.js");
+  try {
+    const { manifestPath } = prepareBatchRender({
+      batchPath: plan.batchPath,
+      outputTemplate: plan.batchOutputTemplate,
+      indexPath: plan.renderTarget,
+      strictVariables: plan.strictVariables,
+      quiet: plan.quiet || plan.batchJson,
+      json: plan.batchJson,
+    });
+    return { json: { manifestPath }, line: `Manifest: ${manifestPath}` };
+  } catch (error) {
+    return exitBatchRenderInputError(error);
+  }
+}
+
+async function renderInBackground(plan: RenderPlan, now: Date): Promise<void> {
+  const { json, line } = await backgroundRenderResult(plan);
+  const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
+  try {
+    // execArgv carries the TypeScript loader when the CLI runs from source.
+    const { pid, logPath, finished } = await startBackgroundRender(
+      [...process.execArgv, ...process.argv.slice(1)],
+      plan.project.dir,
+      now,
+    );
+    if (plan.batchJson) {
+      console.log(JSON.stringify({ ok: true, background: true, pid, ...json, logPath, finished }));
+      return;
+    }
+    console.log(
+      finished
+        ? "Render finished in the background."
+        : `Rendering in the background (process ${terminalText(String(pid))}).`,
+    );
+    console.log(terminalText(line));
+    console.log(`Log: ${terminalText(logPath)}`);
+    if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
+  } catch (error) {
+    if (error instanceof CliRuntimeError && error.code === "background_render_stopped") {
+      if (plan.batchJson) console.log(JSON.stringify(jsonFailure(error.code, error.message)));
+      else console.error(terminalText(error.message));
+      recordFailure(error.message);
+      setCommandExitCode(error.result.exitCode);
+      return;
+    }
+    errorBox("The background render did not start", normalizeErrorMessage(error));
+    failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
+  }
+}
+
+export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
+  motionBlur?: PageMotionBlurSummary;
   durationMs?: number;
   renderTimeMs: number;
   outcome?: "completed" | "completed_with_warnings";
@@ -507,7 +681,14 @@ export interface RenderOptions {
   crf?: number;
   vp9CpuUsed?: number;
   videoBitrate?: string;
+  keyframeIntervalSeconds?: number;
+  range?: RenderRange;
+  proresProfile?: ProresProfile;
+  maxBitrate?: string;
+  bufferSize?: string;
   videoFrameFormat?: VideoFrameFormat;
+  /** "444" opts an SDR MP4 render into full-resolution chroma. Absent means 4:2:0. */
+  chromaSubsampling?: "420" | "444";
   pageMotionBlur?: "off";
   quiet: boolean;
   debug?: boolean;
@@ -516,10 +697,19 @@ export interface RenderOptions {
   /** Segmented capture: keep the segment directory after success. */
   keepSegments?: boolean;
   bestEffort?: boolean;
+  /** --include-outside-files: run scripts the project references from outside its folder. */
+  includeOutsideScripts?: boolean;
+  /**
+   * True brings in no file from outside the project folder (--refuse-outside-files). False means
+   * the caller already applied the outside-files rule and it allows them. Absent, the render applies it.
+   */
+  refuseOutsideFiles?: boolean;
   browserPath?: string;
   variables?: Record<string, unknown>;
+  strictVariables?: boolean;
   entryFile?: string;
   exitAfterComplete?: boolean;
+  embedded?: boolean;
   /** Output resolution preset; see `resolveDeviceScaleFactor` for constraints. */
   outputResolution?: CanvasResolution;
   /** Whether the resolution names a tier without fixing an orientation. */
@@ -641,6 +831,7 @@ export async function checkRenderResolutionPreflight(
 }
 
 const DOCKER_IMAGE_PREFIX = "hyperframes-renderer";
+const BEGIN_FRAME_FIRST_FRAME_DEADLINE_MS = 20_000;
 
 function dockerImageTag(version: string): string {
   return `${DOCKER_IMAGE_PREFIX}:${version}`;
@@ -687,7 +878,7 @@ function ensureDockerImage(version: string, platform: string, quiet: boolean): s
     return tag;
   }
 
-  if (!quiet) console.log(c.dim(`  Building Docker image: ${tag} (${platform})...`));
+  if (!quiet) console.log(c.dim(`  Building Docker image: ${tag} (${terminalText(platform)})...`));
 
   const dockerfilePath = resolveDockerfilePath();
 
@@ -780,14 +971,58 @@ function resolveDockerHostPlatform(options: RenderOptions): string {
 
 async function registerRenderOutputOrWarn(projectDir: string, outputPath: string): Promise<void> {
   await registerRenderOutput(projectDir, outputPath).catch((error: unknown) =>
-    console.warn(`Render output was not registered: ${normalizeErrorMessage(error)}`),
+    console.warn(
+      `Render output was not registered: ${terminalLines(normalizeErrorMessage(error))}`,
+    ),
   );
 }
 
-// Inherited minor finding (CRAP 37.1, cyclomatic 11). This PR only added
-// `pageNavigationTimeoutMs` to the options forwarded to `buildDockerRunArgs`.
+/**
+ * The render options passed into the container. The container mounts only the
+ * project and the output folder, so the only outside files it could copy are
+ * in the output folder: it always gets --refuse-outside-files. A container CLI
+ * without that flag rejects it as an unknown flag and does not render.
+ */
+export function dockerRenderOptions(options: RenderOptions): DockerRenderOptions {
+  return {
+    fps: options.fps,
+    quality: options.quality,
+    format: options.format,
+    gifLoop: options.gifLoop,
+    hlsSegmentSeconds: options.hlsSegmentSeconds,
+    workers: options.workers,
+    gpu: options.gpu,
+    browserGpu: options.browserGpuMode === "hardware",
+    hdrMode: options.hdrMode,
+    crf: options.crf,
+    vp9CpuUsed: options.vp9CpuUsed,
+    videoBitrate: options.videoBitrate,
+    keyframeIntervalSeconds: options.keyframeIntervalSeconds,
+    range: options.range,
+    proresProfile: options.proresProfile,
+    maxBitrate: options.maxBitrate,
+    bufferSize: options.bufferSize,
+    videoFrameFormat: options.videoFrameFormat,
+    chromaSubsampling: options.chromaSubsampling,
+    pageMotionBlur: options.pageMotionBlur,
+    quiet: options.quiet,
+    variables: options.variables,
+    entryFile: options.entryFile,
+    outputResolution: options.outputResolutionRaw ?? options.outputResolution,
+    pageSideCompositing: options.pageSideCompositing,
+    debug: options.debug,
+    bestEffort: options.bestEffort,
+    strictVariables: options.strictVariables,
+    experimentalFastCapture: options.experimentalFastCapture,
+    pageNavigationTimeoutMs: options.pageNavigationTimeoutMs,
+    protocolTimeoutMs: options.protocolTimeout,
+    playerReadyTimeoutMs: options.playerReadyTimeout,
+    refuseOutsideFiles: true,
+  };
+}
+
 // fallow-ignore-next-line complexity
-async function renderDocker(
+export async function renderDocker(
   projectDir: string,
   outputPath: string,
   options: RenderOptions,
@@ -824,33 +1059,7 @@ async function renderDocker(
     outputFilename,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
-    options: {
-      fps: options.fps,
-      quality: options.quality,
-      format: options.format,
-      gifLoop: options.gifLoop,
-      hlsSegmentSeconds: options.hlsSegmentSeconds,
-      workers: options.workers,
-      gpu: options.gpu,
-      browserGpu: options.browserGpuMode === "hardware",
-      hdrMode: options.hdrMode,
-      crf: options.crf,
-      vp9CpuUsed: options.vp9CpuUsed,
-      videoBitrate: options.videoBitrate,
-      videoFrameFormat: options.videoFrameFormat,
-      pageMotionBlur: options.pageMotionBlur,
-      quiet: options.quiet,
-      variables: options.variables,
-      entryFile: options.entryFile,
-      outputResolution: options.outputResolutionRaw ?? options.outputResolution,
-      pageSideCompositing: options.pageSideCompositing,
-      debug: options.debug,
-      bestEffort: options.bestEffort,
-      experimentalFastCapture: options.experimentalFastCapture,
-      pageNavigationTimeoutMs: options.pageNavigationTimeoutMs,
-      protocolTimeoutMs: options.protocolTimeout,
-      playerReadyTimeoutMs: options.playerReadyTimeout,
-    },
+    options: dockerRenderOptions(options),
   });
 
   if (!options.quiet) {
@@ -861,9 +1070,21 @@ async function renderDocker(
   try {
     await new Promise<void>((resolvePromise, reject) => {
       const stderrTail = createStderrTail();
-      // stderr is piped so the failure can name its cause; it is still echoed live.
+      // stderr is piped so the failure can name its cause; it is still echoed live. Piped stdout is read for the
+      // container's own diagnostic line, so the host adds no second verdict after it.
+      const pipedStdout = !options.quiet && process.stdout.isTTY !== true;
       const child = spawn("docker", dockerArgs, {
-        stdio: options.quiet ? ["pipe", "ignore", "pipe"] : ["inherit", "inherit", "pipe"],
+        stdio: options.quiet
+          ? ["pipe", "ignore", "pipe"]
+          : ["inherit", pipedStdout ? "pipe" : "inherit", "pipe"],
+      });
+      let partialLine = "";
+      let containerDiagnosed = false;
+      child.stdout?.pipe(process.stdout, { end: false });
+      child.stdout?.on("data", (chunk: Buffer) => {
+        const lines = (partialLine + chunk.toString()).split("\n");
+        partialLine = lines.pop() ?? "";
+        containerDiagnosed ||= lines.some(isDiagnosticCodeLine);
       });
       child.stderr?.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
@@ -871,7 +1092,7 @@ async function renderDocker(
       });
       child.on("close", (code) => {
         if (code === 0) resolvePromise();
-        else reject(new DockerRenderExitError(code, stderrTail.tail()));
+        else reject(new DockerRenderExitError(code, stderrTail.tail(), containerDiagnosed));
       });
       child.on("error", (err) => reject(err));
     });
@@ -886,7 +1107,7 @@ async function renderDocker(
   // AND committed the artifact. Mirror renderLocal's post-success guarantee
   // so any late throw here (telemetry flush, feedback prompt) cannot flip
   // the exit code.
-  markRenderSucceeded();
+  if (!options.embedded) markRenderSucceeded();
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(projectDir, outputPath, "completed", capture).then(() => {}),
   );
@@ -928,7 +1149,7 @@ async function renderDocker(
   runPostRenderStep("warnIfWebmAlphaDropped", () =>
     warnIfWebmAlphaDropped(outputPath, options.format, options.quiet),
   );
-  if (options.exitAfterComplete) scheduleCliExit();
+  if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
   return { renderTimeMs: elapsed };
 }
 
@@ -995,13 +1216,13 @@ async function executeLocalRender(
     for (const check of failedChecks) {
       errorBox(check.title ?? `${check.name} check failed`, check.detail, check.hint);
     }
-    failCommand();
+    failCommand(1, undefined, failedChecks.at(-1)?.code);
   }
   if (!options.quiet) {
     for (const outcome of preflight.outcomes) {
       if (outcome.level === "warn") {
-        console.warn(c.warn(`  ${outcome.name}: ${outcome.detail}`));
-        if (outcome.hint) console.warn(c.dim(`  ${outcome.hint}`));
+        console.warn(c.warn(`  ${outcome.name}: ${terminalLines(String(outcome.detail))}`));
+        if (outcome.hint) console.warn(c.dim(`  ${terminalLines(outcome.hint)}`));
       }
     }
   }
@@ -1035,18 +1256,20 @@ async function executeLocalRender(
         errorBox(
           `${isHls ? "HLS" : "MP4"} H.264 encoder unavailable`,
           error.message,
-          `Install an FFmpeg build with libx264 support (${getFFmpegInstallHint()})` +
+          `Install an FFmpeg build with libx264 support (${getFFmpegInstallHint()}), or point ${FFMPEG_PATH_ENV} at one` +
             (isHls
               ? "."
               : ", or render WebM instead: hyperframes render --format webm --output output.webm"),
         );
-        failCommand();
+        failCommand(1, error);
       }
       // Capability probing is advisory. Let the real encode surface the
       // authoritative FFmpeg error instead of failing here with a bare stack.
       if (!options.quiet) {
         const detail = error instanceof Error ? error.message : String(error);
-        console.warn(c.warn(`  Unable to probe H.264 encoder capabilities: ${detail}`));
+        console.warn(
+          c.warn(`  Unable to probe H.264 encoder capabilities: ${terminalLines(detail)}`),
+        );
       }
     }
     if (encoderMode === "gpu" && isHls) {
@@ -1070,7 +1293,16 @@ async function executeLocalRender(
 
   cancellation.checkAncestors();
   cancellation.signal.throwIfAborted();
+  const gsapVendorDir = resolveGsapVendorDir();
+  if (gsapVendorDir && !process.env.HYPERFRAMES_GSAP_VENDOR_DIR) {
+    process.env.HYPERFRAMES_GSAP_VENDOR_DIR = gsapVendorDir;
+  }
   const producer = await loadProducer();
+  const allowOutsideProjectAssets =
+    options.refuseOutsideFiles === undefined
+      ? outsideAssetsAllowedOrWarn(projectDir, options.entryFile, options.includeOutsideScripts)
+      : !options.refuseOutsideFiles;
+  const includeOutsideScripts = options.includeOutsideScripts === true;
   const deParallelRouterActive =
     options.manageDeParallelRouterBreaker === true
       ? applyDeParallelRouterCircuitBreaker(options.quiet)
@@ -1080,19 +1312,26 @@ async function executeLocalRender(
 
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
+  requestTraceLogs({ debug: options.debug });
   const logger = createRenderTelemetryLogger(
-    producer.createConsoleLogger?.(options.debug ? "debug" : options.quiet ? "warn" : "info") ??
-      createNoopProducerLogger(),
+    producer.createConsoleLogger?.(renderLogLevel(options)) ?? createNoopProducerLogger(),
   );
 
   const engineConfig = producer.resolveConfig({
     browserGpuMode: options.browserGpuMode ?? "software",
-    // Local auto opts out of the software-GPU screenshot clamp. Docker and
-    // --no-browser-gpu request software; --resolution supersamples via screenshot.
+    ...(options.browserGpuMode === "auto" && {
+      gpuChoiceFile: hyperframesConfigDir("gpu-choice.json"),
+      hyperframesVersion: VERSION,
+    }),
+    // Local auto opts out of the software-GPU screenshot clamp, and a BeginFrame that draws no first frame
+    // retries by screenshot. Docker and --no-browser-gpu request software; --resolution supersamples via screenshot.
     ...(options.browserGpuMode === "auto" &&
     options.outputResolution == null &&
     process.env.PRODUCER_FORCE_SCREENSHOT !== "true"
-      ? { forceScreenshot: false }
+      ? {
+          forceScreenshot: false,
+          beginFrameFirstFrameDeadlineMs: BEGIN_FRAME_FIRST_FRAME_DEADLINE_MS,
+        }
       : {}),
     ...(options.pageNavigationTimeoutMs != null
       ? { pageNavigationTimeout: options.pageNavigationTimeoutMs }
@@ -1116,9 +1355,15 @@ async function executeLocalRender(
       hdrMode: options.hdrMode,
       crf: options.crf,
       videoBitrate: options.videoBitrate,
+      keyframeIntervalSeconds: options.keyframeIntervalSeconds,
+      proresProfile: options.proresProfile,
+      maxBitrate: options.maxBitrate,
+      bufferSize: options.bufferSize,
       videoFrameFormat: options.videoFrameFormat,
+      chromaSubsampling: options.chromaSubsampling,
       pageMotionBlur: options.pageMotionBlur,
       variables: options.variables,
+      strictVariables: options.strictVariables,
       entryFile: options.entryFile,
       outputResolution: options.outputResolution,
       outputResolutionAspectAgnostic: options.outputResolutionAspectAgnostic,
@@ -1126,9 +1371,16 @@ async function executeLocalRender(
       resumeSegments: options.resumeSegments,
       keepSegments: options.keepSegments,
       strictness: options.bestEffort === false ? "strict" : "best-effort",
+      range: options.range,
     },
   });
-  const job = producer.createRenderJob(producer.renderConfigFromRequest(request, { logger }));
+  const job = producer.createRenderJob(
+    producer.renderConfigFromRequest(request, {
+      logger,
+      allowOutsideProjectAssets,
+      includeOutsideScripts,
+    }),
+  );
 
   const onProgress = options.quiet
     ? undefined
@@ -1149,16 +1401,13 @@ async function executeLocalRender(
     );
   } catch (error: unknown) {
     maybeConsumeDeParallelRouterTrial(deParallelRouterActive, job, options.quiet);
-    // The render container sets `ENV CONTAINER=true`; suggesting `--docker`
-    // from inside it is a misdirection (heygen-com/hyperframes#3370).
-    const inContainer = process.env.CONTAINER === "true";
     handleRenderError(
       error,
       options,
       startTime,
       cpu,
       false,
-      inContainer ? "" : "Try --docker for containerized rendering",
+      localRenderFailureHint(cancellation.signal.aborted),
       job.failedStage,
       job,
     );
@@ -1169,7 +1418,7 @@ async function executeLocalRender(
   // point on, ANY thrown teardown error must not be allowed to override
   // the exit code. Field signal ts=1784169760 / ts=1784171150 / ts=1784172467
   // (win32/x64, CLI 0.7.58): valid MP4 on disk, exited 1 with no error print.
-  markRenderSucceeded();
+  if (!options.embedded) markRenderSucceeded();
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(
       projectDir,
@@ -1179,14 +1428,16 @@ async function executeLocalRender(
     ).then(() => {}),
   );
 
-  maybeConsumeDeParallelRouterTrial(deParallelRouterActive, job, options.quiet);
+  maybeConsumeDeParallelRouterTrial(deParallelRouterActive, job, options.quiet, true);
   const elapsed = Date.now() - startTime;
   const cpuUsage = cpu.stop();
   if (job.outcome === "completed_with_warnings") {
     for (const warning of job.warnings) {
-      console.warn(c.warn(`  [${warning.code}] ${warning.message}`));
+      console.warn(c.warn(`  [${warning.code}] ${terminalLines(warning.message)}`));
     }
   }
+  const audioLowered = audioLoweredWarning(job.audioLoweredDb);
+  if (audioLowered) console.warn(c.warn(`  [${audioLowered.code}] ${audioLowered.message}`));
   runPostRenderStep("trackRenderMetrics", () =>
     trackRenderMetrics(job, elapsed, options, false, cpuUsage),
   );
@@ -1213,17 +1464,22 @@ async function executeLocalRender(
       }),
     );
   }
-  if (options.exitAfterComplete) scheduleCliExit();
+  if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
   const durationMs = job.perfSummary
-    ? Math.round(job.perfSummary.compositionDurationSeconds * 1000)
+    ? Math.round(renderedDurationSeconds(job.perfSummary) * 1000)
     : undefined;
   const outcome =
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
   return {
+    ...producer.referenceBackgroundResult(job[producer.REFERENCE_BACKGROUND_FIELD]),
+    motionBlur: job.perfSummary?.motionBlur,
     renderTimeMs: elapsed,
     durationMs,
     outcome,
-    warnings: job.warnings.map((warning) => ({ code: warning.code, message: warning.message })),
+    warnings: [
+      ...job.warnings.map((warning) => ({ code: warning.code, message: warning.message })),
+      ...(audioLowered ? [audioLowered] : []),
+    ],
   };
 }
 
@@ -1323,7 +1579,7 @@ function createRenderTelemetryLogger(base: ProducerLogger): ProducerLogger {
       trackRenderTraceFromLog(message, meta);
     },
     info(message, meta) {
-      base.info(message, meta);
+      if (renderInfoLineShown(message)) base.info(message, meta);
       trackRenderTraceFromLog(message, meta);
     },
     debug(message, meta) {
@@ -1396,18 +1652,71 @@ export function __resetDeParallelRouterTrialStateForTests(): void {
 }
 
 /**
- * Has this install's router circuit breaker already tripped — on disk, or via
- * this process's in-memory latch?
- *
- * Deliberately does NOT consider telemetry state. The old opt-in trial did:
- * there was no point running an experimental path if the resulting signal
- * couldn't be recorded. Now that the router is a shipped default, gating it
- * on telemetry would mean users who opted out of analytics silently get a
- * slower renderer — punishing a privacy choice with a performance penalty
- * (review finding). Telemetry state governs REPORTING, never behavior.
+ * Put the router back: lift the latch from both stores, store `next` as the
+ * remaining breaker state, and undo the "false" this process wrote.
  */
-function hasDeParallelRouterBreakerTripped(config: HyperframesConfig): boolean {
-  return deParallelRouterBreakerTrippedThisProcess || Boolean(config.deParallelRouterTrialFired);
+function rearmDeParallelRouter(next: DeRouterBreaker | undefined): void {
+  releaseDeParallelRouterLatch();
+  const config = readConfigFresh();
+  config.deParallelRouterBreaker = next;
+  writeConfig(config);
+  deParallelRouterBreakerTrippedThisProcess = false;
+  if (!deParallelRouterUserManaged) delete process.env.HF_DE_PARALLEL_ROUTER;
+}
+
+/** Is the router held off for this render? A stale or record-less latch is lifted here. */
+function routerHeldOff(config: HyperframesConfig): boolean {
+  if (deParallelRouterBreakerTrippedThisProcess) return true;
+  if (!config.deParallelRouterTrialFired) return false;
+  if (isRouterOff(config.deParallelRouterBreaker, VERSION)) return true;
+  rearmDeParallelRouter(forVersion(config.deParallelRouterBreaker, VERSION));
+  return false;
+}
+
+/** A render finished with the router held off: count it toward bringing the router back. */
+function countCleanRenderWithRouterOff(): void {
+  if (!deParallelRouterBreakerTrippedThisProcess || deParallelRouterUserManaged) return;
+  const config = readConfigFresh();
+  // A trip that never reached disk (unwritable config) lasts for this process only.
+  if (config.deParallelRouterBreaker?.trip === undefined) return;
+  const next = afterCleanRender(config.deParallelRouterBreaker);
+  if (next?.trip === undefined) {
+    rearmDeParallelRouter(next);
+    return;
+  }
+  config.deParallelRouterBreaker = next;
+  writeConfig(config);
+}
+
+type DeFallback = Pick<
+  NonNullable<NonNullable<RenderJob["perfSummary"]>["drawElement"]>,
+  "fallbackReason" | "fallbackFrameIndex" | "fallbackFailedDb" | "fallbackThresholdDb"
+>;
+
+/** The rejected frame's detail: the perf summary on a finished render, the capture observability on a failed one. */
+function fallbackOf(job: RenderJob): DeFallback {
+  const capture = job.errorDetails?.observability?.capture;
+  return (
+    job.perfSummary?.drawElement ?? {
+      fallbackReason: capture?.deFallbackReason,
+      fallbackFrameIndex: capture?.deFallbackFrameIndex,
+      fallbackFailedDb: capture?.deFallbackFailedDb,
+      fallbackThresholdDb: capture?.deFallbackThresholdDb,
+    }
+  );
+}
+
+function revertFrom(job: RenderJob, outcome: string, atRender: number): DeRouterRevert {
+  const fallback = fallbackOf(job);
+  return {
+    reason: fallback.fallbackReason ?? outcome,
+    frameIndex: fallback.fallbackFrameIndex,
+    failedDb: fallback.fallbackFailedDb,
+    thresholdDb: fallback.fallbackThresholdDb,
+    at: new Date().toISOString(),
+    version: VERSION,
+    atRender,
+  };
 }
 
 /**
@@ -1481,14 +1790,15 @@ function applyDeParallelRouterCircuitBreaker(quiet: boolean): boolean {
   }
   // readConfigFresh, NOT readConfig: the cached read is process-lifetime, so
   // another process persisting a trip mid-`--batch` would never be observed.
-  if (hasDeParallelRouterBreakerTripped(readConfigFresh())) {
+  if (routerHeldOff(readConfigFresh())) {
     deParallelRouterBreakerTrippedThisProcess = true;
     applyDeParallelRouterBreaker();
     if (!quiet) {
       console.log(
         c.dim(
-          "  Parallel drawElement capture stays off for this install (a previous render " +
-            "had to fall back). Re-enable with HF_DE_PARALLEL_ROUTER=true.",
+          "  Parallel drawElement capture is off for this install after two failed frame " +
+            "checks; it returns with the next version or after 20 more renders. " +
+            "Re-enable now with HF_DE_PARALLEL_ROUTER=true.",
         ),
       );
     }
@@ -1571,71 +1881,42 @@ function persistDeParallelRouterTrialFired(): boolean {
 }
 
 /**
- * After a trial-armed render, persist that the router's OWN bet actually
- * failed — its self-verify/generic-failure safety net fired (recorded as
- * anything other than a clean `"routed"`, e.g. `"reverted"`, or a stall/hang
- * outcome — heygen-com/hyperframes#3441) — or that the render-count backstop
- * (`DE_PARALLEL_ROUTER_TRIAL_MAX_RENDERS`) was reached, so it's never
- * enabled again for this install. A clean "routed" (the render succeeded
- * with no fallback) does NOT consume the trial by itself — the whole point
- * is to keep trying on every eligible render until we see a real failure
- * signal (bounded by the render cap), maximizing successful-routing
- * telemetry volume rather than stopping at the first data point. Checks
- * both the success path (`perfSummary`) and the failure path
- * (`errorDetails.observability.capture`, mutated in place before a hard
- * failure throws) — a render that still failed even after the fallback
- * retry counts too. A render that crashed for an unrelated reason while
- * merely "routed" (never reached "reverted" — e.g. cancellation) does NOT
- * count as a router failure and does not turn the trial off. No-ops if the
- * router never became eligible for this render (e.g. too few frames): the
- * trial stays available for a future run either way, uncounted.
- *
- * Cross-process race semantics (no file locking exists here): the render
- * COUNTER is written exactly once, unverified — a lost increment under a
- * concurrent-writer race just under-counts the exposure cap by one
- * (benign), whereas retrying it would double-count this render whenever our
- * write actually landed but another writer raced the verify read (trips the
- * cap early, killing the trial prematurely — review finding). The FIRED
- * flag is the safety-critical bit and IS verified/re-asserted — see
- * `persistDeParallelRouterTrialFired`.
+ * Record how a router render went: a clean "routed" only counts it, any other
+ * outcome is a strike (see `deRouterBreaker.ts`), and a cancelled "routed" render is not one.
  */
 function maybeConsumeDeParallelRouterTrial(
   routerActive: boolean,
   job: RenderJob,
   quiet: boolean,
+  renderSucceeded = false,
 ): void {
-  if (!routerActive) return;
+  if (!routerActive) {
+    if (renderSucceeded) countCleanRenderWithRouterOff();
+    return;
+  }
   const outcome = resolveDeParallelRouterOutcome(job);
   if (outcome === undefined) return;
 
   const config = readConfigFresh();
   const renderCount = (config.deParallelRouterTrialRenderCount ?? 0) + 1;
   config.deParallelRouterTrialRenderCount = renderCount;
-  // Trip on any recorded non-success, not only the literal string
-  // "reverted". The old trial also tripped at a 25-render exposure cap,
-  // which was sampling logic: bound how long an experiment force-enables
-  // itself. Under a shipped default that would switch the feature off
-  // behind the user's back after 25 good renders — so a clean "routed" (no
-  // fallback needed) must NOT trip. But narrowing the positive check to the
-  // single string "reverted" (heygen-com/hyperframes#3441) meant any other
-  // non-success signal the observability layer might ever record — a stall,
-  // a timeout, a future outcome value — would silently fall through to "not
-  // fired" instead of tripping. `outcome` is `undefined`-filtered above, so
-  // by this point it is a real recorded outcome; the only one that means
-  // "no fallback happened" is "routed" itself.
-  const fired = outcome !== "routed";
+  if (outcome === "routed") {
+    writeConfig(config);
+    return;
+  }
+  const breaker = afterRevert(
+    forVersion(config.deParallelRouterBreaker, VERSION),
+    revertFrom(job, outcome, renderCount),
+  );
+  config.deParallelRouterBreaker = breaker;
+  const fired = breaker.trip !== undefined;
   if (fired) {
     config.deParallelRouterTrialFired = true;
-    // Latch BEFORE attempting persistence — the decision holds for this
-    // process even if the disk write never sticks (unwritable config).
+    // Latch before persisting: the decision holds for this process even if the write never sticks.
     deParallelRouterBreakerTrippedThisProcess = true;
     applyDeParallelRouterBreaker();
   }
   writeConfig(config);
-  // Only announce a trip the breaker could actually act on. With an explicit
-  // user opt-in the breaker is a no-op, so "now off for this install" would
-  // be false — and would reprint on every subsequent revert, since the user's
-  // value keeps the router active (review finding).
   if (fired && !deParallelRouterUserManaged) reportDeParallelRouterBreakerTrip(quiet);
 }
 
@@ -1651,8 +1932,8 @@ function reportDeParallelRouterBreakerTrip(quiet: boolean): void {
   if (quiet) return;
   console.log(
     c.dim(
-      "  A frame failed verification, so parallel drawElement capture fell back to the " +
-        "screenshot path and is now off for this install. Re-enable: " +
+      "  Frames failed verification twice, so parallel drawElement capture is off for this " +
+        "install until the next version or 20 more renders. Re-enable now: " +
         "HF_DE_PARALLEL_ROUTER=true",
     ),
   );
@@ -1690,7 +1971,7 @@ const KNOWN_STAGE_CODES: Readonly<Record<string, string>> = {
 };
 
 // Live counts in a progress label ("Capturing frame 120/600 (6 workers)") would make a code per render.
-const STAGE_COUNTS = /\([^)]*\)|\d+\/\d+/g;
+const STAGE_COUNTS = /\([^)]*\)|\d+\/\d+|\d+ of \d+/g;
 
 export function normalizeStageCode(stage: string): string {
   const base = stage.replace(STAGE_COUNTS, "").trim();
@@ -1701,6 +1982,52 @@ export function normalizeStageCode(stage: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
   return slug || "unknown";
+}
+
+/**
+ * A Chrome launch failure is an environment problem, not a composition bug: the exact remediation for a Linux/WSL
+ * sandbox or shared-library failure, a macOS <13 dyld crash, or a Windows STATUS_STACK_BUFFER_OVERRUN, in that order.
+ */
+export function chromeLaunchFailure(
+  message: string,
+): { title: string; remediation: string } | null {
+  const detectors = [
+    sandboxDeniedRemediation,
+    chromeLaunchRemediation,
+    macosOldChromeCrashRemediation,
+  ];
+  const remediation = detectors.map((detect) => detect(message)).find(Boolean);
+  if (remediation) return { title: "Render failed — Chrome could not launch", remediation };
+  const windows = windowsChromeCrashRemediation(message);
+  return windows
+    ? { title: "Render failed — chrome-headless-shell crashed at launch", remediation: windows }
+    : null;
+}
+
+// A cancelled render has nothing to retry in a container, and inside the render
+// container (`ENV CONTAINER=true`) the hint misleads (heygen-com/hyperframes#3370).
+function localRenderFailureHint(cancelled: boolean): string {
+  if (cancelled || process.env.CONTAINER === "true") return "";
+  return "Try --docker for containerized rendering";
+}
+
+/** The render's own advice, set only when it ran out of memory. */
+export function outOfMemoryAdvice(
+  job: Pick<RenderJob, "error" | "errorDetails"> | undefined,
+): string | undefined {
+  return job?.errorDetails?.observability?.capture.memoryExhaustionDetected ? job.error : undefined;
+}
+
+function showRenderFailure(error: unknown, message: string, hint: string, job?: RenderJob): never {
+  const advice = outOfMemoryAdvice(job);
+  const shown = (advice ?? message).split(/\r?\n/).map(terminalText).join("\n");
+  const launch = chromeLaunchFailure(message);
+  if (launch) {
+    errorBox(launch.title, shown, launch.remediation);
+    failCommand();
+  }
+  errorBox("Render failed", shown, sourceFailureHint(error) ?? (advice ? undefined : hint));
+  failCommand();
 }
 
 function handleRenderError(
@@ -1738,6 +2065,8 @@ function handleRenderError(
     // the render_complete success path, since nothing failed to name.
     errorName: error instanceof Error ? error.name : "unknown",
     failedStageCode: normalizeStageCode(failedStage || "pipeline"),
+    missingPathKind: missingPathKind(error),
+    missingPath: job?.errorDetails?.missingPath,
     ...renderJobObservabilityTelemetryPayload(job),
     ...getMemorySnapshot(),
     ...cpu.stop(),
@@ -1748,44 +2077,7 @@ function handleRenderError(
   if (options.throwOnError) {
     throw new Error(message);
   }
-  // A `Failed to launch the browser process` / `libnss3.so cannot open ...`
-  // failure on Linux/WSL is an environment problem, not a composition bug.
-  // Replace the generic "Try --docker" hint with the exact per-distro
-  // remediation and a pointer at `doctor`.
-  const sandboxRemediation = sandboxDeniedRemediation(message);
-  if (sandboxRemediation) {
-    errorBox("Render failed — Chrome could not launch", message, sandboxRemediation);
-    failCommand();
-  }
-  const remediation = chromeLaunchRemediation(message);
-  if (remediation) {
-    errorBox("Render failed — Chrome could not launch", message, remediation);
-    failCommand();
-  }
-  // macOS <13 dyld Symbol-not-found on the pinned chrome-headless-shell
-  // build. Different remediation shape (older shell + env-var override)
-  // than the Linux shared-lib install, so it lives in its own detector.
-  const macosRemediation = macosOldChromeCrashRemediation(message);
-  if (macosRemediation) {
-    errorBox("Render failed — Chrome could not launch", message, macosRemediation);
-    failCommand();
-  }
-  // Windows chrome-headless-shell can crash at launch with
-  // STATUS_STACK_BUFFER_OVERRUN (exit 0xC0000409 / 3221225595). Same
-  // HYPERFRAMES_BROWSER_PATH remediation as the download-time hint (#2443)
-  // and the closed-with-invite arm64 macOS sibling (#2078). Field feedback
-  // ts=1784116246.
-  const windowsRemediation = windowsChromeCrashRemediation(message);
-  if (windowsRemediation) {
-    errorBox(
-      "Render failed — chrome-headless-shell crashed at launch",
-      message,
-      windowsRemediation,
-    );
-    failCommand();
-  }
-  errorBox("Render failed", message, hint);
-  failCommand();
+  showRenderFailure(error, message, hint, job);
 }
 
 /**
@@ -1838,6 +2130,7 @@ function trackRenderMetrics(
     catalogUsage: options.catalogUsage,
     ...renderOutputShapeTelemetryPayload(options),
     ...renderEnvironmentTelemetryPayload(options),
+    ...renderMotionBlurTelemetryPayload(perf?.motionBlur),
     chromeBrowserRssPeakMb: perf?.chromeMemory?.browserRssPeakMb,
     chromeRendererRssPeakMb: perf?.chromeMemory?.rendererRssPeakMb,
     chromeRssLastMb: perf?.chromeMemory?.rssLastMb,
@@ -1846,6 +2139,7 @@ function trackRenderMetrics(
     staticDedupEnabled: perf?.staticDedup?.enabled,
     staticDedupArmed: perf?.staticDedup?.armed,
     staticDedupSkipReason: perf?.staticDedup?.skipReason,
+    staticDedupIneligibleCause: perf?.staticDedup?.ineligibleCause,
     staticDedupPredictedFrames: perf?.staticDedup?.predictedFrames,
     staticDedupReusedFrames: perf?.staticDedup?.reusedFrames,
     beginFrameNoDamageFrames: perf?.beginFrameReuse?.noDamageFrames,
@@ -1887,10 +2181,12 @@ function trackRenderMetrics(
     deFallbackFailedDb: perf?.drawElement?.fallbackFailedDb,
     deFallbackFrameIndex: perf?.drawElement?.fallbackFrameIndex,
     deFallbackThresholdDb: perf?.drawElement?.fallbackThresholdDb,
+    deRouterBreakerOff: deParallelRouterBreakerTrippedThisProcess || undefined,
     deBlankSuspects: perf?.drawElement?.blankSuspects,
     deBlankDeterministicAccepts: perf?.drawElement?.blankDeterministicAccepts,
     deBlankRecaptures: perf?.drawElement?.blankRecaptures,
     deBoundaryFrames: perf?.drawElement?.boundaryFrames,
+    deRiskFrames: perf?.drawElement?.riskFrames,
     deNcprFallbacks: perf?.drawElement?.ncprFallbacks,
     deFrameTimeouts: perf?.drawElement?.frameTimeouts,
     compositionDurationMs,
@@ -1900,6 +2196,10 @@ function trackRenderMetrics(
     speedRatio,
     captureAvgMs: perf?.captureAvgMs,
     captureP50Ms: perf?.captureP50Ms,
+    captureSeekAvgMs: perf?.captureSeekAvgMs,
+    captureBeforeCaptureAvgMs: perf?.captureBeforeCaptureAvgMs,
+    captureScreenshotAvgMs: perf?.captureScreenshotAvgMs,
+    encoderWaitAvgMs: perf?.encoderWaitAvgMs,
     subTimelineWait: perf?.subTimelineWait,
     videoCount: perf?.videoCount,
     capturePeakMs: perf?.capturePeakMs,
@@ -1954,6 +2254,15 @@ export function wantsDesktopHint(options: Pick<RenderOptions, "desktopHint">): b
   return options.desktopHint !== false;
 }
 
+/** Length of what was rendered: the --start/--end range when one was given, not the whole film. */
+export function renderedDurationSeconds(
+  perf: Pick<RenderPerfSummary, "totalFrames" | "fps" | "compositionDurationSeconds">,
+): number {
+  return perf.fps > 0 && perf.totalFrames > 0
+    ? perf.totalFrames / perf.fps
+    : perf.compositionDurationSeconds;
+}
+
 function printRenderComplete(input: {
   outputPath: string;
   projectDir: string;
@@ -1970,17 +2279,17 @@ function printRenderComplete(input: {
   const { fileSize, isDirectory } = readOutputFootprint(outputPath);
   const detail = formatRenderSummaryDetail({
     elapsedMs,
-    outputDurationSeconds: perf?.compositionDurationSeconds,
+    outputDurationSeconds: perf ? renderedDurationSeconds(perf) : undefined,
     isDirectory,
     frameCount: perf?.totalFrames,
     playlistDirectory: input.format === "hls",
   });
   console.log("");
-  console.log(c.success("\u25C7") + "  " + c.accent(outputPath));
+  console.log(c.success("\u25C7") + "  " + c.accent(terminalText(outputPath)));
   console.log("   " + c.bold(fileSize) + c.dim(" \u00B7 " + detail));
   if (perf) printRenderPipeline(perf, input.requestedGpuMode);
   const hint = input.desktopHint ? desktopHint(input.projectDir) : null;
-  if (hint) console.log("   " + c.dim(hint));
+  if (hint) console.log("   " + c.dim(terminalText(hint)));
 }
 
 function printRenderPipeline(

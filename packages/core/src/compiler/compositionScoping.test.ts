@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { parseHTML } from "linkedom";
 import { JSDOM } from "jsdom";
 import {
+  AUTHORED_SOURCE_BEGIN,
+  AUTHORED_SOURCE_END,
   buildVariablesByCompScript,
   dedupeFontFaceRules,
   scopeCssToComposition,
@@ -9,6 +11,7 @@ import {
   scopedModulePrelude,
   wrapScopedCompositionScript,
 } from "./compositionScoping";
+import { escapeCssIdentifier } from "./selectorIdTokens";
 
 describe("composition scoping", () => {
   it("reports the child source before authored code and finishes after a thrown script", () => {
@@ -485,6 +488,37 @@ body { margin: 0; }
     expect(fakeWindow.__capturedMountCharsType).toBe("function");
   });
 
+  it("scopes a selector naming the authored composition id to each mount of a shared scene", () => {
+    const { document } = parseHTML(`
+      <div data-composition-id="step__hf1"><i class="sc">first</i></div>
+      <div data-composition-id="step__hf2"><i class="sc">second</i></div>
+    `);
+    const gsapTargets: string[][] = [];
+    const fakeWindow = {
+      document,
+      __timelines: {},
+      gsap: {
+        timeline: () => ({
+          to(targets: Element[]) {
+            gsapTargets.push(Array.from(targets).map((target) => target.textContent || ""));
+            return this;
+          },
+        }),
+      },
+    };
+    const wrapped = wrapScopedCompositionScript(
+      `gsap.timeline({ paused: true }).to('[data-composition-id="step"] .sc', { x: 1 });`,
+      "step",
+      undefined,
+      '[data-composition-id="step__hf2"]',
+      "step__hf2",
+    );
+
+    new Function("window", "gsap", wrapped)(fakeWindow, fakeWindow.gsap);
+
+    expect(gsapTargets).toEqual([["second"]]);
+  });
+
   it("executes document and GSAP selectors inside the composition root", () => {
     const { document } = parseHTML(`
       <div data-composition-id="scene" data-start="intro"><h1 class="title">Scene</h1></div>
@@ -593,6 +627,63 @@ globalThis.gsap.to("p", { x: 1 });
     expect(globalTimeline.autoRemoveChildren).toBe(true);
   });
 
+  const scenePage = () =>
+    parseHTML(
+      `<html><head><meta name="hf-scene-parts" content="{}"></head><body><div data-composition-id="scene"><p>x</p></div></body></html>`,
+    ).document;
+  const runningTween = () => ({ totalProgress: () => 0 });
+
+  it("reads each earlier animation a bounded number of times, however many the script starts", () => {
+    const children: object[] = Array.from({ length: 300 }, runningTween);
+    let reads = 0;
+    const counted = (list: object[]) =>
+      new Proxy(list, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    const to = () => {
+      const tween = runningTween();
+      children.push(tween);
+      return tween;
+    };
+    const gsap = {
+      globalTimeline: { autoRemoveChildren: true, getChildren: () => counted([...children]) },
+      to,
+    };
+    const fakeWindow: Record<string, unknown> = { document: scenePage(), __timelines: {}, gsap };
+    const wrapped = wrapScopedCompositionScript(
+      `for (let i = 0; i < 300; i++) gsap.to("p", { x: 1 });`,
+      "scene",
+    );
+    new Function("window", "gsap", wrapped)(fakeWindow, gsap);
+    expect((fakeWindow.__hfSceneAnimations as Record<string, object[]>).scene).toHaveLength(300);
+    // 300 children before and 600 after: a lookup per child stays near 900 reads, a scan per child passes 100,000.
+    expect(reads).toBeLessThanOrEqual(2 * (300 + 600));
+  });
+
+  it("records only what the script started when it also removes or moves an earlier animation", () => {
+    const [first, second, third] = [runningTween(), runningTween(), runningTween()];
+    const children: object[] = [first, second, third];
+    const started = runningTween();
+    const gsap = {
+      globalTimeline: { autoRemoveChildren: true, getChildren: () => [...children] },
+      // As the library does: a kill leaves the timeline, and adding a child again moves it to the end.
+      killFirst: () => void children.splice(children.indexOf(first), 1),
+      addSecondAgain: () => void children.push(...children.splice(children.indexOf(second), 1)),
+      to: () => (children.push(started), started),
+    };
+    const fakeWindow: Record<string, unknown> = { document: scenePage(), __timelines: {}, gsap };
+    const wrapped = wrapScopedCompositionScript(
+      `gsap.killFirst(); gsap.addSecondAgain(); gsap.to("p", { x: 1 });`,
+      "scene",
+    );
+    new Function("window", "gsap", wrapped)(fakeWindow, gsap);
+    expect(children).toEqual([third, second, started]);
+    expect(fakeWindow.__hfSceneAnimations).toEqual({ scene: [started] });
+  });
+
   it("scopes each selector in a GSAP target array to the composition root", () => {
     const { document } = parseHTML(`
       <div data-composition-id="scene">
@@ -629,6 +720,34 @@ globalThis.gsap.to("p", { x: 1 });
     new Function("window", "gsap", wrapped)(fakeWindow, fakeWindow.gsap);
 
     expect(targetCompositions).toEqual(["scene", "scene"]);
+  });
+
+  it("preserves missing GSAP selectors without targeting another composition", () => {
+    const { document } = parseHTML(`
+      <div data-composition-id="scene"></div>
+      <div data-composition-id="other"><span data-part="missing"></span></div>
+    `);
+    const targets: Element[][] = [];
+    const fakeWindow = {
+      document,
+      __timelines: {},
+      gsap: {
+        to(target: Element[]) {
+          targets.push(target);
+        },
+      },
+    };
+    const wrapped = wrapScopedCompositionScript(
+      `gsap.to('[data-part="missing"]', { opacity: 1 });`,
+      "scene",
+    );
+
+    new Function("window", "gsap", wrapped)(fakeWindow, fakeWindow.gsap);
+
+    expect(targets).toHaveLength(1);
+    expect(Array.isArray(targets[0])).toBe(true);
+    expect(targets[0]).toHaveLength(0);
+    expect(String(targets[0])).toBe('[data-part="missing"]');
   });
 
   it("scopes getElementById when duplicate IDs exist across composition roots", () => {
@@ -980,6 +1099,31 @@ window.__afterTimeline = window.__timelines.scene;
     expect(scoped).not.toMatch(
       /\[data-composition-id="chrome-overlay"\]\s+\[data-hf-authored-id="chrome-overlay-root"\]\s+\.chrome/,
     );
+  });
+
+  it("scopes an authored root id compounded with its own composition id for both host shapes", () => {
+    const scope = '[data-composition-id="scene__hf1"]';
+    const scoped = scopeCssToComposition(
+      '#root[data-composition-id="scene"] .title { x: 1; }',
+      "scene",
+      scope,
+      "root",
+    );
+    expect(scoped).toContain(`${scope} [data-hf-authored-id="root"] .title`);
+    expect(scoped).toContain(`[data-hf-authored-id="root"]${scope} .title`);
+  });
+
+  it("keeps a pseudo-element valid on both alternatives of a compounded authored root", () => {
+    const scope = '[data-composition-id="scene__hf1"]';
+    const scoped = scopeCssToComposition(
+      '#root[data-composition-id="scene"]::before { content: ""; }',
+      "scene",
+      scope,
+      "root",
+    );
+    expect(scoped).not.toContain(":is(");
+    expect(scoped).toContain(`${scope} [data-hf-authored-id="root"]::before`);
+    expect(scoped).toContain(`[data-hf-authored-id="root"]${scope}::before`);
   });
 
   it("still uses descendant selector for non-root selectors with authoredRootId", () => {
@@ -1508,3 +1652,57 @@ describe("composition scoping – renamed-id selector runtime", () => {
     expect(captured.bracket).toBe("circle");
   });
 });
+
+describe("wrapScopedCompositionScript — authored source delimiters", () => {
+  it("puts exactly the authored source between the markers, apart from the wrapper's own __timelines use", () => {
+    const wrapped = wrapScopedCompositionScript("draw();", "scene");
+    const authored = wrapped.split(AUTHORED_SOURCE_BEGIN)[1]!.split(AUTHORED_SOURCE_END)[0]!;
+    expect(authored.trim()).toBe("draw();");
+    expect(wrapped).toContain("__timelines");
+    expect(wrapped.replace(authored, "")).toContain("__timelines");
+  });
+});
+
+// fails without the fix: the scope went to String.replace as the replacement, so $' and $` in an id expanded.
+it.each(["a$'b", "a$`b", "a$&b"])(
+  "scopes the id %s exactly as a plain id, its $ kept as text",
+  (id) => {
+    const css = (compId: string) =>
+      `[data-composition-id="${compId}"] .title { opacity: 0; }\n` +
+      `[data-composition-id="${compId}"][data-start="0"] { opacity: 1; }\n` +
+      `[data-duration="2"][data-composition-id="${compId}"] .card { color: red; }`;
+    const plain = scopeCssToComposition(css("aZZb"), "aZZb");
+
+    expect(scopeCssToComposition(css(id), id)).toBe(plain.split("aZZb").join(id));
+  },
+);
+
+// Scoping escapes `<` in ids itself, so a selector can't end its style element even without postcss.
+it.each([false, true])(
+  "writes `<` in scoped ids as a CSS escape itself, and the selector still matches (compound root: %s)",
+  (compoundAuthoredRoot) => {
+    const id = "scene</style><script>window.ran = 1</script>";
+    const rootId = "root</style><script>window.ran = 2</script>";
+    const css = scopeCssToComposition(
+      `#${escapeCssIdentifier(rootId)} .title { color: red; }`,
+      id,
+      undefined,
+      rootId,
+      { compoundAuthoredRoot },
+    );
+
+    expect(css).not.toMatch(/<\/style|<script/i);
+    const { document } = new JSDOM(
+      `<style>${css}</style><div><div><p class="title"></p></div></div>`,
+    ).window;
+    const host = document.querySelector("body > div")!;
+    host.setAttribute("data-composition-id", id);
+    (compoundAuthoredRoot ? host : host.firstElementChild!).setAttribute(
+      "data-hf-authored-id",
+      rootId,
+    );
+    expect(document.querySelectorAll("style, script").length).toBe(1);
+    const rule = document.styleSheets[0]!.cssRules[0] as CSSStyleRule;
+    expect(document.querySelector(".title")!.matches(rule.selectorText)).toBe(true);
+  },
+);

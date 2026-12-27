@@ -4,12 +4,22 @@
  * The engine's page contract. Any web page that wants to be rendered
  * as video must expose `window.__hf` implementing the HfProtocol interface.
  */
+import type { ReferenceBackground } from "./services/referenceBackground.js";
 import type { AudioFailureDiagnostic } from "./services/audioMixer.types.js";
-import type { Fps } from "@hyperframes/core";
+import type { Fps, MotionBlurFingerprint } from "@hyperframes/core";
 import type { ChromeMemoryStats } from "./services/chromeMemorySampler.js";
 import type { MotionBlurOptions } from "./services/motionBlur.js";
 
 export type PageMotionBlurOff = "off" | "hdr-render" | "layered-composite" | "distributed-render";
+
+export interface PageMotionBlurSummary {
+  tier: "capture" | "filter" | null;
+  reasonCode: string | null;
+  movers: number;
+  failedFrames: number;
+  readEvents: boolean;
+  fingerprint: MotionBlurFingerprint | null;
+}
 
 /**
  * Outcome of waiting for a sub-composition's GSAP timelines to register.
@@ -19,21 +29,34 @@ export type PageMotionBlurOff = "off" | "hdr-render" | "layered-composite" | "di
 export type SubTimelineWaitOutcome = "ready" | "timeout" | "script_failure";
 
 /**
- * Shared by every capture session of one render: composition ids whose timeline
- * wait already timed out, so later sessions report the timeout without waiting again.
+ * Shared by every capture session of one render: timeline waits that already timed out
+ * (so later sessions skip the wait), and scene callback errors the render log already shows.
  */
 export interface SubTimelineWaitMemo {
   unregisteredIds?: readonly string[];
+  loggedSceneCallbackErrors?: string[];
+}
+
+/**
+ * Shared by every capture session of one render: per key, the first session's static-frame dedup check,
+ * which later sessions with that key wait for. It resolves to the verified frames, or null for none.
+ */
+export interface StaticDedupMemo {
+  checks?: Map<string, Promise<readonly number[] | null>>;
 }
 
 export type CaptureWarningCode =
   | "media_readiness_timeout"
   | "media_load_failed"
+  | "image_missing_from_frame"
   | "audio_processing_failed"
   | "sub_timeline_readiness_timeout"
   | "sub_timeline_script_failure"
+  | "script_error_isolated"
   | "vfx_failure"
-  | "live_map_detected";
+  | "live_map_detected"
+  | "hdr_effect_dropped"
+  | "hdr_colour_label_guessed";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -43,6 +66,8 @@ export interface CaptureWarning {
     mediaType?: "image" | "video" | "audio";
     sources?: string[];
     pendingCompositionIds?: string[];
+    scriptThrew?: boolean;
+    isolatedElements?: Array<{ compositionId: string; elementId: string | null }>;
     timeoutMs?: number;
     audioFailures?: AudioFailureDiagnostic[];
     failureReasons?: string[];
@@ -54,92 +79,22 @@ export interface CaptureWarning {
 
 // ── Seek Protocol ──────────────────────────────────────────────────────────────
 
-/**
- * Declares a media element the engine should handle.
- *
- * Headless Chrome in BeginFrame mode cannot play <video> or produce audio.
- * The engine pre-extracts video frames and audio tracks from declared media
- * elements and handles injection/mixing automatically.
- */
-export interface HfMediaElement {
-  /** DOM id of the <video> or <audio> element */
-  elementId: string;
-  /** Source file path or URL */
-  src: string;
-  /** When in the composition this element appears (seconds) */
-  startTime: number;
-  /** When in the composition this element disappears (seconds) */
-  endTime: number;
-  /** Offset into the source file (seconds, default: 0) */
-  mediaOffset?: number;
-  /** Audio volume 0-1 (default: 1) */
-  volume?: number;
-  /** Whether this element has audio that should be extracted */
-  hasAudio?: boolean;
-}
-
-/**
- * Metadata for a shader transition between two scenes.
- *
- * Compositions using @hyperframes/shader-transitions populate
- * `window.__hf.transitions` with one entry per transition so the
- * producer can pre-compute scene ranges, capture per-scene buffers,
- * and apply the transition in HDR-aware compositing.
- */
-export interface HfTransitionMeta {
-  /** Time the transition starts (seconds) */
-  time: number;
-  /** Transition duration (seconds) */
-  duration: number;
-  /** Shader identifier. Undefined when the transition is a CSS crossfade. */
-  shader?: string;
-  /** GSAP easing string (e.g. "power2.inOut") */
-  ease: string;
-  /** Scene id the transition starts from */
-  fromScene: string;
-  /** Scene id the transition ends on */
-  toScene: string;
-}
-
-/**
- * The seek protocol. The only contract between the engine and a page.
- *
- * The engine reads `duration` to calculate total frames, calls `seek(time)`
- * before each frame capture, and uses `media` (if provided) to handle
- * video frame injection and audio mixing.
- *
- * The engine does NOT care what animation framework drives the page.
- * GSAP, Framer Motion, CSS animations, Three.js — anything works as long
- * as `seek()` produces deterministic visual output for a given time.
- */
-/**
- * Per-seek controls the page honours. Both default off, which is an ordinary frame seek.
- *
- * `suppressEvents` stops a composition's own timeline callbacks from firing, and
- * `subFrameDivisions` refines the grid the page quantizes onto so a fractional time is
- * not floored back onto the output frame. Motion-blur sampling sets both.
- */
-export interface HfSeekOptions {
-  suppressEvents?: boolean;
-  subFrameDivisions?: number;
-}
-
-export interface HfProtocol {
-  /** Total duration of the composition in seconds */
-  duration: number;
-  /** Seek to a specific time. Must produce deterministic visual output. */
-  seek(time: number, options?: HfSeekOptions): void;
-  /** Optional: media elements the engine should handle */
-  media?: HfMediaElement[];
-  /** Optional: shader transition metadata, populated by @hyperframes/shader-transitions */
-  transitions?: HfTransitionMeta[];
-}
+// Core's runtime sets `window.__hf`, so core owns its type; these names stay for engine's callers.
+export type {
+  HfMediaElement,
+  HfProtocol,
+  HfTransitionMeta,
+  RuntimeSeekOptions as HfSeekOptions,
+} from "@hyperframes/core";
 
 // ── Capture Types ──────────────────────────────────────────────────────────────
 
 export interface CaptureOptions {
+  /** Shared once-only reader, invoked before capture changes root/body paint. */
+  recordReferenceBackground?: (read: () => Promise<ReferenceBackground>) => Promise<void>;
   width: number;
   height: number;
+  onSubTimelineScriptFailure?: (warnings: readonly CaptureWarning[]) => void;
   /**
    * Producer-resolved composition duration (seconds) — the data-duration
    * clamp actually rendered, which can differ from the page's raw
@@ -151,6 +106,8 @@ export interface CaptureOptions {
   compositionDurationSeconds?: number;
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
+  injectsVideoFrames?: boolean;
+  largeRasterTiles?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
@@ -158,6 +115,8 @@ export interface CaptureOptions {
    * crash mid-render still reports the last known memory state.
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
+  onScreenshotRetry?: () => void;
+  onSetupPassed?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
    * NTSC is `{ num: 30000, den: 1001 }`. Captures are scheduled by the
@@ -166,6 +125,13 @@ export interface CaptureOptions {
    */
   fps: Fps;
   format?: "jpeg" | "png";
+  transparent?: boolean;
+  /**
+   * Paint the page as the layered compositor sees it: html, body and the composition root
+   * cleared, over opaque black. An opaque capture then equals a layered composite of the frame.
+   */
+  layeredBackground?: boolean;
+  hiddenElementIds?: string[];
   quality?: number;
   /**
    * Opt into sub-frame multi-sample motion blur (issue #4010). Absent means off and the
@@ -203,6 +169,15 @@ export interface CaptureOptions {
   skipReadinessVideoIds?: readonly string[];
   /** Pass one object to every session of a render; see `SubTimelineWaitMemo`. */
   subTimelineWaitMemo?: SubTimelineWaitMemo;
+  /** Pass one object to every session of a render, with `compositionHash`; see `StaticDedupMemo`. */
+  staticDedupMemo?: StaticDedupMemo;
+  /** Hash of the composition HTML this session loads; part of the static dedup sharing key. */
+  compositionHash?: string;
+  /** The frames of this session's task, [start, end); an interleaved task captures only some of them. */
+  staticDedupFrameRange?: { start: number; end: number };
+  visibilityChunkIndex?: number;
+  deferStaticDedup?: boolean;
+  onStaticDedupActivity?: () => void;
   /**
    * Render-time variable overrides for the composition. The engine injects
    * these as `window.__hfVariables` via `evaluateOnNewDocument` before any
@@ -214,6 +189,11 @@ export interface CaptureOptions {
    * `--variables-file <path>`. Must be a JSON-serializable plain object.
    */
   variables?: Record<string, unknown>;
+  /**
+   * Check `variables` against the page's `data-composition-variables` once it is ready, before any frame;
+   * a mismatch or unreadable declarations end the session with `VariablesInvalidError`. Off by default.
+   */
+  strictVariables?: boolean;
   /**
    * When `true`, the BeginFrame warmup loop driven during page navigation
    * runs exactly `LOCKED_WARMUP_TICKS` (60) iterations regardless of how
@@ -238,6 +218,9 @@ export interface CaptureOptions {
    * Clamped to 0..8 like the env knob; HF_DE_VERIFY, when set, still wins.
    */
   deVerifySamples?: number;
+  deFrameFallback?: boolean;
+  onEffectScanProgress?: (scannedFrames: number, totalFrames: number) => void;
+  onEffectScanEnd?: () => void;
 }
 
 export interface CaptureVideoMetadataHint {
@@ -264,6 +247,7 @@ export interface CapturePerfSummary {
   avgSeekMs: number;
   avgBeforeCaptureMs: number;
   avgScreenshotMs: number;
+  captureBeyondViewport?: boolean;
   /**
    * Median per-frame capture time — warmup-robust, unlike `avgTotalMs`
    * (first frames pay font/image decode + GC that swamps short renders'
@@ -358,6 +342,7 @@ export interface CapturePerfSummary {
    * `|`-join distinct reasons when parallel workers diverge.)
    */
   staticDedupSkipReason?: string;
+  staticDedupIneligibleCause?: string;
   // ── BeginFrame no-damage reuse (Linux/Docker lastFrameCache visibility) ──
   /**
    * BeginFrame frames where Chrome reported `hasDamage=false` and the previous
@@ -389,11 +374,12 @@ export interface CapturePerfSummary {
   chromeMemorySamples?: number;
   /**
    * Low-cardinality init-time gate that routed a drawElement-eligible session
-   * to the baseline: `swiftshader` | `css_effect:<fx>` | `at_risk_timeline` |
-   * `3d_init_failed` | `supersampling` | `render_mode_hint`. Undefined when
-   * drawElement ran or was never attempted.
+   * to the baseline: `swiftshader` | `webgl_unavailable` | `beginframe_no_self_verify` |
+   * `css_effect:<fx>` | `at_risk_timeline` | `3d_init_failed` | `supersampling` |
+   * `render_mode_hint`. Undefined when drawElement ran or was never attempted.
    */
   deGateReason?: string;
+  motionBlur?: PageMotionBlurSummary;
   /**
    * Full-fidelity fallback trigger — the specific reason (CSS FX + property,
    * e.g. `filter:blur`, `filter:drop-shadow`, `backdrop-filter`, `clip-path`,
@@ -414,6 +400,7 @@ export interface CapturePerfSummary {
   deVerifyInitMs: number;
   /** Clip-cut boundary frames routed to per-frame screenshot (Lim 6). */
   deBoundaryFrames: number;
+  deRiskFrames: number;
   /** Per-frame "No cached paint record" screenshot fallbacks during capture. */
   deNcprFallbacks: number;
   /**
@@ -429,6 +416,6 @@ export interface CapturePerfSummary {
 
 declare global {
   interface Window {
-    __hf?: HfProtocol;
+    __HF_VIRTUAL_TIME__?: { originalSetTimeout?: typeof setTimeout };
   }
 }

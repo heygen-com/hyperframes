@@ -135,6 +135,7 @@ export interface PersistAdapter {
   flush(): Promise<void>;
   listVersions(path: string): Promise<PersistVersionEntry[]>;
   loadFrom(path: string, versionKey: string): Promise<string | undefined>;
+  listFiles?(): Promise<string[]>;
   on(event: "persist:error", handler: (event: PersistErrorEvent) => void): () => void;
 }
 ```
@@ -147,6 +148,10 @@ export interface PersistAdapter {
 - `listVersions()` returns entries newest-first. Entries without stored `content` are valid — `loadFrom` is called lazily by the consumer.
 - `loadFrom()` returns `undefined` when the version key is not found.
 - `on('persist:error', handler)` registers an error listener. Errors **must not** propagate as thrown exceptions — surface them through the event instead. Returns an unsubscribe function.
+
+**For projects with multiple HTML files:** Implement `listFiles()` so `openComposition()` can protect scene roots and templates referenced by other files in the project. Return project-relative paths, such as `index.html` and `compositions/intro.html`, that `read()` accepts. Use the same path convention for `persistPath`. The SDK only reads `.html` and `.htm` files from the list. Both shipped adapters implement `listFiles()`.
+
+If you pass a `projectFiles` map, `openComposition()` uses it instead of listing the adapter. For single-file compositions, you can omit `listFiles()`. The standalone SDK checks references when you open the session; autosave does not discover new references added by other files after that.
 
 **Minimal example — an HTTP / S3-style adapter:**
 

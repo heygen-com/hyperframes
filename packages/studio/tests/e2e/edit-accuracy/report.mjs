@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { percentile } from "./geometry.mjs";
 
 export const LIMIT_PX = 0.5;
+// Studio saves crop insets to 0.01 px.
+export const CROP_LIMIT_PX = 0.02;
 /** An undo or redo whose file write lands later than this after its key fails the undo check. */
 export const UNDO_WRITE_MAX_MS = 2000;
 const lateUndo = (r) => Math.max(r.undo.ms ?? 0, r.undo.redoMs ?? 0) > UNDO_WRITE_MAX_MS;
@@ -11,13 +13,17 @@ const lateUndo = (r) => Math.max(r.undo.ms ?? 0, r.undo.redoMs ?? 0) > UNDO_WRIT
 const DROPPED_FRAME_MS = 25;
 /** Smooth means no main-thread frame over this, and no more dropped frames than the blank-page control. */
 const WORK_MS = 8;
-/** A runner whose first cases take a median past this (3x a healthy runner's) is too slow to measure on. */
-export const SLOW_RUNNER = { cases: 4, medianSeconds: 60 };
-/** The first cases' median seconds when it marks a slow runner, else null; the blank-page control misses it. */
-export function slowRunner(seconds) {
-  if (seconds.length < SLOW_RUNNER.cases) return null;
-  const median = percentile(seconds.slice(0, SLOW_RUNNER.cases), 50);
-  return median > SLOW_RUNNER.medianSeconds ? median : null;
+/** A case the harness could not measure is no result: a run with one exits this, after writing its report. */
+export const HARNESS_ERROR_EXIT = 3;
+export const exitCodeFor = (results) => (results.some((r) => r.error) ? HARNESS_ERROR_EXIT : 0);
+/** A runner whose first cases take a median of over 3x their usual seconds is too slow to measure on. */
+export const SLOW_RUNNER = { cases: 4, multiple: 3 };
+/** First cases' median multiple of `expected` seconds if it marks a slow runner, else null; the control misses it. */
+export function slowRunner(results, expected) {
+  if (results.length < SLOW_RUNNER.cases) return null;
+  const multiples = results.slice(0, SLOW_RUNNER.cases).map((r) => r.seconds / expected(r));
+  const median = percentile(multiples, 50);
+  return median > SLOW_RUNNER.multiple ? median : null;
 }
 export const METRICS = [
   "tracking",
@@ -32,6 +38,8 @@ export const METRICS = [
   "css",
   "renderKey",
   "smooth",
+  "crop",
+  "escape",
 ];
 
 /** Worst-first value per metric; undo ranks by box distance, and its byte failures are counted apart. */
@@ -48,6 +56,8 @@ const worstValue = {
   renderKey: (r) => r.renderKey ?? 0,
   undo: (r) => Math.max(r.undo.box, r.undo.redoBox ?? 0),
   smooth: (r) => r.smooth.dropped - r.smooth.control.dropped,
+  crop: (r) => r.crop ?? 0,
+  escape: (r) => (r.leftSelected ? 1 : 0),
 };
 
 /** Dropped frames and the worst frame's main-thread ms, from the raw intervals and trace work a case stores. */
@@ -89,12 +99,17 @@ export function score(spec, r) {
     keys: !r.keys || r.keys.pass,
     css: !r.css || r.css.pass,
     renderKey: r.renderKey === undefined || (r.renderKey !== null && r.renderKey <= LIMIT_PX),
+    // Cropped-target cases only: the saved crop is the first one scaled with the box.
+    crop: r.crop === undefined || r.crop <= CROP_LIMIT_PX,
+    // The Escape after the gesture leaves nothing selected; a miss names itself here, not as crop or reload px.
+    escape: !r.leftSelected,
     drop: r.drop <= LIMIT_PX,
     reload: r.reload <= LIMIT_PX,
     render: r.render !== null && r.render <= LIMIT_PX,
     undo:
       !r.undoTimeout &&
       r.undo.groups !== false &&
+      r.undo.listed !== false &&
       r.undo.bytes &&
       r.undo.redoBytes &&
       Math.max(r.undo.box, r.undo.redoBox) <= LIMIT_PX &&
@@ -178,7 +193,7 @@ function table(summary, meta, results) {
     "",
     `Every metric counts except smoothness, which is reported against the blank-page control: ${summary.perMetric.find((m) => m.metric === "smooth").pass}/${summary.total} pass it, and ${summary.passing}/${summary.total} pass everything including it.`,
     "",
-    `Studio ${meta.studio} (build ${meta.build}), bench ${meta.bench}, grid \`${meta.grid}\`, ${meta.date}, ${summary.seconds}s with ${meta.jobs} jobs, ${summary.errors} harness errors, load ${meta.load}.`,
+    `Studio ${meta.studio} (build ${meta.build}), bench ${meta.bench}, grid \`${meta.grid}\`, ${meta.date}, ${summary.seconds}s with ${meta.jobs} jobs, ${summary.errors} harness errors, load ${meta.load}${meta.frames ? `, frames ${meta.frames} (preview in its own process ${meta.previewInOwnProcess}), cpu ${meta.cpu}x` : ""}.`,
     `Pass: tracking, press jump, teleport, drop, reload and render ≤ ${LIMIT_PX} px; undo and redo byte-identical with the box ≤ ${LIMIT_PX} px; no more frames over ${DROPPED_FRAME_MS} ms than the blank-page control, and no frame over ${WORK_MS} ms of main-thread work.`,
     "",
     `Undo or redo left different bytes in ${summary.bytesDiffer.undo} undo and ${summary.bytesDiffer.redo} redo cases.`,
@@ -218,6 +233,8 @@ export function entry(r) {
     ...(r.keys && { keys: r.keys.pass, css: r.css.pass, renderKey: roundUp(r.renderKey ?? null) }),
     drop: roundUp(r.drop),
     reload: roundUp(r.reload),
+    ...(r.crop !== undefined && { crop: roundUp(r.crop) }),
+    ...(r.leftSelected && { leftSelected: true }),
     render: roundUp(r.render),
     undo: r.checks.undo,
     dropped: r.smooth.dropped,

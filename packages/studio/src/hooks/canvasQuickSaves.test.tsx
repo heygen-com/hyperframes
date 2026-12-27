@@ -135,6 +135,7 @@ const selfText: DomEditTextField = {
 
 const moveClip = (project: Project) =>
   persistTimelineEdit({
+    editIds: ["edit-id"],
     projectId: "p1",
     activeCompPath: "index.html",
     element: {
@@ -187,7 +188,7 @@ describe("canvas edit commits share the file queue", () => {
 
     await expectBothLand(
       project,
-      () => hook.commitDomTextFields(selection, [selfText], { importedFont: font }),
+      () => hook.commitDomTextFields(selection, () => [selfText], { importedFont: font }),
       () => hook.handleDomStyleCommit("color", "green"),
     );
 

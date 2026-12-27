@@ -4,6 +4,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach } from "vitest";
 import { describe, it, expect, vi } from "vitest";
+import { rulerTickText } from "./timelineRulerGeometry";
 import {
   Timeline,
   formatTimelineTickLabel,
@@ -446,7 +447,17 @@ describe("Timeline provider boundary", () => {
     usePlayerStore.setState({
       duration: 4,
       timelineReady: true,
-      elements: [{ id: "clip-1", tag: "div", start: 0, duration: 2, track: 0, hidden: true }],
+      elements: [
+        {
+          id: "clip-1",
+          domId: "clip-1",
+          tag: "div",
+          start: 0,
+          duration: 2,
+          track: 0,
+          hidden: true,
+        },
+      ],
     });
 
     const onSeek = vi.fn();
@@ -512,7 +523,17 @@ describe("Timeline provider boundary", () => {
     usePlayerStore.setState({
       duration: 4,
       timelineReady: true,
-      elements: [{ id: "music-b", tag: "audio", start: 0, duration: 4, track: 0, hidden: true }],
+      elements: [
+        {
+          id: "music-b",
+          domId: "music-b",
+          tag: "audio",
+          start: 0,
+          duration: 4,
+          track: 0,
+          hidden: true,
+        },
+      ],
     });
     const onToggleTrackHidden = vi.fn((track: number, hidden: boolean) => {
       usePlayerStore.setState({
@@ -1365,5 +1386,16 @@ describe("resolveTimelineAssetDrop", () => {
         600,
       ),
     ).toEqual({ start: 1.18, track: 8 });
+  });
+});
+
+describe("rulerTickText", () => {
+  it("counts frames at the rate the ticks were laid out at", () => {
+    expect(rulerTickText(2, 25, 10, 1)).toBe(50);
+    expect(rulerTickText(2, 30_000 / 1_001, 10, 1)).toBe(60);
+  });
+
+  it("shows time when the ruler is not counting frames", () => {
+    expect(rulerTickText(2, undefined, 10, 1)).toBe("00:02");
   });
 });

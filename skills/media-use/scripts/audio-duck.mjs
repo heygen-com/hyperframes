@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { duckKeyframes, duckLane, speechSpans } from "./lib/duck.mjs";
 import { track } from "./lib/telemetry.mjs";
+import { terminalText } from "./lib/terminal-text.mjs";
 
 const { values: args } = parseArgs({
   options: {
@@ -51,7 +52,7 @@ try {
   await track("media_use_duck", { sequential: !!args.sequential });
 } catch (err) {
   if (args.json) console.log(JSON.stringify({ ok: false, error: err.message }));
-  else console.error(`error: ${err.message}`);
+  else console.error(`error: ${err.message}`.split("\n").map(terminalText).join("\n"));
   process.exit(1);
 }
 
@@ -74,21 +75,22 @@ function run() {
     gap: Number(args.gap),
     offsets,
   });
-  const keyframes = duckKeyframes(spans, {
+  const envelope = {
     duck: Number(args.duck),
     attack: Number(args.attack),
     release: Number(args.release),
-    baseVolume,
-  });
-
-  const lane = duckLane(keyframes, { clipStart, baseVolume });
+  };
+  const lane = duckLane(duckKeyframes(spans, envelope), { clipStart });
 
   if (args.json) {
+    const keyframes = duckKeyframes(spans, { ...envelope, baseVolume });
     console.log(JSON.stringify({ spans, keyframes, lane }));
     return;
   }
 
-  console.log(`<!-- auto-duck: ${target} under narration; add to its <audio> element -->`);
+  console.log(
+    terminalText(`<!-- auto-duck: ${target} under narration; add to its <audio> element -->`),
+  );
   console.log(`data-automation='${JSON.stringify(lane)}'`);
 }
 

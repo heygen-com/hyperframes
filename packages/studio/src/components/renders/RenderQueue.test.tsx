@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { RenderQueue, type StartRenderHandler } from "./RenderQueue";
 import { getPersistedRenderSettings } from "./renderSettings";
 import { buttonBase, buttonSizes, buttonVariants, cn } from "../ui";
-import { isTypingTarget } from "../../utils/typingTarget";
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../../player/lib/playbackShortcuts";
 import type { FfmpegStatus } from "./useFfmpegStatus";
 
@@ -145,11 +145,34 @@ describe("RenderQueue controls", () => {
     expect(onStartRender).toHaveBeenCalledWith("mp4", "standard", "landscape-4k", 30, false);
   });
 
-  it("refuses a resolution the composition cannot reach, and says why", async () => {
-    // 1080p on a 1280x720 comp is a 1.5x scale, which the producer rejects; the
-    // option stays listed (its label explains why) but the keyboard skips it.
+  it("offers 1080p for a 1280×720 composition, a 1.5× scale the renderer takes", async () => {
     const onStartRender: Mock<StartRenderHandler> = vi.fn();
     const host = mountRenderQueue(onStartRender, { width: 1280, height: 720 });
+
+    const trigger = triggerFor(host, "Resolution");
+
+    fire(trigger, "keydown", " ");
+    fire(trigger, "keyup", " ");
+    act(() => trigger.click());
+    await settle();
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(3);
+    expect(document.querySelectorAll('[role="option"][data-disabled]')).toHaveLength(0);
+    fire(document.activeElement ?? document.body, "keydown", "ArrowDown");
+    await settle();
+    fire(document.activeElement ?? document.body, "keydown", "Enter");
+    await settle();
+    act(() => {
+      exportButtonIn(host).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(onStartRender).toHaveBeenCalledWith("mp4", "standard", "landscape", 30, false);
+  });
+
+  it("refuses a resolution of another shape, and says why", async () => {
+    // A 5:4 composition has no 1080p or 4K preset of its shape; the options stay
+    // listed (their labels explain why) but the keyboard skips them.
+    const onStartRender: Mock<StartRenderHandler> = vi.fn();
+    const host = mountRenderQueue(onStartRender, { width: 1000, height: 800 });
     const trigger = triggerFor(host, "Resolution");
 
     fire(trigger, "keydown", " ");
@@ -159,8 +182,8 @@ describe("RenderQueue controls", () => {
     const blocked = [...document.querySelectorAll('[role="option"]')].filter((option) =>
       option.hasAttribute("data-disabled"),
     );
-    expect(blocked).toHaveLength(1);
-    expect(blocked[0]?.textContent).toContain("not an integer scale of 1280×720");
+    expect(blocked).toHaveLength(2);
+    expect(blocked[0]?.textContent).toContain("not the shape of 1000×800");
 
     fire(document.activeElement ?? document.body, "keydown", "ArrowDown");
     await settle();
@@ -273,5 +296,82 @@ describe("RenderQueue FFmpeg gate", () => {
 
     expect(host.textContent).not.toContain("FFmpeg not found");
     expect(exportButtonIn(host).disabled).toBe(false);
+  });
+});
+
+function mountGifQueue() {
+  localStorage.setItem("hf-studio-render-settings", JSON.stringify({ format: "gif" }));
+  const onStartRender: Mock<StartRenderHandler> = vi.fn();
+  return { onStartRender, host: mountRenderQueue(onStartRender) };
+}
+
+function enterGifLoop(host: HTMLElement, value: string) {
+  const input = host.querySelector<HTMLInputElement>('input[type="number"]');
+  if (!input) throw new Error("missing loop count");
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
+describe("GIF export controls", () => {
+  it("offers GIF, persists the selection, and exports with infinite looping", async () => {
+    const onStartRender: Mock<StartRenderHandler> = vi.fn();
+    const host = mountRenderQueue(onStartRender);
+    await chooseByArrowing(triggerFor(host, "Format"), 3);
+    expect(getPersistedRenderSettings().format).toBe("gif");
+    const input = host.querySelector<HTMLInputElement>('input[type="number"]');
+    expect(input?.value).toBe("0");
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).toHaveBeenCalledWith("gif", "standard", "auto", 30, false, 0);
+  });
+
+  it("restores GIF settings and exports a finite loop count", () => {
+    const { host, onStartRender } = mountGifQueue();
+    enterGifLoop(host, "3");
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).toHaveBeenCalledWith("gif", "standard", "auto", 30, false, 3);
+  });
+
+  it.each(["", "-1", "1.5", "65536"])("blocks export for invalid GIF loop count %j", (value) => {
+    const { host, onStartRender } = mountGifQueue();
+    const input = enterGifLoop(host, value);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(exportButtonIn(host).disabled).toBe(true);
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).not.toHaveBeenCalled();
+  });
+});
+
+describe("GIF frame-rate controls", () => {
+  it("caps a saved GIF frame rate of 60 and disables that option", async () => {
+    localStorage.setItem("hf-studio-render-settings", JSON.stringify({ format: "gif", fps: 60 }));
+    const onStartRender: Mock<StartRenderHandler> = vi.fn();
+    const host = mountRenderQueue(onStartRender);
+    const fps = triggerFor(host, "Frame rate");
+    expect(fps.textContent).toContain("30 fps");
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).toHaveBeenCalledWith("gif", "standard", "auto", 30, false, 0);
+    act(() => fps.click());
+    await settle();
+    const sixty = Array.from(document.querySelectorAll('[role="option"]')).find((option) =>
+      option.textContent?.includes("60 fps"),
+    );
+    expect(sixty?.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("switches a 60 fps video to a 30 fps GIF and preserves 60 fps for video", async () => {
+    localStorage.setItem("hf-studio-render-settings", JSON.stringify({ format: "mp4", fps: 60 }));
+    const onStartRender: Mock<StartRenderHandler> = vi.fn();
+    const host = mountRenderQueue(onStartRender);
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).toHaveBeenLastCalledWith("mp4", "standard", "auto", 60, false);
+    await chooseByArrowing(triggerFor(host, "Format"), 3);
+    expect(triggerFor(host, "Frame rate").textContent).toContain("30 fps");
+    expect(getPersistedRenderSettings()).toMatchObject({ format: "gif", fps: 30 });
+    act(() => exportButtonIn(host).click());
+    expect(onStartRender).toHaveBeenLastCalledWith("gif", "standard", "auto", 30, false, 0);
   });
 });

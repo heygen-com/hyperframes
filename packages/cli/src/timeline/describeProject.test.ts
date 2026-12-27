@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,7 +15,7 @@ import { MEDIA_DURATION_FIXTURES } from "@hyperframes/parsers/media-duration-fix
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { runInNewContext } from "node:vm";
-import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ensureDOMParser } from "../utils/dom.js";
 import {
   createProbeGate,
@@ -24,6 +25,19 @@ import {
   type TimelineRow,
 } from "./describeProject.js";
 import { formatTimeline } from "./formatTimeline.js";
+
+// A process start can take seconds on a busy Windows runner, so the jq checks count theirs.
+const jqStarts = vi.hoisted(() => ({ n: 0 }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...real,
+    execFileSync: ((file: string, ...rest: unknown[]) => {
+      if (file === "jq") jqStarts.n++;
+      return (real.execFileSync as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof real.execFileSync,
+  };
+});
 
 const REAL_AUDIO = fileURLToPath(
   new URL("../../../../skills/media-use/audio/assets/sfx/pop.mp3", import.meta.url),
@@ -218,6 +232,20 @@ describe("describeProject", () => {
     expect(row!.children).toEqual([]);
   });
 
+  it("prints ids and src values from the project with control characters escaped", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const index = project();
+    writeFileSync(
+      index,
+      `<div data-composition-id="m"><img id="logo${esc}[2J" src="logo${esc}]52;c;cA==${String.fromCharCode(7)}.png" data-start="0" data-duration="1"></div>`,
+    );
+    const text = formatTimeline(await describeProject(index));
+    expect(text).not.toContain(esc);
+    expect(text).toContain("logo\\x1b[2J");
+    expect(text).toContain("src=logo\\x1b]52;c;cA==\\x07.png");
+  });
+
   it("claims no duration source for a leaf with nothing authored and no children", async () => {
     const index = project();
     writeFileSync(index, `<div data-composition-id="m"><div id="bare" data-start="0"></div></div>`);
@@ -364,6 +392,73 @@ describe("describeProject", () => {
     expect(row!.end).toBeCloseTo(0.72, 1);
     expect(text).toContain("duration=media");
   });
+
+  it.each([
+    ["assets/beat%20track.mp3", "assets/beat track.mp3"],
+    ["assets/beat track.mp3?cache=1#listen", "assets/beat track.mp3"],
+    ["assets/100%20beat%.mp3?cache=1", "assets/100 beat%.mp3"],
+    ["assets/beat%23one.mp3?cache=1", "assets/beat#one.mp3"],
+    ["assets/beat%2520track.mp3", "assets/beat%20track.mp3"],
+  ])("measures the local source behind URL %s", async (src, filename) => {
+    const probed: string[] = [];
+    const { rows, text } = await rowsOf(
+      `<div data-composition-id="m"><audio id="sting" src="${src}" data-start="0"></audio></div>`,
+      false,
+      (root) => {
+        mkdirSync(join(root, "assets"));
+        copyFileSync(REAL_AUDIO, join(root, filename));
+      },
+      async (file, tag) => {
+        probed.push(`${tag}:${file}`);
+        return POP_SECONDS();
+      },
+    );
+    expect(probed).toEqual([`audio:${realpathSync(join(dir, filename))}`]);
+    expect(rows[0]).toMatchObject({ durationSource: "media", pendingReason: null, src });
+    expect(rows[0]?.duration).toBeCloseTo(0.72);
+    expect(text).toContain("duration=media");
+  });
+
+  it("retains a literal escaped filename when no decoded file exists", async () => {
+    const probed: string[] = [];
+    const { rows } = await rowsOf(
+      '<div data-composition-id="m"><audio id="sting" src="beat%20track.mp3" data-start="0"></audio></div>',
+      false,
+      (root) => copyFileSync(REAL_AUDIO, join(root, "beat%20track.mp3")),
+      async (file) => {
+        probed.push(basename(file));
+        return POP_SECONDS();
+      },
+    );
+    expect(probed).toEqual(["beat%20track.mp3"]);
+    expect(rows[0]).toMatchObject({ durationSource: "media", pendingReason: null });
+  });
+
+  it.each(["../outside.mp3?cache=1", "%2e%2e%2foutside.mp3", "link%20out.mp3?cache=1"])(
+    "keeps URL %s from probing outside the project",
+    async (src) => {
+      const probed: string[] = [];
+      const { rows } = await rowsOf(
+        `<div data-composition-id="m"><audio id="sting" src="${src}" data-start="0"></audio></div>`,
+        false,
+        (root) => {
+          const outside = join(dirname(root), "outside.mp3");
+          copyFileSync(REAL_AUDIO, outside);
+          symlinkSync(outside, join(root, "link out.mp3"));
+        },
+        async (file) => {
+          probed.push(file);
+          return POP_SECONDS();
+        },
+      );
+      expect(probed).toEqual([]);
+      expect(rows[0]).toMatchObject({
+        duration: 0,
+        durationSource: "pending",
+        pendingReason: "source file not found",
+      });
+    },
+  );
 
   it.skipIf(!hasFfprobe)("measures a real audio file with ffprobe by default", async () => {
     const {
@@ -826,10 +921,9 @@ const hasJq = (() => {
 const argvOf = (line: string) =>
   [...line.slice(0, -HERE_TL.length).matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2]!);
 
-/** Runs a documented line on `tl` with no shell: jq as a process, a `node -e` program in-process. */
+/** Runs a documented `node -e` line on `tl` in-process, with no shell. */
 const runOneLiner = (line: string, tl: string): string => {
   const [cmd, ...args] = argvOf(line);
-  if (cmd === "jq") return execFileSync("jq", args, { input: tl, encoding: "utf8" });
   expect([cmd, args[0], args.length]).toEqual(["node", "-e", 2]);
   const out: string[] = [];
   const fs = {
@@ -844,9 +938,33 @@ const runOneLiner = (line: string, tl: string): string => {
   });
   return out.join("");
 };
+type Rows = { id: string }[];
+/** Runs documented jq lines on `tl` in one jq process; each line's output stream comes back as one array. */
+const runJq = (lines: string[], tl: string): unknown[][] => {
+  const bound = new Map<string, string>();
+  const programs = lines.map((line) => {
+    const [cmd, ...args] = argvOf(line);
+    expect(cmd).toBe("jq");
+    const program = args.pop()!;
+    for (let i = 0; i < args.length; i += 3) {
+      const name = `${args[i]} ${args[i + 1]}`;
+      expect(bound.get(name) ?? args[i + 2]).toBe(args[i + 2]);
+      bound.set(name, args[i + 2]!);
+    }
+    return `[${program}]`;
+  });
+  const flags = [...bound].flatMap(([name, value]) => [...name.split(" "), value]);
+  const out = execFileSync("jq", ["-c", ...flags, programs.join(", ")], {
+    input: tl,
+    encoding: "utf8",
+  });
+  return out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+};
 const timelineJson = async (timeline: Promise<ProjectTimeline>) =>
   JSON.stringify({ timeline: await timeline });
-const parseStream = (out: string) => JSON.parse(`[${out.replace(/}\s*{/g, "},{")}]`);
 
 describe("skill query one-liners", () => {
   it("documents five node one-liners, each answering from the fixture", async () => {
@@ -868,8 +986,9 @@ describe("skill query one-liners", () => {
     const lines = oneLiners("jq");
     expect(lines).toHaveLength(5);
     const tl = await timelineJson(describeProject(inversionProject()));
-    const [at, find, track, gaps, nth] = lines.map((l) => parseStream(runOneLiner(l, tl)));
-    expect(at[0].map((r: { id: string }) => r.id)).toEqual(["nested", "host"]);
+    const before = jqStarts.n;
+    const [at, find, track, gaps, nth] = runJq(lines, tl);
+    expect((at as Rows[])[0]!.map((r) => r.id)).toEqual(["nested", "host"]);
     expect(find).toEqual([
       { file: "compositions/scene.html", trackKind: "video", absStart: 6, absEnd: 8 },
     ]);
@@ -877,10 +996,11 @@ describe("skill query one-liners", () => {
       { id: "nested", absStart: 6, absEnd: 8 },
       { id: "direct", absStart: 20, absEnd: 25 },
     ]);
-    expect(gaps[0]).toEqual([{ a: "nested", b: "direct", delta: 12 }]);
+    expect(gaps?.[0]).toEqual([{ a: "nested", b: "direct", delta: 12 }]);
     expect(nth).toEqual([
       { index: 1, id: "direct", absStart: 20, file: "index.html", nested: false },
     ]);
+    expect(jqStarts.n - before).toBe(1);
   });
 
   it("answers the eval questions exactly on the eval fixture, counting no clip twice", async () => {
@@ -902,14 +1022,13 @@ describe("skill query one-liners", () => {
     ).toEqual(ids);
     expect(nth).toBe("1 tmus-pet1 13 compositions/terminal-music.html\n");
     if (!hasJq) return;
-    const [jqAt = "", , jqTrack = "", , jqNth = ""] = docLines("jq").map(run);
-    expect(parseStream(jqAt)[0].map((r: { id: string }) => r.id)).toEqual([
-      "tsfx-pet2",
-      "sec-sfx",
-      "sec-music",
-    ]);
-    expect(parseStream(jqTrack).map((r: { id: string }) => r.id)).toEqual(ids);
-    expect(parseStream(jqNth)).toEqual([
+    const before = jqStarts.n;
+    const jqLines = docLines("jq").map((l) => l.replace("12.5", "15.7"));
+    const [jqAt, , jqTrack, , jqNth] = runJq(jqLines, tl);
+    expect(jqStarts.n - before).toBe(1);
+    expect((jqAt as Rows[])[0]!.map((r) => r.id)).toEqual(["tsfx-pet2", "sec-sfx", "sec-music"]);
+    expect((jqTrack as Rows).map((r) => r.id)).toEqual(ids);
+    expect(jqNth).toEqual([
       {
         index: 1,
         id: "tmus-pet1",

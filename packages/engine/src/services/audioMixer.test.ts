@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +19,7 @@ const { runFfmpegMock, capturedFilterScripts, extractAudioMetadataMock } = vi.ho
       sampleRate: 48_000,
       channels: 2,
       audioCodec: "aac",
+      audioStream: 0,
     })),
     runFfmpegMock: vi.fn(async (args: string[]) => {
       const legacyIdx = args.indexOf("-filter_complex_script");
@@ -82,8 +82,12 @@ vi.mock("../utils/ffprobe.js", async (importOriginal) => {
 });
 
 import { RATE_RANGE } from "@hyperframes/core/audio-automation";
+import { _setDownloadFetchForTests } from "../utils/urlDownloader.js";
 import { AudioFxRenderError } from "./audioFxRender.js";
-import { parseAudioElements, processCompositionAudio } from "./audioMixer.js";
+
+const stubFetch = (replacement: unknown): void =>
+  _setDownloadFetchForTests(replacement as Parameters<typeof _setDownloadFetchForTests>[0]);
+import { MAX_MIX_INPUTS, parseAudioElements, processCompositionAudio } from "./audioMixer.js";
 import { encodeAac } from "./aacEncode.js";
 
 describe("parseAudioElements strict literal timing", () => {
@@ -97,6 +101,31 @@ describe("parseAudioElements strict literal timing", () => {
       ).toHaveLength(1);
     },
   );
+});
+
+describe("parseAudioElements clip end", () => {
+  const endOf = (attrs: string) =>
+    parseAudioElements(`<audio id="vo" src="vo.wav" ${attrs}></audio>`)[0]?.end;
+
+  it("ends a clip at start + data-duration when it has no data-end", () => {
+    expect(endOf('data-start="773.1" data-duration="6.909"')).toBeCloseTo(780.009, 6);
+  });
+
+  it("lets data-end win over data-duration", () => {
+    expect(endOf('data-start="10" data-duration="6" data-end="12"')).toBe(12);
+  });
+
+  it("leaves the end unknown (0) when neither is authored", () => {
+    expect(endOf('data-start="10"')).toBe(0);
+  });
+
+  it("measures data-duration from a relative data-start", () => {
+    const [, second] = parseAudioElements(
+      '<audio id="a" src="a.wav" data-start="2" data-end="5"></audio>' +
+        '<audio id="b" src="b.wav" data-start="a" data-duration="4"></audio>',
+    );
+    expect(second?.end).toBe(9);
+  });
 });
 
 describe("parseAudioElements — <source> children", () => {
@@ -130,6 +159,7 @@ describe("processCompositionAudio", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    _setDownloadFetchForTests();
     runFfmpegMock.mockReset();
     extractAudioMetadataMock.mockReset();
     extractAudioMetadataMock.mockResolvedValue({
@@ -137,6 +167,7 @@ describe("processCompositionAudio", () => {
       sampleRate: 48_000,
       channels: 2,
       audioCodec: "aac",
+      audioStream: 0,
     });
     applyAudioFxChainMock.mockClear();
     capturedFilterScripts.length = 0;
@@ -177,6 +208,25 @@ describe("processCompositionAudio", () => {
     },
   );
 
+  it("warns, naming the clip, when a clip's length is unknown and it plays to its source end", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "tone.wav"), Buffer.from("RIFF0000WAVEfmt "));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await processCompositionAudio(
+      parseAudioElements('<audio id="open-ended" src="tone.wav" data-start="0"></audio>'),
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      10,
+    );
+    expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.stringContaining("open-ended has no data-duration or data-end"),
+    ]);
+    warn.mockRestore();
+  });
+
   it("classifies an HTML-as-200 audio source as deterministic user input", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
@@ -184,7 +234,7 @@ describe("processCompositionAudio", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response("<!doctype html><html><body>denied</body></html>"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
 
     const result = await processCompositionAudio(
       [
@@ -258,6 +308,37 @@ describe("processCompositionAudio", () => {
     ]);
   });
 
+  it.each([".git/music.mp3", ".hyperframes/music.mp3", ".claude/music.mp3", "keys/id_rsa"])(
+    "never opens the private project file %s as an audio source",
+    async (src) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-private-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+      tempDirs.push(baseDir, workDir);
+      mkdirSync(join(baseDir, src, ".."), { recursive: true });
+      writeFileSync(join(baseDir, src), "not for the render");
+
+      const result = await processCompositionAudio(
+        [{ id: "bed", src, start: 0, end: 2, mediaStart: 0, layer: 0, volume: 1, type: "audio" }],
+        baseDir,
+        workDir,
+        join(workDir, "out.m4a"),
+        2,
+        undefined,
+        { assetRoots: [baseDir] },
+      );
+
+      expect(result.failures).toEqual([
+        expect.objectContaining({
+          reason: "source_not_found",
+          elementId: "bed",
+          detail: "Audio element bed source is a private project file",
+        }),
+      ]);
+      expect(extractAudioMetadataMock).not.toHaveBeenCalled();
+      expect(runFfmpegMock.mock.calls.flat(2)).not.toContain(join(baseDir, src));
+    },
+  );
+
   it.each([
     {
       message: "AbortError: ffprobe operation aborted",
@@ -276,7 +357,8 @@ describe("processCompositionAudio", () => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);
     writeFileSync(join(baseDir, "voice.wav"), "stub");
-    extractAudioMetadataMock.mockRejectedValueOnce(new Error(expected.message));
+    const thrown = new Error(expected.message);
+    extractAudioMetadataMock.mockRejectedValueOnce(thrown);
 
     const result = await processCompositionAudio(
       [
@@ -303,6 +385,7 @@ describe("processCompositionAudio", () => {
         reason: expected.reason,
         owner: expected.owner,
         retryable: expected.retryable,
+        cause: thrown,
       }),
     ]);
   });
@@ -667,6 +750,134 @@ describe("processCompositionAudio", () => {
     },
   );
 
+  it.each(["clip", "group"])(
+    "keeps a %s fade out of effect parameter automation",
+    async (scope) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+      tempDirs.push(baseDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const fade = {
+        target: "volume",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: 1 },
+        ],
+      };
+      const gain = {
+        target: "fx.g.gain",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: -6 },
+        ],
+      };
+      const rate = {
+        target: "rate",
+        points: [
+          { t: 0, v: 1 },
+          { t: 2, v: 2 },
+        ],
+      };
+      const preset = { ...fade, target: "fx.preset.voice" };
+      const fxChain = JSON.stringify({
+        version: 1,
+        nodes: [{ type: "gain", id: "g", fromPreset: "voice", params: { gain: -3 } }],
+      });
+      const group = scope === "group";
+      for (const { lanes, effects } of [
+        { lanes: [fade], effects: [] },
+        { lanes: [fade, rate], effects: [] },
+        { lanes: [gain], effects: [gain] },
+        { lanes: [fade, rate, gain, preset], effects: [gain, preset] },
+        { lanes: [{ ...gain, target: "fx.removed.gain" }], effects: [] },
+      ]) {
+        const automation = JSON.stringify({ version: 1, lanes });
+        const result = await processCompositionAudio(
+          [
+            {
+              id: "bed",
+              src: "bed.wav",
+              start: 1,
+              end: 3,
+              mediaStart: 0,
+              layer: 0,
+              volume: 1,
+              type: "audio",
+              ...(group
+                ? { groupId: "bus", groupFxChain: fxChain, groupAutomation: automation }
+                : { fxChain, automation }),
+            },
+          ],
+          baseDir,
+          join(baseDir, "work"),
+          join(baseDir, "out.m4a"),
+          3,
+        );
+
+        expect(result.success).toBe(true);
+        expect(applyAudioFxChainMock).toHaveBeenCalledTimes(1);
+        const options = applyAudioFxChainMock.mock.calls[0]?.[3];
+        if (effects.length) {
+          expect(options).toHaveProperty("automation", { version: 1, lanes: effects });
+        } else {
+          expect(options).not.toHaveProperty("automation");
+        }
+        if (lanes.includes(fade)) {
+          const start = group ? 0 : 1;
+          expect(options).toMatchObject({
+            envelope: {
+              trackStart: start,
+              keyframes: [
+                { time: start, volume: 0 },
+                { time: start + 2, volume: 1 },
+                ...(group ? [{ time: 3, volume: 1 }] : []),
+              ],
+            },
+          });
+        } else {
+          expect(options).not.toHaveProperty("envelope");
+        }
+        applyAudioFxChainMock.mockClear();
+      }
+    },
+  );
+
+  it("reports how long each phase of the mix took", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "bed.wav"), "stub");
+
+    const result = await processCompositionAudio(
+      [
+        {
+          id: "bed",
+          src: "bed.wav",
+          start: 0,
+          end: 2,
+          mediaStart: 0,
+          layer: 0,
+          volume: 1,
+          type: "audio",
+        },
+      ],
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      2,
+      undefined,
+      { masterFxChain: gainChain },
+    );
+
+    expect(result.success).toBe(true);
+    expect(Object.keys(result.phaseMs ?? {}).sort()).toEqual([
+      "encode",
+      "groups",
+      "master",
+      "mix",
+      "prepare",
+    ]);
+  });
+
   it.each([
     ["the master pass", {}, { masterFxChain: gainChain }],
     ["a group bus", { groupId: "bus", groupFxChain: gainChain }, {}],
@@ -701,6 +912,129 @@ describe("processCompositionAudio", () => {
       ),
     ).rejects.toThrow(AudioFxRenderError);
     expect(existsSync(workDir)).toBe(false);
+  });
+
+  it.each([
+    ["clip chain", (oversized: string) => ({ fxChain: oversized }), (_oversized: string) => ({})],
+    [
+      "group chain",
+      (oversized: string) => ({ groupId: "bus", groupFxChain: oversized }),
+      (_oversized: string) => ({}),
+    ],
+    [
+      "master chain",
+      (_oversized: string) => ({}),
+      (oversized: string) => ({ masterFxChain: oversized }),
+    ],
+  ])(
+    "refuses an oversized %s as a non-retryable user error",
+    async (_label, extraFor, configFor) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-base-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-work-"));
+      tempDirs.push(baseDir, workDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const oversized = JSON.stringify({
+        version: 1,
+        nodes: Array.from({ length: 65 }, () => ({ type: "gain", params: { gain: 0 } })),
+      });
+
+      const result = await processCompositionAudio(
+        [
+          {
+            id: "bed",
+            src: "bed.wav",
+            start: 0,
+            end: 2,
+            mediaStart: 0,
+            layer: 0,
+            volume: 1,
+            type: "audio",
+            ...extraFor(oversized),
+          },
+        ],
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        2,
+        undefined,
+        configFor(oversized),
+      );
+      expect(result.success).toBe(false);
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures?.[0]).toMatchObject({ owner: "user", retryable: false });
+      expect(result.failures?.[0]?.detail).toMatch(/64/);
+    },
+  );
+
+  const groupedEffects = (baseDir: string) => {
+    const track = (id: string, start: number) => ({
+      id,
+      src: `${id}.wav`,
+      start,
+      end: start + 1,
+      mediaStart: 0,
+      layer: 0,
+      volume: 1,
+      type: "audio" as const,
+      groupId: "sfx",
+    });
+    for (const id of ["hit", "whoosh", "pop"]) writeFileSync(join(baseDir, `${id}.wav`), "stub");
+    return [track("hit", 0), track("whoosh", 1), track("pop", 8)];
+  };
+
+  it("pads a group's members once after summing them, not each member to the film length", async () => {
+    // Per-member padding made the sub-mix cost members x film length: ~680 effects in a
+    // 10-minute film ran past the ffmpeg deadline.
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+
+    await processCompositionAudio(
+      groupedEffects(baseDir),
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      600,
+    );
+
+    const groupMix = capturedFilterScripts.find((script) => script.includes("normalize=0"));
+    expect(groupMix).toContain("amix=inputs=3:duration=longest:dropout_transition=0:normalize=0");
+    expect(groupMix).not.toMatch(/adelay=[^;]*,apad/);
+    expect((groupMix?.match(/apad/g) ?? []).length).toBe(1);
+    expect(groupMix).toContain("apad,asetpts=N/SR/TB,atrim=0:600[out]");
+  });
+
+  it("names the timeout when a group sub-mix is killed for making no progress", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    runFfmpegMock.mockImplementation(async (args: string[]) =>
+      args.includes("-filter_complex_script")
+        ? {
+            success: false,
+            durationMs: 300_000,
+            stderr: "Stream mapping:\n  Stream #0:0 -> #0:0 (pcm_s16le (native))",
+            exitCode: 255,
+            terminationReason: "inactivity",
+          }
+        : { success: true, durationMs: 1, stderr: "", exitCode: 0 },
+    );
+
+    const result = await processCompositionAudio(
+      groupedEffects(baseDir),
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      600,
+      undefined,
+      { ffmpegProcessTimeout: 300_000 },
+    );
+
+    expect(result.success).toBe(false);
+    const failure = result.failures?.find((f) => f.elementId === "sfx");
+    expect(failure?.reason).toBe("ffmpeg_timeout");
+    expect(failure?.detail).toContain("FFmpeg timed out after 300000 ms");
+    expect(failure?.detail).toContain("FFMPEG_PROCESS_TIMEOUT_MS");
   });
 
   it("lets an FX tail run past the clip, still bounded by the composition", async () => {
@@ -746,10 +1080,7 @@ describe("processCompositionAudio", () => {
   });
 
   it("hands the volume envelope to the FX pass instead of ducking the file after it", async () => {
-    // The FX pass writes 16-bit PCM, so a chain that overshoots full scale is
-    // clipped there. Ducking afterwards bakes that distortion in even though
-    // the lane pulls the track well down; the envelope has to travel into the
-    // FX pass and land on its float output.
+    // Apply the lane in the FX pass and mix its baked output at unity.
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);
@@ -894,62 +1225,93 @@ describe("processCompositionAudio", () => {
     expect((filter.match(/apad,/g) ?? []).length).toBe(1);
   });
 
-  it("retries the padded graph when ffmpeg does not support amix normalize", async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
-    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
-    tempDirs.push(baseDir, workDir);
-    writeFileSync(join(baseDir, "voice.wav"), "stub");
+  it.each([false, true])(
+    "preserves padded mix gain across normalize fallback (automation: %s)",
+    async (automated) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+      tempDirs.push(baseDir, workDir);
+      writeFileSync(join(baseDir, "voice.wav"), "stub");
+      writeFileSync(join(baseDir, "music.wav"), "stub");
 
-    runFfmpegMock
-      .mockImplementationOnce(async () => ({
-        success: true,
-        durationMs: 1,
-        stderr: "",
-        exitCode: 0,
-      }))
-      .mockImplementationOnce(async (args: string[]) => {
-        capturedFilterScripts.push(
-          readFileSync(args[args.indexOf("-filter_complex_script") + 1]!, "utf8"),
-        );
-        return {
-          success: false,
-          durationMs: 1,
-          stderr: "Error applying option 'normalize' to filter 'amix': Option not found",
-          exitCode: 1,
-        };
-      })
-      .mockImplementationOnce(async (args: string[]) => {
-        capturedFilterScripts.push(
-          readFileSync(args[args.indexOf("-filter_complex_script") + 1]!, "utf8"),
-        );
+      runFfmpegMock.mockImplementation(async (args: string[]) => {
+        const scriptIndex = args.indexOf("-filter_complex_script");
+        if (scriptIndex === -1) return { success: true, durationMs: 1, stderr: "", exitCode: 0 };
+        capturedFilterScripts.push(readFileSync(args[scriptIndex + 1]!, "utf8"));
+        if (capturedFilterScripts.length === 1)
+          return {
+            success: false,
+            durationMs: 1,
+            stderr: "Error applying option 'normalize' to filter 'amix': Option not found",
+            exitCode: 1,
+          };
+        if (automated && capturedFilterScripts.length === 2)
+          return {
+            success: false,
+            durationMs: 1,
+            stderr: "Error initializing filters",
+            exitCode: 234,
+          };
         return { success: true, durationMs: 1, stderr: "", exitCode: 0 };
       });
 
-    const result = await processCompositionAudio(
-      [
-        {
-          id: "voice",
-          src: "voice.wav",
-          start: 0,
-          end: 2,
-          mediaStart: 0,
-          layer: 0,
-          volume: 1,
-          type: "audio",
-        },
-      ],
-      baseDir,
-      workDir,
-      join(baseDir, "out.m4a"),
-      2,
-    );
+      const result = await processCompositionAudio(
+        [
+          {
+            id: "voice",
+            src: "voice.wav",
+            start: 0,
+            end: 2,
+            mediaStart: 0,
+            layer: 0,
+            volume: 1,
+            ...(automated
+              ? {
+                  volumeKeyframes: [
+                    { time: 0, volume: 1 },
+                    { time: 2, volume: 0 },
+                  ],
+                }
+              : {}),
+            type: "audio",
+          },
+          {
+            id: "music",
+            src: "music.wav",
+            start: 1,
+            end: 2,
+            mediaStart: 0,
+            layer: 1,
+            volume: 0.5,
+            type: "audio",
+          },
+        ],
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        2,
+      );
 
-    expect(result.success).toBe(true);
-    expect(runFfmpegMock).toHaveBeenCalledTimes(3);
-    expect(capturedFilterScripts[0]).toContain("normalize=0");
-    expect(capturedFilterScripts[1]).toContain("apad,asetpts=N/SR/TB,atrim=0:2[a0]");
-    expect(capturedFilterScripts[1]).not.toContain("normalize=");
-  });
+      expect(result.success).toBe(true);
+      expect(result.tracksProcessed).toBe(2);
+      expect(runFfmpegMock).toHaveBeenCalledTimes(automated ? 5 : 4);
+      expect(capturedFilterScripts).toHaveLength(automated ? 3 : 2);
+      expect(capturedFilterScripts[0]).toContain("normalize=0");
+      for (const filter of capturedFilterScripts.slice(1)) {
+        expect(filter).toContain("apad,asetpts=N/SR/TB,atrim=0:2[a0]");
+        expect(filter).toContain("apad,asetpts=N/SR/TB,atrim=0:2[a1]");
+        expect(filter).toContain("amix=inputs=2:duration=longest:dropout_transition=0[mixed]");
+        expect(filter).toContain("[mixed]volume=2[out]");
+        expect(filter).not.toContain("normalize=");
+      }
+      if (automated) {
+        expect(capturedFilterScripts[1]).toContain(":eval=frame");
+        expect(capturedFilterScripts[2]).not.toContain(":eval=frame");
+        expect(capturedFilterScripts[2]).toContain("volume=0.5");
+        expect(result.error).toMatch(/base volume/i);
+      }
+    },
+  );
 
   it("fails the audio result instead of silently mixing after one track preparation fails", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
@@ -1020,6 +1382,140 @@ describe("processCompositionAudio", () => {
       }),
     ]);
     expect(runFfmpegMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps how long a killed group mix ran and ffmpeg's last words", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+
+    const streamLines = Array.from(
+      { length: 400 },
+      (_, i) =>
+        `  Stream #${i}:0 -> #0:${i} (pcm_s16le (native) -> atrim (graph 0 input from stream ${i}:0))`,
+    );
+    runFfmpegMock
+      .mockResolvedValueOnce({
+        success: true,
+        durationMs: 1,
+        stderr: "",
+        exitCode: 0,
+        terminationReason: "exit",
+      })
+      .mockResolvedValueOnce({
+        success: false,
+        durationMs: 530_000,
+        stderr: [...streamLines, "Exiting normally, received signal 15."].join("\n"),
+        exitCode: 255,
+        signal: null,
+        terminationReason: "exit",
+        failureReason: "external_interruption",
+      });
+
+    const result = await processCompositionAudio(
+      [
+        {
+          id: "voice",
+          src: "voice.wav",
+          start: 0,
+          end: 2,
+          mediaStart: 0,
+          layer: 0,
+          volume: 1,
+          type: "audio",
+          groupId: "sfx",
+        },
+      ],
+      baseDir,
+      workDir,
+      join(baseDir, "out.m4a"),
+      2,
+    );
+
+    const failure = result.failures?.find((f) => f.elementId === "sfx");
+    expect(failure?.reason).toBe("external_interruption");
+    expect(failure?.subprocess).toMatchObject({ exitCode: 255 });
+    expect(failure?.detail).toContain("ran 530000 ms");
+    expect(failure?.detail).toContain("Exiting normally, received signal 15.");
+  });
+
+  it.each([
+    ["ungrouped", undefined],
+    ["grouped", "sfx"],
+  ])(
+    "never hands one ffmpeg more inputs than a graph holds, %s",
+    async (_name, groupId) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+      tempDirs.push(baseDir, workDir);
+      const trackCount = 2_000;
+      const elements = Array.from({ length: trackCount }, (_, i) => {
+        writeFileSync(join(baseDir, `clip-${i}.wav`), "stub");
+        return {
+          id: `clip-${i}`,
+          src: `clip-${i}.wav`,
+          start: i * 0.1,
+          end: i * 0.1 + 0.5,
+          mediaStart: 0,
+          layer: i,
+          volume: 1,
+          type: "audio" as const,
+          ...(groupId ? { groupId } : {}),
+        };
+      });
+      runFfmpegMock.mockClear();
+
+      const result = await processCompositionAudio(
+        elements,
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        trackCount * 0.1 + 0.5,
+      );
+
+      // The mocked ffmpeg writes no files, so only the ungrouped mix runs to the end.
+      if (!groupId) expect(result.success).toBe(true);
+      const inputsPerCall = runFfmpegMock.mock.calls.map(
+        (call) => (call[0] as string[]).filter((arg) => arg === "-i").length,
+      );
+      expect(Math.max(...inputsPerCall)).toBeLessThanOrEqual(MAX_MIX_INPUTS);
+    },
+    60_000,
+  );
+
+  it("gives a long film's mix the configured no-progress timeout, unscaled", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+    tempDirs.push(baseDir, workDir);
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+    const voice = {
+      id: "voice",
+      src: "voice.wav",
+      start: 0,
+      end: 2,
+      mediaStart: 0,
+      layer: 0,
+      volume: 1,
+      type: "audio" as const,
+    };
+    const mixTimeout = async (totalDuration: number) => {
+      runFfmpegMock.mockClear();
+      await processCompositionAudio(
+        [voice],
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        totalDuration,
+      );
+      const mixCall = runFfmpegMock.mock.calls.find((call) =>
+        (call[0] as string[]).includes("-filter_complex_script"),
+      );
+      return (mixCall?.[1] as { timeout?: number } | undefined)?.timeout;
+    };
+
+    expect(await mixTimeout(60)).toBe(300_000);
+    expect(await mixTimeout(36_000)).toBe(300_000);
   });
 
   it("preserves and classifies unsupported FFmpeg filter failures", async () => {
@@ -1169,7 +1665,8 @@ describe("processCompositionAudio", () => {
         stage: "mix",
         reason: "ffmpeg_failed",
         owner: "system",
-        retryable: false,
+        // Nothing names why our own input was unreadable, so another try may pass.
+        retryable: true,
       }),
     ]);
   });
@@ -1395,21 +1892,22 @@ describe("processCompositionAudio", () => {
     expect(result.success).toBe(true);
     expect(result.tracksProcessed).toBe(trackCount);
 
-    const mixArgs = runFfmpegMock.mock.calls.at(-1)?.[0] as string[];
-    expect(mixArgs).toContain("-filter_complex_script");
-    expect(mixArgs).not.toContain("-filter_complex");
+    // 150 tracks exceed one graph: two slice sums, the fold of those two, then the final mix.
+    const mixCalls = runFfmpegMock.mock.calls.slice(-4).map((call) => call[0] as string[]);
+    for (const mixArgs of mixCalls) {
+      expect(mixArgs).toContain("-filter_complex_script");
+      expect(mixArgs).not.toContain("-filter_complex");
+      // Only the -i pairs and the filter script's content scale with track count.
+      expect(mixArgs.join(" ").length).toBeLessThan(20_000);
+    }
 
-    // The only things that scale with track count are the -i pairs (short,
-    // fixed-size each) and the filter SCRIPT FILE's content (off the command
-    // line entirely) — not the args array's own total character length.
-    const argsLength = mixArgs.join(" ").length;
-    expect(argsLength).toBeLessThan(20_000);
-
-    const filter = capturedFilterScripts.at(-1);
-    expect(filter).toContain(`amix=inputs=${trackCount}`);
+    const [first, second, folded, last] = capturedFilterScripts.slice(-4);
+    expect(first).toContain(`amix=inputs=${MAX_MIX_INPUTS}`);
+    expect(second).toContain(`amix=inputs=${trackCount - MAX_MIX_INPUTS}`);
+    expect(folded).toContain("amix=inputs=2");
+    expect(last).toContain("amix=inputs=1");
     // Each track is trimmed to its authored clip; only the mixed output is padded.
-    expect((filter?.match(/atrim=/g) ?? []).length).toBe(trackCount + 1);
-    expect((filter?.match(/apad,/g) ?? []).length).toBe(1);
+    expect((last?.match(/apad,/g) ?? []).length).toBe(1);
     // 150 real files + 150 existence checks: ~60ms on Linux, but well past the 5s
     // default on the Windows lane, where each file create is orders slower.
   }, 30_000);
@@ -1625,7 +2123,7 @@ describe("processCompositionAudio", () => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);
     const fetchMock = vi.fn().mockRejectedValue(new Error("downloaded"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
     const url = "https://bucket.s3.amazonaws.com/cas/take.mov?X-Amz-Signature=s";
 
     const result = await processCompositionAudio(

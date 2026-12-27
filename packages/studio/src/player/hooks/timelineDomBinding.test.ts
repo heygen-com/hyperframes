@@ -3,7 +3,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
 import { buildTimelineElementsFromClips } from "./timelineSyncHydration";
-import { findTimelineDomNodeForClip } from "../lib/timelineElementHelpers";
+import {
+  createTimelineDomNodeResolver,
+  findTimelineDomNodeForClip,
+} from "../lib/timelineElementHelpers";
 import { canMoveTimelineElement } from "../components/timelineAuthoredMoveTarget";
 import { buildTimelineGroupResizeMembers } from "../components/timelineGroupEditing";
 import { getTimelineEditCapabilities } from "../components/timelineEditCapabilities";
@@ -121,8 +124,48 @@ describe("live DOM manifest hydration", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canWrite: true,
     });
     expect(getTimelineEditCapabilities({ ...input, timelineLocked: true }).canMove).toBe(false);
+  });
+  it("bounds candidate lookups for 8,500 id-less clips even in reverse order", () => {
+    const count = 8500;
+    const doc = documentWith(
+      Array.from({ length: count }, (_, i) => `<div data-start="${i}"></div>`).join(""),
+    );
+    const nodes = Array.from(doc.querySelectorAll("[data-start]"));
+    const resolve = createTimelineDomNodeResolver(doc);
+    const candidates = new WeakSet(nodes);
+    const has = Set.prototype.has;
+    let lookups = 0;
+    const spy = vi
+      .spyOn(Set.prototype, "has")
+      .mockImplementation(function (this: Set<unknown>, node) {
+        if (candidates.has(node) && ++lookups > count * 4)
+          throw new Error("Repeated candidate scan");
+        return has.call(this, node);
+      });
+    try {
+      for (let i = 0; i < count; i++) {
+        const start = count - i - 1;
+        if (resolve(clip({ start }), i) !== nodes[start]) throw new Error(`Wrong clip at ${start}`);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lookups).toBeLessThanOrEqual(count * 4);
+  });
+  it("keeps DOM order across near starts, unknown times and positional recovery", () => {
+    const doc = documentWith(
+      '<div data-start="1.0001"></div><div data-start="bad"></div>' +
+        '<div data-start="0.9999"></div><div data-start="6"></div>',
+    );
+    const nodes = doc.querySelectorAll("[data-start]");
+    const resolve = createTimelineDomNodeResolver(doc);
+    expect(resolve(clip({ start: 0.9999 }), 0)).toBe(nodes[0]);
+    expect(resolve(clip({ start: 0.9999 }), 1)).toBe(nodes[1]);
+    expect(resolve(clip({ start: 9 }), 1)).toBe(nodes[3]);
+    expect(resolve(clip({ start: 1 }), 0)).toBe(nodes[2]);
   });
   it("uses at most one fallback candidate snapshot per hydration pass", () => {
     const doc = documentWith(
@@ -165,5 +208,26 @@ describe("live DOM manifest hydration", () => {
     );
     expect(findTimelineDomNodeForClip(doc, clip({ id: "stable" }), 0)?.id).toBe("stable");
     expect(findTimelineDomNodeForClip(doc, clip({ start: 9 }), 0)?.id).toBe("stable");
+  });
+});
+
+describe("selector occurrence indexes while hydrating many clips", () => {
+  it("queries the document once for a class many clips share, not once per clip", () => {
+    const count = 200;
+    const spans = Array.from(
+      { length: count },
+      (_, i) =>
+        `<span class="clip w" data-start="${i}" data-duration="1" data-track-index="0"></span>`,
+    ).join("");
+    const doc = documentWith(spans);
+    const query = vi.spyOn(doc, "querySelectorAll");
+    const clips = Array.from({ length: count }, (_, i) => clip({ tagName: "span", start: i }));
+
+    const elements = buildTimelineElementsFromClips(clips, doc);
+
+    expect(elements).toHaveLength(count);
+    expect(query.mock.calls.filter(([selector]) => selector === ".w").length).toBeLessThanOrEqual(
+      1,
+    );
   });
 });

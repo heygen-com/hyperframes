@@ -97,6 +97,25 @@ describe("buildUnconfiguredLines — offline engine readiness", () => {
   });
 });
 
+describe("buildUnconfiguredLines — a coding agent", () => {
+  const text = joined({ interactive: true, agent: true });
+
+  it("asks the person to sign in from the prompt, with no local or API-key detour", () => {
+    expect(text).toContain("! npx hyperframes auth login");
+    expect(text).not.toMatch(/local engines|api-key|Kokoro/i);
+  });
+});
+
+describe("buildUnconfiguredLines — a coding agent with no browser of the person's", () => {
+  const text = joined({ interactive: true, agent: true, remote: true });
+
+  it("runs the sign-in itself and relays the link and code instead of asking for a prompt command", () => {
+    expect(text).not.toContain("! npx");
+    expect(text).toContain("npx hyperframes auth login");
+    expect(text).toMatch(/link and a code/);
+  });
+});
+
 describe("buildUnconfiguredJson", () => {
   it("recommends auth login and reports the local fallback", () => {
     for (const ctx of [INTERACTIVE, NON_INTERACTIVE]) {

@@ -8,10 +8,11 @@ import { BlockParamsPanel } from "./editor/BlockParamsPanel";
 import { RenderQueuePanel } from "./renders/RenderQueuePanel";
 import { SlideshowPanel } from "./panels/SlideshowPanel";
 import { VariablesPanel } from "./panels/VariablesPanel";
+import { MotionBlurPanel } from "./panels/MotionBlurPanel";
 import { Dock } from "./dock/Dock";
 import { useDockLayoutStore } from "./dock/dockLayoutStore";
 import type { RenderJob } from "./renders/useRenderQueue";
-import { useSlideshowPersist } from "../hooks/useSlideshowPersist";
+import { useActiveDeck, useSlideshowPersist } from "../hooks/useSlideshowPersist";
 import { useSlideshowTabState } from "../hooks/useSlideshowTabState";
 import {
   useBlockParamsDismissal,
@@ -108,13 +109,24 @@ export const StudioRightPanels = memo(function StudioRightPanels({
     readProjectFile,
     writeProjectFile,
     editingFile,
+    compositions,
   } = useFileManagerContext();
+
+  const { path, html, baseline } = useActiveDeck({
+    activeCompPath,
+    compositions,
+    editingFile,
+    readProjectFile,
+    projectId,
+    refreshKey,
+  });
 
   // Discrete ops (toggle, reorder, add/delete, hotspot): persist immediately,
   // no coalescing — each is a distinct user action that deserves its own undo entry.
   const onPersistSlideshow = useSlideshowPersist({
     sdkSession,
-    activeCompPath,
+    activeCompPath: path,
+    baseline,
     readProjectFile,
     writeProjectFile,
     recordEdit,
@@ -126,19 +138,20 @@ export const StudioRightPanels = memo(function StudioRightPanels({
   // rapid writes collapse into a single undo entry via the save-queue infra.
   const onPersistSlideshowNotes = useSlideshowPersist({
     sdkSession,
-    activeCompPath,
+    activeCompPath: path,
+    baseline,
     readProjectFile,
     writeProjectFile,
     recordEdit,
     reloadPreview,
     publishSdkSession,
-    coalesceKey: activeCompPath ? `slideshow-notes:${activeCompPath}` : "slideshow-notes",
+    coalesceKey: `slideshow-notes:${path}`,
   });
 
   const renderJobs = renderQueue.jobs as RenderJob[];
   const slideshowVisible = useDockLayoutStore((state) => state.visiblePanels.has("slideshow"));
   const { isSlideshowComposition, slideshowScenes } = useSlideshowTabState({
-    editingFileContent: editingFile?.content,
+    editingFileContent: html,
     previewIframeRef,
     refreshKey,
     slideshowVisible,
@@ -300,12 +313,25 @@ export const StudioRightPanels = memo(function StudioRightPanels({
           recordEdit={recordEdit}
         />
       </Dock.Panel>
-      <Dock.Panel id="slideshow">
-        <SlideshowPanel
-          scenes={slideshowScenes}
-          onPersist={onPersistSlideshow}
-          onPersistNotes={onPersistSlideshowNotes}
+      <Dock.Panel id="motionBlur">
+        <MotionBlurPanel
+          sdkSession={sdkSession}
+          publishSdkSession={publishSdkSession}
+          reloadPreview={reloadPreview}
+          recordEdit={recordEdit}
         />
+      </Dock.Panel>
+      <Dock.Panel id="slideshow">
+        {html != null && sdkSession && (
+          <SlideshowPanel
+            key={JSON.stringify([projectId, path])}
+            compHtml={html}
+            baseline={baseline}
+            scenes={slideshowScenes}
+            onPersist={onPersistSlideshow}
+            onPersistNotes={onPersistSlideshowNotes}
+          />
+        )}
       </Dock.Panel>
     </>
   );

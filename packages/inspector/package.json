@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/inspector",
-  "version": "0.8.186",
+  "version": "0.10.79",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -55,12 +55,16 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "serve": "bun run build && bun src/server.ts",
+    "test:egress": "bun tests/egress.ts",
+    "test:service-worker": "bun tests/serviceWorker.ts",
     "test:timeline": "bun tests/timeline.ts",
     "test:timeline-compositions": "bun tests/timelineCompositions.ts",
     "test:live": "bun run build && bun tests/live.ts",
+    "test:live-scenes": "bun run build && bun tests/liveScenes.ts",
     "test:source-release": "bun tests/sourceRelease.ts",
     "serve:node": "node dist/server.js"
   },
@@ -69,7 +73,7 @@
     "@hyperframes/parsers": "workspace:*",
     "@jridgewell/trace-mapping": "^0.3.29",
     "acorn": "^8.17.0",
-    "esbuild": "^0.25.12",
+    "esbuild": "^0.28.2",
     "eslint-scope": "^9.1.2",
     "htmlparser2": "^10.1.0",
     "postcss": "^8.5.8",
@@ -78,6 +82,6 @@
   "devDependencies": {
     "@types/node": "^25.0.10",
     "typescript": "^5.0.0",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

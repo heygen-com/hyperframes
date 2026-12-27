@@ -18,18 +18,39 @@
  * voice is analysed together, so a bed running under a narrator and an answer makes
  * room for both.
  *
- * Needs `ffmpeg` on PATH (to decode the audio) and `@hyperframes/core` resolvable
- * from the composition's project (`npm i -D @hyperframes/core`) — the CLI bundles
- * core inline rather than shipping it as a package, so it cannot be borrowed from
- * there.
+ * Needs `ffmpeg` on PATH (to decode the audio). The analysis ships beside this
+ * script (`lib/audio-carve.mjs`, generated from core), so nothing in the
+ * composition's project is loaded.
  */
 
+import "../../scripts/lib/windows-exe-search.mjs";
 import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  lstatSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import * as carveApi from "./lib/audio-carve.mjs";
 import { isMainModule } from "./lib/main-module.mjs";
+import {
+  ACCEPTED_CONTAINERS,
+  isIndirectFormat,
+  pinnedInput,
+  probeFormat,
+} from "./lib/media-input.mjs";
+import { isPlainProjectPath, projectPath } from "./lib/project-path.mjs";
+import { assertLiteralMediaPath } from "../../scripts/lib/literal-media-input.mjs";
+import { replaceFileWith } from "../../scripts/lib/link-safe-write.mjs";
+import { readRegularFile } from "../../scripts/lib/recipe-store.mjs";
+import { terminalLines, terminalText as shown } from "../../scripts/lib/terminal-text.mjs";
 
 /** Sample rate the analysis runs at. Matches Studio's own decode rate, so the
  *  bands and envelopes come out the same either way. */
@@ -39,13 +60,12 @@ const SAMPLE_RATE = 48000;
 export const DEFAULT_STRENGTH = 0.8;
 
 const usage = `carve.mjs --comp <file.html> [--bed <elementId>] [--voice <elementId> ...]
-              [--strength 0..1] [--dry-run] [--core <dir>]
+              [--strength 0..1] [--dry-run]
 
   --bed       id of the music track that gets carved   (detected if omitted)
   --voice     id of a voice to make room for; repeatable (detected if omitted)
   --strength  how hard to carve, 0..1 (default ${DEFAULT_STRENGTH})
-  --dry-run   report what it would write, touch nothing
-  --core      directory to resolve @hyperframes/core from (default: the comp's)`;
+  --dry-run   report what it would write, touch nothing`;
 
 export function parseArgs(argv) {
   const args = { strength: DEFAULT_STRENGTH, dryRun: false, voices: [] };
@@ -53,7 +73,7 @@ export function parseArgs(argv) {
     const flag = argv[i];
     const next = () => {
       const value = argv[i + 1];
-      if (value === undefined) fail(`${flag} needs a value`);
+      if (value === undefined) fail(`${shown(flag)} needs a value`);
       i += 1;
       return value;
     };
@@ -61,10 +81,9 @@ export function parseArgs(argv) {
     else if (flag === "--bed") args.bed = next();
     else if (flag === "--voice") args.voices.push(next());
     else if (flag === "--strength") args.strength = Number(next());
-    else if (flag === "--core") args.core = next();
     else if (flag === "--dry-run") args.dryRun = true;
     else if (flag === "-h" || flag === "--help") fail(usage, 0);
-    else fail(`unknown flag: ${flag}\n\n${usage}`);
+    else fail(`unknown flag: ${shown(flag)}\n\n${usage}`);
   }
   if (!args.comp) fail(`--comp is required\n\n${usage}`);
   if (!Number.isFinite(args.strength) || args.strength < 0 || args.strength > 1) {
@@ -73,76 +92,11 @@ export function parseArgs(argv) {
   return args;
 }
 
+// Ids, group names and paths come from the composition, so each is escaped where it enters a message;
+// every line is escaped again here for error text written elsewhere.
 function fail(message, code = 1) {
-  process.stderr.write(`${message}\n`);
+  process.stderr.write(`${terminalLines(message)}\n`);
   process.exit(code);
-}
-
-/**
- * Load the carve analysis out of `@hyperframes/core`.
- *
- * Resolved from the project rather than from this script, which lives wherever
- * the skill was installed — a sibling of the composition is what has the
- * dependency.
- */
-export async function loadCore(fromDir) {
-  const require = createRequire(pathToFileURL(resolve(fromDir, "package.json")));
-
-  /*
-   * Two constraints at once, and satisfying either alone is broken:
-   *
-   *   1. Anchored at the PROJECT, not at this script. This file lives wherever
-   *      the skill was installed, which has no @hyperframes/core; the
-   *      composition's project is what holds the dependency. So a bare
-   *      `import("@hyperframes/core/audio-carve")` from here cannot work — bare
-   *      specifiers resolve relative to the importing module.
-   *   2. Honouring the package's export CONDITIONS. `require.resolve` asks for
-   *      "require"/"node". The workspace manifest declares `node`, so this
-   *      resolved fine inside the monorepo — but the PUBLISHED manifest carries
-   *      only `import` + `types`, so every consumer of the released package got
-   *      ERR_PACKAGE_PATH_NOT_EXPORTED for a package that ships the file. That
-   *      is the audience this skill is shipped to, so the script was broken
-   *      everywhere except where it was developed.
-   *
-   * Keep the project anchor; fall back to the package's declared `import`
-   * target when no require-resolvable condition exists.
-   */
-  const load = async (subpath) => {
-    const spec = `@hyperframes/core/${subpath}`;
-    try {
-      return await import(pathToFileURL(require.resolve(spec)).href);
-    } catch (error) {
-      if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
-      // `./package.json` is exported by every manifest, so this always resolves
-      // and gives us the package root without guessing at node_modules layout.
-      const pkgPath = require.resolve("@hyperframes/core/package.json");
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
-      const entry = pkg.exports?.[`./${subpath}`];
-      const target = typeof entry === "string" ? entry : (entry?.import ?? entry?.default ?? null);
-      if (!target) {
-        fail(
-          `@hyperframes/core does not export ./${subpath}\n` +
-            `  found at: ${pkgPath} (version ${pkg.version})\n` +
-            `  update it:  npm i -D @hyperframes/core`,
-        );
-      }
-      return import(pathToFileURL(resolve(dirname(pkgPath), target)).href);
-    }
-  };
-
-  try {
-    return {
-      carve: await load("audio-carve"),
-      fx: await load("audio-fx"),
-    };
-  } catch (error) {
-    fail(
-      `cannot load @hyperframes/core from ${fromDir}\n` +
-        `  is it installed there?  npm i -D @hyperframes/core\n` +
-        `  or point at one:   --core <dir containing node_modules/@hyperframes/core>\n` +
-        `  (${error.code ?? "error"}: ${error.message.split("\n")[0]})`,
-    );
-  }
 }
 
 /**
@@ -239,8 +193,45 @@ export function groupSourceRefusal(voices, bed, members) {
   return strays.length > 0 ? { group, reason: "mixed", ids: strays } : null;
 }
 
-/** Mono float PCM for one media file, via ffmpeg. */
+// A URL scheme, or a Windows drive name such as `C:` that a relative-looking name can start with.
+const SCHEME_OR_DRIVE = /^[a-z][a-z0-9+.-]*:/i;
+
+/**
+ * The file a composition's media `src` names. Only a relative name that lands on a regular file inside the
+ * composition's folder, with links resolved, is accepted. Absolute, UNC, drive, URL and climbing names, and
+ * files the project keeps private, throw before anything opens them.
+ */
+export function mediaSource(compDir, src) {
+  const shown = JSON.stringify(src);
+  const path = SCHEME_OR_DRIVE.test(src) ? null : projectPath(compDir, src);
+  if (!path) {
+    throw new Error(
+      `media ${shown} is outside the composition's folder; copy it into the project and name it from there`,
+    );
+  }
+  const rel = relative(realpathSync(compDir), path).split(sep).join("/");
+  if (carveApi.isStudioPrivatePath(src) || carveApi.isStudioPrivatePath(rel)) {
+    throw new Error(`media ${shown} is a private project file, so carve does not read it`);
+  }
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`media ${shown} is not a file in the project`);
+  }
+  assertLiteralMediaPath(path);
+  return path;
+}
+
+/** Mono float PCM for one media file, via ffmpeg reading that file alone. */
 function decode(path) {
+  const format = probeFormat(path);
+  if (!format)
+    fail(
+      `could not decode ${shown(path)}: it is not media in an accepted container (${ACCEPTED_CONTAINERS})`,
+    );
+  if (isIndirectFormat(format)) {
+    fail(
+      `${shown(path)} is a ${shown(format)} list that points at other files; give the media file itself`,
+    );
+  }
   let raw;
   try {
     raw = execFileSync(
@@ -248,8 +239,7 @@ function decode(path) {
       [
         "-v",
         "error",
-        "-i",
-        path,
+        ...pinnedInput(format, path),
         "-vn",
         "-ac",
         "1",
@@ -262,13 +252,53 @@ function decode(path) {
       { maxBuffer: 1 << 30 },
     );
   } catch (error) {
-    fail(`could not decode ${path}\n  ${error.message.split("\n")[0]}`);
+    fail(`could not decode ${shown(path)}\n  ${shown(error.message.split("\n")[0])}`);
   }
-  if (raw.length === 0) fail(`no audio in ${path}`);
+  if (raw.length === 0) fail(`no audio in ${shown(path)}`);
   return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 }
 
-const attrOf = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i"))?.[1] ?? null;
+const TAG_ATTR = /\s*([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+
+function tagAttrs(tag) {
+  const open = /^<[a-z]+/i.exec(tag);
+  if (!open) return [];
+  const head = tag.slice(0, tag.endsWith("/>") ? tag.length - 2 : tag.length - 1);
+  const attrs = [];
+  let i = open[0].length;
+  while (i < head.length) {
+    TAG_ATTR.lastIndex = i;
+    const match = TAG_ATTR.exec(head);
+    if (!match) break;
+    attrs.push({
+      name: match[1].toLowerCase(),
+      value: match[2] ?? match[3] ?? match[4] ?? "",
+      start: match.index,
+      end: TAG_ATTR.lastIndex,
+    });
+    i = TAG_ATTR.lastIndex;
+  }
+  return attrs;
+}
+
+const attrOf = (tag, name) => {
+  const lower = name.toLowerCase();
+  return tagAttrs(tag).find((attr) => attr.name === lower)?.value ?? null;
+};
+
+function stripAttrs(tag, names) {
+  let out = tag;
+  for (const attr of tagAttrs(tag).reverse()) {
+    if (!names.has(attr.name)) continue;
+    const needsSpace =
+      attr.start > 0 &&
+      !/\s/.test(out[attr.start - 1]) &&
+      attr.end < out.length &&
+      !/[\s/>]/.test(out[attr.end]);
+    out = out.slice(0, attr.start) + (needsSpace ? " " : "") + out.slice(attr.end);
+  }
+  return out;
+}
 
 const unescapeAttr = (value) =>
   value
@@ -278,14 +308,94 @@ const unescapeAttr = (value) =>
 
 const escapeAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
-/** Every media element with a src, as {id, tag, kind}. */
+const RAW_TEXT_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "iframe",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+const OPEN_TAG = /<([a-z][a-z0-9-]*)(?=[\s/>])/iy;
+const CLOSE_TAG = /<\/([a-z][a-z0-9-]*)(?=[\s>])/iy;
+
+function scanTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Every media element with a src, as {id, tag, kind, start, end}, skipping comments and raw text elements. */
 function mediaElements(html) {
   const found = [];
-  for (const match of html.matchAll(/<(audio|video)\b[^>]*>/gi)) {
-    const tag = match[0];
-    // `\sid=` and not `id=`: `data-hf-id` would match first.
-    const id = tag.match(/\sid="([^"]+)"/)?.[1];
-    if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
+  let foreignDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      i = close < 0 ? html.length : close + 3;
+      continue;
+    }
+    CLOSE_TAG.lastIndex = lt;
+    const close = CLOSE_TAG.exec(html);
+    if (close) {
+      if (FOREIGN_ROOT_TAGS.has(close[1].toLowerCase()) && foreignDepth > 0) foreignDepth -= 1;
+      const closeEnd = html.indexOf(">", CLOSE_TAG.lastIndex);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    OPEN_TAG.lastIndex = lt;
+    const open = OPEN_TAG.exec(html);
+    if (!open) {
+      i = lt + 1;
+      continue;
+    }
+    const name = open[1].toLowerCase();
+    const end = scanTagEnd(html, OPEN_TAG.lastIndex);
+    if (end < 0) break;
+    const selfClosing = html
+      .slice(lt, end - 1)
+      .trimEnd()
+      .endsWith("/");
+    if (FOREIGN_ROOT_TAGS.has(name)) {
+      if (!selfClosing) foreignDepth += 1;
+      i = end;
+      continue;
+    }
+    if (RAW_TEXT_TAGS.has(name)) {
+      if (foreignDepth > 0 && selfClosing) {
+        i = end;
+        continue;
+      }
+      const closeRe = new RegExp(`</${name}(?:[\\s/>]|$)`, "gi");
+      closeRe.lastIndex = end;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      const closeEnd = html.indexOf(">", closeMatch.index + closeMatch[0].length - 1);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    if (name === "audio" || name === "video") {
+      const tag = html.slice(lt, end);
+      const id = attrOf(tag, "id");
+      if (id && attrOf(tag, "src")) found.push({ id, tag, kind: name, start: lt, end });
+    }
+    i = end;
   }
   return found;
 }
@@ -319,7 +429,7 @@ function detectTracks(html, given, classify, overlaps) {
   };
   const pick = (id, what) => {
     const found = all.find((el) => el.id === id);
-    if (!found) fail(`no <audio>/<video> with id="${id}" in the composition`);
+    if (!found) fail(`no <audio>/<video> with id="${shown(id)}" in the composition`);
     return { ...found, why: `--${what}` };
   };
 
@@ -331,15 +441,13 @@ function detectTracks(html, given, classify, overlaps) {
     const music = others.filter((el) => kindOf(el) === "music");
     if (music.length === 1) bed = { ...music[0], why: "name looks like music" };
     else if (music.length > 1) {
-      fail(
-        `several tracks look like music (${music.map((el) => el.id).join(", ")}) — name one with --bed`,
-      );
+      fail(`several tracks look like music (${idList(music)}) — name one with --bed`);
     } else if (others.length === 1) {
       bed = { ...others[0], why: "only track left" };
     } else {
       fail(
         `cannot tell which track is the music bed\n` +
-          `  media in the composition: ${all.map((el) => el.id).join(", ") || "none"}\n` +
+          `  media in the composition: ${idList(all) || "none"}\n` +
           `  name it with --bed`,
       );
     }
@@ -365,26 +473,109 @@ function detectTracks(html, given, classify, overlaps) {
   const usable = voices.filter((el) => attrOf(el.tag, "src"));
   if (usable.length === 0) {
     fail(
-      `no voice to make room for on ${bed.id}\n` +
-        `  media in the composition: ${all.map((el) => el.id).join(", ") || "none"}\n` +
+      `no voice to make room for on ${shown(bed.id)}\n` +
+        `  media in the composition: ${idList(all) || "none"}\n` +
         `  name one with --voice`,
     );
   }
   return { bed, voices: usable, all };
 }
 
+const idList = (elements) => elements.map((el) => shown(el.id)).join(", ");
+
 const startOf = (tag) => {
   const raw = Number(attrOf(tag, "data-start"));
   return Number.isFinite(raw) ? raw : 0;
 };
 
+/**
+ * The composition's HTML. Throws when the name is a link or not a regular file, or when a folder
+ * between the working folder and it is a link: a received project could point either at a file
+ * outside the project, and the carve would read that file and write it back changed.
+ */
+export function readComposition(compPath, from = process.cwd()) {
+  const rel = relative(from, compPath);
+  // ".." alone or as the first part leaves the working folder; a name that only begins with two dots does not
+  const leaves = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  const under = rel !== "" && !leaves;
+  if (under && !isPlainProjectPath(from, rel) && lstatSync(compPath, { throwIfNoEntry: false })) {
+    throw new Error(
+      `${compPath} is a link or is reached through one, not a composition file; nothing was read or written`,
+    );
+  }
+  const content = readRegularFile(compPath);
+  if (content !== undefined) return content.toString("utf-8");
+  if (lstatSync(compPath, { throwIfNoEntry: false })) {
+    throw new Error(
+      `${compPath} is a link or not a regular file, not a composition file; nothing was read or written`,
+    );
+  }
+  throw new Error(`${compPath} does not exist`);
+}
+
+/**
+ * Saves the composition as a new file renamed over the old one, so a link put at the name since the
+ * read is replaced, not followed. The file keeps its permissions, and one that may not be written
+ * is refused as before. Until it has those permissions the new file is readable by its owner only.
+ * `written(temp)` runs once the text is in the new file, before it gets its permissions and its name.
+ */
+export function saveComposition(compPath, html, written = () => {}) {
+  const old = lstatSync(compPath, { throwIfNoEntry: false });
+  if (old?.isFile()) accessSync(compPath, constants.W_OK);
+  const mode = old?.isFile() ? old.mode & 0o777 : 0o666 & ~process.umask();
+  replaceFileWith(compPath, (temp) => {
+    // The helper's temp is empty and has default permissions: ours is made again, owner-only, and filled by the handle that made it.
+    rmSync(temp);
+    const file = openSync(temp, "wx", 0o600);
+    try {
+      writeFileSync(file, html);
+      written(temp);
+      fchmodSync(file, mode);
+    } finally {
+      closeSync(file);
+    }
+  });
+}
+
+/** The bed's existing effect chain; a malformed one stops the carve with nothing written. */
+function chainNodes(text) {
+  try {
+    return carveApi.parseAudioFxChain(text).nodes;
+  } catch {
+    return fail(
+      "the bed's data-fx-chain is not a valid effect chain; fix or remove it, then carve again",
+    );
+  }
+}
+
+/** The bed's existing automation lanes; malformed automation stops the carve with nothing written. */
+function automationLanes(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fail("the bed's data-automation is not valid JSON; fix or remove it, then carve again");
+  }
+  const lanes = parsed?.lanes ?? [];
+  if (!Array.isArray(lanes) || !lanes.every((lane) => lane && typeof lane === "object")) {
+    return fail(
+      "the bed's data-automation has no list of lanes; fix or remove it, then carve again",
+    );
+  }
+  return lanes;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const compPath = resolve(args.comp);
   const compDir = dirname(compPath);
-  const { carve: carveApi, fx: fxApi } = await loadCore(args.core ? resolve(args.core) : compDir);
 
-  const html = readFileSync(compPath, "utf-8");
+  let html;
+  try {
+    html = readComposition(compPath);
+  } catch (error) {
+    fail(error.message);
+  }
   const {
     bed: bedEl,
     voices,
@@ -403,18 +594,27 @@ async function main() {
   const bedTag = bedEl.tag;
   const bedSrc = attrOf(bedTag, "src");
   process.stdout.write(
-    `bed    ${bedEl.id} (${bedEl.why})\n` +
-      voices.map((v) => `voice  ${v.id} (${v.why})`).join("\n") +
+    `bed    ${shown(bedEl.id)} (${bedEl.why})\n` +
+      voices.map((v) => `voice  ${shown(v.id)} (${v.why})`).join("\n") +
       "\n",
   );
 
   const profile = carveApi.carveProfile(args.strength);
+  // Every source is checked before any is decoded, so a refused name stops the carve with no ffmpeg run.
+  let voicePaths;
+  let bedPath = null;
+  try {
+    voicePaths = voices.map((v) => mediaSource(compDir, unescapeAttr(attrOf(v.tag, "src"))));
+    if (profile.duckDb > 0) bedPath = mediaSource(compDir, unescapeAttr(bedSrc));
+  } catch (error) {
+    fail(error.message);
+  }
   // Every voice summed onto the BED's clock before anything is measured. One
   // question — where and when is speech masking this bed — with one answer, even
   // when the answer comes from several people at different times.
   const voice = carveApi.mixCarveSources(
-    voices.map((v) => ({
-      samples: decode(resolve(compDir, unescapeAttr(attrOf(v.tag, "src")))),
+    voices.map((v, i) => ({
+      samples: decode(voicePaths[i]),
       offsetSeconds: startOf(v.tag) - startOf(bedTag),
     })),
     SAMPLE_RATE,
@@ -425,15 +625,13 @@ async function main() {
   // The level half of the carve needs both sides: "how far over the speech is this
   // bed" cannot be answered by listening to one of them. No offset — the mix is
   // already on the bed's clock.
-  const bed = profile.duckDb > 0 ? decode(resolve(compDir, unescapeAttr(bedSrc))) : null;
+  const bed = bedPath ? decode(bedPath) : null;
   const duck = bed ? carveApi.analyseCarveDuck(voice, bed, SAMPLE_RATE, profile, 0) : [];
 
   // Anything the author built by hand survives a carve; only the previous
   // carve's own nodes are replaced. That is what `fromCarve` is for.
   const existingChain = attrOf(bedTag, "data-fx-chain");
-  const existingNodes = existingChain
-    ? fxApi.parseAudioFxChain(unescapeAttr(existingChain)).nodes
-    : [];
+  const existingNodes = existingChain ? chainNodes(unescapeAttr(existingChain)) : [];
   const kept = existingNodes.filter((n) => !n.fromCarve);
   // Lanes belonging to the carve being replaced, addressed by the ids the OLD
   // nodes had. Taken before anything is minted: those ids are freed by the
@@ -443,7 +641,7 @@ async function main() {
 
   let claimed = { version: 1, nodes: kept };
   const mint = (node) => {
-    const withId = { ...node, id: fxApi.mintAudioFxNodeId(claimed), fromCarve: true };
+    const withId = { ...node, id: carveApi.mintAudioFxNodeId(claimed), fromCarve: true };
     claimed = { version: 1, nodes: [...claimed.nodes, withId] };
     return withId;
   };
@@ -455,7 +653,7 @@ async function main() {
           type: "gain",
           enabled: true,
           params: {
-            ...fxApi.defaultAudioFxParams("gain"),
+            ...carveApi.defaultAudioFxParams("gain"),
             gain: 0,
           },
         })
@@ -493,7 +691,7 @@ async function main() {
   // the ones that addressed the previous carve's nodes.
   const existingAutomation = attrOf(bedTag, "data-automation");
   const carriedLanes = existingAutomation
-    ? (JSON.parse(unescapeAttr(existingAutomation)).lanes ?? []).filter(
+    ? automationLanes(unescapeAttr(existingAutomation)).filter(
         (lane) => !stalePrefixes.some((prefix) => String(lane.target).startsWith(prefix)),
       )
     : [];
@@ -510,10 +708,10 @@ async function main() {
   if (refusal) {
     process.stderr.write(
       refusal.reason === "bed"
-        ? `note   bed ${bedEl.id} is in group "${refusal.group}" with the voices, so\n` +
+        ? `note   bed ${shown(bedEl.id)} is in group "${shown(refusal.group)}" with the voices, so\n` +
             `       sources are clip ids: naming that group would carve the bed\n` +
             `       against itself on the next analysis. Move the bed to its own group.\n`
-        : `note   group "${refusal.group}" also holds ${refusal.ids.join(", ")}, which this run\n` +
+        : `note   group "${shown(refusal.group)}" also holds ${refusal.ids.map(shown).join(", ")}, which this run\n` +
             `       did not analyse (music/sfx by name), so sources are clip ids: naming\n` +
             `       the group would pull them into the sidechain on the next analysis.\n` +
             `       Move them out of the voice group.\n`,
@@ -521,7 +719,7 @@ async function main() {
   }
   const written =
     ` data-fx-carve="${escapeAttr(JSON.stringify(settings))}"` +
-    ` data-fx-chain="${escapeAttr(fxApi.serializeAudioFxChain(chain))}"` +
+    ` data-fx-chain="${escapeAttr(carveApi.serializeAudioFxChain(chain))}"` +
     (lanes.length > 0
       ? ` data-automation="${escapeAttr(JSON.stringify({ version: 1, lanes }))}"`
       : "");
@@ -541,20 +739,28 @@ async function main() {
     return;
   }
 
-  let stripped = bedTag;
-  for (const attr of ["data-fx-carve", "data-fx-chain", "data-automation"]) {
-    stripped = stripped.replace(new RegExp(`\\s${attr}="[^"]*"`, "i"), "");
-  }
+  const stripped = stripAttrs(
+    bedTag,
+    new Set(["data-fx-carve", "data-fx-chain", "data-automation"]),
+  );
   // Inserted before the tag's own closing ">", which is the only place they can
   // go: `stripped` is the opening tag alone, so appending would land outside it.
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);
   if (nextTag === stripped) fail("attribute write produced no change — refusing to save");
-  writeFileSync(compPath, html.replace(bedTag, nextTag));
-  process.stdout.write(`wrote ${args.comp} (id="${bedEl.id}")\n`);
+  try {
+    saveComposition(compPath, html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end));
+  } catch (error) {
+    fail(`could not save ${shown(args.comp)}: ${error.message}`);
+  }
+  process.stdout.write(`wrote ${shown(args.comp)} (id="${shown(bedEl.id)}")\n`);
 }
 
 // Only run as a CLI. Guarded so the pure helpers above can be unit-tested by
 // importing this module (`skills/**/*.test.mjs`, run by `bun run test:skills`).
 if (isMainModule(import.meta.url)) {
-  await main();
+  try {
+    await main();
+  } catch (error) {
+    fail(`carve stopped: ${error?.message ?? error}`);
+  }
 }
