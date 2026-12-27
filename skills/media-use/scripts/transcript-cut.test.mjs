@@ -384,6 +384,38 @@ function toneProject(dir) {
   return ["--input", source, "--transcript", transcriptPath, "--keep", "0.1-0.6"];
 }
 
+test("an explicit cut keeps audio after the last word", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const args = toneProject(dir).slice(0, 4);
+  writeFileSync(args[3], JSON.stringify({ words: [{ text: "tone", start: 0, end: 0.6 }] }));
+  const out = join(dir, "kept.wav");
+  const kept = run([...args, "--keep", "0-1", "--out", out, "--json"], dir);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.equal(JSON.parse(kept.stdout).kept_s, 1);
+  assert.equal(readPcm(out).length, SAMPLE_RATE);
+  const plan = run([...args, "--keep", "0-1", "--plan"], dir);
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.deepEqual(JSON.parse(plan.stdout), [{ start: 0, end: 1 }]);
+  const removed = run([...args, "--remove", "0-0.3", "--out", out, "--json"], dir);
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.deepEqual(JSON.parse(removed.stdout).segments, [{ start: 0.3, end: 1 }]);
+});
+
+test(
+  "word edits cannot export an unedited recording with an empty transcript",
+  { skip: !HAS_FFMPEG },
+  (t) => {
+    const { dir, cleanup } = fixture();
+    t.after(cleanup);
+    const args = toneProject(dir).slice(0, 4);
+    writeFileSync(args[3], "{}");
+    const cut = run([...args, "--remove-fillers", "um", "--out", join(dir, "out.wav")], dir);
+    assert.notEqual(cut.status, 0);
+    assert.match(cut.stderr, /no kept segments/);
+  },
+);
+
 // fails without the fix: a cut named inside the project landed in the folder outside that `cuts` linked to.
 test(
   "a cut named inside the project is never written through a linked folder",

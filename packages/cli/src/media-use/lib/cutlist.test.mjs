@@ -190,3 +190,10 @@ test("--plan on a fixture transcript prints the exact segment JSON", () => {
 function word(id, text, start, end) {
   return { id, text, start, end };
 }
+
+test("a source duration cannot turn untimed words into an unedited export", () => {
+  assert.deepEqual(
+    compileCutList([word("w0", "um", 0, 0)], { duration: 1, removeFillers: "um" }),
+    [],
+  );
+});

@@ -50,7 +50,7 @@ Options:
   --cut-silence       Remove inter-word gaps longer than this many seconds
   --keep              Inverse mode: direct kept ranges, mutually exclusive with removal
   --copy              Use stream copy for faster, keyframe-snapped cuts
-  --plan              Print kept segment JSON and exit without ffmpeg
+  --plan              Print kept segments from the transcript without probing media
   --out               Output file
   --json              Output JSON status
   --help, -h          Show this help`);
@@ -75,7 +75,14 @@ try {
 function run() {
   if (!args.transcript) throw new Error("--transcript is required");
   const transcript = JSON.parse(readFileSync(resolve(args.transcript), "utf8"));
+  if (!args.plan && (!args.input || !args.out))
+    throw new Error("--input and --out are required unless --plan is set");
+  const inputPath = args.plan ? undefined : resolve(args.input);
+  if (inputPath) assertLiteralMediaPath(inputPath);
+  // The last word can end before the recording. A transcript-only plan has no source to probe.
+  const totalSeconds = inputPath ? probeDuration(inputPath) : undefined;
   const segments = compileCutList(transcript, {
+    duration: totalSeconds,
     remove: args.remove,
     removeWords: args["remove-words"],
     removeFillers: args["remove-fillers"],
@@ -88,15 +95,9 @@ function run() {
     return;
   }
 
-  if (!args.input || !args.out)
-    throw new Error("--input and --out are required unless --plan is set");
   if (segments.length === 0) throw new Error("cut list has no kept segments");
-
-  const inputPath = resolve(args.input);
   const outPath = resolve(args.out);
-  for (const path of [inputPath, outPath]) assertLiteralMediaPath(path);
-  // Probed before any folder is made, so an input ffmpeg refuses leaves nothing behind.
-  const totalSeconds = probeDuration(inputPath);
+  assertLiteralMediaPath(outPath);
   // An --out inside the project (the folder this runs in) is written only into its real folders.
   const rel = relative(process.cwd(), dirname(outPath));
   const outsideProject = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);

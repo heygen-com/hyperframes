@@ -10,13 +10,14 @@ export function compileCutList(transcript, opts = {}) {
   }
 
   if (opts.keep != null) {
-    const duration = durationFrom(words, opts);
+    // An explicit range can include the recording after the final word.
+    const duration = durationFrom([], opts);
     const ranges = parseTimeRanges(opts.keep);
     return finalizeKept(duration != null ? clampRanges(ranges, duration) : ranges);
   }
 
   const duration = durationFrom(words, opts);
-  if (!duration) return [];
+  if (!duration || !words.some(({ start, end }) => end > start && end > 0)) return [];
 
   const removals = [
     ...parseTimeRanges(opts.remove),
