@@ -245,6 +245,40 @@ describe("missing_or_empty_sub_composition", () => {
 </body></html>`;
   }
 
+  it("names the duplicate template when the host is ambiguous", async () => {
+    const project = makeProject(htmlWithSubComp("compositions/scenes.html"), {
+      "scenes.html": `<template id="scene-title-template"><i>Helper</i></template>
+        <template id="scene-title-template"><i>Title</i></template>`,
+    });
+    const { results } = await lintProject(project);
+    expect(results[0]!.result.findings).toContainEqual(
+      expect.objectContaining({
+        code: "missing_or_empty_sub_composition",
+        message: expect.stringContaining("2 templates are named scene-title-template"),
+      }),
+    );
+  });
+
+  it.each([
+    'data-composition-id="credits"',
+    'data-composition-id=" credits "',
+    'data-composition-id="credits__hf1" data-hf-original-composition-id="credits"',
+  ])("checks a second host using an empty template in the same file: %s", async (attrs) => {
+    const src = "compositions/scenes.html";
+    const html = htmlWithSubComp(src).replace(
+      "</div>",
+      `</div><div data-composition-src="${src}" ${attrs}></div>`,
+    );
+    const project = makeProject(html, {
+      "scenes.html":
+        '<template id="scene-title-template"><div data-composition-id="scene-title">Intro</div></template><template id="credits-template"></template>',
+    });
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.some((f) => f.code === "missing_or_empty_sub_composition"),
+    ).toBe(true);
+  });
+
   function validSubCompHtml(): string {
     return `<!doctype html><html><body>
   <div data-composition-id="scene-title" data-width="1920" data-height="1080">
@@ -752,6 +786,26 @@ describe("local script files", () => {
       ).toHaveLength(count);
     },
   );
+
+  it.each([
+    '<template><div data-composition-id="intro">Intro</div></template><template id="outro"><div data-composition-id="credits"><i id="b2"></i></div></template>',
+    '<template><div data-composition-id="intro"><div data-composition-id="credits"></div></div><div data-composition-id=" credits "><i id="b2"></i></div></template>',
+  ])("checks duplicate ids in the matching outer scene: %s", async (scenes) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<i id="b2"></i><div data-composition-id=" credits " data-composition-src="compositions/scenes.html"></div>
+        <script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "scenes.html": scenes,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(results[0]!.result.findings.map((finding) => finding.code)).toContain(
+      "duplicate_script_id",
+    );
+  });
 
   const secondHost =
     '<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>';
