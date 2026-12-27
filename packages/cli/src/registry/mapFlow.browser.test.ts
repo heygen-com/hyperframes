@@ -4,13 +4,13 @@ import { basename, resolve } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-const local = createRequire(import.meta.url);
+const require = createRequire(import.meta.url);
 const libraries = new Map([
-  ["gsap.min.js", local.resolve("gsap-3.14.2/dist/gsap.min.js")],
-  ["d3.min.js", resolve(local.resolve("d3"), "../../dist/d3.min.js")],
+  ["gsap.min.js", require.resolve("gsap-3.14.2/dist/gsap.min.js")],
+  ["d3.min.js", resolve(require.resolve("d3"), "../../dist/d3.min.js")],
   [
     "topojson-client.min.js",
-    resolve(local.resolve("topojson-client"), "../topojson-client.min.js"),
+    resolve(require.resolve("topojson-client"), "../topojson-client.min.js"),
   ],
 ]);
 
