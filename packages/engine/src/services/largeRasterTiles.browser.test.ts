@@ -35,9 +35,15 @@ async function rasterTasks(largeRasterTiles: boolean): Promise<number> {
     const trace = await page.tracing.stop();
     if (!trace) throw new Error("no trace");
     const { traceEvents } = JSON.parse(Buffer.from(trace).toString()) as {
-      traceEvents: { name: string; ph: string }[];
+      traceEvents: { name: string; ph: string; pid: number; args: { name?: string } }[];
     };
-    return traceEvents.filter(({ name, ph }) => name === "RasterTask" && ph !== "E").length;
+    // Full Chrome also draws its own window, in the browser process.
+    const pages = traceEvents
+      .filter(({ name, args }) => name === "process_name" && args.name === "Renderer")
+      .map(({ pid }) => pid);
+    return traceEvents.filter(
+      ({ name, ph, pid }) => name === "RasterTask" && ph !== "E" && pages.includes(pid),
+    ).length;
   } finally {
     await closeTestChrome(browser);
   }
