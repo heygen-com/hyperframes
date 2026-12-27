@@ -148,8 +148,6 @@ Browse all with previews: [hyperframes.heygen.com/catalog](https://hyperframes.h
 
 Caption components ship with transparent backgrounds — they're pure overlays. If the underlying video is bright or busy, add a contrast layer (e.g. a semi-transparent dark div) in the host composition beneath the caption sub-composition, not inside the component itself.
 
-In `caption-neon-glow`, inactive words intentionally rest at `rgba(0, 255, 240, 0.14)`. For a `contrast_aa_failure`, match the selector and sample time to the word's timing. Preserve the dim rest color when the spoken word is clear. Check the active cyan and pink highlights over the actual footage and adjust any unreadable highlight or its backdrop.
-
 ## Further References
 
 - [`motion.md`](motion.md) — karaoke, marker effects, audio-reactive modulation, scatter exits.
