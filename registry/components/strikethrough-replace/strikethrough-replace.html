@@ -22,8 +22,9 @@
     - tone (ink | paper, default ink): colour of both words. ink is near-black
       for light frames, paper near-white for dark ones.
 
-  On every default the result is identical to the original: a 6px red line
-  wipes left to right across near-black text, then the replacement fades up.
+  On every default a 6px red line wipes left to right across near-black text,
+  then the replacement fades up. The strike sits in the first word's grid
+  column, so it is as wide as that word whatever the two words are.
 -->
 
 <div
@@ -55,8 +56,9 @@
   }
   .hf-catalog-strikethrough-replace i {
     position: absolute;
+    grid-column: 1 / 2;
     left: 0;
-    width: 48%;
+    width: 100%;
     height: var(--hf-strike-thickness, 6px);
     border-radius: 999px;
     background: var(--hf-strike-color, #ef4444);
