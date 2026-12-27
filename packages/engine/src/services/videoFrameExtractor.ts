@@ -129,6 +129,7 @@ export interface VideoElement {
   playbackRate?: RateSpec;
   loop: boolean;
   hasAudio: boolean;
+  volume?: number;
   hidden?: boolean;
   graded?: boolean;
 }
