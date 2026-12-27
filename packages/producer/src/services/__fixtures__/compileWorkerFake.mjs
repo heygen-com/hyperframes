@@ -79,8 +79,8 @@ if (workerData.projectDir === "child") {
   }, 50);
 } else if (workerData.projectDir === "child-outlives-result") {
   const done = join(workerData.downloadDir, "done.txt");
-  const write = `setTimeout(() => require("fs").writeFileSync(${JSON.stringify(done)}, "done"), 500)`;
-  const child = spawn(process.execPath, ["-e", write], { stdio: "ignore" });
+  const write = 'setTimeout(() => require("fs").writeFileSync(process.argv[1], "done"), 500)';
+  const child = spawn(process.execPath, ["-e", write, done], { stdio: "ignore" });
   parentPort.postMessage({ type: "child", pid: child.pid });
   child.once("exit", () => parentPort.postMessage({ type: "childExit", pid: child.pid }));
   parentPort.postMessage({ type: "result", compiled: { html: "<p>ok</p>" }, reusable: false });
