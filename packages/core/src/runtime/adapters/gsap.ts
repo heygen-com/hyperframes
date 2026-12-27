@@ -38,10 +38,11 @@ export function rerenderGsapTimelineAt(
   },
   t: number,
   structure?: GsapStructureKey,
+  descendants?: GsapPlaced[],
 ): void {
   timeline.totalDuration?.();
   const children = timeline.getChildren?.(false, true, true) ?? [];
-  const marked = landingMarksOf(timeline, structure, t).map(
+  const marked = landingMarksOf(timeline, structure, t, descendants).map(
     (child) => [child, child.ratio, child._zTime, child._act] as const,
   );
   const skipped = childrenStartingAfter(children, t).map((child) => [child, child._ts] as const);
@@ -402,6 +403,7 @@ export function redrawGsapTimelineAt(
   timeline: RuntimeTimelineLike,
   t: number,
   structure?: GsapStructureKey,
+  descendants?: GsapPlaced[],
 ): void {
   if (typeof timeline.totalTime !== "function") return;
   rerenderGsapTimelineAt(
@@ -412,6 +414,7 @@ export function redrawGsapTimelineAt(
     },
     t,
     structure,
+    descendants,
   );
 }
 
@@ -456,10 +459,10 @@ function hasLandingMarks(child: GsapPlaced): boolean {
   return typeof child.getChildren === "function" || child.totalDuration?.() === 0;
 }
 
-function childrenWithLandingMarksIn(timeline: {
-  getChildren?: RuntimeTimelineLike["getChildren"];
-}): GsapLandingMarks[] {
-  const children = timeline.getChildren?.(true, true, true) ?? [];
+function childrenWithLandingMarksIn(
+  timeline: Pick<RuntimeTimelineLike, "getChildren">,
+  children: GsapPlaced[] = timeline.getChildren?.(true, true, true) ?? [],
+): GsapLandingMarks[] {
   return children.filter(hasLandingMarks) as unknown as GsapLandingMarks[];
 }
 
@@ -689,8 +692,9 @@ function landingMarksOf(
   timeline: { getChildren?: RuntimeTimelineLike["getChildren"] },
   structure: GsapStructureKey | undefined,
   t: number,
+  descendants?: GsapPlaced[],
 ): GsapLandingMarks[] {
-  if (!structure) return childrenWithLandingMarksIn(timeline);
+  if (!structure) return childrenWithLandingMarksIn(timeline, descendants);
   const placed = placedLandingMarks(timeline, structure);
   const { points } = placed;
   const near = [...placed.always];

@@ -6674,23 +6674,28 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const zeroDurationCallbackCache = new WeakMap<object, { version: string; value: boolean }>();
+  type CaptureRead = { descendants?: RuntimeTimelineChildLike[] };
   const hasZeroDurationCallbackTween = (
     timeline: RuntimeTimelineLike,
-    structure?: GsapStructureKey,
+    structure: GsapStructureKey | undefined,
+    capture: CaptureRead,
   ): boolean => {
-    if (!structure) return findZeroDurationCallbackTween(timeline);
+    if (!structure) return findZeroDurationCallbackTween(timeline, capture);
     const cached = zeroDurationCallbackCache.get(structure.owner);
     if (cached?.version === structure.version) return cached.value;
     const value = findZeroDurationCallbackTween(timeline);
     zeroDurationCallbackCache.set(structure.owner, { version: structure.version, value });
     return value;
   };
-  const findZeroDurationCallbackTween = (timeline: RuntimeTimelineLike): boolean => {
+  const findZeroDurationCallbackTween = (
+    timeline: RuntimeTimelineLike,
+    capture?: CaptureRead,
+  ): boolean => {
     if (!("getChildren" in timeline) || typeof timeline.getChildren !== "function") {
       return false;
     }
 
-    let children: unknown;
+    let children: RuntimeTimelineChildLike[];
     try {
       children = timeline.getChildren(true, true, true);
     } catch (err) {
@@ -6698,6 +6703,7 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     if (!Array.isArray(children)) return false;
+    if (capture) capture.descendants = children;
 
     for (const child of children) {
       if (!isObjectRecord(child)) continue;
@@ -6778,9 +6784,12 @@ export function initSandboxRuntimeModular(): void {
         if (typeof tl.totalTime === "function") {
           const structure = gsapStructureOf(tl);
           const redrawn = seekGsapTimeline(tl, tlSeekTime, suppressEvents, structure, renderFps);
-          if (!redrawn && !suppressEvents && !hasZeroDurationCallbackTween(tl, structure)) {
-            // The first seek is the only eventful one; the re-render only refreshes styles.
-            redrawGsapTimelineAt(tl, tlSeekTime, structure);
+          if (!redrawn && !suppressEvents) {
+            // Callbacks can change the timeline. Share only the read after this eventful seek.
+            const capture: CaptureRead = {};
+            if (!hasZeroDurationCallbackTween(tl, structure, capture)) {
+              redrawGsapTimelineAt(tl, tlSeekTime, structure, capture.descendants);
+            }
           }
         } else {
           tl.seek(tlSeekTime, suppressEvents);
