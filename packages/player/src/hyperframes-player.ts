@@ -599,13 +599,13 @@ class HyperframesPlayer extends HTMLElement {
     this._moveToTime(timeInSeconds, !this._paused && !playOn);
     this._directTimelineClock.stop();
     this._stopParentTickClock();
-    this._currentTime = timeInSeconds;
+    this._currentTime = this._withinFilm(timeInSeconds);
     if (this._media.audioOwner === "parent") {
       if (this._scrubbing) {
         // Audible scrub: play the proxy audio at the playhead so the viewer hears
         // the track as they drag. Each move re-seeks, restarting playback from the
         // new position. onScrubEnd settles back to silence via a normal seek.
-        this._media.scrubAll(timeInSeconds);
+        this._media.scrubAll(this._currentTime);
       } else {
         // Pause BEFORE seek: leaving the proxy playing turns the next
         // `mirrorTime` drift-correction tick into a perpetual seek→play→drift→seek
@@ -613,13 +613,17 @@ class HyperframesPlayer extends HTMLElement {
         // then mirrorTime yanks `currentTime` back to match it. Symmetric with
         // `pause()` below.
         this._media.pauseAll();
-        this._media.seekAll(timeInSeconds);
+        this._media.seekAll(this._currentTime);
       }
     }
     if (!playOn) this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
+  }
+
+  private _withinFilm(time: number): number {
+    return Math.max(0, this._duration > 0 ? Math.min(time, this._duration) : time);
   }
 
   setColorGrading(target: ColorGradingTarget, grading: unknown) {

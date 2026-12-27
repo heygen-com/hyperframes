@@ -4058,6 +4058,30 @@ describe("HyperframesPlayer video mode", () => {
     );
   });
 
+  it.each([
+    ["before the start", 3, -10, 0, "0:00 / 1:00", "0%"],
+    ["past the end", 55, 10, 60, "1:00 / 1:00", "100%"],
+  ])("stops at the film's edge when a skip goes %s", (_name, from, skip, edge, time, width) => {
+    player.setAttribute("controls", "");
+    loadMetadata(videoOf(player), 60);
+    player.currentTime = from;
+
+    player.currentTime += skip;
+    player.currentTime += skip;
+
+    expect(player.currentTime).toBe(edge);
+    expect(player.shadowRoot?.querySelector(".hfp-time")?.textContent).toBe(time);
+    expect(player.shadowRoot?.querySelector<HTMLElement>(".hfp-progress")?.style.width).toBe(width);
+
+    player.currentTime -= skip;
+    expect(player.currentTime).toBe(edge - skip);
+  });
+
+  it("keeps a seek made before the duration is known", () => {
+    player.seek(3);
+    expect(player.currentTime).toBe(3);
+  });
+
   it.each([false, true])("restores current controls state with paused=%s", (paused) => {
     loadMetadata(videoOf(player), 60);
     player.playbackRate = 2;
