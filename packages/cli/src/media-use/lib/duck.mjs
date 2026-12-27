@@ -4,8 +4,9 @@ import { wordListsFromMediaMeta } from "./words.mjs";
 export function speechSpans(meta, { mergeGap = 0.6, offsets, sequential = false, gap = 0 } = {}) {
   const merge = Number(mergeGap);
   const lists = wordListsFromMediaMeta(meta);
+  if (lists.every((words) => words.length === 0)) return [];
   const voices = Array.isArray(meta?.voices) ? meta.voices : [];
-  if (lists.filter((words) => words.length > 0).length > 1 && !offsets && !sequential) {
+  if (lists.length > 1 && !offsets && !sequential) {
     throw new Error(
       "audio_meta has multiple voice lines with file-relative times; pass --sequential or --offsets so spans land at composition time",
     );
