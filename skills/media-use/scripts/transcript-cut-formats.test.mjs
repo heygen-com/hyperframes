@@ -15,7 +15,14 @@ const formats = [
   ["MP3 without frame count", "mp3", "libmp3lame", ["-write_xing", "0"], null, "MP3"],
   ["M4A fast start", "m4a", "aac", ["-movflags", "+faststart"]],
   ["MP4 fast start", "mp4", "aac", ["-movflags", "+faststart"], "libx264"],
-  ["fragmented MP4", "mp4", "aac", ["-movflags", "+frag_keyframe+empty_moov"], "libx264"],
+  [
+    "fragmented MP4",
+    "mp4",
+    "aac",
+    ["-movflags", "+frag_keyframe+empty_moov"],
+    "libx264",
+    "fragmented MP4",
+  ],
   ["M4A with metadata at end", "m4a", "aac"],
   ["FLAC", "flac", "flac"],
   ["Matroska", "mkv", "aac", [], "libx264"],
@@ -44,6 +51,14 @@ const formats = [
   ["Ogg Opus", "opus", "libopus"],
   ["MPEG-TS", "ts", "aac", ["-f", "mpegts"], null, "MPEG-TS"],
 ];
+
+function runCut(cwd, file, out, ...args) {
+  return spawnSync(
+    process.execPath,
+    [SCRIPT, "--input", file, "--transcript", "words.json", "--out", out, "--json", ...args],
+    { cwd, encoding: "utf8", env: { ...process.env, HYPERFRAMES_NO_TELEMETRY: "1" } },
+  );
+}
 
 for (const [name, ext, audio, options = [], video, warning] of formats) {
   const skip =
@@ -77,24 +92,23 @@ for (const [name, ext, audio, options = [], video, warning] of formats) {
       ],
       { cwd },
     );
-    const cut = (...args) =>
-      spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          "--input",
-          file,
-          "--transcript",
-          "words.json",
-          "--out",
-          "result.wav",
-          "--json",
-          ...args,
-        ],
-        { cwd, encoding: "utf8", env: { ...process.env, HYPERFRAMES_NO_TELEMETRY: "1" } },
-      );
+    const cut = (...args) => runCut(cwd, file, "result.wav", ...args);
     const plan = cut("--cut-silence", "5", "--plan");
     const exportCut = cut("--cut-silence", "5");
+    if (["WAV", "MP3 with frame count", "M4A fast start", "MP4 fast start"].includes(name)) {
+      writeFileSync(
+        join(cwd, "words.json"),
+        JSON.stringify([{ text: "word", start: 0, end: 2.001 }]),
+      );
+      for (const mode of [["--plan"], []]) {
+        const late = cut("--cut-silence", "5", ...mode);
+        assert.equal(late.status, 0, late.stdout + late.stderr);
+      }
+      writeFileSync(
+        join(cwd, "words.json"),
+        JSON.stringify([{ text: "word", start: 0, end: 0.6 }]),
+      );
+    }
     const bytes = readFileSync(join(cwd, file));
     const packets = () =>
       JSON.parse(
@@ -162,6 +176,147 @@ for (const [name, ext, audio, options = [], video, warning] of formats) {
         assert.equal(result.status, 1, result.stdout + result.stderr);
         assert.match(JSON.parse(result.stdout).error, /ends at|ffprobe|decode recording/);
       }
+    }
+  });
+}
+
+const multiTrack = [
+  ["M4A with a longer second audio track", "m4a", ["-map", "0:a", "-map", "1:a"]],
+  [
+    "Matroska with a longer first audio track",
+    "mkv",
+    [
+      "-map",
+      "1:a",
+      "-map",
+      "0:a",
+      "-c:a:1",
+      "libopus",
+      "-ac:a:1",
+      "2",
+      "-disposition:a:0",
+      "0",
+      "-disposition:a:1",
+      "default",
+    ],
+  ],
+  ["MP4 with a longer subtitle", "mp4", ["-c:s", "mov_text"]],
+  ["Matroska with a longer subtitle", "mkv", ["-c:s", "srt"]],
+];
+
+for (const [name, ext, options] of multiTrack) {
+  const subtitle = options.includes("-c:s");
+  const needed = [
+    "aac",
+    ...(subtitle ? ["libx264"] : options.includes("libopus") ? ["libopus"] : []),
+  ];
+  const skip = !probe || needed.some((codec) => !encoders?.includes(codec));
+  test(`transcript-cut keeps the selected tracks in ${name}`, { skip }, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cut-tracks-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(join(cwd, "words.json"), JSON.stringify([{ text: "word", start: 0, end: 0.6 }]));
+    writeFileSync(join(cwd, "late.srt"), "1\n00:00:00,200 --> 00:00:03,000\nEnd\n");
+    const extra = subtitle
+      ? [
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=size=48x48:rate=25:duration=2",
+          "-i",
+          "late.srt",
+          "-c:v",
+          "libx264",
+        ]
+      : ["-f", "lavfi", "-i", "sine=duration=2.5"];
+    const file = "in." + ext;
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=2",
+        ...extra,
+        "-threads",
+        "1",
+        "-c:a",
+        "aac",
+        ...options,
+        file,
+      ],
+      { cwd },
+    );
+    const out = subtitle ? "result.mp4" : "result.wav";
+    const args = ["--cut-silence", "5"];
+    const plan = runCut(cwd, file, out, ...args, "--plan");
+    const exported = runCut(cwd, file, out, ...args);
+    for (const result of [plan, exported])
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    const segments = JSON.parse(plan.stdout);
+    assert.deepEqual(JSON.parse(exported.stdout).segments, segments);
+    assert.ok(Math.abs(segments[0].end - 2) < 0.06, plan.stdout);
+    if (ext === "m4a") assert.equal(segments[0].end, 2);
+  });
+}
+
+for (const [ext, flags, marker, warning] of [
+  ["mp4", ["-movflags", "+frag_keyframe+empty_moov"], Buffer.from("moof"), /fragmented MP4/],
+  ["mkv", ["-live", "1", "-cluster_time_limit", "500"], Buffer.from("1f43b675", "hex"), /Matroska/],
+]) {
+  const skip = !probe || !encoders?.includes("libx264") || !encoders?.includes("aac");
+  test(`transcript-cut warns at a clean ${ext} recording boundary`, { skip }, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cut-prefix-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const file = "capture." + ext;
+    writeFileSync(join(cwd, "words.json"), JSON.stringify([{ text: "word", start: 0, end: 0.6 }]));
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=48x48:rate=25:duration=4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=4",
+        "-threads",
+        "1",
+        "-c:v",
+        "libx264",
+        "-g",
+        "20",
+        "-c:a",
+        "aac",
+        ...flags,
+        file,
+      ],
+      { cwd },
+    );
+    const bytes = readFileSync(join(cwd, file));
+    let pos = -1;
+    for (let i = 0; i < 3; i++) {
+      pos = bytes.indexOf(marker, pos + 1);
+      assert.ok(pos > 0);
+    }
+    writeFileSync(join(cwd, file), bytes.subarray(0, ext === "mp4" ? pos - 4 : pos));
+    for (const args of [
+      ["--cut-silence", "5"],
+      ["--keep", "0-4"],
+    ]) {
+      const plan = runCut(cwd, file, "result.wav", ...args, "--plan");
+      const exported = runCut(cwd, file, "result.wav", ...args);
+      for (const result of [plan, exported]) {
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stderr, warning);
+      }
+      const segments = JSON.parse(plan.stdout);
+      assert.deepEqual(JSON.parse(exported.stdout).segments, segments);
+      assert.ok(segments[0].end > 0.6 && segments[0].end < 4);
     }
   });
 }

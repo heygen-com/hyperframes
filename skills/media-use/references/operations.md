@@ -172,8 +172,13 @@ resolve --from talk.cut.mp4 --type video
 Use `--plan` with the source file in `--input` to inspect the kept segments before encoding.
 Without an available recording, the plan uses the requested `--keep` times as written
 and estimates the end of removal edits from the last word.
-MP3 without a frame count, MPEG-TS and raw ADTS AAC can look complete after a partial
-copy. Both planning and export warn on stderr and use the decoded length for those files.
+The cut uses the audio and video tracks selected for playback. A longer alternate
+track or a late subtitle does not extend the cut. Use the same `--out` extension for
+planning and export so an audio-only cut stops at the end of the audio.
+
+A partial copy can look complete in MP3 without a frame count, MPEG-TS, raw ADTS AAC,
+fragmented MP4 without a declared total length and live Matroska or WebM. Planning
+and export warn on stderr and use the readable portion in those cases.
 
 ## Ducking (declare in-composition / bake for export)
 

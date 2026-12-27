@@ -198,20 +198,26 @@ test("a source duration cannot turn untimed words into an unedited export", () =
   );
 });
 
+function onAudio({ format, start, missingBytes, ...track }) {
+  return { format, start, missingBytes, tracks: [{ ...track, audio: true }] };
+}
+
 test("a transport stream start offset is not extra playback time", () => {
   const recording = { duration: 4, header: 5, start: 1.4, audioFrame: 0.02, format: "mpegts" };
   assert.throws(
-    () => compileCutList([word("w0", "hi", 0, 3)], { recording, keep: "0-5" }),
+    () => compileCutList([word("w0", "hi", 0, 3)], { recording: onAudio(recording), keep: "0-5" }),
     /header/,
   );
-  assert.deepEqual(compileCutList([], { recording, keep: "0-4" }), [{ start: 0, end: 4 }]);
+  assert.deepEqual(compileCutList([], { recording: onAudio(recording), keep: "0-4" }), [
+    { start: 0, end: 4 },
+  ]);
 });
 
 test("only transcript timing tolerates a 100 ms overshoot", () => {
   const recording = { duration: 1, header: 1, audioFrame: 0.02, format: "wav" };
   const plan = (end, extra = {}) =>
     compileCutList([word("a", "hi", 0, end)], {
-      recording: { ...recording, ...extra },
+      recording: onAudio({ ...recording, ...extra }),
       cutSilence: 5,
     });
   for (const end of [1, 1.001, 1.04, 1.1]) assert.deepEqual(plan(end), [{ start: 0, end: 1 }]);
@@ -227,7 +233,7 @@ for (const [format, duration, header, audioFrame] of [
   test(`a complete ${format} recording tolerates packet rounding without extending the cut`, () => {
     const recording = { duration, header, audioFrame, format, start: 0 };
     const plan = (source) =>
-      compileCutList([word("w0", "hi", 0, 0.6)], { recording: source, cutSilence: 5 });
+      compileCutList([word("w0", "hi", 0, 0.6)], { recording: onAudio(source), cutSilence: 5 });
     assert.deepEqual(plan(recording), [{ start: 0, end: duration }]);
     assert.throws(() => plan({ ...recording, header: duration + audioFrame + 0.002 }), /header/);
   });
@@ -241,7 +247,8 @@ test("Matroska timestamp rounding cannot excuse a missing AAC packet", () => {
     audioFrame: 1024 / 44100,
   };
   assert.throws(
-    () => compileCutList([word("w0", "hi", 0, 0.6)], { recording, cutSilence: 5 }),
+    () =>
+      compileCutList([word("w0", "hi", 0, 0.6)], { recording: onAudio(recording), cutSilence: 5 }),
     /header/,
   );
 });
@@ -253,7 +260,7 @@ for (const [codec, duration, header, audioPreroll, audioFrame] of [
   test(`Matroska ${codec} accounts for skipped samples without extending playback`, () => {
     const recording = { format: "matroska,webm", duration, header, audioPreroll, audioFrame };
     const cut = (source) =>
-      compileCutList([word("w0", "hi", 0, 0.6)], { recording: source, cutSilence: 5 });
+      compileCutList([word("w0", "hi", 0, 0.6)], { recording: onAudio(source), cutSilence: 5 });
     assert.deepEqual(cut(recording), [{ start: 0, end: duration }]);
     assert.throws(() => cut({ ...recording, audioPreroll: 0 }), /header/);
     assert.throws(() => cut({ ...recording, duration: duration - audioFrame }), /header/);

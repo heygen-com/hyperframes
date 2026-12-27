@@ -45,38 +45,45 @@ function hasRemovalSource(opts) {
   );
 }
 
-function durationFrom(words, opts, ranges) {
-  if (opts.recording) {
-    const { duration: decoded, audioDuration, header, format, audioFrame, start } = opts.recording;
-    if (opts.audioOnly && !audioDuration) throw new Error("recording has no decodable audio");
-    // Decoding can expand the final compressed audio packet past the container end.
-    const duration =
-      header > 0 && decoded - header <= audioFrame ? Math.min(header, decoded) : decoded;
-    const audio = Math.min(audioDuration ?? duration, duration);
-    const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
-    // Only MP3 adds encoder delay here. A transport timestamp is not padding.
-    // Ogg includes Opus pre-skip. WebM rounds timestamps to a millisecond.
+function recordingDuration(recording, transcriptEnd, audioOnly, ranges) {
+  const { tracks, format, start, missingBytes, sourceError } = recording;
+  let duration = 0;
+  let audio;
+  let short;
+  for (const track of tracks) {
+    if (audioOnly && !track.audio) continue;
+    const { duration: decoded, header, audioFrame, audioPreroll } = track;
+    // Decoding a compressed packet may extend past the declared end of its track.
+    const end = header > 0 && decoded - header <= audioFrame ? Math.min(header, decoded) : decoded;
+    if (track.audio) audio = end;
+    duration = Math.max(duration, end);
     let padding = 0;
     if (format === "mp3") padding = Math.max(0, start) + audioFrame;
     if (format === "ogg") padding = audioFrame;
-    if (format === "matroska,webm") {
-      padding = 0.001 + (opts.recording.audioPreroll ?? 0);
-    }
-    const shortHeader = header > 0 && round3(header - padding) > round3(duration);
-    const shortSpeech = round6(transcriptEnd - audio) > WORD_TIMING_SLACK_SECONDS;
-    const { missingBytes, sourceError } = opts.recording;
-    const available = shortSpeech || opts.audioOnly ? audio : duration;
-    const fits = ranges?.length && ranges.every((range) => range.end <= available);
-    if ((shortHeader || shortSpeech || missingBytes || sourceError) && !fits) {
-      const reportedLength = header > 0 ? `header ${round3(header)}s` : "no declared length";
-      throw new Error(
-        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, ${reportedLength}). ` +
-          (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +
-          (sourceError ? sourceError + " " : "") +
-          "Check the source or choose --keep ranges within the recording.",
-      );
-    }
-    return opts.audioOnly ? audio : duration;
+    if (format === "matroska,webm") padding = 0.001 + (audioPreroll ?? 0);
+    if (header > 0 && round3(header - padding) > round3(end) && (!short || end < short.end))
+      short = { header, end };
+  }
+  if (audioOnly && !audio) throw new Error("recording has no decodable audio");
+  const shortSpeech = round6(transcriptEnd - (audio ?? duration)) > WORD_TIMING_SLACK_SECONDS;
+  const available = Math.min(short?.end ?? duration, shortSpeech ? (audio ?? duration) : duration);
+  const fits = ranges?.length && ranges.every((range) => range.end <= available);
+  if ((short || shortSpeech || missingBytes || sourceError) && !fits) {
+    const reportedLength = short ? `header ${round3(short.header)}s` : "no longer declared track";
+    throw new Error(
+      `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, ${reportedLength}). ` +
+        (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +
+        (sourceError ? sourceError + " " : "") +
+        "Check the source or choose --keep ranges within the recording.",
+    );
+  }
+  return duration;
+}
+
+function durationFrom(words, opts, ranges) {
+  if (opts.recording) {
+    const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
+    return recordingDuration(opts.recording, transcriptEnd, opts.audioOnly, ranges);
   }
   const explicit = Number(opts.duration ?? opts.totalDuration);
   if (Number.isFinite(explicit) && explicit > 0) return explicit;

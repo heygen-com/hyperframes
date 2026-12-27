@@ -190,7 +190,7 @@ async function run() {
   // the stderr warning (human) and the --json result (pipelines).
   let copyDrift = null;
   if (args.copy) {
-    const outSeconds = readHeader(outPath).header;
+    const outSeconds = Number(probeFields(outPath, "format=duration").format.duration);
     if (!(outSeconds > 0)) throw new Error(`could not probe duration: ${outPath}`);
     if (Math.abs(outSeconds - keptSeconds) > 1) {
       copyDrift = { produced_s: round3(outSeconds), expected_s: round3(keptSeconds) };
@@ -402,20 +402,17 @@ function hasOggEnd(filePath) {
   }
 }
 
-function readHeader(filePath) {
-  const { format, packets, streams } = JSON.parse(
+function probeFields(filePath, fields, options = []) {
+  return JSON.parse(
     execFileSync(
       "ffprobe",
       [
         "-v",
         "error",
         ...selfContainedInput(filePath),
-        "-select_streams",
-        "a",
-        "-read_intervals",
-        "%+#1",
+        ...options,
         "-show_entries",
-        "format=format_name,start_time,duration:stream=index,sample_rate:packet=stream_index,pts_time:packet_side_data=skip_samples",
+        fields,
         "-of",
         "json",
         "--",
@@ -424,38 +421,90 @@ function readHeader(filePath) {
       { encoding: "utf8" },
     ),
   );
-  // The header can include skipped samples from a different track than the one
-  // ffmpeg plays. Convert them with that packet's own clock, rounded to milliseconds.
-  const first = packets?.[0];
-  const skipped = first?.side_data_list?.find((item) => item.skip_samples > 0)?.skip_samples;
-  const rate = Number(streams?.find((stream) => stream.index === first?.stream_index)?.sample_rate);
-  const delay = skipped && rate > 0 ? Math.round((skipped * 1000) / rate) / 1000 : 0;
-  return {
-    audioPreroll: first?.pts_time < 0 ? Math.min(-Number(first.pts_time), delay) : 0,
-    header: Number(format.duration) || 0,
-    format: format.format_name,
-    start: Number(format.start_time) || 0,
-  };
+}
+
+// Follow box sizes, never byte patterns inside compressed media.
+function fragmentedWithoutLength(filePath) {
+  const fd = openSync(filePath, "r");
+  try {
+    const head = Buffer.alloc(16);
+    function find(type, start, end) {
+      while (start + 8 <= end && readSync(fd, head, 0, 8, start) === 8) {
+        let size = head.readUInt32BE(0) || end - start;
+        let bytes = 8;
+        if (size === 1) {
+          if (readSync(fd, head, 8, 8, start + 8) !== 8) return;
+          size = Number(head.readBigUInt64BE(8));
+          bytes = 16;
+        }
+        if (size < bytes || size > end - start) return;
+        if (head.toString("ascii", 4, 8) === type) return [start + bytes, start + size];
+        start += size;
+      }
+    }
+    const movie = find("moov", 0, fstatSync(fd).size);
+    const fragments = movie && find("mvex", ...movie);
+    return fragments && !find("mehd", ...fragments);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function unverifiedLength(filePath, format) {
+  switch (format.format_name) {
+    case "mpegts":
+      return "MPEG-TS";
+    case "aac":
+      return "ADTS AAC";
+    case "mp3":
+      return !hasMp3FrameCount(filePath) && "MP3 without a frame count";
+    case "matroska,webm":
+      return !(Number(format.duration) > 0) && "live Matroska or WebM";
+    case "mov,mp4,m4a,3gp,3g2,mj2":
+      return fragmentedWithoutLength(filePath) && "fragmented MP4";
+  }
+}
+
+function initialPadding(filePath, stream) {
+  if (stream.initial_padding != null) return stream.initial_padding;
+  if (stream.codec_name !== "opus") return 0;
+  // Older ffprobe exposes pre-skip only in bytes 10 and 11 of OpusHead.
+  const { streams } = probeFields(filePath, "stream=extradata", [
+    "-select_streams",
+    String(stream.index),
+    "-show_data",
+  ]);
+  const skip = /00000000: 4f70 7573 4865 6164 [\da-f]{4} ([\da-f]{4})/.exec(streams[0]?.extradata);
+  return skip ? Buffer.from(skip[1], "hex").readUInt16LE() : 0;
+}
+
+function declaredEnd(stream, format, onlyStream) {
+  const tag = stream.tags?.DURATION;
+  if (tag && format.format_name === "matroska,webm") {
+    const [hours, minutes, seconds] = tag.split(":").map(Number);
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+  if (Number(stream.duration) > 0) {
+    return (
+      Number(stream.duration) +
+      ((Number(stream.start_time) || 0) - (Number(format.start_time) || 0))
+    );
+  }
+  return onlyStream ? Number(format.duration) || 0 : 0;
 }
 
 async function readRecording(filePath) {
-  const info = readHeader(filePath);
-  const unverified =
-    info.format === "mpegts"
-      ? "MPEG-TS"
-      : info.format === "mp3" && !hasMp3FrameCount(filePath)
-        ? "MP3 without a frame count"
-        : info.format === "aac"
-          ? "ADTS AAC"
-          : null;
-  if (unverified) {
+  const { format, streams } = probeFields(
+    filePath,
+    "format=format_name,start_time,duration:stream=index,codec_type,codec_name,initial_padding,sample_rate,start_time,duration:stream_tags=duration",
+  );
+  const unverified = unverifiedLength(filePath, format);
+  if (unverified)
     console.error(
       `warning: cannot verify the original length of ${unverified}. Check that the recording is complete.`,
     );
-    info.header = null;
-  }
   const sourceError =
-    info.format === "ogg" && !hasOggEnd(filePath) ? "Missing final Ogg page." : undefined;
+    format.format_name === "ogg" && !hasOggEnd(filePath) ? "Missing final Ogg page." : undefined;
   // Let ffmpeg select the same tracks as the cut. framecrc streams timestamps
   // and sample counts without buffering the recording or writing another file.
   const child = spawn(
@@ -463,12 +512,16 @@ async function readRecording(filePath) {
     [
       "-nostdin",
       "-v",
-      "error",
+      "level+info",
+      "-nostats",
+      "-hide_banner",
       "-threads",
       "2",
       ...selfContainedInput(filePath),
       "-i",
       filePath,
+      "-sn",
+      "-dn",
       "-c:v",
       "wrapped_avframe",
       "-fps_mode",
@@ -481,48 +534,63 @@ async function readRecording(filePath) {
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
-  // A decoder can report a broken packet at error level and still exit successfully.
+  // Use the input IDs ffmpeg actually selected. Output IDs alone start over at zero.
+  const selected = new Map();
   let decodeFailed = false;
-  child.stderr.on("data", () => {
-    decodeFailed = true;
+  createInterface({ input: child.stderr }).on("line", (line) => {
+    if (/^(?:\[.*?\] )?\[(?:panic|fatal|error)\]/.test(line)) decodeFailed = true;
+    const map = /^\[info\]\s+Stream #0:(\d+) -> #0:(\d+)\b/.exec(line);
+    if (map) selected.set(Number(map[2]), Number(map[1]));
   });
-  const ticks = new Map();
-  let audioIndex;
-  let audioFrame = 0;
-  let audioEnd = 0;
-  let end = 0;
+  const frames = new Map();
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line.startsWith("#")) {
       const timeBase = /^#tb (\d+): (\d+)\/(\d+)/.exec(line);
-      if (timeBase) ticks.set(Number(timeBase[1]), Number(timeBase[2]) / Number(timeBase[3]));
-      const audio = /^#media_type (\d+): audio/.exec(line);
-      if (audio) audioIndex = Number(audio[1]);
+      if (timeBase)
+        frames.set(Number(timeBase[1]), {
+          tick: Number(timeBase[2]) / Number(timeBase[3]),
+          end: 0,
+          span: 0,
+        });
       return;
     }
     const [index, , pts, span] = line.split(",", 4).map(Number);
-    const tick = ticks.get(index);
-    const until = (pts + span) * tick;
-    if (!Number.isFinite(until)) return;
-    end = Math.max(end, until);
-    if (index === audioIndex) {
-      audioFrame = Math.max(audioFrame, span * tick);
-      audioEnd = Math.max(audioEnd, until);
-    }
+    const frame = frames.get(index);
+    if (!frame || !Number.isFinite(pts + span)) return;
+    frame.end = Math.max(frame.end, pts + span);
+    frame.span = Math.max(frame.span, span);
   });
   const status = await new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("close", resolve);
   });
-  if (status !== 0 || decodeFailed || !end)
+  if (status !== 0 || decodeFailed || ![...frames.values()].some((frame) => frame.end > 0))
     throw new Error(`could not decode recording: ${filePath}`);
-  const seconds = (value) => Math.round(value * 1e6) / 1e6;
+  const tracks = Array.from(frames, ([index, frame]) => {
+    const stream = streams.find((s) => s.index === selected.get(index));
+    if (!stream) throw new Error(`could not identify decoded track: ${filePath}`);
+    const audio = stream.codec_type === "audio";
+    return {
+      audio,
+      duration: Math.round(frame.end * frame.tick * 1e6) / 1e6,
+      // The fragments present still give an exact end for removing codec padding.
+      header:
+        unverified && !format.format_name.startsWith("mov,")
+          ? 0
+          : declaredEnd(stream, format, streams.length === 1),
+      audioFrame: audio ? frame.span * frame.tick : 0,
+      audioPreroll:
+        audio && format.format_name === "matroska,webm"
+          ? Math.round((1000 * initialPadding(filePath, stream)) / stream.sample_rate) / 1000
+          : 0,
+    };
+  });
   return {
-    ...info,
+    tracks,
+    format: format.format_name,
+    start: Number(format.start_time) || 0,
     sourceError,
-    missingBytes: info.format === "wav" ? missingWavBytes(filePath) : 0,
-    duration: seconds(end),
-    audioDuration: audioIndex == null ? undefined : seconds(audioEnd),
-    audioFrame,
+    missingBytes: format.format_name === "wav" ? missingWavBytes(filePath) : 0,
   };
 }
 

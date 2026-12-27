@@ -571,6 +571,7 @@ test("a plan uses the recording bounds for kept and removed ranges", { skip: !HA
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(plan("--keep", "0-5"), [{ start: 0, end: 1 }]);
+  assert.deepEqual(plan("--keep", "0.5-5"), [{ start: 0.5, end: 1 }]);
   assert.deepEqual(plan("--keep", "2-3"), []);
   assert.deepEqual(plan("--keep", "0.9-5"), []);
   assert.deepEqual(plan("--keep", "0-0.5,1.5-3"), [{ start: 0, end: 0.5 }]);
