@@ -1,3 +1,4 @@
+import { clearInlineSizeMarks, inheritHostDimensions } from "@hyperframes/parsers";
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
 import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
@@ -1490,6 +1491,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   // Inline template compositions: inject <template id="X-template"> content into
   // matching empty host elements with data-composition-id="X" (no data-composition-src)
+  const pageRoot = document.querySelector("[data-composition-id]");
+  if (pageRoot) clearInlineSizeMarks(pageRoot);
   const candidateInlineHosts = trackedCompositionHosts.filter(
     (host) => !host.hasAttribute("data-composition-src"),
   );
@@ -1575,11 +1578,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           onUsedSharedScopedRuntime,
         });
 
-        // Copy dimension attributes from inner root to host if not already set
-        const innerW = innerRoot.getAttribute("data-width");
-        const innerH = innerRoot.getAttribute("data-height");
-        if (innerW && !host.getAttribute("data-width")) host.setAttribute("data-width", innerW);
-        if (innerH && !host.getAttribute("data-height")) host.setAttribute("data-height", innerH);
+        inheritHostDimensions(host, innerRoot, host === pageRoot);
         const preparedInnerRoot = prepareFlattenedInnerRoot(innerRoot);
         host.innerHTML = preparedInnerRoot.outerHTML || "";
       } else {

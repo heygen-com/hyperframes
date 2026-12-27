@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHTML } from "linkedom";
+import { renderedCompositionSize } from "@hyperframes/parsers";
 import { parse as parseJs } from "acorn";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
@@ -413,7 +414,13 @@ describe("bundleToSingleHtml", () => {
           '<template><div data-composition-id="inner" data-width="640" data-height="360">Inner</div></template>',
       });
       for (const entryFile of ["index.html", "inner.html"]) {
-        const { document } = parseHTML(await bundleToSingleHtml(dir, { entryFile }));
+        const html = await bundleToSingleHtml(dir, { entryFile });
+        expect(renderedCompositionSize(html)).toEqual({ width: 1080, height: 1920 });
+        const { document } = parseHTML(html);
+        expect(document.querySelector('[data-composition-id="inner"]')?.textContent).toContain(
+          "Inner",
+        );
+        if (entryFile !== "index.html") continue;
         const first = document.querySelector("[data-composition-id][data-width][data-height]");
         expect(first?.getAttribute("data-width")).toBe(String(width));
         expect(first?.getAttribute("data-height")).toBe(String(height));
@@ -1259,6 +1266,50 @@ describe("bundleToSingleHtml", () => {
     expect(hostMatch![1]).not.toContain("Template content");
   });
 
+  it("keeps the page size the renderer reads before mounting an inline template", async () => {
+    const dir = makeTempProject({
+      "index.html": `<div data-composition-id="page" data-width="500"></div>
+        <template id="page-template">
+          <div data-composition-id="page" data-width="500" data-height="600">Scene</div>
+        </template>`,
+    });
+    const html = await bundleToSingleHtml(dir);
+    const root = parseHTML(html).document.querySelector('[data-composition-id="page"]');
+    expect(root?.textContent).toContain("Scene");
+    expect(renderedCompositionSize(html)).toEqual({ width: 500, height: 1920 });
+  });
+
+  it.each([
+    ["", 1080, 1920],
+    ['data-height="720"', 1080, 720],
+    ['data-width="500"', 500, 1920],
+  ] as const)(
+    "sizes an inline scene independently of its page (%s)",
+    async (attrs, width, height) => {
+      const dir = makeTempProject({
+        "index.html": `<template id="page-template">
+        <div data-composition-id="page" data-width="500" data-height="720">Scene</div>
+      </template><div data-composition-id="page" ${attrs} style="height:100px;overflow:hidden"></div>`,
+      });
+      const html = await bundleToSingleHtml(dir);
+      const host = parseHTML(html).document.querySelector('[data-composition-id="page"]');
+      expect(host?.getAttribute("data-width")).toBe("500");
+      expect(host?.getAttribute("data-height")).toBe("720");
+      expect(renderedCompositionSize(html)).toEqual({ width, height });
+    },
+  );
+
+  it("ignores stale inline sizing marks in the page source", async () => {
+    const dir = makeTempProject({
+      "index.html": `<div data-composition-id="page" data-width="360" data-height="640"
+        data-hf-inline-width data-hf-inline-height>Page</div>`,
+    });
+    expect(renderedCompositionSize(await bundleToSingleHtml(dir))).toEqual({
+      width: 360,
+      height: 640,
+    });
+  });
+
   it("copies dimension attributes from inline template to host", async () => {
     const dir = makeTempProject({
       "index.html": `<!doctype html>
@@ -1277,9 +1328,9 @@ describe("bundleToSingleHtml", () => {
 
     const bundled = await bundleToSingleHtml(dir);
 
-    // The host should have dimensions copied from the template inner root
-    expect(bundled).toContain('data-width="800"');
-    expect(bundled).toContain('data-height="600"');
+    const child = parseHTML(bundled).document.querySelector('[data-composition-id="sized"]');
+    expect(child?.getAttribute("data-width")).toBe("800");
+    expect(child?.getAttribute("data-height")).toBe("600");
     expect(bundled).toContain("Sized content");
   });
 

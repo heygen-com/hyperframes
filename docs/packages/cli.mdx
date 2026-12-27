@@ -1993,8 +1993,9 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
 
-Full-frame PNGs use the composition’s declared width and height, capped at 4096 pixels
-per side. If either dimension is missing or invalid, the viewport defaults to 1920×1080.
+Full-frame PNGs use the page’s width and height, capped at 4096 pixels per side.
+Like render, snapshot keeps each declared dimension. A missing width defaults to
+1080 pixels and a missing height to 1920 pixels.
 The CLI bundles the project, serves it, launches headless Chrome, and seeks to each time.
 Useful for visual verification while an agent builds, for example a [product or website video](/guides/product-launch-video).
 

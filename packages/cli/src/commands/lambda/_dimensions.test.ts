@@ -34,6 +34,19 @@ describe("resolveOutputResolutionFromSize", () => {
     expect(resolve([1920, 1080], [2560, 1440])).toBe("landscape-1440p");
   });
 
+  it("reads the authored size even when a previous bundle left a layout mark", () => {
+    const html = indexHtml(1080, 1920).replace("<div ", "<div data-hf-inline-height ");
+    writeFileSync(join(dir, "index.html"), html);
+    expect(
+      resolveOutputResolutionFromSize({
+        projectDir: dir,
+        cliWidth: 2160,
+        cliHeight: 3840,
+        outputResolution: undefined,
+      }),
+    ).toBe("portrait-4k");
+  });
+
   it("leaves the composition's own size alone", () => {
     expect(resolve([1920, 1080], [1920, 1080])).toBeUndefined();
   });

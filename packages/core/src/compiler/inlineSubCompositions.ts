@@ -1,3 +1,4 @@
+import { inheritHostDimensions } from "@hyperframes/parsers";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
@@ -775,18 +776,8 @@ export function inlineSubCompositions(
       hostEl.setAttribute("data-no-timeline", "");
     }
 
-    // Copy dimension attributes from inner root to host if missing
     if (innerRoot) {
-      const innerW = innerRoot.getAttribute("data-width");
-      const innerH = innerRoot.getAttribute("data-height");
-      if (innerW && !hostEl.getAttribute("data-width")) hostEl.setAttribute("data-width", innerW);
-      if (innerH && !hostEl.getAttribute("data-height")) {
-        hostEl.setAttribute("data-height", innerH);
-      }
-    }
-
-    // Inject content into the host element
-    if (innerRoot) {
+      inheritHostDimensions(hostEl, innerRoot);
       innerRoot.setAttribute("data-composition-file", src);
       for (const child of extractedCompositionAssets(innerRoot)) child.remove();
       if (flattenInnerRoot) {

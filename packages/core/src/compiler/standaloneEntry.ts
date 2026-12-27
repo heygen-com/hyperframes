@@ -1,3 +1,4 @@
+import { inheritHostDimensions } from "@hyperframes/parsers";
 import {
   outerCompositionRoots,
   readAuthoredCompositionId,
@@ -35,75 +36,6 @@ function mountedContent(html: string, compositionId: string | null) {
   const root =
     innerRoot ?? templateRoots?.[0] ?? contentNode.querySelector("[data-composition-id]");
   return { root, innerRoot, scope: root ? (innerRoot ?? contentNode) : null };
-}
-
-interface SceneSize {
-  width: string;
-  height: string;
-}
-
-function declaredSize(el: Element, inner?: Element | null): SceneSize | null {
-  if (!el.hasAttribute("data-composition-id")) return null;
-  const from = (name: string) => {
-    const own = el.getAttribute(name);
-    return own || inner?.getAttribute(name) || own;
-  };
-  const width = from("data-width");
-  const height = from("data-height");
-  return width !== null && height !== null ? { width, height } : null;
-}
-
-function ownSize(el: Element, src: string | undefined): SceneSize | null {
-  const size = declaredSize(el);
-  // A mount can still inherit an empty dimension from its scene.
-  return src && (!size?.width || !size.height) ? null : size;
-}
-
-// The viewport uses the first sized composition in document order, including
-// siblings the standalone clone omits. A mounted file replaces its fallback children.
-function pageSize(page: Document, read: ReadScene): SceneSize | null {
-  const visited = new Set<string>();
-  function visit(content: ParentNode, ancestry: string[]): SceneSize | null {
-    const hosts = new Map(
-      enumerateNestedCompositionHosts<Element>(content, ancestry).hosts.map(({ host, src }) => [
-        host,
-        src,
-      ]),
-    );
-    let replaced: Element | undefined;
-    for (const el of content.querySelectorAll(
-      "[data-composition-id][data-width][data-height], [data-composition-src]",
-    )) {
-      if (replaced?.contains(el)) continue;
-      const src = hosts.get(el);
-      const size = ownSize(el, src);
-      if (size) return size;
-      const file = src && resolveBundleSubCompositionPath("", src);
-      if (!file) continue;
-      replaced = el;
-      const mounted = visitHost(el, file, ancestry);
-      if (mounted) return mounted;
-    }
-    return null;
-  }
-  function visitHost(host: Element, file: string, ancestry: string[]): SceneSize | null {
-    const id = hostIdentity(host);
-    const key = JSON.stringify([
-      file,
-      id,
-      host.getAttribute("data-width"),
-      host.getAttribute("data-height"),
-    ]);
-    if (visited.has(key)) return null;
-    visited.add(key);
-    const html = read(file);
-    const scene = html && mountedContent(html, id);
-    if (!scene || !scene.scope) return null;
-    const inherited =
-      scene.innerRoot && (id ? declaredSize(host, scene.innerRoot) : declaredSize(scene.innerRoot));
-    return inherited ?? visit(scene.scope, [...ancestry, file]);
-  }
-  return visit(page, []);
 }
 
 interface SceneMount {
@@ -219,16 +151,13 @@ export function extractStandaloneEntryFromIndex(
   const sceneFxChain = sceneRoot?.getAttribute(HF_AUDIO_FX_ATTR) || null;
 
   const renderClone = createStandaloneEntryRenderClone(root, host, sceneDuration, sceneFxChain);
-  if (
-    readScene &&
-    host.ownerDocument !== document &&
-    (!declaredSize(root) || root.hasAttribute("data-composition-src"))
-  ) {
-    const size = pageSize(document, readScene);
-    if (size) {
-      renderClone.setAttribute("data-width", size.width);
-      renderClone.setAttribute("data-height", size.height);
-    }
+  // Isolating a nested scene removes the page root's mount before the inliner can size it.
+  const src = root.getAttribute("data-composition-src")?.trim();
+  if (readScene && src && root !== host) {
+    const path = resolveBundleSubCompositionPath("", src);
+    const html = path && readScene(path);
+    const inner = html && mountedContent(html, hostIdentity(root)).innerRoot;
+    if (inner) inheritHostDimensions(renderClone, inner);
   }
   replaceBodyWithRenderClone(body, renderClone);
 

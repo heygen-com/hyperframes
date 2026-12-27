@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveCompositionViewportFromHtml } from "./compositionViewport.js";
+import {
+  findCompositionDimensions,
+  resolveCompositionViewportFromHtml,
+} from "./compositionViewport.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,10 +34,31 @@ describe("resolveCompositionViewportFromHtml", () => {
     expect(resolveCompositionViewportFromHtml(html)).toEqual({ width: 1080, height: 1920 });
   });
 
-  it("falls back to landscape defaults when dimensions are missing", () => {
+  it("matches the renderer when the document has no composition", () => {
     expect(resolveCompositionViewportFromHtml("<html><body></body></html>")).toEqual({
-      width: 1920,
-      height: 1080,
+      width: 1080,
+      height: 1920,
     });
+  });
+
+  it.each([
+    ["", 1080, 1920],
+    ['data-width="500"', 500, 1920],
+    ['data-height="720"', 1080, 720],
+    ['data-width="" data-height="720"', 1080, 720],
+  ] as const)(
+    "defaults each missing side of the page before looking at its children (%s)",
+    (attrs, width, height) => {
+      const html = `<div data-composition-id="page" ${attrs}>
+      <div data-composition-id="child" data-width="640" data-height="360"></div>
+    </div>`;
+      expect(resolveCompositionViewportFromHtml(html)).toEqual({ width, height });
+      expect(findCompositionDimensions(html)).toBeNull();
+    },
+  );
+
+  it("keeps the browser size limit on a partially sized page", () => {
+    const html = '<div data-composition-id="page" data-width="8100"></div>';
+    expect(resolveCompositionViewportFromHtml(html)).toEqual({ width: 4096, height: 1920 });
   });
 });

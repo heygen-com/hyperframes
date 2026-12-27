@@ -1,35 +1,33 @@
 import { quantizePreviewProxyBox, type PreviewProxyBox } from "@hyperframes/core";
+import {
+  compositionRootSize,
+  renderedCompositionRoot,
+  renderedCompositionSize,
+} from "@hyperframes/parsers";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 
-const DEFAULT_VIEWPORT = { width: 1920, height: 1080 } as const;
+const DEFAULT_VIEWPORT = compositionRootSize(null);
 const MAX_VIEWPORT_DIMENSION = 4096;
 
-function parseViewportDimension(value: string | null): number | null {
-  if (!value) return null;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.min(parsed, MAX_VIEWPORT_DIMENSION);
+function viewportDimension(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.min(value, MAX_VIEWPORT_DIMENSION);
 }
 
-/**
- * Pull `data-width` + `data-height` from the document's first composition
- * root (the element with `data-composition-id` plus both dimension attrs
- * — the same selector the producer uses to lay out the page). Returns
- * `null` when no such root exists or either attr is invalid, so callers
- * can distinguish "no declared dimensions" from "declared 1920×1080".
- */
+function declaredDimensions(root: Element | null): { width: number; height: number } | null {
+  if (!root?.getAttribute("data-width") || !root.getAttribute("data-height")) return null;
+  const size = compositionRootSize(root);
+  const width = viewportDimension(size.width);
+  const height = viewportDimension(size.height);
+  return width && height ? { width, height } : null;
+}
+
 export function findCompositionDimensions(html: string): { width: number; height: number } | null {
-  const { document: doc } = parseHTML(html);
-  const root = doc.querySelector("[data-composition-id][data-width][data-height]");
-  if (!root) return null;
-  const width = parseViewportDimension(root.getAttribute("data-width"));
-  const height = parseViewportDimension(root.getAttribute("data-height"));
-  if (width === null || height === null) return null;
-  return { width, height };
+  return declaredDimensions(parseHTML(html).document.querySelector("[data-composition-id]"));
 }
 
 export function findStageProxyBox(html: string): PreviewProxyBox | undefined {
-  const stage = findCompositionDimensions(html);
+  const stage = declaredDimensions(renderedCompositionRoot(html));
   return (stage && quantizePreviewProxyBox(stage.width, stage.height)) || undefined;
 }
 
@@ -37,5 +35,9 @@ export function resolveCompositionViewportFromHtml(html: string): {
   width: number;
   height: number;
 } {
-  return findCompositionDimensions(html) ?? DEFAULT_VIEWPORT;
+  const { width, height } = renderedCompositionSize(html);
+  return {
+    width: viewportDimension(width) ?? DEFAULT_VIEWPORT.width,
+    height: viewportDimension(height) ?? DEFAULT_VIEWPORT.height,
+  };
 }

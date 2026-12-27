@@ -134,9 +134,11 @@ describe("extractStandaloneEntryFromIndex", () => {
   });
 
   it.each([
-    ["", "", 360, 640],
-    ["", 'data-width="400"', 400, 640],
-    ['data-width="800" data-height="600"', "", 800, 600],
+    ["", "", null, null],
+    ["", 'data-width="400"', null, null],
+    ['data-height="900"', 'data-width="400"', null, "900"],
+    ['data-width="500"', "", "500", null],
+    ['data-width="800" data-height="600"', "", "800", "600"],
   ] as const)(
     "keeps the page size for a nested scene (%s, %s)",
     (pageSize, hostSize, width, height) => {
@@ -153,8 +155,8 @@ describe("extractStandaloneEntryFromIndex", () => {
         () => parent,
       );
       const root = parseHTML(shell!).document.querySelector('[data-composition-id="page"]');
-      expect(root?.getAttribute("data-width")).toBe(String(width));
-      expect(root?.getAttribute("data-height")).toBe(String(height));
+      expect(root?.getAttribute("data-width")).toBe(width);
+      expect(root?.getAttribute("data-height")).toBe(height);
       expect(root?.getAttribute("data-duration")).toBe("3");
     },
   );
@@ -169,6 +171,25 @@ describe("extractStandaloneEntryFromIndex", () => {
     expect(root?.getAttribute("data-width")).toBe("");
     expect(root?.getAttribute("data-height")).toBe("");
   });
+
+  it.each([
+    ["", 'data-height="720"', null, "720"],
+    ['data-width="500"', 'data-width="360" data-height="640"', "500", "640"],
+    ['data-width=""', 'data-width="360" data-height="640"', "360", "640"],
+    ["", "", null, null],
+  ] as const)(
+    "inherits only the mounted root’s own size (%s, %s)",
+    (page, scene, width, height) => {
+      const html = `<div data-composition-id="parent" data-composition-src="parent.html" ${page}></div>`;
+      const parent = `<template><div data-composition-id="parent" ${scene}>
+      <div data-composition-id="child" data-composition-src="child.html" data-width="320" data-height="180"></div>
+    </div></template>`;
+      const shell = extractStandaloneEntryFromIndex(html, "child.html", undefined, () => parent);
+      const root = parseHTML(shell!).document.querySelector('[data-composition-id="parent"]');
+      expect(root?.getAttribute("data-width")).toBe(width);
+      expect(root?.getAttribute("data-height")).toBe(height);
+    },
+  );
 
   it("keeps the first sized ancestor when the page root mounts a nested scene", () => {
     const page = '<div data-composition-id="portrait" data-composition-src="portrait.html"></div>';
