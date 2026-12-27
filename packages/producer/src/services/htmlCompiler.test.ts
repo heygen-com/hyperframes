@@ -1504,6 +1504,30 @@ describe("detectRenderModeHints", () => {
     }
   });
 
+  it("compileForRender keeps a page that starts with a comment as its own document", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-commented-root-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!-- Q3 recap -->
+<!doctype html>
+<html lang="en"><head><style>.card { padding: 40px; }</style></head><body>
+  <div data-composition-id="main" data-width="640" data-height="360" data-duration="1"><h1 class="card">Hi</h1></div>
+</body></html>`,
+    );
+    try {
+      const { html } = await compileForRender(projectDir, indexPath, projectDir);
+      const { document } = parseHTML(html);
+      expect(document.documentElement.getAttribute("lang")).toBe("en");
+      expect(document.querySelector("head")?.textContent).toContain(".card");
+      // The fragment wrapper's reset changes the size and background of a page written without it.
+      expect(html).not.toContain("*{margin:0;padding:0;box-sizing:border-box");
+      expect(html.match(/<html[\s>]/gi)).toHaveLength(1);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("compileForRender succeeds when the sub-composition file is valid (happy path)", async () => {
     const projectDir = makeSubCompProject(
       "hf-valid-subcomp-",

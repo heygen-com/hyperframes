@@ -96,6 +96,7 @@ import {
   insertBeforeCloseTag,
   isRuntimeFileUrl,
 } from "@hyperframes/core/compiler";
+import { isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
 import {
   createSubCompositionCheck,
   type ParsableDocumentLike,
@@ -1670,8 +1671,7 @@ function inlineSubCompositions(
  * silently discard all collected composition styles and scripts.
  */
 function ensureFullDocument(html: string): string {
-  const trimmed = html.trim();
-  if (/^<!DOCTYPE\s+html/i.test(trimmed) || /^<html/i.test(trimmed)) {
+  if (isFullHtmlDocument(html)) {
     const { document } = parseHTML(html);
     const root = document.documentElement;
     if (document.querySelector("head") || root?.localName !== "html") return html;
