@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import {
   assertSwiftShader,
+  BeginFrameWarmupError,
   BROWSER_GPU_NOT_SOFTWARE,
   classifyCaptureFailure,
   computeWorkerSizing,
@@ -386,7 +387,7 @@ export async function createVerifiedDistributedCaptureSession(
   serverUrl: string,
   framesDir: string,
   captureOptions: CaptureOptions,
-  cfg: EngineConfig,
+  cfg: EngineConfig & { signal?: AbortSignal },
   dependencies: DistributedCaptureSessionDependencies = distributedCaptureSessionDependencies,
 ): Promise<CaptureSession> {
   const session = await dependencies.createCaptureSession(
@@ -454,6 +455,7 @@ export function shouldRetryChunkCaptureWithScreenshot(error: unknown): boolean {
  */
 export async function runCaptureWithScreenshotFallback<T>(input: {
   forceScreenshot: boolean;
+  signal?: AbortSignal;
   /** A failure that is not capture's (the probe's own) is never retried. */
   canRetry?: () => boolean | Promise<boolean>;
   run: (forceScreenshot: boolean) => Promise<T>;
@@ -463,11 +465,13 @@ export async function runCaptureWithScreenshotFallback<T>(input: {
   try {
     return await input.run(input.forceScreenshot);
   } catch (error) {
+    input.signal?.throwIfAborted();
     if (input.forceScreenshot || (await input.canRetry?.()) === false)
       throw imageMissingIn(error) ?? error;
     if (!shouldRetryChunkCaptureWithScreenshot(error)) throw imageMissingIn(error) ?? error;
     input.onFallback?.(error);
     await input.resetForScreenshotRetry();
+    input.signal?.throwIfAborted();
     return await input.run(true).catch((retryError: unknown) => {
       throw imageMissingIn(retryError) ?? retryError;
     });
@@ -837,8 +841,17 @@ export async function renderChunk(
   const missingFiles = new MissingFileRequests();
   const assertNoLinkedFileNeeded = () =>
     missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
-  const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
-    const opened = await createVerifiedDistributedCaptureSession(...args);
+  const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (
+    url,
+    dir,
+    capture,
+    config,
+  ) => {
+    options?.signal?.throwIfAborted();
+    const opened = await createVerifiedDistributedCaptureSession(url, dir, capture, {
+      ...config,
+      signal: options?.signal,
+    });
     setupPassedEarlier = true;
     return opened;
   };
@@ -909,6 +922,9 @@ export async function renderChunk(
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
+    captureOptions.onSetupPassed = () => {
+      setupPassedEarlier = true;
+    };
     captureOptions.visibilityChunkIndex = chunkIndex;
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
@@ -996,7 +1012,27 @@ export async function renderChunk(
       } else if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
-        session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
+        const openScreenshot = () =>
+          openVerifiedSession(fileServer.url, framesDir, captureOptions, {
+            ...cfg,
+            forceScreenshot: true,
+            forceScreenshotExplicitlyOptedOut: false,
+          });
+        try {
+          session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
+        } catch (error) {
+          if (
+            forceScreenshotForChunk ||
+            !(error instanceof BeginFrameWarmupError) ||
+            !shouldRetryChunkCaptureWithScreenshot(error.cause)
+          )
+            throw error;
+          forceScreenshotForChunk = true;
+          log.warn("[renderChunk] BeginFrame warmup failed; using a fresh screenshot browser", {
+            chunkIndex,
+          });
+          session = await openScreenshot();
+        }
         sessionBootMs = Date.now() - bootStarted;
         await measureBoxes(session.page);
         // `discardWarmupCapture` is intentionally NOT called: every frame
@@ -1006,7 +1042,7 @@ export async function renderChunk(
         const browserSelectedScreenshot = session.launchCaptureMode === "screenshot";
         const beginFrameStalled =
           !browserSelectedScreenshot && (await beginFrameSessionNeedsScreenshotFallback(session));
-        if (browserSelectedScreenshot) {
+        if (browserSelectedScreenshot && !forceScreenshotForChunk) {
           forceScreenshotForChunk = true;
           log.warn(
             "[renderChunk] Browser capability probe selected screenshot capture for the entire chunk",
@@ -1021,17 +1057,7 @@ export async function renderChunk(
           await closeCaptureSession(session).catch(() => {});
           session = null;
           const screenshotBootStarted = Date.now();
-          const screenshotCfg: EngineConfig = {
-            ...cfg,
-            forceScreenshot: true,
-            forceScreenshotExplicitlyOptedOut: false,
-          };
-          session = await openVerifiedSession(
-            fileServer.url,
-            framesDir,
-            captureOptions,
-            screenshotCfg,
-          );
+          session = await openScreenshot();
           sessionBootMs += Date.now() - screenshotBootStarted;
         }
       } else if (!verifyInWorker || shownVideoIds.length === 0) {
@@ -1274,6 +1300,7 @@ export async function renderChunk(
       captureMode = await runCaptureWithScreenshotFallback({
         // The layered path captures by screenshot only, so a blending chunk has nothing to fall back to.
         forceScreenshot: blends || forceScreenshotForChunk,
+        signal: options?.signal,
         canRetry: () => verifyFailure === undefined,
         // fallow-ignore-next-line complexity
         run: async (forceScreenshot) => {
@@ -1337,8 +1364,8 @@ export async function renderChunk(
                 observedModes,
                 buildCaptureOptions: () => captureOptions,
                 createRenderVideoFrameInjector: createChunkVideoFrameInjector,
-                abortSignal: undefined,
-                assertNotAborted: () => {},
+                abortSignal: options?.signal,
+                assertNotAborted: () => options?.signal?.throwIfAborted(),
                 frameRange: range,
                 onFrameLanded: (frame) => {
                   setupPassedEarlier = true;

@@ -105,6 +105,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /Protocol error \(HeadlessExperimental\.beginFrame\): Out of memory\b/i,
   /capture memory limit reached/i,
 ];
 
