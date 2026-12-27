@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
-import { persistSlideshowManifest, slideshowChanged } from "../utils/setSlideshowManifest";
+import { persistSlideshowManifest, SlideshowConflictError } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
@@ -79,15 +79,8 @@ export function useActiveDeck({
   const [pending] = useState(() => new Map<string, DeckBaseline>());
   const baseline = useMemo<DeckBaseline>(() => {
     const key = JSON.stringify([projectId, path]);
-    const saved = pending.get(key);
-    if (saved && !(saved.draft?.failed && html !== null && slideshowChanged(saved.html, html)))
-      return saved;
-    return { html, key, pending };
+    return pending.get(key) ?? { html, key, pending };
   }, [html, path, projectId, pending]);
-  useEffect(() => {
-    const old = pending.get(baseline.key);
-    if (old?.draft?.failed && old !== baseline && html !== null) pending.delete(baseline.key);
-  }, [baseline, pending, html]);
   return { path, html, baseline };
 }
 
@@ -134,6 +127,9 @@ export function useSlideshowPersist({
         })
           .catch((error: unknown) => {
             draft.failed = true;
+            // Only the write transaction can confirm a conflict. Code can still return an older read.
+            if (error instanceof SlideshowConflictError && baseline?.draft === draft)
+              baseline.pending.delete(baseline.key);
             throw error;
           })
           .finally(() => {

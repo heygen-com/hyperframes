@@ -31,7 +31,9 @@ import type { StudioEditIds } from "./studioPendingEdits";
 // blocks (global + case-insensitive) so we can strip every stale island in one pass.
 const ISLAND_RE = slideshowIslandRegex("gi");
 
-export function slideshowChanged(expected: string | null | undefined, current: string) {
+export class SlideshowConflictError extends Error {}
+
+function slideshowChanged(expected: string | null | undefined, current: string) {
   return (
     expected != null &&
     JSON.stringify(expected.match(ISLAND_RE)) !== JSON.stringify(current.match(ISLAND_RE))
@@ -87,7 +89,7 @@ export async function persistSlideshowManifest(args: PersistSlideshowArgs): Prom
   await persistSdkSerialize(
     (current) => {
       if (slideshowChanged(args.baseline?.html, current)) {
-        throw new Error("Slideshow changed since it was opened");
+        throw new SlideshowConflictError("Slideshow changed since it was opened");
       }
       // Strip ALL existing islands (handles the case where two stale islands
       // accumulated) then insert exactly one fresh island.

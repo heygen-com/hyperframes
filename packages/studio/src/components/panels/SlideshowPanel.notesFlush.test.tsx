@@ -172,6 +172,10 @@ async function mountDeck(kind: string, held?: Promise<void>) {
     writeProjectFile,
     readProjectFile,
     original,
+    editor: (content: string) => {
+      editingFile.content = content;
+      return act(async () => root.render(<Panel />));
+    },
     switchTo: (target: string) => act(async () => root.render(<Panel target={target} />)),
     read: () => active,
     external: () => {
@@ -354,6 +358,22 @@ it("keeps Retry when the previous visit still has an old read of the deck", asyn
   readProjectFile.mockImplementationOnce(slowRead);
   await switchTo("B.html");
   await switchTo("A.html");
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
+  );
+  expect(parseSlideshowManifest(read())?.slides).toHaveLength(3);
+  await act(async () => root.unmount());
+});
+
+it("keeps Retry when Code finishes loading an older copy after a failed edit", async () => {
+  const { root, read, original, editor, writeProjectFile } = await mountDeck("loading");
+  await toggleSlide("Second");
+  await editor(read());
+  writeProjectFile.mockRejectedValueOnce(new Error("refused"));
+  await toggleSlide("Third");
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await editor(original);
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   await act(async () =>
     document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
