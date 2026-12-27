@@ -2119,6 +2119,28 @@ interface PageLint extends ProjectLintResult {
   unmountedEntry?: { file: string; template: boolean };
 }
 
+async function selectedPageLint(
+  project: ProjectDir,
+  entry: string,
+  lint: ProjectLintResult,
+): Promise<PageLint> {
+  const { resolveSceneEntry } = await import("@hyperframes/core/compiler");
+  if (isUnderCompositions(project.dir, project.indexPath)) {
+    const { shell, template } = resolveSceneEntry(project.dir, entry);
+    return shell ? lint : { ...lint, unmountedEntry: { file: entry, template } };
+  }
+  return {
+    ...lint,
+    unmountedCompositions: lint.unmountedCompositions?.filter(
+      (file) => !resolveSceneEntry(project.dir, file).shell,
+    ),
+  };
+}
+
+function folderLoads(project: ProjectDir, options: CheckOptions, browser: CheckBrowserResult) {
+  return options.includeUnmounted || selectedEntry(project) ? undefined : browser;
+}
+
 async function checkPageLint(
   project: ProjectDir,
   options: CheckOptions,
@@ -2136,11 +2158,7 @@ async function checkPageLint(
       },
       entry ? project.indexPath : undefined,
     );
-    if (entry && isUnderCompositions(project.dir, project.indexPath)) {
-      const { resolveSceneEntry } = await import("@hyperframes/core/compiler");
-      const { shell, template } = resolveSceneEntry(project.dir, entry);
-      if (!shell) lintResult = { ...lintResult, unmountedEntry: { file: entry, template } };
-    }
+    if (entry) lintResult = await selectedPageLint(project, entry, lintResult);
   } catch (error) {
     // The linter itself crashed (unreadable file, internal error) — distinct
     // from lint findings; a runtime-failure code would send the agent hunting
@@ -2267,7 +2285,7 @@ async function checkProject(
         : [];
       const report = buildReport(
         options,
-        buildLintSection(lintResult, options.includeUnmounted ? undefined : browser),
+        buildLintSection(lintResult, folderLoads(project, options, browser)),
         browser,
         motion,
         specFindings,
@@ -2501,10 +2519,7 @@ function suggestedColor(fg: string, bg: string, requiredRatio: number): string {
   return `rgb(${suggested[0]},${suggested[1]},${suggested[2]})`;
 }
 
-function buildLintSection(
-  result: PageLint,
-  browser?: CheckBrowserResult,
-): CheckReport["lint"] {
+function buildLintSection(result: PageLint, browser?: CheckBrowserResult): CheckReport["lint"] {
   const findings = result.results.flatMap(({ file, result: fileResult }) =>
     fileResult.findings.map((finding) => ({
       code: finding.code,
