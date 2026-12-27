@@ -71,22 +71,27 @@ function externalChange(current: string, next: string, offset = 0) {
   };
 }
 
+function atLineBoundary(text: string, offset: number) {
+  return (
+    offset === 0 || offset === text.length || text[offset - 1] === "\n" || text[offset] === "\n"
+  );
+}
+
 function uniqueLineStart(text: string, lines: string) {
   if (!lines) return -1;
   const start = text.indexOf(lines);
   if (start < 0 || start !== text.lastIndexOf(lines)) return -1;
-  const end = start + lines.length;
-  if (start !== 0 && text[start - 1] !== "\n") return -1;
-  if (end !== text.length && text[end] !== "\n") return -1;
-  return start;
+  return atLineBoundary(text, start) && atLineBoundary(text, start + lines.length) ? start : -1;
 }
 
 // A single save can insert an asset above the caret and renumber tracks below it.
 function externalUpdate(state: EditorState, next: string) {
   const current = state.doc.toString();
   const range = state.selection.main;
-  const from = state.doc.lineAt(range.from).from;
-  const to = state.doc.lineAt(range.to).to;
+  const first = state.doc.lineAt(range.from);
+  const last = state.doc.lineAt(range.to);
+  const from = !range.empty && range.from === first.to ? range.from : first.from;
+  const to = !range.empty && range.to === last.from ? range.to : last.to;
   const lines = current.slice(from, to);
   const start = uniqueLineStart(next, lines);
   if (start >= 0 && uniqueLineStart(current, lines) === from) {

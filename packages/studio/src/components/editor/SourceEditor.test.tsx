@@ -207,3 +207,35 @@ it("does not extend a selection over a new asset inside it", () => {
   act(() => view.dispatch(view.state.replaceSelection("A")));
   expect(change).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('<img src="sun.png">'));
 });
+
+it.each([
+  ["forward", "\n  <h1>Title</h1>"],
+  ["backward", "\n  <h1>Title</h1>"],
+  ["forward", "  <h1>Title</h1>\n"],
+  ["backward", "\n  <h1>Title</h1>\n"],
+])("keeps a %s selection of %j between two renumbered tracks", (direction, selected) => {
+  const { change, view, focus, refresh } = openEditor();
+  const before = [
+    '<main data-composition-id="main">',
+    '  <div data-track-index="0"></div>',
+    "  <h1>Title</h1>",
+    '  <div data-track-index="1"></div>',
+    "</main>",
+  ].join("\n");
+  const from = before.indexOf(selected);
+  const to = from + selected.length;
+  refresh(before);
+  focus();
+  act(() =>
+    view.dispatch({
+      selection: direction === "forward" ? { anchor: from, head: to } : { anchor: to, head: from },
+    }),
+  );
+  const after = insertTimelineAssetIntoSource(
+    before.replace('index="1"', 'index="2"').replace('index="0"', 'index="1"'),
+    '<img src="sun.png">',
+  );
+  refresh(after);
+  act(() => view.dispatch(view.state.replaceSelection("A")));
+  expect(change).toHaveBeenCalledExactlyOnceWith(after.replace(selected, "A"));
+});
