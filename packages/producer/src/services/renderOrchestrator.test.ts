@@ -672,6 +672,73 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
   });
 });
 
+describe("executeDiskCaptureWithAdaptiveRetry: capture options after a stall", () => {
+  const stall = "[Parallel] Capture failed: Worker 0: Runtime.callFunctionOn timed out";
+  const crash = "[Parallel] Capture failed: Worker 0: Target closed";
+
+  afterEach(() => {
+    vi.mocked(executeParallelCapture).mockReset();
+    vi.mocked(mergeWorkerFrames).mockReset();
+  });
+
+  /** The tile choice each attempt launched with, when the first lands one of four frames and fails. */
+  async function tilesPerAttempt(failure: string, afterStall?: () => Partial<CaptureOptions>) {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stall-options-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-stall-options-frames-"));
+    const land = (frame: number) =>
+      writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async () => {
+      if (vi.mocked(executeParallelCapture).mock.calls.length === 1) {
+        land(0);
+        throw new Error(failure);
+      }
+      for (const frame of [1, 2, 3]) land(frame);
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: { width: 1920 } as CaptureOptions,
+        ...(afterStall && { captureOptionsAfterStall: afterStall }),
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+        dedupPerfs: [],
+      });
+      return vi.mocked(executeParallelCapture).mock.calls.map((call) => call[3]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  }
+
+  // fails without the fix: the retry launched with the options that had just stalled
+  it("change for the retry after a stall, never for the first attempt", async () => {
+    expect(await tilesPerAttempt(stall, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920, largeRasterTiles: true },
+    ]);
+  });
+
+  it("stay as they are after a browser crash", async () => {
+    expect(await tilesPerAttempt(crash, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920 },
+    ]);
+  });
+
+  it("stay as they are for a caller that names no change, as a local render", async () => {
+    expect(await tilesPerAttempt(stall)).toEqual([{ width: 1920 }, { width: 1920 }]);
+  });
+});
+
 describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer workers", () => {
   const stopped = (sizes: string) =>
     new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);

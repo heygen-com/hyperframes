@@ -23,6 +23,7 @@ const capture = vi.hoisted(() => ({
   scripts: [] as AttemptScript[],
   calls: 0,
   retriedWithWorkers: [] as number[],
+  tileChoices: [] as (boolean | undefined)[],
   hdrSignal: undefined as AbortSignal | undefined,
   workerCount: 4,
   shaderTransitions: false,
@@ -185,11 +186,19 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       _url: string,
       _workDir: string,
       tasks: WorkerTask[],
-      options: { format?: "jpeg" | "png" },
+      options: { format?: "jpeg" | "png"; largeRasterTiles?: boolean },
       _hook: unknown,
       signal: AbortSignal,
       onProgress: (progress: object) => void,
-    ) => runScriptedAttempt(tasks, engine.frameFileExtension(options.format), signal, onProgress),
+    ) => {
+      capture.tileChoices.push(options.largeRasterTiles);
+      return runScriptedAttempt(
+        tasks,
+        engine.frameFileExtension(options.format),
+        signal,
+        onProgress,
+      );
+    },
   };
 });
 vi.mock("./fileServer.js", async (importOriginal) => ({
@@ -326,6 +335,7 @@ function resetCapture(): void {
   capture.scripts = [];
   capture.calls = 0;
   capture.retriedWithWorkers = [];
+  capture.tileChoices = [];
   capture.hdrSignal = undefined;
   capture.shaderTransitions = false;
   capture.workerCount = 4;
@@ -483,6 +493,8 @@ it("fails typed and non-retryable once every attempt down the ladder stalls", as
     owner: "system",
     retryable: false,
   });
+  // A render on the user's own machine keeps Chrome's own tiles on every retry.
+  expect(capture.tileChoices).toEqual([undefined, undefined, undefined]);
 });
 
 it("never kills a capture that keeps landing frames", async () => {
