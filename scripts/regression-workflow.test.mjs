@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,7 +140,72 @@ async function runLoadStep(handler, extraEnv = {}) {
   }
 }
 
-test("build-image passes artifact id and digest straight to shards with a bounded load step", () => {
+function checkFixtureArchive(pack, extract) {
+  const dir = mkdtempSync(join(tmpdir(), "hf-regression-fixtures-"));
+  const cwd = join(dir, "workspace");
+  const temp = join(dir, "runner-temp");
+  const output = join(dir, "output");
+  const fixtures = join(cwd, "packages/producer/tests");
+  const link = join(fixtures, "example/link");
+  const run = (step, digest = "") =>
+    spawnSync("bash", ["-e", "-c", step.run], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, FIXTURES_SHA256: digest },
+    });
+  try {
+    mkdirSync(temp);
+    mkdirSync(join(fixtures, "example"), { recursive: true });
+    writeFileSync(join(fixtures, ".hidden"), "fixture");
+    symlinkSync("../.hidden", link);
+    const packed = run(pack);
+    assert.equal(packed.status, 0, packed.stderr);
+    const archive = readFileSync(join(temp, "regression-fixtures.tar"));
+    const digest = createHash("sha256").update(archive).digest("hex");
+    assert.equal(readFileSync(output, "utf8").trim(), `sha256=${digest}`);
+    rmSync(join(cwd, "packages"), { recursive: true });
+
+    for (const invalid of ["", "0".repeat(64)]) {
+      assert.notEqual(run(extract, invalid).status, 0);
+      assert.equal(existsSync(fixtures), false);
+    }
+    const restored = run(extract, digest);
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.equal(readlinkSync(link), "../.hidden");
+    assert.equal(readFileSync(link, "utf8"), "fixture");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("shards share verified fixtures and a bounded Docker image load", () => {
+  const prepare = workflow.jobs["prepare-fixtures"];
+  const shards = workflow.jobs["regression-shards"];
+  assert.ok(prepare);
+  assert.equal(prepare.needs, "changes");
+  assert.equal(prepare.if, buildImage.if);
+  assert.ok(shards.needs.includes("prepare-fixtures"));
+  assert.ok(!shards.steps.some((step) => step.uses?.startsWith("actions/checkout@")));
+  const [checkout, pack, upload] = prepare.steps;
+  assert.match(checkout.uses, /^actions\/checkout@/);
+  assert.equal(checkout.with.lfs, true);
+  assert.equal(prepare.outputs.attempt, "${{ github.run_attempt }}");
+  assert.equal(pack.id, "pack");
+  assert.equal(prepare.outputs.sha256, "${{ steps.pack.outputs.sha256 }}");
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with.name, "regression-fixtures-${{ github.run_attempt }}");
+  assert.equal(upload.with.path, "${{ runner.temp }}/regression-fixtures.tar");
+  const [download, extract, validate] = shards.steps;
+  assert.match(download.uses, /^actions\/download-artifact@/);
+  assert.equal(
+    download.with.name,
+    "regression-fixtures-${{ needs.prepare-fixtures.outputs.attempt }}",
+  );
+  assert.equal(download.with.path, "${{ runner.temp }}");
+  assert.equal(extract.env.FIXTURES_SHA256, "${{ needs.prepare-fixtures.outputs.sha256 }}");
+  assert.equal(validate.name, "Validate LFS files");
+  if (!runtimeSkip) checkFixtureArchive(pack, extract);
+
   assert.equal(uploadStep.id, "upload-image");
   assert.equal(
     buildImage.outputs?.["artifact-id"],
