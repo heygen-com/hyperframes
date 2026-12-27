@@ -69,6 +69,7 @@ import {
   openSettledCompositionPage,
   parseZoomTarget,
   prelaunchCompositionBrowser,
+  type CaptureGpuDecision,
   type PrelaunchedBrowser,
   resolveCropRegion,
   runFfmpegOnce,
@@ -1462,11 +1463,14 @@ async function captureSnapshotsFrom(
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
+    const gpuDecision: CaptureGpuDecision = {};
     const openPage = (transitions: "as-render" | "as-preview") =>
       openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
+        probeOnCapturePage: true,
+        gpuDecision,
         prelaunched,
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
