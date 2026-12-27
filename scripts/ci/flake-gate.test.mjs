@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -52,26 +53,29 @@ test("picks the runner from the import and bounds runs by file count", () => {
 });
 
 test("failed Vitest discovery rejects empty and partial listings", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "flake-gate-list-"));
-  const savedPath = process.env.PATH;
+  const files = ["src/a.test.ts", "src/b.test.ts"];
+  const spawn = t.mock.method(childProcess, "spawnSync", () => assert.fail("unexpected command"));
+  syncBuiltinESMExports();
   t.after(() => {
-    if (savedPath === undefined) delete process.env.PATH;
-    else process.env.PATH = savedPath;
-    rmSync(dir, { recursive: true, force: true });
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
   });
-  process.env.PATH = dir;
-  const list = (script) => {
-    writeFileSync(join(dir, "bun"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    return collectedInPackage(dir, ["src/a.test.ts", "src/b.test.ts"]);
+  const list = (result) => {
+    spawn.mock.mockImplementationOnce(() => result);
+    return collectedInPackage("packages/core", files);
   };
 
-  assert.deepEqual(list("exit 0"), new Set());
-  assert.deepEqual(list("echo src/a.test.ts"), new Set(["src/a.test.ts"]));
-  const failure = "echo 'invalid Vitest config' >&2\nexit 17";
-  assert.throws(() => list(failure), /invalid Vitest config/);
-  assert.throws(() => list(`echo src/a.test.ts\n${failure}`), /invalid Vitest config/);
-  rmSync(join(dir, "bun"));
-  assert.throws(() => collectedInPackage(dir, ["src/a.test.ts"]), /ENOENT/);
+  const partial = "src/a.test.ts\n";
+  assert.deepEqual(list({ status: 0, stdout: "" }), new Set());
+  assert.deepEqual(list({ status: 0, stdout: partial }), new Set(["src/a.test.ts"]));
+  for (const stdout of ["", partial]) {
+    assert.throws(
+      () => list({ status: 17, stdout, stderr: "invalid Vitest config" }),
+      /packages\/core \(exit 17\)\ninvalid Vitest config/,
+    );
+  }
+  assert.throws(() => list({ status: null, signal: "SIGTERM", stdout: partial }), /SIGTERM/);
+  assert.throws(() => list({ status: null, error: new Error("spawn bun ENOENT") }), /ENOENT/);
 });
 
 test("scopes workspace needs by changed packages with conservative fallback for unknown packages", () => {
