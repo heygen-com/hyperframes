@@ -1028,6 +1028,56 @@ describe("FlatSlider — Grade extensions", () => {
     act(() => root.unmount());
   });
 
+  it.each([
+    { saved: 6, drag: 5, refusal: "before", release: 5, shown: 6, commits: [5] },
+    { saved: 20, drag: 110, refusal: "none", release: 110, shown: 110, commits: [110] },
+    { saved: 20, drag: 110, refusal: "before", release: 110, shown: 20, commits: [110] },
+    { saved: 20, drag: 80, refusal: "before", release: 80, shown: 20, commits: [80] },
+    { saved: 20, drag: 80, refusal: "after", release: 80, shown: 20, commits: [80] },
+    { saved: 20, drag: 80, refusal: "before", release: 60, shown: 60, commits: [80, 60] },
+  ])(
+    "shows $shown on release at $release with save refusal $refusal",
+    ({ saved, drag, refusal, release, shown, commits }) => {
+      const onCommit = vi.fn();
+      const slider = (value: number) => (
+        <FlatSlider
+          label="Exposure"
+          value={value}
+          min={-200}
+          max={200}
+          step={5}
+          tier="explicitCustom"
+          displayValue={(value / 100).toFixed(2)}
+          onCommit={onCommit}
+        />
+      );
+      const { host, root } = renderInto(slider(saved));
+      const track = host.querySelector<HTMLElement>('[role="slider"]')!;
+      Object.defineProperty(track, "getBoundingClientRect", {
+        value: () => ({ left: -200, width: 400 }),
+      });
+      const point = (type: string, clientX: number) =>
+        act(() => {
+          track.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+        });
+      point("pointerdown", drag);
+      // Grade stores Exposure in units and renders the slider in hundredths.
+      act(() => root.render(slider((drag / 100) * 100)));
+      if (refusal === "before") act(() => root.render(slider(saved)));
+      expect(track.getAttribute("aria-valuenow")).toBe(String(drag));
+      point("pointerup", release);
+      if (refusal === "after") act(() => root.render(slider(saved)));
+      expect(onCommit.mock.calls.flat()).toEqual(commits);
+      expect(Number(track.getAttribute("aria-valuenow"))).toBeCloseTo(shown);
+      if (release === drag) {
+        point("pointerdown", drag);
+        point("pointerup", drag);
+        expect(onCommit.mock.calls.flat()).toEqual(refusal === "none" ? [drag] : [drag, drag]);
+      }
+      act(() => root.unmount());
+    },
+  );
+
   it("ignores the committed prop echoing back mid-drag (no knob snap-back)", () => {
     const onCommit = vi.fn();
     function Harness() {
