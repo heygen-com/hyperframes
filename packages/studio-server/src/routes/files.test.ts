@@ -1098,7 +1098,7 @@ describe("registerFileRoutes", () => {
     writeFileSync(indexPath, indexOriginal);
     writeFileSync(scenePath, sceneOriginal);
     let remainingFailures = 1;
-    const writeFile = (path: string, content: string, encoding: "utf-8") => {
+    const writeFile = (path: string, content: string | Uint8Array, encoding: "utf-8") => {
       if (path === scenePath && remainingFailures > 0) {
         remainingFailures -= 1;
         throw new Error("forced write failure");

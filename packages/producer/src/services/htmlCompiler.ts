@@ -138,6 +138,7 @@ import {
   analyzeKeyframeIntervals,
   assertMediaPayload,
   createConcurrencyLimit,
+  isMediaInputRejected,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
@@ -897,7 +898,9 @@ async function resolveMediaDuration(
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return wrapped;
+    return isMediaInputRejected(error)
+      ? Object.assign(wrapped, { mediaInputRejected: true })
+      : wrapped;
   };
 
   const probe = () =>
@@ -3374,7 +3377,10 @@ export async function discoverMediaFromBrowser(page: Page): Promise<BrowserMedia
 }
 
 type FilmWalkTurn = { walked: number; results?: unknown };
-type FilmWalkWindow = { __hfFilmWalk?: (turnMs: number) => FilmWalkTurn };
+type FilmWalkWindow = {
+  __hfFilmWalk?: (turnMs: number) => FilmWalkTurn;
+  __hfSeekAudioProbe?: (seconds: number) => void;
+};
 
 const FILM_WALK_TURN_MS = 1_000;
 
@@ -3395,45 +3401,38 @@ async function walkFilmInTurns<T>(page: Page, onWalked: (walked: number) => void
 
 export async function discoverAudioVolumeAutomationFromTimeline(
   page: Page,
-  audioIds: string[],
+  tracks: readonly Pick<AudioElement, "id" | "start" | "end">[],
   compositionDuration: number,
   sampleFps: number,
   onProgress: (done: number, total: number) => void = () => {},
+  mutedVideoIds: string[] = [],
 ): Promise<BrowserAudioVolumeAutomation[]> {
-  if (audioIds.length === 0 || compositionDuration <= 0) return [];
+  if (tracks.length === 0 || compositionDuration <= 0) return [];
 
   const sampleStep = 1 / Math.min(60, Math.max(1, sampleFps));
-  const rawWindows = await page.evaluate((ids: string[]) => {
-    return ids.flatMap((id) => {
-      const el =
-        window.__hfMediaEl?.(id) ??
-        document.getElementById(id) ??
-        document.getElementById(id.replace(/-audio$/, ""));
+  const rawWindows = await page.evaluate((targets) => {
+    const root = document.querySelector("[data-composition-id]");
+    return targets.flatMap((target) => {
+      const el = window.__hfMediaEl?.(target.id) ?? document.getElementById(target.id);
       if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) return [];
+      const host = el.parentElement?.closest("[data-composition-id]");
       return [
         {
-          id,
-          startRaw: el.dataset.start ?? null,
-          endRaw: el.dataset.end ?? null,
-          durationRaw: el.dataset.duration ?? null,
+          ...target,
+          nested: !!host && host !== root,
+          durationRaw: host && host !== root ? null : (el.dataset.duration ?? null),
         },
       ];
     });
-  }, audioIds);
-  const clips = rawWindows.map(({ id, startRaw, endRaw, durationRaw }) => {
-    const start = parseStrictFiniteTimingNumber(startRaw) ?? 0;
-    const authoredDuration = parseStrictFiniteTimingNumber(durationRaw);
-    const authoredEnd = parseStrictFiniteTimingNumber(endRaw);
+  }, tracks);
+  const clips = rawWindows.map(({ durationRaw, ...track }) => {
+    const duration = parseStrictFiniteTimingNumber(durationRaw);
     const end =
-      authoredDuration != null && authoredDuration > 0
-        ? start + authoredDuration
-        : authoredEnd != null && authoredEnd > start
-          ? authoredEnd
-          : compositionDuration;
-    return { id, start, end };
+      duration != null && duration > 0 ? track.start + duration : track.end || compositionDuration;
+    return { ...track, end };
   });
   const ready = await page.evaluate(
-    ({ clips, duration, step, maxGain }) => {
+    ({ clips, duration, step, maxGain, mutedVideoIds }) => {
       const results: { id: string; keyframes: { time: number; volume: number }[] }[] = [];
       const clampGain = (value: number) =>
         Number.isFinite(value) ? Math.max(0, Math.min(maxGain, value)) : 1;
@@ -3485,13 +3484,19 @@ export async function discoverAudioVolumeAutomationFromTimeline(
             time?: () => number;
           }
         | undefined;
-      if (!tl) return false;
-
+      // Full playback would clamp the scene gain before the probe reads it.
+      const seekScenes =
+        clips.some((clip) => clip.nested) && Object.keys(timelines).some((id) => id !== compId)
+          ? (window as FilmWalkWindow).__hfSeekAudioProbe
+          : undefined;
+      if (!tl && !seekScenes) return false;
       const seekTl = (t: number) => {
-        if (typeof tl.totalTime === "function") {
+        if (seekScenes) {
+          seekScenes(t);
+        } else if (typeof tl?.totalTime === "function") {
           tl.totalTime(t, true);
-        } else if (typeof tl.seek === "function") {
-          tl.seek(t, true);
+        } else {
+          tl?.seek?.(t, true);
         }
       };
 
@@ -3506,10 +3511,7 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
       const sampled: Sampled[] = [];
       for (const { id, start, end } of clips) {
-        const el =
-          window.__hfMediaEl?.(id) ??
-          document.getElementById(id) ??
-          document.getElementById(id.replace(/-audio$/, ""));
+        const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
         if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) continue;
         sampled.push({
           id,
@@ -3565,7 +3567,18 @@ export async function discoverAudioVolumeAutomationFromTimeline(
               clipsSharingThisWalk.push(clip);
             }
           }
-          for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
+          // Seed an adjacent clip before seeking its opening frame. GSAP won't draw it twice.
+          if (sampleStart <= sampleEnd) {
+            for (let next = first + clipsSharingThisWalk.length; next < sampled.length; next++) {
+              const clip = sampled[next]!;
+              if (clip.sampleStart > clip.sampleEnd) continue;
+              if (clip.sampleStart === sampleEnd) setAuthoredStartVolume(clip);
+              break;
+            }
+          }
+          if (timelineRestsAt !== sampleStart) {
+            for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
+          }
           for (let t = sampleStart; t <= sampleEnd + 0.000001; t = Math.min(sampleEnd, t + step)) {
             seekTl(t);
             timelineRestsAt = t;
@@ -3602,7 +3615,12 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         return results;
       };
 
-      const everyProbedElement = [...new Set(sampled.map((clip) => clip.el))];
+      const volumeElements = new Set(sampled.map((clip) => clip.el));
+      for (const id of mutedVideoIds) {
+        const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
+        if (el instanceof HTMLVideoElement) volumeElements.add(el);
+      }
+      const everyProbedElement = [...volumeElements];
       const walk = walkEveryClip();
       let leftAt: { volumes: number[]; time: number | undefined } | undefined;
       (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
@@ -3612,14 +3630,14 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         try {
           if (!leftAt) for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
           // The page runs between two turns; whatever it moved or set then is not the walk's.
-          if (leftAt && tl.time?.() !== leftAt.time) seekTl(timelineRestsAt);
+          if (leftAt && (seekScenes || tl?.time?.() !== leftAt.time)) seekTl(timelineRestsAt);
           leftAt?.volumes.forEach((volume, n) => {
             const el = everyProbedElement[n]!;
             if (el.volume !== volume) el.volume = volume;
           });
           do ended = walk.next().done === true;
           while (!ended && new Event("turn").timeStamp - startedAt < turnMs);
-          leftAt = { volumes: everyProbedElement.map((el) => el.volume), time: tl.time?.() };
+          leftAt = { volumes: everyProbedElement.map((el) => el.volume), time: tl?.time?.() };
           if (ended) seekTl(0);
         } catch (error) {
           try {
@@ -3635,7 +3653,13 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
       return true;
     },
-    { clips, duration: compositionDuration, step: sampleStep, maxGain: MAX_AUDIO_GAIN },
+    {
+      clips,
+      duration: compositionDuration,
+      step: sampleStep,
+      maxGain: MAX_AUDIO_GAIN,
+      mutedVideoIds,
+    },
   );
   if (!ready) return [];
   const inFilm = (time: number) => Math.max(0, Math.min(compositionDuration, time));
