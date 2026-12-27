@@ -2371,6 +2371,15 @@ describe("HyperframesPlayer volume and mute", () => {
     expect(player.volume).toBe(0);
   });
 
+  it("uses full volume when the attribute is not a number", () => {
+    player.setAttribute("volume", "loud");
+    expect(player.volume).toBe(1);
+
+    player.volume = 0.4;
+    player.volume = Number.NaN;
+    expect(player.volume).toBe(1);
+  });
+
   it("dispatches volumechange event when volume changes", () => {
     document.body.appendChild(player);
 
@@ -4045,6 +4054,16 @@ describe("HyperframesPlayer video mode", () => {
     expect(withControls.ready).toBe(true);
     expect(withControls.paused).toBe(false);
     expect(video.getAttribute("src")).toBe(FILM);
+  });
+
+  it("loads the video when the volume attribute is not a number", () => {
+    player = createPlayer({ type: "video/mp4", volume: "loud", src: FILM, controls: "" });
+
+    expect(videoOf(player).getAttribute("src")).toBe(FILM);
+    expect(videoOf(player).volume).toBe(1);
+    expect(
+      player.shadowRoot?.querySelector(".hfp-volume-slider")?.getAttribute("aria-valuenow"),
+    ).toBe("100");
   });
 
   it("shows a playback rate configured before controls are created", () => {
