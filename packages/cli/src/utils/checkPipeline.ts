@@ -2131,9 +2131,13 @@ async function selectedPageLint(
   }
   return {
     ...lint,
-    unmountedCompositions: lint.unmountedCompositions?.filter(
-      (file) => !resolveSceneEntry(project.dir, file).shell,
-    ),
+    unmountedCompositions: lint.unmountedCompositions?.filter((file) => {
+      try {
+        return !resolveSceneEntry(project.dir, file).shell;
+      } catch {
+        return true;
+      }
+    }),
   };
 }
 

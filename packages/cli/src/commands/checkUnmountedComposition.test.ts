@@ -10,7 +10,7 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { checkAuditDriver } from "./check.test-helpers.js";
-import { createCheckCommand } from "./check.js";
+import { createCheckCommand, resolveCheckProject } from "./check.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { runAuditGrid, runCheckPipeline } from "../utils/checkPipeline.js";
 import { lintProject } from "../utils/lintProject.js";
@@ -47,7 +47,7 @@ function project(files: Record<string, string>): ProjectDir {
 }
 
 const dependencies: CheckDependencies = {
-  lintProject: (dir, options) => lintProject(dir, undefined, {}, options),
+  lintProject: (dir, options, entry) => lintProject(dir, entry, {}, options),
   resolveMotionSpec: () => ({ kind: "none" }),
   runBrowserCheck: (_project, options, motion) => runAuditGrid(checkAuditDriver(), options, motion),
   writeSnapshot: async () => "",
@@ -75,8 +75,8 @@ async function check(
         runCheckPipeline(resolved, options, {
           ...dependencies,
           runBrowserCheck,
-          lintProject: async (dir, lintOptions) => {
-            const result = await dependencies.lintProject(dir, lintOptions);
+          lintProject: async (dir, lintOptions, entry) => {
+            const result = await dependencies.lintProject(dir, lintOptions, entry);
             if (!extraLintWarning) return result;
             const [first, ...rest] = result.results;
             if (!first) return result;
@@ -190,6 +190,24 @@ describe("check on compositions index.html does not mount", () => {
     });
 
     expect(unmountedCodes(await lintFindings(target))).toEqual([]);
+  });
+
+  it("checks the selected page when an unused scene exceeds the bundle limit", async () => {
+    const target = project({
+      "index.html": scene("wide"),
+      "index.9x16.html": scene("tall"),
+      "compositions/draft.html": scene("draft") + " ".repeat(16 * 1024 * 1024),
+    });
+    const browser = vi.fn(dependencies.runBrowserCheck);
+    const { printed } = await check(
+      resolveCheckProject(join(target.dir, "index.9x16.html")),
+      ["--json"],
+      browser,
+    );
+    expect(unmountedCodes(JSON.parse(printed).lint.findings)).toMatchObject([
+      { code: "composition_unmounted", severity: "warning", sourceFile: "compositions/draft.html" },
+    ]);
+    expect(browser).toHaveBeenCalledOnce();
   });
 
   it("prints the finding and passes, with --strict too", async () => {
