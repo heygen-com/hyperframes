@@ -411,62 +411,40 @@ test("word timing may overshoot a complete recording by 40 ms", { skip: !HAS_FFM
   assert.equal(readPcm(join(dir, "out.wav")).length, SAMPLE_RATE);
 });
 
-test("a WAV missing bytes after speech cannot pass as complete", { skip: !HAS_FFMPEG }, (t) => {
-  const { dir, cleanup } = fixture();
-  t.after(cleanup);
-  const args = toneProject(dir).slice(0, 4);
-  writeFileSync(args[3], JSON.stringify([{ text: "tone", start: 0, end: 0.6 }]));
-  const wave = readFileSync(args[1]);
-  const start = wave.indexOf("data") + 8;
-  for (const seconds of [0.5996, 0.6, 0.8, 0.999]) {
-    writeFileSync(args[1], wave.subarray(0, start + Math.round(seconds * SAMPLE_RATE) * 2));
-    for (const mode of [["--plan"], ["--out", "out.wav"]]) {
-      const cut = run([...args, "--keep", "0-1", ...mode], dir);
-      assert.notEqual(cut.status, 0, String(seconds));
-      assert.match(cut.stderr, /WAV/);
+test(
+  "uncertain input warns and preserves the transcript cut in plan and export",
+  { skip: !HAS_FFMPEG },
+  (t) => {
+    const { dir, cleanup } = fixture();
+    t.after(cleanup);
+    const args = toneProject(dir).slice(0, 4);
+    writeFileSync(args[3], JSON.stringify([{ text: "tone", start: 0, end: 0.6 }]));
+    const wave = readFileSync(args[1]);
+    const start = wave.indexOf("data") + 8;
+    for (const seconds of [0.34, 0.8]) {
+      writeFileSync(args[1], wave.subarray(0, start + Math.round(seconds * SAMPLE_RATE) * 2));
+      for (const edit of [
+        ["--keep", "0-1"],
+        ["--remove", "0.7-0.9"],
+      ]) {
+        const plan = run([...args, ...edit, "--plan"], dir);
+        const cut = run([...args, ...edit, "--out", "out.wav", "--json"], dir);
+        for (const result of [plan, cut]) {
+          assert.equal(result.status, 0, result.stdout + result.stderr);
+          assert.match(result.stderr, /warning:.*transcript/i);
+        }
+        assert.deepEqual(JSON.parse(plan.stdout), [{ start: 0, end: 0.6 }]);
+        assert.deepEqual(JSON.parse(cut.stdout).segments, JSON.parse(plan.stdout));
+        assert.equal(
+          readPcm(join(dir, "out.wav")).length,
+          Math.round(SAMPLE_RATE * Math.min(seconds, 0.6)),
+        );
+      }
     }
-  }
-  const exact = run([...args, "--keep", "0-0.8", "--out", "out.wav"], dir);
-  assert.equal(exact.status, 0, exact.stderr);
-  assert.equal(readPcm(join(dir, "out.wav")).length, Math.round(SAMPLE_RATE * 0.8));
-});
+  },
+);
 
-test("a partial recording cannot silently shorten a cut", { skip: !HAS_FFMPEG }, (t) => {
-  const { dir, cleanup } = fixture();
-  t.after(cleanup);
-  const args = toneProject(dir).slice(0, 4);
-  writeFileSync(args[3], JSON.stringify({ words: [{ text: "tone", start: 0, end: 0.6 }] }));
-  const wave = readFileSync(args[1]);
-  const pcmStart = wave.indexOf("data") + 8;
-  const truncate = (seconds) =>
-    writeFileSync(args[1], wave.subarray(0, pcmStart + Math.round(SAMPLE_RATE * seconds) * 2));
-  truncate(0.02);
-  for (const edit of [
-    ["--keep", "0-5"],
-    ["--remove", "0.1-0.2"],
-  ]) {
-    const plan = run([...args, ...edit, "--plan"], dir);
-    assert.notEqual(plan.status, 0);
-    assert.match(plan.stderr, /0[.]02s.*0[.]6s/);
-  }
-  truncate(0.34);
-  writeFileSync(join(dir, "out.wav"), "previous cut");
-  for (const edit of [
-    ["--keep", "0-5"],
-    ["--keep", "0-0.3,1-2"],
-    ["--remove", "0.25-0.3"],
-  ]) {
-    const cut = run([...args, ...edit, "--out", "out.wav", "--json"], dir);
-    assert.notEqual(cut.status, 0);
-    assert.match(JSON.parse(cut.stdout).error, /0[.]34s.*0[.]6s/);
-    assert.equal(readFileSync(join(dir, "out.wav"), "utf8"), "previous cut");
-  }
-  const exact = run([...args, "--keep", "0-0.34", "--out", "out.wav", "--json"], dir);
-  assert.equal(exact.status, 0, exact.stderr || exact.stdout);
-  assert.equal(readPcm(join(dir, "out.wav")).length, Math.round(SAMPLE_RATE * 0.34));
-});
-
-test("longer video cannot hide missing speech", { skip: !HAS_FFMPEG }, (t) => {
+test("a short speech track warns even when the picture runs longer", { skip: !HAS_FFMPEG }, (t) => {
   const { dir, cleanup } = fixture();
   t.after(cleanup);
   const file = join(dir, "short-audio.mov");
@@ -489,8 +467,8 @@ test("longer video cannot hide missing speech", { skip: !HAS_FFMPEG }, (t) => {
   const args = ["--input", file, "--transcript", "words.json", "--keep", "0-1"];
   for (const mode of [["--plan"], ["--out", "audio.wav"]]) {
     const result = run([...args, ...mode], dir);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /0[.]34s.*0[.]6s/);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /warning:.*transcript/i);
   }
   writeFileSync(join(dir, "words.json"), JSON.stringify([{ text: "hello", start: 0, end: 0.25 }]));
   const audio = run([...args, "--out", "audio.wav", "--json"], dir);
@@ -502,7 +480,7 @@ test("longer video cannot hide missing speech", { skip: !HAS_FFMPEG }, (t) => {
 });
 
 test(
-  "a longer alternate track cannot hide the end of the selected audio",
+  "the warning uses the selected audio rather than an alternate track",
   { skip: !HAS_FFMPEG },
   (t) => {
     const { dir, cleanup } = fixture();
@@ -534,8 +512,8 @@ test(
       ["--input", file, "--transcript", "words.json", "--keep", "0-1", "--out", "audio.wav"],
       dir,
     );
-    assert.notEqual(cut.status, 0);
-    assert.match(cut.stderr, /0[.]34s.*0[.]6s/);
+    assert.equal(cut.status, 0, cut.stderr);
+    assert.match(cut.stderr, /warning:.*transcript/i);
   },
 );
 
@@ -553,8 +531,9 @@ test("a stale MP3 header cannot promise a missing tail", { skip: !HAS_FFMPEG }, 
   const bytes = readFileSync(mp3);
   writeFileSync(mp3, bytes.subarray(0, Math.floor(bytes.length / 2)));
   const short = run(plan, dir);
-  assert.notEqual(short.status, 0);
-  assert.match(short.stderr, /header/);
+  assert.equal(short.status, 0, short.stderr);
+  assert.match(short.stderr, /warning:.*transcript/i);
+  assert.deepEqual(JSON.parse(short.stdout), [{ start: 0, end: 0.25 }]);
   const prefix = run([...args, "--keep", "0-0.25", "--plan"], dir);
   assert.equal(prefix.status, 0, prefix.stderr);
   assert.deepEqual(JSON.parse(prefix.stdout), [{ start: 0, end: 0.25 }]);
@@ -696,3 +675,17 @@ for (const { out, codec, reader } of [
     },
   );
 }
+
+test("a filename containing packet corrupt is ordinary input", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const args = toneProject(dir).slice(0, 4);
+  const file = join(dir, "packet corrupt.wav");
+  writeFileSync(file, readFileSync(args[1]));
+  args[1] = file;
+  writeFileSync(args[3], JSON.stringify([{ text: "tone", start: 0, end: 0.6 }]));
+  const cut = run([...args, "--keep", "0-1", "--out", "out.wav", "--json"], dir);
+  assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+  assert.doesNotMatch(cut.stderr, /warning/i);
+  assert.equal(readPcm(join(dir, "out.wav")).length, SAMPLE_RATE);
+});

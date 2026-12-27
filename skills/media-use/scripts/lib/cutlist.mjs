@@ -15,8 +15,34 @@ export function compileCutPlan(transcript, opts = {}) {
   }
 
   const ranges = opts.keep != null ? parseTimeRanges(opts.keep) : null;
-  const duration = durationFrom(words, opts, ranges);
-  return { duration, segments: keptSegments(words, opts, ranges, duration) };
+  const requested = Number(opts.duration ?? opts.totalDuration);
+  const end = words.at(-1)?.end;
+  const lastWord = Number.isFinite(end) && end > 0 ? end : null;
+  const { recording } = opts;
+  if (!recording) {
+    const fallback = ranges ? null : lastWord;
+    const duration = Number.isFinite(requested) && requested > 0 ? requested : fallback;
+    return { duration, segments: keptSegments(words, opts, ranges, duration) };
+  }
+
+  const { duration, speechEnd, reported, uncertain } = recording;
+  const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
+  const short = round6(transcriptEnd - (speechEnd ?? duration)) > WORD_TIMING_SLACK_SECONDS;
+  const fallback = uncertain || short;
+  const segments = keptSegments(words, opts, ranges, fallback ? lastWord : duration);
+  if (!fallback && lastWord != null && lastWord <= duration) return { duration, segments };
+
+  // Clipping the final segment below the minimum can drop it even if earlier
+  // segments survive. Only compare segments that start inside the recording.
+  const original = fallback
+    ? segments
+    : keptSegments(words, opts, ranges, lastWord).filter((range) => range.start < duration);
+  if (!fallback && original.length <= segments.length) return { duration, segments };
+  return {
+    duration: reported || duration || lastWord,
+    segments: original,
+    warning: "cannot confirm the recording length. Using the transcript bounds for this cut.",
+  };
 }
 
 function keptSegments(words, opts, ranges, duration) {
@@ -24,7 +50,7 @@ function keptSegments(words, opts, ranges, duration) {
     return finalizeKept(duration != null ? clampRanges(ranges, duration) : ranges);
   }
 
-  if (!duration || !words.some(({ start, end }) => end > start && end > 0)) return [];
+  if (!duration || !words.some((word) => word.end > 0)) return [];
 
   const removals = [
     ...parseTimeRanges(opts.remove),
@@ -43,65 +69,6 @@ function hasRemovalSource(opts) {
     opts.removeFillers != null ||
     opts.cutSilence != null
   );
-}
-
-function recordingDuration(recording, transcriptEnd, audioOnly, ranges) {
-  const { tracks, format, start, missingBytes, sourceError } = recording;
-  let duration = 0;
-  let audio;
-  let mismatch;
-  for (const track of tracks) {
-    if (audioOnly && !track.audio) continue;
-    const { duration: decoded, header, frameSeconds, audioPreroll } = track;
-    const audioFrame = track.audio ? frameSeconds : 0;
-    const pastHeader =
-      header > 0 && round6(decoded - header - frameSeconds) > WORD_TIMING_SLACK_SECONDS;
-    // Decoding a compressed packet may extend past the declared end of its track.
-    const end =
-      header > 0 && (pastHeader || decoded - header <= audioFrame)
-        ? Math.min(header, decoded)
-        : decoded;
-    if (track.audio) audio = end;
-    duration = Math.max(duration, end);
-    let padding = 0;
-    if (format === "mp3") padding = Math.max(0, start) + audioFrame;
-    if (format === "ogg") padding = audioFrame;
-    if (format === "matroska,webm") padding = 0.001 + (audioPreroll ?? 0);
-    const truncated = header > 0 && round3(header - padding) > round3(end);
-    if ((truncated || pastHeader) && (!mismatch || end < mismatch.end))
-      mismatch = { header, end, decoded };
-  }
-  if (audioOnly && !audio) throw new Error("recording has no decodable audio");
-  const shortSpeech = round6(transcriptEnd - (audio ?? duration)) > WORD_TIMING_SLACK_SECONDS;
-  const available = Math.min(
-    mismatch?.end ?? duration,
-    shortSpeech ? (audio ?? duration) : duration,
-  );
-  const fits = ranges?.length && ranges.every((range) => range.end <= available);
-  if ((mismatch || shortSpeech || missingBytes || sourceError) && !fits) {
-    const reportedLength = mismatch
-      ? `header ${round3(mismatch.header)}s, decoded ${round3(mismatch.decoded)}s`
-      : "no longer declared track";
-    throw new Error(
-      `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, ${reportedLength}). ` +
-        (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +
-        (sourceError ? sourceError + " " : "") +
-        "Check the source or choose --keep ranges within the recording.",
-    );
-  }
-  return duration;
-}
-
-function durationFrom(words, opts, ranges) {
-  if (opts.recording) {
-    const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
-    return recordingDuration(opts.recording, transcriptEnd, opts.audioOnly, ranges);
-  }
-  const explicit = Number(opts.duration ?? opts.totalDuration);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  if (ranges) return null;
-  const last = words.at(-1);
-  return last && Number.isFinite(last.end) && last.end > 0 ? last.end : null;
 }
 
 function parseTimeRanges(value) {

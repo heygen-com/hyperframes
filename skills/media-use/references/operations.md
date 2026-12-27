@@ -175,15 +175,12 @@ and estimates the end of removal edits from the last word.
 The cut uses the audio and video tracks selected for playback. A longer alternate
 track or a late subtitle does not extend the cut. Use the same `--out` extension for
 planning and export so an audio-only cut stops at the end of the audio.
-Audio-only cuts skip video decoding. If timestamps run past a declared track
-length by more than one frame plus 100 ms, planning and export refuse the cut
-unless every explicit keep range fits inside the declared length.
+Audio-only cuts skip video decoding.
 
-A partial copy can look complete in MP3 without a frame count, MPEG-TS, raw ADTS AAC,
-fragmented MP4 without a declared total length and live Matroska or WebM. A file
-with several tracks may also give only an overall duration. If the selected track
-has no verifiable length, planning and export warn on stderr and use the readable
-portion.
+If the recording cannot be measured reliably, the command warns on stderr and
+makes the original transcript-based cut. The last word then limits both kept
+and removed ranges. Check the plan if you need material beyond that word.
+A readable part of a recording can look complete. Use a finished copy as input.
 
 ## Ducking (declare in-composition / bake for export)
 

@@ -12,17 +12,10 @@ const probe = spawnSync("ffprobe", ["-version"], { stdio: "ignore" }).status ===
 const formats = [
   ["WAV", "wav", "pcm_s16le"],
   ["MP3 with frame count", "mp3", "libmp3lame", ["-write_xing", "1"]],
-  ["MP3 without frame count", "mp3", "libmp3lame", ["-write_xing", "0"], null, "MP3"],
+  ["MP3 without frame count", "mp3", "libmp3lame", ["-write_xing", "0"]],
   ["M4A fast start", "m4a", "aac", ["-movflags", "+faststart"]],
   ["MP4 fast start", "mp4", "aac", ["-movflags", "+faststart"], "libx264"],
-  [
-    "fragmented MP4",
-    "mp4",
-    "aac",
-    ["-movflags", "+frag_keyframe+empty_moov"],
-    "libx264",
-    "fragmented MP4",
-  ],
+  ["fragmented MP4", "mp4", "aac", ["-movflags", "+frag_keyframe+empty_moov"], "libx264"],
   ["M4A with metadata at end", "m4a", "aac"],
   ["FLAC", "flac", "flac"],
   ["Matroska", "mkv", "aac", [], "libx264"],
@@ -46,10 +39,34 @@ const formats = [
     ],
   ],
   ["WebM with Opus", "webm", "libopus", [], "libvpx"],
-  ["ADTS", "aac", "aac", ["-af", "volume=0:enable='lt(t,1.25)'"], null, "ADTS AAC"],
+  ["ADTS", "aac", "aac", ["-af", "volume=0:enable='lt(t,1.25)'"]],
+  [
+    "off-grid MKV",
+    "mkv",
+    "libopus",
+    [
+      "-bf",
+      "0",
+      "-vf",
+      "settb=1/1000,setpts=PTS+7",
+      "-enc_time_base:v",
+      "1:1000",
+      "-fps_mode",
+      "passthrough",
+    ],
+    "libx264",
+  ],
+  [
+    "off-grid WebM",
+    "webm",
+    "libvorbis",
+    ["-vf", "settb=1/1000,setpts=PTS+3", "-enc_time_base:v", "1:1000", "-fps_mode", "passthrough"],
+    "libvpx",
+  ],
+  ["WMV with delayed picture", "wmv", "wmav2", [], "wmv2"],
   ["Ogg Vorbis", "ogg", "libvorbis"],
   ["Ogg Opus", "opus", "libopus"],
-  ["MPEG-TS", "ts", "aac", ["-f", "mpegts"], null, "MPEG-TS"],
+  ["MPEG-TS", "ts", "aac", ["-f", "mpegts"]],
 ];
 
 function runCut(cwd, file, out, ...args) {
@@ -60,13 +77,13 @@ function runCut(cwd, file, out, ...args) {
   );
 }
 
-for (const [name, ext, audio, options = [], video, warning] of formats) {
+for (const [name, ext, audio, options = [], video] of formats) {
   const skip =
     !probe ||
     !encoders?.includes(audio) ||
     (video && !encoders.includes(video)) ||
     (options.includes("libopus") && !encoders?.includes("libopus"));
-  test(`transcript-cut checks complete and partial ${name} recordings`, { skip: !!skip }, (t) => {
+  test(`transcript-cut keeps complete ${name} recordings`, { skip: !!skip }, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "cut-format-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const file = "tone." + ext;
@@ -92,89 +109,19 @@ for (const [name, ext, audio, options = [], video, warning] of formats) {
       ],
       { cwd },
     );
-    const cut = (...args) => runCut(cwd, file, "result.wav", ...args);
-    const plan = cut("--cut-silence", "5", "--plan");
-    const exportCut = cut("--cut-silence", "5");
-    if (["WAV", "MP3 with frame count", "M4A fast start", "MP4 fast start"].includes(name)) {
-      writeFileSync(
-        join(cwd, "words.json"),
-        JSON.stringify([{ text: "word", start: 0, end: 2.001 }]),
-      );
-      for (const mode of [["--plan"], []]) {
-        const late = cut("--cut-silence", "5", ...mode);
-        assert.equal(late.status, 0, late.stdout + late.stderr);
-      }
-      writeFileSync(
-        join(cwd, "words.json"),
-        JSON.stringify([{ text: "word", start: 0, end: 0.6 }]),
-      );
-    }
-    const bytes = readFileSync(join(cwd, file));
-    const packets = () =>
-      JSON.parse(
-        execFileSync(
-          "ffprobe",
-          [
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "packet=pos,size",
-            "-of",
-            "json",
-            "--",
-            file,
-          ],
-          { cwd },
-        ),
-      ).packets;
-    if (name === "Matroska" || ext === "webm") {
-      // Keep the picture intact but cut off the final audio packet.
-      const last = packets().at(-1);
-      writeFileSync(join(cwd, file), bytes.subarray(0, Number(last.pos)));
-      for (const mode of [["--plan"], []]) {
-        const missing = cut("--keep", "0-2", ...mode);
-        assert.equal(missing.status, 1, missing.stdout);
-        assert.match(JSON.parse(missing.stdout).error, /ends at|decode recording/);
-      }
-    }
-    if (name === "M4A fast start") {
-      // Damage a packet inside the keep, leaving the end timestamp intact.
-      const audio = packets();
-      const packet = audio[Math.floor(audio.length / 2)];
-      const start = Number(packet.pos);
-      const broken = Buffer.from(bytes);
-      broken.fill(255, start, start + Number(packet.size));
-      writeFileSync(join(cwd, file), broken);
-      for (const mode of [["--plan"], []]) {
-        const damaged = cut("--keep", "0-1.5", ...mode);
-        assert.equal(damaged.status, 1, damaged.stdout);
-        assert.match(JSON.parse(damaged.stdout).error, /decode/);
-      }
-    }
-    writeFileSync(join(cwd, file), bytes.subarray(0, Math.floor(bytes.length * 0.6)));
-    const partialPlan = cut("--keep", "0-2", "--plan");
-    const partialCut = cut("--keep", "0-2");
-    for (const result of [plan, exportCut])
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    const segments = JSON.parse(plan.stdout);
-    assert.deepEqual(JSON.parse(exportCut.stdout).segments, segments);
-    assert.ok(Math.abs(segments[0].end - 2) < 0.1);
-    for (const result of [plan, exportCut, partialPlan, partialCut]) {
-      if (warning) assert.match(result.stderr, new RegExp(warning));
-      else assert.doesNotMatch(result.stderr, /cannot verify/i);
-    }
-    assert.equal(partialCut.status, partialPlan.status);
-    // A copy may stop on a packet boundary. Without a stored length only the warning is certain.
-    if (warning && partialPlan.status === 0) {
-      const partial = JSON.parse(partialPlan.stdout);
-      assert.deepEqual(JSON.parse(partialCut.stdout).segments, partial);
-      assert.ok(partial[0].end < 2 && partial[0].end > 0.6);
-    } else {
-      for (const result of [partialPlan, partialCut]) {
-        assert.equal(result.status, 1, result.stdout + result.stderr);
-        assert.match(JSON.parse(result.stdout).error, /ends at|ffprobe|decode recording/);
+    for (const out of video ? ["result.mp4", "result.wav"] : ["result.wav"]) {
+      const plan = runCut(cwd, file, out, "--cut-silence", "5", "--plan");
+      const exported = runCut(cwd, file, out, "--cut-silence", "5");
+      for (const result of [plan, exported])
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+      const segments = JSON.parse(plan.stdout);
+      assert.deepEqual(JSON.parse(exported.stdout).segments, segments);
+      // A bitrate estimate can disagree with the recording even when all packets are present.
+      if (["ADTS", "MPEG-TS"].includes(name) && /warning:.*transcript/i.test(plan.stderr)) {
+        assert.match(exported.stderr, /warning:.*transcript/i);
+        assert.deepEqual(segments, [{ start: 0, end: 0.6 }]);
+      } else {
+        assert.ok(Math.abs(segments[0].end - 2) < 0.1, plan.stdout);
       }
     }
   });
@@ -261,92 +208,6 @@ for (const [name, ext, options] of multiTrack) {
   });
 }
 
-for (const [ext, flags, marker, warning, noTrackLengths] of [
-  ["mp4", ["-movflags", "+frag_keyframe+empty_moov"], Buffer.from("moof"), /fragmented MP4/],
-  ["mkv", ["-live", "1", "-cluster_time_limit", "500"], Buffer.from("1f43b675", "hex"), /Matroska/],
-  [
-    "mkv",
-    ["-write_crc32", "0", "-cluster_time_limit", "500"],
-    Buffer.from("1f43b675", "hex"),
-    /track/i,
-    true,
-  ],
-]) {
-  const skip = !probe || !encoders?.includes("libx264") || !encoders?.includes("aac");
-  const detail = noTrackLengths ? " without track lengths" : "";
-  test(`transcript-cut warns at a clean ${ext} recording boundary${detail}`, { skip }, (t) => {
-    const cwd = mkdtempSync(join(tmpdir(), "cut-prefix-"));
-    t.after(() => rmSync(cwd, { recursive: true, force: true }));
-    const file = "capture." + ext;
-    writeFileSync(join(cwd, "words.json"), JSON.stringify([{ text: "word", start: 0, end: 0.6 }]));
-    execFileSync(
-      "ffmpeg",
-      [
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=size=48x48:rate=25:duration=4",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=duration=4",
-        "-threads",
-        "1",
-        "-c:v",
-        "libx264",
-        "-g",
-        "20",
-        "-c:a",
-        "aac",
-        ...flags,
-        file,
-      ],
-      { cwd },
-    );
-    const bytes = readFileSync(join(cwd, file));
-    let pos = -1;
-    for (let i = 0; i < 3; i++) {
-      pos = bytes.indexOf(marker, pos + 1);
-      assert.ok(pos > 0);
-    }
-    if (noTrackLengths) {
-      // Stream an open-ended Segment with a movie duration but no per-track DURATION tags.
-      const segment = bytes.indexOf(Buffer.from("18538067", "hex"));
-      assert.ok(segment > 0);
-      assert.equal(bytes[segment + 4], 1);
-      bytes.fill(255, segment + 5, segment + 12);
-      for (let i = 0; i < 2; i++) {
-        const tag = bytes.indexOf("DURATION");
-        assert.ok(tag > 0 && tag < pos);
-        bytes.write("ORIGINAL", tag);
-        if (i === 0) {
-          writeFileSync(join(cwd, file), bytes);
-          const audio = runCut(cwd, file, "out.wav", "--plan", "--cut-silence", "5");
-          assert.equal(audio.status, 0, audio.stdout + audio.stderr);
-          assert.doesNotMatch(audio.stderr, /cannot verify/i);
-        }
-      }
-    }
-    writeFileSync(join(cwd, file), bytes.subarray(0, ext === "mp4" ? pos - 4 : pos));
-    for (const args of [
-      ["--cut-silence", "5"],
-      ["--keep", "0-4"],
-    ]) {
-      const plan = runCut(cwd, file, "result.wav", ...args, "--plan");
-      const exported = runCut(cwd, file, "result.wav", ...args);
-      for (const result of [plan, exported]) {
-        assert.equal(result.status, 0, result.stdout + result.stderr);
-        assert.match(result.stderr, warning);
-      }
-      const segments = JSON.parse(plan.stdout);
-      assert.deepEqual(JSON.parse(exported.stdout).segments, segments);
-      assert.ok(segments[0].end > 0.6 && segments[0].end < 4);
-    }
-  });
-}
-
 for (const kind of ["broken video", "late cluster"]) {
   const skip = !probe || !encoders?.includes("libx264") || !encoders?.includes("aac");
   test(`transcript-cut checks the selected tracks with a ${kind}`, { skip }, (t) => {
@@ -412,8 +273,10 @@ for (const kind of ["broken video", "late cluster"]) {
     writeFileSync(join(cwd, file), data);
     for (const plan of [["--plan"], []]) {
       const result = runCut(cwd, file, "out.mp4", "--cut-silence", "5", ...plan);
-      assert.equal(result.status, 1, result.stdout + result.stderr);
-      assert.match(result.stdout, video ? /could not decode/ : /header/);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stderr, /warning:.*transcript/i);
+      const parsed = JSON.parse(result.stdout);
+      assert.deepEqual(plan.length ? parsed : parsed.segments, [{ start: 0, end: 0.6 }]);
       if (video) {
         for (const args of [
           ["--keep", "0-1"],
@@ -461,5 +324,48 @@ test(
       assert.equal(result.status, 1);
       assert.match(result.stdout, /recording has no decodable audio/);
     }
+  },
+);
+
+test(
+  "an audio-only stream copy stops before the longer picture",
+  {
+    skip: !probe || !encoders?.includes("libx264") || !encoders?.includes("libopus"),
+  },
+  (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cut-copy-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(join(cwd, "words.json"), JSON.stringify([{ text: "word", start: 0, end: 0.6 }]));
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=48x48:duration=4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=2",
+        "-threads",
+        "1",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "libopus",
+        "in.mkv",
+      ],
+      { cwd },
+    );
+    const args = ["--copy", "--keep", "0-3"];
+    const plan = runCut(cwd, "in.mkv", "out.opus", ...args, "--plan");
+    const cut = runCut(cwd, "in.mkv", "out.opus", ...args);
+    assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const ranges = JSON.parse(plan.stdout);
+    assert.deepEqual(ranges, JSON.parse(cut.stdout).segments);
+    assert.ok(Math.abs(ranges[0].end - 2) < 0.02, plan.stdout);
   },
 );
