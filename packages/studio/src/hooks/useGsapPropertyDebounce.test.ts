@@ -1,10 +1,21 @@
 // @vitest-environment happy-dom
-import { describe, it, expect } from "vitest";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, it, expect, vi } from "vitest";
 import { openComposition } from "@hyperframes/sdk";
 import { createMemoryAdapter } from "@hyperframes/sdk/adapters/memory";
 import { parseGsapScriptAcorn } from "@hyperframes/core/gsap-parser-acorn";
-import { mergeTweenProperties } from "./useGsapPropertyDebounce";
+import { mergeTweenProperties, useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
+import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
 import { extractGsapScriptText } from "../utils/gsapSoftReload";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock("../components/editor/manualEditingAvailability", () => ({
+  STUDIO_SDK_CUTOVER_ENABLED: true,
+  STUDIO_SDK_RESOLVER_SHADOW_ENABLED: false,
+}));
+vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const HTML = `<!DOCTYPE html><html><head></head><body>
 <div id="box" data-hf-id="hf-box" style="opacity:1"></div>
@@ -67,4 +78,42 @@ describe("mergeTweenProperties (finding #1)", () => {
     const comp = await openComposition(HTML, { persist: createMemoryAdapter() });
     expect(mergeTweenProperties(comp, "no-such-id", { x: 5 }, "to")).toEqual({ x: 5 });
   });
+});
+
+it("reopens both coordinates after one debounced SDK write", async () => {
+  const open = (html: string) => openComposition(html, { persist: createMemoryAdapter() });
+  const sdkSession = await open(HTML);
+  const id = tweenProps(sdkSession).id!;
+  const target = { sourceFile: "index.html" } as DomEditSelection;
+  let saved = HTML;
+  const writeProjectFile = vi.fn(async (_path: string, content: string) => {
+    saved = content;
+  });
+  const recordEdit = vi.fn().mockResolvedValue(undefined);
+  const fallback = vi.fn();
+  let change!: ReturnType<typeof useGsapPropertyDebounce>["updateGsapProperty"];
+  function Harness() {
+    change = useGsapPropertyDebounce(fallback, {
+      sdkSession,
+      sdkDeps: {
+        writeProjectFile,
+        editHistory: { recordEdit },
+        readProjectFile: async () => saved,
+        reloadPreview: vi.fn(),
+        publishSession: () => "rejected-inactive-target",
+      },
+    }).updateGsapProperty;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(React.createElement(Harness)));
+  change(target, id, "x", 10);
+  change(target, id, "x", 12);
+  change(target, id, "y", 25);
+  await flushStudioPendingEdits();
+  act(() => root.unmount());
+  expect(fallback).not.toHaveBeenCalled();
+  expect(writeProjectFile).toHaveBeenCalledTimes(1);
+  expect(recordEdit).toHaveBeenCalledTimes(1);
+  expect(tweenProps(await open(saved)).properties).toEqual({ x: 12, y: 25, opacity: 1 });
 });
