@@ -111,7 +111,7 @@ export function FlatColorGradingSection({
   grading: NormalizedHfColorGrading;
   assets: string[];
   onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>;
-  onCommitColorGrading: (next: NormalizedHfColorGrading) => void;
+  onCommitColorGrading: ColorGradingControllerState["commitColorGrading"];
   onPreviewColorGrading: (
     next: NormalizedHfColorGrading | null,
     options?: ColorGradingPreviewOptions,

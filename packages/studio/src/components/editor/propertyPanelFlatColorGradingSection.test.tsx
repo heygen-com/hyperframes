@@ -548,35 +548,39 @@ describe("FlatColorGradingSection — Preset + LUT", () => {
     act(() => root.unmount());
   });
 
-  it("imports a LUT via the hidden file input and commits the resolved asset", async () => {
-    const onCommitColorGrading = vi.fn();
-    const onImportAssets = vi.fn().mockResolvedValue(["assets/luts/x.cube"]);
-    const { host, root } = renderInto(
-      <FlatColorGradingSection
-        {...neutralPropsBase()}
-        onCommitColorGrading={onCommitColorGrading}
-        onImportAssets={onImportAssets}
-      />,
-    );
+  it("keeps an exposure change made while a LUT uploads", async () => {
+    const upload = Promise.withResolvers<string[]>();
+    const onImportAssets = vi.fn(() => upload.promise);
+    const props = neutralPropsBase();
+    function Panel() {
+      const [grading, setGrading] = React.useState<NormalizedHfColorGrading>(props.grading);
+      return (
+        <FlatColorGradingSection
+          {...props}
+          grading={grading}
+          onCommitColorGrading={setGrading}
+          onImportAssets={onImportAssets}
+        />
+      );
+    }
+    const { host, root } = renderInto(<Panel />);
     const lutToggle = host.querySelector<HTMLButtonElement>('[data-flat-grade-lut-toggle="true"]');
     act(() => lutToggle?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]');
     if (!fileInput) throw new Error("expected a hidden file input");
     const file = new File(["cube data"], "x.cube");
     Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
-    await act(async () => {
+    act(() => {
       fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
     });
-    expect(onImportAssets).toHaveBeenCalledTimes(1);
-    expect(onImportAssets.mock.calls[0][0]).toEqual([file]);
-    expect(onImportAssets.mock.calls[0][1]).toBe("assets/luts");
-    expect(onCommitColorGrading).toHaveBeenCalledTimes(1);
-    expect(onCommitColorGrading.mock.calls[0][0].lut).toEqual({
-      src: "assets/luts/x.cube",
-      intensity: 1,
-    });
+    expect(onImportAssets).toHaveBeenCalledExactlyOnceWith([file], "assets/luts");
+    const exposure = findRowByText(host, '[data-flat-grade-adjust="true"]', "Exposure");
+    dragSliderTrack(exposure, 200, 200);
+    expect(exposure.textContent).toContain("+2.00");
+
+    await act(async () => upload.resolve(["assets/luts/x.cube"]));
+    expect(host.textContent).toContain("x.cube");
+    expect(exposure.textContent).toContain("+2.00");
     act(() => root.unmount());
   });
 });

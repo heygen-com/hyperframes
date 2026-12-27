@@ -10,6 +10,7 @@ import {
 import { ChevronDown, ChevronRight, Plus, X } from "../../icons/SystemIcons";
 import { LUT_EXT } from "../../utils/mediaTypes";
 import { LABEL } from "./propertyPanelHelpers";
+import type { ColorGradingControllerState } from "./useColorGradingController";
 import { ColorGradingSliderControl } from "./propertyPanelColorGradingSlider";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
 
@@ -222,7 +223,7 @@ async function importFirstLut(
 
 export function createColorGradingActions(
   grading: NormalizedHfColorGrading,
-  onCommit: (grading: NormalizedHfColorGrading) => void,
+  onCommit: ColorGradingControllerState["commitColorGrading"],
 ) {
   const applyLut = (src: string | null, intensity = 1) => {
     onCommit(colorGradingWithLut(grading, src, intensity));
@@ -243,7 +244,7 @@ export function createColorGradingActions(
       const src = await importFirstLut(files, onImportAssets);
       if (!src) return;
       onImported();
-      applyLut(src);
+      onCommit((current) => colorGradingWithLut(current, src));
     },
   };
 }
@@ -257,7 +258,7 @@ export function ColorGradingControls({
   grading: NormalizedHfColorGrading;
   assets: string[];
   onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>;
-  onCommitColorGrading: (nextGrading: NormalizedHfColorGrading) => void;
+  onCommitColorGrading: ColorGradingControllerState["commitColorGrading"];
 }) {
   const track = useTrackDesignInput();
   const lutInputRef = useRef<HTMLInputElement>(null);
