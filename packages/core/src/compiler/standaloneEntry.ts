@@ -11,6 +11,7 @@ import { parseHTMLContent } from "./htmlDocument";
 export { isTemplateEntry } from "./htmlDocument";
 
 type ReadScene = (file: string) => string | null;
+type ResolveScene = (src: string) => string | null;
 
 function hostIdentity(host: Element) {
   return readAuthoredCompositionId((name) => host.getAttribute(name));
@@ -61,7 +62,7 @@ function ownSize(el: Element, src: string | undefined): SceneSize | null {
 
 // The viewport uses the first sized composition in document order, including
 // siblings the standalone clone omits. A mounted file replaces its fallback children.
-function pageSize(page: Document, read: ReadScene): SceneSize | null {
+function pageSize(page: Document, read: ReadScene, resolveScene: ResolveScene): SceneSize | null {
   const visited = new Set<string>();
   function visit(content: ParentNode, ancestry: string[]): SceneSize | null {
     const hosts = new Map(
@@ -78,7 +79,7 @@ function pageSize(page: Document, read: ReadScene): SceneSize | null {
       const src = hosts.get(el);
       const size = ownSize(el, src);
       if (size) return size;
-      const file = src && resolveBundleSubCompositionPath("", src);
+      const file = src && resolveScene(src);
       if (!file) continue;
       replaced = el;
       const mounted = visitHost(el, file, ancestry);
@@ -121,14 +122,19 @@ function childHosts(page: Document, read: ReadScene | undefined, { ancestry, id 
 }
 
 // Prefer the nearest mount. Every nested path is relative to the page, even inside a template.
-function findMount(page: Document, entryFile: string, readScene?: ReadScene): Element | null {
+function findMount(
+  page: Document,
+  entryFile: string,
+  resolveScene: ResolveScene,
+  readScene?: ReadScene,
+): Element | null {
   const target = resolveBundleSubCompositionPath("", entryFile);
   if (!target) return null;
   const seen = new Set<string>();
   const queue: SceneMount[] = [{ ancestry: [], id: null }];
   for (const mount of queue) {
     for (const { host, src } of childHosts(page, readScene, mount)) {
-      const file = resolveBundleSubCompositionPath("", src);
+      const file = resolveScene(src);
       if (!file) continue;
       if (file === target) return host;
       const hostId = hostIdentity(host);
@@ -197,6 +203,7 @@ export function extractStandaloneEntryFromIndex(
   entryFile: string,
   entryHtml?: string,
   readScene?: ReadScene,
+  resolveScene: ResolveScene = (src) => resolveBundleSubCompositionPath("", src),
 ): string | null {
   const document = parseHTMLContent(indexHtml);
   const body = document.querySelector("body");
@@ -207,7 +214,7 @@ export function extractStandaloneEntryFromIndex(
       candidate.hasAttribute("data-composition-id"),
     ) ?? null;
   if (!root) return null;
-  const host = findMount(document, entryFile, readScene);
+  const host = findMount(document, entryFile, resolveScene, readScene);
   if (!host) return null;
 
   // The scene file owns its duration; the mount's window is the fallback.
@@ -224,7 +231,7 @@ export function extractStandaloneEntryFromIndex(
     host.ownerDocument !== document &&
     (!declaredSize(root) || root.hasAttribute("data-composition-src"))
   ) {
-    const size = pageSize(document, readScene);
+    const size = pageSize(document, readScene, resolveScene);
     if (size) {
       renderClone.setAttribute("data-width", size.width);
       renderClone.setAttribute("data-height", size.height);

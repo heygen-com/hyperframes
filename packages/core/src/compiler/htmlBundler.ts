@@ -32,6 +32,7 @@ export { FLATTENED_INNER_ROOT_STRIP_ATTRS } from "../runtime/flattenedRoot";
 import { parseHostVariableValues, warnUnknownEnumValues } from "../runtime/getVariables";
 import { sanitizeCssValue } from "../runtime/applyVariableBindings";
 import { cssVariableName } from "../tokenSlug";
+import { isProjectIgnoredDir } from "../projectFolders";
 import { AsyncLocalStorage } from "async_hooks";
 import { readFileSync, readdirSync, existsSync, statSync } from "fs";
 import { parse as parseJs } from "acorn";
@@ -268,7 +269,6 @@ function rebaseEntryAuthoredAssetPaths(
   for (const el of [...document.querySelectorAll("[src], [href], [poster], [xlink\\:href]")]) {
     if (el.tagName === "LINK" && (el.getAttribute("rel") || "").toLowerCase() === "stylesheet")
       continue;
-    if (el.tagName === "SCRIPT" && el.hasAttribute("src")) continue;
     for (const attr of ["src", "href", "poster", "xlink:href"] as const) {
       const value = el.getAttribute(attr);
       if (!value || !isRelativeUrl(value)) continue;
@@ -1182,30 +1182,77 @@ function readMountSource(projectDir: string, file: string): string | null {
   return safeReadFile(path);
 }
 
+// Try the root pages before subfolders. A loose scene or a saved render is not a page.
+function* projectPages(projectDir: string) {
+  const folders = [""];
+  for (const folder of folders) {
+    const dir = folder ? resolveWithinProject(projectDir, folder) : projectDir;
+    if (!dir || !readAllowed(dir)) continue;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      if (
+        !folder ||
+        !["ENOENT", "EACCES", "EPERM", "ENOTDIR"].includes(
+          (err as NodeJS.ErrnoException).code ?? "",
+        )
+      )
+        throw err;
+      continue;
+    }
+    if (
+      folder &&
+      entries.some(
+        ({ name }) => name === "index.html" || name === "hyperframes.json" || name === ".git",
+      )
+    )
+      continue;
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const name = entry.name;
+      if (name.startsWith(".")) continue;
+      const file = folder ? `${folder}/${name}` : name;
+      if (entry.isFile() && /\.html?$/i.test(name)) yield file;
+      if (entry.isDirectory() && name !== "compositions" && !isProjectIgnoredDir(name)) {
+        folders.push(file);
+      }
+    }
+  }
+}
+
+function scenePath(projectDir: string, sourceDir: string, src: string) {
+  const local = resolveBundleSubCompositionPath(sourceDir, src);
+  if (!local || !sourceDir) return local;
+  const shared = resolveBundleSubCompositionPath("", src);
+  if (!shared?.startsWith("compositions/")) return local;
+  // A local file wins over the project's shared compositions folder.
+  const path = resolveWithinProject(projectDir, local);
+  if (!path) return local;
+  noteRead(path);
+  return existsSync(path) ? local : shared;
+}
+
 // A scene inherits the first page that reaches it, including through another mounted scene.
 function readMountedSceneShell(
   projectDir: string,
   entryFile: string,
   entryHtml: string | undefined,
-): string | null {
+) {
   const entryPath = resolve(projectDir, entryFile);
   if (entryPath === resolve(projectDir, "index.html")) return null;
   const read = (file: string) => readMountSource(projectDir, file);
   const fromPage = (page: string) => {
     const html = read(page);
-    return html && /data-composition-src/i.test(html)
-      ? extractStandaloneEntryFromIndex(html, entryFile, entryHtml, read)
-      : null;
+    if (!html || !/data-composition-src/i.test(html)) return null;
+    const sourceDir = resolveBundleSourceDir(page, false);
+    const shell = extractStandaloneEntryFromIndex(html, entryFile, entryHtml, read, (src) =>
+      scenePath(projectDir, sourceDir, src),
+    );
+    return shell ? { shell, sourceDir } : null;
   };
   const primary = fromPage("index.html");
   if (primary) return primary;
-  const pages = readdirSync(projectDir, { withFileTypes: true })
-    .filter(
-      (entry) => entry.isFile() && !entry.name.startsWith(".") && /\.html?$/i.test(entry.name),
-    )
-    .map((entry) => entry.name)
-    .sort();
-  for (const file of pages) {
+  for (const file of projectPages(projectDir)) {
     if (file === "index.html" || resolve(projectDir, file) === entryPath) continue;
     const shell = fromPage(file);
     if (shell) return shell;
@@ -1229,8 +1276,8 @@ export function resolveSceneEntry(projectDir: string, entryFile: string) {
     const { entryHtml } = readBundleEntry(projectDir, entryFile);
     const template = isTemplateEntry(entryHtml);
     // A live page can be mounted but does not inherit metadata from its inert templates.
-    const shell = readMountedSceneShell(projectDir, entryFile, template ? entryHtml : undefined);
-    return { template, shell };
+    const mounted = readMountedSceneShell(projectDir, entryFile, template ? entryHtml : undefined);
+    return { template, shell: mounted?.shell ?? null };
   });
 }
 
@@ -1240,7 +1287,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const mountedShell = isTemplateEntry(entryHtml)
     ? readMountedSceneShell(projectDir, entryFile, entryHtml)
     : null;
-  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDirRel = mountedShell?.sourceDir ?? resolveBundleSourceDir(entryFile, false);
   const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
@@ -1252,25 +1299,15 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     }
     return safe;
   };
-  const entryPaths = new Map<string, string | null>();
-  const resolveEntryPath = (relativePath: string): string | null => {
-    let entry = entryPaths.get(relativePath);
-    if (entry === undefined) {
-      const resolved = resolve(sourceDir, relativePath);
-      entry = isSafeProjectPath(resolved) ? resolved : null;
-      entryPaths.set(relativePath, entry);
-    }
-    return entry;
-  };
   const resolveProjectPath = (relativePath: string): string | null => {
     const resolved = resolve(projectDir, relativePath);
     return isSafeProjectPath(resolved) ? resolved : null;
   };
 
-  const resolveEntryUrl = (url: string): string | null => resolveEntryPath(decodedUrlPath(url));
+  const resolveProjectUrl = (url: string): string | null => resolveProjectPath(decodedUrlPath(url));
 
   const readSource = options?.stampHfIds ? ensureHfIds : (html: string) => html;
-  const rawHtml = readSource(mountedShell ?? entryHtml);
+  const rawHtml = readSource(mountedShell?.shell ?? entryHtml);
   const compiled = await compileHtml(rawHtml, sourceDir, options?.probeMediaDuration);
 
   if (options?.staticGuard !== false && !mountedShell) {
@@ -1301,7 +1338,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     const href = el.getAttribute("href");
     if (!href || !isRelativeUrl(href) || cssStyleMergeKey(el) === undefined) continue;
     if (el.hasAttribute("disabled")) continue;
-    const cssPath = resolveEntryUrl(href);
+    const cssPath = resolveProjectPath(resolve(sourceDir, decodedUrlPath(href)));
     if (!cssPath) continue;
     const css = safeReadFile(cssPath);
     if (css == null) continue;
@@ -1332,7 +1369,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
             ]),
           ].map((el) => {
             const src = el.getAttribute("src");
-            const path = src && isRelativeUrl(src) ? resolveEntryUrl(src) : null;
+            const path = src && isRelativeUrl(src) ? resolveProjectUrl(src) : null;
             return src ? (path && readScriptOnce(path)) || "" : el.textContent || "";
           }),
         ),
@@ -1345,11 +1382,21 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const hostIdentityByElement = assignBundledRuntimeCompositionIds(trackedCompositionHosts);
   const subCompositionHosts = trackedCompositionHosts.filter(loadsCompositionFile);
   const sceneSources = new Map<string, string | null>();
+  const sceneFiles = new Map<string, string | null>();
+  const resolveFilePath = (src: string) => {
+    let file = sceneFiles.get(src);
+    if (file === undefined) {
+      file = scenePath(projectDir, sourceDirRel, src);
+      sceneFiles.set(src, file);
+    }
+    return file;
+  };
   const useSharedScopedRuntime = Boolean(document.head);
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
     useSharedScopedRuntime,
+    resolveFilePath,
     resolveHtml: (srcPath: string) => {
-      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const rel = resolveFilePath(srcPath);
       const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
@@ -1373,7 +1420,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     // re-pointed at its own directory when its content moves to the root
     // document; project-root refs with no such sibling stay as authored.
     assetExists: (path: string) => {
-      const resolved = resolveEntryPath(path);
+      const resolved = resolveProjectPath(path);
       if (!resolved) return false;
       noteRead(resolved);
       const found = existingInAnyUnicodeForm(projectDir, resolved);
@@ -1382,7 +1429,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     flattenInnerRoot: prepareFlattenedInnerRoot,
     tagScenes: options?.sceneParts === true,
     readProjectScript: (path: string) => {
-      const resolved = isRelativeUrl(path) ? resolveEntryUrl(path) : null;
+      const resolved = isRelativeUrl(path) ? resolveProjectUrl(path) : null;
       return resolved ? readScriptOnce(resolved) : null;
     },
     readVariableDefaults: readDeclaredDefaults,
@@ -1414,18 +1461,13 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     ...subCompResult.variablesByComp,
   };
   const pageScriptTags = scriptTagsBySrc(document);
-  const keepsEntryPinned = localScriptPins(document, resolveEntryUrl, pageScriptTags);
-  const keepsCompPinned = localScriptPins(
-    document,
-    (value) => resolveWithinProject(projectDir, decodedUrlPath(value)),
-    pageScriptTags,
-  );
+  const keepsPinned = localScriptPins(document, resolveProjectUrl, pageScriptTags);
   const seenCompScripts: SeenCompScripts = {
     srcs: new Set(),
     paths: new Set(),
-    inlineFile: (src, js) => inlinedScriptFile(js, () => keepsCompPinned(src), budget),
+    inlineFile: (src, js) => inlinedScriptFile(js, () => keepsPinned(src), budget),
   };
-  const scriptFile = (src: string) => (isRelativeUrl(src) && resolveEntryUrl(src)) || src;
+  const scriptFile = (src: string) => (isRelativeUrl(src) && resolveProjectUrl(src)) || src;
   const scenesByFile = new Map<string, Set<string | undefined>>();
   for (const item of subCompResult.scriptItems)
     if (item.kind !== "inline") {
@@ -1449,7 +1491,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     const scene =
       (scenesByFile.get(scriptFile(extSrc))?.size ?? 0) > 1 ? undefined : scriptItem.scene;
     if (isRelativeUrl(extSrc) && scriptItem.type !== "module") {
-      const jsPath = resolveEntryUrl(extSrc);
+      const jsPath = resolveProjectUrl(extSrc);
       if (jsPath && seenCompScripts.paths.has(jsPath)) continue;
       const js = jsPath ? readScriptOnce(jsPath) : null;
       if (jsPath && js != null) {
@@ -1457,7 +1499,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
         pushRun(
           scriptRuns,
           scene,
-          inlinedScriptFile(js, () => keepsEntryPinned(extSrc), budget),
+          inlinedScriptFile(js, () => keepsPinned(extSrc), budget),
         );
         continue;
       }
@@ -1630,12 +1672,12 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   for (const el of [...document.querySelectorAll("script[src]")]) {
     const src = el.getAttribute("src");
     if (!src || !isRelativeUrl(src)) continue;
-    if (keepsEntryPinned(src)) continue;
+    if (keepsPinned(src)) continue;
     // Module scripts can contain static imports whose resolution is relative
     // to the script URL. Folding their source into a classic inline script
     // both drops module semantics and changes the import base URL.
     if ((el.getAttribute("type") || "").trim().toLowerCase() === "module") continue;
-    const jsPath = resolveEntryUrl(src);
+    const jsPath = resolveProjectUrl(src);
     const run = isJavaScriptType(el) ? `${el.hasAttribute("nomodule")} ${jsPath}` : null;
     if (jsPath && run !== null && inlinedRootRuns.has(run)) {
       el.remove();

@@ -698,7 +698,7 @@ export function inlineSubCompositions(
       } else if (type === "module" && !externalSrc) {
         if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const prelude = scriptCompositionId
-          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, src, {
+          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, filePath, {
               sharedRuntime: useSharedScopedRuntime,
             })
           : "";
@@ -725,7 +725,7 @@ export function inlineSubCompositions(
               runtimeScope || undefined,
               runtimeCompId || scopeCompId || scriptCompositionId,
               authoredRootId,
-              src,
+              filePath,
               { sharedRuntime: useSharedScopedRuntime },
             )
           : wrapInlineScriptWithErrorBoundary(scriptEl.textContent || "", scriptErrorLabel);
@@ -787,7 +787,7 @@ export function inlineSubCompositions(
 
     // Inject content into the host element
     if (innerRoot) {
-      innerRoot.setAttribute("data-composition-file", src);
+      innerRoot.setAttribute("data-composition-file", filePath);
       for (const child of extractedCompositionAssets(innerRoot)) child.remove();
       if (flattenInnerRoot) {
         const prepared = flattenInnerRoot(innerRoot);
@@ -819,7 +819,7 @@ export function inlineSubCompositions(
     for (const el of plan.inertScriptsOutsideRoot)
       hostEl.insertAdjacentHTML("beforeend", el.outerHTML);
 
-    hostEl.setAttribute("data-composition-file", src);
+    hostEl.setAttribute("data-composition-file", filePath);
     hostEl.removeAttribute(COMPOSITION_SRC_ATTR);
 
     const nestedAncestry = [...ancestry, src];

@@ -167,6 +167,27 @@ it("checks a mounted template as a scene when selected directly", async () => {
   );
 });
 
+it("checks the motion of a scene mounted only by a nested page", async () => {
+  mkdirSync(join(dir, "pages"));
+  mkdirSync(join(dir, "compositions"));
+  const scene = join(dir, "compositions/tall.html");
+  writeFileSync(
+    join(dir, "pages/portrait.html"),
+    '<div data-composition-id="portrait"><div data-composition-id="tall" data-composition-src="compositions/tall.html"></div></div>',
+  );
+  writeFileSync(
+    scene,
+    '<template><div data-composition-id="tall" data-width="180" data-height="320" data-duration="2"><div id="tallbox">Tall</div></div></template>',
+  );
+  const sidecar = join(dir, "compositions/tall.motion.json");
+  writeFileSync(sidecar, motionFor("#tallbox"));
+  const report = await runCheckPipeline(resolveCheckProject(scene), DEFAULT_CHECK_OPTIONS);
+  expect(report.lint.findings.map((f) => f.code)).not.toContain("composition_unmounted");
+  expect(report.motion.specPath).toBe(sidecar);
+  expect(report.motion.samples).toBeGreaterThan(0);
+  expect(findAmbiguousSelectors).toHaveBeenCalledWith(["#tallbox"]);
+});
+
 it("does not suggest deleting a scene used by the other page", async () => {
   mkdirSync(join(dir, "compositions"));
   for (const [page, scene] of [
