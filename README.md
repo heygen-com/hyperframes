@@ -14,6 +14,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License"></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22.19-brightgreen" alt="Node.js"></a>
   <a href="https://discord.gg/fzbdWyjphr"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://www.tensorblock.co/mcp/servers/hyperframes-heygen-com-guides-mcp-d19761b0"><img src="https://mcp-index.tensorblock.co/v1/servers/hyperframes-heygen-com-guides-mcp-d19761b0/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p align="center"><b>The open-source AI video editor: create, edit, remake.</b></p>
