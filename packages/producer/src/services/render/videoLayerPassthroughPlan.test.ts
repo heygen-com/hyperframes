@@ -6,7 +6,10 @@ const base: Style = {
   opacity: "1",
   transform: "none",
   filter: "none",
+  clip: "auto",
   clipPath: "none",
+  contain: "none",
+  contentVisibility: "visible",
   maskImage: "none",
   mixBlendMode: "normal",
   visibility: "visible",
@@ -70,13 +73,16 @@ function install(html: Fake, body: Fake, video: Fake, all: Fake[]) {
   g.window = {};
   g.Node = { DOCUMENT_POSITION_PRECEDING: 2 };
   g.getComputedStyle = (e: Fake) => ({ ...base, ...e.style });
+  const hits: Fake[] = [];
   g.document = {
     documentElement: html,
     body,
     getElementById: () => video,
+    elementsFromPoint: () => hits,
     querySelectorAll: () => all.filter((e) => e.hasAttribute("data-composition-id")),
   };
   body.querySelectorAll = () => all;
+  return hits;
 }
 
 function page(wrapperStyle: Style, subStyle?: Style) {
@@ -93,8 +99,8 @@ function page(wrapperStyle: Style, subStyle?: Style) {
   const video = new Fake("VIDEO", [], {}, undefined, wrapper);
   const all = [root, wrapper, video];
   if (subStyle) all.push(new Fake("DIV", ["data-composition-id"], subStyle, undefined, wrapper));
-  install(html, body, video, all);
-  return { video, wrapper };
+  const hits = install(html, body, video, all);
+  return { video, wrapper, body, hits };
 }
 
 describe("inspectVideoLayout", () => {
@@ -123,14 +129,34 @@ describe("inspectVideoLayout", () => {
     expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ reason: "object_fit" });
   });
 
-  it.each([
-    { width: 960, borderRadius: "0px" },
-    { width: 1920, borderRadius: "8px" },
-  ])("refuses a clipping wrapper (%j)", ({ width, borderRadius }) => {
-    const { video, wrapper } = page({ overflow: "hidden", borderRadius });
+  it.each<[number, Style]>([
+    [960, { overflow: "hidden" }],
+    [1920, { overflow: "hidden", borderRadius: "8px" }],
+    [960, { contain: "layout paint" }],
+    [960, { contain: "content" }],
+    [960, { contain: "strict" }],
+    [960, { contentVisibility: "auto" }],
+    [1920, { contentVisibility: "hidden" }],
+    [1920, { clip: "rect(0px, 960px, 1080px, 0px)" }],
+  ])("refuses a clipping wrapper (%dpx, %j)", (width, style) => {
+    const { video, wrapper } = page(style);
     video.style.objectFit = "contain";
     wrapper.rect.width = width;
     expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ reason: "clip_or_mask" });
+  });
+
+  it.each([
+    { height: 0, hit: true, expected: { fit: "contain" } },
+    { height: 0, hit: false, expected: { reason: "clip_or_mask" } },
+    { height: 1079, hit: true, expected: { reason: "clip_or_mask" } },
+  ])("checks whether the body clips the video (%j)", ({ height, hit, expected }) => {
+    const { body, video, hits } = page({});
+    body.style.overflow = "hidden";
+    body.rect.height = height;
+    video.style.objectFit = "contain";
+    hits.push(new Fake("DIV"));
+    if (hit) hits.push(video);
+    expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual(expected);
   });
 
   it("refuses a wrapper with its own background", () => {

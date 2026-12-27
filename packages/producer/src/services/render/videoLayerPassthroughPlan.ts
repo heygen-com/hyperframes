@@ -40,16 +40,32 @@ export function inspectVideoLayout(id: string, w: number, h: number, time: numbe
     const s = getComputedStyle(e);
     if (s.opacity !== "1") return { reason: "opacity" };
     if (s.transform !== "none" || s.filter !== "none") return { reason: "transform_or_filter" };
-    if (s.clipPath !== "none" || s.maskImage !== "none") return { reason: "clip_or_mask" };
-    if (e !== video && s.overflow !== "visible") {
+    if (
+      s.clip !== "auto" ||
+      s.clipPath !== "none" ||
+      s.maskImage !== "none" ||
+      s.contentVisibility === "hidden"
+    ) {
+      return { reason: "clip_or_mask" };
+    }
+    const clipsToBox =
+      s.overflow !== "visible" ||
+      s.contentVisibility === "auto" ||
+      /\b(paint|content|strict)\b/.test(s.contain);
+    if (e !== video && clipsToBox) {
       const box = e.getBoundingClientRect();
+      const escapesBody =
+        e === document.body &&
+        s.overflow === "hidden" &&
+        box.height === 0 &&
+        document.elementsFromPoint(w / 2, h / 2).includes(video);
       if (
         s.borderRadius !== "0px" ||
         s.borderWidth !== "0px" ||
         box.left > 0 ||
         box.top > 0 ||
         box.left + box.width < w ||
-        box.top + box.height < h
+        (box.top + box.height < h && !escapesBody)
       ) {
         return { reason: "clip_or_mask" };
       }
