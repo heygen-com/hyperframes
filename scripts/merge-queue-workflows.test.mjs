@@ -24,8 +24,21 @@ test("only the workflows that report required checks run on merge queue groups",
   ]);
 });
 
+const policy = (env = {}) => [env.GIT_HTTP_LOW_SPEED_LIMIT, env.GIT_HTTP_LOW_SPEED_TIME];
+
+function checkouts({ env, jobs }) {
+  return Object.entries(jobs).flatMap(([name, job]) =>
+    (job.steps ?? [])
+      .filter((step) => step.uses?.startsWith("actions/checkout@"))
+      .map((step) => ({
+        name,
+        own: !step.with?.repository,
+        effective: policy({ ...env, ...job.env, ...step.env }),
+      })),
+  );
+}
+
 test("a hung fetch cannot take a pull request out of the queue or stop a release", () => {
-  const policy = (env) => [env.GIT_HTTP_LOW_SPEED_LIMIT, env.GIT_HTTP_LOW_SPEED_TIME];
   const defaults = ["1", "30"];
   for (const file of [
     "ci.yml",
@@ -35,20 +48,17 @@ test("a hung fetch cannot take a pull request out of the queue or stop a release
     "regression.yml",
     "windows-render.yml",
   ]) {
-    const { env = {}, jobs } = parse(readFileSync(join(workflowsDir, file), "utf8"));
-    assert.deepEqual(policy(env), defaults, file);
+    const workflow = parse(readFileSync(join(workflowsDir, file), "utf8"));
+    assert.deepEqual(policy(workflow.env), defaults, file);
+    const steps = checkouts(workflow);
+    assert.ok(
+      steps.some((step) => step.own),
+      `${file} must check out this repository`,
+    );
 
     // A five-byte keepalive every five seconds can mask a stalled checkout at 1 B/s.
-    let checkouts = 0;
-    for (const [name, job] of Object.entries(jobs)) {
-      for (const step of job.steps ?? []) {
-        if (!step.uses?.startsWith("actions/checkout@")) continue;
-        const own = !step.with?.repository;
-        const effective = policy({ ...env, ...job.env, ...step.env });
-        assert.deepEqual(effective, own ? ["2", "30"] : defaults, `${file} ${name}`);
-        if (own) checkouts++;
-      }
+    for (const { name, own, effective } of steps) {
+      assert.deepEqual(effective, own ? ["2", "30"] : defaults, `${file} ${name}`);
     }
-    assert.ok(checkouts > 0, `${file} must check out this repository`);
   }
 });
