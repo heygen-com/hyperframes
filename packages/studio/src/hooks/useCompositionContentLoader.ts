@@ -49,7 +49,6 @@ export function useCompositionContentLoader({
         .then((data: { content?: string }) => {
           if (!isCurrent()) return;
           if (typeof data.content !== "string") throw new Error(`No content returned for ${comp}`);
-          // A save may already have replaced this exact loading placeholder.
           const loaded = { path: comp, content: data.content };
           setEditingFile((current) => (current === loading ? loaded : current));
         })
