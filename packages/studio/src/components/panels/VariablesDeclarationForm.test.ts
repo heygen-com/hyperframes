@@ -40,6 +40,18 @@ const objectDeclarations = [
   },
 ] satisfies CompositionVariable[];
 
+const aspect = {
+  id: "aspect",
+  type: "enum",
+  label: "Frame",
+  default: "fit",
+  options: [
+    { value: "fit", label: "Fit" },
+    { value: "16:9", label: "Wide" },
+    { value: "4:3", label: "Classic: TV" },
+  ],
+} satisfies CompositionVariable;
+
 describe("mergeDeclarationEdit", () => {
   it("preserves unmodeled keys on a same-type edit", () => {
     // The form owns id/label/type/default/description/min/max/step/options; every
@@ -196,6 +208,192 @@ describe("declarationFromDraft", () => {
       step: "0.5",
     });
     expect(decl).toEqual({ id: "n", label: "n", type: "number", default: 5, min: 0, step: 0.5 });
+  });
+
+  it.each(["fit", "16:9"])(
+    "keeps ratio options when renaming an enum with default %s",
+    async (value) => {
+      const original = { ...aspect, default: value };
+      const edited = declarationFromDraft({ ...draftFromDeclaration(original), label: "Aspect" });
+      if (typeof edited === "string") throw new Error(edited);
+
+      const persist = createMemoryAdapter();
+      const session = await openComposition("<html><body></body></html>", {
+        persist,
+        coalesceMs: 0,
+      });
+      try {
+        session.declareVariable(original);
+        session.updateVariableDeclaration(original.id, mergeDeclarationEdit(original, edited));
+        await session.flush();
+        const reopened = await openComposition(await persist.read("composition.html"));
+        try {
+          expect(reopened.getVariableDeclarations()).toEqual([{ ...original, label: "Aspect" }]);
+          expect(reopened.getVariableValue(original.id)).toBe(value);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
+  it("keeps the ratio values when editing a different option and the default", () => {
+    const draft = draftFromDeclaration(aspect);
+    expect(
+      declarationFromDraft({
+        ...draft,
+        defaultRaw: "4:3",
+        optionsRaw: draft.optionsRaw.replace("fit:Fit", "fill:Fill: crop"),
+      }),
+    ).toEqual({
+      ...aspect,
+      default: "4:3",
+      options: [{ value: "fill", label: "Fill: crop" }, ...aspect.options.slice(1)],
+    });
+  });
+
+  it("keeps a ratio when its option label changes and rejects a removed default", () => {
+    const draft = draftFromDeclaration({ ...aspect, default: "16:9" });
+    expect(
+      declarationFromDraft({
+        ...draft,
+        optionsRaw: draft.optionsRaw.replace("Wide", "Wide: HD"),
+      }),
+    ).toMatchObject({
+      options: [aspect.options[0], { value: "16:9", label: "Wide: HD" }, aspect.options[2]],
+    });
+    expect(
+      declarationFromDraft({
+        ...draft,
+        optionsRaw: draft.optionsRaw.replace(/^.*:Wide$/m, "square:Square"),
+      }),
+    ).toBe("Default must be one of the options.");
+  });
+
+  it("follows a renamed ratio option when another line is inserted before it", () => {
+    const draft = draftFromDeclaration(aspect);
+    const added = { value: "fill", label: "Fill" };
+    expect(
+      declarationFromDraft({
+        ...draft,
+        optionsRaw: "fill:Fill\n" + draft.optionsRaw.replace("Wide", "Wide: HD"),
+      }),
+    ).toEqual({
+      ...aspect,
+      options: [added, aspect.options[0], { value: "16:9", label: "Wide: HD" }, aspect.options[2]],
+    });
+  });
+
+  it("keeps two different options with the same unquoted text", () => {
+    const original = {
+      ...aspect,
+      options: [...aspect.options, { value: "16", label: "9:Wide" }],
+    };
+    expect(declarationFromDraft({ ...draftFromDeclaration(original), defaultRaw: "16" })).toEqual({
+      ...original,
+      default: "16",
+    });
+  });
+
+  it("matches edited labels to distinct values even when one value prefixes another", () => {
+    const original = {
+      ...aspect,
+      default: "16:9",
+      options: [
+        { value: "16", label: "Standard" },
+        { value: "16:9", label: "Wide" },
+      ],
+    };
+    const draft = draftFromDeclaration(original);
+    expect(
+      declarationFromDraft({
+        ...draft,
+        optionsRaw: draft.optionsRaw.replace("Standard", "Normal").replace("Wide", "HD"),
+      }),
+    ).toEqual({
+      ...original,
+      options: [
+        { value: "16", label: "Normal" },
+        { value: "16:9", label: "HD" },
+      ],
+    });
+  });
+
+  it.each(["", "fill:Fill\n"])(
+    "keeps lookalike options distinct after a rename with prefix %j",
+    (prefix) => {
+      const original = {
+        ...aspect,
+        default: "16",
+        options: [
+          { value: "16:9", label: "Wide" },
+          { value: "16", label: "9:Wide" },
+        ],
+      };
+      const draft = draftFromDeclaration(original);
+      expect(
+        declarationFromDraft({
+          ...draft,
+          optionsRaw: prefix + draft.optionsRaw.replace("Wide", "HD"),
+        }),
+      ).toEqual({
+        ...original,
+        options: [
+          ...(prefix ? [{ value: "fill", label: "Fill" }] : []),
+          { value: "16:9", label: "HD" },
+          original.options[1],
+        ],
+      });
+    },
+  );
+
+  it("keeps literal quotes in a value when another option changes", () => {
+    const original = {
+      ...aspect,
+      options: [
+        ...aspect.options,
+        { value: '"4:3"', label: 'Classic: "TV"' },
+        { value: '"16', label: '9":Wide' },
+      ],
+    };
+    const draft = draftFromDeclaration(original);
+    expect(
+      declarationFromDraft({ ...draft, optionsRaw: draft.optionsRaw.replace("Fit", "Fill") }),
+    ).toEqual({
+      ...original,
+      options: [{ value: "fit", label: "Fill" }, ...original.options.slice(1)],
+    });
+  });
+
+  it("can edit a legacy list of string options without changing its shape", async () => {
+    const original = { ...aspect, options: ["fit", "16:9"] };
+    const session = await openComposition(
+      `<html data-composition-variables='${JSON.stringify([original])}'><body></body></html>`,
+    );
+    try {
+      const [decl] = session.getVariableDeclarations();
+      expect(decl).toEqual(original);
+      const draft = draftFromDeclaration(decl!);
+      expect(declarationFromDraft({ ...draft, label: "Aspect" })).toEqual({
+        ...original,
+        label: "Aspect",
+      });
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("keeps the quotes in a plain value typed into a new declaration", () => {
+    expect(
+      declarationFromDraft({
+        ...EMPTY_DRAFT,
+        type: "enum",
+        id: "shape",
+        optionsRaw: '"fit":Fit',
+      }),
+    ).toMatchObject({ default: '"fit"', options: [{ value: '"fit"', label: "Fit" }] });
   });
 
   it("rejects an enum with no options and an off-list default", () => {

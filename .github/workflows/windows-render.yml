@@ -542,23 +542,27 @@ jobs:
             process_tests: true
           - lane: cli-1
             packages: --filter @hyperframes/cli
-            test_shard: 1/5
+            test_shard: 1/6
             process_tests: true
           - lane: cli-2
             packages: --filter @hyperframes/cli
-            test_shard: 2/5
+            test_shard: 2/6
             process_tests: true
           - lane: cli-3
             packages: --filter @hyperframes/cli
-            test_shard: 3/5
+            test_shard: 3/6
             process_tests: true
           - lane: cli-4
             packages: --filter @hyperframes/cli
-            test_shard: 4/5
+            test_shard: 4/6
             process_tests: true
           - lane: cli-5
             packages: --filter @hyperframes/cli
-            test_shard: 5/5
+            test_shard: 5/6
+            process_tests: true
+          - lane: cli-6
+            packages: --filter @hyperframes/cli
+            test_shard: 6/6
             process_tests: true
 
     steps:

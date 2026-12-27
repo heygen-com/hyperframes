@@ -8,6 +8,7 @@ import {
   fontFaceBlockMatches,
   maskImageUrlMatches,
   styleBlockMatches,
+  styleAssetUrlMatches,
   cssUrlMatches,
   hasBackgroundImageDeclaration,
   importRuleMatches,
@@ -190,7 +191,67 @@ describe("CSS url scans", () => {
     },
   );
 
-  it("find quoted urls with parentheses, the other quote, spaces, escapes and an empty url( )", () => {
+  it("keeps parentheses and the other quote inside a quoted URL", () => {
+    const css = `url( "hero (1).png" ), url('say "hi"'), url("don't.png"), url(next.png)`;
+    expect([...styleAssetUrlMatches(css)].map((match) => match.parts)).toEqual([
+      [`url( "hero (1).png" )`, '"', "hero (1).png"],
+      [`url('say "hi"')`, "'", 'say "hi"'],
+      [`url("don't.png")`, '"', "don't.png"],
+      ["url(next.png)", "", "next.png"],
+    ]);
+  });
+
+  it("picks the scene's picture when its quoted filename also exists at the root", () => {
+    const assets = new Set(["hero (1).png", "scenes/hero (1).png", "logo (2).png"]);
+    const css = `background: url("hero (1).png?v=2#crop"), url('logo (2).png')`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html", (file) => assets.has(file))).toBe(
+      `background: url("scenes/hero%20%281%29.png?v=2#crop"), url('logo (2).png')`,
+    );
+  });
+
+  it("keeps CSS escapes in quoted filenames from becoming directory separators", () => {
+    const css = String.raw`url("../hero\ (1).png"), url('../a (2) \').png')`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(
+      `url("hero%20%281%29.png"), url('a%20%282%29%20%27%29.png')`,
+    );
+  });
+
+  it("leaves a disabled import in its comment when rebasing a scene", () => {
+    const disabled = '/* @import url("dark (1).css"); */';
+    const css = `${disabled} .a{background:url("card (2).png")}`;
+    const rebased = rewriteCssAssetUrls(css, "scenes/card.html", () => true);
+    expect(rebased).toBe(`${disabled} .a{background:url("scenes/card%20%282%29.png")}`);
+    expect([...cssImportMatches(rebased)]).toEqual([]);
+  });
+
+  it("recovers the next background after a broken quoted line", () => {
+    const css = `url("../oops)\n.a{background:url('../ok.png')} .b{background:url(").png")}`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(css.replace("../ok", "ok"));
+  });
+
+  it("keeps scanning after an escaped quote in a selector or unquoted URL", () => {
+    for (const prefix of [
+      String.raw`.don\'t{background:`,
+      String.raw`a{background:url(a\'b.png),`,
+    ]) {
+      const css = `${prefix}url(../ok.png)}`;
+      expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(`${prefix}url(ok.png)}`);
+    }
+  });
+
+  it("counts the emitted path and keeps an escaped quote inside a query", () => {
+    const css = String.raw`content:'url("../note (1).png")'; background:url("../a (1).png?q=\"x")`;
+    let growth = 0;
+    const result = rewriteCssAssetUrls(css, "scenes/card.html", undefined, (bytes) => {
+      growth += bytes;
+    });
+    expect(result).toBe(
+      String.raw`content:'url("../note (1).png")'; background:url("a%20%281%29.png?q=\000022x")`,
+    );
+    expect(growth).toBe(result.length - css.length);
+  });
+
+  it("finds the same URL groups as the reference patterns for spaces and escapes", () => {
     const css = `a{b:url( "x (1).png" )} c{d:url('say "hi"')} e{f:url(\\(g\\))} h{i:url(  )}`;
     for (const [scan, pattern] of SCANS.slice(0, 2)) {
       expect([...scan(css)].map((m) => m.parts)).toEqual(
@@ -242,6 +303,10 @@ describe("CSS url scans", () => {
   ];
   const readers = [
     ...SCANS.map(([scan]) => ({ name: scan.name, read: (page: string) => Array.from(scan(page)) })),
+    {
+      name: styleAssetUrlMatches.name,
+      read: (page: string) => Array.from(styleAssetUrlMatches(page)),
+    },
     { name: hasBackgroundImageDeclaration.name, read: hasBackgroundImageDeclaration },
   ];
   for (const { name, read } of readers) {

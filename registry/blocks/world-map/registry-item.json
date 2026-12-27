@@ -5,6 +5,7 @@
   "title": "World Map",
   "description": "Animated world choropleth with country-by-country reveal, tooltip labels, and rotating globe inset — D3 Natural Earth projection",
   "tags": ["data", "map", "geography", "world", "choropleth"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080
