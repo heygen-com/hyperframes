@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { HfAutomation } from "@hyperframes/core/audio-automation";
+import { parseAutomation, type HfAutomation } from "@hyperframes/core/audio-automation";
 import {
   automationAttrValue,
   withLane,
@@ -53,6 +53,33 @@ describe("withLane", () => {
 // A panel control has no drag gesture of its own, so a commit has to land on
 // the same point the timeline envelope's double-click would have produced.
 describe("withPointAt", () => {
+  it("keeps the next speed point and its curve when saving a nearby speed", () => {
+    const next = Object.freeze({ t: 1.028, v: 0.5, curve: 0.6 });
+    const end = Object.freeze({ t: 2, v: 1 });
+    const automation: HfAutomation = {
+      version: 1,
+      lanes: [{ target: "rate", points: [{ t: 1, v: 1 }, next, end] }],
+    };
+
+    const edited = withPointAt(automation, "rate", 1.01, 2);
+    const saved = parseAutomation(automationAttrValue(edited));
+    expect(saved.lanes[0]?.points).toEqual([{ t: 1.01, v: 2 }, next, end]);
+  });
+
+  it("changes the nearer later point without straightening either segment", () => {
+    const first = Object.freeze({ t: 1, v: 1, curve: -0.3 });
+    const second = Object.freeze({ t: 1.028, v: 0.5, viaX: 0.4, viaY: 0.6 });
+    const end = Object.freeze({ t: 2, v: 1 });
+    const automation: HfAutomation = {
+      version: 1,
+      lanes: [{ target: "rate", points: [first, second, end] }],
+    };
+
+    const edited = withPointAt(automation, "rate", 1.018, 2);
+    expect(edited.lanes[0]?.points).toEqual([first, { ...second, t: 1.018, v: 2 }, end]);
+    expect(automation.lanes[0]?.points[1]?.t).toBe(1.028);
+  });
+
   it("adds a point to an existing lane, keeping the others", () => {
     const next = withPointAt(carved(), "volume", 5, 0.3);
     const volume = next.lanes.find((l) => l.target === "volume");
