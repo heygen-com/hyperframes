@@ -626,7 +626,6 @@ export async function runBrowserCheck(
     let finished: ReturnType<typeof finishPage> | undefined;
     const replay = replaySampler(page, server.url, held, launchSettleStart);
     driver.restoredFrame = async (time) => {
-      // Loading the project twice at once can exhaust memory when checking a long hold over video.
       await (finished ??= finishPage(true));
       return replay(time);
     };
