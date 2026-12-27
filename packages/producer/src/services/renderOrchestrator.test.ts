@@ -23,6 +23,7 @@ import {
   classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
+  DrawElementVerificationError,
   executeParallelCapture,
   mergeWorkerFrames,
   ownerFilesOf,
@@ -205,17 +206,20 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
-  it("propagates an untrusted drawElement frame even if all disk frames exist", async () => {
+  it.each([
+    new DrawElementCaptureError(0, "No cached paint record"),
+    new DrawElementVerificationError("drawElement self-verify failed", {
+      kind: "psnr",
+      frameIndex: 0,
+    }),
+  ])("propagates %s without merging untrusted disk frames", async (cause) => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-de-untrusted-"));
     const framesDir = join(workDir, "frames");
     mkdirSync(framesDir);
-    const error = new Error("capture stage failed", {
-      cause: new DrawElementCaptureError(0, "No cached paint record"),
-    });
+    const error = new Error("capture stage failed", { cause });
+    writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
     vi.mocked(executeParallelCapture).mockRejectedValueOnce(error);
-    vi.mocked(mergeWorkerFrames).mockImplementationOnce(async () => {
-      writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
-    });
+    vi.mocked(mergeWorkerFrames).mockRejectedValueOnce(new Error("move failed"));
     try {
       await expect(
         executeDiskCaptureWithAdaptiveRetry({
@@ -234,6 +238,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         }),
       ).rejects.toBe(error);
       expect(executeParallelCapture).toHaveBeenCalledTimes(1);
+      expect(mergeWorkerFrames).not.toHaveBeenCalled();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

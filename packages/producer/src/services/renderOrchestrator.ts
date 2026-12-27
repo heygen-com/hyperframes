@@ -267,7 +267,12 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import {
+  CaptureStageError,
+  failureAfterStall,
+  getCaptureStageBrowserConsole,
+  hasUntrustedFrames,
+} from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -1590,6 +1595,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         const recorded = new Set<string>();
         const moves: Promise<boolean>[] = [];
         let capturing = true;
+        let mergeable = true;
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1635,6 +1641,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
           options.observedModes?.addPool(workerResults);
         } catch (error) {
+          mergeable = !hasUntrustedFrames(error);
           options.observedModes?.addPool(error);
           throw error;
         } finally {
@@ -1647,7 +1654,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
-          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
+          if (mergeable) {
+            await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
+          }
         }
       }
 
@@ -1681,12 +1690,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       missingRanges = remaining;
       attempt++;
     } catch (caught) {
-      // A stalled attempt fails like the per-call protocol timeout it stands in for, unless the composition caused it.
       const error =
-        attemptSignal?.aborted &&
-        !options.abortSignal?.aborted &&
-        classifyCaptureFailure(caught).kind !== "authoring"
-          ? attemptSignal.reason
+        attemptSignal?.aborted && !options.abortSignal?.aborted
+          ? failureAfterStall(caught, attemptSignal.reason)
           : caught;
       const failure = classifyCaptureFailure(error, { signal: options.abortSignal });
       // A cancelled render tears the browser down, which surfaces as a
@@ -1708,9 +1714,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       // CaptureFailure → worker CaptureFailure → DrawElementVerificationError
       // cause chain. Missing canvas/paint records also require this fresh-page
       // recovery; their completed prefix must not make the attempt look valid.
-      if (isDrawElementVerificationError(error) || isDrawElementCaptureError(error)) {
-        throw error;
-      }
+      if (hasUntrustedFrames(error)) throw error;
       const remaining = findMissingFrameRanges(
         options.totalFrames,
         options.framesDir,
@@ -6395,7 +6399,7 @@ async function executeRenderPipeline(input: {
           // Same recovery contract as the streaming drain: re-render on the
           // screenshot baseline. Anything else keeps its existing semantics.
           if (
-            (!isDrawElementVerificationError(err) && !isDrawElementCaptureError(err)) ||
+            !hasUntrustedFrames(err) ||
             err instanceof RenderCancelledError ||
             executionSignal.aborted === true
           ) {

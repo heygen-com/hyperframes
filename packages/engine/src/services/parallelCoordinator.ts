@@ -22,6 +22,7 @@ import {
   getCapturePerfSummary,
   seekDeVerifyTruth,
   DrawElementVerificationError,
+  isDrawElementVerificationError,
   type CaptureSession,
   type CaptureOptions,
   type CapturePerfSummary,
@@ -993,9 +994,15 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const verdict = signal?.aborted
-      ? await stalledSessionFailure(session, error, signal.reason)
-      : sessionFailure(session, error);
+    const diskDamage =
+      !onFrameBuffer &&
+      session?.captureMode === "drawelement" &&
+      isDrawElementVerificationError(error);
+    const verdict = diskDamage
+      ? error
+      : signal?.aborted
+        ? await stalledSessionFailure(session, error, signal.reason)
+        : sessionFailure(session, error);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
@@ -1127,8 +1134,8 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
  * first pool-fatal failure reaches `hooks.onWorkerFailure` with the ORIGINAL
  * `CaptureFailure` before the peers are aborted, and a hook that throws cannot
  * skip that abort (the pool still rejects with its own classified failure,
- * not the hook's error). Later failures are ignored: the first one owns the
- * abort reason. `onFailure` runs synchronously at the tail of a worker's
+ * not the hook's error). Only the first failure owns the abort reason.
+ * Disk comparison failures also reach screenshot recovery. `onFailure` runs synchronously at the tail of a worker's
  * catch, before that worker's promise settles, so the hook always precedes
  * the pool's rejection. Exported for tests.
  */
@@ -1139,11 +1146,21 @@ export function createPoolFailureHandler(args: {
 }): {
   onFailure: (failure: CaptureFailure) => void;
   firstFatalFailure: () => CaptureFailure | undefined;
+  rejectionCause: (fallback: CaptureFailure | undefined) => CaptureFailure | undefined;
 } {
   let firstFatalFailure: CaptureFailure | undefined;
+  let diskVerification: CaptureFailure | undefined;
   return {
     firstFatalFailure: () => firstFatalFailure,
+    rejectionCause: (fallback) => diskVerification ?? fallback,
     onFailure: (failure) => {
+      if (
+        !args.streaming &&
+        failure.kind === "verification" &&
+        isDrawElementVerificationError(failure)
+      ) {
+        diskVerification ??= failure;
+      }
       if (firstFatalFailure || !isPoolFatalWorkerFailure(failure, args.streaming)) return;
       firstFatalFailure = failure;
       try {
@@ -1492,7 +1509,7 @@ export async function executeParallelCapture(
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
-      cause: representative,
+      cause: failureHandler.rejectionCause(representative),
       pageBusy:
         !poolReason &&
         causes.length > 0 &&
