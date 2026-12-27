@@ -937,20 +937,21 @@ describe("openProjectHistory", () => {
     },
   );
 
-  it("refuses the working folder as a checkout written as an empty path, and writes nothing there", async () => {
+  it("refuses the working folder as a checkout written as an empty path, and writes nothing there", async ({
+    signal,
+  }) => {
     const { history, write } = await project({ "index.html": "v1" });
     const entry = await change(history, you, "Second", () => write("index.html", "v2"));
+    signal.throwIfAborted();
     const cwd = resolve(tempDir("hf-history-cwd-"));
     writeFileSync(join(cwd, "existing.html"), "keep");
     const previous = process.cwd();
-    try {
-      process.chdir(cwd);
-      await expect(history.checkout(entry.id, "before", "")).rejects.toThrow("empty folder only");
-      expect(readdirSync(cwd)).toEqual(["existing.html"]);
-      expect(inside(cwd, "existing.html")).toBe("keep");
-    } finally {
-      process.chdir(previous);
-    }
+    // Restore before tempDir removes the folder, even when Vitest times out a pending checkout.
+    cleanup.push(() => process.chdir(previous));
+    process.chdir(cwd);
+    await expect(history.checkout(entry.id, "before", "")).rejects.toThrow("empty folder only");
+    expect(readdirSync(cwd)).toEqual(["existing.html"]);
+    expect(inside(cwd, "existing.html")).toBe("keep");
   });
 
   // Windows needs a privilege to create symlinks.
