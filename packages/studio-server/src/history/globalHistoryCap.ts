@@ -194,6 +194,7 @@ async function trimOneHistory(
       : log.baseline;
     return await foldUntilWithinCap(
       home,
+      cutoff,
       log,
       current,
       stored,
@@ -220,6 +221,7 @@ async function persistFoldAndUnlink(
 
 async function foldUntilWithinCap(
   home: string,
+  cutoff: number,
   log: HistoryLog,
   current: Map<string, string>,
   stored: Map<string, StoredFile[]>,
@@ -240,6 +242,7 @@ async function foldUntilWithinCap(
     toDelete.push(...step.paths);
   }
   if (freedBytes === 0 && foldedEntries === 0) return null;
+  if ((await lastUsedOffThread(home)) > cutoff) return null;
   if (!dryRun) await persistFoldAndUnlink(home, log, foldedEntries, toDelete);
   for (const [key, count] of nextRefs) inodeRefs.set(key, count);
   return { freedBytes, foldedEntries };

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   truncateSync,
   utimesSync,
   writeFileSync,
@@ -19,6 +20,7 @@ import {
   pruneHistoryToGlobalCap,
 } from "./globalHistoryCap.js";
 import { readId } from "./historyId.js";
+import * as historyLog from "./historyLog.js";
 import {
   manifestAt,
   readLog,
@@ -313,6 +315,44 @@ describe("pruneHistoryToGlobalCap", () => {
       expect(result.totalAfter).toBeLessThanOrEqual(result.capBytes);
     },
   );
+
+  it("keeps all Undo steps when a window opens during the history scan", async () => {
+    const historyRoot = tempDir("hf-global-cap-scan-");
+    const now = Date.now();
+    const seed = (name: string, days: number) =>
+      seedVersionedProject(historyRoot, { name, now, ageMs: days * DAY_MS, oldStepBytes: MiB });
+    const reopened = await seed("reopened", 3);
+    const stale = await seed("stale", 2);
+
+    let opening: ReturnType<typeof openProjectHistory> | undefined;
+    const read = historyLog.readLog;
+    const reading = vi.spyOn(historyLog, "readLog").mockImplementationOnce(async (...args) => {
+      expect(args[0]).toBe(join(reopened.home, "log.jsonl"));
+      opening = openProjectHistory({
+        projectDir: reopened.projectDir,
+        historyRoot,
+        pruneGoneProjectsBudgetMs: 0,
+      });
+      await vi.waitFor(() =>
+        expect(statSync(join(reopened.home, "project.json")).mtimeMs).toBeGreaterThan(now - DAY_MS),
+      );
+      return read(...args);
+    });
+    onTestFinished(() => reading.mockRestore());
+
+    onTestFinished(async () => (await opening)?.close());
+    const result = await pruneHistoryToGlobalCap(historyRoot, {
+      now,
+      capBytes: 3 * MiB,
+      onError(error) {
+        throw error;
+      },
+    });
+    const opened = await opening;
+    expect(opened?.list()).toHaveLength(4);
+    expect(result.trimmed.map(({ id }) => id)).toEqual([stale.id]);
+    expect(result.totalAfter).toBeLessThanOrEqual(result.capBytes);
+  });
 
   it("skips a history whose owner.pid is held", async () => {
     const historyRoot = tempDir("hf-global-cap-locked-");
