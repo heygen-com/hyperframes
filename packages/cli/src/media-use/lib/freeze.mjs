@@ -1,6 +1,7 @@
 import { fetchMedia, isPublicMediaUrl, readCappedBody } from "./media-fetch.mjs";
 import { sanitizeSvg } from "./svg-sanitize.mjs";
-import { writeFileSync, copyFileSync, mkdirSync, readFileSync, constants } from "node:fs";
+import { writeNewFile } from "./manifest.mjs";
+import { copyFileSync, mkdirSync, readFileSync, constants } from "node:fs";
 import { dirname } from "node:path";
 
 // ponytail: bound the download so a hostile/runaway URL can't fill the disk.
@@ -16,9 +17,8 @@ const isSvgPath = (destPath) => /\.svg$/i.test(destPath);
 function writeFrozen(destPath, buffer, write) {
   mkdirSync(dirname(destPath), { recursive: true });
   const bytes = isSvgPath(destPath) ? Buffer.from(sanitizeSvg(buffer.toString("utf8"))) : buffer;
-  // "wx": a new file only, so a link planted at the name fails the write instead of being followed.
   if (write) write(bytes);
-  else writeFileSync(destPath, bytes, { flag: "wx" });
+  else writeNewFile(destPath, bytes);
   return bytes.byteLength;
 }
 

@@ -290,7 +290,10 @@ function nextFreeId(projectDir, type, ext) {
 
 function reservedFile(projectDir, type, ext) {
   const allocation = allocateId(projectDir, type, ext);
-  const fullPath = join(projectDir, allocation.localPath);
+  return { ...allocation, ...exclusiveFile(join(projectDir, allocation.localPath)) };
+}
+
+function exclusiveFile(fullPath) {
   let created;
   function write(bytes) {
     const fd = openSync(fullPath, "wx");
@@ -319,7 +322,17 @@ function reservedFile(projectDir, type, ext) {
       return current.size === created.size && current.mtimeNs === created.mtimeNs;
     });
   }
-  return { ...allocation, fullPath, write, removePartial };
+  return { fullPath, write, removePartial };
+}
+
+export function writeNewFile(fullPath, bytes) {
+  const file = exclusiveFile(fullPath);
+  try {
+    file.write(bytes);
+  } catch (error) {
+    rollbackPartial(file, error);
+    throw error;
+  }
 }
 
 // A leftover marker or staging folder must not send a finished download
@@ -332,17 +345,23 @@ export function discardReservationTemp(path, options) {
   }
 }
 
-function releaseReservation({ removePartial, localPath, markerPath }, result, writeError) {
+function rollbackPartial({ removePartial, localPath, fullPath }, writeError) {
   try {
-    if (result == null) removePartial();
+    removePartial();
   } catch (cause) {
     const reason = writeError == null ? "no file was produced" : (writeError.message ?? writeError);
     throw new Error(
-      `Could not save ${localPath} (${reason}). Could not remove the partial file (${cause.message}).`,
+      `Could not save ${localPath ?? fullPath} (${reason}). Could not remove the partial file (${cause.message}).`,
       { cause },
     );
+  }
+}
+
+function releaseReservation(reservation, result, writeError) {
+  try {
+    if (result == null) rollbackPartial(reservation, writeError);
   } finally {
-    discardReservationTemp(markerPath);
+    discardReservationTemp(reservation.markerPath);
   }
 }
 

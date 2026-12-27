@@ -6,6 +6,7 @@ export interface Reservation {
   write(bytes: string | Uint8Array): void;
 }
 
+export function writeNewFile(fullPath: string, bytes: string | Uint8Array): void;
 export function typeDirPath(projectDir: string, type: string): string;
 export function allocateId(
   projectDir: string,
