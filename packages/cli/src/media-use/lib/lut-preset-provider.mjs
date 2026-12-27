@@ -1,6 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { withReservedFile, withReservedFileSync, writeTempBeside } from "./manifest.mjs";
+import {
+  discardReservationTemp,
+  withReservedFile,
+  withReservedFileSync,
+  writeTempBeside,
+} from "./manifest.mjs";
 import { freezeUrl } from "./freeze.mjs";
 import { tokenOverlap } from "./match.mjs";
 import { buildCube } from "./cube-build.mjs";
@@ -231,7 +236,7 @@ export async function freezeLibraryLut(match, { projectDir, type, localOnly = fa
             renameSync(tmpPath, fullPath);
             return libraryRecord(match, { id, localPath, fullPath, via: "url" });
           } finally {
-            rmSync(tmpDir, { recursive: true, force: true });
+            discardReservationTemp(tmpDir, { recursive: true, force: true });
           }
         },
       );
@@ -260,8 +265,9 @@ export async function freezeLibraryLut(match, { projectDir, type, localOnly = fa
           fullPath,
           via: match.url ? "params-fallback" : "params",
         });
-      } finally {
-        if (tmpPath) rmSync(tmpPath, { force: true });
+      } catch (error) {
+        if (tmpPath) discardReservationTemp(tmpPath);
+        throw error;
       }
     });
   }

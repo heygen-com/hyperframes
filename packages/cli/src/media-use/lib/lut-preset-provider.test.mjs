@@ -1,4 +1,6 @@
 import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
   mkdtempSync,
   rmSync,
@@ -208,3 +210,41 @@ test("failed URL library freeze releases its reservation", async () => {
     rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+for (const busy of ["marker", "staging directory"]) {
+  test(`a busy ${busy} cannot replace the downloaded LUT with a generated one`, async (t) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "mu-lut-busy-"));
+    const remove = fs.rmSync;
+    const finalPath = join(projectDir, ".media/luts/grade_001.cube");
+    let attempts = 0;
+    t.mock.method(fs, "rmSync", (path, options) => {
+      const target =
+        busy === "marker" ? path.startsWith(finalPath + ".hf") : path.includes(".lut-download-");
+      if (target && existsSync(finalPath)) {
+        attempts++;
+        throw Object.assign(new Error("file busy"), { code: "EBUSY" });
+      }
+      return remove(path, options);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      remove(projectDir, { recursive: true, force: true });
+    });
+
+    const match = matchColorLook("teal orange blockbuster");
+    assert.ok(match.url && match.params);
+    const body = Buffer.from(buildCube({ contrast: 0.1 }));
+    t.mock.method(globalThis, "fetch", async () => ({
+      ok: true,
+      headers: { get: () => String(body.length) },
+      body: [body],
+    }));
+    const frozen = await freezeLibraryLut(match, { projectDir, type: "grade" });
+    assert.equal(frozen.metadata.provenance.via, "url");
+    assert.equal(frozen.fullPath, finalPath);
+    assert.deepEqual(readFileSync(finalPath), body);
+    assert.equal(attempts, 2);
+  });
+}

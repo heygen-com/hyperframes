@@ -13,6 +13,7 @@ import {
   constants,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { debuglog } from "node:util";
 import { basename, join } from "node:path";
 import { ownFolder, replaceFile, sleepMs, writeTempBeside } from "./link-safe-write.mjs";
 
@@ -284,20 +285,28 @@ function reservedFile(projectDir, type, ext) {
   return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
 }
 
-function removeReservedPath(path) {
+function removeReservedPath(path, options = { force: true }) {
   try {
-    rmSync(path, { force: true });
+    rmSync(path, options);
   } catch (error) {
     if (error.code !== "EBUSY") throw error;
-    rmSync(path, { force: true });
+    rmSync(path, options);
   }
 }
 
-// If the marker is busy after a successful write, retry its removal alone.
-// Only a failed or empty write can leave a partial file to discard.
+// A leftover marker or staging folder must not send a finished download
+// through provider fallback. The finished file already holds its own id.
+export function discardReservationTemp(path, options) {
+  try {
+    removeReservedPath(path, options);
+  } catch (error) {
+    debuglog("media-use")(error);
+  }
+}
+
 function releaseReservation({ fullPath, markerPath }, result) {
   if (result == null) removeReservedPath(fullPath);
-  removeReservedPath(markerPath);
+  discardReservationTemp(markerPath);
 }
 
 export function withReservedFileSync(projectDir, type, ext, populate) {

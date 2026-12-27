@@ -83,15 +83,13 @@ for (const [name, reserve] of [
 
     test("keeps the file when the marker stays busy after the retry", async (t) => {
       const state = projectWithBusyFile(t, "markerPath", Infinity);
-      await assert.rejects(
-        async () =>
-          reserve(state.project, (file) => {
-            Object.assign(state, file);
-            fs.writeFileSync(file.fullPath, "complete");
-            return file;
-          }),
-        { code: "EBUSY" },
-      );
+      const saved = await reserve(state.project, (file) => {
+        Object.assign(state, file);
+        fs.writeFileSync(file.fullPath, "complete");
+        return file;
+      });
+      assert.equal(saved.fullPath, state.fullPath);
+      assert.equal(state.removals, 0);
       assert.equal(state.attempts, 2);
       assert.equal(fs.readFileSync(state.fullPath, "utf8"), "complete");
     });
