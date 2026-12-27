@@ -25,14 +25,18 @@ vi.mock("../auth/client.js", () => ({
   },
 }));
 vi.mock("../auth/oauth.js", () => ({
-  startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
+  startAuthorizationCodeFlow: async (opts: {
+    workspaceHint?: string;
+    signal: AbortSignal;
+    beforePersist: () => void;
+  }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
-    if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own" } };
+    opts.signal.throwIfAborted();
+    opts.beforePersist();
+    signIn.stored.push({ access_token: "own" });
   },
-  persistFreshOAuth: async (tokens: unknown) => void signIn.stored.push(tokens),
 }));
 const returnRefused = vi.hoisted(() => vi.fn());
 vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: returnRefused }));

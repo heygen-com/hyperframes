@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, writeStore } from "../../auth/store.js";
+import { deleteStore, readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { heygenUserId } from "../../auth/telemetryIdentity.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
@@ -19,6 +19,7 @@ const ALICE_USER_ID = "2bd806c9-7f0e-50af-9a1f-c3328fa763a9";
 const verifyState = vi.hoisted(
   () =>
     ({ reject: false, detail: "invalid token", user: { email: "alice@example.com" } }) as {
+      duringVerification?: () => Promise<void>;
       reject: boolean;
       detail: string;
       user: Record<string, unknown>;
@@ -95,6 +96,7 @@ vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
     async getCurrentUser(credential: { access_token?: string }): Promise<Record<string, unknown>> {
+      await verifyState.duringVerification?.();
       if (verifyState.reject) {
         const { ErrUnauthenticated: rej } = await import("../../auth/errors.js");
         throw rej(verifyState.detail);
@@ -170,6 +172,7 @@ describe("auth login", () => {
   });
 
   afterEach(async () => {
+    delete verifyState.duringVerification;
     vi.restoreAllMocks();
     await envFixture.restore();
     for (const [key, value] of Object.entries(runtimeEnv)) {
@@ -212,6 +215,52 @@ describe("auth login", () => {
     const { credentials } = await readStore();
     expect(credentials.api_key).toBe("hg_previous_good");
   });
+
+  it("leaves the store empty when logout wins during key verification", async () => {
+    await writeStore({ oauth: { access_token: "previous" } });
+    verifyState.duringVerification = async () => {
+      await deleteStore();
+      throw new Error("offline");
+    };
+    await expect(runLogin("hg_new_good_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect((await readStore()).source).toBe("absent");
+  });
+
+  it("preserves a newer profile after an offline retry with the same key", async () => {
+    const key = { api_key: "hg_previous_good" };
+    await writeStore(key);
+    verifyState.duringVerification = async () => {
+      await writeStore({ ...key, user: { username: "verified" } });
+      throw new Error("offline");
+    };
+    await expect(runLogin(key.api_key)).rejects.toThrow("offline");
+    expect((await readStore()).credentials.user?.username).toBe("verified");
+  });
+
+  it("keeps a newer login when an earlier key is rejected", async () => {
+    verifyState.reject = true;
+    verifyState.duringVerification = () => writeStore({ api_key: "hg_newer_key" });
+    await expect(runLogin("hg_badnewkey")).rejects.toThrow(CliRuntimeError);
+    expect((await readStore()).credentials.api_key).toBe("hg_newer_key");
+  });
+
+  it.each([true, false])(
+    "keeps the OAuth profile during key verification (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ oauth: { access_token: "session" }, user: { username: "newer" } });
+        if (offline) throw new Error("offline");
+      };
+      const login = runLogin("hg_new_good_key");
+      if (offline) await expect(login).rejects.toThrow("offline");
+      else await login;
+      expect((await readStore()).credentials).toMatchObject({
+        api_key: "hg_new_good_key",
+        oauth: { access_token: "session" },
+        user: { username: "newer" },
+      });
+    },
+  );
 
   it("persists the key on a successful login", async () => {
     verifyState.reject = false;
@@ -501,6 +550,7 @@ describe("auth login", () => {
     expect(deviceAuth.persist).toHaveBeenCalledWith(
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
+      expect.any(Object),
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith(

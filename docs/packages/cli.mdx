@@ -3480,6 +3480,8 @@ it is pseudonymous until you sign in. Nothing calls it by hand.
 Sign into your HeyGen account through the dedicated HyperFrames OAuth client.
 Credentials live in `~/.hyperframes/credentials` (mode `0600`), independently
 of the `heygen` CLI. A previous shared login requires a fresh HyperFrames sign-in.
+Concurrent HyperFrames commands take turns updating this file. Signing out
+leaves a later sign-in in place even if the old session takes time to end.
 
 First match wins:
 
@@ -3561,9 +3563,13 @@ hyperframes auth refresh
 
 Removes the stored credential, with a confirmation on a TTY.
 
+When you sign out with `--keep-api-key`, the CLI keeps the API key and clears the
+signed-out account’s saved name and email. If only an API key is stored, its
+profile stays unchanged.
+
 ```bash
 hyperframes auth logout
-hyperframes auth logout --keep-api-key   # clear only the OAuth session
+hyperframes auth logout --keep-api-key   # keep the saved API key
 hyperframes auth logout --yes            # no prompt
 ```
 

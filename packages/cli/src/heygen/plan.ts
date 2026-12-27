@@ -1,7 +1,7 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
 import { AuthClient } from "../auth/client.js";
-import { persistFreshOAuth, startAuthorizationCodeFlow } from "../auth/oauth.js";
+import { startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
@@ -100,15 +100,12 @@ export async function signInToOwnSpace(
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
-  const { tokens } = await startAuthorizationCodeFlow({
+  await startAuthorizationCodeFlow({
     workspaceHint: username,
     timeoutMs,
     signal: stop,
-    persist: false,
+    beforePersist: switching,
   });
-  stop.throwIfAborted();
-  switching();
-  await persistFreshOAuth(tokens);
   return (await signedInSpace()) === username;
 }
 

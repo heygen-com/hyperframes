@@ -11,7 +11,8 @@
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
-import { ErrInvalidStore } from "./errors.js";
+import { withStoreLock } from "./storeLock.js";
+import { ErrInvalidStore, isAuthError } from "./errors.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -86,6 +87,14 @@ export interface ReadResult {
 }
 
 export async function readStore(path = credentialPath()): Promise<ReadResult> {
+  return readRecord(path, false);
+}
+
+export async function readBeforeSignIn(): Promise<Credentials> {
+  return (await readRecord(credentialPath(), true)).credentials;
+}
+
+async function readRecord(path: string, replaceInvalid: boolean): Promise<ReadResult> {
   let raw: string;
   try {
     raw = await fs.readFile(path, "utf8");
@@ -96,6 +105,16 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
     throw ErrInvalidStore(`unable to read ${path}: ${(err as Error).message}`);
   }
 
+  try {
+    return parseRecord(raw);
+  } catch (err) {
+    if (replaceInvalid && isAuthError(err) && err.code === "INVALID_STORE")
+      return { credentials: {}, source: "absent" };
+    throw err;
+  }
+}
+
+function parseRecord(raw: string): ReadResult {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { credentials: {}, source: "absent" };
 
@@ -111,26 +130,52 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
 }
 
 export async function writeStore(credentials: Credentials, path = credentialPath()): Promise<void> {
-  await ensureDir(dirname(path));
+  return updateStore(() => credentials, path);
+}
+
+type StoreReader = (options?: { replaceInvalid: true }) => Promise<Credentials>;
+
+// The read belongs inside the same lock as the rename. A null result removes the file.
+export async function updateStore(
+  change: (read: StoreReader) => Promise<Credentials | null | undefined> | Credentials | null,
+  path = credentialPath(),
+): Promise<void> {
+  await fs.mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
+  await withStoreLock(path, async (record) => {
+    const next = await change(
+      async (options) => (await readRecord(path, !!options?.replaceInvalid)).credentials,
+    );
+    if (next === null) await removeRecord(path, record);
+    else if (next !== undefined) await writeRecord(next, path, record);
+  });
+}
+
+async function writeRecord(credentials: Credentials, path: string, tmp: string): Promise<void> {
+  await restrictDirectoryMode(dirname(path));
   const body = JSON.stringify(serializeCredentials(credentials), null, 2);
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, `${body}\n`, { mode: FILE_MODE, encoding: "utf8" });
-  // `mode` on `writeFile` is masked by umask and only applies on file
-  // creation — explicit chmod is the only reliable way to land on 0600.
-  // `rename` moves the (already-0600) tmp inode over the destination,
-  // so the final file carries the tmp's mode; no post-rename chmod
-  // needed even when overwriting a looser-permissioned file.
-  await fs.chmod(tmp, FILE_MODE);
+  const file = await fs.open(tmp, "wx", FILE_MODE);
+  try {
+    await file.writeFile(body + "\n");
+    await file.chmod(FILE_MODE);
+  } finally {
+    await file.close();
+  }
   await fs.rename(tmp, path);
 }
 
 export async function deleteStore(path = credentialPath()): Promise<void> {
+  return updateStore(() => null, path);
+}
+
+async function removeRecord(path: string, record: string): Promise<void> {
   try {
-    await fs.unlink(path);
+    if ((await fs.lstat(path)).isDirectory()) throw ErrInvalidStore("expected a file");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
   }
+  await fs.rename(path, record);
+  await fs.rm(record, { force: true });
 }
 
 /**
@@ -159,38 +204,36 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
   return bag !== undefined && Object.keys(bag).length > 0;
 }
 
-/** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
+/** Remove the OAuth session and its display profile when retaining an API key. */
 export async function clearOAuth(path = credentialPath()): Promise<void> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent" || !credentials.oauth) return;
-  // Drop oauth, keep everything else (api_key, the friendly-display
-  // user block, and any unknown/foreign keys) so a logout that only
-  // clears the OAuth session doesn't silently wipe co-located data.
-  const next: Credentials = { ...credentials };
-  delete next.oauth;
-  if (!next.api_key && !hasPreservedUnknownData(next)) {
-    // Nothing worth preserving survives. The leftover user block had no
-    // friendly fields and there's no foreign/unknown data to round-trip,
-    // so this is orphaned metadata with no credential to attach to — drop
-    // the file. (A surviving top-level / user-block unknown key, by
-    // contrast, may be a future credential another CLI owns, so we keep
-    // the file in that case.)
-    await deleteStore(path);
-    return;
-  }
-  await writeStore(next, path);
+  await removeLogin(true, path);
 }
 
-async function ensureDir(dir: string): Promise<void> {
-  try {
-    const stat = await fs.stat(dir);
-    if (!stat.isDirectory()) {
-      throw ErrInvalidStore(`${dir} exists and is not a directory`);
+export async function removeLogin(
+  keepApiKey: boolean,
+  path = credentialPath(),
+): Promise<OAuthTokens | undefined> {
+  let removed: OAuthTokens | undefined;
+  await updateStore(async (read) => {
+    if (!keepApiKey) {
+      // Full logout can still remove an unreadable file. Only remote sign-out needs the old record.
+      removed = await read().then(
+        (current) => current.oauth,
+        () => undefined,
+      );
+      return null;
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    await fs.mkdir(dir, { recursive: true, mode: DIR_MODE });
-  }
+    const next = await read();
+    removed = next.oauth;
+    if (!removed) return;
+    delete next.oauth;
+    if (next.user) next.user = { [UNKNOWN]: next.user[UNKNOWN] };
+    return next.api_key || hasPreservedUnknownData(next) ? next : null;
+  }, path);
+  return removed;
+}
+
+async function restrictDirectoryMode(dir: string): Promise<void> {
   try {
     await fs.chmod(dir, DIR_MODE);
   } catch {

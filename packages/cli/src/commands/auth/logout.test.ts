@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { oauthIdentity } from "../../auth/config.js";
+import { readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 
 let envFixture: EnvFixture;
@@ -12,6 +14,20 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await envFixture.restore();
+});
+
+it("keeps a login made while the previous session is being signed out", async () => {
+  await writeStore({ oauth: { ...oauthIdentity(), access_token: "previous" } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    await writeStore({ oauth: { access_token: "later" } });
+    return new Response(null, { status: 200 });
+  });
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(request).toHaveBeenCalledOnce();
+  expect((await readStore()).credentials.oauth?.access_token).toBe("later");
 });
 
 it("warns that a host access token still signs commands after logout", async () => {

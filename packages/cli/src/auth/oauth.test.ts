@@ -1,3 +1,4 @@
+import { credentialPath } from "./paths.js";
 import { oauthIdentity } from "./config.js";
 import { promises as fs } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -451,11 +452,11 @@ describe("auth/oauth", () => {
     it("opens the browser at the listener's start page", async () => {
       vi.mocked(openBrowser).mockClear();
       const startUrl = vi.fn((_signInPage: string) => "http://127.0.0.1:12345/oauth/start");
-      vi.mocked(startLoopback).mockResolvedValueOnce({
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
         ...loopbackStub("60 minutes"),
         startUrl,
         result: Promise.reject(new Error("stop here")),
-      });
+      }));
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
@@ -489,10 +490,10 @@ describe("auth/oauth", () => {
 
     it("states the listener's own limit while waiting", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
-      vi.mocked(startLoopback).mockResolvedValueOnce({
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
         ...loopbackStub("7 minutes"),
         result: Promise.reject(new Error("stop here")),
-      });
+      }));
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
@@ -622,6 +623,14 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    it("revokes an unverified grant even when the old file is malformed", async () => {
+      await fs.writeFile(credentialPath(), "{broken");
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(null) })).rejects.toThrow(
+        /nothing was saved/,
+      );
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
     // fails without the fix: a sign-in for another account replaced the stored one unasked.
     it("keeps the stored login when another account signs in and nobody can be asked", async () => {
       await signedInAsAlice();
@@ -655,6 +664,21 @@ describe("auth/oauth", () => {
 
       expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("does not replace a newer sign-in during account confirmation", async () => {
+      await signedInAsAlice();
+      await expect(
+        startAuthorizationCodeFlow({
+          fetchImpl: signInAs(BOB),
+          confirmAccountSwitch: async () => {
+            await writeStore({ oauth: { access_token: "carol_at" }, user: { username: "carol" } });
+            return true;
+          },
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).credentials.user?.username).toBe("carol");
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
@@ -739,13 +763,19 @@ describe("auth/oauth", () => {
 
     // fails without the fix: a login that could not be written to disk stayed live.
     it("revokes the new login when it cannot be stored", async () => {
-      vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+      await writeStore({ api_key: "keep" });
+      const rename = fs.rename;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === credentialPath()) throw new Error("disk full");
+        return rename(from, to);
+      });
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
         "disk full",
       );
 
-      expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect((await readStore()).credentials).toEqual({ api_key: "keep" });
+      expect(await fs.readdir(fixture.dir)).toEqual(["credentials"]);
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
