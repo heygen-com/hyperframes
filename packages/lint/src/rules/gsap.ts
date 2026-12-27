@@ -63,6 +63,7 @@ import {
   readTagAttr,
   readDecodedAttr,
   truncateSnippet,
+  stripCssComments,
   stripJsComments,
   hasCaptionStyles,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
@@ -498,7 +499,8 @@ function styleLooksFullFrameOverlay(style: string): boolean {
 // The `[selectorList, body]` pairs `/(?<![^{}])([^{}]+)\{([^}]+)\}/g` matches, found in linear
 // time: a run of non-braces, then `{`, then everything up to the next `}`. The next `}` is cached,
 // because rescanning for it from every `{` is quadratic on a style with many `{` and no `}`.
-function styleRuleBodies(css: string): Array<[selectorList: string, body: string]> {
+function styleRuleBodies(source: string): Array<[selectorList: string, body: string]> {
+  const css = stripCssComments(source);
   const out: Array<[string, string]> = [];
   let start = 0;
   let close = 0;
