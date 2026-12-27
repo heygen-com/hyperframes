@@ -376,6 +376,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
     const pages: ReturnType<typeof fakePage>[] = [];
+    const decisions: OpenSettledCompositionPageOptions["gpuDecision"][] = [];
     const helperPages = new Set<unknown>();
     const handlers = new Map<unknown, ((message: Message) => void)[]>();
     const errorHandlers = new Map<unknown, ((error: Error) => void)[]>();
@@ -387,6 +388,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     });
     vi.mocked(openSettledCompositionPage).mockImplementation(
       async (_html: string, _url: string, options: OpenSettledCompositionPageOptions) => {
+        decisions.push(options.gpuDecision);
         const page = fakePage();
         page.on = vi.fn((event: string, handler: (message: Message) => void) => {
           if (event === "console") handlers.set(page, [...(handlers.get(page) ?? []), handler]);
@@ -433,6 +435,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(seekCompositionTimeline).mockClear();
     return {
       pages,
+      decisions,
       seekingPages: new Set(seeks.map(([page]) => page)).size,
       messages: result.runtimeFindings.map((finding) => `${finding.time} ${finding.message}`),
     };
@@ -442,6 +445,9 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   const split = await run(4);
   expect(serial.pages).toHaveLength(1);
   expect(split.pages).toHaveLength(2);
+  expect(split.decisions[0]).toBeDefined();
+  expect(split.decisions[1]).toBe(split.decisions[0]);
+  expect(split.decisions[0]).not.toBe(serial.decisions[0]);
   expect(split.seekingPages).toBe(2);
   const loads = (messages: string[]) => messages.filter((line) => line.includes("at load"));
   const sampled = (messages: string[]) => messages.filter((line) => !line.includes("at load"));

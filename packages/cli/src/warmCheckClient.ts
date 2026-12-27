@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { connect, type Socket } from "node:net";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
+import { readToolContext } from "./utils/toolContext.js";
 import {
   Frame,
   HANDSHAKE_TIMEOUT_MS,
@@ -115,6 +116,7 @@ export async function runWarmCheck(
           script: process.argv[1] ?? "",
           cwd: process.cwd(),
           envDigest: envDigest(endpoint.token, launchEnv),
+          eventsPath: readToolContext(launchEnv.HF_TOOL_CONTEXT ?? "").events?.path,
           proof: keyed(endpoint.token, "client", String(server.nonce)),
         };
         socket.write(encodeFrame(Frame.Request, JSON.stringify(request)));

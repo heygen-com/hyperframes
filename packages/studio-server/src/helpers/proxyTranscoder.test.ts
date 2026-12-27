@@ -86,7 +86,8 @@ function createFakeProc(): FakeProc {
   proc.stderr = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.kill = vi.fn((signal?: string) => void proc.emit("close", null, signal));
-  proc.pid = 4242;
+  // A made-up pid could belong to a real process on the test host.
+  if (vi.isMockFunction(os.setPriority)) proc.pid = 4242;
   return proc;
 }
 
@@ -3289,6 +3290,48 @@ describe("resolveProxy", () => {
       expect(startedClips(calls).slice(4)).toEqual(["thumb-c"]);
       succeed(callFor(calls, "thumb-c"));
       await thumbC;
+    });
+
+    it("counts a running copy once when the playhead asks for it twice", async () => {
+      coresForNextLoad = 8;
+      const { calls, resolveProxy, ProxyWaitTimeoutError, projectDir } = await oneSlot(
+        8,
+        2,
+      ).finally(() => {
+        coresForNextLoad = undefined;
+      });
+      const clip = clips(projectDir, ["a", "b", "c", "d", "e"]);
+      const request = (name: string, kind: "background" | "playhead") => {
+        const urgency =
+          kind === "background" ? { background: true } : { priority: true, playing: true };
+        return expect(
+          resolveProxy(projectDir, clip[name]!, "h264", undefined, { ...urgency, waitMs: 0 }),
+        ).rejects.toBeInstanceOf(ProxyWaitTimeoutError);
+      };
+
+      await request("a", "background");
+      await request("b", "background");
+      await flush();
+      expect(startedClips(calls).sort()).toEqual(["a", "b"]);
+
+      for (const name of ["a", "a", "c"]) await request(name, "playhead");
+      await flush();
+      expect(startedClips(calls).sort()).toEqual(["a", "b"]);
+
+      succeed(callFor(calls, "a"));
+      await flush();
+      expect(startedClips(calls).slice(2)).toEqual(["c"]);
+      succeed(callFor(calls, "c"));
+      await flush();
+
+      // Once both visible copies finish, the next one can bypass two unrelated background copies.
+      await request("d", "background");
+      await flush();
+      await request("e", "playhead");
+      await flush();
+      expect(startedClips(calls).slice(3)).toEqual(["d", "e"]);
+      for (const name of ["b", "d", "e"]) succeed(callFor(calls, name));
+      await flush();
     });
 
     it("runs a background copy's encode at the lowest priority, until a viewer asks for it", async () => {
