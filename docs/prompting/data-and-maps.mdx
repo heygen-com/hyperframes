@@ -103,7 +103,7 @@ The US map encodings combine — asking to "shade states *and* draw flows betwee
 *Rendered from the prompt above, unedited.*
 
 <Note>
-  The map blocks fetch their geo data from a CDN at runtime, which violates the deterministic-render rules — the agent bakes the projected geometry into the composition instead. You never need to ask for this; it's part of building the map correctly.
+  The US choropleth, bubble and flow blocks and the world map include their boundary data. The Spain map still downloads its boundaries at render time. For a self-contained render, bake the projected geometry into the composition and bundle any libraries and fonts it uses.
 </Note>
 
 **Pick the encoding, don't just say "map."** Choropleth (color), bubble (size), hex (equal weight), and flow (arcs) tell different stories from the same data.
