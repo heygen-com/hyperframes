@@ -69,6 +69,8 @@ Choose a fresh directory under an existing parent for each call. The producer wr
 compiled files and downloads there. Keep the scratch and project directories available
 while using the result. For relative asset paths, the producer’s file server looks in
 `workDir/compiled` first and then in the original project directory.
+For a scene in a subdirectory, `url("hero (1).png")` uses the image beside the
+scene even if the project root contains an image with the same name.
 Remove the scratch directory after use, including after a failed compile.
 Pass `entryFile` to change the default `index.html`,
 `variables` for composition overrides and `abortSignal` to cancel. This stage skips
