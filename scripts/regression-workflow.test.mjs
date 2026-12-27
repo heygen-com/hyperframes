@@ -29,15 +29,14 @@ const loadStep = workflow.jobs["regression-shards"].steps.find(
 const VALID_BODY = Buffer.from("ZSTD:fake-docker-tar-image-payload");
 const VALID_DIGEST = createHash("sha256").update(VALID_BODY).digest("hex");
 
-function missingRuntimeTools() {
-  const required = ["bash", "curl", "sha256sum", "mkfifo"];
+function missingRuntimeTools(required) {
   const missing = required.filter(
     (tool) => spawnSync("sh", ["-c", `command -v ${tool}`], { stdio: "ignore" }).status !== 0,
   );
   return missing.length > 0 ? `requires ${missing.join(", ")}` : false;
 }
 
-const runtimeSkip = missingRuntimeTools();
+const runtimeSkip = missingRuntimeTools(["bash", "curl", "sha256sum", "mkfifo"]);
 
 function makeFakeBin(dir) {
   writeFileSync(
@@ -178,7 +177,7 @@ function checkFixtureArchive(pack, extract) {
   }
 }
 
-test("shards share verified fixtures and a bounded Docker image load", () => {
+test("shards share verified fixtures and a bounded Docker image load", (t) => {
   const prepare = workflow.jobs["prepare-fixtures"];
   const shards = workflow.jobs["regression-shards"];
   assert.ok(prepare);
@@ -204,7 +203,12 @@ test("shards share verified fixtures and a bounded Docker image load", () => {
   assert.equal(download.with.path, "${{ runner.temp }}");
   assert.equal(extract.env.FIXTURES_SHA256, "${{ needs.prepare-fixtures.outputs.sha256 }}");
   assert.equal(validate.name, "Validate LFS files");
-  if (!runtimeSkip) checkFixtureArchive(pack, extract);
+  const fixtureSkip =
+    process.platform === "linux" && process.env.CI
+      ? false
+      : missingRuntimeTools(["bash", "tar", "sha256sum"]);
+  if (fixtureSkip) t.diagnostic(`Skipping fixture archive round trip, ${fixtureSkip}`);
+  else checkFixtureArchive(pack, extract);
 
   assert.equal(uploadStep.id, "upload-image");
   assert.equal(
