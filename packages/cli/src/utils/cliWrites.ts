@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { OUTLASTS_THE_READER, withOwner } from "./historyOwner.js";
+import { OUTLASTS_THE_READER, withOwner, withPreviewCommit } from "./historyOwner.js";
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
@@ -27,9 +27,12 @@ export async function withCliWrites<T>(
       async (owner, turn) => {
         const label = `hyperframes ${command}`;
         if (page && !turn) {
-          outcome = await settle(write);
-          if (outcome.ok) await owner.claimPage(label, page.path, page.version);
-          return;
+          await owner.checkpoint();
+          const save = async () => {
+            outcome = await settle(write);
+            if (outcome.ok) await owner.claimPage(label, page.path, page.version);
+          };
+          return owner.via === "preview" ? withPreviewCommit(projectDir, save) : save();
         }
         const close = turn ? null : await owner.window(label);
         outcome = await settle(write);

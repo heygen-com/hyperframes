@@ -17,6 +17,7 @@ import {
   type UndoMode,
   isHistoryId,
   recordedHistoryDir,
+  takeHistoryOwnership,
   READ_BEFORE_ANSWER_BYTES,
   liveHolder,
   namesLiveOwner,
@@ -286,7 +287,22 @@ export async function endTurn(
   return { entry, parts };
 }
 
-function previewOwner(route: (path: string) => string): Owner {
+export async function withPreviewCommit<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
+  const home = await turnHome(projectDir);
+  if (!home) return work();
+  // A read-only CLI can still post to the preview, which owns the history.
+  const release = await takeHistoryOwnership(
+    join(home, "cli-write"),
+    historyDeps.ownerWaitMs ?? 5_000,
+  ).catch(() => null);
+  try {
+    return await work();
+  } finally {
+    await release?.();
+  }
+}
+
+function previewOwner(projectDir: string, route: (path: string) => string): Owner {
   const call = async (path: string, body?: object, signal?: AbortSignal) => {
     const init = {
       headers: { ...studioKeyHeaders(), ...(body && { "content-type": "application/json" }) },
@@ -298,8 +314,10 @@ function previewOwner(route: (path: string) => string): Owner {
     const error = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Refusal(error?.error ?? `The preview answered ${response.status}.`);
   };
-  const json = async (path: string, body?: object, signal?: AbortSignal) =>
-    (await call(path, body, signal)).json();
+  const json = (path: string, body?: object, signal?: AbortSignal) => {
+    const request = async () => (await call(path, body, signal)).json();
+    return body && path !== "/claim" ? withPreviewCommit(projectDir, request) : request();
+  };
   const list = async () => (await json("")).entries as HistoryListItem[];
   return {
     via: "preview",
@@ -486,7 +504,7 @@ async function connect(
       () => 404,
     );
     if (status !== 404 && status !== 401)
-      return { owner: previewOwner(route), turn: await readTurn(projectDir) };
+      return { owner: previewOwner(projectDir, route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, opening);
 }

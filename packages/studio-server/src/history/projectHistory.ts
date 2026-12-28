@@ -1995,11 +1995,14 @@ class Engine {
         return [logPath, this.seen.sawAt(logPath, hashOfVersion(version))];
       }),
     );
-    const others = this.windows.filter((open) => !sameWho(open.who, who));
-    const groups = this.outside ? [this.outside, ...others] : others;
+    const groups = this.outside ? [this.outside, ...this.windows] : this.windows;
     const hits = groups.flatMap((group) =>
       [...group.changes.values()]
-        .filter((change) => wanted.has(change.path))
+        .filter((change) => {
+          if (!wanted.has(change.path)) return false;
+          if (group === this.outside || !sameWho(group.who, who)) return true;
+          return who.kind === "person" && at.get(change.path) === change.before;
+        })
         .map((change) => ({ group, change })),
     );
     const cuts: Array<string | undefined> = [];
