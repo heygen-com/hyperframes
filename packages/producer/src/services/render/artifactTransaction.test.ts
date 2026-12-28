@@ -297,7 +297,7 @@ describe("ArtifactTransaction", () => {
     const destination = join(tempDir(), "out");
     mkdirSync(join(destination, "drafts"), { recursive: true });
     const note = join(destination, "drafts", "notes.txt");
-    const writer = openSync(note, "a");
+    const writer = openSync(note, "ax");
     try {
       writeFileSync(writer, "one");
       const tx = new ArtifactTransaction(destination, "hls");
@@ -305,10 +305,10 @@ describe("ArtifactTransaction", () => {
       writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
       await tx.commit();
       writeFileSync(writer, " two");
-      expect(readFileSync(note, "utf8")).toBe("one two");
     } finally {
       closeSync(writer);
     }
+    expect(readFileSync(note, "utf8")).toBe("one two");
   });
 
   it("keeps a note added just before the folder swap", async () => {
