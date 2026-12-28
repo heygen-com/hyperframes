@@ -43,10 +43,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
+      - name: Prepare a blocked checkout
+        if: github.event_name == 'pull_request'
+        run: |
+          printf '/package.json filter=hold\n' > "$RUNNER_TEMP/checkout-attributes"
+          mkfifo "$RUNNER_TEMP/checkout-block"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         id: checkout
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: core.attributesFile
+          GIT_CONFIG_VALUE_0: ${{ runner.temp }}/checkout-attributes
+          GIT_CONFIG_KEY_1: filter.hold.smudge
+          GIT_CONFIG_VALUE_1: >-
+            test -f .git/index.lock && test -s .git/FETCH_HEAD &&
+            echo ready > "$RUNNER_TEMP/checkout-partial" && cat "$RUNNER_TEMP/checkout-block"
         with: &test_reachability_checkout
           fetch-depth: 2
       - name: Retry checkout
@@ -54,6 +67,16 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
         with: *test_reachability_checkout
+      - name: Verify recovery after interrupted checkout
+        if: github.event_name == 'pull_request'
+        env:
+          FIRST: ${{ steps.checkout.outcome }}
+        run: |
+          test "$FIRST" = failure
+          test -s "$RUNNER_TEMP/checkout-partial"
+          test ! -e .git/index.lock
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff-index --quiet HEAD --
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -962,16 +985,39 @@ jobs:
     # Reruns stop at flake-gate.mjs RERUN_BUDGET_MS, which leaves this limit room for setup.
     timeout-minutes: 60
     steps:
+      - name: Prepare a blocked checkout
+        if: github.event_name == 'pull_request'
+        run: |
+          printf '/package.json filter=hold\n' > "$RUNNER_TEMP/checkout-attributes"
+          mkfifo "$RUNNER_TEMP/checkout-block"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         id: checkout
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: core.attributesFile
+          GIT_CONFIG_VALUE_0: ${{ runner.temp }}/checkout-attributes
+          GIT_CONFIG_KEY_1: filter.hold.smudge
+          GIT_CONFIG_VALUE_1: >-
+            test -f .git/index.lock && test -s .git/FETCH_HEAD &&
+            echo ready > "$RUNNER_TEMP/checkout-partial" && cat "$RUNNER_TEMP/checkout-block"
         with: &flake_gate_checkout
           fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: *flake_gate_checkout
+      - name: Verify recovery after interrupted checkout
+        if: github.event_name == 'pull_request'
+        env:
+          FIRST: ${{ steps.checkout.outcome }}
+        run: |
+          test "$FIRST" = failure
+          test -s "$RUNNER_TEMP/checkout-partial"
+          test ! -e .git/index.lock
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff-index --quiet HEAD --
       # HEAD is the PR merge ref; its first parent is the current base tip (see `changes`).
       - name: Find changed test files
         id: plan
