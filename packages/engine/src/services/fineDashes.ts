@@ -38,6 +38,12 @@ interface FineDashSettings {
   finePeriodPx: number;
 }
 
+interface FineLine {
+  shape: SVGGeometryElement;
+  strokeWidthPx: number;
+  work: number;
+}
+
 /** Runs in the page, so it uses nothing from this module. */
 function wrapSeek(settings: FineDashSettings): void {
   const hf = window.__hf as
@@ -49,16 +55,18 @@ function wrapSeek(settings: FineDashSettings): void {
 
   const MARK = "data-hf-fine-dash";
   const SHAPES = "path,line,polyline,polygon,circle,ellipse,rect";
-  // The browser itself passes over an attribute that starts with a whole unit; a script reading thousands is slow.
-  const wholeUnits = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `[stroke-dasharray^='${n}']`).join(",");
-  const DASHED = `[stroke-dasharray]:not(${wholeUnits}),[stroke-dasharray*='e-'],[style*='stroke-dasharray']`;
+  // The browser itself passes over patterns of a unit or more; a script reading thousands is slow.
+  const DASHED = ["^='0'", "^='.'", "^=' '", "*='e-'", "*='('"]
+    .map((start) => `[stroke-dasharray${start}]`)
+    .concat("[style*='stroke-dasharray']")
+    .join(",");
   // Off until every line of a frame is marked, so an error on the way changes no line.
   const sheet = new CSSStyleSheet({ disabled: true });
   let marked: Element[] = [];
   let frame = 0;
   let ready = false;
   let warned = false;
-  let seekEventSince = false;
+  let seeking = false;
   const sheetsRead = new WeakMap<CSSStyleSheet, { rules: number; dashed: boolean }>();
 
   /** False for no pattern, and for one a user unit or more long: only a page zoomed far out shrinks that enough. */
@@ -87,7 +95,8 @@ function wrapSeek(settings: FineDashSettings): void {
   };
 
   const shapesToCheck = (): Iterable<SVGGeometryElement> => {
-    if (Array.from(document.styleSheets).some(sheetSetsFineDashes))
+    const adopted = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    if ([...document.styleSheets, ...adopted].some(sheetSetsFineDashes))
       return document.querySelectorAll<SVGGeometryElement>(SHAPES);
     const shapes = new Set<SVGGeometryElement>();
     for (const el of document.querySelectorAll<SVGElement>(DASHED)) {
@@ -153,7 +162,24 @@ function wrapSeek(settings: FineDashSettings): void {
     !isCopy(shape) &&
     shape.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 
-  const readFineLine = (shape: SVGGeometryElement) => {
+  /** Chrome does not draw a line outside the frame, so it costs nothing. */
+  const isOnScreen = ({ shape, strokeWidthPx: margin }: FineLine): boolean => {
+    const { left, right, top, bottom } = shape.getBoundingClientRect();
+    return (
+      right + margin > 0 &&
+      left - margin < innerWidth &&
+      bottom + margin > 0 &&
+      top - margin < innerHeight
+    );
+  };
+
+  /** Solid would end a transition of the dashes at once, so such a frame stays as it is. */
+  const dashesInTransition = ({ shape }: FineLine): boolean =>
+    shape
+      .getAnimations()
+      .some((a) => a instanceof CSSTransition && a.transitionProperty === "stroke-dasharray");
+
+  const readFineLine = (shape: SVGGeometryElement): FineLine | null => {
     const style = getComputedStyle(shape);
     if (!showsFineDashes(shape, style)) return null;
     const { period, dashCount, drawn } = readPattern(style.strokeDasharray);
@@ -166,10 +192,15 @@ function wrapSeek(settings: FineDashSettings): void {
     const flat = style.strokeLinecap === "butt";
     // A flat dash with no length draws nothing, so its line must not turn solid.
     if (!slow || period * dashPx >= settings.finePeriodPx || (flat && !drawn)) return null;
+    const strokeWidthPx = parseFloat(style.strokeWidth) * strokePx;
 
-    const width = (parseFloat(style.strokeWidth) * strokePx) / settings.limitWidthPx;
+    const width = strokeWidthPx / settings.limitWidthPx;
     const flatCost = isStraight(shape, style) ? settings.flatStraightCost : settings.flatEndCost;
-    return { shape, work: count ** 2 * width * (flat ? flatCost : 1) * blurCost(shape) };
+    return {
+      shape,
+      strokeWidthPx,
+      work: count ** 2 * width * (flat ? flatCost : 1) * blurCost(shape),
+    };
   };
 
   /** An error here must never fail a render that works without the check: the page's own lines stay. */
@@ -193,61 +224,53 @@ function wrapSeek(settings: FineDashSettings): void {
    * Every fine line of the frame changes or none does, so the choice has no order to depend on.
    */
   const drawSolid = (): void => {
-    seekEventSince = false;
     if (!ready) return;
-    const lines = Array.from(shapesToCheck(), readFineLine).filter((line) => line !== null);
+    const lines = Array.from(shapesToCheck(), readFineLine)
+      .filter((line) => line !== null)
+      .filter(isOnScreen);
     if (lines.reduce((sum, line) => sum + line.work, 0) < settings.frameLimit ** 2) return;
+    if (lines.some(dashesInTransition)) return;
     if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
     marked = lines.map((line) => line.shape);
     // A new number each time, so a mark an error left behind matches no later frame.
     const mark = `${++frame}`;
-    sheet.replaceSync(
-      `[${MARK}]{transition:none!important}[${MARK}="${mark}"]{stroke-dasharray:none!important}`,
-    );
+    sheet.replaceSync(`[${MARK}="${mark}"]{stroke-dasharray:none!important}`);
     for (const el of marked) el.setAttribute(MARK, mark);
     sheet.disabled = false;
   };
 
-  /** Puts the page's own patterns back at once, so no transition of the page's runs from ours to them. */
   const unmark = (): void => {
+    sheet.disabled = true;
     const lines = marked;
     marked = [];
-    for (const el of lines) el.setAttribute(MARK, "");
-    for (const el of lines) void getComputedStyle(el).strokeDasharray;
     for (const el of lines) el.removeAttribute(MARK);
-    sheet.disabled = true;
   };
   const restore = (): void => {
     if (marked.length > 0) safely(unmark);
   };
 
-  // A film with video sends its seek event once the video's frame is in, after the seek returned. The
-  // page's own values are back while its listeners run, and the frame is judged again after them.
-  window.addEventListener("hf-seek", () => (seekEventSince = true));
-  const page = window as Window & {
-    __hfReseekGpu?: (time: number) => void;
-    __hfWaitForSeekCompletion?: (options?: unknown) => Promise<void>;
+  // A film with video sends its seek event again once the video's frame is in. The page's own values
+  // are back while its listeners run, and the frame is judged after them, before anything is drawn.
+  const dispatch = window.dispatchEvent;
+  window.dispatchEvent = function (event) {
+    if (seeking || event.type !== "hf-seek") return dispatch.call(window, event);
+    restore();
+    try {
+      return dispatch.call(window, event);
+    } finally {
+      safely(drawSolid);
+    }
   };
-  const { __hfReseekGpu: reseek, __hfWaitForSeekCompletion: waitForSeek } = page;
   hf.seek = function (time, options) {
     restore();
-    const result = seek.call(hf, time, options);
-    safely(drawSolid);
-    return result;
+    seeking = true;
+    try {
+      return seek.call(hf, time, options);
+    } finally {
+      seeking = false;
+      safely(drawSolid);
+    }
   };
-  if (reseek)
-    page.__hfReseekGpu = (time) => {
-      restore();
-      return reseek(time);
-    };
-  if (waitForSeek)
-    page.__hfWaitForSeekCompletion = async (options) => {
-      const wasSolid = marked.length > 0;
-      restore();
-      const result = await waitForSeek(options);
-      if (wasSolid || seekEventSince) safely(drawSolid);
-      return result;
-    };
   ready = hf.seek !== seek;
 }
 

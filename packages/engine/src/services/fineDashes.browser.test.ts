@@ -13,9 +13,9 @@ import {
   initializeSession,
 } from "./frameCapture.js";
 
-// Every line is 1,000 px long, and off screen so a scene that would stall is never painted. `seek` notes what the page's script reads, then sets the scene's lines.
+// Every line is 1,000 px long, and clipped away so a scene that would stall is never painted. `seek` notes what the page's script reads, then sets the scene's lines.
 const FILM = `<!doctype html><html><head><link rel="icon" href="data:,"><style id="css"></style></head>
-<body style="margin:0"><div id="stage" style="position:absolute;left:-9000px"></div><script>
+<body style="margin:0"><div style="position:absolute;width:0;height:0;overflow:hidden"><div id="stage"></div></div><script>
 window.read = [];
 window.scene = "";
 window.dash = "";
@@ -163,7 +163,7 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
   /** Seeks one line to a pattern, then sends the page a seek event that sets the next, as a film with video does. */
   const drawnAfterLateEvent = (first: string, next: string) =>
     guarded.page.evaluate(
-      async (scene, from, to) => {
+      (scene, from, to) => {
         const w = window as unknown as Record<"scene" | "dash", string> & {
           late: (() => void) | null;
           __hfWaitForSeekCompletion: () => Promise<void>;
@@ -177,7 +177,8 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
           path().style.strokeDasharray = to;
         };
         window.__hf?.seek?.(0);
-        await w.__hfWaitForSeekCompletion();
+        // Not awaited: motion blur draws the frame during this wait.
+        void w.__hfWaitForSeekCompletion();
         w.late = null;
         return { read, drawn: getComputedStyle(path()).strokeDasharray };
       },
@@ -286,6 +287,55 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     }
   });
 
+  // fails without the fix: the line keeps the 0.0008px of the page's own adopted sheet
+  it("reads a sheet the page adopted", async () => {
+    await guarded.page.evaluate(() => {
+      const own = new CSSStyleSheet();
+      own.replaceSync("path{stroke-dasharray:.0008px}");
+      document.adoptedStyleSheets = [own];
+    });
+    const drawn = await drawnWith(guarded.page, { html: svg(line()) });
+    await guarded.page.evaluate(() => {
+      document.adoptedStyleSheets = [];
+    });
+    expect(drawn).toEqual(["solid"]);
+  });
+
+  // fails when marked lines get `transition: none`: the opacity jumps from 0 to 1
+  it("leaves a running transition of the line alone", async () => {
+    await drawnWith(guarded.page, { html: "" });
+    const seen = await guarded.page.evaluate(
+      (scene) => {
+        const w = window as unknown as Record<"scene" | "dash", string>;
+        w.scene = scene;
+        w.dash = "";
+        window.__hf?.seek?.(0);
+        const path = document.querySelector("path") as SVGPathElement;
+        const read = () => getComputedStyle(path);
+        const start = (property: string, value: string) => {
+          path.style.transition = `${property} 900s`;
+          void read().opacity;
+          path.style.setProperty(property, value);
+          void read().opacity;
+        };
+        path.style.opacity = "0.1";
+        void read().opacity;
+        start("opacity", "1");
+        window.__hf?.seek?.(0);
+        const fade = [read().strokeDasharray, Number(read().opacity) < 0.2];
+        path.style.strokeDasharray = "20px";
+        window.__hf?.seek?.(0);
+        path.style.strokeDasharray = "0.0008px";
+        void read().opacity;
+        start("stroke-dasharray", "0.4px");
+        window.__hf?.seek?.(0);
+        return { fade, draws: parseFloat(read().strokeDasharray) < 0.1 };
+      },
+      svg(line('stroke-dasharray="0.0008"')),
+    );
+    expect(seen).toEqual({ fade: ["none", true], draws: true });
+  });
+
   // fails without the fix: the copy counts too, so the same frame changes once a copy of it is kept
   it("does not count a copy an effect keeps in a canvas", async () => {
     const one = svg(line());
@@ -313,6 +363,11 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
       0.000515,
     ],
     ["a 4 px line of 900,000", { html: svg(line("", THIN)), dash: "0.000556px" }, 0.000556],
+    [
+      "a line outside the frame",
+      { html: svg(line(), "position:fixed;left:-1200px"), dash: "0.0008px" },
+      0.0008,
+    ],
     ["a hidden line", { html: svg(line(), "visibility:hidden"), dash: "0.0008px" }, 0.0008],
     [
       "a shape that is not laid out",
