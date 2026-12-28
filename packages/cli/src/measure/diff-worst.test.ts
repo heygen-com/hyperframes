@@ -1,13 +1,29 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { diffVideos, scoreLayerBatches } from "./diff.js";
 import { clipFolder, noTools, REF_ARGS } from "./diff.test-helpers.js";
-import { probeVideo, videoClip } from "./media.js";
+import { outDir, probeVideo, videoClip } from "./media.js";
 
 const { dir, clip } = clipFolder("hf-diff-worst-test-");
 
 describe.skipIf(noTools)("batched worstMoments frame extraction", () => {
+  it("keeps unrelated files and earlier pictures in a reused output folder", async () => {
+    const ref = clip("same.mp4", ["-f", "lavfi", "-i", "testsrc2=d=0.5:r=12:s=160x90"]);
+    const out = outDir(join(dir, "shared"), "diff");
+    const notes = join(out, "worst-notes.txt");
+    const picture = join(out, "worst-01-cell.png");
+    writeFileSync(notes, "My notes");
+    writeFileSync(picture, "Previous comparison");
+
+    const result = await diffVideos({ reference: ref, yours: ref, outDir: out });
+
+    expect(result.ssim.frames).toBeGreaterThan(0);
+    expect(result.worst).toEqual([]);
+    expect(readFileSync(notes, "utf8")).toBe("My notes");
+    expect(readFileSync(picture, "utf8")).toBe("Previous comparison");
+  });
+
   it("writes distinct PNG pictures for distinct picked worst frames", async () => {
     const ref = clip("ref.mp4", REF_ARGS);
     const yours = clip("box.mp4", [

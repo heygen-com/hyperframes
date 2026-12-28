@@ -7,7 +7,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1409,8 +1408,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
 
   try {
     mkdirSync(opts.outDir, { recursive: true });
-    for (const f of readdirSync(opts.outDir))
-      if (/^worst-/.test(f)) rmSync(join(opts.outDir, f), { force: true });
     const logPath = join(opts.outDir, "ssim.log");
     const series = ssimSeries(refClip, yours, logPath);
     if (!series.frame.length)
