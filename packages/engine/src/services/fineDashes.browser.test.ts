@@ -53,6 +53,9 @@ const SCALED_FIXED = `<div style="transform:scale(2)">${svg(line('vector-effect=
 /** One unit is 1,000 px, so these 0.0008 unit dashes are 0.8 px long. */
 const ZOOMED = `<svg width="1100" height="100" viewBox="0 0 1.1 .1"><path d="M0 .05H1000" stroke="#f0a" stroke-width=".01" stroke-dasharray=".0008"/></svg>`;
 
+/** Ten times wider than high, so its 40 units are 4 px thick. */
+const STRETCHED = `<svg width="1000" height="10" viewBox="0 0 1000 100" preserveAspectRatio="none">${line()}</svg>`;
+
 interface Scene {
   html: string;
   dash?: string;
@@ -409,6 +412,22 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
       "a line of clear colour",
       { html: svg(line("", "stroke:transparent")), dash: "0.0008px" },
       0.0008,
+    ],
+    [
+      "a line of clear modern colour",
+      { html: svg(line("", "stroke:oklch(0.7 0.2 350 / 0)")), dash: "0.0008px" },
+      0.0008,
+    ],
+    [
+      "a guide that is not drawn",
+      { html: svg(`<defs>${line()}</defs>`), dash: "0.0008px" },
+      0.0008,
+    ],
+    ["a stretched line that is thin", { html: STRETCHED, dash: "0.0008px" }, 0.0008],
+    [
+      "a colour filter around 480,000",
+      { html: svg(line(), "filter:url(#none)"), dash: "0.00104px" },
+      0.00104,
     ],
     ["a hidden line", { html: svg(line(), "visibility:hidden"), dash: "0.0008px" }, 0.0008],
     [

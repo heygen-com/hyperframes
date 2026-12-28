@@ -75,19 +75,24 @@ function wrapSeek(settings: FineDashSettings): void {
 
   /** False for no pattern, and for one a user unit or more long: only a page zoomed far out shrinks that enough. */
   const mayBeFine = (dashes: string): boolean => {
-    if (!dashes || dashes === "none") return false;
+    if (!dashes || dashes === "none" || dashes.includes("%")) return false;
     const lengths = dashes.split(/[\s,]+/);
     const plain = lengths.every((n) => /^[\d.]+(px)?$/.test(n));
     return !plain || lengths.reduce((sum, n) => sum + parseFloat(n), 0) < 1;
   };
 
-  /** What the sheet's rules with fine dashes match: every shape for a rule that holds others. */
+  const rulesIn = (rule: CSSRule): CSSRule[] =>
+    rule instanceof CSSGroupingRule ? Array.from(rule.cssRules).flatMap(rulesIn) : [rule];
+
+  /** What the sheet's rules with fine dashes match: every shape for keyframes and nested rules. */
   const fineDashSelectors = (candidate: CSSStyleSheet): string[] => {
     try {
       const rules = candidate.cssRules;
       const known = sheetsRead.get(candidate);
       if (known?.rules === rules.length) return known.selectors;
+      sheetsRead.set(candidate, { rules: rules.length, selectors: [] });
       const selectors = Array.from(rules)
+        .flatMap(rulesIn)
         .filter((r) =>
           Array.from(r.cssText.matchAll(/stroke-dasharray:([^;}]*)/g)).some(([, dashes = ""]) =>
             mayBeFine(dashes.replace("!important", "").trim()),
@@ -117,13 +122,12 @@ function wrapSeek(settings: FineDashSettings): void {
     return shapes;
   };
 
-  /** How much slower every glow and blur around a shape makes it. An SVG filter counts as {@link BLUR_PX}. */
+  /** How much slower every glow and blur around a shape makes it. An SVG filter is not weighed. */
   const blurCost = (shape: Element): number => {
     let cost = 1;
     for (let el: Element | null = shape; el; el = el.parentElement) {
       const { filter } = getComputedStyle(el);
       if (filter === "none") continue;
-      cost += 2 * (filter.match(/url\(/g)?.length ?? 0);
       for (const [, px = "0"] of filter.matchAll(/(?:blur\(| )([\d.]+)px\)/g)) {
         const wide = (parseFloat(px) * devicePixelRatio) / settings.blurPx;
         cost += wide + wide ** 2;
@@ -151,11 +155,14 @@ function wrapSeek(settings: FineDashSettings): void {
   /** The shape's length in its own dash units, and the device pixels one unit and one stroke unit take. */
   const readScale = (shape: SVGGeometryElement, fixedStroke: boolean) => {
     const matrix = shape.getScreenCTM() ?? new DOMMatrix();
-    const zoom = Math.max(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d));
+    const zooms = [Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d)];
+    const zoom = Math.max(...zooms);
     const drawn = shape.getTotalLength() * (fixedStroke ? zoom : 1);
     const strokePx = (fixedStroke ? 1 : zoom) * devicePixelRatio;
     const length = shape.pathLength.baseVal || drawn;
-    return { length, dashPx: (drawn / length) * strokePx, strokePx };
+    // A stretched line is long by the larger scale, and as a rule thick by the smaller.
+    const thickPx = (fixedStroke ? 1 : Math.min(...zooms)) * devicePixelRatio;
+    return { length, dashPx: (drawn / length) * strokePx, thickPx };
   };
 
   /** A copy of a scene that an effect keeps in a canvas for its next frame; its original counts instead. */
@@ -169,11 +176,11 @@ function wrapSeek(settings: FineDashSettings): void {
     { strokeDasharray, stroke, strokeOpacity }: CSSStyleDeclaration,
   ) =>
     mayBeFine(strokeDasharray) &&
-    !strokeDasharray.includes("%") &&
     stroke !== "none" &&
-    !stroke.endsWith(", 0)") &&
+    !/[,/] 0\)$/.test(stroke) &&
     strokeOpacity !== "0" &&
     shape instanceof SVGGeometryElement &&
+    !shape.closest("defs,symbol,clipPath,marker,pattern") &&
     !isCopy(shape) &&
     shape.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 
@@ -198,7 +205,7 @@ function wrapSeek(settings: FineDashSettings): void {
     const style = getComputedStyle(shape);
     if (!showsFineDashes(shape, style)) return null;
     const { period, dashCount, share } = readPattern(style.strokeDasharray);
-    const { length, dashPx, strokePx } = readScale(
+    const { length, dashPx, thickPx } = readScale(
       shape,
       style.vectorEffect === "non-scaling-stroke",
     );
@@ -207,7 +214,7 @@ function wrapSeek(settings: FineDashSettings): void {
     const flat = style.strokeLinecap === "butt";
     if (!slow || period * dashPx >= settings.finePeriodPx || (flat && share < settings.faintShare))
       return null;
-    const strokeWidthPx = parseFloat(style.strokeWidth) * strokePx;
+    const strokeWidthPx = parseFloat(style.strokeWidth) * thickPx;
 
     const width = strokeWidthPx / settings.limitWidthPx;
     const flatCost = isStraight(shape, style) ? settings.flatStraightCost : settings.flatEndCost;
