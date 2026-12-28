@@ -31,8 +31,12 @@ describe("font rules in page text", () => {
     expect(result).toContain(example);
   });
 
-  it("keeps an authored face when a later rule is unfinished", async () => {
-    const html = `<style>${interFace} .unfinished {</style><h1 style="font-family: Inter">Title</h1>`;
+  it.each([
+    `${interFace} .unfinished {`,
+    `.broken { color red; } ${interFace}`,
+    `.broken { color red; } ${interFace} .other { color red; }`,
+  ])("keeps a complete authored face beside malformed CSS in %s", async (css) => {
+    const html = `<style>${css}</style><h1 style="font-family: Inter">Title</h1>`;
     expect(await injectDeterministicFontFaces(html, { allowSystemFontCapture: false })).toBe(html);
   });
 

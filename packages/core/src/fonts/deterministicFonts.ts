@@ -18,6 +18,7 @@ import { extractSfntFace } from "./sfntNames.js";
 import { locateSystemFontVariants, SYSTEM_FONT_SIZE_LIMIT } from "./systemFontLocator.js";
 import { forgetPage, readPage, takePage } from "./pageTree.js";
 import postcss, { type AtRule, type Declaration, type Rule } from "postcss";
+import tokenize from "postcss/lib/tokenize";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { EMBEDDED_FONT_DATA } from "./fontData.generated.js";
 import { fontToDataUri } from "./fontCompression.js";
@@ -580,14 +581,19 @@ function existingFaceFamily(rule: AtRule): string | undefined {
   }
 }
 
-function parseFontFaceStylesheet(css: string): postcss.Root | null {
-  try {
-    return parseCss(css);
-  } catch (error) {
-    // A later unfinished rule must not hide an earlier complete face. Retry only the prefix once.
-    if (!(error instanceof postcss.CssSyntaxError) || !error.input) return null;
-    const end = css.lastIndexOf("}", error.input.offset - 1);
-    return end < 0 ? null : parseCssRoot(css.slice(0, end + 1));
+// A broken neighboring rule can make PostCSS reject the whole stylesheet.
+// Its tokenizer still distinguishes real rule boundaries from comments and strings.
+function* fontFaceBlocks(css: string): Generator<string> {
+  if (!FONT_FACE_RULE_RE.test(css)) return;
+  const input = new postcss.Input(css, { map: false });
+  const tokens = tokenize(input, { ignoreErrors: true });
+  let start: number | undefined;
+  while (!tokens.endOfFile()) {
+    const [type, value, offset] = tokens.nextToken();
+    if (type === "at-word" && value.toLowerCase() === "@font-face") start = offset;
+    if (type !== "}" || start === undefined) continue;
+    yield input.css.slice(start, offset + 1);
+    start = undefined;
   }
 }
 
@@ -595,12 +601,12 @@ function extractExistingFontFaces(html: string): Set<string> {
   const families = new Set<string>();
   for (const style of readPage(html).querySelectorAll("style")) {
     const css = style.textContent ?? "";
-    if (!FONT_FACE_RULE_RE.test(css) || !css.includes("}")) continue;
-    parseFontFaceStylesheet(css)?.walkAtRules(/^font-face$/i, (rule) => {
-      if (rule.params) return;
+    for (const block of fontFaceBlocks(css)) {
+      const rule = parseCssRoot(block)?.first;
+      if (rule?.type !== "atrule" || rule.params) continue;
       const family = existingFaceFamily(rule);
       if (family) families.add(family);
-    });
+    }
   }
   return families;
 }
