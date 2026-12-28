@@ -1,4 +1,5 @@
-import type { TextWriteOrder } from "./domEditCommitRunner";
+import type { DomEditSelection, DomEditTextField } from "../components/editor/domEditingTypes";
+import type { TextWriteClaim, TextWriteOrder } from "./domEditCommitRunner";
 import { EDITING_REQUEST_TIMEOUT_MS } from "@hyperframes/core/runtime/editing-port";
 import { previewChangesOutsideTextSaves } from "../player/previewReloading";
 
@@ -41,6 +42,59 @@ export function savedTextIn(targets: TextTargets, key: string): string | undefin
 export function landedTextFor(element: HTMLElement): string | undefined {
   const target = targetOf.get(element);
   return target && savedTextIn(target.targets, target.key);
+}
+
+const savedFields = new WeakMap<DomEditSelection, { markup: string; fields: DomEditTextField[] }>();
+
+export function landedFields(
+  claim: TextWriteClaim,
+  snapshot: DomEditSelection,
+  fields: DomEditTextField[],
+  markup: string,
+) {
+  claim.landed(markup);
+  if (claim.saved() === markup) savedFields.set(snapshot, { markup, fields });
+}
+
+export function selectionWithSavedKeys(
+  snapshot: DomEditSelection,
+  fresh: DomEditSelection,
+): DomEditSelection {
+  const saved = savedFields.get(snapshot);
+  if (!saved || saved.markup !== landedTextFor(snapshot.element)) return fresh;
+  const textFields: DomEditTextField[] = [];
+  for (const field of fresh.textFields) {
+    const previous = saved.fields[textFields.length];
+    if (!previous) return fresh;
+    if (previous.source === "text-node") {
+      if (!splitJoinedText(field, saved.fields, textFields)) return fresh;
+      continue;
+    }
+    if (previous.tagName !== field.tagName || previous.value !== field.value) return fresh;
+    textFields.push({ ...field, key: previous.key });
+  }
+  return textFields.length === saved.fields.length ? { ...fresh, textFields } : fresh;
+}
+
+function splitJoinedText(
+  field: DomEditTextField,
+  saved: DomEditTextField[],
+  result: DomEditTextField[],
+) {
+  if (field.source === "child") return false;
+  let start = 0;
+  do {
+    const part = saved[result.length];
+    if (part?.source !== "text-node" || !field.value.startsWith(part.value, start)) return false;
+    const end = start + part.value.length;
+    result.push({
+      ...part,
+      unlistedBefore: start === 0 ? field.unlistedBefore : undefined,
+      unlistedAfter: end === field.value.length ? field.unlistedAfter : undefined,
+    });
+    start = end;
+  } while (start < field.value.length);
+  return true;
 }
 
 export function isTextTargetWriting(element: HTMLElement): boolean {

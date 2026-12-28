@@ -49,6 +49,8 @@ import { useDomEditAttributeCommits } from "./useDomEditAttributeCommits";
 import { endInlineEditOn, textSaveEnded, type InlineTextEditCommit } from "./useInlineTextEdit";
 import {
   fieldSave,
+  landedFields,
+  selectionWithSavedKeys,
   type TextSaveBookkeeping,
   landedTextFor,
   nextTextSaveOrder,
@@ -104,7 +106,7 @@ async function selectionAsLanded(
     ? (await describePreviewElements(sealed.iframe, [sealed.handle]))?.[0]
     : snapshot.element;
   const fresh = target ? await build(target, { exactTarget: true, skipSourceProbe: true }) : null;
-  return fresh?.element === snapshot.element ? fresh : snapshot;
+  return fresh?.element === snapshot.element ? selectionWithSavedKeys(snapshot, fresh) : snapshot;
 }
 
 // ── Hook ──
@@ -240,7 +242,7 @@ export function useDomEditTextCommits({
                 shouldSave: save.shouldSave,
               }),
             );
-            if (save.landed()) claim.landed(write.drawn());
+            if (save.landed()) landedFields(claim, selection, nextTextFields, write.drawn());
             save.done();
             return result;
           }),
@@ -464,7 +466,7 @@ export function useDomEditTextCommits({
                 importedFont: importedFont ?? undefined,
               }),
             );
-            claim.landed(write.drawn());
+            landedFields(claim, snapshot, nextTextFields, write.drawn());
           });
         },
       });

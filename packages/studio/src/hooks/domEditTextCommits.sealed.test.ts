@@ -84,7 +84,7 @@ function textCommits(
   iframe: HTMLIFrameElement,
   selection: DomEditSelection,
   persist: PersistDomEditOperations,
-  reselect?: (el: HTMLElement) => Promise<DomEditSelection>,
+  reselect?: () => Promise<DomEditSelection>,
 ) {
   const refresh = vi.fn();
   let commits: ReturnType<typeof useDomEditTextCommits> | undefined;
@@ -97,7 +97,7 @@ function textCommits(
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
       refreshDomEditSelectionFromPreview: refresh,
-      buildDomSelectionFromTarget: vi.fn(async (el: HTMLElement) => reselect?.(el) ?? null),
+      buildDomSelectionFromTarget: vi.fn(async () => reselect?.() ?? null),
       persistDomEditOperations: persist,
       resolveImportedFontAsset: () => null,
       readOnlyPreview: false,
@@ -149,6 +149,36 @@ describe.each(MODES)("text edits in a %s preview", (mode) => {
       `Yo <span class="k">${first}</span><br><span class="k">${second}</span>${beside} world`,
     );
     expect(card.textContent).toContain(`${first}${second}`);
+  });
+
+  const copies = '<span data-hf-text-key="title">A</span><span data-hf-text-key="title">B</span>';
+  it.each([
+    [copies + '<span data-hf-text-key="title">C</span>', [0, 1], "C"],
+    [copies + "C<span>D</span>E", [0, 1, 2], "DE"],
+    ["A<span>B</span>C<span>D</span>E", [1, 2], "ADE"],
+    ["A<span>B</span>C<span>D</span>E", [1, 0], "CDE"],
+    ["A<span>B</span>C", [1, 2], "A"],
+  ] as const)("removes layers from %s at %j and keeps %s", async (line, remove, expected) => {
+    let file = patchElementInHtml(`<h2 id="card">${line}</h2>`, { id: "card" }, [
+      { type: "attribute", property: "seen", value: "1" },
+    ]).html;
+    const { card, iframe, selection } = await cardIn(mode, file);
+    const persist: PersistDomEditOperations = async (_, operations, options) => {
+      file = patchElementInHtml(file, { id: "card" }, operations).html;
+      options?.onWritten?.(file);
+      return undefined;
+    };
+    const { commits } = textCommits(iframe, selection, persist, () => selectCard(iframe, mode));
+    await act(async () => {
+      await Promise.all(
+        remove.map((index) => commits.handleDomRemoveTextField(selection.textFields[index]!.key)),
+      );
+    });
+
+    expect(
+      new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
+    ).toBe(expected);
+    expect(card.textContent).toBe(expected);
   });
 
   it("gives a selection the text fields of its element", async () => {
