@@ -2745,6 +2745,9 @@ describe("render command explicit composition", () => {
 
 describe("render --background", () => {
   const launch = vi.fn();
+  beforeEach(() => {
+    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
+  });
   async function run(args = {}, rows?: string) {
     const launcher = { startBackgroundRender: launch, stopRenderCommand: vi.fn() };
     vi.doMock("../utils/backgroundRender.js", () => launcher);
@@ -2782,28 +2785,49 @@ describe("render --background", () => {
   });
 
   it("reports where the render writes, from the start time that both share", async () => {
-    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
     vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", "1");
     vi.stubEnv("HYPERFRAMES_RENDER_STARTED_AT", "1700000000000");
     const { out } = await run({ json: true });
     expect(process.env.HYPERFRAMES_RENDER_STARTED_AT).toBeUndefined();
     vi.unstubAllEnvs();
     expect(JSON.parse(out).outputPath).toMatch(/renders.hf-render-.*_2023-11-1\d_.*\.mp4$/);
+    expect(launch.mock.lastCall?.[0].slice(-2)).toEqual(["--output", JSON.parse(out).outputPath]);
     expect(launch.mock.lastCall?.[2]).toEqual(new Date(1700000000000));
     const given = await run({ json: true, output: "a.mp4" });
     expect(JSON.parse(given.out).outputPath).toBe(resolve("a.mp4"));
     expect(launch.mock.lastCall?.[0]).toEqual([...process.execArgv, ...process.argv.slice(1)]);
   });
 
+  it("passes the chosen output before the end of options", async () => {
+    const original = process.argv;
+    try {
+      process.argv = [process.execPath, "cli", "render", "--background", "--", "."];
+      const { out } = await run({ json: true });
+      expect(launch.mock.lastCall?.[0].slice(-4)).toEqual([
+        "--output",
+        JSON.parse(out).outputPath,
+        "--",
+        ".",
+      ]);
+    } finally {
+      process.argv = original;
+    }
+  });
+
   it("reports a batch's manifest, and the variable that --strict-variables rejects", async () => {
     const { dir, out } = await run({ json: true }, "[{}, {}]");
     expect(JSON.parse(out).manifestPath).toBe(join(dir, "renders", "manifest.json"));
+    expect(launch.mock.lastCall?.[0].slice(-2)).toEqual([
+      "--output",
+      expect.stringContaining("_{index}.mp4"),
+    ]);
     expect((await run({ "strict-variables": true }, '[{ "titel": "" }]')).out).toContain("titel");
   });
 });
 
 describe("render command batch options", () => {
   it("forwards gif loop and video frame format to batch row renders", async () => {
+    producerState.executeImpl = async () => undefined;
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-batch-options-"));
     const rowsPath = join(projectDir, "rows.json");
     writeFileSync(
