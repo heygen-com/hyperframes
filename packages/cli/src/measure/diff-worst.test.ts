@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { diffVideos, scoreLayerBatches } from "./diff.js";
 import { clipFolder, noTools, REF_ARGS } from "./diff.test-helpers.js";
 import { outDir, probeVideo, videoClip } from "./media.js";
@@ -46,32 +46,41 @@ describe.skipIf(noTools)("batched worstMoments frame extraction", () => {
     expect(readFileSync(sheet, "utf8")).not.toBe("Old sheet");
     expect(first.worst[0]!.cell.picture).toBe(join(cells, "worst-01-cell.png"));
     expect(readdirSync(cells)).toHaveLength(6);
+    const extras = [
+      ".DS_Store",
+      "Thumbs.db",
+      "desktop.ini",
+      "._worst-01-cell.png",
+      "notes.txt",
+      "worst-01-notes.png",
+      "worst-00-cell.png",
+      "worst-001-yours.png",
+    ];
+    for (const file of extras) writeFileSync(join(cells, file), "Keep me");
 
     const next = await diffVideos({ reference: ref, yours, outDir: out, worst: 1 });
     expect(next.sheet).toBe(sheet);
     expect(next.worst).toHaveLength(1);
-    expect(readdirSync(cells).sort()).toEqual([
-      "worst-01-cell.png",
-      "worst-01-original.png",
-      "worst-01-yours.png",
-    ]);
+    expect(readdirSync(cells).sort()).toEqual(
+      ["worst-01-cell.png", "worst-01-original.png", "worst-01-yours.png", ...extras].sort(),
+    );
     const last = await diffVideos({ reference: ref, yours: ref, outDir: out });
     expect(last.worst).toEqual([]);
     expect(last.sheet).toBeUndefined();
     expect(existsSync(sheet)).toBe(false);
-    expect(readdirSync(cells)).toEqual([]);
+    expect(readdirSync(cells).sort()).toEqual(extras.sort());
+    for (const file of extras) expect(readFileSync(join(cells, file), "utf8")).toBe("Keep me");
     expect(readFileSync(previous, "utf8")).toBe("Old cell");
     expect(readFileSync(join(out, ".hyperframes-diff-pictures"), "utf8")).toBe("Not a record");
   }, 30_000);
 
-  it.each(["folder", "link", "file"])(
+  it.each(["link", "file"])(
     "preserves unexpected contents at the cells path (%s)",
     async (kind) => {
       const ref = clip("same-" + kind + ".mp4", REF_ARGS);
       const out = outDir(join(dir, kind), "diff");
       const cells = join(out, "worst-cells");
       const other = join(dir, "own");
-      if (kind === "folder") mkdirSync(cells);
       if (kind === "link") {
         mkdirSync(other);
         symlinkSync(other, cells, "junction");
@@ -84,6 +93,28 @@ describe.skipIf(noTools)("batched worstMoments frame extraction", () => {
       expect(readFileSync(note, "utf8")).toBe("My notes");
     },
   );
+
+  it("clears partial pictures from a stopped comparison on the next run", async () => {
+    const ref = clip("stop.mp4", REF_ARGS);
+    const yours = clip("stop-marked.mp4", ["-i", ref, "-vf", "negate"]);
+    const out = outDir(join(dir, "stopped"), "diff");
+    const cells = join(out, "worst-cells");
+    const sheets = await import("../capture/contactSheet.js");
+    const sheet = vi
+      .spyOn(sheets, "createContactSheet")
+      .mockRejectedValueOnce(new Error("stopped"));
+    try {
+      await expect(diffVideos({ reference: ref, yours, outDir: out, worst: 1 })).rejects.toThrow(
+        "stopped",
+      );
+      expect(readdirSync(cells)).toHaveLength(3);
+      expect(readdirSync(out).some((name) => name.startsWith(".hf-diff-"))).toBe(false);
+      await diffVideos({ reference: ref, yours: ref, outDir: out });
+      expect(readdirSync(cells)).toEqual([]);
+    } finally {
+      sheet.mockRestore();
+    }
+  });
 
   it("writes distinct PNG pictures for distinct picked worst frames", async () => {
     const ref = clip("ref.mp4", REF_ARGS);

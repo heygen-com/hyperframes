@@ -5,17 +5,18 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fpsToNumber, parseFps } from "@hyperframes/core";
-import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { publishDiffPictures } from "./diffPictures.js";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { type Cut, classifiedCuts, confirmsCut, frameChanges, signatures } from "./cuts.js";
 import {
@@ -1146,23 +1147,25 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
   });
 }
 
-async function worstMoments(picks: number[], ctx: Parameters<typeof renderMoments>[1]) {
-  const stage = createStagingDir(ctx.outDir, ".hf-diff-");
-  try {
-    const outDir = join(stage, "worst-cells");
-    mkdirSync(outDir);
-    const result = await renderMoments(picks, { ...ctx, outDir }, join(stage, "worst.jpg"));
-    const { cells, target } = publishDiffPictures(stage, ctx.outDir, result.sheet);
-    for (const moment of result.worst)
-      moment.cell.picture = join(cells, basename(moment.cell.picture));
-    if (result.sheet) result.sheet = target;
-    return result;
-  } finally {
-    if (!existsSync(join(stage, "previous"))) rmSync(stage, { recursive: true, force: true });
+function prepareDiffPictures(dir: string) {
+  const cells = join(dir, "worst-cells");
+  const existing = lstatSync(cells, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory())
+    throw new Error("The worst-cells output must be a regular directory.");
+  if (!existing) mkdirSync(cells);
+  for (const entry of readdirSync(cells, { withFileTypes: true })) {
+    if (
+      entry.isFile() &&
+      /^worst-(?:0[1-9]|[1-9]\d+)-(?:cell|original|yours)\.png$/.test(entry.name)
+    )
+      rmSync(join(cells, entry.name), { force: true });
   }
+  const sheet = join(dir, "worst.jpg");
+  rmSync(sheet, { force: true });
+  return { cells, sheet };
 }
 
-async function renderMoments(
+async function worstMoments(
   picks: number[],
   ctx: {
     refClip: Clip;
@@ -1173,8 +1176,8 @@ async function renderMoments(
     outDir: string;
     offset: number;
   },
-  sheetPath: string,
 ): Promise<{ worst: Moment[]; sheet?: string }> {
+  const { cells: outDir, sheet: sheetPath } = prepareDiffPictures(ctx.outDir);
   if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
   const sw = Math.min(SHEET_W, ref.width);
@@ -1214,12 +1217,12 @@ async function renderMoments(
           (y * (2 * cw + 4) + side * (cw + 4)) * 3,
         ),
       );
-    const cellPicture = writeImage(join(ctx.outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
+    const cellPicture = writeImage(join(outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
     const [a, b] = [refSheet[n]!, yoursSheet[n]!];
     outline(a, sw, scaled);
     outline(b, sw, scaled);
-    images.push(writeImage(join(ctx.outDir, `${tag}-original.png`), a, sw, sh));
-    images.push(writeImage(join(ctx.outDir, `${tag}-yours.png`), b, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-original.png`), a, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-yours.png`), b, sw, sh));
     labels.push(
       `original ${t}s`,
       `yours ${round(t + ctx.offset, 3)}s · ssim ${round(series.frame[i]!, 3)} · cell ${round(cells[c]!, 2)}`,
