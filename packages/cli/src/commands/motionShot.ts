@@ -12,9 +12,10 @@ import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { projectCompositionFiles } from "../utils/mountedCompositions.js";
+import { sameFile } from "../utils/sameFile.js";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { dirname, relative, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
@@ -46,19 +47,6 @@ export interface ShotRequest {
   selector: string;
 }
 
-function pathsReferToSameFile(firstPath: string, secondPath: string): boolean {
-  const first = resolve(firstPath);
-  const second = resolve(secondPath);
-  if (first === second) return true;
-  try {
-    const firstStat = statSync(first, { bigint: true });
-    const secondStat = statSync(second, { bigint: true });
-    return firstStat.dev === secondStat.dev && firstStat.ino === secondStat.ino;
-  } catch {
-    return false;
-  }
-}
-
 export function ensureShotOutputDir(
   outPath: string,
   sourcePath?: string,
@@ -66,11 +54,12 @@ export function ensureShotOutputDir(
 ): void {
   if (sourcePath) {
     const root = projectDir ?? dirname(sourcePath);
-    // A selector can hide a mounted scene from the keyframe list. Protect the whole tree.
     const sources = existsSync(outPath)
       ? projectCompositionFiles(root, relative(root, sourcePath)).map((file) => resolve(root, file))
       : [];
-    const conflict = [sourcePath, ...sources].find((file) => pathsReferToSameFile(outPath, file));
+    const conflict = (sources.length ? sources : [sourcePath]).find((file) =>
+      sameFile(outPath, file, false),
+    );
     if (conflict) {
       throw new Error(
         `--shot output must not overwrite the composition source: ${conflict}. Choose a separate .png path.`,
