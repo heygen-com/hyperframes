@@ -289,6 +289,32 @@ describe.each(MODES)("text edits in a %s preview", (mode) => {
     ).toBe("X C");
   });
 
+  it.each([
+    "<span>A</span><span>B</span><span>C</span>",
+    copies + '<span data-hf-text-key="title">C</span>',
+  ])("appends a text layer when its anchor was just removed from %s", async (line) => {
+    let file = `<h2 id="card">${line}</h2>`;
+    const { card, iframe, selection } = await cardIn(mode, file);
+    const persist: PersistDomEditOperations = async (_, operations) => {
+      file = patchElementInHtml(file, { id: "card" }, operations).html;
+      return undefined;
+    };
+    const { commits, showToast } = textCommits(iframe, selection, persist, () =>
+      selectCard(iframe, mode),
+    );
+    const key = selection.textFields[1]!.key;
+    const [, added] = await act(() =>
+      Promise.all([commits.handleDomRemoveTextField(key), commits.handleDomAddTextField(key)]),
+    );
+    const saved = () =>
+      new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent;
+    expect([card.textContent, saved()]).toEqual(["ACNew text", "ACNew text"]);
+    expect(added).toBeTruthy();
+    await act(() => commits.handleDomTextCommit("D", added!));
+    expect([card.textContent, saved()]).toEqual(["ACD", "ACD"]);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
   it("keeps a queued edit to a known layer when a new layer lands beside it", async () => {
     let file = '<h2 id="card"><span data-hf-id="a">One</span> <span data-hf-id="b">Two</span></h2>';
     const { card, iframe, selection } = await cardIn(mode, file);

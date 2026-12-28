@@ -528,20 +528,16 @@ export function useDomEditTextCommits({
       if (!domEditSelection.textFields.some((field) => field.source === "child")) return null;
 
       let added: string | null = null;
-      await commitDomTextFields(
-        domEditSelection,
-        (fields) => {
-          const insertionIndex = fields.findIndex((field) => field.key === afterFieldKey);
-          const nextField = buildDefaultDomEditTextField(
-            fields[insertionIndex >= 0 ? insertionIndex : 0] ?? fields[0],
-          );
-          added = nextField.key;
-          const next = [...fields];
-          next.splice(insertionIndex >= 0 ? insertionIndex + 1 : next.length, 0, nextField);
-          return next;
-        },
-        { fieldKey: afterFieldKey },
-      );
+      await commitDomTextFields(domEditSelection, (fields) => {
+        const insertionIndex = fields.findIndex((field) => field.key === afterFieldKey);
+        const nextField = buildDefaultDomEditTextField(
+          fields[insertionIndex >= 0 ? insertionIndex : 0] ?? fields[0],
+        );
+        added = nextField.key;
+        const next = [...fields];
+        next.splice(insertionIndex >= 0 ? insertionIndex + 1 : next.length, 0, nextField);
+        return next;
+      });
       return added;
     },
     [commitDomTextFields, domEditSelection],
