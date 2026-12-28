@@ -247,14 +247,15 @@ function copyRecord(target: string) {
   const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
   const prefix = "hyperframes-copy-v1 ";
   const record = plainTailSync(path, prefix.length + 64);
-  const digest =
-    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
+  const value =
+    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : "";
+  const digest = /^[a-f0-9]{64}$/.test(value) ? value : undefined;
   return {
     digest,
     save(next: string) {
       if (!record && !lstatSync(path, { throwIfNoEntry: false }))
         createFileAtomically(path, prefix + next);
-      else if (digest && /^[a-f0-9]{64}$/.test(digest)) replaceFileAtomically(path, prefix + next);
+      else if (digest) replaceFileAtomically(path, prefix + next);
     },
   };
 }

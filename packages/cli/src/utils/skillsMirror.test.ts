@@ -111,6 +111,23 @@ describe("mirrorGlobalSkills", () => {
     ]);
   });
 
+  it("uses a verified prior release when a Windows copy record is incomplete", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const previous = snapshotSkills(store, options.skills);
+    const folder = join(home, ".cursor", "skills");
+    const record = join(folder, ".hyperframes-slideshow.sha256");
+    writeFileSync(record, "hyperframes-copy-v1 abc");
+    writeFileSync(join(store, "slideshow", "SKILL.md"), "Update");
+    mirrorGlobalSkills({ ...options, previous });
+    expect(readFileSync(join(folder, "slideshow", "SKILL.md"), "utf8")).toBe("Update");
+    expect(readFileSync(record, "utf8")).toBe("hyperframes-copy-v1 abc");
+  });
+
   it("keeps a Windows copy when the record changes while opening it", () => {
     const home = makeHome();
     const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
