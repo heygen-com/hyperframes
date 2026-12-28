@@ -5,10 +5,11 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { rename, rmdir } from "node:fs/promises";
+import { link, rename, rmdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -18,7 +19,12 @@ import { HistoryBusyError, processStart, takeHistoryOwnership } from "./ownerLoc
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rename: vi.fn(actual.rename), rmdir: vi.fn(actual.rmdir) };
+  return {
+    ...actual,
+    link: vi.fn(actual.link),
+    rename: vi.fn(actual.rename),
+    rmdir: vi.fn(actual.rmdir),
+  };
 });
 
 const { rename: realRename, rmdir: realRmdir } =
@@ -31,6 +37,33 @@ function newHome(): string {
   const home = mkdtempSync(join(tmpdir(), "hf-owner-lock-records-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   return home;
+}
+
+function windows(withoutLinks = false) {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  if (withoutLinks)
+    vi.mocked(link)
+      .mockReset()
+      .mockRejectedValue(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+  onTestFinished(() => {
+    Object.defineProperty(process, "platform", { value: platform });
+    vi.mocked(link).mockReset();
+    vi.mocked(rename).mockReset();
+  });
+}
+
+function checkPriorStart(name: string, withoutLinks: boolean) {
+  if (!existsSync(name) || !readFileSync(name, "utf8")) return;
+  const start = name + ".start";
+  if (withoutLinks) {
+    const info = statSync(name, { bigint: true });
+    expect(readFileSync(start, "utf8").split("\n")[2]).toBe(
+      `${info.dev}:${info.ino}:${info.birthtimeNs}`,
+    );
+  } else {
+    expect(statSync(start).mtimeMs).toBeGreaterThanOrEqual(statSync(name).mtimeMs);
+  }
 }
 
 describe("takeHistoryOwnership and start records", () => {
@@ -47,7 +80,91 @@ describe("takeHistoryOwnership and start records", () => {
     },
   );
 
-  it("removes a dead evictor's start record before its lock", async () => {
+  it.each(["new", "takeover", "no links"])(
+    "keeps the Windows start record while the PID is visible (%s)",
+    async (mode) => {
+      windows(mode === "no links");
+      const home = newHome();
+      const lock = join(home, "owner.pid");
+      const takeover = mode !== "new";
+      if (takeover) writeFileSync(lock, DEAD);
+      const names = takeover ? [lock + ".evict", lock] : [lock];
+      const installed: string[] = [];
+      const removed: string[] = [];
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        for (const name of names) {
+          const start = name + ".start";
+          if (to === start) checkPriorStart(name, mode === "no links");
+          if (to === start && !existsSync(start)) {
+            expect(existsSync(name)).toBe(false);
+            installed.push(name);
+          }
+          if (from === start && existsSync(start)) {
+            expect(existsSync(name)).toBe(false);
+            removed.push(name);
+          }
+        }
+        await realRename(from, to);
+      });
+      const release = await takeHistoryOwnership(home, 0);
+      await release();
+      if (mode === "no links") expect(link).toHaveBeenCalled();
+      expect(installed).toEqual(names);
+      expect(removed).toEqual(names);
+      expect(readdirSync(home)).toEqual([]);
+    },
+  );
+
+  it("keeps a Windows owner that took over an empty slot on a drive without links", async () => {
+    const home = newHome();
+    const file = join(home, "owner.pid");
+    windows(true);
+    let replaced = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (
+        !replaced &&
+        (to === file || to === file + ".start") &&
+        existsSync(file) &&
+        !readFileSync(file, "utf8")
+      ) {
+        replaced = true;
+        rmSync(file);
+        writeFileSync(file, String(process.ppid));
+      }
+      return realRename(from, to);
+    });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    expect(replaced).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
+  });
+
+  it("keeps proof of ownership if both public records disappear before release on Windows", async () => {
+    windows();
+    const home = newHome();
+    const file = join(home, "owner.pid");
+    const release = await takeHistoryOwnership(home, 0);
+    rmSync(file);
+    rmSync(file + ".start");
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (from === file) expect(existsSync(file + ".start")).toBe(true);
+      await realRename(from, to);
+    });
+    await release();
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it("leaves a running Windows owner's start record alone", async () => {
+    windows();
+    const home = newHome();
+    const lock = join(home, "owner.pid");
+    const record = `${process.ppid} created\n1700000000000`;
+    writeFileSync(lock, String(process.ppid));
+    writeFileSync(lock + ".start", record);
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    expect(readFileSync(lock + ".start", "utf8")).toBe(record);
+  });
+
+  it("removes a dead evictor and its start record in platform order", async () => {
     const home = newHome();
     const evictor = join(home, "owner.pid.evict");
     writeFileSync(join(home, "owner.pid"), DEAD);
@@ -59,7 +176,7 @@ describe("takeHistoryOwnership and start records", () => {
       await realRename(path, to);
     });
     const release = await takeHistoryOwnership(home, 0);
-    expect(recordLeft[0]).toBe(false);
+    expect(recordLeft[0]).toBe(process.platform === "win32");
     await release();
   });
 
