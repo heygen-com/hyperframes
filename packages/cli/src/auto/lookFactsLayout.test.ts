@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { frameFacts, runInto } from "./lookFacts.js";
+import { frameFacts, runInto, wholeFacts } from "./lookFacts.js";
 import { lookOf, picturesSaid } from "./fitBook.js";
 import type { Effect } from "./library.js";
 import type { Placed } from "./plan.js";
@@ -42,6 +42,25 @@ it("says each line's type as a share of the frame's height", () => {
     height: 1080,
   } as unknown as Seen;
   expect(frameFacts(p, one, 0, null)).toContain("65 px type (6% of the frame's height)");
+});
+
+it.each([
+  ["Japanese", "新しい機能を今日から全員が無料で使えます"],
+  ["Chinese", "这个新功能从今天开始对所有人免费开放使用"],
+  ["English", "Everyone can use this new feature free from today"],
+])("says a %s line leaves before it can be read", (_, text) => {
+  const p = { start: 0, end: 2, effect: { template: "" } } as unknown as Placed;
+  const shownFor = (frames: number) =>
+    Array.from({ length: frames }, (_, k) => ({
+      at: k * 0.5,
+      lines: [line(text, 0, 0, 900, 60)],
+      pictures: [],
+      light: 120,
+    })) as unknown as Seen[];
+  expect(wholeFacts(p, shownFor(4), [], 0.5)).toEqual([
+    expect.stringContaining("is on screen about 2 s; reading it takes about"),
+  ]);
+  expect(wholeFacts({ ...p, end: 6 }, shownFor(12), [], 0.5)).toEqual([]);
 });
 
 it("finds the effect's reference picture beside the library and says it is right of the stills", () => {
