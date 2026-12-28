@@ -26,13 +26,23 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  renameSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  createStagingDir,
+  createFileAtomically,
+  replaceFileAtomically,
+} from "@hyperframes/core/atomic-file";
+import { plainTailSync } from "./fsSteps.js";
+import { contentHash } from "./contentHashing.js";
 import { copyDirSync } from "./copyDir.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -75,15 +85,16 @@ export interface MirrorResult {
   source: string | null;
   /** Agents whose global dir was (re)populated. */
   mirrored: { agent: string; dir: string }[];
-  /** Agent targets skipped because their filesystem identity was unsafe. */
-  skipped: {
-    agent: string;
-    dir: string;
-    reason: "aliases_install_owned_store" | "unresolvable_target";
-  }[];
+  /** A protected folder stops that agent. A local copy skips just one skill. */
+  skipped: Array<
+    { agent: string; dir: string } & (
+      | { reason: MirrorSkipReason }
+      | { reason: "local_copy"; skill: string }
+    )
+  >;
 }
 
-type MirrorSkipReason = MirrorResult["skipped"][number]["reason"];
+type MirrorSkipReason = "aliases_install_owned_store" | "unresolvable_target";
 
 /** Resolve a path through existing ancestors without creating its missing tail. */
 function canonicalCandidate(input: string): string | null {
@@ -154,8 +165,7 @@ function skillTargetSafety(
   const directoryReason = targetDirSafety();
   if (directoryReason) return directoryReason;
   try {
-    // A final symlink is the normal Unix mirror shape. rmSync unlinks it
-    // without traversing its target, so canonical equality is safe here.
+    // Check the link itself in linkOrCopy. Its destination may be an install store.
     if (lstatSync(targetSkill).isSymbolicLink()) return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "unresolvable_target";
@@ -195,26 +205,151 @@ function listSkillDirs(store: string): string[] {
     .map((e) => e.name);
 }
 
-/**
- * Point `targetSkill` at `sourceSkill`. Any prior entry (our symlink, a stale
- * copy, or a previous install) is removed first so the mirror always reflects
- * the canonical store — that's the whole point of "update".
- */
+// The release hash normalizes text and omits editor files. Neither is safe
+// when deciding whether a whole directory can be replaced.
+function copyDigest(dir: string): string | undefined {
+  try {
+    if (!lstatSync(dir).isDirectory()) return undefined;
+    const hash = createHash("sha256");
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const entry = lstatSync(path);
+      hash.update(name).update("\0");
+      if (entry.isDirectory()) {
+        const child = copyDigest(path);
+        if (!child) return undefined;
+        hash.update("dir").update(child);
+      } else if (entry.isFile()) {
+        const digest = contentHash(path);
+        if (!digest) return undefined;
+        hash.update("file").update(digest);
+      } else return undefined;
+    }
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/** A clean Windows copy still matches the previous release when the installer finishes. */
+export function snapshotSkills(store: string, skills: readonly string[]): Map<string, string> {
+  const previous = new Map<string, string>();
+  for (const skill of skills) {
+    const path = join(store, skill);
+    if (!existsSync(join(path, "SKILL.md"))) continue;
+    const digest = copyDigest(path);
+    if (digest) previous.set(skill, digest);
+  }
+  return previous;
+}
+
+function copyRecord(target: string) {
+  const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
+  const prefix = "hyperframes-copy-v1 ";
+  const record = plainTailSync(path, prefix.length + 64);
+  const value =
+    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
+  const owned = value !== undefined && /^[a-f0-9]{0,64}$/.test(value);
+  return {
+    digest: owned && value.length === 64 ? value : undefined,
+    save(next: string) {
+      if (!record && !lstatSync(path, { throwIfNoEntry: false }))
+        createFileAtomically(path, prefix + next);
+      else if (owned) replaceFileAtomically(path, prefix + next);
+    },
+  };
+}
+
+function mirrorState(path: string) {
+  return lstatSync(path).isSymbolicLink() ? "link:" + readlinkSync(path) : copyDigest(path);
+}
+
+function storeLink(target: string, raw: string, stores: readonly string[]) {
+  const dir = dirname(target);
+  const resolved = resolve(realpathSync(dir), raw);
+  return stores.some((store) => {
+    const expected = resolve(store, basename(target));
+    return resolved === expected || (!existsSync(target) && resolve(dir, raw) === expected);
+  });
+}
+
+function cleanCopy(
+  local: string | undefined,
+  previous: string | undefined,
+  source: string,
+  target: string,
+  platform: NodeJS.Platform,
+) {
+  return (
+    local &&
+    (local === previous ||
+      (platform === "win32" && local === copyRecord(target).digest) ||
+      local === copyDigest(source))
+  );
+}
+
+function stageCopy(source: string, next: string, platform: NodeJS.Platform) {
+  if (platform !== "win32") return undefined;
+  copyDirSync(source, next);
+  return copyDigest(next);
+}
+
 function linkOrCopy(
   sourceSkill: string,
   targetSkill: string,
   platform: NodeJS.Platform,
+  previous: string | undefined,
+  stores: readonly string[],
   safety: () => MirrorSkipReason | null,
-): MirrorSkipReason | null {
+): MirrorSkipReason | "local_copy" | null {
   const unsafe = safety();
   if (unsafe) return unsafe;
-  rmSync(targetSkill, { recursive: true, force: true });
-  if (platform === "win32") {
-    copyDirSync(sourceSkill, targetSkill);
-  } else {
-    symlinkSync(relative(dirname(targetSkill), sourceSkill), targetSkill);
+  const target = lstatSync(targetSkill, { throwIfNoEntry: false });
+  const local = target && mirrorState(targetSkill);
+  if (local?.startsWith("link:")) {
+    if (sameExistingNode(targetSkill, sourceSkill)) return null;
+    if (!storeLink(targetSkill, local.slice(5), stores)) return "local_copy";
+  } else if (target) {
+    if (!cleanCopy(local, previous, sourceSkill, targetSkill, platform)) return "local_copy";
   }
-  return null;
+  return replaceMirror(sourceSkill, targetSkill, platform, local, safety);
+}
+
+function replaceMirror(
+  sourceSkill: string,
+  targetSkill: string,
+  platform: NodeJS.Platform,
+  local: string | undefined,
+  safety: () => MirrorSkipReason | null,
+): MirrorSkipReason | "local_copy" | null {
+  const dir = dirname(targetSkill);
+  const stage = createStagingDir(dir, ".mirror-");
+  const next = join(stage, "next");
+  const backup = join(stage, "previous");
+  let restore = false;
+  try {
+    const copied = stageCopy(sourceSkill, next, platform);
+    const beforeSwap = safety();
+    if (beforeSwap) return beforeSwap;
+    if (local) {
+      renameSync(targetSkill, backup);
+      restore = true;
+      // A save during staging belongs to the editor, even if we started with a clean copy.
+      if (mirrorState(backup) !== local) return "local_copy";
+    }
+    if (platform === "win32") renameSync(next, targetSkill);
+    else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill, "dir");
+    restore = false;
+    if (copied) copyRecord(targetSkill).save(copied);
+    return null;
+  } finally {
+    // If another writer took the name, leave the backup intact.
+    if (restore && !lstatSync(targetSkill, { throwIfNoEntry: false })) {
+      renameSync(backup, targetSkill);
+      restore = false;
+    }
+    if (!restore) rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -224,11 +359,11 @@ function linkOrCopy(
  */
 function mirrorInto(
   targetDir: string,
-  source: string,
-  skills: string[],
-  platform: NodeJS.Platform,
+  stores: MirrorStores,
+  kept: (skill: string) => void,
   safety: () => MirrorSkipReason | null,
 ): { mirrored: boolean; skipReason?: MirrorSkipReason } {
+  const { source, skills, platform, previous } = stores;
   const beforeCreate = safety();
   if (beforeCreate) return { mirrored: false, skipReason: beforeCreate };
   try {
@@ -238,19 +373,30 @@ function mirrorInto(
   }
   const afterCreate = safety();
   if (afterCreate) return { mirrored: false, skipReason: afterCreate };
+  let mirrored = false;
   for (const skill of skills) {
     try {
       const sourceSkill = join(source, skill);
       const targetSkill = join(targetDir, skill);
-      const skipReason = linkOrCopy(sourceSkill, targetSkill, platform, () =>
-        skillTargetSafety(sourceSkill, targetSkill, safety),
+      const skipReason = linkOrCopy(
+        sourceSkill,
+        targetSkill,
+        platform,
+        previous?.get(skill),
+        [stores.claudeStore, stores.universalStore],
+        () => skillTargetSafety(sourceSkill, targetSkill, safety),
       );
+      if (skipReason === "local_copy") {
+        kept(skill);
+        continue;
+      }
       if (skipReason) return { mirrored: false, skipReason };
+      mirrored = true;
     } catch {
       // best-effort per skill
     }
   }
-  return { mirrored: true };
+  return { mirrored };
 }
 
 /**
@@ -272,7 +418,8 @@ function removeMirrorLinks(
       if (!existsSync(join(universalStore, skill, "SKILL.md"))) continue;
       if (!lstatSync(targetSkill).isSymbolicLink()) continue;
       if (realpathSync(targetSkill) !== realpathSync(join(source, skill))) continue;
-      unlinkSync(targetSkill);
+      const shared = copyDigest(join(universalStore, skill));
+      if (shared && shared === copyDigest(join(source, skill))) unlinkSync(targetSkill);
     } catch {
       // absent or dangling: nothing of ours to remove
     }
@@ -319,6 +466,8 @@ export function skillInstallFolders(
  */
 export function mirrorGlobalSkills(opts: {
   skills: readonly string[];
+  cleanupSkills?: readonly string[];
+  previous?: ReadonlyMap<string, string>;
   home?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -331,10 +480,11 @@ export function mirrorGlobalSkills(opts: {
   // Mirror ONLY HyperFrames' own skills (by name), NEVER everything in the
   // store: ~/.claude/skills is shared, so a user's gstack / personal / company
   // skills live there too and must not be fanned out to (or overwrite) other
-  // agents. `opts.skills` is the lock-attributed HyperFrames set (see
-  // hyperframesSkillNames).
+  // agents. The caller intersects the install selection with the publisher lock.
   const allowed = new Set(opts.skills);
-  const skills = listSkillDirs(source).filter((name) => allowed.has(name));
+  const available = listSkillDirs(source);
+  const skills = available.filter((name) => allowed.has(name));
+  const cleanup = new Set(opts.cleanupSkills ?? opts.skills);
   if (skills.length === 0) return { source, mirrored: [], skipped: [] };
 
   const protectedPaths = [claudeStore, universalStore].map((lexical) => ({
@@ -350,7 +500,16 @@ export function mirrorGlobalSkills(opts: {
 
   const mirrored: { agent: string; dir: string }[] = [];
   const skipped: MirrorResult["skipped"] = [];
-  const stores = { source, claudeStore, universalStore, skills, platform };
+  const stores = {
+    source,
+    claudeStore,
+    universalStore,
+    skills,
+    platform,
+    cleanupSkills: available.filter((name) => cleanup.has(name)),
+    previous: opts.previous,
+    skipped,
+  };
   for (const { agent, targetDir } of agentSkillDirs(bases)) {
     const outcome = mirrorAgent(agent, targetDir, stores, () =>
       targetSafety(targetDir, resolvedProtectedPaths),
@@ -361,25 +520,37 @@ export function mirrorGlobalSkills(opts: {
   return { source, mirrored, skipped };
 }
 
+interface MirrorStores {
+  cleanupSkills: string[];
+  source: string;
+  claudeStore: string;
+  universalStore: string;
+  skills: string[];
+  platform: NodeJS.Platform;
+  previous?: ReadonlyMap<string, string>;
+  skipped: MirrorResult["skipped"];
+}
+
 function mirrorAgent(
   agent: string,
   targetDir: string,
-  stores: {
-    source: string;
-    claudeStore: string;
-    universalStore: string;
-    skills: string[];
-    platform: NodeJS.Platform;
-  },
+  stores: MirrorStores,
   safety: () => MirrorSkipReason | null,
 ): "mirrored" | MirrorSkipReason | null {
-  const { source, universalStore, skills } = stores;
+  const { source, universalStore, cleanupSkills } = stores;
   if (targetDir === stores.claudeStore || targetDir === universalStore) return null; // install-owned
   if (UNIVERSAL_STORE_READERS.has(agent)) {
     // Already reads the universal store (#3294); drop links an older version mirrored here.
-    return removeMirrorLinks(targetDir, source, universalStore, skills, safety);
+    return removeMirrorLinks(targetDir, source, universalStore, cleanupSkills, safety);
   }
   if (!existsSync(dirname(targetDir))) return null; // agent not installed (no marker)
-  const attempt = mirrorInto(targetDir, source, skills, stores.platform, safety);
+  const attempt = mirrorInto(
+    targetDir,
+    stores,
+    (skill) => {
+      stores.skipped.push({ agent, dir: targetDir, reason: "local_copy", skill });
+    },
+    safety,
+  );
   return attempt.mirrored ? "mirrored" : (attempt.skipReason ?? null);
 }
