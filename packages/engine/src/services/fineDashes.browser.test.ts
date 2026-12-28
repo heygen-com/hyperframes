@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
 import { hasBrowser } from "./__fixtures__/motionBlur/blurPage.js";
 import {
@@ -24,6 +24,8 @@ window.__hf = { duration: 1, seek() {
   if (old) read.push([old.style.strokeDasharray, getComputedStyle(old).strokeDasharray]);
   if (stage.dataset.scene !== scene) { stage.dataset.scene = scene; stage.innerHTML = scene; }
   if (dash) document.querySelectorAll("path").forEach((p) => (p.style.strokeDasharray = dash));
+  if (window.fails) throw new Error("own");
+  return 7;
 } };
 window.late = null;
 window.__hfWaitForSeekCompletion = async () => {
@@ -31,6 +33,9 @@ window.__hfWaitForSeekCompletion = async () => {
 };
 addEventListener("hf-seek", () => late?.());
 </script></body></html>`;
+
+/** Makes the check fail to start. */
+const NO_SHEETS = `window.CSSStyleSheet = function () { throw new Error("secret page text"); };`;
 
 const line = (attributes = "", style = "") =>
   `<path d="M10 50H1010" stroke="#f0a" stroke-width="40" stroke-linecap="round" fill="none" ${attributes} style="${style}"/>`;
@@ -61,9 +66,9 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
   let guarded: CaptureSession;
   let plain: CaptureSession;
 
-  const open = async (solidFineDashes?: boolean): Promise<CaptureSession> => {
+  const open = async (solidFineDashes?: boolean, url = origin): Promise<CaptureSession> => {
     const session = await createCaptureSession(
-      origin,
+      url,
       outputDir,
       { width: 1100, height: 100, fps: { num: 30, den: 1 }, format: "jpeg", solidFineDashes },
       null,
@@ -75,9 +80,9 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      if (req.url !== "/index.html") return void res.writeHead(404).end();
+      if (!req.url?.endsWith("/index.html")) return void res.writeHead(404).end();
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(FILM);
+      res.end(req.url === "/index.html" ? FILM : FILM.replace("<script>", `<script>${NO_SHEETS}`));
     });
     origin = await listenOnLoopback(server);
     outputDir = mkdtempSync(join(tmpdir(), "hf-fine-dashes-"));
@@ -205,6 +210,80 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
       return w.read.flat();
     });
     expect(read).toEqual(["", "0.0008px"]);
+  });
+
+  /** Seeks to two stalling lines of which the second fails on `method`. */
+  const drawnWithBroken = (method: "getTotalLength" | "setAttribute") =>
+    guarded.page.evaluate(
+      (scene, name) => {
+        const w = window as unknown as Record<"scene" | "dash", string>;
+        w.scene = "";
+        window.__hf?.seek?.(0);
+        w.scene = `${scene}<!-- ${name} -->`;
+        w.dash = "";
+        window.__hf?.seek?.(0);
+        const paths = Array.from(document.querySelectorAll("path"));
+        const [, broken] = paths;
+        if (broken)
+          broken[name] = () => {
+            throw new Error("secret page text");
+          };
+        w.dash = "0.0008px";
+        const read = () => paths.map((p) => getComputedStyle(p).strokeDasharray);
+        window.__hf?.seek?.(0);
+        const failed = read();
+        window.__hf?.seek?.(0);
+        if (broken) delete (broken as Partial<SVGPathElement>)[name];
+        window.__hf?.seek?.(0);
+        return { failed, next: read() };
+      },
+      svg(line().repeat(2)),
+      method,
+    );
+
+  // fails without the fix: the seek throws, and with setAttribute the first line stays solid alone
+  it("keeps every line as it is when the check fails, and says so once", async () => {
+    const own = ["0.0008px", "0.0008px"];
+    const solid = ["none", "none"];
+    expect(await drawnWithBroken("getTotalLength")).toEqual({ failed: own, next: solid });
+    expect(await drawnWithBroken("setAttribute")).toEqual({ failed: own, next: solid });
+    const said = guarded.browserConsoleBuffer.filter((text) => text.includes("dash check failed"));
+    expect(said).toHaveLength(1);
+    expect(guarded.browserConsoleBuffer.join()).not.toContain("secret");
+  });
+
+  it("passes the seek's own result and error through", async () => {
+    const seen = await guarded.page.evaluate(() => {
+      const w = window as unknown as { fails?: boolean };
+      const seek = () => window.__hf?.seek?.(0) as unknown;
+      const result = seek();
+      w.fails = true;
+      try {
+        return [result, seek()];
+      } catch (error) {
+        return [result, (error as Error).message];
+      } finally {
+        w.fails = false;
+      }
+    });
+    expect(seen).toEqual([7, "own"]);
+  });
+
+  // fails without the fix: the session does not open
+  it("renders on when the check cannot start", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = await open(true, `${origin}/broken`);
+    try {
+      expect(await drawnWith(session.page, { html: svg(line()), dash: "0.0008px" })).toEqual([
+        0.0008,
+      ]);
+      const said = warn.mock.calls.map(String).filter((text) => text.includes("dash check"));
+      expect(said).toHaveLength(1);
+      expect(said.join()).not.toContain("secret");
+    } finally {
+      warn.mockRestore();
+      await closeCaptureSession(session);
+    }
   });
 
   // fails without the fix: the copy counts too, so the same frame changes once a copy of it is kept

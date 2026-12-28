@@ -52,11 +52,12 @@ function wrapSeek(settings: FineDashSettings): void {
   // The browser itself passes over an attribute that starts with a whole unit; a script reading thousands is slow.
   const wholeUnits = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `[stroke-dasharray^='${n}']`).join(",");
   const DASHED = `[stroke-dasharray]:not(${wholeUnits}),[stroke-dasharray*='e-'],[style*='stroke-dasharray']`;
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(
-    `[${MARK}]{transition:none!important}[${MARK}=solid]{stroke-dasharray:none!important}`,
-  );
+  // Off until every line of a frame is marked, so an error on the way changes no line.
+  const sheet = new CSSStyleSheet({ disabled: true });
   let marked: Element[] = [];
+  let frame = 0;
+  let ready = false;
+  let warned = false;
   let seekEventSince = false;
   const sheetsRead = new WeakMap<CSSStyleSheet, { rules: number; dashed: boolean }>();
 
@@ -171,32 +172,53 @@ function wrapSeek(settings: FineDashSettings): void {
     return { shape, work: count ** 2 * width * (flat ? flatCost : 1) * blurCost(shape) };
   };
 
+  /** An error here must never fail a render that works without the check: the page's own lines stay. */
+  const safely = (step: () => void): void => {
+    try {
+      step();
+    } catch {
+      try {
+        sheet.disabled = true;
+        if (!warned)
+          console.warn("[hyperframes] fine SVG dash check failed; dashes stay as they are");
+        warned = true;
+      } catch {
+        // the page replaced its own console
+      }
+    }
+  };
+
   /**
    * Overrides by a rule in a sheet of our own: the shape's own attribute and style stay the page's.
    * Every fine line of the frame changes or none does, so the choice has no order to depend on.
    */
   const drawSolid = (): void => {
     seekEventSince = false;
+    if (!ready) return;
     const lines = Array.from(shapesToCheck(), readFineLine).filter((line) => line !== null);
     if (lines.reduce((sum, line) => sum + line.work, 0) < settings.frameLimit ** 2) return;
     if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
-    for (const { shape } of lines) shape.setAttribute(MARK, "solid");
     marked = lines.map((line) => line.shape);
+    // A new number each time, so a mark an error left behind matches no later frame.
+    const mark = `${++frame}`;
+    sheet.replaceSync(
+      `[${MARK}]{transition:none!important}[${MARK}="${mark}"]{stroke-dasharray:none!important}`,
+    );
+    for (const el of marked) el.setAttribute(MARK, mark);
+    sheet.disabled = false;
   };
 
   /** Puts the page's own patterns back at once, so no transition of the page's runs from ours to them. */
-  const restore = (): void => {
-    for (const el of marked) el.setAttribute(MARK, "");
-    for (const el of marked) void getComputedStyle(el).strokeDasharray;
-    for (const el of marked) el.removeAttribute(MARK);
+  const unmark = (): void => {
+    const lines = marked;
     marked = [];
+    for (const el of lines) el.setAttribute(MARK, "");
+    for (const el of lines) void getComputedStyle(el).strokeDasharray;
+    for (const el of lines) el.removeAttribute(MARK);
+    sheet.disabled = true;
   };
-
-  hf.seek = function (time, options) {
-    restore();
-    const result = seek.call(hf, time, options);
-    drawSolid();
-    return result;
+  const restore = (): void => {
+    if (marked.length > 0) safely(unmark);
   };
 
   // A film with video sends its seek event once the video's frame is in, after the seek returned. The
@@ -207,18 +229,26 @@ function wrapSeek(settings: FineDashSettings): void {
     __hfWaitForSeekCompletion?: (options?: unknown) => Promise<void>;
   };
   const { __hfReseekGpu: reseek, __hfWaitForSeekCompletion: waitForSeek } = page;
+  hf.seek = function (time, options) {
+    restore();
+    const result = seek.call(hf, time, options);
+    safely(drawSolid);
+    return result;
+  };
   if (reseek)
     page.__hfReseekGpu = (time) => {
       restore();
-      reseek(time);
+      return reseek(time);
     };
   if (waitForSeek)
     page.__hfWaitForSeekCompletion = async (options) => {
       const wasSolid = marked.length > 0;
       restore();
-      await waitForSeek(options);
-      if (wasSolid || seekEventSince) drawSolid();
+      const result = await waitForSeek(options);
+      if (wasSolid || seekEventSince) safely(drawSolid);
+      return result;
     };
+  ready = hf.seek !== seek;
 }
 
 /**
@@ -226,10 +256,10 @@ function wrapSeek(settings: FineDashSettings): void {
  * frame's dashes cost to draw. Past {@link FRAME_DASH_LIMIT} it draws the lines whose dash and gap
  * are far under a pixel as solid lines, as Chrome itself does past a million dashes, and puts the
  * page's own pattern back before the next seek. Only the page's own values decide, never a time, so
- * every machine and every retry draws the same picture.
+ * every machine and every retry draws the same picture. If it cannot start, the page renders as it is.
  */
 export async function installFineDashGuard(page: Page): Promise<void> {
-  await page.evaluate(wrapSeek, {
+  const settings: FineDashSettings = {
     frameLimit: FRAME_DASH_LIMIT,
     limitWidthPx: LIMIT_LINE_WIDTH_PX,
     flatEndCost: FLAT_END_COST,
@@ -238,5 +268,13 @@ export async function installFineDashGuard(page: Page): Promise<void> {
     solidAbove: SOLID_ABOVE_DASHES,
     cheapBelow: CHEAP_BELOW_DASHES,
     finePeriodPx: FINE_PERIOD_PX,
-  });
+  };
+  try {
+    await page.evaluate(wrapSeek, settings);
+  } catch {
+    // Without the error's text, which can hold the page's own.
+    console.warn(
+      "[FrameCapture] The fine SVG dash check could not start; dashes stay as they are.",
+    );
+  }
 }
