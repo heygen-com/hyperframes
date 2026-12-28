@@ -16,6 +16,11 @@ it.each([
   "List [one",
   "Sale /* today",
   "url(/*) (( */x)",
+  'url(a"b")',
+  'url(a")")',
+  'url(a")/*")',
+  'url(a"()/*")',
+  'url(a"(b")',
   "myurl(()",
   "myurl([)",
   "End ) ]",
@@ -56,6 +61,14 @@ it.each([
 });
 
 it.each([
+  '"Inter", sans-serif',
+  "'DejaVu Serif', serif",
+  'url("a.png")',
+  'url( "a.png")',
+  '"Hi"',
+  'url("assets/Bob\'s photo (1).png")',
+  '"Q3 (draft /* early!"',
+  '"a \\"quote\\" inside"',
   "url(/images/hero.png)",
   "rgb(var(--red), 2, 3)",
   "calc(100% /* gutter */ - 2px)",

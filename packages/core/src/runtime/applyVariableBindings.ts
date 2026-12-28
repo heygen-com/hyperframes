@@ -65,15 +65,23 @@ function hasUnbalancedBrackets(value: string): boolean {
 /** Keep a scalar in one CSS declaration, both in the bundled stylesheet and on the live root. */
 export function sanitizeCssValue(value: string): string {
   const text = value.replace(/[;{}<>]/g, "");
-  // Ignore punctuation inside complete comments. In an unquoted url(), /* is path text.
-  const parts = text.split(/((?<![\w\u0080-\uFFFF-])url\([^()]*\)|\/\*[\s\S]*?\*\/)/gi);
-  const code = parts.filter((_, index) => index % 2 === 0).join("");
-  const unbalanced = hasUnbalancedBrackets(code);
+  // Brackets inside complete strings and comments are inert. Once an unquoted URL
+  // starts, a later quote or /* cannot start a string or comment.
+  const parts = text.split(
+    /((?<![\w\u0080-\uFFFF-])url\((?![ \t\r\n\f]*['"])[^)]*\)|\/\*[\s\S]*?\*\/|"(?:[^"\\\n\r\f]|\\[^\n\r\f])*"|'(?:[^'\\\n\r\f]|\\[^\n\r\f])*')/gi,
+  );
+  const isLiteral = (part: string, index: number) => index % 2 === 1 && !/^url\(/i.test(part);
+  const code = parts.filter((part, index) => !isLiteral(part, index)).join("");
+  // An opening parenthesis in a bare URL ends valid URL syntax, even if a later
+  // parenthesis outside that token would balance the whole value.
+  const unbalanced =
+    hasUnbalancedBrackets(code) ||
+    parts.some((part, index) => index % 2 === 1 && /^url\(/i.test(part) && part.includes("(", 4));
   const special = unbalanced ? /[\\'"!\n\r\f()[\]]|\/(?=\*)/g : /[\\'"!\n\r\f]|\/(?=\*)/g;
   // A hex escape also survives a trailing backslash in computed custom properties.
   return parts
     .map((part, index) =>
-      !unbalanced && index % 2 === 1 && part.startsWith("/*")
+      !unbalanced && isLiteral(part, index)
         ? part
         : part.replace(special, (char) => "\\" + char.charCodeAt(0).toString(16) + " "),
     )
