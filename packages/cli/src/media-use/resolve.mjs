@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync, renameSync, rmSync } from "node:fs";
+import { existsSync, statSync, rmSync } from "node:fs";
 import { resolve, join, extname, basename, sep } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -15,6 +15,7 @@ import {
   ownTypeDir,
   withMediaLock,
   writeTempBeside,
+  discardReservationTemp,
   withReservedFile,
   withReservedFileSync,
 } from "./lib/manifest.mjs";
@@ -44,6 +45,7 @@ import { analyzeMediaGrade, formatMeasuredNote } from "./lib/grade-analyzer.mjs"
 import { FfBinarySettingError, ffmpegBinary, ffprobeBinary } from "./lib/ff-binaries.mjs";
 import {
   freezeLibraryLut,
+  publishValidatedLut,
   isLibraryLutOfflineMiss,
   matchColorLook,
 } from "./lib/lut-preset-provider.mjs";
@@ -374,34 +376,35 @@ function localizeImportedRecord(record, localPath) {
 async function freezeFirstDownloadable(projectDir, type, first) {
   const candidates = [first, ...(first.alternatives ?? [])];
   for (const [index, candidate] of candidates.entries()) {
+    const ext = candidate.ext || extFromUrl(candidate.url || "") || defaultExt(type);
+    let downloadError;
     try {
-      return {
-        searchResult: candidate,
-        reserved: await freezeIntoProject(projectDir, type, candidate),
-      };
+      const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
+        try {
+          await freezeIntoProject(candidate, reservation);
+          return reservation;
+        } catch (error) {
+          downloadError = error;
+          throw error;
+        }
+      });
+      return { searchResult: candidate, reserved };
     } catch (error) {
-      if (!candidate.url || index === candidates.length - 1) throw error;
-      console.error(
-        terminalText(
-          `media-use: could not download ${candidate.url} (${error.message}); trying the next match`,
-        ),
-      );
+      // A different error means reserving or rolling back the file failed.
+      if (error !== downloadError || !candidate.url || index === candidates.length - 1) throw error;
     }
+    console.error(
+      terminalText(
+        `media-use: could not download ${candidate.url} (${downloadError.message}); trying the next match`,
+      ),
+    );
   }
 }
 
-function freezeIntoProject(projectDir, type, result) {
-  const ext = result.ext || extFromUrl(result.url || "") || defaultExt(type);
-  return withReservedFile(projectDir, type, ext, async (reservation) => {
-    if (result.localPath) {
-      freezeLocalFile(result.localPath, reservation.fullPath);
-    } else if (result.url) {
-      await freezeUrl(result.url, reservation.fullPath);
-    } else {
-      throw new Error("provider returned no url or localPath");
-    }
-    return reservation;
-  });
+function freezeIntoProject(result, { fullPath, write }) {
+  if (result.localPath) return freezeLocalFile(result.localPath, fullPath, write);
+  if (result.url) return freezeUrl(result.url, fullPath, write);
+  throw new Error("provider returned no url or localPath");
 }
 
 async function run() {
@@ -710,15 +713,14 @@ function freezeGeneratedLut(
   return withReservedFileSync(projectDir, type, ".cube", ({ id, localPath, fullPath }) => {
     let tmpPath = null;
     try {
-      // Write + validate at a temp file, then atomic rename, so a crash between write and
-      // validate can't leave an invalid .cube at the final path.
       tmpPath = writeTempBeside(fullPath, buildCube(params));
       const check = validateCubeFile(tmpPath);
       if (!check.ok) throw new Error(check.error);
-      renameSync(tmpPath, fullPath);
+      publishValidatedLut(tmpPath, fullPath);
     } catch (err) {
-      if (tmpPath) rmSync(tmpPath, { force: true });
       throw new Error(`${validationErrorPrefix}: ${err.message}`);
+    } finally {
+      if (tmpPath) discardReservationTemp(tmpPath);
     }
     return {
       id,
@@ -997,8 +999,7 @@ async function ingest(src) {
     type,
     ext,
     async (reservation) => {
-      if (isUrl) await freezeUrl(src, reservation.fullPath);
-      else freezeLocalFile(resolve(src), reservation.fullPath);
+      await freezeIntoProject(isUrl ? { url: src } : { localPath: resolve(src) }, reservation);
       return reservation;
     },
   );
