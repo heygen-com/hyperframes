@@ -103,7 +103,11 @@ export function useVolumeAutomation(
       // Seeded at the level the control already shows, so automating does not change it.
       onAutomate: () => writeLane((a) => withSeededLane(a, target, seed)),
       onRemoveAutomation: () => writeLane((a) => withoutLane(a, target)),
-      onCommitAt: (v: number) => writeLane((a) => withPointAt(a, target, clipTimeSec, v)),
+      onCommitAt: (v: number) => {
+        const edit: Edit = (a) => withPointAt(a, target, clipTimeSec, v);
+        const next = edit(automation);
+        if (next !== automation) writeLane((a) => (a === automation ? next : edit(a)));
+      },
     };
   };
   // Unity: `data-volume` multiplies the lane, so seeding it there would play it twice.
