@@ -34,7 +34,7 @@ export interface LaneBinding {
   onAutomate: () => void;
   onRemoveAutomation: () => void;
   /** Write `v` as a keyframe at the playhead instead of the disabled fallback. */
-  onCommitAt: (v: number) => void;
+  onCommitAt: (v: number) => boolean;
   /** The envelope's own value at the playhead, so the slider tracks it live. */
   automatedValue: number | undefined;
 }
@@ -106,7 +106,16 @@ export function useVolumeAutomation(
       onCommitAt: (v: number) => {
         const edit: Edit = (a) => withPointAt(a, target, clipTimeSec, v);
         const next = edit(automation);
-        if (next !== automation) writeLane((a) => (a === automation ? next : edit(a)));
+        if (next === automation) return false;
+        // A speed point must fit on every linked track or their rates diverge.
+        if (target === RATE_TARGET && linkedSpeed) {
+          for (const raw of linkedSpeed.partnerAutomation) {
+            const partner = readPanelAutomation(raw, undefined);
+            if (edit(partner) === partner) return false;
+          }
+        }
+        writeLane((a) => (a === automation ? next : edit(a)));
+        return true;
       },
     };
   };
