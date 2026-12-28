@@ -8,6 +8,7 @@ import {
   installMarkedEditingAgent,
   offeredPort,
 } from "../../../core/src/runtime/editingAgent.test-helpers";
+import { whileScriptWrites } from "../player/previewReloading";
 import { openPreviewPortsForTests } from "../player/lib/previewChannel";
 import { detachedFakeIframe } from "../player/hooks/timelinePlayerTestHarness";
 import {
@@ -87,12 +88,13 @@ function textCommits(
   reselect?: () => Promise<DomEditSelection>,
 ) {
   const refresh = vi.fn();
+  const showToast = vi.fn();
   let commits: ReturnType<typeof useDomEditTextCommits> | undefined;
   function Harness() {
     commits = useDomEditTextCommits({
       activeCompPath: PATH,
       previewIframeRef: { current: iframe },
-      showToast: vi.fn(),
+      showToast,
       reloadPreview: vi.fn(),
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
@@ -105,7 +107,7 @@ function textCommits(
     return null;
   }
   act(() => createRoot(document.createElement("div")).render(createElement(Harness)));
-  return { commits: commits!, refresh };
+  return { commits: commits!, refresh, showToast };
 }
 
 describe.each(MODES)("text edits in a %s preview", (mode) => {
@@ -153,6 +155,7 @@ describe.each(MODES)("text edits in a %s preview", (mode) => {
 
   const copies = '<span data-hf-text-key="title">A</span><span data-hf-text-key="title">B</span>';
   it.each([
+    ["Hello <span>big</span> <span>bold</span> <span>world</span>", [1, 2], "Hello   world"],
     [copies + '<span data-hf-text-key="title">C</span>', [0, 1], "C"],
     [copies + "C<span>D</span>E", [0, 1, 2], "DE"],
     ["A<span>B</span>C<span>D</span>E", [1, 2], "ADE"],
@@ -179,6 +182,111 @@ describe.each(MODES)("text edits in a %s preview", (mode) => {
       new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
     ).toBe(expected);
     expect(card.textContent).toBe(expected);
+  });
+
+  it.each(["remove", "style", "edit"] as const)(
+    "refuses a stale %s after a script write between saves",
+    async (action) => {
+      let file = patchElementInHtml(
+        `<h2 id="card">${copies}<span data-hf-text-key="title">C</span></h2>`,
+        { id: "card" },
+        [{ type: "attribute", property: "seen", value: "1" }],
+      ).html;
+      const { card, iframe, selection } = await cardIn(mode, file);
+      const persist = vi.fn<PersistDomEditOperations>(async (_, operations, options) => {
+        file = patchElementInHtml(file, { id: "card" }, operations).html;
+        options?.onWritten?.(file);
+        return undefined;
+      });
+      const { commits, showToast } = textCommits(iframe, selection, persist, () =>
+        whileScriptWrites(() => selectCard(iframe, mode)),
+      );
+      const key = selection.textFields[1]!.key;
+      await act(async () => {
+        const first = commits.handleDomRemoveTextField(selection.textFields[0]!.key);
+        const second =
+          action === "remove"
+            ? commits.handleDomRemoveTextField(key)
+            : action === "style"
+              ? commits.handleDomTextFieldStyleCommit(key, "color", "red")
+              : commits.handleDomTextCommit("new", key);
+        await Promise.all([first, second]);
+      });
+      expect(card.textContent).toBe("BC");
+      expect(
+        new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
+      ).toBe("BC");
+      expect(persist).toHaveBeenCalledTimes(1);
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining("Couldn't save"), "error");
+
+      const fresh = await selectCard(iframe, mode);
+      const outcome = await act(() =>
+        commits.handleDomTextCommitForSelection(fresh, "next", fresh.textFields[0]!.key),
+      );
+      expect(outcome.ok).toBe(true);
+      expect(card.textContent).toBe("nextC");
+    },
+  );
+
+  it.each([
+    ["an already removed layer", "A<span>B</span>", 1, "A"],
+    [
+      "a second selection made before removal",
+      copies + '<span data-hf-text-key="title">C</span>',
+      0,
+      "BC",
+    ],
+  ] as const)("declines a queued edit targeting %s", async (_, line, remove, expected) => {
+    let file = patchElementInHtml(`<h2 id="card">${line}</h2>`, { id: "card" }, [
+      { type: "attribute", property: "seen", value: "1" },
+    ]).html;
+    const { card, iframe, selection } = await cardIn(mode, file);
+    const persist = vi.fn<PersistDomEditOperations>(async (_, operations) => {
+      file = patchElementInHtml(file, { id: "card" }, operations).html;
+      return undefined;
+    });
+    const { commits, showToast } = textCommits(iframe, selection, persist, () =>
+      selectCard(iframe, mode),
+    );
+    const edit = remove === 1 ? selection : await selectCard(iframe, mode);
+    const outcome = await act(async () => {
+      const [, result] = await Promise.all([
+        commits.handleDomRemoveTextField(selection.textFields[remove]!.key),
+        commits.handleDomTextCommitForSelection(edit, "new", edit.textFields[1]!.key),
+      ]);
+      return result;
+    });
+    expect(card.textContent).toBe(expected);
+    expect(
+      new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
+    ).toBe(expected);
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(outcome).toEqual({ ok: false, reason: "preview-stale" });
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("Couldn't save"), "error");
+  });
+
+  it("keeps the separator after removing a layer and replacing the preceding text", async () => {
+    let file = patchElementInHtml(
+      '<h2 id="card">A<span>B</span> <span>C</span></h2>',
+      { id: "card" },
+      [{ type: "attribute", property: "seen", value: "1" }],
+    ).html;
+    const { card, iframe, selection } = await cardIn(mode, file);
+    const persist: PersistDomEditOperations = async (_, operations) => {
+      file = patchElementInHtml(file, { id: "card" }, operations).html;
+      return undefined;
+    };
+    const { commits } = textCommits(iframe, selection, persist, () => selectCard(iframe, mode));
+    await act(async () => {
+      await Promise.all([
+        commits.handleDomRemoveTextField(selection.textFields[1]!.key),
+        commits.handleDomTextCommit("X", selection.textFields[0]!.key),
+      ]);
+    });
+    expect(card.textContent).toBe("X C");
+    expect(
+      new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
+    ).toBe("X C");
   });
 
   it("gives a selection the text fields of its element", async () => {

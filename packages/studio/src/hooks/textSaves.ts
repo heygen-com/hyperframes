@@ -53,27 +53,63 @@ export function landedFields(
   markup: string,
 ) {
   claim.landed(markup);
-  if (claim.saved() === markup) savedFields.set(snapshot, { markup, fields });
+  savedFields.set(snapshot, { markup, fields });
+}
+
+export function needsTextReread(claim: TextWriteClaim, snapshot: DomEditSelection) {
+  return claim.followed() || savedFields.has(snapshot);
 }
 
 export function selectionWithSavedKeys(
   snapshot: DomEditSelection,
-  fresh: DomEditSelection,
-): DomEditSelection {
+  fresh: DomEditSelection | null,
+): DomEditSelection | null {
   const saved = savedFields.get(snapshot);
-  if (!saved || saved.markup !== landedTextFor(snapshot.element)) return fresh;
+  if (!fresh)
+    return !saved && snapshot.textFields.every((field) => field.source === "self")
+      ? snapshot
+      : null;
+  if (fresh.element !== snapshot.element) return null;
+  if (!saved) return sameLayers(snapshot.textFields, fresh.textFields) ? fresh : null;
+  if (saved.markup !== landedTextFor(snapshot.element)) return null;
+
+  const textFields = restoreFieldKeys(saved.fields, fresh.textFields);
+  return textFields && { ...fresh, textFields };
+}
+
+// After a failed add rolls back, the original layers can still be identified by their source markers.
+function sameLayers(before: DomEditTextField[], after: DomEditTextField[]) {
+  return after.every((field, i) => {
+    const prior = before[i];
+    if (prior?.key !== field.key || prior.tagName !== field.tagName) return false;
+    if (prior.untouched || field.untouched) return prior.untouched === field.untouched;
+    return before.length === after.length;
+  });
+}
+
+function restoreFieldKeys(saved: DomEditTextField[], fresh: DomEditTextField[]) {
   const textFields: DomEditTextField[] = [];
-  for (const field of fresh.textFields) {
-    const previous = saved.fields[textFields.length];
-    if (!previous) return fresh;
+  for (const field of fresh) {
+    const previous = saved[textFields.length];
+    if (!previous) return null;
     if (previous.source === "text-node") {
-      if (!splitJoinedText(field, saved.fields, textFields)) return fresh;
+      if (!splitJoinedText(field, saved, textFields)) return null;
       continue;
     }
-    if (previous.tagName !== field.tagName || previous.value !== field.value) return fresh;
+    if (previous.tagName !== field.tagName || previous.value !== field.value) return null;
     textFields.push({ ...field, key: previous.key });
   }
-  return textFields.length === saved.fields.length ? { ...fresh, textFields } : fresh;
+  return textFields.length === saved.length ? textFields : null;
+}
+
+// Removing a span can join the following span's separator to the preceding text node.
+function joinedSeparator(rest: string, part: DomEditTextField, next?: DomEditTextField) {
+  if (!rest || rest.trim()) return "";
+  return rest === (part.unlistedAfter ?? "") + (next?.unlistedBefore ?? "") ? rest : "";
+}
+
+function trailingMarkup(separator: string, after?: string) {
+  return separator ? separator + (after ?? "") : after;
 }
 
 function splitJoinedText(
@@ -86,11 +122,14 @@ function splitJoinedText(
   do {
     const part = saved[result.length];
     if (part?.source !== "text-node" || !field.value.startsWith(part.value, start)) return false;
-    const end = start + part.value.length;
+    const boundary = start + part.value.length;
+    const separator = joinedSeparator(field.value.slice(boundary), part, saved[result.length + 1]);
+    const end = boundary + separator.length;
     result.push({
       ...part,
       unlistedBefore: start === 0 ? field.unlistedBefore : undefined,
-      unlistedAfter: end === field.value.length ? field.unlistedAfter : undefined,
+      unlistedAfter:
+        end === field.value.length ? trailingMarkup(separator, field.unlistedAfter) : undefined,
     });
     start = end;
   } while (start < field.value.length);
