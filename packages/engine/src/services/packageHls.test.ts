@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { getFfmpegBinary, getFfprobeBinary } from "../utils/ffmpegBinaries.js";
 import {
   HLS_AUDIO_PLAYLIST,
@@ -255,9 +255,8 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
   const SEGMENT_SECONDS = 1;
 
   let dir: string;
-  beforeEach(() => {
-    dir = makeTempDir();
-  });
+  let withAudio: string;
+  let videoOnly: string;
 
   // `.concat` rather than a spread inside an array literal: this is an FFMPEG
   // wrapper, whose trailing positional is an OUTPUT path and therefore takes no
@@ -336,14 +335,22 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
       .filter((line) => line.startsWith("#EXTINF:"))
       .map((line) => Number.parseFloat(line.slice("#EXTINF:".length)));
 
-  it("produces a VOD master with split audio and video renditions", async () => {
+  // The playlist and timestamp checks only read the two locked renditions.
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-package-hls-real-"));
     const { packageHls } = await import("./chunkEncoder.js");
-    const outputDir = join(dir, "out");
+    const video = lockedVideo();
+    const options = { segmentSeconds: SEGMENT_SECONDS };
+    withAudio = join(dir, "with-audio");
+    videoOnly = join(dir, "video-only");
+    expect((await packageHls(video, aacSidecar(), withAudio, options)).success).toBe(true);
+    expect((await packageHls(video, null, videoOnly, options)).success).toBe(true);
+  });
 
-    const result = await packageHls(lockedVideo(), aacSidecar(), outputDir, {
-      segmentSeconds: SEGMENT_SECONDS,
-    });
-    expect(result.success).toBe(true);
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("produces a VOD master with split audio and video renditions", () => {
+    const outputDir = withAudio;
 
     const master = readFileSync(join(outputDir, HLS_MASTER_PLAYLIST), "utf-8");
     expect(master).toContain(HLS_VIDEO_PLAYLIST);
@@ -365,13 +372,8 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
     expect(videoPlaylist).toContain("#EXT-X-ENDLIST");
   });
 
-  it("cuts fixed-length segments and keeps the full duration", async () => {
-    const { packageHls } = await import("./chunkEncoder.js");
-    const outputDir = join(dir, "out");
-
-    await packageHls(lockedVideo(), aacSidecar(), outputDir, {
-      segmentSeconds: SEGMENT_SECONDS,
-    });
+  it("cuts fixed-length segments and keeps the full duration", () => {
+    const outputDir = withAudio;
 
     const segments = readdirSync(outputDir).filter((f) => f.startsWith("video_"));
     expect(segments).toHaveLength(Math.ceil(DURATION / SEGMENT_SECONDS));
@@ -391,11 +393,8 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
     expect(Math.abs(probedDuration - DURATION)).toBeLessThanOrEqual(1 / FPS);
   });
 
-  it("starts every video segment on a keyframe", async () => {
-    const { packageHls } = await import("./chunkEncoder.js");
-    const outputDir = join(dir, "out");
-
-    await packageHls(lockedVideo(), null, outputDir, { segmentSeconds: SEGMENT_SECONDS });
+  it("starts every video segment on a keyframe", () => {
+    const outputDir = videoOnly;
 
     const segments = readdirSync(outputDir)
       .filter((f) => f.startsWith("video_"))
@@ -417,14 +416,8 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
     }
   });
 
-  it("writes a master and no audio playlist when there is no audio", async () => {
-    const { packageHls } = await import("./chunkEncoder.js");
-    const outputDir = join(dir, "out");
-
-    const result = await packageHls(lockedVideo(), null, outputDir, {
-      segmentSeconds: SEGMENT_SECONDS,
-    });
-    expect(result.success).toBe(true);
+  it("writes a master and no audio playlist when there is no audio", () => {
+    const outputDir = videoOnly;
 
     expect(existsSync(join(outputDir, HLS_MASTER_PLAYLIST))).toBe(true);
     expect(existsSync(join(outputDir, HLS_VIDEO_PLAYLIST))).toBe(true);
@@ -432,14 +425,9 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
     expect(readdirSync(outputDir).filter((f) => f.startsWith("audio"))).toHaveLength(0);
   });
 
-  it("starts at PTS 0 with the AAC priming packet one frame ahead of video", async () => {
-    const { packageHls } = await import("./chunkEncoder.js");
+  it("starts at PTS 0 with the AAC priming packet one frame ahead of video", () => {
     const AAC_FRAME_SECONDS = 1024 / 44100;
-    const outputDir = join(dir, "out");
-
-    await packageHls(lockedVideo(), aacSidecar(), outputDir, {
-      segmentSeconds: SEGMENT_SECONDS,
-    });
+    const outputDir = withAudio;
 
     const audioPts = probe(join(outputDir, HLS_AUDIO_PLAYLIST), [
       "-select_streams",
