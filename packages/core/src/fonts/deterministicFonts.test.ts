@@ -13,6 +13,26 @@ import {
   resolveFontFamilyDeclarationFamilies,
 } from "./deterministicFonts.js";
 
+describe("font rules in page text", () => {
+  const interFace = "@font-face { font-family: Inter; src: local(Inter); }";
+  it.each([
+    ["a CSS comment", `<style>/* ${interFace} */</style>`],
+    ["a CSS string", `<style>p::after { content: "${interFace}"; }</style>`],
+    ["a script", `<script>const example = "${interFace}";</script>`],
+  ])("embeds Inter when its only font rule is in %s", async (_, example) => {
+    const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
+    const result = await injectDeterministicFontFaces(html, { allowSystemFontCapture: false });
+    expect(result).toContain("data-hyperframes-deterministic-fonts");
+    expect(result).toContain("data:font/woff2;base64,");
+    expect(result).toContain(example);
+  });
+
+  it("keeps an active Inter rule even after a commented rule", async () => {
+    const html = `<style>/* ${interFace} */ ${interFace} h1 { font-family: Inter; }</style><h1>Title</h1>`;
+    expect(await injectDeterministicFontFaces(html, { allowSystemFontCapture: false })).toBe(html);
+  });
+});
+
 describe("existing font-face recognition", () => {
   it.each([
     ['@font-face { font-family: "Existing Font"; src: url(font.woff2); }', false],
