@@ -6,6 +6,9 @@ const checks = vi.hoisted(() => ({
     throw new Error("offline");
   }),
 }));
+vi.mock("./utils/hideChildConsoles.js", () => ({}));
+vi.mock("./utils/envProxyFetch.js", () => ({}));
+vi.mock("./utils/windowsExeSearch.js", () => ({}));
 vi.mock("./utils/updateCheck.js", () => ({ checkForUpdate: checks.checkForUpdate }));
 vi.mock("./utils/skillsUpdateCheck.js", () => ({ refreshSkillsCache: checks.refreshSkillsCache }));
 
