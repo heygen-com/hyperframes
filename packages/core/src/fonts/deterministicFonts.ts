@@ -590,9 +590,35 @@ function* fontFaceStylesheets(css: string): Generator<postcss.Root> {
     return;
   }
   // A malformed neighbor can invalidate the stylesheet. Recover complete rules separately.
-  for (const block of fontFaceBlocks(css)) {
-    const recovered = parseCssRoot(block);
+  for (const { block, bodyStart } of fontFaceBlocks(css)) {
+    const recovered = parseCssRoot(block) ?? recoverFontFace(block, bodyStart);
     if (recovered) yield recovered;
+  }
+}
+
+function recoverFontFace(block: string, bodyStart: number): postcss.Root | null {
+  const root = parseCssRoot(block.slice(0, bodyStart) + "}");
+  const face = root?.first;
+  if (face?.type !== "atrule" || face.params) return null;
+  for (const part of terminatedDescriptors(block.slice(bodyStart, -1))) {
+    const descriptor = parseCssRoot(part)?.nodes.find((node) => node.type === "decl");
+    if (descriptor) face.append(descriptor);
+  }
+  return root;
+}
+
+function* terminatedDescriptors(body: string): Generator<string> {
+  const input = new postcss.Input(body, { map: false });
+  const tokens = tokenize(input, { ignoreErrors: true });
+  let start = 0;
+  let depth = 0;
+  while (!tokens.endOfFile()) {
+    const [type, , offset] = tokens.nextToken();
+    if (["(", "[", "{"].includes(type)) depth++;
+    if ([")", "]", "}"].includes(type)) depth = Math.max(0, depth - 1);
+    if (type !== ";" || depth) continue;
+    yield input.css.slice(start, offset + 1);
+    start = offset + 1;
   }
 }
 
@@ -611,7 +637,7 @@ function blockKind(type: string, value: string) {
   return value.toLowerCase() === "@font-face" ? "face" : "group";
 }
 
-function* fontFaceBlocks(css: string): Generator<string> {
+function* fontFaceBlocks(css: string) {
   const input = new postcss.Input(css, { map: false });
   const tokens = tokenize(input, { ignoreErrors: true });
   let kind: ReturnType<typeof blockKind> | undefined;
@@ -626,7 +652,9 @@ function* fontFaceBlocks(css: string): Generator<string> {
     if (![";", "{", "}"].includes(type)) continue;
     if (type === "{" && kind !== "group") {
       const end = blockEnd(tokens);
-      if (kind === "face" && end !== undefined) yield input.css.slice(start, end);
+      if (kind === "face" && end !== undefined) {
+        yield { block: input.css.slice(start, end), bodyStart: offset + 1 - start };
+      }
     }
     kind = undefined;
   }

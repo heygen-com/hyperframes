@@ -31,6 +31,18 @@ describe("font rules in page text", () => {
       "a nested custom property beside broken CSS",
       `<style>.bad { color red; } :root { --x: { ${interFace} }; }</style>`,
     ],
+    [
+      "a string inside a malformed rule",
+      '<style>@font-face { bad; src: local("x; font-family: Inter;"); }</style>',
+    ],
+    [
+      "a malformed face with an invalid header",
+      "<style>@font-face bogus { bad; font-family: Inter; }</style>",
+    ],
+    [
+      "a later descriptor in a malformed rule",
+      "<style>@font-face { font-family: Other; bad; font-family: Inter; }</style>",
+    ],
     ["a script", `<script>const example = "${interFace}";</script>`],
   ])("embeds Inter when its only font rule is in %s", async (_, example) => {
     const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
@@ -41,6 +53,9 @@ describe("font rules in page text", () => {
   });
 
   it.each([
+    "@font-face { font-family: Inter; src: url(mine.woff2); font-display swap; }",
+    "@font-face { font-family: Inter; src: url(mine.woff2); ! }",
+    "@font-face { font-display swap; font-family: Inter; src: url(mine.woff2); }",
     `${interFace} .unfinished {`,
     `@media all { .broken { color red; } ${interFace} }`,
     `.broken { color red; } ${interFace}`,
