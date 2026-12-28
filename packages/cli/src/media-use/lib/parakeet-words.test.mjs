@@ -42,3 +42,21 @@ test("mergeTokensToWords tolerates missing sentences/tokens", () => {
   assert.deepEqual(mergeTokensToWords({}).words, []);
   assert.deepEqual(mergeTokensToWords({ sentences: [{}] }).words, []);
 });
+
+test("a new sentence starts a word even without a leading space", () => {
+  const { words } = mergeTokensToWords({
+    sentences: [
+      { tokens: [{ text: "Hi.", start: 0, end: 0.2 }] },
+      {
+        tokens: [
+          { text: "Hel", start: 1, end: 1.2 },
+          { text: "lo!", start: 1.2, end: 1.5 },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(words, [
+    { text: "Hi.", start: 0, end: 0.2 },
+    { text: "Hello!", start: 1, end: 1.5 },
+  ]);
+});
