@@ -267,17 +267,23 @@ export function withExactStepTimes(anim: GsapAnimation, tween: ParsedTween | nul
   return { ...anim, keyframes: { ...data, keyframes } };
 }
 
-/** The keyframe nearest `pct` within the tolerance, or -1: two steps can sit under 1% apart. */
+/** Index of the nearest keyframe in range, preferring the earlier time on ties, or -1. */
 export function nearestKeyframeIndex(
   keyframes: readonly { percentage: number }[],
   pct: number,
   tolerance = KEYFRAME_PCT_MATCH,
 ): number {
   let best = -1;
+  let distance = tolerance;
   keyframes.forEach((kf, i) => {
     const off = Math.abs(kf.percentage - pct);
-    if (off <= tolerance && (best < 0 || off < Math.abs(keyframes[best]!.percentage - pct)))
+    if (
+      off < distance ||
+      (off === distance && (best < 0 || kf.percentage < keyframes[best]!.percentage))
+    ) {
       best = i;
+      distance = off;
+    }
   });
   return best;
 }

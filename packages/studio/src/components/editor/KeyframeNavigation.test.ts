@@ -49,7 +49,14 @@ describe("current keyframe", () => {
     expect(getKeyframeNavigationState([a, other], 30.4, "x").currentKeyframe).toBe(a);
   });
 
-  it("keeps the first match on ties and includes the half-percent boundary", () => {
+  it("chooses the earlier point on an exact tie in either row order", () => {
+    expect(getKeyframeNavigationState([a, b], 30.2).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([b, a], 30.2).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([b, a], 30.199).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([a, b], 30.201).currentKeyframe).toBe(b);
+  });
+
+  it("includes the half-percent boundary", () => {
     const later = { ...b, percentage: 31 };
     expect(getKeyframeNavigationState([a, later], 30.5).currentKeyframe).toBe(a);
     expect(getKeyframeNavigationState([a], 30.501).currentKeyframe).toBeNull();
