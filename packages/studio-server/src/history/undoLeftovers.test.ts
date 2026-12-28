@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  linkSync,
   lstatSync,
   symlinkSync,
   existsSync,
@@ -20,6 +21,7 @@ import type { HistoryWho } from "./historyLog";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory";
 
 const hooks = vi.hoisted(() => ({
+  inspect: undefined as undefined | ((path: string) => void),
   renamed: undefined as undefined | ((from: string, to: string) => void),
   read: undefined as undefined | ((path: string) => void),
   link: undefined as undefined | (() => void),
@@ -31,6 +33,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...real,
     renameSync: (from: string, to: string) => {
+      hooks.publish?.(from, to);
       real.renameSync(from, to);
       hooks.renamed?.(from, to);
     },
@@ -44,6 +47,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...real,
+    lstat: async (path: string, options?: object) => {
+      hooks.inspect?.(path);
+      return real.lstat(path, options);
+    },
     link: async (from: string, to: string) => {
       hooks.link?.();
       hooks.publish?.(from, to);
@@ -72,6 +79,9 @@ let errors: unknown[];
 const at = (name: string) => join(dir, name);
 const clip = () => at("take.mp4");
 const left = () => readdirSync(dir).filter((name) => name.endsWith(".tmp"));
+const refuseClip = (_from: string, to: string) => {
+  if (to === clip()) fail("EROFS")();
+};
 const back = () => history.step("back", you);
 const labels = () => history.list().map((entry) => entry.label);
 
@@ -118,6 +128,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   Object.assign(hooks, {
+    inspect: undefined,
     renamed: undefined,
     read: undefined,
     link: undefined,
@@ -176,13 +187,27 @@ describe("opening after an app that ended in the middle of an undo", () => {
       expect(readFileSync(at(second ? "b/take.mp4" : "b/" + LEFT), "utf8")).toBe("second");
     },
   );
+  it.each([false, true])("finishes cleanup after an interrupted link (retry %s)", async (retry) => {
+    if (retry) {
+      hooks.publish = refuseClip;
+      await reopen(killedInUndo);
+      hooks.publish = undefined;
+    }
+    await reopen(() => {
+      if (!retry) killedInUndo();
+      linkSync(at(LEFT), clip());
+    });
+    expect(readFileSync(clip())).toEqual(TAKE);
+    expect(left()).toEqual([]);
+    expect(await back()).toMatchObject({ ok: true });
+    expect(existsSync(clip())).toBe(false);
+  });
+
   it("retries a refused undo after the drive allows links again", async () => {
     hooks.renamed = (from, to) => {
       if (from === clip()) appendFileSync(to, "more");
     };
-    hooks.publish = (_from, to) => {
-      if (to === clip()) fail("EXDEV")();
-    };
+    hooks.publish = refuseClip;
     expect(await back()).toMatchObject({ ok: false });
     expect(existsSync(clip())).toBe(false);
     expect(left()).toHaveLength(1);
@@ -237,7 +262,7 @@ describe("opening after an app that ended in the middle of an undo", () => {
   });
 
   it("lets undo bring the clip back when the system refuses its name", async () => {
-    hooks.publish = (_from, to) => to === clip() && fail("EROFS")();
+    hooks.publish = refuseClip;
     await reopen(killedInUndo);
     hooks.publish = undefined;
     expect(existsSync(clip())).toBe(false);
@@ -305,50 +330,95 @@ describe("opening after an app that ended in the middle of an undo", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the original retry stamp when the name is busy (replacement %s)",
+    async (replacement) => {
+      if (replacement) {
+        hooks.publish = refuseClip;
+        await reopen(killedInUndo);
+        hooks.publish = undefined;
+      }
+      await reopen(() => {
+        if (replacement) writeFileSync(at(LEFT), "unrelated");
+        else killedInUndo();
+        hooks.inspect = (path) => {
+          if (path !== clip()) return;
+          hooks.inspect = undefined;
+          fail("EBUSY")();
+        };
+      });
+      expect(existsSync(clip())).toBe(false);
+      await reopen(() => {});
+      if (replacement) {
+        expect(existsSync(clip())).toBe(false);
+        expect(readFileSync(at(LEFT), "utf8")).toBe("unrelated");
+      } else {
+        expect(readFileSync(clip())).toEqual(TAKE);
+        expect(left()).toEqual([]);
+      }
+    },
+  );
+
   it("retries the recovery on the next opening when linking works again", async () => {
-    hooks.link = fail("EXDEV");
+    hooks.publish = refuseClip;
     await reopen(killedInUndo);
     expect(readFileSync(at(LEFT))).toEqual(TAKE);
-    hooks.link = undefined;
+    hooks.publish = undefined;
     await reopen(() => {});
     expect(readFileSync(clip())).toEqual(TAKE);
     expect(left()).toEqual([]);
   });
 
   it("leaves a replacement at the temporary name alone on retry", async () => {
-    hooks.link = fail("EXDEV");
+    hooks.publish = refuseClip;
     await reopen(killedInUndo);
-    hooks.link = undefined;
+    hooks.publish = undefined;
     await reopen(() => writeFileSync(at(LEFT), "unrelated"));
     expect(existsSync(clip())).toBe(false);
     expect(readFileSync(at(LEFT), "utf8")).toBe("unrelated");
   });
 
   it("stops retrying a blocked recovery if an editor takes the name", async () => {
-    hooks.link = fail("EXDEV");
+    hooks.publish = refuseClip;
     await reopen(killedInUndo);
-    hooks.link = undefined;
+    hooks.publish = undefined;
     await reopen(() => writeFileSync(clip(), "new"));
     expect(readFileSync(clip(), "utf8")).toBe("new");
     await reopen(() => rmSync(clip()));
     expect(existsSync(clip())).toBe(false);
   });
 
-  it("keeps the whole clip for Undo on a volume without hard links", async () => {
-    hooks.link = fail("EXDEV");
-    await reopen(killedInUndo);
-    expect(existsSync(clip())).toBe(false);
-    expect(readFileSync(at(LEFT))).toEqual(TAKE);
+  it("keeps a newer save visible through two openings without hard links", async () => {
+    hooks.link = fail("EPERM");
+    hooks.renamed = (from, to) => {
+      if (from === clip()) appendFileSync(to, "more");
+    };
+    expect(await back()).toMatchObject({ ok: false });
+    hooks.renamed = undefined;
+    const saved = Buffer.concat([TAKE, Buffer.from("more")]);
+    expect(readFileSync(clip())).toEqual(saved);
     await reopen(() => {});
-    expect(await back()).toMatchObject({ ok: true });
-    expect(readFileSync(clip())).toEqual(TAKE);
+    await reopen(() => {});
+    expect(readFileSync(clip())).toEqual(saved);
+    expect(left()).toEqual([]);
   });
 
-  it("overwrites no file that takes the name during a Windows hold", async () => {
-    hooks.publish = (_from, to) => {
-      if (to !== clip()) return;
+  it("restores an interrupted undo on a volume without hard links", async () => {
+    hooks.link = fail("EXDEV");
+    await reopen(killedInUndo);
+    expect(readFileSync(clip())).toEqual(TAKE);
+    expect(left()).toEqual([]);
+    await reopen(() => {});
+    expect(await back()).toMatchObject({ ok: true });
+    expect(existsSync(clip())).toBe(false);
+  });
+
+  it.each(["link", "rename"])("keeps a save during a Windows hold on %s", async (method) => {
+    if (method === "rename") hooks.link = fail("ENOTSUP");
+    hooks.publish = (from, to) => {
+      if (from !== at(LEFT) || to !== clip()) return;
       hooks.publish = undefined;
-      writeFileSync(clip(), "another take");
+      writeFileSync(to, "another take", { flag: "wx" });
       fail("EBUSY")();
     };
     // Only Windows retries a held file.

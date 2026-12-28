@@ -1,8 +1,8 @@
 import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { link, lstat, rm } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
-import { atomicTempPath } from "@hyperframes/core/atomic-file";
-import { fileId, unchangedFile } from "@hyperframes/core/file-id";
+import { atomicTempPath, cannotHardLink } from "@hyperframes/core/atomic-file";
+import { compareFiles, fileId, unchangedFile } from "@hyperframes/core/file-id";
 import { retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -82,6 +82,25 @@ const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force:
 export const asideName = (path: string, aside: string) =>
   "./" + posix.join(dirname(path), basename(aside));
 
+async function publishAside(aside: string, at: string, before: BigIntStats, path: string) {
+  try {
+    await retryWindowsHold(() => link(aside, at));
+    return "linked";
+  } catch (error) {
+    if (!cannotHardLink(error)) throw error;
+  }
+
+  // Without hard links, another process can still take the name between the check and rename.
+  return retryWindowsHold<"restored" | "skip">(() => {
+    const now = lstatSync(aside, { bigint: true });
+    if (!now.isFile() || compareFiles(before, now) === "different")
+      throw new ChangedMeanwhileError(path);
+    if (lstatSync(at, { throwIfNoEntry: false })) return "skip";
+    renameSync(aside, at);
+    return "restored";
+  });
+}
+
 export async function restoreAside(
   aside: string,
   at: string,
@@ -97,13 +116,20 @@ export async function restoreAside(
     before.mtimeNs,
     before.ctimeNs,
   ].join(":");
-  if (retry !== undefined && retry !== version) return "skip";
+  const expected = retry ?? version;
+  const inspect = () => lstat(at, { bigint: true }).catch(missingAsUndefined);
   try {
-    await retryWindowsHold(() => link(aside, at));
+    // An interrupted link changes ctime. Finish its cleanup before checking the retry stamp.
+    const standing = await inspect();
+    if (compareFiles(before, standing) !== "same") {
+      if (standing || expected !== version) return "skip";
+      const result = await publishAside(aside, at, before, path);
+      if (result !== "linked") return result;
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return "skip";
-    if (await lstat(at).catch(missingAsUndefined)) return "skip";
-    return { retry: version };
+    if (await inspect().catch(() => undefined)) return "skip";
+    return { retry: expected };
   }
   const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
   if (unchangedFile(before, now)) await removeAside(aside);
