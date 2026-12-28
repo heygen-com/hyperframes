@@ -2409,8 +2409,10 @@ class Engine {
     return this.historyBytes() + bytes <= this.budget();
   }
 
-  noteLeaving(name: string): void {
-    noteLeaving(this, name);
+  readonly pendingRestores = new Map<string, string>();
+
+  noteLeaving(name: string, retry?: string): void {
+    noteLeaving(this, name, retry);
   }
 
   async keepWithinBudget(): Promise<void> {

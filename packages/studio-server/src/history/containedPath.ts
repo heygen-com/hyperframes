@@ -1,9 +1,9 @@
 import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
-import { lstat, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { link, lstat, rm } from "node:fs/promises";
+import { basename, dirname, join, posix } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
 import { unchangedFile } from "@hyperframes/core/file-id";
-import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
 import { ChangedMeanwhileError, inTheWay } from "./historyRefused.js";
@@ -79,21 +79,49 @@ export function assertLandedIn(folder: string, file: string, path: string): void
 
 const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force: true }));
 
+export const asideName = (path: string, aside: string) =>
+  "./" + posix.join(dirname(path), basename(aside));
+
+export async function restoreAside(
+  aside: string,
+  at: string,
+  path: string,
+  retry?: string,
+): Promise<"restored" | "skip" | { retry: string }> {
+  const before = await lstat(aside, { bigint: true });
+  if (!before.isFile()) throw new ChangedMeanwhileError(path);
+  const version = [path, before.dev, before.ino, before.size, before.mtimeNs, before.ctimeNs].join(
+    ":",
+  );
+  if (retry !== undefined && retry !== version) return "skip";
+  try {
+    await retryWindowsHold(() => link(aside, at));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return "skip";
+    if (await lstat(at).catch(missingAsUndefined)) return "skip";
+    return { retry: version };
+  }
+  const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
+  if (unchangedFile(before, now)) await removeAside(aside);
+  return "restored";
+}
+
 /** Renames the file aside in its own folder and removes it, unless `check` throws: then it goes back. */
 export async function removeWithin(
   folder: string,
   path: string,
   check: (aside: string, unchangedByRename: BigIntStats | undefined) => Promise<void>,
   displaced: (aside: string) => Promise<void>,
-  leaving?: (name: string) => void,
+  leaving?: (name: string, retry?: string) => void,
 ): Promise<void> {
   const at = join(folder, basename(path));
   const standing = lstatSync(at, { throwIfNoEntry: false, bigint: true });
   if (!standing) throw new ChangedMeanwhileError(path);
-  if (standing.isDirectory()) throw inTheWay(path);
+  if (!standing.isFile()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder, path);
-  leaving?.(basename(aside));
+  const name = asideName(path, aside);
+  leaving?.(name);
   try {
     renameSync(at, aside);
   } catch (error) {
@@ -106,10 +134,12 @@ export async function removeWithin(
     await check(aside, unchangedFile(standing, now) ? standing : undefined);
   } catch (error) {
     try {
-      if (await lstat(at).catch(missingAsUndefined)) {
+      const result = await restoreAside(aside, at, path);
+      if (typeof result === "object") leaving?.(name, result.retry);
+      if (result === "skip") {
         await displaced(aside);
         await removeAside(aside);
-      } else await renameWithRetryAsync(aside, at);
+      }
     } catch {
       // The error that brought it here says why.
     }
