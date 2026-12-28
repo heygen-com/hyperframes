@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -946,7 +946,11 @@ async function captureOnionShot(
       entryFile: scope.entryFile,
     });
   }
-  const stage = await singleFileStage(scope.singleFile, scope.projectDir!);
+  const projectDir = scope.projectDir!;
+  const stage = await singleFileStage(scope.singleFile, projectDir);
+  const index = join(projectDir, "index.html");
+  if (!stage.entries.includes(index) && existsSync(index))
+    ensureShotOutputDir(outPath, index, projectDir);
   for (const entry of stage.entries) ensureShotOutputDir(outPath, entry, stage.root);
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-"));
   try {
