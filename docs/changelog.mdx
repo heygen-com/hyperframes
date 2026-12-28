@@ -18,7 +18,7 @@ Two renders started in the same second now get separate default filenames. Studi
 ## Breaking change for scripts
 
 - Default render filenames now include a random suffix after the timestamp so simultaneous renders get separate files. If your script predicts the filename, pass `--output renders/final.mp4` instead. Give concurrent runs distinct paths. For a single background render, read `outputPath` from `--background --json`. ([d92ee43a66](https://github.com/heygen-com/hyperframes/commit/d92ee43a660fdd573ab11afe79436adedaadf991), [#11159](https://github.com/heygen-com/hyperframes/pull/11159))
-- Comparison pictures for each moment now go in `worst-cells/`; the summary stays at `worst.jpg`. Pictures left at the top level by earlier versions are not removed or updated. ([24d6e14a12](https://github.com/heygen-com/hyperframes/commit/24d6e14a12860d9c538c83027d4905c6eaa68d77), [#11153](https://github.com/heygen-com/hyperframes/pull/11153))
+- `hyperframes diff` now writes each moment's cell, original and yours pictures to `worst-cells/` in the `--out` folder. The sheet stays at `worst.jpg`, and a run with no worst moments removes it. Read the paths from `worst[].cell.picture` and `sheet` in the `--json` result. Pictures left at the top level by earlier versions are not removed or updated. ([24d6e14a12](https://github.com/heygen-com/hyperframes/commit/24d6e14a12860d9c538c83027d4905c6eaa68d77), [#11153](https://github.com/heygen-com/hyperframes/pull/11153))
 
 ## Keeping your work
 
@@ -27,6 +27,7 @@ Two renders started in the same second now get separate default filenames. Studi
 - Keyframe screenshots no longer replace HTML files used by scenes in the project. ([6c8fd90b44](https://github.com/heygen-com/hyperframes/commit/6c8fd90b4477aeeb8d7e1124b2a9428b7141d051), [#11154](https://github.com/heygen-com/hyperframes/pull/11154))
 - Capturing a screenshot from a nested project also protects existing HTML pages outside that project. ([5f2d505c7a](https://github.com/heygen-com/hyperframes/commit/5f2d505c7a1337ea49d5453959334118c7a70fcf), [#11160](https://github.com/heygen-com/hyperframes/pull/11160))
 - Installing a skill no longer replaces other skills in your other editors. A copy you changed in another editor is kept, with a warning. ([a509e1c6c4](https://github.com/heygen-com/hyperframes/commit/a509e1c6c47487188515291a5e1fdf5b6f8a2d16), [#11150](https://github.com/heygen-com/hyperframes/pull/11150))
+- `hyperframes diff` no longer deletes other files in its output folder whose names start with `worst-`. ([24d6e14a12](https://github.com/heygen-com/hyperframes/commit/24d6e14a12860d9c538c83027d4905c6eaa68d77), [#11153](https://github.com/heygen-com/hyperframes/pull/11153))
 
 ## Rendering
 
