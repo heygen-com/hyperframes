@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { withOwnerPaths } from "@hyperframes/engine";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
@@ -721,6 +722,37 @@ describe("renderLocal browser GPU config", () => {
       expect(output).not.toContain("--docker");
     } finally {
       errors.mockRestore();
+    }
+  });
+
+  it("names a left-out outside script that stopped the render, not --docker", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-render-outside-script-"));
+    const film = join(root, "film");
+    mkdirSync(film);
+    writeFileSync(join(root, "gsap.min.js"), "window.gsap = {};");
+    writeFileSync(join(film, "index.html"), '<script src="../gsap.min.js"></script>');
+    producerState.executeImpl = async () => {
+      throw withOwnerPaths(new Error("Render blocked by 1 correctness warning"), ["gsap.min.js"]);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderLocal(film, join(root, "out.mp4"), {
+          fps: { num: 30, den: 1 },
+          quality: "standard",
+          format: "mp4",
+          gpu: false,
+          browserGpuMode: "software",
+          hdrMode: "auto",
+          quiet: true,
+        }),
+      ).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("--include-outside-files");
+      expect(output).not.toContain("--docker");
+    } finally {
+      errors.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
