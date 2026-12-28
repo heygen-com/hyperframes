@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -115,15 +115,8 @@ interface SurfacedComposition {
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
 
-// <template> content lives in an inert DocumentFragment that document-level
-// querySelectorAll does not traverse — and sub-compositions are REQUIRED to wrap
-// markup + script in <template>. Query the document and every template fragment
-// (including templates nested inside another template's fragment, walked
-// iteratively), or template-wrapped compositions surface zero tweens/keyframes.
-// Ordering contract: document-level matches come first, then template contents
-// in discovery order — NOT strict source order when a file mixes top-level and
-// template scripts. Spec-conformant sub-compositions keep everything in one
-// template, so mixed files only need to parse, not preserve interleaving.
+// Keep template contents detached so selectors and animated ancestors stop at the scene boundary.
+// Search the document first, then fragments in discovery order.
 function compositionRoots(html: string): Array<{ querySelectorAll(s: string): Iterable<Element> }> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const roots: Array<{ querySelectorAll(s: string): Iterable<Element> }> = [doc];
@@ -953,8 +946,12 @@ async function captureOnionShot(
       entryFile: scope.entryFile,
     });
   }
-  ensureShotOutputDir(outPath, scope.singleFile);
-  const stage = await singleFileStage(scope.singleFile, scope.projectDir!);
+  const projectDir = scope.projectDir!;
+  const stage = await singleFileStage(scope.singleFile, projectDir);
+  const index = join(projectDir, "index.html");
+  if (!stage.entries.includes(index) && existsSync(index))
+    ensureShotOutputDir(outPath, index, projectDir);
+  for (const entry of stage.entries) ensureShotOutputDir(outPath, entry, stage.root);
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-"));
   try {
     const notice = leftOutNotice(
@@ -995,6 +992,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
   const entry = raw?.endsWith(".html") ? readProjectFile(raw) : undefined;
   if (raw && entry?.kind === "file") {
     const entryPath = resolve(raw);
+    if (basename(entryPath) === "index.html") resolveProject(dirname(entryPath));
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
     projectDir = projectRootForFile(entryPath);

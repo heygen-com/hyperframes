@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   dispatchSeekEvent,
+  dropPendingSeeks,
   forceDispatchSeekEvent,
+  isSeekCompletionBarrierActive,
   registerSeekCompletion,
   resetSeekDispatchState,
+  seekCompletionsSettled,
   waitForSeekCompletion,
   type HfSeekEventDetail,
 } from "./seek-dispatch";
@@ -11,6 +14,28 @@ import {
 describe("seek-dispatch", () => {
   beforeEach(() => {
     resetSeekDispatchState();
+  });
+
+  it("waits for the copies a caller needs and leaves the others", async () => {
+    const [shown, offScreen] = [document.createElement("video"), document.createElement("video")];
+    let shownLoads = () => {};
+    registerSeekCompletion(new Promise<void>((done) => (shownLoads = done)), "video-frame", shown);
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", offScreen);
+    const waited = vi.fn();
+    const wait = waitForSeekCompletion(undefined, (video) => video === shown).then(waited);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(waited).not.toHaveBeenCalled();
+    shownLoads();
+    await wait;
+    expect(waited).toHaveBeenCalledOnce();
+    await expect(waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
+  });
+
+  it("waits until a copy is served only for a caller that leaves off-screen copies out", async () => {
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", undefined, true);
+    await waitForSeekCompletion({ timeoutMs: 0 });
+    const reload = waitForSeekCompletion({ timeoutMs: 0, offScreenCopies: false });
+    await expect(reload).rejects.toThrow("video-frame");
   });
 
   it("dispatchSeekEvent fires an hf-seek event with the time", () => {
@@ -313,5 +338,63 @@ describe("seek-dispatch", () => {
   it("a seek whose holds settle in time resolves as before", async () => {
     registerSeekCompletion(new Promise((resolve) => setTimeout(resolve, 5)), "scene-window");
     await expect(waitForSeekCompletion({ timeoutMs: 1000 })).resolves.toBeUndefined();
+  });
+  describe("when a composition is torn down", () => {
+    // fails without the fix: a barrier that had already started kept awaiting the dropped wait, and stayed active.
+    it("releases the barriers and settle waits already awaiting its seeks", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      const settled = seekCompletionsSettled();
+      await Promise.resolve();
+      expect(isSeekCompletionBarrierActive()).toBe(true);
+
+      dropPendingSeeks();
+
+      await expect(barrier).resolves.toBeUndefined();
+      await expect(settled).resolves.toBeUndefined();
+      expect(isSeekCompletionBarrierActive()).toBe(false);
+    });
+
+    it("releases a timed barrier before its deadline", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion({ timeoutMs: 60_000 });
+      await Promise.resolve();
+      dropPendingSeeks();
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
+    it("returns a released barrier without waiting on the next composition's holds", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      await Promise.resolve();
+      dropPendingSeeks();
+      registerSeekCompletion(new Promise<void>(() => {}), "scene-window");
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
+    it("returns a released barrier without the failure it saw before the drop", async () => {
+      registerSeekCompletion(Promise.reject(new Error("old composition")), "hf-seek");
+      await seekCompletionsSettled();
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      await Promise.resolve();
+      dropPendingSeeks();
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
+    it("does not hand its failure or its last seek time to the next composition", async () => {
+      registerSeekCompletion(Promise.reject(new Error("old composition")), "hf-seek");
+      await seekCompletionsSettled();
+      const handler = vi.fn();
+      window.addEventListener("hf-seek", handler);
+      dispatchSeekEvent(1);
+
+      dropPendingSeeks();
+      dispatchSeekEvent(1);
+      window.removeEventListener("hf-seek", handler);
+
+      expect(handler).toHaveBeenCalledTimes(2);
+      await expect(waitForSeekCompletion()).resolves.toBeUndefined();
+    });
   });
 });

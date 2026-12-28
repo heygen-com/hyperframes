@@ -8,6 +8,7 @@ import {
   type HdrCompositeContext,
   blitHdrVideoLayer,
   drawPrecapturedFrame,
+  readTransitionRanges,
   sanitizeTransitionMeta,
   selectDomLayerShowIds,
 } from "./hdrCompositor.js";
@@ -132,6 +133,53 @@ describe("blitHdrVideoLayer", () => {
     },
   );
 
+  it.each([
+    { label: "at 2x", source: { playbackRate: 2 }, time: 1, frame: 60 },
+    // 97 frames at 24 fps is no whole number of 30 fps frames: 61 s in, 15 cycles have gone by.
+    { label: "in a loop", source: { loopSeconds: 97 / 24 }, time: 61, frame: 11 },
+    {
+      label: "in a 2x loop",
+      source: { loopSeconds: 97 / 24, playbackRate: 2 },
+      time: 61,
+      frame: 22,
+    },
+  ])("draws the frame the clip shows $label", async ({ source, time, frame }) => {
+    const leased: number[] = [];
+    const el = makeEl("v", { width: 2, height: 2, layoutWidth: 2, layoutHeight: 2, isHdr: true });
+    await blitHdrVideoLayer(
+      Buffer.alloc(24),
+      el,
+      time,
+      30,
+      new Map([
+        [
+          "v",
+          {
+            dir: "unused",
+            windows: {
+              totalFrames: 122,
+              lease: async (index: number) => {
+                leased.push(index);
+                return null;
+              },
+              close: () => {},
+            },
+            width: 2,
+            height: 2,
+            frameSize: 24,
+            frameCount: 122,
+            scratch: Buffer.alloc(24),
+            ...source,
+          },
+        ],
+      ]),
+      new Map([["v", 0]]),
+      2,
+      2,
+    );
+    expect(leased).toEqual([frame]);
+  });
+
   it("fails the render when a window cannot be extracted, instead of dropping the layer", async () => {
     const frameSize = 2 * 2 * 6;
     const source = {
@@ -186,6 +234,44 @@ describe("sanitizeTransitionMeta", () => {
     );
     expect(kept).toEqual([{ ...good, shader: "crossfade" }, good, good, good]);
     expect(sanitizeTransitionMeta({ length: 1 }, warn)).toEqual([]);
+  });
+});
+
+describe("readTransitionRanges", () => {
+  it("counts a sub-composition's transition from that sub-composition's start", async () => {
+    const parts: Record<string, { start: number }> = {
+      "in-film": { start: 0 },
+      late: { start: 2 },
+    };
+    const transition = { time: 1, duration: 0.5, ease: "none", shader: "glitch" };
+    vi.stubGlobal("window", {
+      __hf: {
+        transitions: [
+          { ...transition, fromScene: "in-film", toScene: "x" },
+          { ...transition, fromScene: "late", toScene: "y" },
+        ],
+        clipWindow: (part: { start: number }) => ({ start: part.start, end: 9 }),
+      },
+    });
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => ({
+        closest: () => ({ start: 7 }),
+        parentElement: { closest: () => parts[id] },
+      }),
+    });
+    const page = { evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg) };
+
+    const ranges = await readTransitionRanges(
+      page as unknown as Parameters<typeof readTransitionRanges>[0],
+      30,
+      vi.fn(),
+    );
+    vi.unstubAllGlobals();
+
+    expect(ranges.map((r) => [r.fromScene, r.time, r.startFrame, r.endFrame])).toEqual([
+      ["in-film", 1, 30, 45],
+      ["late", 3, 90, 105],
+    ]);
   });
 });
 

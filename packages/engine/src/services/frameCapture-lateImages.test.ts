@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
 import {
@@ -5,6 +6,7 @@ import {
   waitForShownLateImages,
   type CaptureSession,
 } from "./frameCapture.js";
+import { ownerFilesOf } from "./ownerFiles.js";
 
 type Reading = {
   arrived: string[];
@@ -44,7 +46,7 @@ describe("waitForShownLateImages", () => {
     );
     await waitForShownLateImages(session, 12);
     expect(evaluate).toHaveBeenCalledTimes(2);
-    expect(session.lateImages.size).toBe(0);
+    expect(session.lateImages).toEqual(new Set());
     await waitForShownLateImages(session, 13);
     expect(evaluate).toHaveBeenCalledTimes(2);
   });
@@ -104,10 +106,27 @@ describe("waitForShownLateImages", () => {
     }
   });
 
+  it("leaves the file name out of the late image log when names are off", async () => {
+    const src = "http://localhost:1/assets/poster.sample-banner";
+    const { session } = sessionReading([{ arrived: [src], waiting: [], broken: [] }], [src]);
+    session.config = { ...session.config, fileNamesInErrors: false };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await waitForShownLateImages(session, 12);
+      expect(warn).toHaveBeenCalledWith(
+        "[FrameCapture:late_image_arrived]",
+        expect.objectContaining({ extension: "", timing: "no-entry" }),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/poster|sample-banner/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("captures on when the late image is not in this frame, and keeps it listed", async () => {
     const { session } = sessionReading([{ arrived: [], waiting: [], broken: [] }], [PHOTO]);
     await waitForShownLateImages(session, 0);
-    expect([...session.lateImages]).toEqual([PHOTO]);
+    expect(session.lateImages).toEqual(new Set([PHOTO]));
   });
 
   // fails without the fix: the frame was captured with the image missing and the render reported success.
@@ -135,4 +154,24 @@ describe("waitForShownLateImages", () => {
     expect((stopped as Error).message).toContain("failed to load");
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
+
+  // fails without the fix: a host had no way to keep a project's file names out of its logs and still have them.
+  it.each([
+    [[PHOTO], "Frame 5 shows 1 image, which failed to load, so"],
+    [[PHOTO, `${PHOTO}?v=2`, "http://localhost:1/b.png"], "Frame 5 shows 2 images, which"],
+  ])(
+    "counts the images of %j when file names are off, and still has their paths",
+    async (broken, said) => {
+      const { session } = sessionReading(
+        [{ arrived: [], waiting: [], broken, origin: "http://localhost:1" }],
+        broken,
+      );
+      Object.assign(session.config ?? {}, { fileNamesInErrors: false });
+      const stopped = await waitForShownLateImages(session, 5).catch((error: unknown) => error);
+      expect((stopped as Error).message).toContain(said);
+      expect(inspect(stopped)).not.toMatch(/photo|b\.png/);
+      expect(inspect(session.warnings, { depth: 9 })).not.toMatch(/photo|b\.png/);
+      expect(ownerFilesOf(stopped)).toContain("assets/photo.png");
+    },
+  );
 });

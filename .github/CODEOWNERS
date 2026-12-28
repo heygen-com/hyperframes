@@ -12,6 +12,31 @@
 /packages/aws-lambda/scripts/pin-handler-zip.ts @miguel-heygen @jrusso1020
 /packages/aws-lambda/scripts/stage-arm64-image.ts @miguel-heygen @jrusso1020
 
+# Telemetry: what the CLI, Studio and media-use collect and send, and the pages that say so.
+/packages/cli/src/telemetry/ @miguel-heygen @jrusso1020
+/packages/cli/src/auth/telemetryIdentity.ts @miguel-heygen @jrusso1020
+/packages/cli/src/server/telemetryIdentity.ts @miguel-heygen @jrusso1020
+/packages/cli/src/media-use/lib/telemetry.mjs @miguel-heygen @jrusso1020
+/packages/cli/src/media-use/lib/telemetry-opt-out.mjs @miguel-heygen @jrusso1020
+/packages/cli/src/media-use/lib/consent-region.mjs @miguel-heygen @jrusso1020
+/skills/media-use/scripts/lib/telemetry.mjs @miguel-heygen @jrusso1020
+/skills/media-use/scripts/lib/telemetry-opt-out.mjs @miguel-heygen @jrusso1020
+/skills/media-use/scripts/lib/consent-region.mjs @miguel-heygen @jrusso1020
+/packages/cli/src/commands/telemetry.ts @miguel-heygen @jrusso1020
+/packages/cli/src/commands/feedback.ts @miguel-heygen @jrusso1020
+/packages/cli/src/utils/submitFeedback.ts @miguel-heygen @jrusso1020
+/packages/cli/src/share/telemetry.ts @miguel-heygen @jrusso1020
+/packages/cli/src/server/studioRenderTelemetry.ts @miguel-heygen @jrusso1020
+/packages/studio/src/telemetry/ @miguel-heygen @jrusso1020
+/packages/studio/**/*Telemetry*.ts @miguel-heygen @jrusso1020
+/packages/studio/src/utils/studioSaveDiagnostics.ts @miguel-heygen @jrusso1020
+/packages/studio/vite.telemetry.ts @miguel-heygen @jrusso1020
+/packages/studio/src/components/feedback/ @miguel-heygen @jrusso1020
+/packages/core/src/telemetryRedaction.ts @miguel-heygen @jrusso1020
+/packages/core/src/runtime/analytics.ts @miguel-heygen @jrusso1020
+/docs/download-attribution.js @miguel-heygen @jrusso1020
+/docs/privacy.mdx @miguel-heygen @jrusso1020
+
 # Later lines win: the PR-captures check stays Miguel's alone.
 /scripts/check-pr-captures.mjs @miguel-heygen
 /scripts/check-pr-captures.test.mjs @miguel-heygen

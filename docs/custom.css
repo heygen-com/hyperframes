@@ -1865,6 +1865,13 @@ html.dark .hf-ve-static-head p { color: #b8b6b4; }
 /* The Docs tab's text sits after the component and shows only while that tab is open, as the tab's own slot did. */
 [data-static-slot] { display: none; }
 body:has(.hf-ve-slots[data-tab="docs"]) [data-static-slot="docs"] { display: block; }
+/* The hand-written sections (between the generator's two markers) also show under the
+   preview, which is the tab a page opens on; the Docs tab still shows the whole slot.
+   !important because Mintlify renders paragraphs as span[data-as="p"] with a forced display: block. */
+body:has(.hf-ve-slots[data-tab="preview"]) [data-static-slot="docs"]:has(> [data-written-start]) { display: block; }
+body:has(.hf-ve-slots[data-tab="preview"]) [data-static-slot="docs"] > :not([data-written-start] ~ *),
+body:has(.hf-ve-slots[data-tab="preview"]) [data-static-slot="docs"] > [data-written-end],
+body:has(.hf-ve-slots[data-tab="preview"]) [data-static-slot="docs"] > [data-written-end] ~ * { display: none !important; }
 
 /* Site banner: a quiet bar in the page's own colours, with a brand-gradient "New" pill.
    Mintlify paints the banner text with a layered !important white, so the colour is set

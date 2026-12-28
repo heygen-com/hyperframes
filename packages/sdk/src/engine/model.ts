@@ -61,34 +61,18 @@ export function escapeHfId(id: string): string {
  * querySelectorAll does not, so template-based sub-comp content would be
  * unreachable for resolution/dispatch even though buildRoots models it.
  *
- * Implemented as a document-order DOM walk (not qsa + append) so duplicate-id
- * tiebreaks resolve in TRUE document order — appending template matches after
- * all top-level matches would make resolveScoped pick a different duplicate
- * than the preview's unwrapped DOM does. Plain templates (runtime clone
- * sources) are skipped, matching buildChildren and ensureHfIds.
- *
- * Throws like querySelectorAll on an invalid selector (Element.matches).
+ * Each composition template is replaced by its own matches, in place, so
+ * duplicate-id tiebreaks resolve in TRUE document order, as in the preview's
+ * unwrapped DOM. Plain templates (runtime clone sources) are skipped, matching
+ * buildChildren and ensureHfIds.
  */
 export function querySelectorAllDeep(root: Document | Element, selector: string): Element[] {
-  const out: Element[] = [];
-  const start: Element | null =
-    "body" in root ? ((root as Document).body ?? null) : (root as Element);
-  const walk = (parent: Element): void => {
-    for (const child of Array.from(parent.children)) {
-      if (child.tagName.toLowerCase() === "template") {
-        if (isCompositionTemplate(child)) walk(child);
-        continue;
-      }
-      if (child.matches(selector)) out.push(child);
-      walk(child);
-    }
-  };
-  if (start) {
-    // When rooted at an Element (scoped-path step), the root itself is the
-    // context, not a candidate — only descendants match, like querySelectorAll.
-    walk(start);
-  }
-  return out;
+  const start = "body" in root ? root.body : root;
+  if (!start) return [];
+  return Array.from(start.querySelectorAll(`template, ${selector}`)).flatMap((match) => {
+    if (match.localName !== "template") return [match];
+    return isCompositionTemplate(match) ? querySelectorAllDeep(match, selector) : [];
+  });
 }
 
 /**
@@ -263,104 +247,184 @@ export function findRoot(document: Document): Element | null {
 
 // ─── Inline style helpers ─────────────────────────────────────────────────────
 
+const VENDOR_CAMEL_RE = /^(?:webkit|moz|ms)(?=[A-Z])/;
+
 export function toCamel(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/-([a-z])/g, (_, c: string) => (c as string).toUpperCase());
+  return toKebab(prop).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 }
 
-function toKebab(prop: string): string {
+export function toKebab(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/([A-Z])/g, (c) => `-${c.toLowerCase()}`);
+  if (prop.includes("-")) return prop.toLowerCase();
+  if (prop === "cssFloat") return "float";
+  if (/^[A-Z](?:[a-z]*|[A-Z]+)$/.test(prop)) return prop.toLowerCase();
+  const normalized = VENDOR_CAMEL_RE.test(prop) ? `-${prop}` : prop;
+  return normalized.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** Parse style attribute string → camelCase map (custom props kept as-is). */
-interface StyleDeclarationScan {
-  depth: number;
-  quote: "'" | '"' | null;
-  skip: boolean;
+const blockEnd = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
+
+// The /* in url(/assets/*icon.svg) belongs to the path.
+function startsRawUrl(style: string, i: number): boolean {
+  if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
+  if (/[#@\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
+  let next = i + 1;
+  while (/[ \t\n\r\f]/.test(style[next] ?? "")) next++;
+  return style[next] !== "'" && style[next] !== '"';
 }
 
-function advanceStyleDeclarationScan(scan: StyleDeclarationScan, ch: string, next: string): void {
-  if (ch === "\\" && next) {
-    scan.skip = true;
-    return;
+// An unescaped newline ends a CSS string and can expose another declaration.
+function tokenEnd(style: string, start: number, end: string): number {
+  for (let i = start + 1; i < style.length; i++) {
+    const ch = style[i] ?? "";
+    if (ch === end || (end !== ")" && /[\r\n\f]/.test(ch))) return i;
+    if (ch === "\\") i += style.startsWith("\r\n", i + 1) ? 2 : 1;
   }
-  if (scan.quote) {
-    if (ch === scan.quote) scan.quote = null;
-    return;
-  }
-  if (ch === "'" || ch === '"') {
-    scan.quote = ch;
-    return;
-  }
-  if (ch === "(") scan.depth++;
-  else if (ch === ")") scan.depth = Math.max(0, scan.depth - 1);
+  return style.length;
 }
 
-function splitStyleDeclarations(style: string): string[] {
+export function styleTokenEnd(style: string, i: number): number {
+  const ch = style[i] ?? "";
+  if (ch === "\\") return i + 1;
+  if (ch === "'" || ch === '"') return tokenEnd(style, i, ch);
+  if (startsRawUrl(style, i)) return tokenEnd(style, i, ")");
+  if (!style.startsWith("/*", i)) return i;
+  const end = style.indexOf("*/", i + 2);
+  return end < 0 ? style.length : end + 1;
+}
+
+export function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
-  const scan: StyleDeclarationScan = { depth: 0, quote: null, skip: false };
+  const closers: string[] = [];
   let start = 0;
   for (let i = 0; i < style.length; i++) {
-    if (scan.skip) {
-      scan.skip = false;
+    const end = styleTokenEnd(style, i);
+    if (end !== i) {
+      i = end;
       continue;
     }
     const ch = style[i] ?? "";
-    if (ch === ";" && scan.depth === 0 && scan.quote === null) {
+    const closer = blockEnd.get(ch);
+    if (closer) closers.push(closer);
+    else if (ch === closers.at(-1)) closers.pop();
+    else if (ch === ";" && closers.length === 0) {
       declarations.push(style.slice(start, i));
       start = i + 1;
-    } else {
-      advanceStyleDeclarationScan(scan, ch, style[i + 1] ?? "");
     }
   }
   declarations.push(style.slice(start));
   return declarations;
 }
 
-function parseStyleAttr(styleAttr: string): Record<string, string> {
-  const result: Record<string, string> = {};
+export function keepsVariableStyleBoundary(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
+// "one; display: none" adds a declaration and "Don't stop" consumes the next one.
+export function variableCssValue(value: string | number | boolean | null): string | null {
+  if (typeof value !== "string") return value === null ? null : String(value);
+  if (/[;{}[\]\\\r\n\f]|\/\*/.test(value)) return null;
+  if (/url\([ \t]*[^ \t'")][^)]*['"]/i.test(value)) return null;
+  return keepsVariableStyleBoundary(value) ? value : null;
+}
+
+interface StyleDeclaration {
+  prop: string;
+  name: string;
+  value: string;
+}
+
+// CSS reads a declared name in any case, so `COLOR` is color and `fontSize` is not font-size.
+const declaredProp = (name: string) => (name.startsWith("--") ? name : toCamel(name.toLowerCase()));
+
+function parseStyleAttr(styleAttr: string): StyleDeclaration[] {
+  const declarations: StyleDeclaration[] = [];
   for (const decl of splitStyleDeclarations(styleAttr)) {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
-    const rawProp = decl.slice(0, idx).trim();
-    const value = decl.slice(idx + 1).trim();
-    if (!rawProp) continue;
-    result[toCamel(rawProp)] = value;
+    const name = decl.slice(0, idx).trim();
+    const raw = decl.slice(idx + 1).trimStart();
+    const trimmed = raw.trimEnd();
+    const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
+    if (!name) continue;
+    declarations.push({ prop: declaredProp(name), name, value });
   }
-  return result;
+  return declarations;
 }
 
-/** Serialize camelCase style map → style attribute string. */
-function serializeStyleAttr(styles: Record<string, string>): string {
-  return Object.entries(styles)
-    .map(([k, v]) => `${toKebab(k)}: ${v}`)
-    .join("; ");
+const isImportant = (value: string) =>
+  /!\s*important\s*(?:\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/\s*)*$/i.test(value);
+
+/** The declaration that wins each property: the last one, unless an earlier one is `!important`. */
+function winningDeclarations(declarations: StyleDeclaration[]): Map<string, StyleDeclaration> {
+  const winners = new Map<string, StyleDeclaration>();
+  for (const declaration of declarations) {
+    const current = winners.get(declaration.prop);
+    if (current && isImportant(current.value) && !isImportant(declaration.value)) continue;
+    winners.set(declaration.prop, declaration);
+  }
+  return winners;
 }
 
+export function isStylePropertyName(name: string): boolean {
+  return /^[\w\u0080-\uFFFF-]+$/.test(name) && name.trim() === name;
+}
+
+// Undo tracks one property per patch. A second declaration would survive it.
+export function isSingleStyleEntry(prop: string, value: string | null): boolean {
+  if (!isStylePropertyName(prop)) return false;
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  // Escaped function names can turn a normal block into a raw URL.
+  if (/\\(?:[\da-f]{1,6}\s?|.)[\w-]*\(/i.test(value)) return false;
+  const trimmed = value.trim();
+  return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
+}
+
+function keepsStyleSeparator(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
+function writeStyleAttr(el: Element, declarations: StyleDeclaration[]): void {
+  const entries = [...declarations];
+  const trailing = entries.findIndex(({ value }) => !keepsStyleSeparator(value));
+  if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
+  if (entries.length === 0) el.removeAttribute("style");
+  else el.setAttribute("style", entries.map(({ name, value }) => `${name}: ${value}`).join("; "));
+}
+
+/** Winning inline styles, keyed camelCase (custom props kept as-is). */
 export function getElementStyles(el: Element): Record<string, string> {
-  const attr = el.getAttribute("style") ?? "";
-  return parseStyleAttr(attr);
+  const winners = winningDeclarations(parseStyleAttr(el.getAttribute("style") ?? ""));
+  return Object.fromEntries([...winners].map(([prop, { value }]) => [prop, value]));
 }
 
 export function setElementStyles(el: Element, updates: Record<string, string | null>): void {
-  const current = getElementStyles(el);
-  for (const [prop, value] of Object.entries(updates)) {
-    // Stored map is keyed camelCase (parseStyleAttr); custom props (--foo) stay
-    // verbatim. Normalize the incoming key the same way for both set and delete.
-    const key = toCamel(prop);
-    if (value === null) {
-      delete current[key];
-    } else {
-      current[key] = value;
-    }
+  let declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  for (const [key, value] of Object.entries(updates)) {
+    const prop = toCamel(key);
+    if (value !== null && !isStylePropertyName(prop)) continue;
+    const winner = winningDeclarations(declarations).get(prop);
+    declarations = declarations.filter((d) => d.prop !== prop || (value !== null && d === winner));
+    if (value === null) continue;
+    if (winner) winner.value = value;
+    else declarations.push({ prop, name: toKebab(key), value });
   }
-  const serialized = serializeStyleAttr(current);
-  if (serialized) {
-    el.setAttribute("style", serialized);
-  } else {
-    el.removeAttribute("style");
-  }
+  writeStyleAttr(el, declarations);
+}
+
+/** Removes every inline declaration that loads a `url()`, also one another declaration overrides. */
+export function removeUrlStyles(el: Element): void {
+  const declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  const kept = declarations.filter(({ value }) => !value.includes("url("));
+  if (kept.length < declarations.length) writeStyleAttr(el, kept);
 }
 
 // ─── Text helpers ─────────────────────────────────────────────────────────────

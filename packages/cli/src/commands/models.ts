@@ -43,19 +43,19 @@ function downloadProgress(spin: Spinner) {
     const pct = Math.floor((done / total) * 100);
     if (pct <= lastPct) return;
     lastPct = pct;
-    spin?.message(
+    spin.message(
       `Downloading Parakeet TDT 0.6B v3 — ${c.progress(pct + "%")} ${c.dim("(" + formatBytes(done) + " / " + formatBytes(total) + ")")}`,
     );
   };
 }
 
 type Sherpa = typeof import("../whisper/sherpa.js");
-type Spinner = ReturnType<typeof clack.spinner> | null;
+type Spinner = ReturnType<typeof clack.spinner>;
 
 /** Installs missing pieces and carries the selected runtime provenance into the result. */
 async function installMissing(sherpa: Sherpa, spin: Spinner, signal: AbortSignal) {
   const runtime = await sherpa.installSherpaRuntime({ signal });
-  spin?.message("Verifying the Parakeet model...");
+  spin.message("Verifying the Parakeet model...");
   const modelFetched = await sherpa.ensureParakeetModel({
     signal,
     onBytes: downloadProgress(spin),
@@ -72,13 +72,13 @@ async function installParakeet(json: boolean): Promise<void> {
   const unsupported = sherpa.sherpaUnsupportedReason();
   if (unsupported) fail(unsupported, json);
 
-  const spin = json ? null : clack.spinner({ output: process.stderr });
+  const spin = json ? clack.lineSpinner() : clack.spinner({ output: process.stderr });
   // Ctrl-C must stop a 650 MB download, not just print "Canceled" over it.
   const cancellation = createRenderCancellationScope();
-  spin?.start("Checking the sherpa-onnx runtime (installing it from npm if it does not load)...");
+  spin.start("Checking the sherpa-onnx runtime (installing it from npm if it does not load)...");
   try {
     const { changed, runtimePath } = await installMissing(sherpa, spin, cancellation.signal);
-    spin?.stop(c.success(changed ? "Parakeet installed" : "Parakeet is already installed"));
+    spin.stop(c.success(changed ? "Parakeet installed" : "Parakeet is already installed"));
     if (json) {
       const { SHERPA_RUNTIME_DIR: runtimeDir, PARAKEET_MODEL_DIR: modelDir } = sherpa;
       console.log(
@@ -94,7 +94,7 @@ async function installParakeet(json: boolean): Promise<void> {
     }
   } catch (err) {
     const cancelled = wasCancelled(err, cancellation.signal, sherpa);
-    spin?.stop(
+    spin.stop(
       cancelled ? c.warn("Parakeet install cancelled") : c.error("Parakeet install failed"),
     );
     if (cancelled) return reportCancel(json);

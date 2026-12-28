@@ -3,6 +3,7 @@ import { fadeGain } from "@hyperframes/core/audio-fade";
 import { decodeAudioWithin } from "@hyperframes/core/audio-decode";
 import { useThumbnailLease } from "../../hooks/useThumbnailLease";
 import { useThumbnailStripSize } from "../../hooks/useThumbnailStripSize";
+import { useMediaRevision } from "../lib/mediaRevision";
 import { createThumbnailKey, type ThumbnailPriority } from "../lib/thumbnailScheduler";
 import { decimatePeaks, loudnessToOpacity } from "./audioWaveformPeaks";
 import { ClipFadesContext, type ClipFadeShape } from "./TimelineClipFades";
@@ -185,21 +186,17 @@ function useNearScreen(element: Element | null): boolean {
   return near;
 }
 
-export const AudioWaveform = memo(function AudioWaveform({
-  audioUrl,
-  waveformUrl,
-  label,
-  labelColor,
-  trimStartFraction,
-  trimEndFraction,
+function useWaveform({
   projectId,
   sessionEpoch,
   priority,
-  muted = false,
-  labelInset = 16,
-}: AudioWaveformProps) {
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  ...files
+}: Pick<
+  AudioWaveformProps,
+  "audioUrl" | "waveformUrl" | "projectId" | "sessionEpoch" | "priority"
+>) {
+  const audioUrl = useMediaRevision(files.audioUrl);
+  const waveformUrl = useMediaRevision(files.waveformUrl);
   const cacheKey = waveformUrl ?? audioUrl;
   const request = useMemo(
     () => ({
@@ -219,7 +216,25 @@ export const AudioWaveform = memo(function AudioWaveform({
     }),
     [audioUrl, cacheKey, priority, projectId, sessionEpoch, waveformUrl],
   );
-  const snapshot = useThumbnailLease(cacheKey ? request : null);
+  return useThumbnailLease(cacheKey ? request : null);
+}
+
+export const AudioWaveform = memo(function AudioWaveform({
+  audioUrl,
+  waveformUrl,
+  label,
+  labelColor,
+  trimStartFraction,
+  trimEndFraction,
+  projectId,
+  sessionEpoch,
+  priority,
+  muted = false,
+  labelInset = 16,
+}: AudioWaveformProps) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const snapshot = useWaveform({ audioUrl, waveformUrl, projectId, sessionEpoch, priority });
   const peaks =
     snapshot.status === "ready" && snapshot.value.kind === "waveform" ? snapshot.value.peaks : null;
 

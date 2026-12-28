@@ -36,6 +36,9 @@ export function terminalLines(text: string): string {
   return text.split("\n").map(terminalText).join("\n");
 }
 
+export const terminalFailure = (error: unknown): string =>
+  terminalLines(error instanceof Error ? (error.stack ?? error.message) : String(error));
+
 const isPlainObject = (value: object) => {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;

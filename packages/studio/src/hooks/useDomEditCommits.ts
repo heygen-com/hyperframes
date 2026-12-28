@@ -1,6 +1,6 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { editContextTarget } from "../utils/studioFileHistory";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { findUnsafeDomPatchValues } from "@hyperframes/core/studio-api/finite-mutation";
 import { FONT_EXT } from "../utils/mediaTypes";
 import { primaryFontFamilyValue } from "../utils/studioFontHelpers";
@@ -23,7 +23,9 @@ import {
 } from "./useDomEditCommitsHelpers";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import { encodeUrlPath } from "@hyperframes/parsers";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export interface UseDomEditCommitsParams extends Pick<
   UseDomEditPersistParams,
@@ -59,13 +61,19 @@ export interface UseDomEditCommitsParams extends Pick<
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options?: { label?: string; coalesceKey?: string; skipRefresh?: boolean },
+    options: {
+      label?: string;
+      coalesceKey?: string;
+      skipRefresh?: boolean;
+      editIds: StudioEditIds;
+    },
   ) => Promise<CutoverResult>;
   /** Stage 7 §3.1: called before the server-side delete path. */
   onTrySdkDelete?: (
     hfId: string,
     originalContent: string,
     targetPath: string,
+    editIds: StudioEditIds,
   ) => Promise<CutoverResult>;
   /** Resolver-shadow tripwire for z-index reorder targets (telemetry-only, decoupled from cutover). */
   onReorderShadow?: (targets: string[]) => void;
@@ -131,8 +139,8 @@ export function useDomEditCommits({
     onTrySdkPersist,
   });
 
-  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useCallback(
-    (batches, options) => {
+  const commitPatchBatchesInEdit = useCallback(
+    (editIds: StudioEditIds, ...[batches, options]: Parameters<CommitDomEditPatchBatches>) => {
       const expectedProjectId = projectIdRef.current;
       if (!expectedProjectId) return Promise.reject(new Error("No active project"));
       return queueDomEditSave(
@@ -177,6 +185,7 @@ export function useDomEditCommits({
                   coalesceKey: options.coalesceKey,
                   coalesceMs: options.coalesceMs,
                   files,
+                  editIds,
                   targets: batches
                     .filter((batch) => Object.hasOwn(files, batch.sourceFile))
                     .flatMap((batch) =>
@@ -234,6 +243,10 @@ export function useDomEditCommits({
       showToast,
       writeProjectFile,
     ],
+  );
+  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useMemo(
+    () => openingStudioEdit(commitPatchBatchesInEdit),
+    [commitPatchBatchesInEdit],
   );
 
   // ── Text & style commits (delegated to useDomEditTextCommits) ──

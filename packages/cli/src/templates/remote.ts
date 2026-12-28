@@ -10,12 +10,6 @@ import { installItem } from "../registry/index.js";
 import { resolveItemWithDependencies } from "../registry/resolver.js";
 import { gateRegistryItemsCompatibility } from "../registry/compatibility.js";
 
-// Re-exported for the existing remote.test.ts regression guard. These paths
-// describe the repo layout under the default registry URL; updating them in
-// sync with any future move prevents silent breakage of installed CLIs.
-export const TEMPLATES_DIR = "registry/examples";
-export const MANIFEST_FILENAME = "templates.json";
-
 /**
  * Download a template into destDir. Delegates to the registry installer.
  *
@@ -28,7 +22,10 @@ export const MANIFEST_FILENAME = "templates.json";
  * aborts before a single file is written.
  */
 export async function fetchRemoteTemplate(templateId: string, destDir: string): Promise<void> {
-  const items = await resolveItemWithDependencies(templateId, { types: ["hyperframes:example"] });
+  const items = await resolveItemWithDependencies(templateId, {
+    types: ["hyperframes:example"],
+    requireFresh: true,
+  });
   const warnings = gateRegistryItemsCompatibility(items);
   for (const warning of warnings) {
     process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);

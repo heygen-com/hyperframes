@@ -1,14 +1,15 @@
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import { isSoftwareWebGlRenderer } from "@hyperframes/engine";
 
 /** A scene's own start work past this freezes its preview visibly: about the longest a viewer waits on a still. */
 export const SLOW_SCENE_START_MS = 300;
+export const FROZEN_SCENE_START_MS = 1000;
 /** Scripts starting this soon after a scene's first seek are its start, counted whole; later work is drawing. */
 export const SCENE_START_WINDOW_MS = 2000;
 /** How long past the last scene entry the check reads: start work after a fetch mostly runs by then. */
 export const DELAYED_START_MS = 500;
 export const LONG_FRAME_BUFFER = 4000;
 export const CHECK_RUNTIME_SOURCE = "hyperframe.runtime.js";
-const SOFTWARE_GRAPHICS = /swiftshader|llvmpipe|softpipe|software/i;
 
 export interface FrameScript {
   url: string;
@@ -229,16 +230,26 @@ export function sceneStartsReadAt(page: PageSceneStarts): number | null {
   return entries.length ? Math.max(...entries.map((entry) => entry.at)) + DELAYED_START_MS : null;
 }
 
+function usesSoftwareWebGl(page: PageSceneStarts): boolean {
+  return (
+    page.usesWebgl && (isSoftwareWebGlRenderer(page.renderer) || /software/i.test(page.renderer))
+  );
+}
+
 /** Scenes whose window could hold over {@link SLOW_SCENE_START_MS} of own work: delayed start work lands past the next
  * scene's seek (the check seeks every ~100 ms), so these are read again, each alone. */
 export function sceneStartSuspects(pages: PageSceneStarts[]): number[] {
+  return [...suspectScenes(pages).values()].sort((a, b) => a - b);
+}
+
+function suspectScenes(pages: PageSceneStarts[]): Map<string, number> {
   const suspects = new Map<string, number>();
   for (const page of pages) {
-    if (page.usesWebgl && SOFTWARE_GRAPHICS.test(page.renderer)) continue;
+    if (usesSoftwareWebGl(page)) continue;
     for (const { scene, ms } of entryUpperBounds(page))
       if (ms > SLOW_SCENE_START_MS) suspects.set(scene.id, scene.start);
   }
-  return [...suspects.values()].sort((a, b) => a - b);
+  return suspects;
 }
 
 function entryUpperBounds(page: PageSceneStarts): Array<{ scene: SceneWindow; ms: number }> {
@@ -250,7 +261,7 @@ function entryUpperBounds(page: PageSceneStarts): Array<{ scene: SceneWindow; ms
   });
 }
 
-/** The slow scene starts: the suspects as `readAlone` reads them, or the pages as read when that read fails. */
+/** An isolated read replaces only the suspects measured on a comparable renderer. */
 export async function judgeSceneStarts(
   pages: PageSceneStarts[],
   readAlone: (starts: number[]) => Promise<PageSceneStarts | undefined>,
@@ -258,16 +269,27 @@ export async function judgeSceneStarts(
   const suspects = sceneStartSuspects(pages);
   if (suspects.length === 0) return [];
   const alone = await readAlone(suspects).catch(() => undefined);
-  return slowSceneStarts(alone ? [alone] : pages);
+  if (!alone || usesSoftwareWebGl(alone)) return slowSceneStarts(pages);
+  const keep = pages.filter((page) => page.usesWebgl && page.renderer !== alone.renderer);
+  if (keep.length === 0) return slowSceneStarts([alone]);
+  const comparable = suspectScenes(pages.filter((page) => !keep.includes(page)));
+  return slowSceneStarts(
+    [...keep, alone],
+    (page, scene) => page !== alone || comparable.has(scene.id),
+  );
 }
 
 /** A scene whose own scripts take over {@link SLOW_SCENE_START_MS} in its start window, on any page, at its worst.
  * A WebGL composition read on software graphics says nothing: most scenes look slow there that a GPU starts at once. */
-export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
+export function slowSceneStarts(
+  pages: PageSceneStarts[],
+  include?: (page: PageSceneStarts, scene: SceneWindow) => boolean,
+): SlowSceneStart[] {
   const worst = new Map<string, SlowSceneStart>();
   for (const page of pages) {
-    if (page.usesWebgl && SOFTWARE_GRAPHICS.test(page.renderer)) continue;
+    if (usesSoftwareWebGl(page)) continue;
     for (const { scene, tally } of sceneStartCosts(page)) {
+      if (include && !include(page, scene)) continue;
       const ownMs = [...tally.values()].reduce((sum, ms) => sum + ms, 0);
       if (ownMs <= SLOW_SCENE_START_MS || ownMs <= (worst.get(scene.id)?.ownMs ?? 0)) continue;
       const heaviest = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
@@ -277,9 +299,13 @@ export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
   return [...worst.values()].sort((a, b) => a.scene.start - b.scene.start);
 }
 
-export function slowSceneStartMessage(slow: SlowSceneStart): { message: string; fixHint: string } {
+export function slowSceneStartMessage(slow: SlowSceneStart) {
+  const severity: "error" | "warning" = slow.ownMs >= FROZEN_SCENE_START_MS ? "error" : "warning";
   const seconds = (slow.ownMs / 1000).toFixed(1);
   return {
+    code: "slow_scene_start",
+    severity,
+    time: slow.scene.start,
     message: `Scene "${slow.scene.label}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
     fixHint:
       "Do heavy setup (3D scenes, shader compiles, textures, simulations) once at load, register it with window.__hf.buildReady, and reuse it when the scene starts.",

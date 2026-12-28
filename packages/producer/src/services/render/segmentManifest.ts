@@ -17,7 +17,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -31,7 +30,7 @@ import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
+import { createOwnedRenderDir, reclaimAbandonedRenderDirs } from "./renderDirOwner.js";
 import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
@@ -187,13 +186,7 @@ export function openSegmentRun(cacheDir: string): string {
 }
 
 export function reclaimEndedSegmentRuns(cacheDir: string): void {
-  for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
-    try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch {
-      // Reclaiming an ended render's folder is best-effort; it must never fail the render that found it.
-    }
-  }
+  reclaimAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN });
 }
 
 function isAdoptable(entry: SegmentManifestEntry, cacheDir: string): boolean {
@@ -387,6 +380,7 @@ export interface SegmentResumeCheck {
   segmentFrames: number;
   key: Buffer | null;
   probeFrames: (path: string) => Promise<number | null>;
+  signal?: AbortSignal;
 }
 
 function plannedSlice(
@@ -444,10 +438,12 @@ export async function validateCompletedSegments(
   if (!isUsableManifest(manifest, check)) return ok;
   const plan = planSegments(check.totalFrames, check.segmentFrames);
   for (const entry of manifest.completed) {
+    if (check.signal?.aborted) return ok;
     const slice = plannedSlice(entry, plan);
     if (!slice) continue;
     const path = segmentOutputPath(check.segmentDir, slice.index, check.containerExtension);
     if (entry.path !== path || !(await matchesSegmentFile(path, entry))) continue;
+    if (check.signal?.aborted) return ok;
     const frames = await check.probeFrames(path);
     if (frames !== slice.endFrame - slice.startFrame) continue;
     ok.add(slice.index);

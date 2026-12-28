@@ -73,6 +73,7 @@ export async function maybePromptRenderFeedback(opts: {
   const rating = parseFeedbackRating(answer);
   if (rating !== null) {
     // Ask for optional text feedback
+    console.log(c.dim("  What you type next is sent to HeyGen."));
     const details = await askQuestion(`  ${c.dim("Any details?")} ${c.accent("(enter to skip)")} `);
     const trimmedDetails = details.trim();
 

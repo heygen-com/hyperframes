@@ -44,6 +44,7 @@ function callbacks(overrides: Partial<HotkeyCallbacks> = {}) {
     onResetKeyframes: vi.fn(() => true),
     onDeleteSelectedKeyframes: vi.fn(),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     domEditSelectionRef: { current: null },
     readOnlyPreview: false,
     ...overrides,
@@ -322,6 +323,26 @@ describe("dispatchPlainKey — Delete arbitration", () => {
 });
 
 describe("dispatchModifierKey — Cmd+C/Cmd+V arbitration", () => {
+  it.each([
+    ["nothing is selected, as after its element was deleted", false],
+    ["an element is still selected, as after its file was deleted", true],
+  ])("leaves copy to the browser for text selected in a message while %s", (_when, copies) => {
+    document.body.innerHTML = `<div role="alert"><span>You typed: Hi again</span></div><p>panel</p>`;
+    const cb = callbacks({ handleCopy: vi.fn(() => copies) });
+    const copyWith = (selector: string) => {
+      document.getSelection()!.selectAllChildren(document.querySelector(selector)!);
+      const event = chord("c");
+      dispatchModifierKey(event, "c", cb);
+      return event.defaultPrevented;
+    };
+    expect(copyWith("span")).toBe(false);
+    expect(cb.handleCopy).not.toHaveBeenCalled();
+    expect(copyWith("p")).toBe(copies);
+    expect(cb.handleCopy).toHaveBeenCalledTimes(1);
+    document.getSelection()!.removeAllRanges();
+    document.body.innerHTML = "";
+  });
+
   const clip: TimelineElement = {
     id: "bgm",
     key: "bgm",

@@ -149,6 +149,10 @@ const PROJECT_FILES = new Set([
   "extracted/visible-text.txt",
   "extracted/tokens.json",
   "extracted/design-styles.json",
+  "story.json",
+  "compositions/oranges.html",
+  "compositions/guide.html",
+  "compositions/thread.html",
 ]);
 
 // A URL, an absolute path, a `<sha>:<path>`, build output or a project file: none resolve in the tree.

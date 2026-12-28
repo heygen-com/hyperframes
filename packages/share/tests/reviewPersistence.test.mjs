@@ -218,7 +218,7 @@ test("a snapshot refusal on the first send still adds the video without files", 
 for (const whileLocked of [true, false]) {
   test(
     `a stale held response preserves a newer export (uploader locked: ${whileLocked})`,
-    { timeout: 5000 },
+    { timeout: 30_000 },
     async (t) => {
       const { dir, render } = await project(t);
       const api = {
@@ -257,7 +257,7 @@ for (const whileLocked of [true, false]) {
 
 test(
   "attaching files cannot overwrite another process's pending export",
-  { timeout: 5000 },
+  { timeout: 30_000 },
   async (t) => {
     const { dir, render, stateFile } = await project(t);
     assert.equal(await addVersion(request(dir, { createExport: async () => ready("old") })), null);

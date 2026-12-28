@@ -4,6 +4,7 @@ import { parse, type Token } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
+  charRefsRead,
   emptyReach,
   LIST_ATTRS,
   LOADERS,
@@ -36,13 +37,15 @@ import {
   patternLeaves,
   scopeFor,
   scopeOf,
+  settingsAt,
   sloppyScript,
   varsIn,
 } from "./editScope.js";
 import {
   cssWord,
+  framesWithin,
+  holdsTweenVars,
   MEMBER_WORDS,
-  nestedKey,
   quietCss,
   styleSink,
   tweenObjects,
@@ -103,6 +106,7 @@ const HELD_CALLS = new Set([
   ...TWEEN_CALLS,
   "createElement",
   "createElementNS",
+  "interpolate",
 ]);
 const QUICK_PROPS = words(
   "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
@@ -260,6 +264,8 @@ const LOOKUP_SET = "a lookup the check follows, replaced";
 const LOOKUP_DEFINED = "a lookup the check follows, defined by a derived class";
 const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
 const SETTINGS_HELD = "a tween's settings read back";
+const TWEEN_MEMBER_SET = "a member written onto a tween function";
+const REGISTERED = "a function given to gsap to run on later tweens' targets";
 const TWO_WAYS = "a pattern where a browser reads division";
 const PATTERN_CODE = "a pattern that also reads as script";
 
@@ -316,6 +322,8 @@ function textInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
   if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
+  const read = text.includes("&") ? charRefsRead(text) : text;
+  if (read !== text) textInto(read, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.
@@ -432,12 +440,20 @@ function attrInto(one: Ast, node: Ast, into: Reach): void {
 const objectLiteral = (value: unknown): value is Ast =>
   isAst(value) && value.type === "ObjectExpression";
 
+const writtenFrame = (one: Ast) =>
+  one.type === "Property" &&
+  (one.computed ||
+    !holdsTweenVars(nameOf(one.key) ?? "", one.value, true) ||
+    objectLiteral(one.value));
+
+const writtenFrames = (value: unknown) =>
+  isAst(value) &&
+  (value.type === "ArrayExpression"
+    ? (value.elements as unknown[]).every(objectLiteral)
+    : value.type === "ObjectExpression" && (value.properties as Ast[]).every(writtenFrame));
+
 const writtenVars = (name: string, value: unknown) =>
-  objectLiteral(value) ||
-  (name === "keyframes" &&
-    isAst(value) &&
-    value.type === "ArrayExpression" &&
-    (value.elements as unknown[]).every(objectLiteral));
+  name === "keyframes" ? writtenFrames(value) : objectLiteral(value);
 
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
   if (!NESTED_VARS.has(name)) return;
@@ -462,6 +478,16 @@ function callable(value: unknown): boolean {
   return !UNCALLABLE.has(value.type);
 }
 
+const FORWARD_READS = words("call apply bind");
+const REGISTERS = words("registerPlugin registerEffect");
+
+const tweenFunction = (node: unknown) =>
+  isAst(node) &&
+  node.type === "MemberExpression" &&
+  !node.computed &&
+  TWEEN_CALLS.has(nameOf(node.property) ?? "") &&
+  !plainReceiver(node.object);
+
 function memberWrite(
   left: Ast,
   value: unknown,
@@ -471,6 +497,7 @@ function memberWrite(
 ): void {
   const name = nameOf(left.property) ?? "";
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
+  if (tweenFunction(left.object)) pin(into, TWEEN_MEMBER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
   intoWrites(name, left, value, whole, into, scopes);
@@ -558,6 +585,7 @@ function readMember(name: string, node: Ast, into: Reach, from: unknown): void {
   if (heldCall(name, node, from)) pin(into, HELD_CALL, node);
   if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
   if (name === "vars") pin(into, SETTINGS_HELD, node);
+  if (REGISTERS.has(name)) pinUse(into, REGISTERED, node);
 }
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
@@ -569,7 +597,8 @@ function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]
 const onMember: Handler = (node, into, scopes) => {
   READ_INTO.add(node.object as Ast);
   if (node.computed) SPENT.add(node.property as Ast);
-  if (node.computed || nameOf(node.property) !== "bind") SPENT.add(node.object as Ast);
+  if (node.computed || !FORWARD_READS.has(nameOf(node.property) ?? ""))
+    SPENT.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
@@ -738,16 +767,19 @@ function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]):
 const entryName = (one: Ast) =>
   one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
 
-function styledVars(vars: Ast): void {
-  for (const one of vars.properties as Ast[])
-    if (nestedKey(entryName(one))) nestedVars(one.value);
+function styledVars(vars: Ast, frames = false): void {
+  for (const one of vars.properties as Ast[]) {
+    const name = entryName(one);
+    if (holdsTweenVars(name, one.value, frames)) nestedVars(one.value, framesWithin(name, frames));
     else STYLED.add(one);
+  }
 }
 
-function nestedVars(value: unknown): void {
+function nestedVars(value: unknown, frames: boolean): void {
   if (!isAst(value)) return;
-  if (value.type === "ObjectExpression") styledVars(value);
-  else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
+  if (value.type === "ObjectExpression") styledVars(value, frames);
+  else if (value.type === "ArrayExpression")
+    for (const one of value.elements as unknown[]) nestedVars(one, false);
 }
 
 const VARS_AT = new Map<string, number[]>([
@@ -763,7 +795,8 @@ const VARS_AT = new Map<string, number[]>([
 function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
-  for (const vars of at.map((k) => call.args[k])) varsForm(vars, into, scopes);
+  for (const vars of settingsAt(call.name, call.args, at).map((k) => call.args[k]))
+    varsForm(vars, into, scopes);
 }
 
 function varsForm(vars: unknown, into: Reach, scopes: Set<string>[]): void {

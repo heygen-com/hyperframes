@@ -529,6 +529,39 @@ describe("frameSamplerScript in a sealed preview", () => {
     }
   });
 
+  // fails without the fix (first row): after a slow frame the preview painted the step before the pointer's, which no
+  // frame had sampled, and the box Studio saved right was scored as a 10 px jump.
+  it.each([
+    ["the step before the pointer's", 20, true, 0],
+    ["two steps behind", 10, false, 10],
+    ["a true 10 px jump past the pointer", 40, false, 10],
+    ["a point only an earlier drag reached", -30, false, 30],
+  ])("scores a box painted after a slow frame at %s", async (_, x, pass, max) => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
+    const at = (now, pointer, buttons) => ((clock.now = now), move(pointer, buttons));
+    try {
+      await watching(asked);
+      at(1, 120);
+      at(2, 120, 0);
+      at(10, 150, 0);
+      push(1_011);
+      at(12, 150);
+      push(1_013);
+      // Three steps with no frame between them, then one paint.
+      at(20, 160);
+      at(30, 170);
+      at(40, 180);
+      push(1_041, x);
+      await settle();
+      tick();
+      expect(rec.samples.filter((s) => s.quad)).toHaveLength(3);
+      expect(scoreTeleport("move", rec.samples)).toMatchObject({ pass, max });
+    } finally {
+      close();
+    }
+  });
+
   it("leaves out a push painted before this drag started", async () => {
     const { iframe, on, asked, push, close } = sealedFrame([]);
     const { rec, tick, settle, watching, move } = samplerFor(iframe, on);

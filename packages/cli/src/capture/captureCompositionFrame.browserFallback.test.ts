@@ -6,8 +6,9 @@ const mocks = vi.hoisted(() => ({
   ensureBrowser: vi.fn(),
   findSystemBrowser: vi.fn(),
   launch: vi.fn(),
+  startCaptureProxy: vi.fn(),
   buildChromeArgs: vi.fn((): string[] => []),
-  resolveBrowserGpuMode: vi.fn(async () => "software" as const),
+  resolveBrowserGpuMode: vi.fn(async (): Promise<"hardware" | "software"> => "software"),
   compositionRequiresWebGpu: vi.fn(() => false),
   assertWebGpuAdapterAvailable: vi.fn(async () => undefined),
   resolveConfig: vi.fn(),
@@ -22,6 +23,11 @@ vi.mock("../browser/manager.js", () => ({
 vi.mock("puppeteer-core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("puppeteer-core")>()),
   default: { launch: mocks.launch },
+}));
+
+vi.mock("@hyperframes/engine/public-network", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/engine/public-network")>()),
+  startCaptureProxy: mocks.startCaptureProxy,
 }));
 
 // captureCompositionFrame.js imports these two from ../browser/gpuPolicy.js,
@@ -40,12 +46,16 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
   waitForImagesReady: async () => true,
 }));
 
-import { openSettledCompositionPage } from "./captureCompositionFrame.js";
+import {
+  openSettledCompositionPage,
+  prelaunchCompositionBrowser,
+} from "./captureCompositionFrame.js";
 import { Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import { CheckDeadline } from "../utils/checkDeadline.js";
 
 const HTML = '<div data-composition-id="main" data-width="1920" data-height="1080"></div>';
 const OPTIONS = {
@@ -61,7 +71,13 @@ function launchCrash(): Error {
 }
 
 function fakeBrowser() {
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+  const close = vi.fn(async () => {
+    Object.assign(child, { exitCode: 0 });
+    child.emit("exit", 0);
+  });
   const page = {
+    mainFrame: () => ({}),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     setViewport: vi.fn(async () => undefined),
     goto: vi.fn(async () => undefined),
@@ -71,17 +87,15 @@ function fakeBrowser() {
       detach: async () => undefined,
     }),
     waitForFunction: vi.fn(async () => undefined),
-    evaluate: vi.fn(async () => undefined),
+    evaluate: vi.fn(async (): Promise<unknown> => undefined),
+    waitForNetworkIdle: vi.fn(async () => undefined),
     setRequestInterception: vi.fn(async (_on: boolean) => undefined),
     on: vi.fn((_event: string, _handler: (request: unknown) => void) => undefined),
     once: vi.fn((_event: string, _handler: () => void) => undefined),
   };
   return {
-    browser: {
-      newPage: vi.fn(async () => page),
-      close: vi.fn(async () => undefined),
-      process: vi.fn(() => new EventEmitter()),
-    },
+    browser: { newPage: vi.fn(async () => page), close, process: () => child, connected: true },
+    close,
     page,
   };
 }
@@ -102,7 +116,361 @@ describe("openSettledCompositionPage Windows bundled-browser recovery", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+  });
+
+  describe("automatic graphics on the capture page", () => {
+    const opts = { ...OPTIONS, browserGpuMode: "auto" as const, probeOnCapturePage: true };
+    const url = "http://127.0.0.1:3000";
+    const hardware = { hasWebGL: true, vendor: "NVIDIA", renderer: "ANGLE (NVIDIA, D3D11)" };
+
+    it("probes separately and never retries a failed connection on a restricted profile", async () => {
+      vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+      const close = vi.fn(async () => undefined);
+      mocks.startCaptureProxy.mockResolvedValueOnce({ url: "http://127.0.0.1:4567", close });
+      const failure = new Error("Chrome connection failed");
+      mocks.launch
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(new Error("profile locked"));
+      await expect(openSettledCompositionPage(HTML, url, opts)).rejects.toBe(failure);
+      expect(mocks.resolveBrowserGpuMode).toHaveBeenCalledWith(
+        "auto",
+        expect.objectContaining({ chromePath: BUNDLED }),
+      );
+      expect(mocks.launch).toHaveBeenCalledOnce();
+      expect(mocks.launch.mock.calls[0]?.[0]).toMatchObject({
+        args: expect.arrayContaining(["--proxy-server=http://127.0.0.1:4567"]),
+        userDataDir: expect.any(String),
+      });
+      expect(close).toHaveBeenCalledOnce();
+    });
+
+    it("propagates a restricted proxy setup failure without launching Chrome", async () => {
+      vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "true");
+      const failure = new Error("proxy setup failed");
+      mocks.startCaptureProxy.mockRejectedValueOnce(failure);
+      await expect(openSettledCompositionPage(HTML, url, opts)).rejects.toBe(failure);
+      expect(mocks.startCaptureProxy).toHaveBeenCalledOnce();
+      expect(mocks.launch).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      "keeps GPU setup outside the check page deadline (hardware %s)",
+      async (works) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const deadline = new CheckDeadline(1_000);
+        deadline.enter("launch");
+        const ready = vi.fn(deadline.start);
+        const first = fakeBrowser();
+        const fallback = fakeBrowser();
+        first.page.evaluate.mockImplementationOnce(async () => {
+          await vi.advanceTimersByTimeAsync(1_500);
+          return { ...hardware, hasWebGL: works };
+        });
+        mocks.launch.mockResolvedValueOnce(first.browser).mockImplementationOnce(async () => {
+          await vi.advanceTimersByTimeAsync(1_500);
+          return fallback.browser;
+        });
+        try {
+          const session = await openSettledCompositionPage(HTML, url, {
+            ...opts,
+            signal: deadline.signal,
+            onBrowser: deadline.ownBrowser,
+            onBrowserReady: ready,
+          });
+          const selected = works ? first : fallback;
+          expect(session.page).toBe(selected.page);
+          expect(ready).toHaveBeenCalledOnce();
+          expect(ready).toHaveBeenCalledBefore(selected.page.goto);
+          expect(deadline.signal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(deadline.signal.aborted).toBe(true);
+        } finally {
+          await deadline.close();
+        }
+      },
+    );
+
+    it.each(["hardware", "software"])(
+      "keeps the first %s verdict on later check pages",
+      async (mode) => {
+        const options = Object.freeze({ ...opts, gpuDecision: {} });
+        const first = fakeBrowser();
+        const later = fakeBrowser();
+        first.page.evaluate.mockResolvedValueOnce({ ...hardware, hasWebGL: mode === "hardware" });
+        later.page.evaluate.mockResolvedValueOnce(hardware);
+        mocks.launch.mockResolvedValueOnce(first.browser);
+        if (mode === "software") mocks.launch.mockResolvedValueOnce(fakeBrowser().browser);
+        mocks.launch.mockResolvedValueOnce(later.browser);
+        await (await openSettledCompositionPage(HTML, url, options)).browser.close();
+        const next = await openSettledCompositionPage(HTML, url, options);
+        expect(later.page.goto).toHaveBeenCalledBefore(later.page.evaluate);
+        expect(mocks.buildChromeArgs).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ browserGpuMode: mode }),
+        );
+        expect(mocks.resolveBrowserGpuMode).not.toHaveBeenCalledWith("hardware", expect.anything());
+        await next.browser.close();
+      },
+    );
+
+    it.each(["failed", "disconnected"])(
+      "retries software when the matching early fallback %s",
+      async (outcome) => {
+        mocks.launch.mockRejectedValueOnce(new Error("GPU startup failed"));
+        const fallback = fakeBrowser();
+        if (outcome === "failed") mocks.launch.mockRejectedValueOnce(new Error("software failed"));
+        else mocks.launch.mockResolvedValueOnce({ ...fallback.browser, connected: false });
+        const retry = fakeBrowser();
+        retry.page.evaluate.mockResolvedValueOnce(hardware);
+        mocks.launch.mockResolvedValueOnce(retry.browser);
+        const prelaunched = prelaunchCompositionBrowser(HTML, "auto");
+        const gpuDecision = {};
+        const session = await openSettledCompositionPage(HTML, url, {
+          ...opts,
+          prelaunched,
+          gpuDecision,
+        });
+        await session.browser.close();
+        expect(mocks.launch).toHaveBeenCalledTimes(3);
+        expect(mocks.buildChromeArgs).toHaveBeenNthCalledWith(
+          3,
+          expect.anything(),
+          expect.objectContaining({ browserGpuMode: "software" }),
+        );
+        expect(gpuDecision).toEqual({ mode: "software" });
+        if (outcome === "disconnected") expect(fallback.close).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("does not inherit a failed early fallback for a different viewport", async () => {
+      const opened = fakeBrowser();
+      opened.page.evaluate.mockResolvedValueOnce(hardware);
+      mocks.launch
+        .mockRejectedValueOnce(new Error("GPU startup failed"))
+        .mockRejectedValueOnce(new Error("software failed"))
+        .mockResolvedValueOnce(opened.browser);
+      const prelaunched = prelaunchCompositionBrowser(HTML.replace("1920", "800"), "auto");
+      await prelaunched.launched;
+      const gpuDecision = {};
+      const session = await openSettledCompositionPage(HTML, url, {
+        ...opts,
+        prelaunched,
+        gpuDecision,
+      });
+      await session.browser.close();
+      expect(gpuDecision).toEqual({ mode: "hardware" });
+      expect(opened.page.evaluate).toHaveBeenCalledBefore(opened.page.goto);
+    });
+
+    it("stops an adopted early launch before a late failure can start software", async () => {
+      const abort = new AbortController();
+      const reason = new Error("check cancelled while adopting");
+      let lateFailure!: (error: Error) => void;
+      const started = new Promise<void>((ready) => {
+        mocks.launch.mockImplementationOnce(
+          () =>
+            new Promise<never>((_, reject) => {
+              lateFailure = reject;
+              ready();
+            }),
+        );
+      });
+      const software = fakeBrowser();
+      mocks.launch.mockResolvedValueOnce(software.browser);
+      const prelaunched = prelaunchCompositionBrowser(HTML, "auto");
+      await started;
+      const take = prelaunched.take;
+      const adopting = new Promise<void>((ready) => {
+        prelaunched.take = (...args) => {
+          const result = take(...args);
+          ready();
+          return result;
+        };
+      });
+      const pending = openSettledCompositionPage(HTML, url, {
+        ...opts,
+        prelaunched,
+        signal: abort.signal,
+      });
+      await adopting;
+      abort.abort(reason);
+      lateFailure(new Error("GPU launch failed"));
+      await expect(pending).rejects.toBe(reason);
+      expect(mocks.launch).toHaveBeenCalledOnce();
+      expect(software.page.goto).not.toHaveBeenCalled();
+      await prelaunched.discard();
+    });
+
+    it.each([false, true])(
+      "probes the same blank page it navigates, with one browser (prelaunch %s)",
+      async (early) => {
+        const opened = fakeBrowser();
+        const newPage = opened.browser.newPage;
+        opened.page.evaluate.mockResolvedValueOnce(hardware);
+        mocks.launch.mockResolvedValueOnce(opened.browser);
+        const prelaunched = early ? prelaunchCompositionBrowser(HTML, "auto") : undefined;
+        const session = await openSettledCompositionPage(HTML, url, { ...opts, prelaunched });
+        expect(mocks.resolveBrowserGpuMode).not.toHaveBeenCalled();
+        expect(mocks.launch).toHaveBeenCalledOnce();
+        expect(newPage).toHaveBeenCalledOnce();
+        expect(opened.page.evaluate).toHaveBeenCalledBefore(opened.page.evaluateOnNewDocument);
+        expect(opened.page.evaluate).toHaveBeenCalledBefore(opened.page.goto);
+        expect(session.page).toBe(opened.page);
+        expect(opened.close).not.toHaveBeenCalled();
+        await session.browser.close();
+        expect(opened.close).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      { hasWebGL: false, vendor: "", renderer: "" },
+      { ...hardware, renderer: "ANGLE (SwiftShader)" },
+      { ...hardware, renderer: "Microsoft Basic Render Driver" },
+    ])("closes unusable WebGL ($renderer) before one software launch", async (info) => {
+      const first = fakeBrowser();
+      const second = fakeBrowser();
+      first.page.evaluate.mockResolvedValueOnce(info);
+      mocks.launch.mockResolvedValueOnce(first.browser).mockResolvedValueOnce(second.browser);
+      const ready = vi.fn();
+      const owned = vi.fn();
+      const session = await openSettledCompositionPage(HTML, url, {
+        ...opts,
+        onBrowserReady: ready,
+        onBrowser: owned,
+      });
+      expect(mocks.resolveBrowserGpuMode).not.toHaveBeenCalledWith("auto", expect.anything());
+      expect(mocks.launch).toHaveBeenCalledTimes(2);
+      expect(mocks.buildChromeArgs).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({ browserGpuMode: "hardware" }),
+      );
+      expect(mocks.buildChromeArgs).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ browserGpuMode: "software" }),
+      );
+      expect(owned.mock.calls.map(([browser]) => browser)).toEqual([first.browser, second.browser]);
+      expect(ready).toHaveBeenCalledOnce();
+      expect(first.page.goto).not.toHaveBeenCalled();
+      expect(first.close).toHaveBeenCalledOnce();
+      expect(first.close.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.launch.mock.invocationCallOrder[1]!,
+      );
+      expect(session.page).toBe(second.page);
+      await session.browser.close();
+    });
+
+    it.each([
+      { stage: "launch", limit: 30_000 },
+      { stage: "page creation", limit: 15_000 },
+      { stage: "WebGL check", limit: 15_000 },
+    ])(
+      "switches to software after a stuck $stage and ignores a late success",
+      async ({ stage, limit }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const first = fakeBrowser();
+        const second = fakeBrowser();
+        let finish!: () => void;
+        const started = new Promise<void>((ready) => {
+          const stall =
+            <T>(value: T) =>
+            () =>
+              new Promise<T>((resolve) => {
+                finish = () => resolve(value);
+                ready();
+              });
+          if (stage === "launch") mocks.launch.mockImplementationOnce(stall(first.browser));
+          else {
+            mocks.launch.mockResolvedValueOnce(first.browser);
+            if (stage === "page creation")
+              first.browser.newPage.mockImplementationOnce(stall(first.page));
+            else first.page.evaluate.mockImplementationOnce(stall(hardware));
+          }
+        });
+        mocks.launch.mockResolvedValueOnce(second.browser);
+        const pending = openSettledCompositionPage(HTML, url, opts);
+        await started;
+        await vi.advanceTimersByTimeAsync(limit);
+        const session = await pending;
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(first.close).toHaveBeenCalledOnce();
+        expect(first.page.evaluateOnNewDocument).not.toHaveBeenCalled();
+        expect(first.page.goto).not.toHaveBeenCalled();
+        expect(session.page).toBe(second.page);
+        expect(mocks.launch).toHaveBeenCalledTimes(2);
+        expect(mocks.buildChromeArgs).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ browserGpuMode: "software" }),
+        );
+        await session.browser.close();
+      },
+    );
+
+    it("cancels a stuck probe without launching another browser", async () => {
+      const abort = new AbortController();
+      const reason = new Error("check cancelled");
+      const opened = fakeBrowser();
+      opened.page.evaluate.mockImplementationOnce(() => {
+        abort.abort(reason);
+        return new Promise<never>(() => {});
+      });
+      mocks.launch.mockResolvedValueOnce(opened.browser);
+      await expect(
+        openSettledCompositionPage(HTML, url, { ...opts, signal: abort.signal }),
+      ).rejects.toBe(reason);
+      expect(opened.close).toHaveBeenCalledOnce();
+      expect(opened.page.goto).not.toHaveBeenCalled();
+      expect(mocks.launch).toHaveBeenCalledOnce();
+    });
+
+    it("does not repeat a failed software launch", async () => {
+      const failure = new Error("software launch failed");
+      mocks.launch
+        .mockRejectedValueOnce(new Error("GPU startup failed"))
+        .mockRejectedValueOnce(failure);
+      await expect(openSettledCompositionPage(HTML, url, opts)).rejects.toBe(failure);
+      expect(mocks.launch).toHaveBeenCalledTimes(2);
+      expect(mocks.buildChromeArgs).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ browserGpuMode: "software" }),
+      );
+    });
+
+    it("keeps system Chrome recovery when both managed launches crash", async () => {
+      const system = fakeBrowser();
+      mocks.launch
+        .mockRejectedValueOnce(launchCrash())
+        .mockRejectedValueOnce(launchCrash())
+        .mockResolvedValueOnce(system.browser);
+      const session = await openSettledCompositionPage(HTML, url, opts);
+      expect(mocks.launch.mock.calls.map(([launch]) => launch.executablePath)).toEqual([
+        BUNDLED,
+        BUNDLED,
+        SYSTEM,
+      ]);
+      expect(session.page).toBe(system.page);
+      await session.browser.close();
+    });
+
+    it.each(["hardware", "software"] as const)("keeps the explicit %s policy", async (mode) => {
+      const opened = fakeBrowser();
+      mocks.launch.mockResolvedValueOnce(opened.browser);
+      mocks.resolveBrowserGpuMode.mockResolvedValueOnce(mode);
+      const session = await openSettledCompositionPage(HTML, url, {
+        ...opts,
+        browserGpuMode: mode,
+      });
+      expect(mocks.resolveBrowserGpuMode).toHaveBeenCalledWith(
+        mode,
+        expect.objectContaining({ chromePath: BUNDLED }),
+      );
+      expect(opened.page.goto).toHaveBeenCalledBefore(opened.page.evaluate);
+      expect(mocks.launch).toHaveBeenCalledOnce();
+      await session.browser.close();
+    });
   });
 
   it("cancels browser setup with the caller's signal before launching", async () => {

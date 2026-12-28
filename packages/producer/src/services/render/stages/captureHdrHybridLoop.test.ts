@@ -1,5 +1,7 @@
+import { createCaptureSession, PageScriptBusyError } from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShaderBlendRequest } from "../../shaderTransitionWorkerPool.js";
+import { compositeHdrFrame } from "../../hdrCompositor.js";
 import { type HybridLoopInput, runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
 import {
   captureTransitionFrameOnWorker,
@@ -120,6 +122,41 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     process.off("unhandledRejection", onUnhandled);
   });
 
+  it("uses the second worker's busy verdict when its page closes", async () => {
+    const busy = new PageScriptBusyError(5_000);
+    vi.mocked(createCaptureSession).mockResolvedValueOnce({
+      page: {},
+      pageUnresponsive: busy,
+    } as Awaited<ReturnType<typeof createCaptureSession>>);
+    vi.mocked(captureTransitionFrameOnWorker).mockRejectedValueOnce(new Error("Target closed"));
+    await expect(runHybridLayeredFrameLoop(loopInput({}))).rejects.toBe(busy);
+  });
+
+  it("keeps an independent worker failure beside a busy page", async () => {
+    const input = loopInput({});
+    Object.assign(input.domSession, { pageUnresponsive: new PageScriptBusyError(5_000) });
+    const other = new Error("disk is full");
+    vi.mocked(seekInjectAndQueryStacking).mockRejectedValueOnce(input.domSession.pageUnresponsive);
+    vi.mocked(captureTransitionFrameOnWorker).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      throw other;
+    });
+    await expect(runHybridLayeredFrameLoop(input)).rejects.toBe(other);
+  });
+
+  it("preserves an encoder exit when the second worker's page goes busy during a write", async () => {
+    const session = { page: {} } as Awaited<ReturnType<typeof createCaptureSession>>;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(session);
+    const input = loopInput({
+      writeFrame: (frame) => {
+        if (frame !== 14) return true;
+        session.pageUnresponsive = new PageScriptBusyError(5_000);
+        return false;
+      },
+    });
+    await expect(runHybridLayeredFrameLoop(input)).rejects.toThrow(/Streaming encoder exited/);
+  });
+
   it("writes every frame and settles every blend when nothing fails", async () => {
     const input = loopInput({});
     await runHybridLayeredFrameLoop(input);
@@ -145,6 +182,33 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     expect(transitions.map((t) => t.frameIdx).sort((a, b) => a - b)).toEqual(
       Array.from({ length: 12 }, (_, k) => 102 + k),
     );
+  });
+
+  it("pairs each worker's own beforeCaptureHook with its session on normal frames", async () => {
+    vi.mocked(compositeHdrFrame).mockClear();
+    const primaryHook = vi.fn(async () => {});
+    const workerHook = vi.fn(async () => {});
+    const workerSession = {
+      page: { worker: 1 },
+      onBeforeCapture: workerHook,
+    } as unknown as Awaited<ReturnType<typeof createCaptureSession>>;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(workerSession);
+    const input = loopInput({});
+    Object.assign(input.domSession, { page: { worker: 0 }, onBeforeCapture: primaryHook });
+    Object.assign(input.hdrCompositeCtx, {
+      domSession: input.domSession,
+      beforeCaptureHook: primaryHook,
+    });
+
+    await runHybridLayeredFrameLoop(input);
+
+    const calls = vi.mocked(compositeHdrFrame).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const workerCalls = calls.filter(([ctx]) => ctx.domSession === workerSession);
+    expect(workerCalls.length).toBeGreaterThan(0);
+    for (const [ctx] of calls) {
+      expect(ctx.beforeCaptureHook).toBe(ctx.domSession.onBeforeCapture);
+    }
   });
 
   let aborts = 0;

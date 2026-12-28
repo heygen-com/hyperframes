@@ -1,5 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
+import { unchangedFile } from "@hyperframes/core/file-id";
+import { replaceFileAtomically, resolveWritePath } from "@hyperframes/core/atomic-file";
 import { relative, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
@@ -41,6 +50,7 @@ import { resolveProject } from "../utils/project.js";
 import { withCliWrites } from "../utils/cliWrites.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { analyzeMediaTreatment } from "./media-treatment-analysis.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 
 export function getMediaTreatmentCapabilityOverview() {
@@ -698,10 +708,11 @@ function fileDeclaringSelector(projectDir: string, selector: string): string {
 }
 
 function resolveMutationFile(args: MediaTreatmentCommandArgs, selector: string | undefined) {
-  const project = resolveProject(readOptionalString(args.project));
-  const fileArg =
-    readOptionalString(args.file) ??
-    (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
+  const file = readOptionalString(args.file);
+  const project = resolveProject(readOptionalString(args.project), {
+    entry: file,
+  });
+  const fileArg = file ?? (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
   const filePath = resolve(project.dir, fileArg);
   if (!isPathInside(filePath, project.dir) || !filePath.toLowerCase().endsWith(".html")) {
     throw new CliUsageError("--file must be an HTML file inside the project");
@@ -731,6 +742,8 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
   const source = mediaSourceForElement(element);
   const compositionFile = relative(project.dir, filePath).split("\\").join("/");
   const mediaPath = resolveMediaTreatmentSource(project.dir, compositionFile, source);
+  const spin = lineSpinner();
+  spin.start("Measuring the picture...");
   return {
     ok: true,
     action: "analyze",
@@ -739,8 +752,48 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
     selectorIndex: selectorIndex ?? 0,
     tag,
     media: source,
-    ...analyzeMediaTreatment(mediaPath),
+    ...analyzeMediaTreatment(mediaPath, () => spin.message("Still measuring the picture...")),
   };
+}
+
+function readTreatmentPage(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) throw new Error("Expected a composition file.");
+    return { stat, bytes: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function saveTreatmentPage(
+  projectDir: string,
+  path: string,
+  { root, target }: { root: string; target: string },
+  before: ReturnType<typeof readTreatmentPage>,
+  html: string,
+) {
+  function checkPage(): undefined {
+    const current = readTreatmentPage(target);
+    const named = lstatSync(target, { bigint: true });
+    if (
+      resolveWritePath(projectDir) !== root ||
+      resolveWritePath(path) !== target ||
+      !named.isFile() ||
+      !unchangedFile(before.stat, current.stat) ||
+      !unchangedFile(before.stat, named) ||
+      before.stat.ctimeNs !== named.ctimeNs ||
+      !before.bytes.equals(current.bytes)
+    )
+      throw new Error(
+        "The composition changed while checking the treatment. Review the latest file and try again.",
+      );
+  }
+  checkPage();
+  return withCliWrites(root, "media-treatment", () =>
+    replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
+  );
 }
 
 async function prepareMutation(args: MediaTreatmentCommandArgs) {
@@ -751,7 +804,13 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const apply = args.apply === true;
   const dryRun = args["dry-run"] === true;
   const selectorIndex = parseSelectorIndex(readOptionalString(args["selector-index"]));
-  const result = applyMediaTreatmentToHtml(readFileSync(filePath, "utf8"), {
+  const root = resolveWritePath(project.dir);
+  const target = resolveWritePath(filePath);
+  if (!isPathInside(target, root) || !target.toLowerCase().endsWith(".html")) {
+    throw new CliUsageError("--file must resolve to an HTML file inside the project");
+  }
+  const before = readTreatmentPage(target);
+  const result = applyMediaTreatmentToHtml(before.bytes.toString("utf8"), {
     selector,
     selectorIndex,
     grading: parseGrading(project.dir, readOptionalString(args.grading), apply, clear, dryRun),
@@ -761,9 +820,7 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
   if (result.changed && !dryRun)
-    await withCliWrites(project.dir, "media-treatment", () =>
-      replaceFileAtomically(filePath, result.html),
-    );
+    await saveTreatmentPage(project.dir, filePath, { root, target }, before, result.html);
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"

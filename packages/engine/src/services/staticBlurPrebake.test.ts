@@ -566,7 +566,7 @@ describe("prebakeStaticSoftwareBlurs (real Chromium + real GSAP)", () => {
     }
   }, 60_000);
 
-  it("bakes a production-size 900x500 blur(80px) static layer with >= 45 dB parity across seeks", async () => {
+  it("bakes a production-size 900x500 blur(80px) static layer with >= 45 dB parity across seeks, beside a title that enters twice", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-big-"));
     const siteDir = join(dir, "site");
     try {
@@ -586,10 +586,12 @@ describe("prebakeStaticSoftwareBlurs (real Chromium + real GSAP)", () => {
 <body>
   <div class="stage"></div>
   <div id="static-big" class="static-big"></div>
+  <div id="title" style="position:absolute;left:400px;top:200px;width:200px;height:100px;background:#fff"></div>
   <script src="./gsap.min.js"></script>
   <script>
     const tl = gsap.timeline({ paused: true });
     tl.to("#static-big", { x: 30, opacity: 0.6, duration: 1 }, 0);
+    tl.from("#title", { x: 200, duration: 0.2 }, 0.3).from("#title", { x: -200, duration: 0.2 }, 0.6);
     window.__timelines = { main: tl };
     window.__hf = { duration: 1, seek: (t) => tl.time(t) };
   </script>

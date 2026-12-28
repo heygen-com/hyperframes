@@ -56,7 +56,7 @@ function renderLayout(initial?: InitialPanelLayoutState) {
 beforeEach(() => vi.mocked(trackStudioEvent).mockClear());
 afterEach(() => {
   document.body.innerHTML = "";
-  useDockLayoutStore.setState({ controller: null });
+  useDockLayoutStore.setState({ controller: null, personHidRight: false });
 });
 
 describe("usePanelLayout over the dock", () => {
@@ -122,6 +122,32 @@ describe("usePanelLayout over the dock", () => {
     const view = renderLayout();
     act(() => view.layout.setRightCollapsed(false));
     expect(controller.activate).toHaveBeenCalledWith("design");
+  });
+
+  it("keeps the person's hidden right side when the URL opens a tab in it and hides it again", () => {
+    const controller = fakeController();
+    const { sync } = useDockLayoutStore.getState();
+    const [openPanels, activePanel] = [new Set(PANEL_IDS), null];
+    vi.mocked(controller.activate).mockImplementation((id) =>
+      sync({ openPanels, visiblePanels: new Set([id]), activePanel }),
+    );
+    showDock(["preview"], controller);
+    useDockLayoutStore.setState({ personHidRight: true });
+    renderLayout({ rightPanelTab: "variables", rightCollapsed: true });
+    expect(controller.activate).toHaveBeenCalledWith("variables");
+    expect(useDockLayoutStore.getState().personHidRight).toBe(true);
+  });
+
+  it("remembers the right side as the person last asked for it, not as the URL had it", () => {
+    const hidden = () => useDockLayoutStore.getState().personHidRight;
+    showDock(["preview", "design"]);
+    const view = renderLayout({ rightPanelTab: "design", rightCollapsed: true });
+    expect(hidden()).toBe(false);
+    act(() => view.layout.setRightCollapsed(true));
+    expect(hidden()).toBe(true);
+    act(() => view.layout.setRightPanelTab("renders"));
+    act(() => view.layout.setRightCollapsed(false));
+    expect(hidden()).toBe(false);
   });
 
   it("applies the URL's tab and collapse state once, when the dock attaches", () => {

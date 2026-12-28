@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { percentile } from "../runner.ts";
 import { bench } from "./bench-page.js";
+import { CONTROLS, parseShard, selectControlsForShard, sliceForShard } from "./shard.ts";
 import { startServer } from "../server.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,8 @@ const DRIVERS: Record<
           "--disable-backgrounding-occluded-windows",
           "--disable-renderer-backgrounding",
           "--disable-background-timer-throttling",
+          // On GitHub's virtual Macs the hardware decoder sometimes never gives a first frame, and the page load hangs.
+          "--disable-accelerated-video-decode",
         ],
       },
     },
@@ -195,42 +198,6 @@ function score(page: PageResult) {
   };
 }
 
-// The same media played natively, without the player: separates browser decoder drops from runtime-caused ones.
-const CONTROLS = [
-  { name: "grid-sample", media: "grid-sample", n: 10, rate: 1 },
-  { name: "grid-sample-rate-1.03", media: "grid-sample", n: 10, rate: 1.03 },
-  {
-    name: "grid-sample-tick",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&tick=1",
-  },
-  {
-    name: "grid-sample-animate",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=scale",
-  },
-  {
-    name: "grid-sample-translate",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=translate",
-  },
-  {
-    name: "grid-sample-css",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=css",
-  },
-  { name: "16x1080", media: "h264-1080", n: 16, rate: 1 },
-  { name: "alpha-webm", media: "alpha-vp9", n: 6, rate: 1 },
-];
-
 // Opens a page and returns the value it publishes on window[global] once it has one.
 async function readPage<T>(
   base: string,
@@ -261,6 +228,7 @@ async function readPage<T>(
 }
 
 async function runFilm(base: string, browser: Browser, origin: string, fixture: string) {
+  const startedAt = performance.now();
   const session = await wd(base, "POST", "/session", {
     capabilities: { alwaysMatch: DRIVERS[browser].caps },
   });
@@ -268,9 +236,11 @@ async function runFilm(base: string, browser: Browser, origin: string, fixture: 
   let peakRssMb = 0;
   try {
     await wd(base, "POST", `${s}/window/rect`, { x: 0, y: 0, width: 1024, height: 768 });
+    const launchedAt = performance.now();
     await wd(base, "POST", `${s}/url`, {
       url: `${origin}/host.html?fixture=${fixture}&width=960&height=540`,
     });
+    const openedAt = performance.now();
     await wd(base, "POST", `${s}/execute/sync`, {
       script: `window.__hfBench = ${bench.toString()};
         window.__bench = null;
@@ -287,7 +257,17 @@ async function runFilm(base: string, browser: Browser, origin: string, fixture: 
         args: [],
       });
       if (r?.error) throw new Error(r.error);
-      if (r?.ok) return { page: r.ok as PageResult, peakRssMb: Math.round(peakRssMb) };
+      if (r?.ok) {
+        const page = r.ok as PageResult;
+        // The idle frames come first, so the earliest one says when the film was ready, from its navigation.
+        const secs = [launchedAt - startedAt, openedAt - launchedAt, page.idle[0]!].map((ms) =>
+          (ms / 1000).toFixed(1),
+        );
+        console.log(
+          `[browsers] ${browser} ${fixture}: launched in ${secs[0]} s, opened in ${secs[1]} s, ready at ${secs[2]} s`,
+        );
+        return { page, peakRssMb: Math.round(peakRssMb) };
+      }
       await Bun.sleep(500);
     }
     throw new Error("bench did not finish within 180 s");
@@ -298,12 +278,18 @@ async function runFilm(base: string, browser: Browser, origin: string, fixture: 
 
 const browsers = arg("browsers", "safari,chrome").split(",") as Browser[];
 const runs = Number(arg("runs", "2"));
-const fixtures = arg(
+const shardArg = arg("shard", "");
+const shard = shardArg ? parseShard(shardArg) : null;
+const allFixtures = arg(
   "fixtures",
   readdirSync(resolve(HERE, "../fixtures"))
     .filter((f) => f.startsWith("heavy-") || f === "10-video-grid" || f === "gsap-heavy")
+    .sort()
     .join(","),
 ).split(",");
+const fixtures = sliceForShard(allFixtures, shard);
+const controls = selectControlsForShard(CONTROLS, fixtures, shard, allFixtures);
+const runPlayerBox = !shard || shard.index === 1;
 
 mkdirSync(RESULTS_DIR, { recursive: true });
 const server = startServer();
@@ -319,29 +305,31 @@ try {
       driver = await startDriver(browser, port);
     };
     try {
-      try {
-        const box = await readPage<{
-          cases: Array<{ name: string; width: number; height: number; ok: boolean }>;
-          ratioHeightOnlyWidth: number;
-        }>(
-          `http://127.0.0.1:${port}`,
-          browser,
-          `${server.origin}/fixtures/_control/player-box.html`,
-          "__box",
-        );
-        const wrong = box.cases.filter((c) => !c.ok);
-        console.log(
-          `[browsers] ${browser} aspect-ratio block with only a height: ${box.ratioHeightOnlyWidth}px wide`,
-        );
-        for (const c of box.cases)
-          console.log(`[browsers] ${browser} player box ${c.name}: ${c.width}x${c.height}`);
-        if (wrong.length) throw new Error(`${wrong.length} embeds got the wrong box`);
-        rows.push({ browser, fixture: "player-box", run: 1 });
-      } catch (e) {
-        failed = true;
-        rows.push({ browser, fixture: "player-box", run: 1, error: "failed, see the job log" });
-        console.error(`[browsers] ${browser} player box failed: ${e}`);
-        await restartDriver();
+      if (runPlayerBox) {
+        try {
+          const box = await readPage<{
+            cases: Array<{ name: string; width: number; height: number; ok: boolean }>;
+            ratioHeightOnlyWidth: number;
+          }>(
+            `http://127.0.0.1:${port}`,
+            browser,
+            `${server.origin}/fixtures/_control/player-box.html`,
+            "__box",
+          );
+          const wrong = box.cases.filter((c) => !c.ok);
+          console.log(
+            `[browsers] ${browser} aspect-ratio block with only a height: ${box.ratioHeightOnlyWidth}px wide`,
+          );
+          for (const c of box.cases)
+            console.log(`[browsers] ${browser} player box ${c.name}: ${c.width}x${c.height}`);
+          if (wrong.length) throw new Error(`${wrong.length} embeds got the wrong box`);
+          rows.push({ browser, fixture: "player-box", run: 1 });
+        } catch (e) {
+          failed = true;
+          rows.push({ browser, fixture: "player-box", run: 1, error: "failed, see the job log" });
+          console.error(`[browsers] ${browser} player box failed: ${e}`);
+          await restartDriver();
+        }
       }
       for (const fixture of fixtures) {
         for (let run = 1; run <= runs; run++) {
@@ -373,7 +361,7 @@ try {
           }
         }
       }
-      for (const c of CONTROLS) {
+      for (const c of controls) {
         try {
           const r = await readPage<{ dropped: number; total: number; presentedFps: number }>(
             `http://127.0.0.1:${port}`,

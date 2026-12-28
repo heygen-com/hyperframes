@@ -5,6 +5,7 @@
   "title": "US Map",
   "description": "Animated US choropleth map with staggered state reveals, value labels, and gradient legend — pure inline SVG with GSAP",
   "tags": ["data", "map", "geography", "usa", "choropleth"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080

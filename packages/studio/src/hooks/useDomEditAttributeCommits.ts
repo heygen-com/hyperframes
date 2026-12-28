@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { HTML_BOOLEAN_ATTRIBUTES, type PatchOperation } from "../utils/sourcePatcher";
 import {
   findElementForSelection,
@@ -152,6 +153,7 @@ export function useDomEditAttributeCommits({
 
   const commitDataAttribute = useCallback(
     async (attr: string, value: string | null, options: DataAttributeCommitOptions) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!domEditSelection) return;
       const iframe = previewIframeRef.current;
       const fullAttr = resolveFullAttrName(attr, true);
@@ -190,7 +192,7 @@ export function useDomEditAttributeCommits({
           ? async () => {}
           : () =>
               afterSealedDraw(sealedEdit, (drawn) =>
-                persistDomEditOperations(domEditSelection, [op], {
+                persist(domEditSelection, [op], {
                   label: options.label,
                   coalesceKey: commitKey,
                   skipRefresh: options.skipRefresh && drawn,
@@ -252,6 +254,7 @@ export function useDomEditAttributeCommits({
         syncAutomation?: boolean;
       },
     ): Promise<boolean> => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       const iframe = previewIframeRef.current;
       const entries = ops.map((op) => ({
         fullAttr: previewAttributeName(op),
@@ -293,7 +296,7 @@ export function useDomEditAttributeCommits({
         },
         persist: () =>
           afterSealedDraw(sealedEdit, (drawn) =>
-            persistDomEditOperations(selection, ops, {
+            persist(selection, ops, {
               label: options.label,
               coalesceKey: commitKey,
               skipRefresh: options.skipRefresh && drawn,
@@ -425,6 +428,7 @@ export function useDomEditAttributeCommits({
 
   const handleDomHtmlAttributeCommit = useCallback(
     async (attr: string, value: string | null) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!domEditSelection) return;
       const iframe = previewIframeRef.current;
       const commitKey = `html-attr:${attr}:${getDomEditTargetKey(domEditSelection)}`;
@@ -459,7 +463,7 @@ export function useDomEditAttributeCommits({
           setOrRemovePreviewAttribute(editedElement, attr, optimistic);
         },
         persist: () =>
-          persistDomEditOperations(domEditSelection, [op], {
+          persist(domEditSelection, [op], {
             label: `Edit ${attr}`,
             coalesceKey: commitKey,
             skipRefresh: false,

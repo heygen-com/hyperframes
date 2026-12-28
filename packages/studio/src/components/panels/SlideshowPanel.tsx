@@ -1,25 +1,14 @@
-/**
- * SlideshowPanel — Studio right-panel tab for authoring the slideshow island.
- *
- * Four sub-surfaces:
- *   1. Slide list: scenes → toggle main-line slide; reorder via up/down arrows.
- *   2. Slide inspector: notes textarea; fragment hold-points.
- *   3. Branch tree: create/rename sequences; assign scenes to a branch.
- *   4. Hotspot tool: mark selected element as a hotspot on the active slide.
- *
- * State: the manifest is parsed from the current composition HTML on mount and
- * on each `compHtml` change. Every edit calls `onPersist(manifest)` and
- * updates local state.
- *
- * All manifest transforms are pure helpers — see slideshowPanelHelpers.ts.
- */
-
+import type { DeckBaseline } from "../../hooks/useSlideshowPersist";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
 import type { SlideshowManifest, SlideHotspot } from "@hyperframes/core/slideshow";
 import { usePlayerStore } from "../../player";
+import {
+  addStudioPendingEditFlushListener,
+  holdStudioPendingEdit,
+  inStudioEdit,
+} from "../../utils/studioPendingEdits";
 import { useDomEditSelectionContext } from "../../contexts/DomEditContext";
-import { useFileManagerContext } from "../../contexts/FileManagerContext";
 import { generateId } from "../../utils/generateId";
 import { formatModifiers } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
@@ -70,10 +59,7 @@ import {
   removeHotspot,
 } from "./slideshowPanelHelpers";
 
-// ── Notes-attribution controller (pure, testable) ─────────────────────────
-//
-// The React component delegates debounce scheduling to these functions so
-// the flush-attribution invariant can be tested without a DOM or React renderer.
+// Notes debounce, kept outside React so flush attribution is tested without a renderer.
 
 export interface NotesController {
   /** Record a notes keystroke; returns the timer id. */
@@ -82,8 +68,8 @@ export interface NotesController {
     persist: (m: SlideshowManifest) => Promise<void>,
     delayMs: number,
   ) => ReturnType<typeof setTimeout>;
-  /** Flush any pending notes synchronously (e.g. on comp-switch or unmount). */
-  flush: () => void;
+  /** Start saving any pending notes now (e.g. on comp-switch or unmount). */
+  flush: () => Promise<void> | undefined;
   /** Cancel without flushing (used when a discrete action absorbs the notes). */
   cancel: () => void;
   /** Merge any pending notes into an incoming discrete manifest, then clear. */
@@ -94,21 +80,31 @@ export function makeSlideshowNotesController(): NotesController {
   type Pending = { manifest: SlideshowManifest; persist: (m: SlideshowManifest) => Promise<void> };
   let pending: Pending | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Typed notes are a pending edit from the first keystroke until they save.
+  let edit: ReturnType<typeof holdStudioPendingEdit> | null = null;
+  const endEdit = (saved?: Promise<void>) => {
+    edit?.settle(saved);
+    edit = null;
+  };
 
-  // Atomically swap the pending entry out and fire its persist (if any).
-  // Used by both the debounce timer's tail and the explicit flush() path.
-  const drainPending = (): void => {
+  const drainPending = (): Promise<void> | undefined => {
     const p = pending;
-    if (p === null) return;
+    if (p === null) return void endEdit();
     pending = null;
-    p.persist(p.manifest).catch((err: unknown) => {
+    const held = edit;
+    edit = null;
+    const persist = () => p.persist(p.manifest);
+    const saved = (held ? inStudioEdit(held.editIds, persist) : persist()).catch((err: unknown) => {
       console.error("[slideshow] notes persist failed:", err);
     });
+    held?.settle(saved);
+    return saved;
   };
 
   return {
     schedule(manifest, persist, delayMs) {
       if (timer !== null) clearTimeout(timer);
+      edit ??= holdStudioPendingEdit();
       pending = { manifest, persist };
       timer = setTimeout(() => {
         timer = null;
@@ -122,7 +118,7 @@ export function makeSlideshowNotesController(): NotesController {
         clearTimeout(timer);
         timer = null;
       }
-      drainPending();
+      return drainPending();
     },
 
     cancel() {
@@ -131,12 +127,14 @@ export function makeSlideshowNotesController(): NotesController {
         timer = null;
       }
       pending = null;
+      endEdit();
     },
 
     mergeIntoDiscrete(next) {
       const p = pending;
       if (p === null) return next;
       pending = null;
+      endEdit();
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -165,12 +163,11 @@ export function isPanelUndoKey(
 // ── Component ─────────────────────────────────────────────────────────────
 
 export interface SlideshowPanelProps {
+  compHtml?: string;
+  baseline?: DeckBaseline;
   /** Scenes from the live clip manifest (passed from StudioRightPanels). */
   scenes: import("./slideshowPanelHelpers").SceneInfo[];
-  /**
-   * Called with the updated manifest after every discrete edit (toggle, add,
-   * delete, reorder, hotspot).  Notes changes use the debounced variant instead.
-   */
+  /** Called with the updated manifest after every discrete edit; notes use onPersistNotes. */
   onPersist: (manifest: SlideshowManifest) => Promise<void>;
   /** Called with the updated manifest after the notes idle delay (~450 ms). */
   onPersistNotes: (manifest: SlideshowManifest) => Promise<void>;
@@ -178,11 +175,15 @@ export interface SlideshowPanelProps {
 
 type SectionKey = "slides" | "inspector" | "branches" | "hotspot";
 
-export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowPanelProps) {
-  const { editingFile } = useFileManagerContext();
-  const compHtml = editingFile?.content ?? null;
-
+export function SlideshowPanel({
+  compHtml,
+  baseline,
+  scenes,
+  onPersist,
+  onPersistNotes,
+}: SlideshowPanelProps) {
   const [manifest, setManifest] = useState<SlideshowManifest>(() => {
+    if (baseline?.draft) return baseline.draft.manifest;
     if (!compHtml) return { slides: [] };
     return safeParseManifest(compHtml);
   });
@@ -212,6 +213,19 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   const notesCtrlRef = useRef<NotesController>(makeSlideshowNotesController());
 
   useEffect(() => {
+    if (!baseline) return;
+    baseline.report = setPersistError;
+    setPersistError(baseline.draft?.failed ?? false);
+    return () => {
+      delete baseline.report;
+    };
+  }, [baseline]);
+
+  const previousBaseline = useRef(baseline);
+  useEffect(() => {
+    const acknowledged = previousBaseline.current?.html;
+    previousBaseline.current = baseline;
+    if (baseline?.draft || (compHtml && acknowledged === compHtml)) return;
     if (!compHtml) {
       // Flush any pending notes for the OLD composition before clearing state.
       notesCtrlRef.current.flush();
@@ -229,7 +243,13 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     undoStackRef.current = [];
     setUndoDepth(0);
     setPersistError(false);
-  }, [compHtml]);
+  }, [compHtml, baseline]);
+
+  const rememberSlides = useCallback(() => {
+    undoStackRef.current.push(manifestRef.current);
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+    setUndoDepth(undoStackRef.current.length);
+  }, []);
 
   /** Discrete actions (toggle, reorder, add/delete, hotspot): persist immediately. */
   const applyManifest = useCallback(
@@ -237,11 +257,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
       // Fold any in-flight typed notes into the discrete manifest so they are
       // not silently dropped when the debounce timer would have fired later.
       const merged = notesCtrlRef.current.mergeIntoDiscrete(next);
-      if (!opts?.skipUndo) {
-        undoStackRef.current.push(manifestRef.current);
-        if (undoStackRef.current.length > 50) undoStackRef.current.shift();
-        setUndoDepth(undoStackRef.current.length);
-      }
+      if (!opts?.skipUndo) rememberSlides();
       setManifest(merged);
       manifestRef.current = merged;
       // Surface persist failures instead of swallowing them at each call site.
@@ -253,7 +269,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
         setPersistError(true);
       }
     },
-    [onPersist],
+    [onPersist, rememberSlides],
   );
 
   const handleUndo = useCallback(() => {
@@ -275,13 +291,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     }
   }, [onPersist]);
 
-  /**
-   * Notes path: update in-memory state immediately for a responsive UI, but
-   * debounce the disk persist to ~450 ms after the last keystroke.  The pending
-   * notes are paired with the callback that owns them (the one bound to the
-   * current composition path), so a composition switch before the timer fires
-   * will flush to the correct file.
-   */
+  // Notes show at once and save 450 ms after the last keystroke, to the file they were typed in.
   const applyNotesManifest = useCallback(
     (next: SlideshowManifest) => {
       setManifest(next);
@@ -291,11 +301,12 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     [onPersistNotes],
   );
 
-  // Flush any pending notes persist when the component unmounts so we never
-  // silently drop an edit the user made right before navigating away.
+  // Pending notes save at a flush, and on unmount so the last keystrokes are kept.
   useEffect(() => {
     const ctrl = notesCtrlRef.current;
+    const stopFlushingNotes = addStudioPendingEditFlushListener(() => ctrl.flush());
     return () => {
+      stopFlushingNotes();
       ctrl.flush();
     };
   }, []);
@@ -340,11 +351,29 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   const handleSetNotes = useCallback(
     (notes: string) => {
       if (!selectedSceneId) return;
+      const sequence = selectedSequenceId ?? undefined;
+      const includesSlide = (snapshot: SlideshowManifest) => {
+        const slides =
+          sequence === undefined
+            ? snapshot.slides
+            : snapshot.slideSequences?.find((s) => s.id === sequence)?.slides;
+        return slides?.some((s) => s.sceneId === selectedSceneId);
+      };
+      const history = undoStackRef.current;
+      if (includesSlide(manifestRef.current)) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          const snapshot = history[i]!;
+          if (!includesSlide(snapshot)) break;
+          history[i] = setSlideNotes(snapshot, selectedSceneId, notes, sequence);
+        }
+      } else if (sequence === undefined) {
+        rememberSlides();
+      }
       applyNotesManifest(
         setSlideNotes(manifestRef.current, selectedSceneId, notes, selectedSequenceId ?? undefined),
       );
     },
-    [selectedSceneId, selectedSequenceId, applyNotesManifest],
+    [selectedSceneId, selectedSequenceId, rememberSlides, applyNotesManifest],
   );
 
   const handleMarkFragment = useCallback(() => {
@@ -489,7 +518,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
       </SectionHeader>
       {expandedSections.has("inspector") && (
         <>
-          {selectedSceneId ? (
+          {selectedSceneId && (selectedSequenceId === null || selectedSlide) ? (
             <SlideInspector
               sceneId={selectedSceneId}
               slide={selectedSlide}

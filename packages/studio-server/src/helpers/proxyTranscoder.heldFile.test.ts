@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as realFs from "node:fs";
 import * as realFsPromises from "node:fs/promises";
@@ -15,7 +14,6 @@ type FakeProc = EventEmitter & {
   stderr: EventEmitter;
   stdout: EventEmitter;
   kill: () => void;
-  pid: number;
 };
 
 /** Each ffmpeg the module starts writes its output (its last argument, a path in the project) and exits 0. */
@@ -25,7 +23,6 @@ function ffmpegThatWrites(projectDir: string) {
       stderr: new EventEmitter(),
       stdout: new EventEmitter(),
       kill: () => {},
-      pid: 4242,
     }) as FakeProc;
     setTimeout(() => {
       const out = args.at(-1) ?? "";
@@ -80,18 +77,6 @@ async function loadHeld(projectDir: string, durationSeconds: number) {
     const mocked = { spawn: ffmpegThatWrites(projectDir) };
     return { ...mocked, default: mocked };
   });
-  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-    acquireWindowsReadLock: async (filePath: string) => {
-      const bytes = realFs.readFileSync(filePath);
-      return {
-        bytesHash: createHash("sha256").update(bytes).digest("hex"),
-        head: bytes.subarray(0, 64),
-        isHeld: () => true,
-        release: async () => {},
-      };
-    },
-  }));
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
   vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -121,7 +106,6 @@ afterEach(() => {
   vi.doUnmock("node:fs");
   vi.doUnmock("node:fs/promises");
   vi.doUnmock("node:child_process");
-  vi.doUnmock("./windowsReadLock.js");
   vi.resetModules();
 });
 

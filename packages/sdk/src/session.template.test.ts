@@ -77,6 +77,9 @@ describe("template-based sub-comp compositions", () => {
       `<template data-composition-id="t"><div data-hf-id="hf-dup" data-start="1" data-end="2">tpl</div></template><div data-hf-id="hf-dup" data-start="5" data-end="6">top</div>`,
     );
     expect(comp.getElement("hf-dup")?.text).toBe("tpl");
+    comp.setText("hf-dup", "edited");
+    expect(comp.getElement("hf-dup")?.text).toBe("edited");
+    expect(comp.serialize()).toContain(">top</div>");
   });
 
   it("models GSAP animations declared inside a composition template", async () => {

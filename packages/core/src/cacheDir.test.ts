@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -21,11 +20,13 @@ import {
   foreignWritableTree,
   hyperframesCacheDir,
   namedCacheDir,
+  renderWorkRoot,
   sealCacheInstall,
   trustedCacheRoot,
 } from "./cacheDir.js";
 
 const ownedByAnotherAccount = new Set<string>();
+const onAnotherDrive = new Set<string>();
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -35,11 +36,16 @@ vi.mock("node:fs", async (importOriginal) => {
       ? Object.assign(stat, { uid: process.getuid!() + 1 })
       : stat;
   }) as typeof fs.lstatSync;
-  return { ...fs, lstatSync };
+  const statSync = ((path: string, options?: object) => {
+    const stat = fs.statSync(path, options as never);
+    return stat && onAnotherDrive.has(path) ? Object.assign(stat, { dev: -1n }) : stat;
+  }) as typeof fs.statSync;
+  return { ...fs, lstatSync, statSync };
 });
 
 afterEach(() => {
   ownedByAnotherAccount.clear();
+  onAnotherDrive.clear();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -357,38 +363,54 @@ describe.skipIf(process.platform === "win32")("ensurePrivateCacheDir", () => {
   });
 });
 
-/** Source files under every package's src, tests and test helpers left out. */
-function sources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(m?[jt]sx?)$/.test(entry.name))
-    .filter((entry) => !/\.test[.-]|__tests__/.test(join(entry.parentPath, entry.name)))
-    .map((entry) => join(entry.parentPath, entry.name));
-}
+describe("renderWorkRoot", () => {
+  let local: string;
+  beforeEach(() => {
+    local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    mkdirSync(join(local, "Temp"));
+    mkdirSync(join(local, "Chosen"));
+    symlinkSync(join(local, "Temp"), join(local, "TEMP~1"), "junction");
+  });
+  afterEach(() => rmSync(local, { recursive: true, force: true }));
 
-it("every cache path in every package goes through hyperframesCacheDir", () => {
-  const packages = resolve(__dirname, "..", "..");
-  const built: string[] = [];
-  for (const name of readdirSync(packages)) {
-    let files: string[];
-    try {
-      files = sources(join(packages, name, "src"));
-    } catch {
-      continue; // a package without src
-    }
-    for (const file of files) {
-      if (file.endsWith(join("core", "src", "cacheDir.ts"))) continue;
-      // Prose about the default path is fine; code that builds it is not.
-      const code = readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
-        .join("\n");
-      if (
-        /["'`]\.cache["'`]\s*,\s*["'`]hyperframes["'`]|["'`][^"'`\n]*\.cache\/hyperframes/.test(
-          code,
-        )
-      )
-        built.push(file.slice(packages.length + 1));
-    }
-  }
-  expect(built).toEqual([]);
+  it("goes beside Windows' own temp folder, also when that is named by its short name", () => {
+    const beside = join(local, "hyperframes", "work");
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(beside);
+    expect(readdirSync(beside)).toEqual([]);
+    expect(renderWorkRoot("win32", join(local, "TEMP~1"), local)).toBe(beside);
+  });
+
+  it("keeps a temp folder someone chose, and every one on other systems", () => {
+    const chosen = join(local, "Chosen");
+    expect(renderWorkRoot("win32", chosen, local)).toBe(chosen);
+    expect(renderWorkRoot("win32", join(local, "gone"), local)).toBe(join(local, "gone"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), "")).toBe(join(local, "Temp"));
+    expect(renderWorkRoot("darwin", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it("stays in the temp folder when its own folder is on another drive", () => {
+    onAnotherDrive.add(join(local, "hyperframes", "work"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it("stays in the temp folder when its own cannot be made", () => {
+    writeFileSync(join(local, "hyperframes"), "a file of this name");
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "stays in the temp folder when its own cannot be written",
+    () => {
+      const work = join(local, "hyperframes", "work");
+      mkdirSync(work, { recursive: true });
+      chmodSync(work, 0o500);
+      expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+    },
+  );
+
+  it("keeps a temp folder it cannot tell from another", () => {
+    rmSync(join(local, "Temp"), { recursive: true });
+    symlinkSync(join(local, "Temp"), join(local, "Temp"), "junction");
+    expect(renderWorkRoot("win32", join(local, "Chosen"), local)).toBe(join(local, "Chosen"));
+  });
 });

@@ -127,6 +127,7 @@ const APP_HOTKEYS = {
   readProjectFile: vi.fn(async () => ""),
   writeProjectFile: vi.fn(async () => undefined),
   showToast: vi.fn(),
+  replaceToast: vi.fn(),
   settlePendingEdits: vi.fn(async () => undefined),
   readOnlyPreview: false,
 } as unknown as Parameters<typeof useAppHotkeys>[0];

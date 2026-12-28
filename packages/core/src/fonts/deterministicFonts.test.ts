@@ -33,7 +33,8 @@ describe("existing font-face recognition", () => {
     const fetchImpl = Object.assign(
       async () => {
         requests += 1;
-        return new Response("", { status: 404 });
+        // Each case observes its own fallback even if two CSS examples have identical glyphs.
+        return new Response("", { status: 503 });
       },
       { preconnect: fetch.preconnect },
     );

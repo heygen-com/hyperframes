@@ -1,4 +1,4 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
+import { describe, expect, it, mock, setSystemTime } from "bun:test";
 import type { ParallelProgress } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
 import {
@@ -8,8 +8,11 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportFramesMoved,
+  reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
+  streamingCaptureProgress,
 } from "./shared.js";
 
 describe("resolveBrowserMediaEnd", () => {
@@ -86,6 +89,23 @@ describe("describeWorkerPhases", () => {
     expect(describeWorkerPhases(job)).toBeUndefined();
   });
 
+  // fails without the fix: a retry that starts with frames already on disk stalled with no phase named
+  it("keeps a retry's phases once frames exist, without reporting browser warm-up again", () => {
+    const job = { progress: 25 } as RenderJob;
+    const onProgress = mock(() => {});
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        capturedFrames: 12,
+        latestWorkerPhase: { workerId: 0, phase: "session_init" },
+      } as unknown as ParallelProgress,
+      onProgress,
+    );
+    expect(describeWorkerPhases(job)).toBe("Last phase per worker: worker 0 session_init.");
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
   it("names the step a worker is in at the time of asking", () => {
     const job = { progress: 25 } as RenderJob;
     let step = "page load";
@@ -141,6 +161,25 @@ describe("stage progress for machines", () => {
     ]);
   });
 
+  it("reports frame staging copy progress under extract_video without moving the bar backward", () => {
+    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    try {
+      const j = job();
+      const { seen, onProgress } = heard(j);
+      reportStageFramesProgress(j, 1, 3, onProgress);
+      setSystemTime(new Date("2026-01-01T00:00:00.300Z"));
+      reportStageFramesProgress(j, 2, 3, onProgress);
+      reportStageFramesProgress(j, 3, 3, onProgress);
+      expect(seen).toEqual([
+        { stage: "Copying extracted frames 1/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 2/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 3/3", progress: 20, code: "extract_video" },
+      ]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   it("moves encode from where capture left the bar to 90, never back", () => {
     const j = job();
     j.progress = 80;
@@ -150,6 +189,17 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Encoding frame 0/600", progress: 80, code: "encode", done: 0, total: 600 },
       { stage: "Encoding frame 600/600", progress: 90, code: "encode", done: 600, total: 600 },
+    ]);
+  });
+
+  it("reports frames being collected as capture that is done, with their count in the words", () => {
+    const j = job();
+    const { seen, onProgress } = heard(j);
+    reportFramesMoved(j, 1, 600, onProgress);
+    reportFramesMoved(j, 600, 600, onProgress);
+    expect(seen).toEqual([
+      { stage: "Collecting frame 1/600", progress: 70, code: "capture", done: 600, total: 600 },
+      { stage: "Collecting frame 600/600", progress: 70, code: "capture", done: 600, total: 600 },
     ]);
   });
 
@@ -179,5 +229,22 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Assembling final video", progress: 99, code: "assemble", done: 20, total: 20 },
     ]);
+  });
+});
+
+describe("streamingCaptureProgress", () => {
+  it("spans 25 to 90 so the bar tracks frames done, not a fixed band", () => {
+    expect(streamingCaptureProgress(0, 3000)).toBe(25);
+    // The issue's repro: 2856/3000 printed 77%; it should print 87%.
+    expect(streamingCaptureProgress(2856, 3000)).toBe(87);
+    // The long render: 14912/15723 printed 77%; it should print 87%.
+    expect(streamingCaptureProgress(14912, 15723)).toBe(87);
+    expect(streamingCaptureProgress(3000, 3000)).toBe(90);
+  });
+
+  it("never leaves the band", () => {
+    expect(streamingCaptureProgress(0, 0)).toBe(25);
+    expect(streamingCaptureProgress(4000, 3000)).toBe(90);
+    expect(streamingCaptureProgress(-5, 3000)).toBe(25);
   });
 });

@@ -10,6 +10,7 @@ import {
   parseEncoderPresetNames,
   resetCachedGpuEncoder,
   selectUsableGpuEncoder,
+  gpuQualityArgs,
 } from "./gpuEncoder.js";
 
 afterEach(() => {
@@ -161,6 +162,22 @@ describe("mapPresetForGpuEncoder", () => {
     it("passes preset through unchanged when encoder is null (CPU)", () => {
       expect(mapPresetForGpuEncoder(null, "ultrafast")).toBe("ultrafast");
     });
+  });
+});
+
+describe("gpuQualityArgs", () => {
+  it.each([
+    ["nvenc", ["-cq", "1"]],
+    ["qsv", ["-global_quality", "1"]],
+    ["vaapi", ["-qp", "1"]],
+    ["amf", ["-rc", "cqp", "-qp_i", "0", "-qp_p", "0"]],
+  ] as const)("asks %s for its best quality at 0, never for its default", (encoder, args) => {
+    expect(gpuQualityArgs(encoder, 0)).toEqual(args);
+  });
+
+  it.each(["nvenc", "qsv", "vaapi", "amf"] as const)("passes 1 and up on to %s", (encoder) => {
+    for (const quality of [1, 15, 51])
+      expect(gpuQualityArgs(encoder, quality)).toContain(String(quality));
   });
 });
 
