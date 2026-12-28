@@ -8,10 +8,10 @@ they gate translation quality.
 
 ## The tools
 
-| Tool                       | Input                       | Output                                                                      |
-| -------------------------- | --------------------------- | --------------------------------------------------------------------------- |
-| `scripts/lint_source.py`   | Remotion source dir or file | JSON findings + exit code (0 clean, 1 has blockers)                         |
-| `npx hyperframes diff A B` | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, optional sheet ; exit 1 on fail |
+| Tool                       | Input                       | Output                                                                         |
+| -------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
+| `scripts/lint_source.py`   | Remotion source dir or file | JSON findings + exit code (0 clean, 1 has blockers)                            |
+| `npx hyperframes diff A B` | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, optional sheet. Exits 1 on failure |
 
 Run them in this order: **lint → render → diff → (if fail) read the sheet**.
 
@@ -83,8 +83,8 @@ re-rendered on different hardware will drift.
 
 ## When the diff fails
 
-1. **Open the `sheet` path in the current `diff/summary.json`, if present.**
-   A previous run may have left a different picture at `diff/worst.jpg`.
+1. **Open the `sheet` path in the latest JSON result, if present.**
+   A previous run may have left a different picture named `worst.jpg`.
    The worst moments side by side, each
    with its failing cell boxed, show whether the failure is structural
    (wrong scene durations, missing element) or cosmetic (different font
