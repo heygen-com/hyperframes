@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fpsToNumber, parseFps } from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { publishDiffPictures } from "./diffPictures.js";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { type Cut, classifiedCuts, confirmsCut, frameChanges, signatures } from "./cuts.js";
 import {
@@ -1145,7 +1146,20 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
   });
 }
 
-async function worstMoments(
+async function worstMoments(picks: number[], ctx: Parameters<typeof renderMoments>[1]) {
+  const stage = mkdtempSync(join(tmpdir(), "hf-diff-pictures-"));
+  try {
+    const result = await renderMoments(picks, { ...ctx, outDir: stage });
+    const published = publishDiffPictures(stage, ctx.outDir);
+    for (const moment of result.worst) moment.cell.picture = published(moment.cell.picture);
+    if (result.sheet) result.sheet = published(result.sheet);
+    return result;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+async function renderMoments(
   picks: number[],
   ctx: {
     refClip: Clip;
