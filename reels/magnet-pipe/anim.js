@@ -76,8 +76,8 @@ const CYE = -47.4, rad = Math.PI / 180, WIDE_D = 120, WIDE_CY = -24.5, TRK_D = 1
 function camState(t) {
   const yc = smp(MOTION.yC, t); let cy, D, az, cx;
   if (t < T.rep0) {                                                                      // wide (whole tubes: the plastic landing is seen), push in to the copper magnet, track it, pull back at its landing
-    const e = ez(seg(t, 0.5, 1.9));
-    D = Math.exp(lerp(Math.log(WIDE_D), Math.log(TRK_D), e)); cy = lerp(WIDE_CY, yc, e); cx = lerp(0, XC, e); az = lerp(9 * rad, -14 * rad, seg(t, 0.5, 5.0));
+    const e = ez(seg(t, 0.45, 1.4));
+    D = Math.exp(lerp(Math.log(WIDE_D), Math.log(TRK_D), e)); cy = lerp(WIDE_CY, yc, Math.min(1, 1.7 * e)); cx = lerp(0, XC, e); az = lerp(9 * rad, -14 * rad, seg(t, 0.5, 5.0));
     const we = ez(seg(t, T.cland + 0.2, T.cland + 0.95)); cy = lerp(cy, CYE, we); D = lerp(D, 38, we); az = lerp(az, 10 * rad, we); cx = lerp(cx, 0, we);
   } else { D = TRK_D; cy = yc; cx = XC; az = lerp(-12 * rad, 12 * rad, seg(t, T.rep0, T.rland)); }   // replay: track the magnet again, slow orbit
   return { cy, D, az, cx, el: 5 * rad };
@@ -147,10 +147,10 @@ function drawForceLabels(t) {
 }
 // locator rings around the two magnets while the shot is wide (they are only 10 mm in a 0.5 m frame)
 function locators(t) {
-  const al = 1 - seg(t, 0.75, 1.3); if (al <= 0.003) return;
+  const al = 1 - seg(t, 0.55, 0.95); if (al <= 0.003) return;
   for (const [x, y] of [[XP, smp(MOTION.yP, t)], [XC, smp(MOTION.yC, t)]]) {
     const [px, py] = proj(x, y), [qx] = proj(x + 1.9, y), r = Math.abs(qx - px);
-    ctx.save(); ctx.globalAlpha = al; ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,10,74,.95)"; ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = 14; ctx.beginPath(); ctx.arc(px, py, Math.max(r, 20), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = al; ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,10,74,.95)"; ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = 14; ctx.beginPath(); ctx.arc(px, py, Math.min(Math.max(r, 20), 46), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
   }
 }
 // white flash: hides the cut from the pulled-back result shot to the replay
