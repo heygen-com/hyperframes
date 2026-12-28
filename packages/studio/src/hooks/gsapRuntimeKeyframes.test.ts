@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { hasNonHoldTweenForElement, readRuntimeKeyframes } from "./gsapRuntimeKeyframes";
 import { arcPathFromMotionPathValue } from "./gsapRuntimeMotionPath";
@@ -86,6 +87,7 @@ describe("readRuntimeKeyframes — multiple tweens pick the one under the playhe
   it("playhead inside the SECOND tween reads the second tween (not the first)", () => {
     const read = readRuntimeKeyframes(fakeIframe(el, [gestureA, gestureB], 3.373), "#puck-a");
     expect(read?.keyframes).toHaveLength(3); // gestureB
+    expect(read?.sourceTiming).toEqual({ start: 3.342, duration: 1.129 });
   });
 
   it("playhead inside the FIRST tween reads the first tween", () => {
@@ -325,10 +327,11 @@ describe("withTweenIndex — many elements, one scan of the tweens", () => {
   });
 
   it("returns the plain scan's tweens, once each and in timeline order", () => {
-    const el = { id: "clip-2" } as unknown as Element;
+    const el = Object.assign(document.createElement("div"), { id: "clip-2" });
+    const sameId = el.cloneNode() as Element;
     const byElement = { targets: () => [el], vars: {}, duration: () => 1 };
-    const byId = { targets: () => [{ id: "clip-2" }], vars: {}, duration: () => 1 };
-    const both = { targets: () => [el, { id: "clip-2" }], vars: {}, duration: () => 1 };
+    const byId = { targets: () => [sameId], vars: {}, duration: () => 1 };
+    const both = { targets: () => [el, sameId], vars: {}, duration: () => 1 };
     const tl = { getChildren: () => [byId, byElement, both] };
     const plain = tweensTargeting(tl, el);
     expect(withTweenIndex(() => tweensTargeting(tl, el))).toEqual(plain);
