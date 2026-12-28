@@ -36,6 +36,7 @@ interface FineDashSettings {
   solidAbove: number;
   cheapBelow: number;
   finePeriodPx: number;
+  faintShare: number;
 }
 
 interface FineLine {
@@ -43,6 +44,9 @@ interface FineLine {
   strokeWidthPx: number;
   work: number;
 }
+
+/** Flat dashes that cover less of a line than this are faint, and draw fast. */
+const FAINT_SHARE = 0.05;
 
 /** Runs in the page, so it uses nothing from this module. */
 function wrapSeek(settings: FineDashSettings): void {
@@ -67,7 +71,7 @@ function wrapSeek(settings: FineDashSettings): void {
   let ready = false;
   let warned = false;
   let seeking = false;
-  const sheetsRead = new WeakMap<CSSStyleSheet, { rules: number; dashed: boolean }>();
+  const sheetsRead = new WeakMap<CSSStyleSheet, { rules: number; selectors: string[] }>();
 
   /** False for no pattern, and for one a user unit or more long: only a page zoomed far out shrinks that enough. */
   const mayBeFine = (dashes: string): boolean => {
@@ -77,34 +81,39 @@ function wrapSeek(settings: FineDashSettings): void {
     return !plain || lengths.reduce((sum, n) => sum + parseFloat(n), 0) < 1;
   };
 
-  const sheetSetsFineDashes = (candidate: CSSStyleSheet): boolean => {
+  /** What the sheet's rules with fine dashes match: every shape for a rule that holds others. */
+  const fineDashSelectors = (candidate: CSSStyleSheet): string[] => {
     try {
       const rules = candidate.cssRules;
       const known = sheetsRead.get(candidate);
-      if (known?.rules === rules.length) return known.dashed;
-      const dashed = Array.from(rules).some((r) =>
-        Array.from(r.cssText.matchAll(/stroke-dasharray:([^;}]*)/g)).some(([, dashes = ""]) =>
-          mayBeFine(dashes.replace("!important", "").trim()),
-        ),
-      );
-      sheetsRead.set(candidate, { rules: rules.length, dashed });
-      return dashed;
+      if (known?.rules === rules.length) return known.selectors;
+      const selectors = Array.from(rules)
+        .filter((r) =>
+          Array.from(r.cssText.matchAll(/stroke-dasharray:([^;}]*)/g)).some(([, dashes = ""]) =>
+            mayBeFine(dashes.replace("!important", "").trim()),
+          ),
+        )
+        .map((r) => (r instanceof CSSStyleRule && !r.cssRules.length ? r.selectorText : SHAPES));
+      if (selectors.length > 0) document.querySelector(selectors.join());
+      sheetsRead.set(candidate, { rules: rules.length, selectors });
+      return selectors;
     } catch {
-      return false; // a sheet from another origin cannot be read
+      return []; // a sheet from another origin cannot be read
     }
   };
 
-  const shapesToCheck = (): Iterable<SVGGeometryElement> => {
-    const adopted = document.adoptedStyleSheets.filter((s) => s !== sheet);
-    if ([...document.styleSheets, ...adopted].some(sheetSetsFineDashes))
-      return document.querySelectorAll<SVGGeometryElement>(SHAPES);
+  const shapesToCheck = (): Set<SVGGeometryElement> => {
     const shapes = new Set<SVGGeometryElement>();
-    for (const el of document.querySelectorAll<SVGElement>(DASHED)) {
-      const own = [el.getAttribute("stroke-dasharray") ?? "", el.style.strokeDasharray];
-      if (!own.some(mayBeFine)) continue;
+    const add = (el: Element) => {
       if (el.matches(SHAPES)) shapes.add(el as SVGGeometryElement);
       else for (const s of el.querySelectorAll<SVGGeometryElement>(SHAPES)) shapes.add(s);
-    }
+    };
+    for (const el of document.querySelectorAll<SVGElement>(DASHED))
+      if ([el.getAttribute("stroke-dasharray") ?? "", el.style.strokeDasharray].some(mayBeFine))
+        add(el);
+    const adopted = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    const selectors = [...document.styleSheets, ...adopted].flatMap(fineDashSelectors);
+    if (selectors.length > 0) document.querySelectorAll(selectors.join()).forEach(add);
     return shapes;
   };
 
@@ -124,7 +133,7 @@ function wrapSeek(settings: FineDashSettings): void {
   };
 
   const isStraight = (shape: Element, { rx, ry }: CSSStyleDeclaration): boolean => {
-    if (shape instanceof SVGRectElement) return rx === "auto" && ry === "auto";
+    if (shape instanceof SVGRectElement) return [rx, ry].every((r) => r === "auto" || r === "0px");
     if (shape instanceof SVGPathElement) return !/[csqta]/i.test(shape.getAttribute("d") ?? "c");
     return shape.matches("line,polyline,polygon");
   };
@@ -134,8 +143,9 @@ function wrapSeek(settings: FineDashSettings): void {
     const lengths = dashes.split(",").map(parseFloat);
     const repeats = lengths.length % 2 ? 2 : 1;
     const period = lengths.reduce((sum, n) => sum + n, 0) * repeats;
-    const drawn = lengths.some((n, i) => n > 0 && (repeats === 2 || i % 2 === 0));
-    return { period, dashCount: (lengths.length * repeats) / 2, drawn };
+    const inked = lengths.filter((_, i) => i % 2 === 0).reduce((sum, n) => sum + n, 0);
+    const share = repeats === 2 ? 0.5 : inked / period;
+    return { period, dashCount: (lengths.length * repeats) / 2, share };
   };
 
   /** The shape's length in its own dash units, and the device pixels one unit and one stroke unit take. */
@@ -154,10 +164,15 @@ function wrapSeek(settings: FineDashSettings): void {
     return canvas !== null && !canvas.contains(document.querySelector("[data-composition-id]"));
   };
 
-  const showsFineDashes = (shape: Element, { strokeDasharray, stroke }: CSSStyleDeclaration) =>
+  const showsFineDashes = (
+    shape: Element,
+    { strokeDasharray, stroke, strokeOpacity }: CSSStyleDeclaration,
+  ) =>
     mayBeFine(strokeDasharray) &&
     !strokeDasharray.includes("%") &&
     stroke !== "none" &&
+    !stroke.endsWith(", 0)") &&
+    strokeOpacity !== "0" &&
     shape instanceof SVGGeometryElement &&
     !isCopy(shape) &&
     shape.checkVisibility({ opacityProperty: true, visibilityProperty: true });
@@ -182,7 +197,7 @@ function wrapSeek(settings: FineDashSettings): void {
   const readFineLine = (shape: SVGGeometryElement): FineLine | null => {
     const style = getComputedStyle(shape);
     if (!showsFineDashes(shape, style)) return null;
-    const { period, dashCount, drawn } = readPattern(style.strokeDasharray);
+    const { period, dashCount, share } = readPattern(style.strokeDasharray);
     const { length, dashPx, strokePx } = readScale(
       shape,
       style.vectorEffect === "non-scaling-stroke",
@@ -190,8 +205,8 @@ function wrapSeek(settings: FineDashSettings): void {
     const count = (dashCount * length) / period;
     const slow = count >= settings.cheapBelow && count <= settings.solidAbove;
     const flat = style.strokeLinecap === "butt";
-    // A flat dash with no length draws nothing, so its line must not turn solid.
-    if (!slow || period * dashPx >= settings.finePeriodPx || (flat && !drawn)) return null;
+    if (!slow || period * dashPx >= settings.finePeriodPx || (flat && share < settings.faintShare))
+      return null;
     const strokeWidthPx = parseFloat(style.strokeWidth) * strokePx;
 
     const width = strokeWidthPx / settings.limitWidthPx;
@@ -244,6 +259,8 @@ function wrapSeek(settings: FineDashSettings): void {
     const lines = marked;
     marked = [];
     for (const el of lines) el.removeAttribute(MARK);
+    // Chrome takes in the page's own pattern now, or a transition from it would start from ours.
+    for (const el of lines) void getComputedStyle(el).strokeDasharray;
   };
   const restore = (): void => {
     if (marked.length > 0) safely(unmark);
@@ -252,8 +269,10 @@ function wrapSeek(settings: FineDashSettings): void {
   // A film with video sends its seek event again once the video's frame is in. The page's own values
   // are back while its listeners run, and the frame is judged after them, before anything is drawn.
   const dispatch = window.dispatchEvent;
-  window.dispatchEvent = function (event) {
-    if (seeking || event.type !== "hf-seek") return dispatch.call(window, event);
+  window.dispatchEvent = function (this: EventTarget | undefined, event) {
+    const target = this ?? window;
+    if (seeking || target !== window || event.type !== "hf-seek")
+      return dispatch.call(target, event);
     restore();
     try {
       return dispatch.call(window, event);
@@ -291,6 +310,7 @@ export async function installFineDashGuard(page: Page): Promise<void> {
     solidAbove: SOLID_ABOVE_DASHES,
     cheapBelow: CHEAP_BELOW_DASHES,
     finePeriodPx: FINE_PERIOD_PX,
+    faintShare: FAINT_SHARE,
   };
   try {
     await page.evaluate(wrapSeek, settings);

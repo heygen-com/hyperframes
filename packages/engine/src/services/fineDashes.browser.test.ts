@@ -20,7 +20,7 @@ window.read = [];
 window.scene = "";
 window.dash = "";
 window.__hf = { duration: 1, seek() {
-  const old = document.querySelector("path");
+  const old = !window.quiet && document.querySelector("path");
   if (old) read.push([old.style.strokeDasharray, getComputedStyle(old).strokeDasharray]);
   if (stage.dataset.scene !== scene) { stage.dataset.scene = scene; stage.innerHTML = scene; }
   if (dash) document.querySelectorAll("path").forEach((p) => (p.style.strokeDasharray = dash));
@@ -124,13 +124,14 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     expect(drawn).toEqual(["solid"]);
   });
 
-  // fails without the check for drawn dashes: flat ends show nothing here, and the line would appear
-  it("leaves dashes of no length alone where they draw nothing", async () => {
-    const dash = "0px 0.00104px";
-    const flat = await drawnWith(guarded.page, { html: svg(curve(FLAT)), dash });
-    expect(flat).toEqual([0]);
-    const round = await drawnWith(guarded.page, { html: svg(line()), dash });
-    expect(round).toEqual(["solid"]);
+  // fails without the check for faint dashes: a line that hardly shows appears in full
+  it("leaves flat dashes that cover little of the line alone", async () => {
+    const drawn = (cap: string, dash: string) =>
+      drawnWith(guarded.page, { html: svg(curve(cap)), dash });
+    expect(await drawn(FLAT, "0px 0.00104px")).toEqual([0]);
+    expect(await drawn(FLAT, "0.00002px 0.00102px")).toEqual([0.00002]);
+    expect(await drawn(FLAT, "0.0001px 0.00094px")).toEqual(["solid"]);
+    expect(await drawn("", "0px 0.00104px")).toEqual(["solid"]);
   });
 
   it("is off unless the session asks for it", async () => {
@@ -336,6 +337,41 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     expect(seen).toEqual({ fade: ["none", true], draws: true });
   });
 
+  // fails without the fix: the page's own pattern was never styled, so no transition starts
+  it("lets a transition start on the frame after a solid one", async () => {
+    const css = "path{transition:stroke-dasharray 900s}";
+    await drawnWith(guarded.page, { html: svg(line()), css, dash: "20px" });
+    const drawn = await guarded.page.evaluate(() => {
+      const w = window as unknown as { quiet: boolean; dash: string };
+      const path = document.querySelector("path") as SVGPathElement;
+      const read = () => getComputedStyle(path).strokeDasharray;
+      path.style.transition = "none";
+      w.dash = "0.0008px";
+      window.__hf?.seek?.(0);
+      const solid = read();
+      path.style.transition = "";
+      void read();
+      w.quiet = true;
+      w.dash = "20px";
+      window.__hf?.seek?.(0);
+      w.quiet = false;
+      return [solid, parseFloat(read()) < 1];
+    });
+    expect(drawn).toEqual(["none", true]);
+  });
+
+  // fails without the fix: the event goes to the window
+  it("leaves events for other targets alone", async () => {
+    const heard = await guarded.page.evaluate(() => {
+      const card = document.createElement("div");
+      let count = 0;
+      card.addEventListener("hf-seek", () => count++);
+      window.dispatchEvent.call(card, new Event("hf-seek"));
+      return count;
+    });
+    expect(heard).toBe(1);
+  });
+
   // fails without the fix: the copy counts too, so the same frame changes once a copy of it is kept
   it("does not count a copy an effect keeps in a canvas", async () => {
     const one = svg(line());
@@ -368,6 +404,12 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
       { html: svg(line(), "position:fixed;left:-1200px"), dash: "0.0008px" },
       0.0008,
     ],
+    ["a see-through line", { html: svg(line('stroke-opacity="0"')), dash: "0.0008px" }, 0.0008],
+    [
+      "a line of clear colour",
+      { html: svg(line("", "stroke:transparent")), dash: "0.0008px" },
+      0.0008,
+    ],
     ["a hidden line", { html: svg(line(), "visibility:hidden"), dash: "0.0008px" }, 0.0008],
     [
       "a shape that is not laid out",
@@ -391,6 +433,18 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     ["a dash set on a group", { html: svg(`<g stroke-dasharray="0.0008">${line()}</g>`) }],
     ["an attribute in short form", { html: svg(line('stroke-dasharray="8e-4"')) }],
     ["a dash set by a rule", { html: svg(line()), css: "path{stroke-dasharray:.0008px}" }],
+    [
+      "a variable set by a rule",
+      { html: svg(line()), css: "path{--d:.0008px;stroke-dasharray:var(--d)}" },
+    ],
+    [
+      "a rule for a group",
+      { html: svg(`<g class="g">${line()}</g>`), css: ".g{stroke-dasharray:.0008px}" },
+    ],
+    [
+      "a rule in a media query",
+      { html: svg(line()), css: "@media all{path{stroke-dasharray:.0008px}}" },
+    ],
     ["a stroke that does not scale", { html: SCALED_FIXED, dash: "0.0016px" }],
     ["a page scaled by 2", { html: SCALED, dash: "0.0008px" }],
   ];
