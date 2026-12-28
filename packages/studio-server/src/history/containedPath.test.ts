@@ -32,15 +32,15 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const rename: typeof real.rename = async (from, to) => {
-    if (holds("rename", to)) throw busy();
-    return real.rename(from, to);
+  const link: typeof real.link = async (from, to) => {
+    if (holds("link", to)) throw Object.assign(new Error("held"), { code: "EBUSY" });
+    return real.link(from, to);
   };
   const rm: typeof real.rm = async (path, options) => {
     if (holds("rm", path)) throw busy();
     return real.rm(path, options);
   };
-  return { ...real, rename, rm, default: { ...real, rename, rm } };
+  return { ...real, link, rm, default: { ...real, link, rm } };
 });
 
 const { removeWithin } = await import("./containedPath.js");
@@ -66,7 +66,7 @@ describe("a file set aside on Windows while another process briefly holds it", (
   const keepNothing = async () => {};
 
   it("goes back to its name once the hold clears", async () => {
-    held.once = (op, path) => op === "rename" && path === file;
+    held.once = (op, path) => op === "link" && path === file;
 
     await expect(removeWithin(folder, "clip.html", refuse, keepNothing)).rejects.toThrow("changed");
 
