@@ -8,7 +8,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { unchangedFile } from "@hyperframes/core/file-id";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { replaceFileAtomically, resolveWritePath } from "@hyperframes/core/atomic-file";
 import { relative, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
@@ -768,26 +768,31 @@ function readTreatmentPage(path: string) {
 }
 
 function saveTreatmentPage(
+  projectDir: string,
   path: string,
+  target: string,
   before: ReturnType<typeof readTreatmentPage>,
   html: string,
 ) {
-  replaceFileAtomically(path, html, undefined, undefined, {
-    beforeRename: () => {
-      const current = readTreatmentPage(path);
-      const named = lstatSync(path, { bigint: true });
-      if (
-        !named.isFile() ||
-        !unchangedFile(before.stat, current.stat) ||
-        !unchangedFile(before.stat, named) ||
-        before.stat.ctimeNs !== named.ctimeNs ||
-        !before.bytes.equals(current.bytes)
-      )
-        throw new Error(
-          "The composition changed while checking the treatment. Review the latest file and try again.",
-        );
-    },
-  });
+  function checkPage(): undefined {
+    const current = readTreatmentPage(target);
+    const named = lstatSync(target, { bigint: true });
+    if (
+      resolveWritePath(path) !== target ||
+      !named.isFile() ||
+      !unchangedFile(before.stat, current.stat) ||
+      !unchangedFile(before.stat, named) ||
+      before.stat.ctimeNs !== named.ctimeNs ||
+      !before.bytes.equals(current.bytes)
+    )
+      throw new Error(
+        "The composition changed while checking the treatment. Review the latest file and try again.",
+      );
+  }
+  checkPage();
+  return withCliWrites(projectDir, "media-treatment", () =>
+    replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
+  );
 }
 
 async function prepareMutation(args: MediaTreatmentCommandArgs) {
@@ -798,7 +803,14 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const apply = args.apply === true;
   const dryRun = args["dry-run"] === true;
   const selectorIndex = parseSelectorIndex(readOptionalString(args["selector-index"]));
-  const before = readTreatmentPage(filePath);
+  const target = resolveWritePath(filePath);
+  if (
+    !isPathInside(target, resolveWritePath(project.dir)) ||
+    !target.toLowerCase().endsWith(".html")
+  ) {
+    throw new CliUsageError("--file must resolve to an HTML file inside the project");
+  }
+  const before = readTreatmentPage(target);
   const result = applyMediaTreatmentToHtml(before.bytes.toString("utf8"), {
     selector,
     selectorIndex,
@@ -809,9 +821,7 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
   if (result.changed && !dryRun)
-    await withCliWrites(project.dir, "media-treatment", () =>
-      saveTreatmentPage(filePath, before, result.html),
-    );
+    await saveTreatmentPage(project.dir, filePath, target, before, result.html);
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"

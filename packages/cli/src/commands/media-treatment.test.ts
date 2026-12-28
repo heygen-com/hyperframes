@@ -1,8 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "citty";
 import * as lint from "@hyperframes/lint";
+import * as writes from "../utils/cliWrites.js";
 import { parseHTML } from "linkedom";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -979,13 +989,77 @@ describe("applyMediaTreatmentToHtml", () => {
     }
   });
 
-  it.each(["edit", "replacement", "deletion"])(
+  it.skipIf(process.platform === "win32").each(["stable", "redirected", "outside"])(
+    "applies to the original in-project page only when the link stays put (%s)",
+    async (state) => {
+      const root = mkdtempSync(join(tmpdir(), "hf-treatment-link-"));
+      const dir = join(root, "film");
+      mkdirSync(dir);
+      const file = join(dir, "index.html");
+      const page = join(dir, "real.html");
+      const other = join(root, "other.html");
+      writeFileSync(page, VIDEO);
+      writeFileSync(other, VIDEO);
+      symlinkSync(state === "outside" ? other : "real.html", file);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const check = lint.lintHyperframeHtml;
+      const checking = vi
+        .spyOn(lint, "lintHyperframeHtml")
+        .mockImplementationOnce(async (...args) => {
+          const result = await check(...args);
+          if (state === "redirected") {
+            rmSync(file);
+            symlinkSync(other, file);
+          }
+          return result;
+        });
+      try {
+        const run = runCommand(mediaTreatmentCommand, {
+          rawArgs: [
+            "--project",
+            dir,
+            "--selector",
+            "#hero",
+            "--grading",
+            '{"preset":"warm-daylight"}',
+            "--apply",
+            "--json",
+          ],
+        });
+        if (state === "stable") {
+          await run;
+          expect(readFileSync(page, "utf8")).toContain("data-color-grading=");
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+            file: "index.html",
+          });
+        } else {
+          await expect(run).rejects.toThrow();
+          expect(readFileSync(page, "utf8")).toBe(VIDEO);
+        }
+        expect(readlinkSync(file)).toBe(state === "stable" ? "real.html" : other);
+        expect(readFileSync(other, "utf8")).toBe(VIDEO);
+      } finally {
+        checking.mockRestore();
+        log.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["edit", "replacement", "deletion", "edit after history opens"])(
     "leaves a concurrent %s alone while checking a treatment",
     async (change) => {
       const dir = mkdtempSync(join(tmpdir(), "hf-treatment-edit-"));
       const file = join(dir, "index.html");
       const edited = VIDEO.replace("hero.mp4", "editor.mp4");
       writeFileSync(file, VIDEO);
+      const history = vi.spyOn(writes, "withCliWrites");
+      const late = change === "edit after history opens";
+      if (late)
+        history.mockImplementationOnce(async (_dir, _label, write) => {
+          writeFileSync(file, edited);
+          return write();
+        });
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
       const check = lint.lintHyperframeHtml;
       const checking = vi
@@ -1015,10 +1089,12 @@ describe("applyMediaTreatmentToHtml", () => {
           CliRuntimeError,
         );
         expect(checking).toHaveBeenCalled();
+        expect(history).toHaveBeenCalledTimes(late ? 1 : 0);
         expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({ ok: false });
         if (change === "deletion") expect(() => readFileSync(file)).toThrow(/ENOENT/);
-        else expect(readFileSync(file, "utf8")).toBe(change === "edit" ? edited : VIDEO);
+        else expect(readFileSync(file, "utf8")).toBe(late || change === "edit" ? edited : VIDEO);
       } finally {
+        history.mockRestore();
         checking.mockRestore();
         log.mockRestore();
         rmSync(dir, { recursive: true, force: true });
