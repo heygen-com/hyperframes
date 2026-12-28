@@ -26,6 +26,7 @@ import {
 } from "../utils/skillsManifest.js";
 import {
   EXTRA_GLOBAL_SKILL_DIRS,
+  type MirrorResult,
   mirrorGlobalSkills,
   snapshotSkills,
   skillInstallFolders,
@@ -190,47 +191,54 @@ const PLAIN_SKILL_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 const SOURCES = [{ name: "HyperFrames", url: "https://github.com/heygen-com/hyperframes" }];
 
 // The lock proves ownership, not which names this install was allowed to change.
-function mirrorToInstalledAgents(
+async function mirrorToInstalledAgents(
   selection: readonly string[],
   previous: ReadonlyMap<string, string>,
-): void {
+): Promise<void> {
   try {
     const owned = new Set(hyperframesSkillNames({ scope: "global" }));
     const skills = selection.filter((name) => owned.has(name));
     if (skills.length === 0) return;
-    const { mirrored, skipped } = mirrorGlobalSkills({
-      skills,
-      previous,
-      cleanupSkills: [...owned],
-    });
-    for (const entry of skipped) {
-      if (entry.reason === "local_copy") {
-        diag.warn(
-          c.warn(
-            `Kept the local copy of ${entry.skill} in ${entry.agent}. To use the installed version, back up this copy and copy the skill from the shared store.`,
-          ),
-        );
-      }
-    }
-    const unsafe = skipped.filter((entry) => entry.reason !== "local_copy");
-    const n = mirrored.length;
-    if (n > 0) {
-      // stderr (via diag): reachable from `skills update --json` (via installSkills)
-      // before the JSON envelope is written to stdout.
-      diag.notice(
-        c.dim(`Linked skills into ${n} other agent ${n === 1 ? "directory" : "directories"}.`),
+    const result = await mirrorGlobalSkills({ skills, previous, cleanupSkills: [...owned] });
+    reportMirror(result);
+  } catch {
+    // best-effort
+  }
+}
+
+function reportMirror({ mirrored, skipped }: MirrorResult) {
+  for (const entry of skipped) {
+    if (entry.reason === "busy") {
+      diag.warn(
+        c.warn(`Another install is updating skills in ${entry.agent}. Its copies were left alone.`),
       );
     }
-    if (unsafe.length > 0) {
-      const agents = [...new Set(unsafe.map((entry) => entry.agent))].join(", ");
+    if (entry.reason === "local_copy") {
       diag.warn(
         c.warn(
-          `Skipped unsafe skill mirror target${unsafe.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
+          `Kept the local copy of ${entry.skill} in ${entry.agent}. To use the installed version, back up this copy and copy the skill from the shared store.`,
         ),
       );
     }
-  } catch {
-    // best-effort
+  }
+  const unsafe = skipped.filter(
+    (entry) => entry.reason !== "local_copy" && entry.reason !== "busy",
+  );
+  const n = mirrored.length;
+  if (n > 0) {
+    // stderr (via diag): reachable from `skills update --json` (via installSkills)
+    // before the JSON envelope is written to stdout.
+    diag.notice(
+      c.dim(`Linked skills into ${n} other agent ${n === 1 ? "directory" : "directories"}.`),
+    );
+  }
+  if (unsafe.length > 0) {
+    const agents = [...new Set(unsafe.map((entry) => entry.agent))].join(", ");
+    diag.warn(
+      c.warn(
+        `Skipped unsafe skill mirror target${unsafe.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
+      ),
+    );
   }
 }
 
@@ -328,7 +336,8 @@ async function installSkills(
   if (!(await approvedToInstall(safeSelection, opts.confirm))) return "declined";
 
   const previous = snapshotSkills(globalInstallRoot().dir, safeSelection);
-  if (await addFromSources(safeSelection, opts)) mirrorToInstalledAgents(safeSelection, previous);
+  if (await addFromSources(safeSelection, opts))
+    await mirrorToInstalledAgents(safeSelection, previous);
   return "done";
 }
 
