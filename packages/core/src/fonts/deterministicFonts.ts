@@ -572,7 +572,6 @@ function fontDataUri(
 function existingFaceFamily(rule: AtRule): string | undefined {
   for (const node of rule.nodes ?? []) {
     if (node.type !== "decl" || node.prop.toLowerCase() !== "font-family") continue;
-    // The existing fallback skips an empty descriptor and requires a final semicolon.
     if (!node.source?.end) return;
     const { input, end } = node.source;
     if (!input.css.endsWith(";", end.offset)) return;
@@ -581,10 +580,21 @@ function existingFaceFamily(rule: AtRule): string | undefined {
   }
 }
 
-// A broken neighboring rule can make PostCSS reject the whole stylesheet.
-// Its tokenizer still distinguishes real rule boundaries from comments and strings.
+function* fontFaceStylesheets(css: string): Generator<postcss.Root> {
+  if (!FONT_FACE_RULE_RE.test(css) || !css.includes("}")) return;
+  const root = parseCssRoot(css);
+  if (root) {
+    yield root;
+    return;
+  }
+  // A malformed neighbor can invalidate the stylesheet. Recover complete rules separately.
+  for (const block of fontFaceBlocks(css)) {
+    const recovered = parseCssRoot(block);
+    if (recovered) yield recovered;
+  }
+}
+
 function* fontFaceBlocks(css: string): Generator<string> {
-  if (!FONT_FACE_RULE_RE.test(css)) return;
   const input = new postcss.Input(css, { map: false });
   const tokens = tokenize(input, { ignoreErrors: true });
   let start: number | undefined;
@@ -601,11 +611,12 @@ function extractExistingFontFaces(html: string): Set<string> {
   const families = new Set<string>();
   for (const style of readPage(html).querySelectorAll("style")) {
     const css = style.textContent ?? "";
-    for (const block of fontFaceBlocks(css)) {
-      const rule = parseCssRoot(block)?.first;
-      if (rule?.type !== "atrule" || rule.params) continue;
-      const family = existingFaceFamily(rule);
-      if (family) families.add(family);
+    for (const root of fontFaceStylesheets(css)) {
+      root.walkAtRules(/^font-face$/i, (rule) => {
+        if (rule.params) return;
+        const family = existingFaceFamily(rule);
+        if (family) families.add(family);
+      });
     }
   }
   return families;
