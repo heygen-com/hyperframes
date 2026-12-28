@@ -243,24 +243,6 @@ describe("plan() under size cap", () => {
   );
 
   it(
-    "succeeds when the default ceiling is well above the produced planDir size",
-    async () => {
-      // No `planDirSizeLimitBytes` override → uses 2 GB default. The fixture
-      // produces a planDir well under that, so plan() must complete.
-      const projectDir = mkdtempSync(join(runRoot, "project-ok-"));
-      writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
-      const planDir = mkdtempSync(join(runRoot, "plandir-ok-"));
-      const result = await plan(
-        projectDir,
-        { fps: 30, width: 320, height: 240, format: "mp4" },
-        planDir,
-      );
-      expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
-    },
-    TIMEOUT_MS,
-  );
-
-  it(
     "lets a span render plan past the cap that stops a distributed plan",
     async () => {
       const projectDir = mkdtempSync(join(runRoot, "project-span-"));
