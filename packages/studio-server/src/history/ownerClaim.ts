@@ -7,6 +7,7 @@ import {
   createStagingDirAsync,
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
+import { fileId } from "@hyperframes/core/file-id";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 
 type Published = {
@@ -104,7 +105,8 @@ async function installRecord(path: string, file: string, value: string) {
 }
 
 export function pidFileId(stat: BigIntStats) {
-  return stat.ino ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
+  const id = fileId(stat);
+  return id === null ? null : `${id}:${stat.birthtimeNs}`;
 }
 
 async function writeExclusivePid(path: string, file: string, start: string) {
@@ -122,7 +124,12 @@ async function publishPid(path: string, file: string, owner: Owner) {
   const pid = join(path, "pid");
   const { start } = owner;
   if (process.platform !== "win32" || !start) return publish(pid, file);
-  if ((await owner.pid(file)) !== null) return false;
+  try {
+    await fs.lstat(file);
+    return false;
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
   await installRecord(path, file + ".start", start);
   return publish(pid, file, () => writeExclusivePid(path, file, start));
 }
