@@ -2263,9 +2263,8 @@ globalThis.fetch = async (url, init) => {
   cleanup();
 });
 
-test("a local generator's private output folder is gone once the file is in the project", () => {
-  setup();
-  const privateTmp = join(tmp, "tmp");
+function resolveLocalVoice() {
+  const privateTmp = join(tmp, "private files");
   mkdirSync(privateTmp);
   // A stand-in for `hyperframes tts`: write a few bytes to the --output path it is given.
   const entry = join(tmp, "fake-cli.mjs");
@@ -2273,7 +2272,8 @@ test("a local generator's private output folder is gone once the file is in the 
     entry,
     'import { writeFileSync } from "node:fs";\n' +
       'const at = process.argv.indexOf("--output");\n' +
-      'writeFileSync(process.argv[at + 1], "RIFF-voice");\n',
+      'writeFileSync(process.argv[at + 1], "RIFF-voice");\n' +
+      'writeFileSync(process.env.HOME + "/generated-path", process.argv[at + 1]);\n',
   );
   const result = spawnResolve(
     [
@@ -2297,6 +2297,12 @@ test("a local generator's private output folder is gone once the file is in the 
       },
     },
   );
+  return { result, privateTmp };
+}
+
+test("a local generator's private output folder is gone once the file is in the project", () => {
+  setup();
+  const { result, privateTmp } = resolveLocalVoice();
   assert.equal(result.status, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(readFileSync(join(tmp, parsed.path), "utf8"), "RIFF-voice");
@@ -2304,6 +2310,22 @@ test("a local generator's private output folder is gone once the file is in the 
     readdirSync(privateTmp).filter((name) => name.startsWith("media-use-")),
     [],
   );
+  cleanup();
+});
+
+test("a refused reservation leaves the finished voice at the path in the JSON error", () => {
+  setup();
+  mkdirSync(join(tmp, ".media", ".lock"), { recursive: true });
+  const { result } = resolveLocalVoice();
+  assert.equal(result.status, 1);
+  const { ok, error } = JSON.parse(result.stdout);
+  assert.equal(ok, false);
+  assert.match(error, /is not a lock file/);
+  const out = readFileSync(join(tmp, "generated-path"), "utf8");
+  assert.equal(readFileSync(out, "utf8"), "RIFF-voice");
+  assert.deepEqual(readdirSync(dirname(out)), ["output.wav"]);
+  assert.ok(error.includes(out), error);
+  assert.deepEqual(readManifest(tmp), []);
   cleanup();
 });
 
@@ -2337,6 +2359,24 @@ function fakeGenerateCli(answer, exitCode = 0, { printed } = {}) {
   );
   return { entry, log };
 }
+
+test("a blocked record change leaves the generated voice at the path printed on stderr", () => {
+  setup();
+  mkdirSync(join(tmp, ".media", ".lock"), { recursive: true });
+  const { entry, log } = fakeGenerateCli({ ok: true, type: "voice" });
+  const result = spawnResolve(
+    ["--type", "voice", "--intent", "Hello there", "--provider", "heygen", "--project", tmp],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /is not a lock file/);
+  const { args } = JSON.parse(readFileSync(log, "utf8"));
+  const out = args.find((arg) => arg.startsWith("--out=")).slice(6);
+  assert.equal(readFileSync(out, "utf8"), "ID3 heygen bytes");
+  assert.ok(result.stderr.includes(out), result.stderr);
+  assert.equal(readManifest(tmp).length, 1);
+  cleanup();
+});
 
 test("a HeyGen voice in resolve is made by the CLI's media-use generate, run in the project", () => {
   setup();
