@@ -462,6 +462,7 @@ export interface CheckSection<T extends CheckFinding = CheckFinding> {
 }
 
 export interface CheckReport {
+  entryFile?: string;
   scope?: {
     range?: [number, number];
     components?: string[];
@@ -502,8 +503,12 @@ export interface CheckReport {
 }
 
 export interface CheckDependencies {
-  lintProject(projectDir: string, options?: ProjectLintOptions): Promise<ProjectLintResult>;
-  resolveMotionSpec(projectDir: string): MotionSpecResolution;
+  lintProject(
+    projectDir: string,
+    options?: ProjectLintOptions,
+    entryFile?: string,
+  ): Promise<ProjectLintResult>;
+  resolveMotionSpec(project: ProjectDir): MotionSpecResolution;
   runBrowserCheck(
     project: ProjectDir,
     options: CheckOptions,

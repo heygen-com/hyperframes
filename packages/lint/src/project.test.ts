@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { HyperframeLintFinding } from "./types.js";
+import * as reader from "./readableHtml.js";
 import { lintProject, unmountedNotice } from "./project.js";
 
 // Keep project lint tests independent of the host's ffprobe installation.
@@ -46,6 +47,29 @@ afterEach(() => {
     rmSync(d, { recursive: true, force: true });
   }
   dirs = [];
+});
+
+it("shares the root read across project checks and reads changed HTML on the next lint", async () => {
+  const html = validHtml();
+  const dir = makeProject(html);
+  const reads = vi.spyOn(reader, "parseLintHtml");
+  try {
+    await lintProject(dir);
+    expect(reads.mock.calls.filter(([source]) => source === html).length).toBeLessThanOrEqual(2);
+    expect(reads).toHaveBeenCalledWith(html);
+    const changed = html.replace("<div ", '<div style="mask-image: url(missing.png)" ');
+    writeFileSync(join(dir, "index.html"), changed);
+    const next = await lintProject(dir);
+    expect(reads).toHaveBeenCalledWith(changed);
+    expect(next.results[0]?.result.findings).toContainEqual(
+      expect.objectContaining({
+        code: "texture_mask_asset_not_found",
+        message: expect.stringContaining("missing.png"),
+      }),
+    );
+  } finally {
+    reads.mockRestore();
+  }
 });
 
 describe("missing_data_no_timeline", () => {
@@ -244,6 +268,40 @@ describe("missing_or_empty_sub_composition", () => {
   <script>window.__timelines = window.__timelines || {}; window.__timelines["main"] = gsap.timeline({ paused: true });</script>
 </body></html>`;
   }
+
+  it("names the duplicate template when the host is ambiguous", async () => {
+    const project = makeProject(htmlWithSubComp("compositions/scenes.html"), {
+      "scenes.html": `<template id="scene-title-template"><i>Helper</i></template>
+        <template id="scene-title-template"><i>Title</i></template>`,
+    });
+    const { results } = await lintProject(project);
+    expect(results[0]!.result.findings).toContainEqual(
+      expect.objectContaining({
+        code: "missing_or_empty_sub_composition",
+        message: expect.stringContaining("2 templates are named scene-title-template"),
+      }),
+    );
+  });
+
+  it.each([
+    'data-composition-id="credits"',
+    'data-composition-id=" credits "',
+    'data-composition-id="credits__hf1" data-hf-original-composition-id="credits"',
+  ])("checks a second host using an empty template in the same file: %s", async (attrs) => {
+    const src = "compositions/scenes.html";
+    const html = htmlWithSubComp(src).replace(
+      "</div>",
+      `</div><div data-composition-src="${src}" ${attrs}></div>`,
+    );
+    const project = makeProject(html, {
+      "scenes.html":
+        '<template id="scene-title-template"><div data-composition-id="scene-title">Intro</div></template><template id="credits-template"></template>',
+    });
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.some((f) => f.code === "missing_or_empty_sub_composition"),
+    ).toBe(true);
+  });
 
   function validSubCompHtml(): string {
     return `<!doctype html><html><body>
@@ -752,6 +810,26 @@ describe("local script files", () => {
       ).toHaveLength(count);
     },
   );
+
+  it.each([
+    '<template><div data-composition-id="intro">Intro</div></template><template id="outro"><div data-composition-id="credits"><i id="b2"></i></div></template>',
+    '<template><div data-composition-id="intro"><div data-composition-id="credits"></div></div><div data-composition-id=" credits "><i id="b2"></i></div></template>',
+  ])("checks duplicate ids in the matching outer scene: %s", async (scenes) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<i id="b2"></i><div data-composition-id=" credits " data-composition-src="compositions/scenes.html"></div>
+        <script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "scenes.html": scenes,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(results[0]!.result.findings.map((finding) => finding.code)).toContain(
+      "duplicate_script_id",
+    );
+  });
 
   const secondHost =
     '<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>';
@@ -2151,4 +2229,36 @@ describe("missing_timeline_registry with a script outside the project", () => {
 
     expect(await registryErrors(project)).toHaveLength(1);
   });
+});
+
+it("can traverse a selected page without changing single-file lint or counting its root twice", async () => {
+  const project = makeProject(validHtml(), {
+    "page.html": validHtml("page").replace(
+      "</div>",
+      '<div data-composition-id="part" data-composition-src="compositions/part.html"></div></div>',
+    ),
+    "part.html": validHtml("part"),
+    "draft.html": validHtml("draft"),
+  });
+  const page = join(project, "compositions/page.html");
+  expect((await lintProject(project, page)).results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+  ]);
+  const result = await lintProject(project, page, {}, { includeMounted: true });
+  expect(result.results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+    "compositions/part.html",
+  ]);
+  expect(result.unmountedCompositions).toEqual(["compositions/draft.html"]);
+  const scene = await lintProject(
+    project,
+    page,
+    { isSubComposition: true },
+    { includeMounted: true },
+  );
+  expect(scene.results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+    "compositions/part.html",
+  ]);
+  expect(scene.unmountedCompositions).toEqual([]);
 });

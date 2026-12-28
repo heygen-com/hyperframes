@@ -115,12 +115,12 @@ describe("renderSpan capture modes", () => {
       );
       return { totalFrames: 15 };
     }) as unknown as typeof planModule.plan);
-    const seenOptions: Array<{ frameRange?: unknown; signal?: AbortSignal } | undefined> = [];
+    const seenOptions: Array<renderChunkModule.RenderChunkOptions | undefined> = [];
     const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async (
       _planDir: string,
       _index: number,
       _out: string,
-      options?: { frameRange?: unknown; signal?: AbortSignal },
+      options?: renderChunkModule.RenderChunkOptions,
     ) => {
       seenOptions.push(options);
       return { captureMode: "beginframe", launchCaptureMode: "beginframe" };
@@ -136,6 +136,8 @@ describe("renderSpan capture modes", () => {
       );
       expect(seenOptions).toHaveLength(1);
       expect(seenOptions[0]?.signal).toBe(cancel.signal);
+      // A span is an ordinary render of a chunk's part, not one already split for being slow.
+      expect(seenOptions[0]?.largeRasterTiles).toBeUndefined();
     } finally {
       planned.mockRestore();
       rendered.mockRestore();

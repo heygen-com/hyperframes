@@ -1,7 +1,15 @@
 // @vitest-environment node
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -66,6 +74,25 @@ describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for 
     await expectTaken(lockHeldBy(OTHER, `${START} answers`).home);
     expect(life.answers).toHaveBeenCalledWith(OTHER, START);
   });
+
+  it.each([true, false])(
+    "checks the file behind a Windows start before the timestamp refresh (same: %s)",
+    async (same) => {
+      windowsWhere(false);
+      const { home, file } = lockHeldBy(OTHER);
+      const info = statSync(file, { bigint: true });
+      const id = `${info.dev}:${same ? info.ino : info.ino + 1n}:${info.birthtimeNs}`;
+      writeFileSync(file + ".start", `${OTHER} created\n${START} answers\n${id}`);
+      utimesSync(file, 2_000_000_000, 2_000_000_000);
+      if (same) {
+        await expectTaken(home);
+        expect(life.answers).toHaveBeenCalledWith(OTHER, START);
+      } else {
+        await expectHeld(home);
+        expect(life.answers).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("keeps a lock whose owner answers, and names its url", async () => {
     windowsWhere(true);

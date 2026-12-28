@@ -256,9 +256,17 @@ export interface RenderChunkOptions {
    */
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
+  /**
+   * `true`: a `frameRange` part draws in large raster tiles, a whole chunk only when retried after a
+   * stalled capture (needs more than one worker and a new frame). Faster filters, slight edge shifts.
+   */
+  largeRasterTiles?: boolean;
   signal?: AbortSignal;
   logger?: ProducerLogger;
 }
+
+/** Why a chunk was drawn in large raster tiles. */
+export type LargeRasterTilesReason = "split" | "stall_retry";
 
 export function interleavesCapture(overlapping: boolean, options?: RenderChunkOptions): boolean {
   return overlapping && options?.interleaveCapture === true;
@@ -285,6 +293,7 @@ export function resolveChunkCaptureWorkers(
 export function chunkCaptureObservationData(
   chunkIndex: number,
   job: { totalFrames?: number; framesRendered?: number },
+  largeRasterTiles?: () => LargeRasterTilesReason | undefined,
 ): RenderObservationData {
   return {
     chunkIndex,
@@ -293,6 +302,9 @@ export function chunkCaptureObservationData(
     },
     get framesCompleted() {
       return job.framesRendered ?? 0;
+    },
+    get largeRasterTiles() {
+      return largeRasterTiles?.() ?? null;
     },
   };
 }
@@ -926,6 +938,14 @@ export async function renderChunk(
       setupPassedEarlier = true;
     };
     captureOptions.visibilityChunkIndex = chunkIndex;
+    const mayUseLargeTiles = options?.largeRasterTiles === true;
+    let largeTiles: LargeRasterTilesReason | undefined;
+    const useLargeTiles = (reason: LargeRasterTilesReason) => {
+      largeTiles ??= reason;
+      captureOptions.largeRasterTiles = true;
+      return { largeRasterTiles: true };
+    };
+    if (mayUseLargeTiles && options?.frameRange) useLargeTiles("split");
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
     // Resolve worker count up-front. Sequential capture reuses the initialized
@@ -1289,7 +1309,7 @@ export async function renderChunk(
           fileServer,
           buildCaptureOptions: () => captureOptions,
           createVideoFrameInjector: createChunkVideoFrameInjector,
-          observation: chunkCaptureObservationData(chunkIndex, job),
+          observation: chunkCaptureObservationData(chunkIndex, job, () => largeTiles),
           pipelineStartMs: start,
         });
         blendWarnings.push(...layered.warnings);
@@ -1345,7 +1365,7 @@ export async function renderChunk(
           await observeRenderStage(
             new RenderObservabilityRecorder({ pipelineStartMs: start, log }),
             "capture_chunk",
-            chunkCaptureObservationData(chunkIndex, job),
+            chunkCaptureObservationData(chunkIndex, job, () => largeTiles),
             (openAttempt) =>
               runCaptureStage({
                 fileServer,
@@ -1373,6 +1393,9 @@ export async function renderChunk(
                 },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
                 openAttempt,
+                ...(mayUseLargeTiles && {
+                  captureOptionsAfterStall: () => useLargeTiles("stall_retry"),
+                }),
                 verifyFirstSession:
                   forceScreenshot || !verifyInWorker ? undefined : verifyFirstWorker,
                 prepareSession: forceScreenshot || !verifyInWorker ? rememberSetup : measureShare,

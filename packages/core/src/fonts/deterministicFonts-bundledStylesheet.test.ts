@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,8 +38,8 @@ it("supplements bundled fonts with real italics even when the page imports only 
         unicode-range: U+0000-00FF;
       }`);
     }
-    if (url === italicUrl) return new Response("REAL_ITALIC_FONT");
-    if (url === normalUrl) return new Response("NORMAL_FONT");
+    if (url === italicUrl) return new Response(woff2Fixture("REAL_ITALIC_FONT"));
+    if (url === normalUrl) return new Response(woff2Fixture("NORMAL_FONT"));
     return new Response("", { status: 404 });
   });
 
@@ -50,5 +51,5 @@ it("supplements bundled fonts with real italics even when the page imports only 
   const italicFace = result.match(/@font-face\s*\{[^}]*font-style: italic[^}]*\}/)?.[0];
   expect(italicFace).toBeDefined();
   expect(italicFace).toContain('font-family: "EB Garamond"');
-  expect(italicFace).toContain(Buffer.from("REAL_ITALIC_FONT").toString("base64"));
+  expect(italicFace).toContain(Buffer.from(woff2Fixture("REAL_ITALIC_FONT")).toString("base64"));
 });

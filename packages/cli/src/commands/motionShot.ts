@@ -12,10 +12,12 @@ import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { projectCompositionFiles } from "../utils/mountedCompositions.js";
+import { sameFile } from "../utils/sameFile.js";
 import { makeOutputFolder } from "../utils/outputFolder.js";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
@@ -45,29 +47,39 @@ export interface ShotRequest {
   selector: string;
 }
 
-function pathsReferToSameFile(firstPath: string, secondPath: string): boolean {
-  const first = resolve(firstPath);
-  const second = resolve(secondPath);
-  if (first === second) return true;
-  try {
-    const firstStat = statSync(first, { bigint: true });
-    const secondStat = statSync(second, { bigint: true });
-    return firstStat.dev === secondStat.dev && firstStat.ino === secondStat.ino;
-  } catch {
-    return false;
+function checkShotName(outPath: string): void {
+  if (/\.html?[. ]*$/i.test(outPath)) {
+    throw new Error(
+      `--shot output must not overwrite the composition source or use an HTML filename: ${outPath}. Choose a separate .png path.`,
+    );
   }
 }
 
-export function ensureShotOutputDir(outPath: string, sourcePath?: string): void {
-  if (sourcePath && pathsReferToSameFile(outPath, sourcePath)) {
-    throw new Error(
-      `--shot output must not overwrite the composition source: ${sourcePath}. Choose a separate .png path.`,
+export function ensureShotOutputDir(
+  outPath: string,
+  sourcePath?: string,
+  projectDir?: string,
+): void {
+  checkShotName(outPath);
+  if (sourcePath) {
+    const root = projectDir ?? dirname(sourcePath);
+    const sources = existsSync(outPath)
+      ? projectCompositionFiles(root, relative(root, sourcePath)).map((file) => resolve(root, file))
+      : [];
+    const conflict = (sources.length ? sources : [sourcePath]).find((file) =>
+      sameFile(outPath, file, false),
     );
+    if (conflict) {
+      throw new Error(
+        `--shot output must not overwrite the composition source: ${conflict}. Choose a separate .png path.`,
+      );
+    }
   }
   makeOutputFolder(dirname(outPath));
 }
 
-function saveShot(outPath: string, png: Uint8Array): void {
+export function saveShot(outPath: string, png: Uint8Array): void {
+  checkShotName(outPath);
   replaceFileAtomically(outPath, png);
   rememberSavedFile(outPath);
 }
@@ -795,7 +807,7 @@ export async function captureMotionPathShot(
   outPath: string,
   opts: ShotOptions = {},
 ): Promise<string> {
-  ensureShotOutputDir(outPath, resolve(projectDir, opts.entryFile ?? "index.html"));
+  ensureShotOutputDir(outPath, resolve(projectDir, opts.entryFile ?? "index.html"), projectDir);
   let requests = requestsIn;
   const samples = Math.max(1, Math.min(60, opts.samples ?? 9));
   const layout = opts.layout ?? "path";

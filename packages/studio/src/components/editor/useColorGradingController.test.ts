@@ -130,24 +130,14 @@ function renderHook(
   };
 }
 
-type PreviewWindow = Window & {
-  __hf?: {
-    colorGrading?: {
-      renderPreviews?: ReturnType<typeof vi.fn>;
-      startPreviewPlayback?: ReturnType<typeof vi.fn>;
-    };
-  };
-  __player?: { play: ReturnType<typeof vi.fn> };
-};
-
 function createPreviewFrame() {
   const iframe = document.body.appendChild(document.createElement("iframe"));
-  const contentWindow = iframe.contentWindow as PreviewWindow | null;
+  const contentWindow = iframe.contentWindow;
   if (!contentWindow) throw new Error("expected iframe contentWindow");
   return { contentWindow, iframe };
 }
 
-function installPreviewRenderer(contentWindow: PreviewWindow) {
+function installPreviewRenderer(contentWindow: Window) {
   const renderPreviews = vi
     .fn()
     .mockImplementation(async (_target: unknown, candidates: Array<{ id: string }>) => ({
@@ -158,7 +148,7 @@ function installPreviewRenderer(contentWindow: PreviewWindow) {
         dataUrl: `data:image/png;base64,${id}`,
       })),
     }));
-  contentWindow.__hf = { colorGrading: { renderPreviews } };
+  Object.assign(contentWindow, { __hf: { colorGrading: { renderPreviews } } });
   return renderPreviews;
 }
 
@@ -241,7 +231,7 @@ describe("useColorGradingController", () => {
       height: 90,
       images: [{ id: "bright-pop", dataUrl: "data:image/png;base64,bright" }],
     });
-    contentWindow.__hf = { colorGrading: { renderPreviews } };
+    Object.assign(contentWindow, { __hf: { colorGrading: { renderPreviews } } });
     const { root, getState } = renderHook(vi.fn(), makeElement(), { current: iframe });
 
     act(() => getState().requestPresetPreviews());
@@ -428,8 +418,11 @@ describe("useColorGradingController", () => {
       images: [{ id: "bright-pop", dataUrl: "data:image/png;base64,animated" }],
     });
     const startPreviewPlayback = vi.fn(() => stopPlayback);
-    contentWindow.__hf = { colorGrading: { renderPreviews, startPreviewPlayback } };
-    contentWindow.__player = { play: vi.fn() };
+    const play = vi.fn();
+    Object.assign(contentWindow, {
+      __hf: { colorGrading: { renderPreviews, startPreviewPlayback } },
+      __player: { play },
+    });
     const { root, getState } = renderHook(vi.fn(), makeElement(), { current: iframe });
 
     act(() =>
@@ -447,7 +440,7 @@ describe("useColorGradingController", () => {
       [{ id: "bright-pop", grading: expect.objectContaining({ preset: "bright-pop" }) }],
       { maxDimension: 160, useMediaTime: true },
     );
-    expect(contentWindow.__player.play).not.toHaveBeenCalled();
+    expect(play).not.toHaveBeenCalled();
     expect(getState().presetPreviews.images["bright-pop"]).toBe("data:image/png;base64,animated");
 
     act(() => getState().previewColorGrading(null));
@@ -575,6 +568,70 @@ describe("useColorGradingController", () => {
     expect(getState().runtimeStatus.state).not.toBe("unavailable");
     act(() => root.unmount());
     vi.useRealTimers();
+  });
+
+  it("restores a save confirmed while a newer grade was queued if that grade fails", async () => {
+    vi.useFakeTimers();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const save = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { root, getState, rerenderWithElement } = renderHook(save);
+    try {
+      act(() => getState().commitColorGrading(brightPopGrading()));
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      act(() => getState().commitColorGrading(cleanStudioGrading()));
+      expect(save).toHaveBeenCalledTimes(1);
+      const [key, value, settled] = save.mock.calls[0];
+      await act(async () => {
+        settled(true);
+        first.resolve();
+      });
+      const refreshed = makeElement({ dataAttributes: { [key]: value } });
+      rerenderWithElement(refreshed);
+      expect(getState().grading.preset).toBe("clean-studio");
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(save).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        save.mock.calls[1][2](false);
+        second.resolve();
+      });
+      rerenderWithElement(refreshed);
+      expect(getState().grading.preset).toBe("bright-pop");
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not replace a newer confirmed grade with a late success", () => {
+    vi.useFakeTimers();
+    const save = vi.fn();
+    const { root, getState } = renderHook(save);
+    function write(grade: ReturnType<typeof brightPopGrading>) {
+      act(() => getState().commitColorGrading(grade));
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+    }
+    try {
+      write(brightPopGrading());
+      write(cleanStudioGrading());
+      act(() => {
+        save.mock.calls[1][2](true);
+        save.mock.calls[0][2](true);
+      });
+      write(brightPopGrading());
+      act(() => save.mock.calls[2][2](false));
+      expect(getState().grading.preset).toBe("clean-studio");
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
   });
 
   it("a stale in-flight persist for edit A does not clobber edit B's state — SAME element, no selection change", async () => {
@@ -850,9 +907,9 @@ describe("useColorGradingController after the preview iframe is replaced", () =>
 
     act(() => getState().commitColorGrading(brighter));
     act(() => vi.advanceTimersByTime(400));
-    rerenderWithElement(
-      makeElement({ dataAttributes: { "color-grading": onSetAttributeQuiet.mock.calls[0]![1] } }),
-    );
+    const saved = onSetAttributeQuiet.mock.calls[0][1];
+    if (!saved) throw new Error("expected the saved grading");
+    rerenderWithElement(makeElement({ dataAttributes: { "color-grading": saved } }));
     expect(getState().grading.adjust.exposure).toBe(1.5);
 
     rerenderWithElement(
@@ -880,9 +937,9 @@ describe("useColorGradingController after the preview iframe is replaced", () =>
     if (!brighter) throw new Error("expected a grading");
     act(() => getState().commitColorGrading(brighter));
     act(() => vi.advanceTimersByTime(400));
-    rerenderWithElement(
-      makeElement({ dataAttributes: { "color-grading": onSetAttributeQuiet.mock.calls[0]![1] } }),
-    );
+    const saved = onSetAttributeQuiet.mock.calls[0][1];
+    if (!saved) throw new Error("expected the saved grading");
+    rerenderWithElement(makeElement({ dataAttributes: { "color-grading": saved } }));
     const postMessage = vi.spyOn(contentWindow, "postMessage");
     // An undo wrote the file back to 0.1; the reloaded preview is ready before the timeline says so.
     const ready = { source: "hf-preview", type: "ready", ...runtimeProtocolMetadata(30) };

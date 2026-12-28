@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, type Dirent } from "node:fs";
 import { readJsonFileText } from "./jsonFlag.js";
 import { basename, dirname, join } from "node:path";
+import { sameFile } from "./sameFile.js";
 
 /**
  * Declarative motion-verification spec (issue #1437). A sidecar JSON file
@@ -11,7 +12,8 @@ export type MotionAssertion =
   | { kind: "appearsBy"; selector: string; bySec: number }
   | { kind: "before"; a: string; b: string }
   | { kind: "staysInFrame"; selector: string }
-  | { kind: "keepsMoving"; withinSelector?: string; maxStaticSec?: number };
+  | { kind: "keepsMoving"; withinSelector?: string; maxStaticSec?: number }
+  | { kind: "visibleDuring"; selector: string; fromSec: number; toSec: number };
 
 export interface MotionSpec {
   version?: number;
@@ -65,6 +67,22 @@ const VALIDATORS: Record<string, Validator> = {
     if (isPositive(raw.maxStaticSec)) assertion.maxStaticSec = raw.maxStaticSec;
     return assertion;
   },
+  visibleDuring: (raw, at) => {
+    if (!isSelector(raw.selector))
+      return `${at} (visibleDuring): "selector" must be a non-empty string`;
+    if (typeof raw.fromSec !== "number" || !Number.isFinite(raw.fromSec) || raw.fromSec < 0)
+      return `${at} (visibleDuring): "fromSec" must be a number >= 0`;
+    if (typeof raw.toSec !== "number" || !Number.isFinite(raw.toSec) || raw.toSec < 0)
+      return `${at} (visibleDuring): "toSec" must be a number >= 0`;
+    if (raw.toSec <= raw.fromSec)
+      return `${at} (visibleDuring): "toSec" must be greater than "fromSec"`;
+    return {
+      kind: "visibleDuring",
+      selector: raw.selector,
+      fromSec: raw.fromSec,
+      toSec: raw.toSec,
+    };
+  },
 };
 
 function validateAssertion(raw: unknown, index: number): MotionAssertion | string {
@@ -106,17 +124,29 @@ export function parseMotionSpec(raw: unknown): MotionSpecParse {
   return { ok: true, spec };
 }
 
+function isMotionSpecName(name: string): boolean {
+  return name.endsWith(".motion.json");
+}
+
+export function motionSpecForEntry(entryFile: string): string {
+  return entryFile.replace(/\.html?$/i, ".motion.json");
+}
+
 /**
- * Locate a `*.motion.json` sidecar in the project dir. When several exist,
+ * A selected file uses only its own sidecar. For a directory with several sidecars,
  * prefer the one whose basename matches a composition html file; otherwise
  * take the first alphabetically. Throws when multiple sidecars each match a
  * different composition — the bundler and this resolver would diverge silently.
  * Returns null when none is present.
  */
-export function findMotionSpec(projectDir: string): string | null {
+export function findMotionSpec(projectDir: string, entryFile?: string): string | null {
+  if (entryFile) {
+    const sidecar = join(projectDir, motionSpecForEntry(entryFile));
+    return existsSync(sidecar) ? sidecar : null;
+  }
   if (!existsSync(projectDir)) return null;
   const entries = readdirSync(projectDir);
-  const sidecars = entries.filter((name) => name.endsWith(".motion.json")).sort();
+  const sidecars = entries.filter(isMotionSpecName).sort();
   if (!sidecars[0]) return null;
   if (sidecars.length === 1) return join(projectDir, sidecars[0]);
   const htmlBases = new Set(
@@ -141,8 +171,10 @@ export function readMotionSpec(path: string): MotionSpecParse {
   return parseMotionSpec(raw);
 }
 
-/** Sidecars below the project root; findMotionSpec reads only the entry composition's. */
-export function findNestedMotionSpecs(projectDir: string): string[] {
+export function findIgnoredMotionSpecs(
+  projectDir: string,
+  { selected, includeRoot = false }: { selected?: string; includeRoot?: boolean } = {},
+): string[] {
   if (!existsSync(projectDir)) return [];
   const found: string[] = [];
   const pending = [projectDir];
@@ -150,9 +182,20 @@ export function findNestedMotionSpecs(projectDir: string): string[] {
     const dir = pending.pop()!;
     const entries = readDirEntries(dir);
     if (!entries || (dir !== projectDir && hasIndexHtml(entries))) continue;
-    collectMotionSpecs(dir, entries, pending, found);
+    collectMotionSpecs(dir, entries, pending, found, dir === projectDir && includeRoot);
   }
-  return found.filter((path) => dirname(path) !== projectDir).sort();
+  return found
+    .filter(
+      (path) => (includeRoot || dirname(path) !== projectDir) && !isSelectedSpec(path, selected),
+    )
+    .sort();
+}
+
+function isSelectedSpec(path: string, selected?: string): boolean {
+  if (!selected) return false;
+  if (path === selected) return true;
+  const fold = (file: string) => file.normalize("NFC").toLowerCase();
+  return fold(path) === fold(selected) && sameFile(path, selected, false);
 }
 
 function readDirEntries(dir: string): Dirent[] | null {
@@ -172,11 +215,15 @@ function collectMotionSpecs(
   entries: Dirent[],
   pending: string[],
   found: string[],
+  includeLinks: boolean,
 ): void {
   for (const entry of entries) {
     if (entry.isDirectory() && isSearchableDir(entry.name)) {
       pending.push(join(dir, entry.name));
-    } else if (entry.isFile() && entry.name.endsWith(".motion.json")) {
+    } else if (
+      isMotionSpecName(entry.name) &&
+      (entry.isFile() || (includeLinks && entry.isSymbolicLink()))
+    ) {
       found.push(join(dir, entry.name));
     }
   }

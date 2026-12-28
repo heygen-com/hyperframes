@@ -212,7 +212,7 @@ export default defineCommand({
     output: {
       type: "string",
       alias: "o",
-      description: "Output path (default: renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>)",
+      description: "Output path (default: renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>_<id>.<ext>)",
     },
     fps: {
       type: "string",
@@ -246,7 +246,8 @@ export default defineCommand({
         "Output format: mp4, webm, mov, gif, png-sequence, hls " +
         "(MOV/WebM render with transparency; png-sequence writes RGBA frames " +
         "to a directory for AE/Nuke/Fusion ingest; gif is best at 15fps for PRs/docs; " +
-        "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding)",
+        "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding). " +
+        "PNG sequences and HLS replace files with their exact output names, including personal files such as frame_000001.png.",
       default: "mp4",
     },
     "gif-loop": {
@@ -537,7 +538,7 @@ export default defineCommand({
   async run({ args }) {
     const now = launcherStartTime() ?? new Date();
     const plan = createRenderPlan(args, now);
-    if (args.background) return renderInBackground(plan, now);
+    if (args.background) return renderInBackground(plan, now, Boolean(args.output));
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -599,13 +600,26 @@ async function backgroundRenderResult(plan: RenderPlan) {
   }
 }
 
-async function renderInBackground(plan: RenderPlan, now: Date): Promise<void> {
+function backgroundArgv(plan: RenderPlan, explicitOutput: boolean) {
+  const argv = process.argv.slice(1);
+  if (!explicitOutput) {
+    const end = argv.indexOf("--");
+    const output = plan.batchPath ? plan.batchOutputTemplate : plan.outputPath;
+    argv.splice(end < 0 ? argv.length : end, 0, "--output", output);
+  }
+  return [...process.execArgv, ...argv];
+}
+
+async function renderInBackground(
+  plan: RenderPlan,
+  now: Date,
+  explicitOutput: boolean,
+): Promise<void> {
   const { json, line } = await backgroundRenderResult(plan);
   const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
   try {
-    // execArgv carries the TypeScript loader when the CLI runs from source.
     const { pid, logPath, finished } = await startBackgroundRender(
-      [...process.execArgv, ...process.argv.slice(1)],
+      backgroundArgv(plan, explicitOutput),
       plan.project.dir,
       now,
     );

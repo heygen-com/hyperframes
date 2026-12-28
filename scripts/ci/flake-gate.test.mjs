@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   addsRetry,
   burnerCount,
+  collectedInPackage,
   command,
   RERUN_BUDGET_MS,
   rerun,
@@ -48,6 +50,32 @@ test("picks the runner from the import and bounds runs by file count", () => {
   assert.equal(runsFor(3), 10);
   assert.equal(runsFor(20), 3);
   assert.equal(runsFor(100), 2);
+});
+
+test("failed Vitest discovery rejects empty and partial listings", (t) => {
+  const files = ["src/a.test.ts", "src/b.test.ts"];
+  const spawn = t.mock.method(childProcess, "spawnSync", () => assert.fail("unexpected command"));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const list = (result) => {
+    spawn.mock.mockImplementationOnce(() => result);
+    return collectedInPackage("packages/core", files);
+  };
+
+  const partial = "src/a.test.ts\n";
+  assert.deepEqual(list({ status: 0, stdout: "" }), new Set());
+  assert.deepEqual(list({ status: 0, stdout: partial }), new Set(["src/a.test.ts"]));
+  for (const stdout of ["", partial]) {
+    assert.throws(
+      () => list({ status: 17, stdout, stderr: "invalid Vitest config" }),
+      /packages\/core \(exit 17\)\ninvalid Vitest config/,
+    );
+  }
+  assert.throws(() => list({ status: null, signal: "SIGTERM", stdout: partial }), /SIGTERM/);
+  assert.throws(() => list({ status: null, error: new Error("spawn bun ENOENT") }), /ENOENT/);
 });
 
 test("scopes workspace needs by changed packages with conservative fallback for unknown packages", () => {

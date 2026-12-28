@@ -1,3 +1,5 @@
+import { shownExtension } from "../utils/withoutFileNames.js";
+
 /** The PerformanceResourceTiming fields a late image's record is built from, read in the page. */
 export interface RawResourceTiming {
   startTime: number;
@@ -52,11 +54,10 @@ export function describeLateImage(
   const url = URL.canParse(src) ? new URL(src) : undefined;
   const segments = url?.pathname.split("/").filter(Boolean) ?? [];
   const name = segments.at(-1) ?? "";
-  const dot = name.lastIndexOf(".");
   return {
     from: url?.origin === pageOrigin ? "page-server" : "other-origin",
     pathDepth: segments.length,
-    extension: dot > 0 ? name.slice(dot + 1).toLowerCase() : "",
+    extension: shownExtension(name),
     timing: raw ? splitTiming(raw) : "no-entry",
   };
 }

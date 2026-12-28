@@ -1519,6 +1519,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   /** Mutated in place: failed attempts' modes too, since their frames are kept. */
   observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
+  captureOptionsAfterStall?: () => Partial<CaptureOptions>;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
@@ -1527,6 +1528,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
+  let captureOptions = options.captureOptions;
   let missingRanges: FrameRange[] | null = null;
   let startWith: FrameRange | undefined;
   let attempt = 0;
@@ -1593,7 +1595,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             options.serverUrl,
             attemptWorkDir,
             tasks,
-            options.captureOptions,
+            captureOptions,
             options.createBeforeCaptureHook,
             attemptSignal,
             (progress) => {
@@ -1829,6 +1831,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         throw error;
       }
 
+      if (failure.kind === "protocol_timeout")
+        captureOptions = { ...captureOptions, ...options.captureOptionsAfterStall?.() };
       const nextWorkers = getNextRetryWorkerCount(currentWorkers);
       options.log.warn("[Render] Parallel capture timed out; retrying missing frames.", {
         fromWorkers: currentWorkers,
@@ -3568,7 +3572,7 @@ async function executeRenderPipeline(input: {
   });
   const artifactTransaction = new ArtifactTransaction(
     outputPath,
-    isPngSequence || isHls ? "directory" : "file",
+    isPngSequence || isHls ? outputFormat : "file",
     undefined,
     input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,

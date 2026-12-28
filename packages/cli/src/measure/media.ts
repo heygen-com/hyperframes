@@ -250,6 +250,7 @@ function startsWithMp4Header(path: string): boolean {
 // fallow-ignore-next-line complexity
 export function probeVideo(path: string, { guarded = false } = {}): VideoInfo {
   if (guarded) path = resolve(path);
+  if (path.startsWith("file:")) path = `./${path}`;
   if (!existsSync(path)) throw new Fix(`no file at ${path}`, missingFileFix(path));
   const bin = ffprobeBin();
   const formats = mediaInputArgs(bin, path, { playlists: guarded });

@@ -1731,6 +1731,8 @@ export async function createCaptureSession(
       captureMode: preMode,
       requiresWebGpu,
       injectsVideoFrames: options.injectsVideoFrames,
+      deviceScaleFactor: options.deviceScaleFactor,
+      largeRasterTiles: options.largeRasterTiles,
     },
     gpuConfig,
   );
@@ -3828,6 +3830,12 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     if (!isPlayPauseAbort(message))
       console.error(terminalText(boundedPageText(pageText(session.config, text))));
 
+    appendBrowserDiagnostic(session, text);
+  });
+
+  page.on("error", (err) => {
+    const text = `[Browser:CRASH] ${err.message}`;
+    console.error(terminalText(boundedPageText(pageText(session.config, text))));
     appendBrowserDiagnostic(session, text);
   });
 

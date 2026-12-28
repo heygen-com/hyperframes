@@ -117,6 +117,52 @@ describe("PropertyPanelColorSecondary", () => {
     act(() => root.unmount());
   });
 
+  it.each([
+    { label: "Hue", clientX: 1, shown: 3.6, refused: true },
+    { label: "Saturation min", clientX: 100, shown: 99, refused: true },
+    { label: "Saturation min", clientX: 100, shown: 99, refused: false },
+  ])(
+    "shows the saved $label after release with refusal $refused",
+    ({ label, clientX, shown, refused }) => {
+      const saved = normalizedSecondaries(1);
+      const { host, root, onCommit } = renderSecondary({ secondaries: saved });
+      const track = host.querySelector<HTMLElement>(`[role="slider"][aria-label="${label}"]`)!;
+      const initial = track.getAttribute("aria-valuenow");
+      Object.defineProperty(track, "getBoundingClientRect", {
+        value: () => ({ left: 0, width: 100 }),
+      });
+      const point = (type: string) =>
+        act(() => {
+          track.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+        });
+      const show = (secondaries: typeof saved) =>
+        act(() =>
+          root.render(
+            <PropertyPanelColorSecondary
+              secondaries={secondaries}
+              captureFrame={vi.fn()}
+              onCommit={onCommit}
+            />,
+          ),
+        );
+      point("pointerdown");
+      const preview = onCommit.mock.calls[0][0];
+      const key = preview[0].key;
+      expect(label === "Hue" ? key.hue.center : key.saturation.min * 100).toBeCloseTo(shown);
+      show(preview);
+      if (refused) show(saved);
+      point("pointerup");
+      expect(track.getAttribute("aria-valuenow")).toBe(refused ? initial : String(shown));
+      expect(onCommit).toHaveBeenCalledOnce();
+      if (refused) {
+        point("pointerdown");
+        point("pointerup");
+        expect(onCommit).toHaveBeenCalledTimes(2);
+      }
+      act(() => root.unmount());
+    },
+  );
+
   it("preserves legal fractional hue centers at the wrap boundary", () => {
     const grading = normalizeHfColorGrading({
       secondaries: [

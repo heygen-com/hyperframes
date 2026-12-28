@@ -1604,6 +1604,7 @@ did, in one command and one browser session.
 
 ```bash
 npx hyperframes check [dir]
+npx hyperframes check index.9x16.html --snapshots  # Check another page in the same project
 npx hyperframes check [dir] --json         # {ok, browserSkipped, scope, lint, runtime, layout, motion, contrast, craft, audio, hdr, snapshots}
 npx hyperframes check [dir] --snapshots
 npx hyperframes check [dir] --at 1.5,4,7.25
@@ -1891,12 +1892,15 @@ edge, on any aspect ratio. Mark text that may sit outside them with
 
 Layout sampling cannot catch a render-≠-preview bug: an entrance the seek lands
 past, a broken stagger order, an element that drifts off-frame mid-tween, a shot
-that freezes. Motion assertions can. Drop a `*.motion.json` sidecar next to the
-entry composition (`index.html`) and `check` evaluates it automatically — no flag,
-no changes to your HTML. A sidecar next to a sub-composition is not evaluated
-yet: `check` reports it as an ignored warning, so move those assertions into
-`index.motion.json` with root-timeline selectors and times. Without a sidecar,
-nothing changes.
+that freezes. Motion assertions can. When you check an HTML file, only
+the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
+uses `index.9x16.motion.json` and `check compositions/scene.html` uses
+`compositions/scene.motion.json`. If the matching file is missing, no motion
+assertions run. If the project root contains other motion files, `check` warns
+about each one it skipped and names the file the selected page expects.
+
+Checking a folder still looks for a motion file at the project root. To run a
+nested scene’s assertions, check that scene directly.
 
 ```json
 {
@@ -1916,6 +1920,7 @@ nothing changes.
 | `before(a, b)`                 | Broken stagger order — `a` must first appear strictly before `b` (`motion_out_of_order`)                        |
 | `staysInFrame(selector)`       | Off-frame drift — once visible, the box never leaves the canvas (`motion_off_frame`)                            |
 | `keepsMoving(withinSelector?)` | A frozen shot — no fully static window longer than `maxStaticSec`, default 2s (`motion_frozen`); the film's last 3 s never count |
+| `visibleDuring(selector, fromSec, toSec)` | Disappearing in window — element must remain visible (opacity ≥ 0.5) across `[fromSec, toSec]` (`motion_hidden_in_window`) |
 
 `keepsMoving` uses the same motion classifier as the frozen-sweep guard: box
 geometry, opacity, text and generated content, form-control state, painted CSS
@@ -2492,7 +2497,7 @@ The flags that come up most:
 
 | Flag                | Default                       | Description                                                                                                                                       |
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
+| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>_<id>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
@@ -3560,9 +3565,13 @@ hyperframes auth refresh
 
 Removes the stored credential, with a confirmation on a TTY.
 
+When you sign out with `--keep-api-key`, the CLI keeps the API key and clears the
+signed-out account’s saved name and email. If only an API key is stored, its
+profile stays unchanged.
+
 ```bash
 hyperframes auth logout
-hyperframes auth logout --keep-api-key   # clear only the OAuth session
+hyperframes auth logout --keep-api-key   # keep the saved API key
 hyperframes auth logout --yes            # no prompt
 ```
 

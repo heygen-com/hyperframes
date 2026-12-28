@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { ImportedFontAsset } from "../components/editor/fontAssets";
 import type { PatchOperation, PatchTarget } from "../utils/sourcePatcher";
@@ -57,6 +58,10 @@ export type PersistDomEditOperations = (
     deferRender?: boolean;
     importedFont?: ImportedFontAsset;
     prepareContent?: (html: string, sourceFile: string) => string;
+    attributes?: {
+      edit: Extract<TimelineAttributeValue, object>;
+      draw: (ops: PatchOperation[]) => boolean | Promise<boolean>;
+    };
     shouldSave?: () => boolean;
     onReplaced?: (file: string) => void;
     onWritten?: (file: string) => void;

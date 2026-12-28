@@ -298,7 +298,7 @@ describe.skipIf(!HAS_FFMPEG)(
           srcPath,
           "-vn",
           "-acodec",
-          "pcm_s16le",
+          "pcm_f32le",
           "-ar",
           "48000",
           ...channelArgs,
@@ -307,7 +307,7 @@ describe.skipIf(!HAS_FFMPEG)(
 
         const fastMeta = await inspectPcmWavFile(fastOut);
         expect(fastMeta).toMatchObject({
-          audioCodec: "pcm_s16le",
+          audioCodec: "pcm_f32le",
           channels: 2,
           sampleRate: 48_000,
         });
@@ -429,6 +429,6 @@ describe("slicePcmS16Le48kToStereoWav when its output cannot be written", () => 
     const { path, info } = await monoWav("src-ok.wav", 1);
     const out = join(dir, "ok.wav");
     await expect(slicePcmS16Le48kToStereoWav(info, path, out, 0, 0.5)).resolves.toBe(true);
-    expect(readFileSync(out).length).toBe(44 + 24_000 * 4);
+    expect(readFileSync(out).length).toBe(44 + 24_000 * 8);
   });
 });
