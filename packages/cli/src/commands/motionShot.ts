@@ -12,10 +12,11 @@ import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { projectCompositionFiles } from "../utils/mountedCompositions.js";
 import { makeOutputFolder } from "../utils/outputFolder.js";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
@@ -58,11 +59,23 @@ function pathsReferToSameFile(firstPath: string, secondPath: string): boolean {
   }
 }
 
-export function ensureShotOutputDir(outPath: string, sourcePath?: string): void {
-  if (sourcePath && pathsReferToSameFile(outPath, sourcePath)) {
-    throw new Error(
-      `--shot output must not overwrite the composition source: ${sourcePath}. Choose a separate .png path.`,
-    );
+export function ensureShotOutputDir(
+  outPath: string,
+  sourcePath?: string,
+  projectDir?: string,
+): void {
+  if (sourcePath) {
+    const root = projectDir ?? dirname(sourcePath);
+    // A selector can hide a mounted scene from the keyframe list. Protect the whole tree.
+    const sources = existsSync(outPath)
+      ? projectCompositionFiles(root, relative(root, sourcePath)).map((file) => resolve(root, file))
+      : [];
+    const conflict = [sourcePath, ...sources].find((file) => pathsReferToSameFile(outPath, file));
+    if (conflict) {
+      throw new Error(
+        `--shot output must not overwrite the composition source: ${conflict}. Choose a separate .png path.`,
+      );
+    }
   }
   makeOutputFolder(dirname(outPath));
 }
@@ -795,7 +808,7 @@ export async function captureMotionPathShot(
   outPath: string,
   opts: ShotOptions = {},
 ): Promise<string> {
-  ensureShotOutputDir(outPath, resolve(projectDir, opts.entryFile ?? "index.html"));
+  ensureShotOutputDir(outPath, resolve(projectDir, opts.entryFile ?? "index.html"), projectDir);
   let requests = requestsIn;
   const samples = Math.max(1, Math.min(60, opts.samples ?? 9));
   const layout = opts.layout ?? "path";

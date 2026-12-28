@@ -181,6 +181,26 @@ describe("keyframes shot output", () => {
     );
   });
 
+  it("keeps included scenes and their aliases out of the shot destination", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-shot-mount-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const index = join(dir, "index.html");
+    const scene = join(dir, "scene.html");
+    const inner = join(dir, "inner.html");
+    const alias = join(dir, "alias.png");
+    writeFileSync(index, '<div data-composition-src="scene.html"></div>');
+    writeFileSync(scene, '<template><div data-composition-src="inner.html"></div></template>');
+    writeFileSync(inner, "<template>Keep this scene</template>");
+    linkSync(inner, alias);
+
+    for (const output of [scene, inner, alias]) {
+      expect(() => ensureShotOutputDir(output, index)).toThrow(/must not overwrite/);
+    }
+    const previous = join(dir, "prior.png");
+    writeFileSync(previous, "Old picture");
+    expect(() => ensureShotOutputDir(previous, index)).not.toThrow();
+  });
+
   it("creates a missing parent directory before writing --shot", () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-dir-"));
     onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));

@@ -946,8 +946,8 @@ async function captureOnionShot(
       entryFile: scope.entryFile,
     });
   }
-  ensureShotOutputDir(outPath, scope.singleFile);
   const stage = await singleFileStage(scope.singleFile, scope.projectDir!);
+  for (const entry of stage.entries) ensureShotOutputDir(outPath, entry, stage.root);
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-"));
   try {
     const notice = leftOutNotice(
