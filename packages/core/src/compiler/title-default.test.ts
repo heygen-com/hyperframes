@@ -11,6 +11,7 @@ import { parseHTMLContent } from "./htmlDocument";
 it.each([
   "Todays forecast",
   "Today's forecast",
+  "Backslash before a quote: \\' and \\\"",
   'A 12" display',
   "C:\\41\\",
   "First\nAfter",

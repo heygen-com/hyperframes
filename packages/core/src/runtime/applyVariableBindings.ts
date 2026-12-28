@@ -54,7 +54,7 @@ function resolveUrl(value: unknown): string | null {
 
 /** Keep a scalar in one CSS declaration, both in the bundled stylesheet and on the live root. */
 export function sanitizeCssValue(value: string): string {
-  return escapeCssString(value.replace(/[;{}<>]/g, "")).replace(/'/g, "\\'");
+  return escapeCssString(value.replace(/[;{}<>]/g, ""), "variable");
 }
 
 /** CSS custom-property value for a variable, or null when not CSS-applicable. */

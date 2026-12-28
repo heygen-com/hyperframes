@@ -152,10 +152,13 @@ function escapeCssIdentifier(value: string): string {
   return escaped;
 }
 
-export function escapeCssString(value: string): string {
+export function escapeCssString(
+  value: string,
+  context: "selector" | "variable" = "selector",
+): string {
+  const special = context === "variable" ? /[\\'"]/g : /[\\"]/g;
   return value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
+    .replace(special, "\\$&")
     .replace(/\n/g, "\\a ")
     .replace(/\r/g, "\\d ")
     .replace(/\f/g, "\\c ");
