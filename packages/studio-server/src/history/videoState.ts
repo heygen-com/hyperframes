@@ -276,7 +276,6 @@ async function rewriteState(dir: string, update: (state: VideoState) => void): P
   const { state, previousGoodBytes, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
   const bytes = Buffer.from(JSON.stringify(state, null, 2) + "\n");
-  // The first unchanged save after an edit still advances the recovery copy.
   if (previousGoodBytes?.equals(bytes) && (await isProjectCacheFileAsync(dir, path))) {
     const backup = await readProjectCacheFileAsync(dir, join(dir, BACKUP_PATH), bytes.length);
     if (backup?.equals(bytes)) return;
