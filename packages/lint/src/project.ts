@@ -533,7 +533,6 @@ export async function lintProject(
   let totalInfos = 0;
 
   const rootHtml = readTextFile(indexPath);
-  // Only the root is shared. Retaining every scene would keep the entire project in memory.
   const { document } = parseLintHtml(rootHtml);
   const root = { html: rootHtml, compSrcPath: rootCompSrcPath, document };
   const { sources: mounted, sceneHtml } = mountedSources(projectDir, root);
