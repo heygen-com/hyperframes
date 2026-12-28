@@ -1,4 +1,5 @@
 import {
+  linkSync,
   mkdtempSync,
   renameSync,
   existsSync,
@@ -25,6 +26,7 @@ import {
   recordArtifact,
   recordArtifacts,
   forgetRecordedArtifacts,
+  writeHistoryState,
   type VideoState,
 } from "./videoState.js";
 
@@ -267,6 +269,59 @@ describe("video state", () => {
     const state = read(f.projectDir);
     expect(state.snapshots.revisions[revision] ?? []).toEqual([]);
     expect(state.snapshots.latest).toBeNull();
+  });
+
+  it("leaves repeated history writes alone only once the backup matches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-repeat-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const state = join(dir, ".hyperframes/video-state.json");
+    const backup = `${state}.bak`;
+    const save = (hash: string) => {
+      const files = new Map([["café-\uFFFD.mp4", hash]]);
+      return writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    };
+
+    await save("aa");
+    const first = readFileSync(state);
+    await save("bb");
+    const current = readFileSync(state);
+    expect(current).not.toEqual(first);
+    expect(readFileSync(backup)).toEqual(first);
+
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    const old = new Date("2000-01-01T00:00:00Z");
+    for (const file of [state, backup]) utimesSync(file, old, old);
+    await save("bb");
+    for (const file of [state, backup]) expect(statSync(file).mtimeMs).toBe(old.getTime());
+
+    const alias = join(dir, "linked-state");
+    linkSync(state, alias);
+    await save("bb");
+    writeFileSync(alias, "changed elsewhere");
+    expect(readFileSync(state)).toEqual(current);
+
+    // An invalid byte decodes to the same replacement character as the original name.
+    const start = current.indexOf("\uFFFD");
+    writeFileSync(
+      state,
+      Buffer.concat([current.subarray(0, start), Buffer.of(0xff), current.subarray(start + 3)]),
+    );
+    await save("bb");
+    expect(readFileSync(state)).toEqual(current);
+
+    rmSync(backup);
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    rmSync(state);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await save("bb");
+      expect(readFileSync(state)).toEqual(current);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("repairs malformed derived state without losing committed history", async () => {
