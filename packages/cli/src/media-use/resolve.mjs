@@ -75,7 +75,7 @@ import {
 import { writeSfxCredit } from "./lib/openverse.mjs";
 import { consumeHeygenGenerateFailure, forgetGenerateRecord } from "./lib/heygen-generate.mjs";
 import { terminalText } from "./lib/terminal-text.mjs";
-import { discardPrivateOutput } from "./lib/private-output.mjs";
+import { discardPrivateOutput, hasPrivateOutput } from "./lib/private-output.mjs";
 import { mediaVectorRows, rankMediaRowsWithVectors } from "./lib/local-media-search.mjs";
 import { codexUnavailableReason } from "./lib/codex-provider.mjs";
 import { listModels } from "./lib/local-models.mjs";
@@ -626,10 +626,12 @@ async function run() {
     if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
       forgetGenerateRecord(projectDir, searchResult.localPath);
     ({ reserved, searchResult } = await freezeFirstDownloadable(projectDir, type, searchResult));
-  } finally {
-    // A local generator's private output folder is not needed once the file is in the project.
-    if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
+  } catch (error) {
+    const path = searchResult.localPath;
+    if (!path || !hasPrivateOutput(path)) throw error;
+    throw new Error(`${error.message}. File kept at ${resolve(path)}`, { cause: error });
   }
+  if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
   const { id, localPath, fullPath } = reserved;
 
   const record = {
