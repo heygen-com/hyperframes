@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stampProjectHfIds, stampProjectHfIdsAsync } from "./hfIdPersist.js";
 
 const stage = vi.hoisted(() => vi.fn<() => void>());
+const rename = vi.hoisted(() => vi.fn<() => void>());
 vi.mock("@hyperframes/core/atomic-file", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/core/atomic-file")>();
   return {
@@ -13,6 +14,10 @@ vi.mock("@hyperframes/core/atomic-file", async (importOriginal) => {
     replaceFileAtomically: (...args: Parameters<typeof actual.replaceFileAtomically>) => {
       args[3] = {
         ...fs,
+        renameSync(from, to) {
+          rename();
+          fs.renameSync(from, to);
+        },
         chmodSync(path, mode) {
           fs.chmodSync(path, mode);
           stage();
@@ -23,6 +28,10 @@ vi.mock("@hyperframes/core/atomic-file", async (importOriginal) => {
     replaceFileAtomicallyAsync: (...args: Parameters<typeof actual.replaceFileAtomicallyAsync>) => {
       args[3] = {
         ...fsp,
+        async rename(from, to) {
+          rename();
+          await fsp.rename(from, to);
+        },
         async chmod(path, mode) {
           await fsp.chmod(path, mode);
           stage();
@@ -43,6 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   stage.mockReset();
+  rename.mockReset();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -50,18 +60,37 @@ describe.each([
   ["sync", stampProjectHfIds],
   ["async", stampProjectHfIdsAsync],
 ] as const)("%s ID stamping", (_, stamp) => {
-  it("adds ids to the version saved while staging the page", async () => {
-    stage.mockImplementationOnce(() => {
-      fs.writeFileSync(file + ".editor", page("new"));
-      fs.renameSync(file + ".editor", file);
-    });
+  function editorSaves() {
+    fs.writeFileSync(file + ".editor", page("new"));
+    fs.renameSync(file + ".editor", file);
+  }
 
-    await stamp(dir);
-
+  function expectStampedSave() {
     const saved = fs.readFileSync(file, "utf8");
     expect(saved).toContain(">new<");
     expect(saved).toContain("data-hf-id=");
     expect(fs.readdirSync(dir).sort()).toEqual([".hyperframes", "index.html"]);
+  }
+
+  it("adds ids to the version saved while staging the page", async () => {
+    stage.mockImplementationOnce(editorSaves);
+    await stamp(dir);
+    expectStampedSave();
+  });
+
+  it("keeps an editor save when Windows holds the first rename", async () => {
+    rename.mockImplementationOnce(() => {
+      editorSaves();
+      throw Object.assign(new Error("held"), { code: "EPERM" });
+    });
+    const { platform } = process;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      await stamp(dir);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+    expectStampedSave();
   });
 
   it("leaves the second save for the next pass when the retry also races", async () => {
