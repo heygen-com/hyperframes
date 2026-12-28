@@ -698,7 +698,9 @@ function watchStall(phase: string, rule: StageStallRule) {
   let failedWith: unknown;
   let stall: RenderStageStalledError | undefined;
   // Kept past a retry that lands nothing: its own call can time out first, or its page not answer.
-  let lastStall: RenderStageStalledError | undefined;
+  let lastStall: { error: RenderStageStalledError; progress: number } | undefined;
+  const stuckPage = () =>
+    lastStall?.progress === rule.progress() ? lastStall.error.pageCounts : undefined;
   const activityMoved = (): boolean => {
     const activity = rule.activity?.();
     if (activity === lastActivity) return false;
@@ -713,9 +715,11 @@ function watchStall(phase: string, rule: StageStallRule) {
   const tripped = new Promise<never>((_, reject) => {
     const trip = (current: number) => {
       const error = new RenderStageStalledError(phase, budgetMs, current, detail());
-      if (lastStall?.pageCounts) error.notePage(lastStall.pageCounts);
+      const page = stuckPage();
+      if (page) error.notePage(page);
       if (attempt && !stall) {
-        stall = lastStall = error;
+        stall = error;
+        lastStall = { error, progress: current };
         if (!attempt.signal.aborted) attempt.abort(error);
         return restartWindow(rule.noProgressMs);
       }
@@ -730,7 +734,7 @@ function watchStall(phase: string, rule: StageStallRule) {
         return restartWindow(rule.tailMs ?? rule.noProgressMs);
       }
       if (current !== last) {
-        stall = lastStall = undefined;
+        stall = undefined;
         return restartWindow(rule.noProgressMs);
       }
       if (activityMoved()) return silence.reset();
@@ -747,8 +751,7 @@ function watchStall(phase: string, rule: StageStallRule) {
     return parent ? AbortSignal.any([parent, attempt.signal]) : attempt.signal;
   };
   const stalledBy = (): unknown => stall;
-  const lastPage = () => lastStall?.pageCounts;
-  return { tripped, openAttempt, stalledBy, lastPage, stop: () => clearInterval(timer) };
+  return { tripped, openAttempt, stalledBy, stuckPage, stop: () => clearInterval(timer) };
 }
 
 const openUnwatchedAttempt: OpenStallAttempt = (parent) => parent ?? new AbortController().signal;
@@ -793,7 +796,7 @@ export async function observeRenderStage<T>(
     return result;
   } catch (caught) {
     const error = failureAfterStall(caught, stall?.stalledBy());
-    const page = stall?.lastPage();
+    const page = stall?.stuckPage();
     const timedOut =
       !(error instanceof RenderStageStalledError) &&
       classifyCaptureFailure(error).kind === "protocol_timeout";

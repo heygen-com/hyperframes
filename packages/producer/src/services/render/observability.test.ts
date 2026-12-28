@@ -360,11 +360,18 @@ describe("RenderObservabilityRecorder", () => {
             open(retry ? 1 : 0);
             return new Promise<void>((_, reject) => (fail = reject));
           },
-          { stall: { progress: () => frames, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+          {
+            stall: {
+              progress: () => frames,
+              noProgressMs: 10_000,
+              firstProgressMs: 10_000,
+              complete: () => frames === 1,
+            },
+          },
         ).catch((error: Error) => error.message);
         await vi.advanceTimersByTimeAsync(12_000);
         if (retry?.lands) frames = 1;
-        await vi.advanceTimersByTimeAsync(retry?.stallsAgain ? 10_000 : 5_000);
+        await vi.advanceTimersByTimeAsync(retry?.stallsAgain ? 15_000 : 2_000);
         fail(failure);
         return (await caught) as string;
       } finally {
@@ -408,6 +415,17 @@ describe("RenderObservabilityRecorder", () => {
       expect(stops).toBe(2);
       expect(message).toMatch(/^\[Render\] capture_disk stalled: /);
       expect(message.endsWith(`(stuck at 0). ${described}`)).toBe(true);
+    });
+
+    // fails without the fix: the tail's window began without forgetting the page that had recovered.
+    it("are left out of a stall in the work after the last frame", async () => {
+      let stops = 0;
+      const note = (stop: RenderStageStalledError) => {
+        if (stops++ === 0) stop.notePage(counts);
+      };
+      const message = await stallThenFail(note, timeout(), { lands: true, stallsAgain: true });
+      expect(stops).toBe(2);
+      expect(message).toBe("[Render] capture_disk stalled: no progress for 10000ms (stuck at 1).");
     });
 
     it.each([
