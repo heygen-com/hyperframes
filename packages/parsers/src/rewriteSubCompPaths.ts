@@ -17,6 +17,7 @@
 // drive-letter-prefixed artifacts from `resolve("/", ...)`).
 import { posix } from "path";
 import { replaceMatches, styleAssetUrlMatches } from "./cssUrlScans.js";
+import { linkAsBrowsersReadIt } from "./utils/urlPath.js";
 import { rewriteSrcsetUrls } from "./srcset.js";
 const { join, resolve, dirname } = posix;
 
@@ -168,7 +169,7 @@ export function rewriteCssAssetUrls(
 ): string {
   if (!cssText) return cssText;
   return replaceMatches(cssText, styleAssetUrlMatches(cssText), (full, quote, rawUrl) => {
-    const urlValue = decodeCssEscapes(rawUrl);
+    const urlValue = linkAsBrowsersReadIt(decodeCssEscapes(rawUrl));
     const rewritten = rewriteAssetPath(compSrcPath, urlValue, assetExists);
     if (rewritten === urlValue) return full;
     const path =
