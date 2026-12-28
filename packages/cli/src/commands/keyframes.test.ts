@@ -22,7 +22,7 @@ import {
   singleFileStage,
   surfaceComposition,
 } from "./keyframes.js";
-import { ensureShotOutputDir } from "./motionShot.js";
+import { ensureShotOutputDir, saveShot } from "./motionShot.js";
 
 // citty types `args` as Resolvable<ArgsDef> (object | promise | thunk); this
 // command always uses a static object, same narrowing as assertKnownFlags.
@@ -227,12 +227,18 @@ describe("keyframes shot output", () => {
     },
   );
 
-  it.each(["index.html", "scenes/outer.html"])(
-    "protects %s when the shot targets a nested scene directly",
-    async (destination) => {
+  it.each([
+    ["index.html", false],
+    ["scenes/outer.html", false],
+    ["index.html", true],
+    ["scenes/outer.html", true],
+  ] as const)(
+    "protects %s when targeting a nested scene directly (nested index: %s)",
+    async (destination, nestedIndex) => {
       const dir = mkdtempSync(join(tmpdir(), "hf-shot-nested-"));
       onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
       mkdirSync(join(dir, "scenes"));
+      if (nestedIndex) writeFileSync(join(dir, "scenes", "index.html"), wrap(""));
       const inner = join(dir, "scenes", "inner.html");
       const output = join(dir, destination);
       writeFileSync(
@@ -261,6 +267,31 @@ describe("keyframes shot output", () => {
       expect(readFileSync(output)).toEqual(original);
     },
   );
+
+  it("keeps existing HTML files outside the selected project intact", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-shot-page-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const page = join(dir, "notes.HTM");
+    writeFileSync(page, "Keep this page");
+    expect(() => ensureShotOutputDir(page)).toThrow(/must not overwrite/);
+    expect(readFileSync(page, "utf8")).toBe("Keep this page");
+  });
+
+  it("keeps a page saved during capture but still replaces a previous picture", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-shot-late-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const page = join(dir, "late.html");
+    const picture = join(dir, "shot.png");
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    ensureShotOutputDir(page);
+    writeFileSync(page, "Saved during capture");
+    expect(() => saveShot(page, png)).toThrow(/EEXIST/);
+    expect(readFileSync(page, "utf8")).toBe("Saved during capture");
+
+    writeFileSync(picture, "Old picture");
+    saveShot(picture, png);
+    expect(readFileSync(picture)).toEqual(png);
+  });
 
   it("creates a missing parent directory before writing --shot", () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-dir-"));
