@@ -2,7 +2,7 @@ import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "n
 import { link, lstat, rm } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
-import { unchangedFile } from "@hyperframes/core/file-id";
+import { fileId, unchangedFile } from "@hyperframes/core/file-id";
 import { retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -90,9 +90,13 @@ export async function restoreAside(
 ): Promise<"restored" | "skip" | { retry: string }> {
   const before = await lstat(aside, { bigint: true });
   if (!before.isFile()) throw new ChangedMeanwhileError(path);
-  const version = [path, before.dev, before.ino, before.size, before.mtimeNs, before.ctimeNs].join(
-    ":",
-  );
+  const version = [
+    path,
+    fileId(before) ?? `${before.dev}:0`,
+    before.size,
+    before.mtimeNs,
+    before.ctimeNs,
+  ].join(":");
   if (retry !== undefined && retry !== version) return "skip";
   try {
     await retryWindowsHold(() => link(aside, at));
