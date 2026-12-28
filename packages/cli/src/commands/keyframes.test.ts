@@ -181,6 +181,87 @@ describe("keyframes shot output", () => {
     );
   });
 
+  it("keeps included scenes and their aliases out of the shot destination", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-shot-mount-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const index = join(dir, "index.html");
+    const scene = join(dir, "scene.html");
+    const inner = join(dir, "inner.html");
+    const alias = join(dir, "alias.png");
+    writeFileSync(index, '<div data-composition-src="scene.html"></div>');
+    writeFileSync(scene, '<template><div data-composition-src="inner.html"></div></template>');
+    writeFileSync(inner, "<template>Keep this scene</template>");
+    linkSync(inner, alias);
+
+    for (const output of [scene, inner, alias]) {
+      expect(() => ensureShotOutputDir(output, index)).toThrow(/must not overwrite/);
+    }
+    const previous = join(dir, "prior.png");
+    writeFileSync(previous, "Old picture");
+    expect(() => ensureShotOutputDir(previous, index)).not.toThrow();
+  });
+
+  it.each(["/my scene.html", "my%20scene.html"])(
+    "protects the original scene mounted as %s before capture",
+    async (src) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-shot-url-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const scene = join(dir, "my scene.html");
+      const html = "<template>Keep this scene</template>";
+      writeFileSync(
+        join(dir, "index.html"),
+        wrap("").replace("</body>", `<div data-composition-src="${src}"></div></body>`),
+      );
+      writeFileSync(scene, html);
+      const compiler = await import("@hyperframes/core/compiler");
+      const bundle = vi
+        .spyOn(compiler, "bundleToSingleHtml")
+        .mockRejectedValue(new Error("capture started"));
+      onTestFinished(() => bundle.mockRestore());
+
+      await expect(
+        runCommand(keyframesCommand, { rawArgs: [dir, "--shot", scene, "--ghost"] }),
+      ).rejects.toThrow(/must not overwrite/);
+      expect(bundle).not.toHaveBeenCalled();
+      expect(readFileSync(scene, "utf8")).toBe(html);
+    },
+  );
+
+  it.each(["index.html", "scenes/outer.html"])(
+    "protects %s when the shot targets a nested scene directly",
+    async (destination) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-shot-nested-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, "scenes"));
+      const inner = join(dir, "scenes", "inner.html");
+      const output = join(dir, destination);
+      writeFileSync(
+        join(dir, "index.html"),
+        wrap("").replace("</body>", '<div data-composition-src="scenes/outer.html"></div></body>'),
+      );
+      writeFileSync(
+        join(dir, "scenes", "outer.html"),
+        '<template><div data-composition-src="scenes/inner.html"></div></template>',
+      );
+      writeFileSync(
+        inner,
+        '<template><div data-composition-id="inner" data-duration="2">Keep</div></template>',
+      );
+      const original = readFileSync(output);
+      const compiler = await import("@hyperframes/core/compiler");
+      const bundle = vi
+        .spyOn(compiler, "bundleToSingleHtml")
+        .mockRejectedValue(new Error("capture started"));
+      onTestFinished(() => bundle.mockRestore());
+
+      await expect(
+        runCommand(keyframesCommand, { rawArgs: [inner, "--shot", output, "--ghost"] }),
+      ).rejects.toThrow(/must not overwrite/);
+      expect(bundle).not.toHaveBeenCalled();
+      expect(readFileSync(output)).toEqual(original);
+    },
+  );
+
   it("creates a missing parent directory before writing --shot", () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-dir-"));
     onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));
