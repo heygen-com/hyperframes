@@ -1012,8 +1012,8 @@ async function executeWorkerTask(
       : signal?.aborted
         ? await stalledSessionFailure(session, error, signal.reason)
         : sessionFailure(session, error);
-    // A page that stayed silent has its own verdict and would not answer this either.
-    if (signal?.aborted && verdict === error) await noteStalledPage(session?.page, signal.reason);
+    const pageAnswered = verdict === error;
+    if (signal?.aborted && pageAnswered) await noteStalledPage(session?.page, signal.reason);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],

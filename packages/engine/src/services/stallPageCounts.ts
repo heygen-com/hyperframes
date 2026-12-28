@@ -1,12 +1,9 @@
 import type { Page } from "puppeteer-core";
 
-/** What a page held when its frame stalled. Only numbers: no name, text, selector or address of the page's. */
+/** What a page held when its frame stalled, shown shapes and filters only. Never a name, text or address. */
 export interface StallPageCounts {
-  /** Every element, shown or not. */
   elements: number;
-  /** SVG shapes shown on the page. */
   shapes: number;
-  /** Those with a dash pattern. */
   dashedShapes: number;
   /** Dashes on the shape that has the most. */
   mostDashes: number;
