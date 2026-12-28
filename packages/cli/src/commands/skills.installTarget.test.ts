@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildManifest, FALLBACK_CORE_SKILLS } from "../utils/skillsManifest.js";
+import * as mirrors from "../utils/skillsMirror.js";
 import { updateSkills } from "./skills.js";
 import { diag } from "../ui/diagnostics.js";
 import { log } from "../ui/prompts.js";
@@ -171,6 +172,19 @@ describe("skills update install destination", () => {
     await updateSkills({ cwd, requested: [name], strict: true });
 
     expect(readFileSync(draft, "utf8")).toBe("Unsaved notes");
+  });
+
+  it("reports a busy installer without asking anyone to back up local edits", async () => {
+    seedCore(store);
+    const warn = vi.spyOn(diag, "warn").mockImplementation(() => {});
+    vi.spyOn(mirrors, "mirrorGlobalSkills").mockResolvedValueOnce({
+      source: store,
+      skipped: [{ reason: "busy", agent: "cursor", dir: cursor }],
+      mirrored: [],
+    });
+    await updateSkills({ cwd, requested: ["slideshow"], strict: true });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/another install/i));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/local copy|back up/i));
   });
 
   it("keeps local edits to a selected skill and refreshes an unchanged copy", async () => {
