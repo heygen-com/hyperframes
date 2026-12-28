@@ -1,4 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { relative, resolve } from "node:path";
 import {
@@ -747,6 +756,40 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
   };
 }
 
+function readTreatmentPage(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) throw new Error("Expected a composition file.");
+    return { stat, bytes: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function saveTreatmentPage(
+  path: string,
+  before: ReturnType<typeof readTreatmentPage>,
+  html: string,
+) {
+  replaceFileAtomically(path, html, undefined, undefined, {
+    beforeRename: () => {
+      const current = readTreatmentPage(path);
+      const named = lstatSync(path, { bigint: true });
+      if (
+        !named.isFile() ||
+        !unchangedFile(before.stat, current.stat) ||
+        !unchangedFile(before.stat, named) ||
+        before.stat.ctimeNs !== named.ctimeNs ||
+        !before.bytes.equals(current.bytes)
+      )
+        throw new Error(
+          "The composition changed while checking the treatment. Review the latest file and try again.",
+        );
+    },
+  });
+}
+
 async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const selector = readOptionalString(args.selector);
   const { project, filePath } = resolveMutationFile(args, selector);
@@ -755,7 +798,8 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const apply = args.apply === true;
   const dryRun = args["dry-run"] === true;
   const selectorIndex = parseSelectorIndex(readOptionalString(args["selector-index"]));
-  const result = applyMediaTreatmentToHtml(readFileSync(filePath, "utf8"), {
+  const before = readTreatmentPage(filePath);
+  const result = applyMediaTreatmentToHtml(before.bytes.toString("utf8"), {
     selector,
     selectorIndex,
     grading: parseGrading(project.dir, readOptionalString(args.grading), apply, clear, dryRun),
@@ -766,7 +810,7 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
   if (result.changed && !dryRun)
     await withCliWrites(project.dir, "media-treatment", () =>
-      replaceFileAtomically(filePath, result.html),
+      saveTreatmentPage(filePath, before, result.html),
     );
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)

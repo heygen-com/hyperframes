@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "citty";
+import * as lint from "@hyperframes/lint";
 import { parseHTML } from "linkedom";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -977,6 +978,53 @@ describe("applyMediaTreatmentToHtml", () => {
       rmSync(project, { recursive: true, force: true });
     }
   });
+
+  it.each(["edit", "replacement", "deletion"])(
+    "leaves a concurrent %s alone while checking a treatment",
+    async (change) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-treatment-edit-"));
+      const file = join(dir, "index.html");
+      const edited = VIDEO.replace("hero.mp4", "editor.mp4");
+      writeFileSync(file, VIDEO);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const check = lint.lintHyperframeHtml;
+      const checking = vi
+        .spyOn(lint, "lintHyperframeHtml")
+        .mockImplementationOnce(async (...args) => {
+          const result = await check(...args);
+          if (change === "edit") writeFileSync(file, edited);
+          if (change === "deletion") rmSync(file);
+          if (change === "replacement") {
+            renameSync(file, join(dir, "old.html"));
+            writeFileSync(file, VIDEO);
+          }
+          return result;
+        });
+      try {
+        const args = [
+          "--project",
+          dir,
+          "--selector",
+          "#hero",
+          "--grading",
+          '{"preset":"warm-daylight"}',
+          "--apply",
+          "--json",
+        ];
+        await expect(runCommand(mediaTreatmentCommand, { rawArgs: args })).rejects.toThrow(
+          CliRuntimeError,
+        );
+        expect(checking).toHaveBeenCalled();
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({ ok: false });
+        if (change === "deletion") expect(() => readFileSync(file)).toThrow(/ENOENT/);
+        else expect(readFileSync(file, "utf8")).toBe(change === "edit" ? edited : VIDEO);
+      } finally {
+        checking.mockRestore();
+        log.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("reports how many elements an --apply treated", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-media-all-"));
