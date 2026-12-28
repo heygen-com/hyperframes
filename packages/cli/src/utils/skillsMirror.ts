@@ -26,7 +26,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   renameSync,
   readdirSync,
   readFileSync,
@@ -37,6 +36,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { copyDirSync } from "./copyDir.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -263,7 +263,7 @@ function replaceMirror(
   safety: () => MirrorSkipReason | null,
 ): MirrorSkipReason | "local_copy" | null {
   const dir = dirname(targetSkill);
-  const stage = mkdtempSync(join(dir, ".mirror-"));
+  const stage = createStagingDir(dir, ".mirror-");
   const next = join(stage, "next");
   const backup = join(stage, "previous");
   let restore = false;
