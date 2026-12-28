@@ -28,6 +28,8 @@ import {
   mkdirSync,
   renameSync,
   readdirSync,
+  readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -35,7 +37,11 @@ import {
   unlinkSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
+import {
+  createStagingDir,
+  createFileAtomically,
+  replaceFileAtomically,
+} from "@hyperframes/core/atomic-file";
 import { contentHash } from "./contentHashing.js";
 import { copyDirSync } from "./copyDir.js";
 import { homedir } from "node:os";
@@ -159,7 +165,7 @@ function skillTargetSafety(
   const directoryReason = targetDirSafety();
   if (directoryReason) return directoryReason;
   try {
-    // A final link is never removed here. The normal Unix mirror points at the source.
+    // Check the link itself in linkOrCopy. Its destination may be an install store.
     if (lstatSync(targetSkill).isSymbolicLink()) return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "unresolvable_target";
@@ -237,22 +243,68 @@ export function snapshotSkills(store: string, skills: readonly string[]): Map<st
   return previous;
 }
 
+function copyRecord(target: string) {
+  const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  const prefix = "hyperframes-copy-v1 ";
+  const text = file?.isFile() && file.size === prefix.length + 64 ? readFileSync(path, "utf8") : "";
+  const digest = text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
+  return {
+    digest,
+    save(next: string) {
+      if (!file) createFileAtomically(path, prefix + next);
+      else if (digest && /^[a-f0-9]{64}$/.test(digest)) replaceFileAtomically(path, prefix + next);
+    },
+  };
+}
+
+function mirrorState(path: string) {
+  return lstatSync(path).isSymbolicLink() ? "link:" + readlinkSync(path) : copyDigest(path);
+}
+
+function storeLink(target: string, raw: string, stores: readonly string[]) {
+  const dir = dirname(target);
+  const resolved = resolve(realpathSync(dir), raw);
+  return stores.some((store) => {
+    const expected = resolve(store, basename(target));
+    return resolved === expected || (!existsSync(target) && resolve(dir, raw) === expected);
+  });
+}
+
+function cleanCopy(
+  local: string | undefined,
+  previous: string | undefined,
+  source: string,
+  target: string,
+  platform: NodeJS.Platform,
+) {
+  const known = platform === "win32" ? (copyRecord(target).digest ?? previous) : previous;
+  return local && (local === known || local === copyDigest(source));
+}
+
+function stageCopy(source: string, next: string, platform: NodeJS.Platform) {
+  if (platform !== "win32") return undefined;
+  copyDirSync(source, next);
+  return copyDigest(next);
+}
+
 function linkOrCopy(
   sourceSkill: string,
   targetSkill: string,
   platform: NodeJS.Platform,
   previous: string | undefined,
+  stores: readonly string[],
   safety: () => MirrorSkipReason | null,
 ): MirrorSkipReason | "local_copy" | null {
   const unsafe = safety();
   if (unsafe) return unsafe;
   const target = lstatSync(targetSkill, { throwIfNoEntry: false });
-  if (target?.isSymbolicLink()) {
-    return sameExistingNode(targetSkill, sourceSkill) ? null : "local_copy";
-  }
-  const local = target && copyDigest(targetSkill);
-  if (target && (!local || (local !== previous && local !== copyDigest(sourceSkill)))) {
-    return "local_copy";
+  const local = target && mirrorState(targetSkill);
+  if (local?.startsWith("link:")) {
+    if (sameExistingNode(targetSkill, sourceSkill)) return null;
+    if (!storeLink(targetSkill, local.slice(5), stores)) return "local_copy";
+  } else if (target) {
+    if (!cleanCopy(local, previous, sourceSkill, targetSkill, platform)) return "local_copy";
   }
   return replaceMirror(sourceSkill, targetSkill, platform, local, safety);
 }
@@ -270,18 +322,19 @@ function replaceMirror(
   const backup = join(stage, "previous");
   let restore = false;
   try {
-    if (platform === "win32") copyDirSync(sourceSkill, next);
+    const copied = stageCopy(sourceSkill, next, platform);
     const beforeSwap = safety();
     if (beforeSwap) return beforeSwap;
     if (local) {
       renameSync(targetSkill, backup);
       restore = true;
       // A save during staging belongs to the editor, even if we started with a clean copy.
-      if (copyDigest(backup) !== local) return "local_copy";
+      if (mirrorState(backup) !== local) return "local_copy";
     }
     if (platform === "win32") renameSync(next, targetSkill);
     else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill, "dir");
     restore = false;
+    if (copied) copyRecord(targetSkill).save(copied);
     return null;
   } finally {
     // If another writer took the name, leave the backup intact.
@@ -300,13 +353,11 @@ function replaceMirror(
  */
 function mirrorInto(
   targetDir: string,
-  source: string,
-  skills: string[],
-  platform: NodeJS.Platform,
-  previous: ReadonlyMap<string, string> | undefined,
+  stores: MirrorStores,
   kept: (skill: string) => void,
   safety: () => MirrorSkipReason | null,
 ): { mirrored: boolean; skipReason?: MirrorSkipReason } {
+  const { source, skills, platform, previous } = stores;
   const beforeCreate = safety();
   if (beforeCreate) return { mirrored: false, skipReason: beforeCreate };
   try {
@@ -321,8 +372,13 @@ function mirrorInto(
     try {
       const sourceSkill = join(source, skill);
       const targetSkill = join(targetDir, skill);
-      const skipReason = linkOrCopy(sourceSkill, targetSkill, platform, previous?.get(skill), () =>
-        skillTargetSafety(sourceSkill, targetSkill, safety),
+      const skipReason = linkOrCopy(
+        sourceSkill,
+        targetSkill,
+        platform,
+        previous?.get(skill),
+        [stores.claudeStore, stores.universalStore],
+        () => skillTargetSafety(sourceSkill, targetSkill, safety),
       );
       if (skipReason === "local_copy") {
         kept(skill);
@@ -356,7 +412,8 @@ function removeMirrorLinks(
       if (!existsSync(join(universalStore, skill, "SKILL.md"))) continue;
       if (!lstatSync(targetSkill).isSymbolicLink()) continue;
       if (realpathSync(targetSkill) !== realpathSync(join(source, skill))) continue;
-      unlinkSync(targetSkill);
+      const shared = copyDigest(join(universalStore, skill));
+      if (shared && shared === copyDigest(join(source, skill))) unlinkSync(targetSkill);
     } catch {
       // absent or dangling: nothing of ours to remove
     }
@@ -403,6 +460,7 @@ export function skillInstallFolders(
  */
 export function mirrorGlobalSkills(opts: {
   skills: readonly string[];
+  cleanupSkills?: readonly string[];
   previous?: ReadonlyMap<string, string>;
   home?: string;
   platform?: NodeJS.Platform;
@@ -418,7 +476,9 @@ export function mirrorGlobalSkills(opts: {
   // skills live there too and must not be fanned out to (or overwrite) other
   // agents. The caller intersects the install selection with the publisher lock.
   const allowed = new Set(opts.skills);
-  const skills = listSkillDirs(source).filter((name) => allowed.has(name));
+  const available = listSkillDirs(source);
+  const skills = available.filter((name) => allowed.has(name));
+  const cleanup = new Set(opts.cleanupSkills ?? opts.skills);
   if (skills.length === 0) return { source, mirrored: [], skipped: [] };
 
   const protectedPaths = [claudeStore, universalStore].map((lexical) => ({
@@ -440,6 +500,7 @@ export function mirrorGlobalSkills(opts: {
     universalStore,
     skills,
     platform,
+    cleanupSkills: available.filter((name) => cleanup.has(name)),
     previous: opts.previous,
     skipped,
   };
@@ -453,33 +514,33 @@ export function mirrorGlobalSkills(opts: {
   return { source, mirrored, skipped };
 }
 
+interface MirrorStores {
+  cleanupSkills: string[];
+  source: string;
+  claudeStore: string;
+  universalStore: string;
+  skills: string[];
+  platform: NodeJS.Platform;
+  previous?: ReadonlyMap<string, string>;
+  skipped: MirrorResult["skipped"];
+}
+
 function mirrorAgent(
   agent: string,
   targetDir: string,
-  stores: {
-    source: string;
-    claudeStore: string;
-    universalStore: string;
-    skills: string[];
-    platform: NodeJS.Platform;
-    previous?: ReadonlyMap<string, string>;
-    skipped: MirrorResult["skipped"];
-  },
+  stores: MirrorStores,
   safety: () => MirrorSkipReason | null,
 ): "mirrored" | MirrorSkipReason | null {
-  const { source, universalStore, skills } = stores;
+  const { source, universalStore, cleanupSkills } = stores;
   if (targetDir === stores.claudeStore || targetDir === universalStore) return null; // install-owned
   if (UNIVERSAL_STORE_READERS.has(agent)) {
     // Already reads the universal store (#3294); drop links an older version mirrored here.
-    return removeMirrorLinks(targetDir, source, universalStore, skills, safety);
+    return removeMirrorLinks(targetDir, source, universalStore, cleanupSkills, safety);
   }
   if (!existsSync(dirname(targetDir))) return null; // agent not installed (no marker)
   const attempt = mirrorInto(
     targetDir,
-    source,
-    skills,
-    stores.platform,
-    stores.previous,
+    stores,
     (skill) => {
       stores.skipped.push({ agent, dir: targetDir, reason: "local_copy", skill });
     },

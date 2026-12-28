@@ -198,12 +198,16 @@ function mirrorToInstalledAgents(
     const owned = new Set(hyperframesSkillNames({ scope: "global" }));
     const skills = selection.filter((name) => owned.has(name));
     if (skills.length === 0) return;
-    const { mirrored, skipped } = mirrorGlobalSkills({ skills, previous });
+    const { mirrored, skipped } = mirrorGlobalSkills({
+      skills,
+      previous,
+      cleanupSkills: [...owned],
+    });
     for (const entry of skipped) {
       if (entry.reason === "local_copy") {
         diag.warn(
           c.warn(
-            `Kept the local copy of ${entry.skill} in ${entry.agent}. It differs from the installed skill.`,
+            `Kept the local copy of ${entry.skill} in ${entry.agent}. To use the installed version, back up this copy and copy the skill from the shared store.`,
           ),
         );
       }

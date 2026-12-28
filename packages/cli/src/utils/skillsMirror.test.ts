@@ -58,6 +58,97 @@ afterEach(() => {
 });
 
 describe("mirrorGlobalSkills", () => {
+  it("moves the editor link from the shared store to the newly installed store", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "linux" as const };
+    seedUniversal(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const link = join(home, ".cursor", "skills", "slideshow");
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".agents", "skills", "slideshow")));
+    seedStore(home, options.skills);
+
+    expect(mirrorGlobalSkills(options).skipped).toEqual([]);
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".claude", "skills", "slideshow")));
+  });
+
+  it("repairs the old relative link under a redirected skills folder", () => {
+    const home = makeHome();
+    const elsewhere = join(makeHome(), "editor", "skills");
+    mkdirSync(elsewhere, { recursive: true });
+    seedStore(home, ["slideshow"]);
+    installMarker(home, ".cursor");
+    symlinkSync(elsewhere, join(home, ".cursor", "skills"), "junction");
+    const link = join(elsewhere, "slideshow");
+    symlinkSync(join("..", "..", ".claude", "skills", "slideshow"), link);
+    expect(existsSync(link)).toBe(false);
+    mirrorGlobalSkills({ home, skills: ["slideshow"], env: ENV, platform: "linux" });
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".claude", "skills", "slideshow")));
+  });
+
+  it("refreshes an untouched Windows copy after a missed update and preserves a local edit", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    installMarker(home, ".codeium/windsurf");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const edited = join(home, ".codeium", "windsurf", "skills", "slideshow", "SKILL.md");
+    writeFileSync(edited, "My notes");
+    writeFileSync(source, "Second");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Third");
+    const result = mirrorGlobalSkills({ ...options, previous });
+    expect(readFileSync(join(home, ".cursor", "skills", "slideshow", "SKILL.md"), "utf8")).toBe(
+      "Third",
+    );
+    expect(readFileSync(edited, "utf8")).toBe("My notes");
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ agent: "windsurf", reason: "local_copy" }),
+    ]);
+  });
+
+  it("cleans obsolete duplicate links for other publisher skills without copying those skills", () => {
+    const home = makeHome();
+    const owned = ["hyperframes", "slideshow"];
+    seedStore(home, owned);
+    seedUniversal(home, owned);
+    installMarker(home, ".cursor");
+    installMarker(home, ".codex/skills");
+    const link = join(home, ".codex", "skills", "slideshow");
+    symlinkSync(join(home, ".claude", "skills", "slideshow"), link);
+    mirrorGlobalSkills({
+      home,
+      skills: ["hyperframes"],
+      cleanupSkills: owned,
+      env: ENV,
+      platform: "linux",
+    });
+    expect(existsSync(link)).toBe(false);
+    expect(existsSync(join(home, ".cursor", "skills", "slideshow"))).toBe(false);
+  });
+
+  it("keeps a link to an unselected skill if the two stores disagree", () => {
+    const home = makeHome();
+    const owned = ["hyperframes", "slideshow"];
+    seedStore(home, owned);
+    seedUniversal(home, owned);
+    installMarker(home, ".codex/skills");
+    writeFileSync(join(home, ".agents", "skills", "slideshow", "SKILL.md"), "Older");
+    const link = join(home, ".codex", "skills", "slideshow");
+    symlinkSync(join(home, ".claude", "skills", "slideshow"), link);
+    mirrorGlobalSkills({
+      home,
+      skills: ["hyperframes"],
+      cleanupSkills: owned,
+      env: ENV,
+      platform: "linux",
+    });
+    expect(existsSync(link)).toBe(true);
+  });
+
   it("links from the real editor directory when the skills folder is redirected", () => {
     const home = makeHome();
     const elsewhere = makeHome();
