@@ -1645,6 +1645,12 @@ function isValidWoff2(bytes: Buffer): boolean {
   );
 }
 
+function downloadedWoff2(body: ArrayBuffer): Buffer {
+  const bytes = Buffer.from(body);
+  if (!isValidWoff2(bytes)) throw new Error("Invalid WOFF2 header or file length");
+  return bytes;
+}
+
 function readValidWoff2DataUri(path: string): string | null {
   try {
     const bytes = readFileSync(path);
@@ -1706,7 +1712,7 @@ async function ensureWoff2DataUri(
       tally.nonOk[status] = (tally.nonOk[status] ?? 0) + 1;
       return null;
     }
-    fetchedBuf = Buffer.from(fontResult.body);
+    fetchedBuf = downloadedWoff2(fontResult.body);
     replaceFileAtomically(cachePath, fetchedBuf, 0o644);
     tally.fetchedOk += 1;
   } catch (err) {
