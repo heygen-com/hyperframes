@@ -248,14 +248,14 @@ function copyRecord(target: string) {
   const prefix = "hyperframes-copy-v1 ";
   const record = plainTailSync(path, prefix.length + 64);
   const value =
-    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : "";
-  const digest = /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
+  const owned = value !== undefined && /^[a-f0-9]{0,64}$/.test(value);
   return {
-    digest,
+    digest: owned && value.length === 64 ? value : undefined,
     save(next: string) {
       if (!record && !lstatSync(path, { throwIfNoEntry: false }))
         createFileAtomically(path, prefix + next);
-      else if (digest) replaceFileAtomically(path, prefix + next);
+      else if (owned) replaceFileAtomically(path, prefix + next);
     },
   };
 }
@@ -280,8 +280,12 @@ function cleanCopy(
   target: string,
   platform: NodeJS.Platform,
 ) {
-  const known = platform === "win32" ? (copyRecord(target).digest ?? previous) : previous;
-  return local && (local === known || local === copyDigest(source));
+  return (
+    local &&
+    (local === previous ||
+      (platform === "win32" && local === copyRecord(target).digest) ||
+      local === copyDigest(source))
+  );
 }
 
 function stageCopy(source: string, next: string, platform: NodeJS.Platform) {

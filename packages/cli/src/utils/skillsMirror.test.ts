@@ -111,21 +111,48 @@ describe("mirrorGlobalSkills", () => {
     ]);
   });
 
-  it("uses a verified prior release when a Windows copy record is incomplete", () => {
+  it.each(["stale", "incomplete"] as const)(
+    "refreshes a clean Windows copy after a missed update (%s record)",
+    (state) => {
+      const home = makeHome();
+      const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+      seedStore(home, options.skills);
+      installMarker(home, ".cursor");
+      mirrorGlobalSkills(options);
+      const store = join(home, ".claude", "skills");
+      const source = join(store, "slideshow", "SKILL.md");
+      const folder = join(home, ".cursor", "skills");
+      const file = join(folder, "slideshow", "SKILL.md");
+      const record = join(folder, ".hyperframes-slideshow.sha256");
+      // An older installer updated both copies without writing a new record.
+      writeFileSync(source, "Second");
+      writeFileSync(file, "Second");
+      if (state === "incomplete") writeFileSync(record, "hyperframes-copy-v1 abc");
+      const previous = snapshotSkills(store, options.skills);
+      writeFileSync(source, "Third");
+      mirrorGlobalSkills({ ...options, previous });
+      expect(readFileSync(file, "utf8")).toBe("Third");
+
+      writeFileSync(source, "Fourth");
+      const skipped = snapshotSkills(store, options.skills);
+      writeFileSync(source, "Fifth");
+      mirrorGlobalSkills({ ...options, previous: skipped });
+      expect(readFileSync(file, "utf8")).toBe("Fifth");
+    },
+  );
+
+  it("leaves an unrelated file at the Windows record path intact", () => {
     const home = makeHome();
     const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
     seedStore(home, options.skills);
     installMarker(home, ".cursor");
-    mirrorGlobalSkills(options);
-    const store = join(home, ".claude", "skills");
-    const previous = snapshotSkills(store, options.skills);
     const folder = join(home, ".cursor", "skills");
+    mkdirSync(folder, { recursive: true });
     const record = join(folder, ".hyperframes-slideshow.sha256");
-    writeFileSync(record, "hyperframes-copy-v1 abc");
-    writeFileSync(join(store, "slideshow", "SKILL.md"), "Update");
-    mirrorGlobalSkills({ ...options, previous });
-    expect(readFileSync(join(folder, "slideshow", "SKILL.md"), "utf8")).toBe("Update");
-    expect(readFileSync(record, "utf8")).toBe("hyperframes-copy-v1 abc");
+    writeFileSync(record, "Personal notes");
+    mirrorGlobalSkills(options);
+    expect(readFileSync(record, "utf8")).toBe("Personal notes");
+    expect(existsSync(join(folder, "slideshow", "SKILL.md"))).toBe(true);
   });
 
   it("keeps a Windows copy when the record changes while opening it", () => {
