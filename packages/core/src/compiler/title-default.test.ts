@@ -15,6 +15,7 @@ it.each([
   "Q3 (draft",
   "List [one",
   "Sale /* today",
+  "url(/*) (( */x)",
   "End ) ]",
   "Mixed ([)]",
   "Buy now !important",
@@ -52,12 +53,14 @@ it.each([
   }
 });
 
-it.each(["rgb(var(--red), 2, 3)", "calc(100% /* gutter */ - 2px)", "calc(24px /* ( */ - 2px)"])(
-  "keeps the CSS expression %s usable",
-  (value) => {
-    expect(sanitizeCssValue(value)).toBe(value);
-  },
-);
+it.each([
+  "url(/images/hero.png)",
+  "rgb(var(--red), 2, 3)",
+  "calc(100% /* gutter */ - 2px)",
+  "calc(24px /* ( */ - 2px)",
+])("keeps the CSS expression %s usable", (value) => {
+  expect(sanitizeCssValue(value)).toBe(value);
+});
 
 it("keeps the host image path ahead of the Gallery Tunnel default", () => {
   const block = readFileSync(
