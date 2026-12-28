@@ -40,15 +40,22 @@ export async function dropCarveOutput(
   automation: HfAutomation,
   onSetAttributeQuiet: (attr: string, value: string | null) => void | Promise<void>,
 ): Promise<void> {
+  for (const [attr, value] of Object.entries(carveRemoval(chain, automation))) {
+    await onSetAttributeQuiet(attr, value);
+  }
+}
+
+export function carveRemoval(chain: HfAudioFxChain, automation: HfAutomation) {
+  const updates: Record<string, string | null> = {};
   const carriedOver = withoutCarveLanes(automation, chain);
   if (carriedOver.lanes.length !== automation.lanes.length) {
-    await onSetAttributeQuiet(HF_AUDIO_AUTOMATION_ATTR, automationAttrValue(carriedOver) || null);
+    updates[HF_AUDIO_AUTOMATION_ATTR] = automationAttrValue(carriedOver) || null;
   }
   const kept = chain.nodes.filter((n) => !n.fromCarve);
   if (kept.length !== chain.nodes.length) {
-    await onSetAttributeQuiet(
-      HF_AUDIO_FX_ATTR,
-      kept.length ? serializeAudioFxChain({ version: 1, nodes: kept }) : null,
-    );
+    updates[HF_AUDIO_FX_ATTR] = kept.length
+      ? serializeAudioFxChain({ version: 1, nodes: kept })
+      : null;
   }
+  return updates;
 }
