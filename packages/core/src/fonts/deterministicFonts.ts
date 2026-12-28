@@ -1,3 +1,5 @@
+/// <reference types="./postcss-tokenize" />
+
 import { createHash } from "node:crypto";
 import {
   existsSync,
