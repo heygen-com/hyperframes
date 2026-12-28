@@ -289,6 +289,30 @@ describe.each(MODES)("text edits in a %s preview", (mode) => {
     ).toBe("X C");
   });
 
+  it("keeps a queued edit to a known layer when a new layer lands beside it", async () => {
+    let file = '<h2 id="card"><span data-hf-id="a">One</span> <span data-hf-id="b">Two</span></h2>';
+    const { card, iframe, selection } = await cardIn(mode, file);
+    const edit = await selectCard(iframe, mode);
+    const persist: PersistDomEditOperations = async (_, operations) => {
+      file = patchElementInHtml(file, { id: "card" }, operations).html;
+      return undefined;
+    };
+    const { commits, showToast } = textCommits(iframe, selection, persist, () =>
+      selectCard(iframe, mode),
+    );
+    await act(async () => {
+      await Promise.all([
+        commits.handleDomAddTextField(selection.textFields[1]!.key),
+        commits.handleDomTextCommitForSelection(edit, "Blue", edit.textFields[0]!.key),
+      ]);
+    });
+    expect(card.textContent).toBe("Blue TwoNew text");
+    expect(
+      new DOMParser().parseFromString(file, "text/html").getElementById("card")?.textContent,
+    ).toBe("Blue TwoNew text");
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
   it("gives a selection the text fields of its element", async () => {
     const { selection } = await cardIn(
       mode,

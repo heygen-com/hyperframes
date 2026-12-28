@@ -29,7 +29,7 @@ export async function selectionAtTurn(
 ) {
   await claim.turn();
   const selection = needsTextReread(claim, snapshot)
-    ? await readTextSelection(snapshot, build)
+    ? await readTextSelection(snapshot, build, fieldKey)
     : snapshot;
   if (
     selection &&
@@ -45,13 +45,14 @@ export async function selectionAtTurn(
 async function readTextSelection(
   snapshot: DomEditSelection,
   build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
+  fieldKey?: string,
 ) {
   const sealed = previewStandIn(snapshot.element);
   const target = sealed
     ? (await describePreviewElements(sealed.iframe, [sealed.handle]))?.[0]
     : snapshot.element;
   const fresh = target ? await build(target, { exactTarget: true, skipSourceProbe: true }) : null;
-  return selectionWithSavedKeys(snapshot, fresh);
+  return selectionWithSavedKeys(snapshot, fresh, fieldKey);
 }
 
 export async function resyncDomTextSelectionFromPreview(

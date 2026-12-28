@@ -63,6 +63,7 @@ export function needsTextReread(claim: TextWriteClaim, snapshot: DomEditSelectio
 export function selectionWithSavedKeys(
   snapshot: DomEditSelection,
   fresh: DomEditSelection | null,
+  fieldKey?: string,
 ): DomEditSelection | null {
   const saved = savedFields.get(snapshot);
   if (!fresh)
@@ -70,21 +71,27 @@ export function selectionWithSavedKeys(
       ? snapshot
       : null;
   if (fresh.element !== snapshot.element) return null;
-  if (!saved) return sameLayers(snapshot.textFields, fresh.textFields) ? fresh : null;
+  if (!saved) return canReuseKeys(snapshot.textFields, fresh.textFields, fieldKey) ? fresh : null;
   if (saved.markup !== landedTextFor(snapshot.element)) return null;
 
   const textFields = restoreFieldKeys(saved.fields, fresh.textFields);
   return textFields && { ...fresh, textFields };
 }
 
-// After a failed add rolls back, the original layers can still be identified by their source markers.
-function sameLayers(before: DomEditTextField[], after: DomEditTextField[]) {
-  return after.every((field, i) => {
-    const prior = before[i];
-    if (prior?.key !== field.key || prior.tagName !== field.tagName) return false;
-    if (prior.untouched || field.untouched) return prior.untouched === field.untouched;
-    return before.length === after.length;
-  });
+function sameLayer(prior: DomEditTextField, field?: DomEditTextField) {
+  return (
+    field?.key === prior.key &&
+    field.tagName === prior.tagName &&
+    field.untouched === prior.untouched
+  );
+}
+
+// A sibling can be added or rolled back while a queued edit still targets the same named child.
+function canReuseKeys(before: DomEditTextField[], after: DomEditTextField[], fieldKey?: string) {
+  const index = before.findIndex((field) => field.key === fieldKey);
+  const target = before[index];
+  if (target?.untouched) return sameLayer(target, after[index]);
+  return before.length === after.length && before.every((field, i) => sameLayer(field, after[i]));
 }
 
 function restoreFieldKeys(saved: DomEditTextField[], fresh: DomEditTextField[]) {
