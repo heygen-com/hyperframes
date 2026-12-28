@@ -7,7 +7,7 @@
 
 import type { HTTPResponse, Page } from "puppeteer-core";
 import type { ExtractedHtml } from "./types.js";
-import { safeFetch } from "./assetDownloader.js";
+import { isPrivateUrl, safeFetch } from "./assetDownloader.js";
 import { CAPTURE_USER_AGENT } from "./userAgent.js";
 
 const DEFAULT_SETTLE_TIME = 3000;
@@ -15,6 +15,14 @@ const DEFAULT_SETTLE_TIME = 3000;
 const DEFAULT_INLINE_BUDGET_MS = 20_000;
 
 export type LoadedStylesheets = ReadonlyMap<string, Pick<HTTPResponse, "text" | "url">>;
+
+function isStylesheetType(headers: Record<string, string>): boolean {
+  const type = headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (type === "text/css") return true;
+  // Chrome can apply sheets of unknown type unless the server requires an explicit type.
+  if (/nosniff/i.test(headers["x-content-type-options"] ?? "")) return false;
+  return type === "" || type === "application/x-unknown-content-type";
+}
 
 export function trackStylesheets(page: Page): LoadedStylesheets {
   const loaded = new Map<string, HTTPResponse>();
@@ -25,8 +33,18 @@ export function trackStylesheets(page: Page): LoadedStylesheets {
   page.on("requestfinished", (request) => {
     if (request.resourceType() !== "stylesheet" || request.frame() !== page.mainFrame()) return;
     const response = request.response();
-    if (response?.ok() && /^text\/css(?:;|$)/i.test(response.headers()["content-type"] ?? ""))
-      loaded.set(request.redirectChain()[0]?.url() ?? response.url(), response);
+    if (!response?.ok()) return;
+    const redirects = request.redirectChain();
+    const href = redirects[0]?.url() ?? response.url();
+    if (
+      !isStylesheetType(response.headers()) ||
+      isPrivateUrl(response.url()) ||
+      redirects.some((hop) => isPrivateUrl(hop.url()))
+    ) {
+      loaded.delete(href);
+      return;
+    }
+    loaded.set(href, response);
   });
   return loaded;
 }

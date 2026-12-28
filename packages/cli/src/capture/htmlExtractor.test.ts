@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
 import type { Page } from "puppeteer-core";
-import { downloadAndRewriteFonts } from "./assetDownloader.js";
+import * as assetDownloader from "./assetDownloader.js";
 import { extractHtml, trackStylesheets } from "./htmlExtractor.js";
 import { publicRequest } from "@hyperframes/engine/public-network";
 
@@ -98,6 +98,55 @@ async function extractStyles(head: string, sheets: Record<string, string | Respo
     await window.happyDOM.close();
   }
 }
+
+describe("browser stylesheet responses", () => {
+  const theme = "https://cdn.example.com/theme.css";
+  const other = "https://other.example.com/theme.css";
+
+  function tracked(headers: Record<string, string>, url = theme, redirects: string[] = []) {
+    const frame = {};
+    const page = Object.assign(new EventEmitter(), { mainFrame: () => frame });
+    const loaded = trackStylesheets(page as unknown as Page);
+    page.emit("requestfinished", {
+      resourceType: () => "stylesheet",
+      frame: page.mainFrame,
+      redirectChain: () => redirects.map((hop) => ({ url: () => hop })),
+      response: () => ({ ok: () => true, url: () => url, headers: () => headers }),
+    });
+    return loaded;
+  }
+
+  it.each([
+    ["text/css; charset=utf-8", true, true],
+    ["text/plain", false, false],
+    [undefined, false, true],
+    [undefined, true, false],
+    ["application/x-unknown-content-type", false, true],
+    ["application/x-unknown-content-type", true, false],
+  ] as const)("checks the stylesheet type %s with nosniff %s", (type, nosniff, applied) => {
+    const loaded = tracked({
+      ...(type && { "content-type": type }),
+      ...(nosniff && { "x-content-type-options": "nosniff" }),
+    });
+    expect(loaded.has(theme)).toBe(applied);
+  });
+
+  it("applies the download rules to the whole stylesheet route", () => {
+    const check = vi
+      .spyOn(assetDownloader, "isPrivateUrl")
+      .mockImplementation((url) => url === other);
+    try {
+      const headers = { "content-type": "text/css" };
+      expect(tracked(headers).has(theme)).toBe(true);
+      expect(tracked(headers, other).size).toBe(0);
+      expect(tracked(headers, theme, [other]).size).toBe(0);
+      expect(tracked(headers, theme, [theme, other]).size).toBe(0);
+      expect(tracked(headers, other, [theme]).size).toBe(0);
+    } finally {
+      check.mockRestore();
+    }
+  });
+});
 
 describe("captured stylesheet cascade", () => {
   it("keeps a later inline override in the saved page", async () => {
@@ -306,7 +355,7 @@ describe("extractHtml", () => {
         fetched.push(String(url));
         return new Response(new Uint8Array(FONT));
       });
-      const fonts = await downloadAndRewriteFonts(extracted.headHtml, dir);
+      const fonts = await assetDownloader.downloadAndRewriteFonts(extracted.headHtml, dir);
       expect(fetched).toEqual(["https://brand.example/fonts/Display-Medium.woff2"]);
       expect(fonts.css).toContain("assets/fonts/Display-Medium.woff2");
       expect(readFileSync(join(dir, "assets/fonts/Display-Medium.woff2"))).toEqual(FONT);
