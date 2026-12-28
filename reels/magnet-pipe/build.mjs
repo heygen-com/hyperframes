@@ -63,34 +63,45 @@ console.log(`drop ${(DROP * 100).toFixed(1)} cm: plastic ${T_FREE.toFixed(3)} s,
 if (!(T_COPPER > 3 && T_COPPER < 8)) throw new Error("copper time");
 if (Math.abs(VT - K ** -1 * MASS * g) > 1e-12) throw new Error("v_t");
 if (Math.abs(K * VT - MASS * g) > 1e-12) throw new Error("force balance k v_t = m g");
-// ---- timeline (video seconds)
-const DUR = 12.5, T = { rel: 0.9 };
+// ---- timeline (video seconds). Release at t = 0 (motion from frame 0); the copper fall plays in real time, then a second run ("x-ray replay") shows the currents.
+const DUR = 12.0, T = { rel: 0 };
 T.land = T.rel + T_FREE; T.cland = T.rel + T_COPPER;
-Object.assign(T, { open0: 2.8, open1: 3.6, rings0: 3.6, rings1: 4.2, arr0: 4.4, arr1: 5.0, close0: 10.4, close1: 11.0, swap: 11.45, ans: 4.6, rule1: 10.4, ret1: 11.9 });
-if (!(T.cland > T.arr1 + 0.3 && T.cland < T.close0 - 3)) throw new Error("copper landing vs the explanation beats " + T.cland);
-// restitution of the plastic magnet (small bounces): speed e v, flight time 2 e v / g
-const E_REST = 0.22, vimp = g * T_FREE;
+T.rep0 = 6.5; T.rland = T.rep0 + T_COPPER;                                   // replay: the copper magnet is set back to the release height at rep0 (hidden by a white flash) and falls again in real time
+T.cland2 = T.cland + 0.06;
+Object.assign(T, { rings0: 6.65, rings1: 7.2, arr0: 8.3, arr1: 8.8, ans: 9.95, rule1: DUR + 5, ret1: DUR + 6 });
+if (!(T.cland < T.rep0 - 1.0 && T.rland < DUR - 0.5 && T.arr1 < T.ans)) throw new Error("timeline");
+// restitution of the plastic magnet on the base: tiny (0.06), so the magnet visibly stays down after the first touch (max rebound 0.2 mm... checked below)
+const E_REST = 0.06, vimp = g * T_FREE;
 const sampleHz = 240, N = Math.round(DUR * sampleHz);
 const yP = [], yC = [], vC = [];
-const bounces = []; { let v = vimp, t0 = T.land; for (let n = 0; n < 4; n++) { v *= E_REST; const fl = (2 * v) / g; bounces.push([t0, fl, v]); t0 += fl; } }
+const bounces = []; { let v = vimp, t0 = T.land; for (let n = 0; n < 3; n++) { v *= E_REST; const fl = (2 * v) / g; bounces.push([t0, fl, v]); t0 += fl; } }
+const runC = (s) => ({ y: Y_HOLD - U10 * xC(s), v: VT * (1 - Math.exp(-s / TAU)) });
 for (let n = 0; n <= N; n++) {
   const t = n / sampleHz, s = t - T.rel;
   let y;
-  if (t < T.rel) y = Y_HOLD;
-  else if (t < T.land) y = Y_HOLD - U10 * 0.5 * g * s * s;
+  if (t < T.land) y = Y_HOLD - U10 * 0.5 * g * s * s;
   else { y = Y_REST; for (const [t0, fl, v] of bounces) if (t >= t0 && t < t0 + fl) { const u = t - t0; y = Y_REST + U10 * (v * u - 0.5 * g * u * u); } }
   yP.push(y);
   let yc, vc;
-  if (t < T.rel) { yc = Y_HOLD; vc = 0; } else if (t < T.cland) { yc = Y_HOLD - U10 * xC(s); vc = VT * (1 - Math.exp(-s / TAU)); } else { yc = Y_REST; vc = 0; }
+  if (t < T.cland) { const r = runC(s); yc = r.y; vc = r.v; }
+  else if (t < T.rep0) { yc = Y_REST; vc = 0; }
+  else if (t < T.rland) { const r = runC(t - T.rep0); yc = r.y; vc = r.v; }
+  else { yc = Y_REST; vc = 0; }
   yC.push(yc); vC.push(vc);
 }
-// asserts on the sampled motion: plastic reaches the base at T.land, copper moves at v_t (to 0.1 %) after 5 tau, force balance k v = m g at every sample after 5 tau
 const at = (a, t) => a[Math.round(t * sampleHz)];
-if (Math.abs(at(yP, T.land - 1 / sampleHz) - Y_REST) > 5) throw new Error("plastic landing");
-for (let n = 0; n <= N; n++) { const t = n / sampleHz; if (t > T.rel + 5 * TAU && t < T.cland - 0.02 && Math.abs(K * vC[n] - MASS * g) / (MASS * g) > 0.01) throw new Error("force balance at " + t); }
-const vsamp = (at(yC, T.rel + 2.0) - at(yC, T.rel + 1.0)) / U10;   // metres per second, from the position samples
-if (Math.abs(-vsamp / VT - 1) > 0.005) throw new Error("copper speed from positions " + vsamp);
-if (Math.abs(yP[0] - Y_HOLD) > 1e-9 || Math.abs(yC[0] - Y_HOLD) > 1e-9) throw new Error("loop: held at the top at t=0");
+// asserts on the sampled motion
+const lerpAt = (a, t) => { const x = t * sampleHz, i = Math.min(a.length - 2, Math.floor(x)), f = x - i; return a[i] * (1 - f) + a[i + 1] * f; };   // what the page renders at time t
+const tf = Math.ceil(T.land * 60 - 1e-9) / 60;                                                   // first video frame at or after the landing: the timer freezes on this frame
+if (Math.abs(lerpAt(yP, tf) - Y_REST) > 0.25) throw new Error("plastic magnet must be on the base on the first frame at/after T.land: " + lerpAt(yP, tf));
+if (lerpAt(yP, tf - 1 / 60) - Y_REST < 0.3) throw new Error("plastic magnet should still be in the air on the frame before");
+console.log("timer freeze frame", (tf * 60).toFixed(0), "t =", tf.toFixed(4), "; frame before: magnet", (lerpAt(yP, tf - 1 / 60) - Y_REST).toFixed(2), "units above the rest height");
+let maxReb = 0; for (let n = 0; n <= N; n++) if (n / sampleHz >= T.land) maxReb = Math.max(maxReb, yP[n] - Y_REST);
+if (maxReb > 0.2) throw new Error("rebound too large " + maxReb); console.log("plastic rebound max", (maxReb * 10).toFixed(2), "mm");
+for (let n = 0; n <= N; n++) { const t = n / sampleHz; for (const t0 of [T.rel, T.rep0]) if (t > t0 + 5 * TAU && t < t0 + T_COPPER - 0.02 && Math.abs(K * vC[n] - MASS * g) / (MASS * g) > 0.01) throw new Error("force balance at " + t); }
+for (const t0 of [T.rel, T.rep0]) { const vsamp = (at(yC, t0 + 2.0) - at(yC, t0 + 1.0)) / U10; if (Math.abs(-vsamp / VT - 1) > 0.005) throw new Error("copper speed from positions " + vsamp); }
+if (Math.abs(yP[0] - Y_HOLD) > 1e-9 || Math.abs(yC[0] - Y_HOLD) > 1e-9 || Math.abs(at(yC, T.rep0) - Y_HOLD) > 1e-9) throw new Error("held at the top at t=0 and at the replay start");
+if (at(yC, T.cland) > Y_REST + 0.02 || Math.abs(at(yC, T.rland) - Y_REST) > 0.02) throw new Error("copper landings");
 const r3 = (a) => a.map((x) => +x.toFixed(3));
 const RING_Z = [ZS, 0.016, 0.028]; const RINGS = RING_Z.map((z) => ({ z: +(z * U10).toFixed(3), w: +(Math.abs(Br(RA, z, RM, LM, M0)) / best).toFixed(3) }));
 if (!(RINGS[0].w > RINGS[1].w && RINGS[1].w > RINGS[2].w)) throw new Error("ring profile must decay with distance");
@@ -101,4 +112,4 @@ const MOTION = { hz: sampleHz, yP: r3(yP), yC: r3(yC), vC: vC.map((x) => +(x / V
 const NUM = { k: +K.toFixed(4), vt: +VT.toFixed(4), tFree: +T_FREE.toFixed(3), tCopper: +T_COPPER.toFixed(2), zs: +(ZS * 100).toFixed(3), mass: +(MASS * 1e3).toFixed(2) };
 console.log("numbers on screen:", JSON.stringify(NUM), "| copper falls", ((T_COPPER / T_FREE)).toFixed(1), "x slower");
 fs.writeFileSync(new URL("./scripts/key_frac.txt", import.meta.url), "0.5\n");
-buildPage({ dir: import.meta.url, title: "Magnet in a pipe", DUR, cfg: { T, MOTION, NUM, RINGS, DIR, GEO: { YH: Y_HOLD, YB: Y_BASE, YR: Y_REST, RI: RI * U10, RO: RO * U10, RM: RM * U10, LM: LM * U10, LT: LT * U10 } }, sched: { T } });
+buildPage({ dir: import.meta.url, title: "Magnet in a pipe", DUR, cfg: { T, MOTION, NUM, RINGS, DIR, RATIO: Math.round(T_COPPER / T_FREE), GEO: { YH: Y_HOLD, YB: Y_BASE, YR: Y_REST, RI: RI * U10, RO: RO * U10, RM: RM * U10, LM: LM * U10, LT: LT * U10 } }, sched: { T } });

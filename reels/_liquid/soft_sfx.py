@@ -58,6 +58,14 @@ def note(f0, length=1.7, tau=0.55, bright=0.22):
     s = np.sin(2 * np.pi * f0 * tt) * np.exp(-tt / tau) + bright * np.sin(2 * np.pi * 2.0 * f0 * tt) * np.exp(-tt / (tau * 0.45))
     att = 0.5 - 0.5 * np.cos(np.pi * np.minimum(1, tt / 0.015))
     return s * att * np.minimum(1, (length - tt) / 0.2)
+def knock(f0, length=0.8, tau=0.08, ntau=0.012):
+    """soft object knock: three damped body modes + a short low-passed noise touch, 12 ms attack (real-sounding landing, no bell/whistle)"""
+    from scipy.signal import butter, lfilter
+    k = int(SR * length); tt = np.arange(k) / SR
+    s = sum(a * np.sin(2 * np.pi * f0 * m * tt) * np.exp(-tt / (tau * d)) for m, a, d in ((1.0, 1.0, 1.0), (2.4, 0.5, 0.55), (4.1, 0.25, 0.35)))
+    nz = lfilter(*butter(2, 900 / (SR / 2)), np.random.default_rng(7).standard_normal(k)) * np.exp(-tt / ntau) * 0.9
+    att = 0.5 - 0.5 * np.cos(np.pi * np.minimum(1, tt / 0.012))
+    return (s + nz) * att * np.minimum(1, (length - tt) / 0.1)
 CUE = 0.10
 def cue(t0, f, g, pan=0.0, **kw):
     S.place(t0, note(f, **kw), CUE * g, pan=pan, wet=0.35)
@@ -66,7 +74,8 @@ if custom.exists():                                                         # re
     for c in json.loads(custom.read_text())["cues"]:
         t0 = T[c["t"]] if isinstance(c["t"], str) else c["t"]
         for j, (f0, g0, pn) in enumerate(c["notes"]):
-            cue(t0 + j * c.get("gap", 0.14), f0, g0, pn, **({"tau": c["tau"]} if "tau" in c else {}))
+            if c.get("kind") == "knock": S.place(t0 + j * c.get("gap", 0.14), knock(f0, tau=c.get("tau", 0.08)), CUE * g0, pan=pn, wet=0.25)
+            else: cue(t0 + j * c.get("gap", 0.14), f0, g0, pn, **({"tau": c["tau"]} if "tau" in c else {}))
 else:
     # 1 opening: A4 + E5 (the pad's root and fifth)
     cue(0.00, 440.0, 1.0, -0.15); cue(0.14, 659.26, 0.8, 0.15)
