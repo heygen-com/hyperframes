@@ -6,7 +6,7 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
 } from "@codemirror/view";
-import { EditorState, Annotation, Transaction } from "@codemirror/state";
+import { ChangeSet, EditorState, Annotation, Transaction } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -17,6 +17,7 @@ import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { useFileManagerContextOptional } from "../../contexts/FileManagerContext";
+import type { EditorSaveCandidate } from "../../hooks/useEditorSave";
 import { studioCodeTheme } from "./studioCodeTheme";
 
 // Marks a programmatic doc sync (external content push — e.g. a manual-edit
@@ -108,15 +109,46 @@ function externalChanges(current: Text, next: Text) {
   return changes.reverse();
 }
 
-function externalUpdate(state: EditorState, next: Text) {
+function mappedSelection(state: EditorState, changes: ChangeSet) {
   const range = state.selection.main;
-  const changes = state.changes(externalChanges(state.doc, next));
+  const next = changes.apply(state.doc);
   const mapped = range.map(changes);
   // A selection spanning new text must not delete it on the next keystroke.
   if (state.doc.sliceString(range.from, range.to) !== next.sliceString(mapped.from, mapped.to)) {
     return { changes, selection: { anchor: mapped.head } };
   }
   return { changes };
+}
+
+function pendingForFile(
+  files: ReturnType<typeof useFileManagerContextOptional>,
+  path: string | undefined,
+) {
+  if (!files) return null;
+  const pending = files.getPendingSourceCandidate();
+  return pending && pending.projectId === files.projectIdRef.current && pending.path === path
+    ? pending
+    : null;
+}
+
+function rebaseTyping(
+  state: EditorState,
+  candidate: EditorSaveCandidate,
+  content: string,
+  next: Text,
+) {
+  // A failed save still owns its typing. Only merge changes into that same buffer.
+  const original = candidate.retry?.base;
+  if (original === undefined || original === content || candidate.content !== state.doc.toString())
+    return null;
+  const base = state.toText(original);
+  const local = ChangeSet.of(externalChanges(base, state.doc), base.length);
+  const incoming = ChangeSet.of(externalChanges(base, next), base.length);
+  let overlaps = false;
+  incoming.iterChangedRanges((from, to) => {
+    if (local.touchesRange(from, to)) overlaps = true;
+  });
+  return overlaps ? null : incoming.map(local);
 }
 
 interface SourceEditorProps {
@@ -199,19 +231,21 @@ export const SourceEditor = memo(function SourceEditor({
       accepted.current = next;
       return;
     }
-    // The standalone editor has no file manager. Its matching prop is the save acknowledgement.
-    const pending = files?.getPendingSourceCandidate();
-    if (
-      files
-        ? pending && pending.projectId === files.projectIdRef.current && pending.path === filePath
-        : accepted.current && !view.state.doc.eq(accepted.current)
-    )
-      return;
+    const candidate = pendingForFile(files, filePath);
+    if (!files && accepted.current && !view.state.doc.eq(accepted.current)) return;
+    const changes = candidate
+      ? rebaseTyping(view.state, candidate, content, next)
+      : view.state.changes(externalChanges(view.state.doc, next));
+    if (!changes) return;
     view.dispatch({
-      ...externalUpdate(view.state, next),
+      ...mappedSelection(view.state, changes),
       annotations: [ExternalSync.of(true), Transaction.addToHistory.of(false)],
     });
-    accepted.current = view.state.doc;
+    if (candidate) {
+      candidate.content = view.state.doc.toString();
+      candidate.retry = { base: content };
+    }
+    accepted.current = next;
   }, [content, filePath, files]);
 
   useEffect(() => {

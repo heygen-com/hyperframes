@@ -106,6 +106,7 @@ export function useFileManager({
   // ── Editor save (debounced content change) ──
 
   const editorSave = useEditorSave({
+    editingContent: editingFile?.content,
     editingPathRef,
     projectIdRef,
     readProjectFile,
