@@ -63,6 +63,8 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { mountHistoryRelease } from "./historyReleaseRoute.js";
 import { mountHistoryUndo } from "./historyUndoRoute.js";
+import { recordedHistoryDir } from "@hyperframes/studio-server";
+import { previewProjects, previewProject } from "./previewProjects.js";
 import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
@@ -527,13 +529,12 @@ function createStateFolderBeforeWatching(projectDir: string): void {
   recordFolder(projectDir, "");
 }
 
-export function createStudioServer(options: StudioServerOptions): StudioServer {
+function mountProject(app: Hono, options: StudioServerOptions) {
   const { projectDir, projectName } = options;
   const projectId = projectName || basename(projectDir);
   const browserGpuMode = options.browserGpuMode ?? resolveLocalBrowserGpuMode();
-  const studioDir = resolveDistDir();
-  const runtimePath = resolveRuntimePath();
   const gsapVendorDir = resolveGsapVendorDir();
+  const allowedHosts = previewAllowedHostsFromEnv();
   createStateFolderBeforeWatching(projectDir);
   const watcher = createProjectWatcher(projectDir);
 
@@ -1008,135 +1009,6 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     },
   };
 
-  // ── Build the Hono app ─────────────────────────────────────────────────
-
-  const app = new Hono();
-  app.onError(answerFailedRoute);
-  // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
-  const allowedHosts = previewAllowedHostsFromEnv();
-
-  // No Studio route takes an OAuth return, and project script runs on this origin.
-  app.use(async function refuseOAuthReturnAtAnyPath(c, next) {
-    return carriesOAuthReturn(c.req.url) ? refuseOAuthReturn() : next();
-  });
-
-  // Every route answers only loopback, the bind or an allowed host; a browser cannot forge Host.
-  app.use(async function refuseUnknownHost(c, next) {
-    const host = c.req.header("host") ?? new URL(c.req.url).host;
-    if (hostHeaderAllowed(host, allowedHosts)) return next();
-    return c.json(
-      {
-        error:
-          `forbidden: host "${host}" is not allowed. ` +
-          `Set ${PREVIEW_ALLOWED_HOSTS_ENV}=${host} to allow it ` +
-          `(comma separated for several hosts).`,
-      },
-      403,
-    );
-  });
-
-  const studioKeys = options.studioKey
-    ? { user: options.studioKey, session: newStudioSessionKey() }
-    : null;
-  if (studioKeys) {
-    const tickets = createLaunchTickets();
-    app.use(requireStudioKey(studioKeys, tickets));
-    app.post(STUDIO_TICKET_PATH, (c) => {
-      c.header("Cache-Control", "no-store");
-      return c.json({ ticket: tickets.issue() });
-    });
-  }
-
-  // Config probe endpoint — used by port detection to identify existing
-  // HyperFrames instances and reuse them instead of spawning duplicates.
-  // See portUtils.ts detectHyperframesServer() for the consumer.
-  app.get("/__hyperframes_config", (c) => {
-    const serve = async () => {
-      const serverBuildSignature = await loadPreviewServerBuildSignature();
-      const config = {
-        isHyperframes: true,
-        pid: process.pid,
-        projectName: projectId,
-        projectDir: projectDir,
-        serverBuildSignature,
-        browserGpuMode,
-        version,
-      };
-      const socket = (c.env as Partial<HttpBindings> | undefined)?.incoming?.socket;
-      const proof =
-        socket?.localAddress && socket.localPort
-          ? previewProof(
-              c.req.header(PREVIEW_NONCE_HEADER),
-              { address: socket.localAddress, port: socket.localPort },
-              config,
-            )
-          : null;
-      return c.json({ ...config, ...(proof && { proof }) });
-    };
-    return serve();
-  });
-
-  mountHistoryRelease(app, history.release);
-  mountHistoryUndo(app, history.undoNamed);
-
-  // CLI-specific routes (before shared API)
-  app.get("/api/runtime.js", (c) => {
-    const serve = async () => {
-      const runtimeSource =
-        (await loadRuntimeSource()) ?? readBundleFile(runtimePath)?.toString("utf-8") ?? null;
-      if (!runtimeSource) return c.text("runtime not available", 404);
-      return c.body(runtimeSource, 200, {
-        "Content-Type": getMimeType("runtime.js"),
-        "Cache-Control": "no-store",
-      });
-    };
-    return serve();
-  });
-
-  // Bundled GSAP for preview, so opening Studio makes no jsDelivr request.
-  app.get(`${GSAP_LOCAL_ROOT}/:pkg/dist/:file`, (c) => {
-    const file = c.req.param("file");
-    const body =
-      gsapVendorDir &&
-      c.req.param("pkg") === `gsap@${GSAP_CDN_VERSION}` &&
-      GSAP_VENDOR_FILES.has(file)
-        ? readBundleFile(join(gsapVendorDir, file))
-        : null;
-    if (!body) return c.text("not found", 404);
-    return c.body(body, 200, {
-      "Content-Type": getMimeType(file),
-      "Cache-Control": "public, max-age=31536000, immutable",
-    });
-  });
-
-  // CLI → Studio telemetry identity endpoint (Layer 1). Studio reads the
-  // injected `window.__HF_CLI_DISTINCT_ID` first; this GET is a fallback for
-  // clients that can't rely on the injected global. Returns the CLI's anonymous
-  // distinct id (no PII) so the browser session can join the CLI's PostHog
-  // person, or `{ distinctId: null }` when CLI telemetry is disabled.
-  //
-  // Deliberately does NOT serve `bucketSeed`. Studio gets its canary answers
-  // from the injected `window.__HF_CLI_CANARY_DECISIONS` (booleans, not the
-  // value cohorts derive from), so nothing needs the seed over HTTP — and an
-  // unauthenticated local endpoint is a strictly worse place for it than an
-  // inline script scoped to Studio's own document.
-  //
-  // Host-guarded against DNS rebinding: a remote page can point a hostname it
-  // controls at 127.0.0.1 and read this response as same-origin. Pinning the
-  // Host header to a loopback name means such a request (which carries the
-  // attacker's hostname) is refused. Same-origin Studio traffic always
-  // presents the bound loopback host.
-  app.get("/api/telemetry-identity", (c) => {
-    if (!identityAllowed(c.req.header("host"))) {
-      return c.json({ error: "forbidden" }, 403);
-    }
-    // Same request-boundary refresh the head-script route does: this endpoint
-    // is polled by a long-lived Studio tab, so a cached posture here outlives
-    // an opt-out run in another terminal just as visibly.
-    refreshTelemetryPosture();
-    return c.json({ distinctId: resolveCliTelemetryDistinctId() });
-  });
-
   app.get("/api/events", (c) => {
     return streamSSE(c, async (stream) => {
       const listener = (path: string) => {
@@ -1152,15 +1024,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         // delivery of one watcher event drains and reloads again.
         const receipt = identifyFileWrite(absPath, version ?? DELETED_VERSION);
         const reloads = affectsPreview(projectDir, path);
-        // `projectId` so a stale tab — one still pointed at a project this
-        // server no longer serves, because `hyperframes preview` reused this
-        // port for a different folder (see ProjectUnreachableBanner's doc
-        // comment) — can tell "my project changed" from "some OTHER project,
-        // now served on this same connection, changed". Every subscriber on
-        // this port shares one `/api/events` stream regardless of which
-        // project their tab was opened for; without this field a stale tab
-        // reloads its preview and re-reads its composition on every save the
-        // CURRENT project makes, 404ing each time.
+        // A stale tab may reconnect after another project takes over this port.
         stream
           .writeSSE({
             event: "file-change",
@@ -1268,6 +1132,249 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       duplex: "half",
     });
     return api.fetch(forwardReq);
+  });
+
+  const stopProject = async (): Promise<void> => {
+    shuttingDown = true;
+    // Commits any open edit window; bounded with the renders below, so a history still opening cannot hold exit.
+    const closeHistory = history.close().catch(() => {});
+    const renders = [...inFlightRenders];
+    for (const [abortController] of renders) abortController.abort();
+    await Promise.race([
+      Promise.allSettled([...renders.map(([, done]) => done), closeHistory]),
+      new Promise<void>((resolve) => setTimeout(resolve, RENDER_SHUTDOWN_WAIT_MS).unref()),
+    ]);
+  };
+  return { app, watcher, adapter, history, stopProject };
+}
+
+type PreviewProject = ReturnType<typeof mountProject>;
+
+async function shutdownProjects(projects: PreviewProject[]): Promise<void> {
+  const stopped = projects.map((project) => project.stopProject());
+  const { killTrackedProcesses, closeBrowserPool } = await import("@hyperframes/engine");
+  killTrackedProcesses();
+  // Browser close must not wait on renders: a render can outlast preview.ts's
+  // 3s watchdog, which exits without running this cleanup. closeBrowserPool
+  // (not drainBrowserPool) also refuses a still-unwinding render's acquire().
+  const closeBrowsers = Promise.allSettled([
+    closeThumbnailBrowser().catch(() => {}),
+    closeBrowserPool().catch(() => {}),
+  ]);
+  await Promise.all([...stopped, closeBrowsers]);
+}
+
+export function createStudioServer(options: StudioServerOptions): StudioServer {
+  const app = createStudioHost(options, false);
+  const project = mountProject(app, options);
+  mountHistoryRelease(app, project.history.release);
+  mountHistoryUndo(app, project.history.undoNamed);
+  app.all("*", () => inertRefusal(404, "Not found."));
+  return {
+    app,
+    watcher: project.watcher,
+    adapter: project.adapter,
+    shutdown: () => shutdownProjects([project]),
+  };
+}
+
+export function createProjectsServer(options: StudioServerOptions) {
+  const app = createStudioHost(options, true);
+  const opened = new Map<string, PreviewProject>();
+  let closed = false;
+
+  function open(id: string) {
+    if (closed) return null;
+    const project = previewProject(options.projectDir, id);
+    if (!project) return null;
+    const existing = opened.get(id);
+    if (existing) return existing;
+    const routes = new Hono();
+    routes.onError(answerFailedRoute);
+    const child = mountProject(routes, { ...options, projectDir: project.dir, projectName: id });
+    opened.set(id, child);
+    return child;
+  }
+
+  async function historyFor(id: string) {
+    const root =
+      options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT);
+    for (const [name, child] of opened) {
+      const dir = join(options.projectDir, name);
+      if ((await recordedHistoryDir(dir, root)) === join(root, id)) return child.history;
+    }
+    return null;
+  }
+  mountHistoryRelease(
+    app,
+    async (ask) =>
+      (await historyFor(ask.historyId))?.release(ask) ?? { outcome: "not_holder", reclaims: false },
+  );
+  mountHistoryUndo(
+    app,
+    async (ask) =>
+      (await historyFor(ask.historyId))?.undoNamed(ask) ?? {
+        outcome: "not_undone",
+        reason: "not_holder",
+      },
+  );
+
+  app.get("/api/projects", (c) => c.json({ projects: previewProjects(options.projectDir) }));
+  const dispatch = (c: Context) => {
+    const id = c.req.param("id") ?? c.req.query("project");
+    const child = id && open(id);
+    return child ? child.app.fetch(c.req.raw, c.env) : c.json({ error: "Project not found" }, 404);
+  };
+  app.all("/api/projects/:id", dispatch);
+  app.all("/api/projects/:id/*", dispatch);
+  app.all("/api/*", dispatch);
+  app.all("*", () => inertRefusal(404, "Not found."));
+
+  function close() {
+    closed = true;
+    for (const child of opened.values()) child.watcher.close();
+  }
+  return {
+    app,
+    watcher: { close },
+    shutdown: () => {
+      close();
+      return shutdownProjects([...opened.values()]);
+    },
+  };
+}
+
+function createStudioHost(options: StudioServerOptions, projects: boolean) {
+  const { projectDir, projectName } = options;
+  const projectId = projectName || basename(projectDir);
+  const browserGpuMode = options.browserGpuMode ?? resolveLocalBrowserGpuMode();
+  const studioDir = resolveDistDir();
+  const runtimePath = resolveRuntimePath();
+  const gsapVendorDir = resolveGsapVendorDir();
+  // ── Build the Hono app ─────────────────────────────────────────────────
+
+  const app = new Hono();
+  app.onError(answerFailedRoute);
+  // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
+  const allowedHosts = previewAllowedHostsFromEnv();
+
+  // No Studio route takes an OAuth return, and project script runs on this origin.
+  app.use(async function refuseOAuthReturnAtAnyPath(c, next) {
+    return carriesOAuthReturn(c.req.url) ? refuseOAuthReturn() : next();
+  });
+
+  // Every route answers only loopback, the bind or an allowed host; a browser cannot forge Host.
+  app.use(async function refuseUnknownHost(c, next) {
+    const host = c.req.header("host") ?? new URL(c.req.url).host;
+    if (hostHeaderAllowed(host, allowedHosts)) return next();
+    return c.json(
+      {
+        error:
+          `forbidden: host "${host}" is not allowed. ` +
+          `Set ${PREVIEW_ALLOWED_HOSTS_ENV}=${host} to allow it ` +
+          `(comma separated for several hosts).`,
+      },
+      403,
+    );
+  });
+
+  const studioKeys = options.studioKey
+    ? { user: options.studioKey, session: newStudioSessionKey() }
+    : null;
+  if (studioKeys) {
+    const tickets = createLaunchTickets();
+    app.use(requireStudioKey(studioKeys, tickets));
+    app.post(STUDIO_TICKET_PATH, (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ticket: tickets.issue() });
+    });
+  }
+
+  // Config probe endpoint — used by port detection to identify existing
+  // HyperFrames instances and reuse them instead of spawning duplicates.
+  // See portUtils.ts detectHyperframesServer() for the consumer.
+  app.get("/__hyperframes_config", (c) => {
+    const serve = async () => {
+      const serverBuildSignature = await loadPreviewServerBuildSignature();
+      const config = {
+        isHyperframes: true,
+        pid: process.pid,
+        projectName: projectId,
+        projectDir: projectDir,
+        serverBuildSignature,
+        browserGpuMode,
+        version,
+      };
+      const socket = (c.env as Partial<HttpBindings> | undefined)?.incoming?.socket;
+      const proof =
+        socket?.localAddress && socket.localPort
+          ? previewProof(
+              c.req.header(PREVIEW_NONCE_HEADER),
+              { address: socket.localAddress, port: socket.localPort },
+              config,
+            )
+          : null;
+      return c.json({ ...config, ...(proof && { proof }) });
+    };
+    return serve();
+  });
+
+  // CLI-specific routes (before shared API)
+  app.get("/api/runtime.js", (c) => {
+    const serve = async () => {
+      const runtimeSource =
+        (await loadRuntimeSource()) ?? readBundleFile(runtimePath)?.toString("utf-8") ?? null;
+      if (!runtimeSource) return c.text("runtime not available", 404);
+      return c.body(runtimeSource, 200, {
+        "Content-Type": getMimeType("runtime.js"),
+        "Cache-Control": "no-store",
+      });
+    };
+    return serve();
+  });
+
+  // Bundled GSAP for preview, so opening Studio makes no jsDelivr request.
+  app.get(`${GSAP_LOCAL_ROOT}/:pkg/dist/:file`, (c) => {
+    const file = c.req.param("file");
+    const body =
+      gsapVendorDir &&
+      c.req.param("pkg") === `gsap@${GSAP_CDN_VERSION}` &&
+      GSAP_VENDOR_FILES.has(file)
+        ? readBundleFile(join(gsapVendorDir, file))
+        : null;
+    if (!body) return c.text("not found", 404);
+    return c.body(body, 200, {
+      "Content-Type": getMimeType(file),
+      "Cache-Control": "public, max-age=31536000, immutable",
+    });
+  });
+
+  // CLI → Studio telemetry identity endpoint (Layer 1). Studio reads the
+  // injected `window.__HF_CLI_DISTINCT_ID` first; this GET is a fallback for
+  // clients that can't rely on the injected global. Returns the CLI's anonymous
+  // distinct id (no PII) so the browser session can join the CLI's PostHog
+  // person, or `{ distinctId: null }` when CLI telemetry is disabled.
+  //
+  // Deliberately does NOT serve `bucketSeed`. Studio gets its canary answers
+  // from the injected `window.__HF_CLI_CANARY_DECISIONS` (booleans, not the
+  // value cohorts derive from), so nothing needs the seed over HTTP — and an
+  // unauthenticated local endpoint is a strictly worse place for it than an
+  // inline script scoped to Studio's own document.
+  //
+  // Host-guarded against DNS rebinding: a remote page can point a hostname it
+  // controls at 127.0.0.1 and read this response as same-origin. Pinning the
+  // Host header to a loopback name means such a request (which carries the
+  // attacker's hostname) is refused. Same-origin Studio traffic always
+  // presents the bound loopback host.
+  app.get("/api/telemetry-identity", (c) => {
+    if (!identityAllowed(c.req.header("host"))) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    // Same request-boundary refresh the head-script route does: this endpoint
+    // is polled by a long-lived Studio tab, so a cached posture here outlives
+    // an opt-out run in another terminal just as visibly.
+    refreshTelemetryPosture();
+    return c.json({ distinctId: resolveCliTelemetryDistinctId() });
   });
 
   // Studio SPA static files
@@ -1385,9 +1492,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     const keyMeta = studioKeys
       ? `<meta name="${STUDIO_KEY_HEADER}" content="${studioKeys.session}">`
       : "";
+    const picker = projects ? '<meta name="hyperframes-projects" content="1">' : "";
     html = html.replace(
       "<head>",
-      `<head><meta name="hyperframes-local-share" content="1">${keyMeta}${headScript}`,
+      `<head><meta name="hyperframes-local-share" content="1">${picker}${keyMeta}${headScript}`,
     );
     // The shell names the current hashed bundle, so it always revalidates.
     // `no-cache` not `no-store`: same refetch without an ETag, but `no-store`
@@ -1396,29 +1504,6 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   };
   app.get("/", serveStudioShell);
   app.get("/index.html", serveStudioShell);
-  app.all("*", () => inertRefusal(404, "Not found."));
 
-  const shutdown = async (): Promise<void> => {
-    shuttingDown = true;
-    // Commits any open edit window; bounded with the renders below, so a history still opening cannot hold exit.
-    const closeHistory = history.close().catch(() => {});
-    const renders = [...inFlightRenders];
-    for (const [abortController] of renders) abortController.abort();
-    const { killTrackedProcesses, closeBrowserPool } = await import("@hyperframes/engine");
-    killTrackedProcesses();
-    // Browser close must not wait on renders: a render can outlast preview.ts's
-    // 3s watchdog, which exits without running this cleanup. closeBrowserPool
-    // (not drainBrowserPool) also refuses a still-unwinding render's acquire().
-    const closeBrowsers = Promise.allSettled([
-      closeThumbnailBrowser().catch(() => {}),
-      closeBrowserPool().catch(() => {}),
-    ]);
-    await Promise.race([
-      Promise.allSettled([...renders.map(([, done]) => done), closeHistory]),
-      new Promise<void>((resolve) => setTimeout(resolve, RENDER_SHUTDOWN_WAIT_MS).unref()),
-    ]);
-    await closeBrowsers;
-  };
-
-  return { app, watcher, adapter, shutdown };
+  return app;
 }

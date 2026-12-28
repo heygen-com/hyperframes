@@ -63,6 +63,7 @@ export interface PreviewSession {
 }
 
 type PreviewStatus = Pick<PreviewSession, "port" | "projectDir"> & {
+  projects?: boolean;
   pid: number | null;
   logPath?: string;
 };
@@ -469,6 +470,7 @@ export async function readBackgroundPreviewStatus(
       pid,
       port: server.port,
       projectDir: resolve(projectDir),
+      ...(server.projectName?.endsWith("/") ? { projects: true } : {}),
       ...(logPath ? { logPath } : {}),
     };
   }

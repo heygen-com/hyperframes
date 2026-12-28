@@ -22,6 +22,7 @@ export const examples: Example[] = [
   ["Print the current Studio selection as JSON", "hyperframes preview --selection --json"],
   ["Print current Studio context as JSON", "hyperframes preview --context --json"],
   ["Preview a specific project directory", "hyperframes preview ./my-video"],
+  ["Choose a project from a folder", "hyperframes preview --projects ./videos"],
   ["Use a custom port", "hyperframes preview --port 8080"],
   ["Force a new server even if one is already running", "hyperframes preview --force-new"],
   ["Keep preview running after this command exits", "hyperframes preview --background"],
@@ -130,6 +131,7 @@ interface StudioLaunchOptions extends BrowserLaunchOptions {
 }
 
 interface EmbeddedStudioOptions extends StudioLaunchOptions {
+  projects?: boolean;
   forceNew?: boolean;
   autoProxy?: boolean;
 }
@@ -185,6 +187,15 @@ const valueFlags = (args: object | undefined): ReadonlySet<string> =>
     ),
   );
 
+function projectsFolder(arg: string | undefined, starting: boolean) {
+  if (!arg) throw new Error("Pass a folder to --projects, for example --projects ./videos");
+  const dir = starting || existsSync(arg) ? realpathSync(arg) : resolve(arg);
+  if (starting && (!lstatSync(dir).isDirectory() || existsSync(join(dir, "index.html"))))
+    throw new Error("--projects needs a parent folder, without its own index.html");
+  // A trailing slash distinguishes a folder from every valid project id in server discovery.
+  return { dir, name: basename(dir) + "/" };
+}
+
 export default defineCommand({
   meta: {
     name: "preview",
@@ -195,6 +206,10 @@ export default defineCommand({
       type: "positional",
       description: "Project directory",
       required: false,
+    },
+    projects: {
+      type: "boolean",
+      description: "List and open projects in direct subfolders of the given directory",
     },
     port: {
       type: "string",
@@ -363,11 +378,23 @@ export default defineCommand({
     const startPort = parseInt(args.port ?? "3002", 10);
     const explicitPort = hasExplicitPreviewPort(process.argv) ? startPort : undefined;
 
+    if (args.projects && (args.context || args.selection)) {
+      reportPreviewFailure(
+        Boolean(args.json),
+        "start",
+        "preview-validation-failed",
+        "--context and --selection require a single project",
+      );
+      return;
+    }
+
     if (args.status || args.stop) {
       try {
-        const project = args.json
-          ? resolveProjectOrThrow(args.dir, { allowEmptyIndex: true })
-          : resolveProject(args.dir, { allowEmptyIndex: true });
+        const project = args.projects
+          ? projectsFolder(args.dir, false)
+          : args.json
+            ? resolveProjectOrThrow(args.dir, { allowEmptyIndex: true })
+            : resolveProject(args.dir, { allowEmptyIndex: true });
         if (args.stop) {
           const stopped = await stopBackgroundPreview(project.dir, startPort, {
             preferredPort: explicitPort,
@@ -475,9 +502,11 @@ export default defineCommand({
     const isImplicitCwd = !rawArg || rawArg === "." || rawArg === "./";
     let project;
     try {
-      project = args.json
-        ? resolveProjectOrThrow(rawArg, { allowEmptyIndex: true })
-        : resolveProject(rawArg, { allowEmptyIndex: true });
+      project = args.projects
+        ? projectsFolder(rawArg, true)
+        : args.json
+          ? resolveProjectOrThrow(rawArg, { allowEmptyIndex: true })
+          : resolveProject(rawArg, { allowEmptyIndex: true });
     } catch (error) {
       reportPreviewFailure(
         Boolean(args.json),
@@ -488,9 +517,13 @@ export default defineCommand({
       return;
     }
     const dir = project.dir;
-    const shellPath = isImplicitCwd ? shellPathOf(dir) : null;
+    const shellPath = !args.projects && isImplicitCwd ? shellPathOf(dir) : null;
     const handedName = takeHandedProjectName(dir);
-    const projectName = shellPath ? basename(shellPath) : (handedName ?? project.name);
+    const projectName = args.projects
+      ? project.name
+      : shellPath
+        ? basename(shellPath)
+        : (handedName ?? project.name);
 
     // Validation: --user-data-dir requires --browser-path
     if (args["user-data-dir"] && !args["browser-path"]) {
@@ -543,14 +576,16 @@ export default defineCommand({
     }
     // Resolve once so embedded, monorepo-dev, and locally installed Studio
     // modes all receive identical --proxy/--no-proxy + config semantics.
-    const autoProxy = resolveAutoProxy(dir, args.proxy as boolean | undefined);
+    const autoProxy = args.projects
+      ? args.proxy
+      : resolveAutoProxy(dir, args.proxy as boolean | undefined);
 
     const launchMode = previewLaunchMode({
       background: Boolean(args.background),
       foreground: Boolean(args.foreground),
       interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-      devMode: isDevMode(),
-      localStudio: localStudioDir(dir) !== null,
+      devMode: !args.projects && isDevMode(),
+      localStudio: !args.projects && localStudioDir(dir) !== null,
     });
 
     const hostAppError = previewHostAppError(launchMode);
@@ -571,7 +606,8 @@ export default defineCommand({
     }
 
     // Runs in the CLI worker while Studio starts, so it never delays the opening; --json skips it.
-    const startupLint = args.json ? null : printStartupLint(dir, Boolean(args["lint-verbose"]));
+    const startupLint =
+      args.json || args.projects ? null : printStartupLint(dir, Boolean(args["lint-verbose"]));
 
     if (launchMode === "background") {
       let background;
@@ -650,7 +686,7 @@ export default defineCommand({
                     : "Studio was opened for this folder before, so the browser is left alone. Pass --open to open it.",
                 ]),
           ],
-          footer: `Stop with: ${stopBackgroundCommand(dir)}`,
+          footer: `Stop with: ${stopBackgroundCommand(dir, process.platform, Boolean(args.projects))}`,
         });
         await openBackgroundStudio();
       }
@@ -691,6 +727,7 @@ export default defineCommand({
 
     const forceNew = !!args["force-new"];
     return runEmbeddedMode(dir, startPort, {
+      projects: Boolean(args.projects),
       projectName,
       forceNew,
       autoProxy,
@@ -779,8 +816,10 @@ export function previewLaunchModeError(options: {
 export function stopBackgroundCommand(
   dir: string,
   platform: NodeJS.Platform = process.platform,
+  projects = false,
 ): string {
   const shown = pathArg(dir, platform);
+  if (projects) return `hyperframes preview --projects ${shown ?? "."} --stop`;
   return shown === null
     ? "hyperframes preview --stop from the project folder"
     : `hyperframes preview ${shown} --stop`;
@@ -848,7 +887,7 @@ export async function handlePreviewList(
       ...listedSessions.map((session) => ({
         port: session.port,
         host: "127.0.0.1",
-        projectName: basename(session.projectDir),
+        projectName: basename(session.projectDir) + (session.projects ? "/" : ""),
         projectDir: session.projectDir,
         version: session.logPath ? "managed" : "unknown",
         pid: session.pid === null ? null : String(session.pid),
@@ -1323,12 +1362,16 @@ function compactSelectionPayload(selection: StudioSelectionSnapshot): CompactSel
 
 // The full Studio URL to open or hand to the user. `url` never carries a
 // trailing slash (both the embedded server and the Vite `Local:` match strip it).
+function studioHash(projectName: string) {
+  return projectName.endsWith("/") ? "#projects" : `#project/${encodeURIComponent(projectName)}`;
+}
+
 export function studioDeepLink(
   url: string,
   projectName: string,
   code: string | null = currentStudioLinkCode(),
 ): string {
-  return withStudioKey(`${url}/#project/${encodeURIComponent(projectName)}`, code);
+  return withStudioKey(`${url}/${studioHash(projectName)}`, code);
 }
 
 let fallbackStudioKey: string | undefined;
@@ -1436,7 +1479,7 @@ async function oneTimeStudioUrl(
     );
     const { ticket } = (await response.json()) as { ticket?: unknown };
     if (typeof ticket !== "string" || !TICKET_SHAPE.test(ticket)) return null;
-    return `${url}/?${STUDIO_TICKET_PARAM}=${ticket}#project/${encodeURIComponent(projectName)}`;
+    return `${url}/?${STUDIO_TICKET_PARAM}=${ticket}${studioHash(projectName)}`;
   } catch {
     return null;
   }
@@ -1774,6 +1817,7 @@ export async function runEmbeddedMode(
 ): Promise<void> {
   const {
     createStudioServer,
+    createProjectsServer,
     loadPreviewServerBuildSignature,
     originForListeningAddress,
     resolveStudioBundle,
@@ -1812,7 +1856,7 @@ export async function runEmbeddedMode(
     app,
     watcher,
     shutdown: shutdownStudio,
-  } = createStudioServer({
+  } = (options?.projects ? createProjectsServer : createStudioServer)({
     projectDir: dir,
     projectName: pName,
     autoProxy: options?.autoProxy,
@@ -1902,7 +1946,7 @@ export async function runEmbeddedMode(
     });
   }
   await openStudioBrowser(url, pName, dir, options, app.fetch);
-  void prebuildPreview(app.fetch, url, pName);
+  if (!options?.projects) void prebuildPreview(app.fetch, url, pName);
 
   // Block until Ctrl+C. Node would normally exit on SIGINT, but the listening
   // HTTP server keeps handles open, so the event loop stays alive after the

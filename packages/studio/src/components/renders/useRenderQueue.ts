@@ -1,3 +1,4 @@
+import { projectScopedUrl } from "../../utils/previewProjects";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import type { CanvasResolution } from "@hyperframes/parsers";
@@ -325,7 +326,7 @@ export function useRenderQueue(
       activeJobRef.current = jobId;
 
       // Track progress via SSE
-      const es = new EventSource(`/api/render/${jobId}/progress`);
+      const es = new EventSource(projectScopedUrl(`/api/render/${jobId}/progress`));
       eventSourceRef.current = es;
 
       es.addEventListener("progress", (event) => {

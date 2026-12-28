@@ -1,3 +1,4 @@
+import { projectScopedUrl } from "./previewProjects";
 import { parseUrl } from "@hyperframes/core/parse-url";
 import { STUDIO_API_SAME_ORIGIN_CREDENTIALS } from "../components/editor/manualEditingAvailability";
 
@@ -37,12 +38,15 @@ function withStudioKey(input: RequestInfo | URL, init?: RequestInit): RequestIni
 }
 
 export function studioApiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return globalThis.fetch(input, {
+  return globalThis.fetch(typeof input === "string" ? projectScopedUrl(input) : input, {
     ...withStudioKey(input, init),
     credentials: studioApiCredentials(),
   });
 }
 
 export function fetchWithoutCredentials(input: RequestInfo | URL): Promise<Response> {
-  return globalThis.fetch(input, { ...withStudioKey(input), credentials: "omit" });
+  return globalThis.fetch(typeof input === "string" ? projectScopedUrl(input) : input, {
+    ...withStudioKey(input),
+    credentials: "omit",
+  });
 }

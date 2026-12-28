@@ -86,6 +86,34 @@ function tempProject(): string {
   return dir;
 }
 
+describe("preview --projects", () => {
+  it("reports the picker link for a managed folder without a root composition", async () => {
+    const dir = tempProject();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const session = { pid: 123, port: 32521, projectDir: dir, projects: true };
+    vi.spyOn(previewLifecycle, "readBackgroundPreviewStatus").mockResolvedValue(session);
+    await runCommand(previewCommand, { rawArgs: ["--projects", dir, "--status", "--json"] });
+    const status = JSON.parse(log.mock.calls.flat().join("\n")).result;
+    expect(status.studioUrl).toMatch(/#projects$/);
+    log.mockClear();
+    await handlePreviewList(3002, true, {
+      scan: async () => [],
+      listManaged: async () => [session],
+    });
+    const list = JSON.parse(log.mock.calls.flat().join("\n")).result;
+    expect(list.sessions[0].studioUrl).toMatch(/#projects$/);
+    expect(list.sessions[0].projectDir).toBe(dir);
+  });
+
+  it("rejects a single composition as the parent before launching a server", async () => {
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "one");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runCommand(previewCommand, { rawArgs: ["--projects", dir, "--json"] });
+    expect(log.mock.calls.flat().join("")).toContain("without its own index.html");
+  });
+});
+
 describe.each(["status", "stop"] as const)("preview --%s port scope", (operation) => {
   it.each([undefined, 32521])("forwards the explicit port %s", async (port) => {
     const dir = tempProject();

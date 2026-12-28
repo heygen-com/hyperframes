@@ -1,6 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { IconContext } from "@phosphor-icons/react";
+import { PreviewProjects } from "./components/PreviewProjects";
+import { hasProjectPicker } from "./utils/previewProjects";
+import { parseProjectIdFromHash } from "./utils/projectRouting";
 import { StudioApp } from "./App";
 import { ShowThemeToggle } from "./components/ThemeToggle";
 import { StudioErrorBoundary } from "./components/StudioErrorBoundary";
@@ -111,6 +114,15 @@ window.addEventListener("unhandledrejection", (event) => {
   trackStudioEvent("unhandled_promise_rejection", props);
 });
 
+const projects = hasProjectPicker();
+const initialProject = parseProjectIdFromHash(location.hash);
+if (projects) {
+  // A different project needs a fresh catalog, edit session and event streams.
+  window.addEventListener("hashchange", () => {
+    if (parseProjectIdFromHash(location.hash) !== initialProject) location.reload();
+  });
+}
+
 void dropServiceWorkers().then(() =>
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
@@ -119,7 +131,7 @@ void dropServiceWorkers().then(() =>
       <IconContext.Provider value={readIconTokens()}>
         <StudioErrorBoundary>
           <ShowThemeToggle.Provider value>
-            <StudioApp />
+            {projects && !initialProject ? <PreviewProjects /> : <StudioApp />}
           </ShowThemeToggle.Provider>
         </StudioErrorBoundary>
       </IconContext.Provider>
