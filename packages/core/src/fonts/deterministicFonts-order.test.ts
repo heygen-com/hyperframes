@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ const fetchImpl = (async (input: string | URL | Request) => {
       { status: 200 },
     );
   }
-  return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  return new Response(woff2Fixture(), { status: 200 });
 }) as typeof fetch;
 
 let familySequence = 0;

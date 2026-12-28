@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import postcss from "postcss";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -105,7 +106,7 @@ describe("Google Fonts CSS request caching", () => {
       // only the shared CSS lookup is under test here.
       const fetchImpl = Object.assign(
         async (url: string, init?: RequestInit) => {
-          if (!url.includes("css2")) return new Response(new Uint8Array([0, 1, 2, 3]));
+          if (!url.includes("css2")) return new Response(woff2Fixture());
           return new Promise<Response>((resolve, reject) => {
             resolveCss = () => resolve(new Response(cssBody, { status: 200 }));
             init?.signal?.addEventListener("abort", () =>

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,7 +110,7 @@ describe("deterministic Google Fonts retries", () => {
         return cssCalls === 1 ? new Response("", { status: 502 }) : googleCss(woff2Url);
       }
       woff2Calls += 1;
-      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      return new Response(woff2Fixture(), { status: 200 });
     }) as typeof fetch;
 
     const result = await injectWithRetries(html, fetchImpl);
@@ -126,7 +127,7 @@ describe("deterministic Google Fonts retries", () => {
     let cancelledBodies = 0;
     const fetchImpl = (async (input: string | URL | Request) => {
       if (!requestUrl(input).startsWith("https://fonts.googleapis.com/")) {
-        return new Response(new Uint8Array([10, 11, 12]), { status: 200 });
+        return new Response(woff2Fixture(), { status: 200 });
       }
       cssCalls += 1;
       if (cssCalls === 1) {
@@ -163,7 +164,7 @@ describe("deterministic Google Fonts retries", () => {
       woff2Calls += 1;
       return woff2Calls === 1
         ? new Response("", { status: 503 })
-        : new Response(new Uint8Array([4, 5, 6]), { status: 200 });
+        : new Response(woff2Fixture(), { status: 200 });
     }) as typeof fetch;
 
     const result = await injectWithRetries(html, fetchImpl);
@@ -225,7 +226,7 @@ describe("deterministic Google Fonts retries", () => {
     let cssCalls = 0;
     const fetchImpl = (async (input: string | URL | Request) => {
       if (!requestUrl(input).startsWith("https://fonts.googleapis.com/")) {
-        return new Response(new Uint8Array([7, 8, 9]), { status: 200 });
+        return new Response(woff2Fixture(), { status: 200 });
       }
       cssCalls += 1;
       if (cssCalls === 1) {
@@ -317,7 +318,7 @@ describe("deterministic Google Fonts retries", () => {
         firstCalls += 1;
         return new Promise<Response>((resolve, reject) => {
           const timeout = setTimeout(
-            () => resolve(new Response(new Uint8Array([13, 14, 15]), { status: 200 })),
+            () => resolve(new Response(woff2Fixture(), { status: 200 })),
             30,
           );
           init?.signal?.addEventListener(
@@ -440,7 +441,7 @@ describe("deterministic Google Fonts retries", () => {
       const { html, fetchImpl, seen } = fontFileAnswering((call) =>
         call < 4
           ? new Response("", { status: 502 })
-          : new Response(new Uint8Array([7, 8, 9]), { status: 200 }),
+          : new Response(woff2Fixture(), { status: 200 }),
       );
 
       const result = await injectWithRetries(html, fetchImpl, NO_ATTEMPT_WAIT);
@@ -503,7 +504,7 @@ describe("deterministic Google Fonts retries", () => {
 
     it("leaves the summary line as it was when no fetch is refused", async () => {
       const { html, fetchImpl } = fontFileAnswering(
-        () => new Response(new Uint8Array([1]), { status: 200 }),
+        () => new Response(woff2Fixture(), { status: 200 }),
       );
       const lines: string[] = [];
 
