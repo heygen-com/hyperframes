@@ -199,7 +199,9 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       if (!(await publishPid(path, file, owner))) return false;
       if (process.platform === "win32" && owner.start) published.start = true;
       published.pid = evicting ? "evictor" : "owner";
-      return process.platform !== "win32" || (await owner.pid(file)) === process.pid;
+      return (
+        process.platform !== "win32" || ((await owner.pid(file)) === process.pid && (await owns()))
+      );
     },
     close: (dead = false) => inTurn(published, () => release(dead)),
   };
