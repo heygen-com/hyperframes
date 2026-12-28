@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   openSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  readSync,
   symlinkSync,
   renameSync as renamePathSync,
   rmSync,
@@ -16,6 +18,7 @@ import {
 } from "node:fs";
 import { dirname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import {
   ArtifactTransaction,
@@ -297,7 +300,7 @@ describe("ArtifactTransaction", () => {
     const destination = join(tempDir(), "out");
     mkdirSync(join(destination, "drafts"), { recursive: true });
     const note = join(destination, "drafts", "notes.txt");
-    const writer = openSync(note, "ax");
+    const writer = openSync(note, "ax+");
     try {
       writeFileSync(writer, "one");
       const tx = new ArtifactTransaction(destination, "hls");
@@ -305,10 +308,16 @@ describe("ArtifactTransaction", () => {
       writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
       await tx.commit();
       writeFileSync(writer, " two");
+      const published = lstatSync(note, { bigint: true });
+      expect(compareFiles(fstatSync(writer, { bigint: true }), published)).not.toBe("different");
+      const expected = Buffer.from("one two");
+      expect(published.size).toBe(BigInt(expected.length));
+      const actual = Buffer.alloc(expected.length);
+      expect(readSync(writer, actual, 0, actual.length, 0)).toBe(expected.length);
+      expect(actual).toEqual(expected);
     } finally {
       closeSync(writer);
     }
-    expect(readFileSync(note, "utf8")).toBe("one two");
   });
 
   it("keeps a note added just before the folder swap", async () => {
