@@ -30,7 +30,7 @@ function outputName(format: DirectoryFormat, name: string): boolean {
 
 function directoryEntries(dir: string, format: DirectoryFormat) {
   const folder = lstatSync(toWin32LongPath(dir), { throwIfNoEntry: false });
-  if (!folder) return { kept: [], previous: [] };
+  if (!folder || folder.isSymbolicLink()) return null;
   if (!folder.isDirectory()) throw new Error(`Expected an output folder at ${quotedFilePath(dir)}`);
   const kept: string[] = [];
   const previous: string[] = [];
@@ -56,7 +56,9 @@ export function restoreDirectoryFiles(
   rename: (from: string, to: string) => void,
 ) {
   try {
-    const { kept, previous } = directoryEntries(backup, format);
+    const entries = directoryEntries(backup, format);
+    if (!entries) return;
+    const { kept, previous } = entries;
     for (const name of kept) {
       const to = join(destination, name);
       if (lstatSync(toWin32LongPath(to), { throwIfNoEntry: false }))

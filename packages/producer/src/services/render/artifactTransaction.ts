@@ -1,4 +1,13 @@
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { isWindowsHold } from "@hyperframes/core/rename-retry";
@@ -31,7 +40,7 @@ export interface ArtifactTransactionFileSystem {
 }
 
 const defaultFileSystem: ArtifactTransactionFileSystem = {
-  existsSync: (path) => existsSync(toWin32LongPath(path)),
+  existsSync: (path) => !!lstatSync(toWin32LongPath(path), { throwIfNoEntry: false }),
   renameSync: (source, destination) =>
     renameWithRetry(toWin32LongPath(source), toWin32LongPath(destination)),
   rmSync: (path, options) => rmSync(toWin32LongPath(path), options),

@@ -194,6 +194,52 @@ describe("ArtifactTransaction", () => {
     ["frame_000001.png", "png-sequence"],
     ["master.m3u8", "hls"],
   ] as const;
+  it.each(directoryFormats)(
+    "replaces a linked output folder without touching its target for %s",
+    async (name, format) => {
+      const dir = tempDir();
+      const destination = join(dir, "out");
+      const original = join(dir, "original");
+      mkdirSync(original);
+      writeFileSync(join(original, "notes.txt"), "personal notes");
+      writeFileSync(join(original, name), "old render");
+      if (process.platform === "win32") symlinkSync(original, destination, "junction");
+      else symlinkSync("original", destination, "dir");
+      const transaction = new ArtifactTransaction(destination, format);
+      mkdirSync(transaction.stagingPath);
+      writeFileSync(join(transaction.stagingPath, name), "new render");
+      await transaction.commit();
+      expect(lstatSync(destination).isDirectory()).toBe(true);
+      expect(readdirSync(destination)).toEqual([name]);
+      expect(readFileSync(join(destination, name), "utf8")).toBe("new render");
+      expect(readFileSync(join(original, name), "utf8")).toBe("old render");
+      expect(readFileSync(join(original, "notes.txt"), "utf8")).toBe("personal notes");
+      expect(transactionDirectories(dir)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "restores a relative output link when promotion fails",
+    async () => {
+      const dir = tempDir();
+      const destination = join(dir, "out");
+      mkdirSync(join(dir, "original"));
+      symlinkSync("original", destination, "dir");
+      const transaction = new ArtifactTransaction(destination, "png-sequence");
+      mkdirSync(transaction.stagingPath);
+      writeFileSync(join(transaction.stagingPath, "frame_000001.png"), "new render");
+      const validate = transaction.validate.bind(transaction);
+      vi.spyOn(transaction, "validate").mockImplementationOnce(async () => {
+        await validate();
+        rmSync(transaction.stagingPath, { recursive: true });
+        return undefined;
+      });
+      await expect(transaction.commit()).rejects.toThrow();
+      expect(readlinkSync(destination)).toBe("original");
+      expect(transactionDirectories(dir)).toEqual([]);
+    },
+  );
+
   it.each(directoryFormats)("keeps unrelated files when publishing %s", async (name, format) => {
     const dir = tempDir();
     const destination = join(dir, "out");
