@@ -7,12 +7,13 @@ import {
   readlinkSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { mirrorGlobalSkills, skillInstallFolders, snapshotSkills } from "./skillsMirror.js";
 import * as copy from "./copyDir.js";
 import * as ids from "@hyperframes/core/file-id";
@@ -22,7 +23,7 @@ import { AGENT_GLOBAL_DIRS } from "./agentDirs.generated.js";
 
 vi.mock("node:fs", async (load) => {
   const fs = await load<typeof import("node:fs")>();
-  return { ...fs, rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, renameSync: vi.fn(fs.renameSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 const tmpDirs: string[] = [];
@@ -190,7 +191,7 @@ describe("mirrorGlobalSkills", () => {
 
   it.each([true, false])(
     "can retry a refused swap on a drive without file ids (cleanup fails: %s)",
-    (cleanupFails) => {
+    async (cleanupFails) => {
       vi.spyOn(ids, "fileId").mockReturnValue(null);
       const home = makeHome();
       const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
@@ -203,18 +204,25 @@ describe("mirrorGlobalSkills", () => {
       const initial = readFileSync(target, "utf8");
       const previous = snapshotSkills(store, options.skills);
       writeFileSync(source, "Updated");
-      const copyDir = copy.copyDirSync;
-      const fail = vi.spyOn(copy, "copyDirSync").mockImplementationOnce((from, to) => {
-        copyDir(from, to);
-        writeFileSync(join(to, "..", "previous"), "blocks rename");
-        if (cleanupFails)
-          vi.mocked(rmSync).mockImplementationOnce(() => {
-            throw new Error("busy");
-          });
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      const refused = vi.fn(() => {
+        throw new Error("held");
       });
-      mirrorGlobalSkills({ ...options, previous });
-      expect(fail).toHaveBeenCalled();
-      fail.mockRestore();
+      const busy = vi.fn(() => {
+        throw new Error("busy");
+      });
+      await vi.mocked(renameSync).withImplementation(
+        (from, to) => {
+          if (from !== dirname(target)) return fs.renameSync(from, to);
+          if (cleanupFails) vi.mocked(rmSync).mockImplementationOnce(busy);
+          return refused();
+        },
+        () => {
+          mirrorGlobalSkills({ ...options, previous });
+        },
+      );
+      expect(refused).toHaveBeenCalledOnce();
+      expect(busy).toHaveBeenCalledTimes(cleanupFails ? 1 : 0);
       expect(readFileSync(target, "utf8")).toBe(initial);
       mirrorGlobalSkills({ ...options, previous: snapshotSkills(store, options.skills) });
       expect(readFileSync(target, "utf8")).toBe("Updated");
