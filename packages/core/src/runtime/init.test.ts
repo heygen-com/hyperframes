@@ -4562,6 +4562,41 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("tracks a corrected audio duration in both directions on an empty root", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const raf = createManualRaf();
+    window.requestAnimationFrame = raf.requestAnimationFrame;
+    window.cancelAnimationFrame = raf.cancelAnimationFrame;
+    document.body.innerHTML =
+      '<div data-composition-id="main" data-root="true" data-start="0">' +
+      '<audio data-start="10.8"></audio></div>';
+    const audio = document.querySelector("audio")!;
+    const root = gsap.timeline({ paused: true });
+    window.gsap = gsap;
+    window.__timelines = { main: root };
+    const timelines = vi.spyOn(gsap, "timeline");
+    try {
+      initSandboxRuntimeModular();
+      vi.advanceTimersByTime(0);
+      const report = (duration: number, event: string) => {
+        Object.defineProperty(audio, "duration", { value: duration, configurable: true });
+        audio.dispatchEvent(new Event(event));
+        vi.advanceTimersByTime(100);
+        raf.step(0);
+        return window.__player!.getDuration();
+      };
+      expect(report(6, "loadedmetadata")).toBeCloseTo(16.8);
+      expect(report(9, "durationchange")).toBeCloseTo(19.8);
+      expect(report(2, "durationchange")).toBeCloseTo(12.8);
+    } finally {
+      window.__hfRuntimeTeardown?.();
+      for (const result of timelines.mock.results) {
+        if (result.type === "return") result.value.kill();
+      }
+      root.kill();
+    }
+  });
+
   it("keeps a sought standalone scene at its local time after a later media length report", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const raf = createManualRaf();

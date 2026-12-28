@@ -966,7 +966,7 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const TIMELINE_FLOOR_COVERAGE_RATIO = 0.75;
-  const METADATA_REBIND_MIN_DURATION_GAIN_SECONDS = 0.05;
+  const METADATA_REBIND_MIN_DURATION_CHANGE_SECONDS = 0.05;
   const METADATA_REBIND_DEBOUNCE_MS = 100;
   const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 240;
 
@@ -2872,7 +2872,7 @@ export function initSandboxRuntimeModular(): void {
       if (isUsableTimelineDuration(currentDuration)) {
         if (
           floorRoot === undefined ||
-          nextDuration < currentDuration + METADATA_REBIND_MIN_DURATION_GAIN_SECONDS
+          Math.abs(nextDuration - currentDuration) < METADATA_REBIND_MIN_DURATION_CHANGE_SECONDS
         )
           return;
       } else if (builtRoots.has(currentTimeline) && floorRoot === undefined) {
