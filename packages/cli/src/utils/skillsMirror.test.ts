@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { mirrorGlobalSkills, skillInstallFolders, snapshotSkills } from "./skillsMirror.js";
 import * as copy from "./copyDir.js";
+import * as atomic from "@hyperframes/core/atomic-file";
 import * as records from "./fsSteps.js";
 import { AGENT_GLOBAL_DIRS } from "./agentDirs.generated.js";
 
@@ -111,7 +112,7 @@ describe("mirrorGlobalSkills", () => {
     ]);
   });
 
-  it.each(["stale", "incomplete"] as const)(
+  it.each(["stale", "incomplete", "empty"] as const)(
     "refreshes a clean Windows copy after a missed update (%s record)",
     (state) => {
       const home = makeHome();
@@ -127,6 +128,7 @@ describe("mirrorGlobalSkills", () => {
       // An older installer updated both copies without writing a new record.
       writeFileSync(source, "Second");
       writeFileSync(file, "Second");
+      if (state === "empty") writeFileSync(record, "");
       if (state === "incomplete") writeFileSync(record, "hyperframes-copy-v1 abc");
       const previous = snapshotSkills(store, options.skills);
       writeFileSync(source, "Third");
@@ -140,6 +142,37 @@ describe("mirrorGlobalSkills", () => {
       expect(readFileSync(file, "utf8")).toBe("Fifth");
     },
   );
+
+  it("recovers after a failed record write and a store-only update", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const file = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
+    const original = readFileSync(file, "utf8");
+    const before = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Second");
+    const failure = vi.spyOn(atomic, "replaceFileAtomically").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    mirrorGlobalSkills({ ...options, previous: before });
+    expect(failure).toHaveBeenCalledOnce();
+    const afterFailure = readFileSync(file, "utf8");
+    writeFileSync(source, "Third");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Fourth");
+    mirrorGlobalSkills({ ...options, previous });
+    expect(readFileSync(file, "utf8")).toBe("Fourth");
+    expect(afterFailure).toBe(original);
+
+    writeFileSync(file, original);
+    writeFileSync(source, "Fifth");
+    mirrorGlobalSkills(options);
+    expect(readFileSync(file, "utf8")).toBe(original);
+  });
 
   it("leaves an unrelated file at the Windows record path intact", () => {
     const home = makeHome();

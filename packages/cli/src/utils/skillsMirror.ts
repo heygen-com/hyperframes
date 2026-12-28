@@ -243,19 +243,31 @@ export function snapshotSkills(store: string, skills: readonly string[]): Map<st
   return previous;
 }
 
+// A local revert can match the old digest, but it lives in a different folder.
+function directoryId(path: string) {
+  const { dev, ino } = lstatSync(path, { bigint: true });
+  return `${dev}:${ino}`;
+}
+
 function copyRecord(target: string) {
   const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
-  const prefix = "hyperframes-copy-v1 ";
-  const record = plainTailSync(path, prefix.length + 64);
-  const value =
-    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
-  const owned = value !== undefined && /^[a-f0-9]{0,64}$/.test(value);
+  const record = plainTailSync(path, 256);
+  const text = record?.whole ? record.text : undefined;
+  const legacy = text?.match(/^hyperframes-copy-v1 ([a-f0-9]{0,64})$/);
+  const pair = text?.match(
+    /^hyperframes-copy-v2 (\d+:\d+) ([a-f0-9]{64})(?: (\d+:\d+) ([a-f0-9]{64}))?$/,
+  );
   return {
-    digest: owned && value.length === 64 ? value : undefined,
-    save(next: string) {
-      if (!record && !lstatSync(path, { throwIfNoEntry: false }))
-        createFileAtomically(path, prefix + next);
-      else if (owned) replaceFileAtomically(path, prefix + next);
+    matches(local: string) {
+      if (!pair) return legacy?.[1] === local;
+      const id = directoryId(target);
+      return (id === pair[1] && local === pair[2]) || (id === pair[3] && local === pair[4]);
+    },
+    save(next: string, digest: string, local: string | undefined) {
+      const current = local && !local.startsWith("link:") ? ` ${directoryId(target)} ${local}` : "";
+      const value = `hyperframes-copy-v2 ${directoryId(next)} ${digest}${current}`;
+      if (!record && !lstatSync(path, { throwIfNoEntry: false })) createFileAtomically(path, value);
+      else if (text === "" || legacy || pair) replaceFileAtomically(path, value);
     },
   };
 }
@@ -283,7 +295,7 @@ function cleanCopy(
   return (
     local &&
     (local === previous ||
-      (platform === "win32" && local === copyRecord(target).digest) ||
+      (platform === "win32" && copyRecord(target).matches(local)) ||
       local === copyDigest(source))
   );
 }
@@ -331,6 +343,7 @@ function replaceMirror(
     const copied = stageCopy(sourceSkill, next, platform);
     const beforeSwap = safety();
     if (beforeSwap) return beforeSwap;
+    if (copied) copyRecord(targetSkill).save(next, copied, local);
     if (local) {
       renameSync(targetSkill, backup);
       restore = true;
@@ -340,7 +353,6 @@ function replaceMirror(
     if (platform === "win32") renameSync(next, targetSkill);
     else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill, "dir");
     restore = false;
-    if (copied) copyRecord(targetSkill).save(copied);
     return null;
   } finally {
     // If another writer took the name, leave the backup intact.
