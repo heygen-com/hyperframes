@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { HyperframeLintFinding } from "./types.js";
+import * as reader from "./readableHtml.js";
 import { lintProject, unmountedNotice } from "./project.js";
 
 // Keep project lint tests independent of the host's ffprobe installation.
@@ -46,6 +47,29 @@ afterEach(() => {
     rmSync(d, { recursive: true, force: true });
   }
   dirs = [];
+});
+
+it("shares the root read across project checks and reads changed HTML on the next lint", async () => {
+  const html = validHtml();
+  const dir = makeProject(html);
+  const reads = vi.spyOn(reader, "parseLintHtml");
+  try {
+    await lintProject(dir);
+    expect(reads.mock.calls.filter(([source]) => source === html).length).toBeLessThanOrEqual(2);
+    expect(reads).toHaveBeenCalledWith(html);
+    const changed = html.replace("<div ", '<div style="mask-image: url(missing.png)" ');
+    writeFileSync(join(dir, "index.html"), changed);
+    const next = await lintProject(dir);
+    expect(reads).toHaveBeenCalledWith(changed);
+    expect(next.results[0]?.result.findings).toContainEqual(
+      expect.objectContaining({
+        code: "texture_mask_asset_not_found",
+        message: expect.stringContaining("missing.png"),
+      }),
+    );
+  } finally {
+    reads.mockRestore();
+  }
 });
 
 describe("missing_data_no_timeline", () => {
