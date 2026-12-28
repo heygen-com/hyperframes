@@ -27,6 +27,7 @@ import {
 import {
   EXTRA_GLOBAL_SKILL_DIRS,
   mirrorGlobalSkills,
+  snapshotSkills,
   skillInstallFolders,
 } from "../utils/skillsMirror.js";
 import { invalidateSkillsCache } from "../utils/skillsUpdateCheck.js";
@@ -163,25 +164,15 @@ const globalInstallArgsTail = () => [
   "--yes",
 ];
 
-/** All skills, or an explicit list of skill names to install. */
-type SkillSelection = "*" | readonly string[];
-
-// The upstream CLI takes one `--skill` flag per name (`--skill a --skill b`),
-// with `'*'` meaning "all skills" — see vercel-labs/skills `add --skill`.
-function skillSelectionArgs(selection: SkillSelection): string[] {
-  const names = selection === "*" ? ["*"] : selection;
-  return names.flatMap((name) => ["--skill", name]);
-}
-
 // Pinned: a bare `npx skills` runs whatever upstream published last.
 const SKILLS_CLI = "skills@1.5.13";
 
-function runSkillsAdd(source: string, selection: SkillSelection): Promise<void> {
+function runSkillsAdd(source: string, selection: readonly string[]): Promise<void> {
   return spawnNpx([
     SKILLS_CLI,
     "add",
     source,
-    ...skillSelectionArgs(selection),
+    ...selection.flatMap((name) => ["--skill", name]),
     ...globalInstallArgsTail(),
   ]);
 }
@@ -198,17 +189,26 @@ const PLAIN_SKILL_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 // check read its manifest at (this CLI's release tag), so check and install agree.
 const SOURCES = [{ name: "HyperFrames", url: "https://github.com/heygen-com/hyperframes" }];
 
-// Fan HyperFrames' own skills out to every other installed agent. Scope by the
-// lock's source attribution (the same attribution the foreign check uses) — NOT by listing
-// ~/.claude/skills, which is shared with the user's other Claude skills (gstack,
-// personal, company). No-op when nothing is attributed or the global store is
-// absent, so it's safe to run unconditionally after any install. Best-effort: a
-// mirror failure must not fail the install.
-function mirrorToInstalledAgents(): void {
+// The lock proves ownership, not which names this install was allowed to change.
+function mirrorToInstalledAgents(
+  selection: readonly string[],
+  previous: ReadonlyMap<string, string>,
+): void {
   try {
-    const names = hyperframesSkillNames({ scope: "global" });
-    if (names.length === 0) return;
-    const { mirrored, skipped } = mirrorGlobalSkills({ skills: names });
+    const owned = new Set(hyperframesSkillNames({ scope: "global" }));
+    const skills = selection.filter((name) => owned.has(name));
+    if (skills.length === 0) return;
+    const { mirrored, skipped } = mirrorGlobalSkills({ skills, previous });
+    for (const entry of skipped) {
+      if (entry.reason === "local_copy") {
+        diag.warn(
+          c.warn(
+            `Kept the local copy of ${entry.skill} in ${entry.agent}. It differs from the installed skill.`,
+          ),
+        );
+      }
+    }
+    const unsafe = skipped.filter((entry) => entry.reason !== "local_copy");
     const n = mirrored.length;
     if (n > 0) {
       // stderr (via diag): reachable from `skills update --json` (via installSkills)
@@ -217,11 +217,11 @@ function mirrorToInstalledAgents(): void {
         c.dim(`Linked skills into ${n} other agent ${n === 1 ? "directory" : "directories"}.`),
       );
     }
-    if (skipped.length > 0) {
-      const agents = [...new Set(skipped.map((entry) => entry.agent))].join(", ");
+    if (unsafe.length > 0) {
+      const agents = [...new Set(unsafe.map((entry) => entry.agent))].join(", ");
       diag.warn(
         c.warn(
-          `Skipped unsafe skill mirror target${skipped.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
+          `Skipped unsafe skill mirror target${unsafe.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
         ),
       );
     }
@@ -288,11 +288,8 @@ function skillsToolingReady(strict: boolean): boolean {
 }
 
 // Skill names can originate from a fetched manifest or agent argv, and each is
-// spread into a spawn as a `--skill` value — apply the same slug guard as
-// runSkillsRemove so a flag-like name can't smuggle into the command. Returns
-// null when nothing valid is left to install.
-function sanitizeSelection(selection: SkillSelection): SkillSelection | null {
-  if (selection === "*") return selection;
+// passed as a separate --skill argument. Reject flag-like values before spawning.
+function sanitizeSelection(selection: readonly string[]): readonly string[] | null {
   const rejected = selection.filter((n) => !PLAIN_SKILL_NAME.test(n));
   if (rejected.length) {
     clack.log.warn(
@@ -312,9 +309,10 @@ export interface SkillInstallPlan {
 /** Hears the plan before anything is written; false leaves skills alone. */
 export type ConfirmSkillInstall = (plan: SkillInstallPlan) => Promise<boolean>;
 
-function approvedToInstall(selection: SkillSelection, confirm?: ConfirmSkillInstall) {
-  const skills = typeof selection === "string" ? [selection] : selection;
-  return confirm ? confirm({ skills, folders: skillInstallFolders() }) : Promise.resolve(true);
+function approvedToInstall(selection: readonly string[], confirm?: ConfirmSkillInstall) {
+  return confirm
+    ? confirm({ skills: selection, folders: skillInstallFolders() })
+    : Promise.resolve(true);
 }
 
 async function installSkills(
@@ -325,15 +323,15 @@ async function installSkills(
   if (safeSelection === null || !skillsToolingReady(opts.strict ?? false)) return "done";
   if (!(await approvedToInstall(safeSelection, opts.confirm))) return "declined";
 
-  await addFromSources(safeSelection, opts);
-  mirrorToInstalledAgents();
+  const previous = snapshotSkills(globalInstallRoot().dir, safeSelection);
+  if (await addFromSources(safeSelection, opts)) mirrorToInstalledAgents(safeSelection, previous);
   return "done";
 }
 
 async function addFromSources(
-  selection: SkillSelection,
+  selection: readonly string[],
   { ref, strict }: { ref: string; strict?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   // stderr (via diag): installSkills runs on the `skills update --json` path before
   // its JSON envelope is written to stdout — progress here must not corrupt it.
   for (const source of SOURCES) {
@@ -346,8 +344,10 @@ async function addFromSources(
       if (strict) throw err instanceof Error ? err : new Error(String(err));
       // warn, not notice: this is a non-fatal skip after a caught install error.
       diag.warn(c.dim(`${source.name} skills skipped`));
+      return false;
     }
   }
+  return true;
 }
 
 // ── targeted install engine ───────────────────────────────────────────────────────────────────
