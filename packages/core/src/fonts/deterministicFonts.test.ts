@@ -15,7 +15,22 @@ import {
 
 describe("font rules in page text", () => {
   const interFace = "@font-face { font-family: Inter; src: local(Inter); }";
+  const invalidFace = "@font-face { font-family: Inter !important; src: url(mine.woff2); }";
   it.each([
+    ["a descriptor with priority", `<style>${invalidFace}</style>`],
+    [
+      "a nested descriptor with priority",
+      `<style>@layer base { @media all { ${invalidFace} } }</style>`,
+    ],
+    ["a recovered descriptor with priority", `<style>.bad { color red; } ${invalidFace}</style>`],
+    [
+      "an invalid descriptor before another family",
+      "<style>@font-face { font-family: Inter !IMPORTANT; font-family: Other; src: local(Other); }</style>",
+    ],
+    [
+      "a descriptor with priority inside a malformed rule",
+      "<style>@font-face { bad; font-family: Inter ! important; src: local(Inter); }</style>",
+    ],
     ["a CSS comment", `<style>/* ${interFace} */</style>`],
     ["a CSS string", `<style>p::after { content: "${interFace}"; }</style>`],
     [
@@ -53,6 +68,7 @@ describe("font rules in page text", () => {
   });
 
   it.each([
+    "@font-face { font-family: Other !important; font-family: Inter; src: url(mine.woff2); }",
     "@font-face { font-family: Inter; src: url(mine.woff2); font-display swap; }",
     "@font-face { font-family: Inter; src: url(mine.woff2); ! }",
     "@font-face { font-display swap; font-family: Inter; src: url(mine.woff2); }",

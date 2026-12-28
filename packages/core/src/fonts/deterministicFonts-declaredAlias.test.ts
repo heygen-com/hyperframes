@@ -335,6 +335,10 @@ describe("declared-family aliases preserve stylesheet conditions", () => {
   const googleUrl = "https://fonts.googleapis.com/css2?family=Saira+Extra+Condensed";
   it.each([
     [
+      "an invalid family descriptor with priority",
+      '<style>@font-face { font-family: "Saira Extra Condensed" !important; src: local(Other); }</style>',
+    ],
+    [
       "style media on a face",
       '<style media="print">@font-face { font-family: "Saira Extra Condensed"; src: url("data:font/woff2;base64,QlJBTkQ="); }</style>',
     ],

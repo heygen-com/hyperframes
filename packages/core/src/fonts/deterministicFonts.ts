@@ -571,9 +571,13 @@ function fontDataUri(
   return uri;
 }
 
+function isFamilyDescriptor(node: postcss.ChildNode): node is Declaration {
+  return node.type === "decl" && !node.important && node.prop.toLowerCase() === "font-family";
+}
+
 function existingFaceFamily(rule: AtRule): string | undefined {
   for (const node of rule.nodes ?? []) {
-    if (node.type !== "decl" || node.prop.toLowerCase() !== "font-family") continue;
+    if (!isFamilyDescriptor(node)) continue;
     if (!node.source?.end) return;
     const { input, end } = node.source;
     if (!input.css.endsWith(";", end.offset)) return;
@@ -1068,7 +1072,7 @@ function importRuleUrl(params: string): string | null {
 function fontFaceRuleFamily(rule: AtRule): string | undefined {
   let family: string | undefined;
   rule.walkDecls((decl) => {
-    if (decl.prop.toLowerCase() === "font-family") family = parseFontFamilyValue(decl.value)[0];
+    if (isFamilyDescriptor(decl)) family = parseFontFamilyValue(decl.value)[0];
   });
   return family;
 }
@@ -1216,7 +1220,7 @@ async function resolveDeclaredFamilyAlias(
     rules = declared.fontFaceRules.map((rule) => {
       const renamed = rule.clone();
       renamed.walkDecls((decl) => {
-        if (decl.prop.toLowerCase() === "font-family") decl.value = `"${authoredFamily}"`;
+        if (isFamilyDescriptor(decl)) decl.value = `"${authoredFamily}"`;
       });
       return renamed.toString();
     });
