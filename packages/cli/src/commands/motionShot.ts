@@ -13,7 +13,7 @@ import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // (pure, tested); this file only drives the browser and SAMPLES.
 
 import { existsSync } from "node:fs";
-import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { projectCompositionFiles } from "../utils/mountedCompositions.js";
 import { sameFile } from "../utils/sameFile.js";
 import { makeOutputFolder } from "../utils/outputFolder.js";
@@ -47,18 +47,20 @@ export interface ShotRequest {
   selector: string;
 }
 
-const htmlDestination = /\.html?$/i;
+function checkShotName(outPath: string): void {
+  if (/\.html?[. ]*$/i.test(outPath)) {
+    throw new Error(
+      `--shot output must not overwrite the composition source or use an HTML filename: ${outPath}. Choose a separate .png path.`,
+    );
+  }
+}
 
 export function ensureShotOutputDir(
   outPath: string,
   sourcePath?: string,
   projectDir?: string,
 ): void {
-  if (htmlDestination.test(outPath) && existsSync(outPath)) {
-    throw new Error(
-      `--shot output must not overwrite the composition source or another HTML file: ${outPath}. Choose a separate .png path.`,
-    );
-  }
+  checkShotName(outPath);
   if (sourcePath) {
     const root = projectDir ?? dirname(sourcePath);
     const sources = existsSync(outPath)
@@ -77,8 +79,8 @@ export function ensureShotOutputDir(
 }
 
 export function saveShot(outPath: string, png: Uint8Array): void {
-  if (htmlDestination.test(outPath)) createFileAtomically(outPath, png);
-  else replaceFileAtomically(outPath, png);
+  checkShotName(outPath);
+  replaceFileAtomically(outPath, png);
   rememberSavedFile(outPath);
 }
 
