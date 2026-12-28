@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fpsToNumber, parseFps } from "@hyperframes/core";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { publishDiffPictures } from "./diffPictures.js";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { type Cut, classifiedCuts, confirmsCut, frameChanges, signatures } from "./cuts.js";
@@ -1147,15 +1147,18 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
 }
 
 async function worstMoments(picks: number[], ctx: Parameters<typeof renderMoments>[1]) {
-  const stage = mkdtempSync(join(tmpdir(), "hf-diff-pictures-"));
+  const stage = createStagingDir(ctx.outDir, ".hf-diff-");
   try {
-    const result = await renderMoments(picks, { ...ctx, outDir: stage });
-    const published = publishDiffPictures(stage, ctx.outDir);
-    for (const moment of result.worst) moment.cell.picture = published(moment.cell.picture);
-    if (result.sheet) result.sheet = published(result.sheet);
+    const outDir = join(stage, "worst-cells");
+    mkdirSync(outDir);
+    const result = await renderMoments(picks, { ...ctx, outDir }, join(stage, "worst.jpg"));
+    const { cells, target } = publishDiffPictures(stage, ctx.outDir, result.sheet);
+    for (const moment of result.worst)
+      moment.cell.picture = join(cells, basename(moment.cell.picture));
+    if (result.sheet) result.sheet = target;
     return result;
   } finally {
-    rmSync(stage, { recursive: true, force: true });
+    if (!existsSync(join(stage, "previous"))) rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -1170,6 +1173,7 @@ async function renderMoments(
     outDir: string;
     offset: number;
   },
+  sheetPath: string,
 ): Promise<{ worst: Moment[]; sheet?: string }> {
   if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
@@ -1229,7 +1233,7 @@ async function renderMoments(
   }
   if (!images.length) return { worst };
   const { createContactSheet } = await import("../capture/contactSheet.js");
-  const sheet = await createContactSheet(images, join(ctx.outDir, "worst.jpg"), {
+  const sheet = await createContactSheet(images, sheetPath, {
     cols: 2,
     maxImages: images.length,
     cellWidth: 640,
