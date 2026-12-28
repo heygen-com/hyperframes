@@ -33,7 +33,6 @@ import {
   isSafeMediaUrl,
 } from "@hyperframes/parsers/composition";
 import { isHtmlElement } from "./domRealm";
-import { escapeCssString } from "./editingElement";
 import { unproxiedSrc } from "./proxySrc";
 import { keepPreparedGifs } from "./runtimeGif";
 
@@ -52,9 +51,34 @@ function resolveUrl(value: unknown): string | null {
   return null;
 }
 
+// Preserve balanced CSS functions such as rgb() and calc(var(--size) + 1px).
+function hasUnbalancedBrackets(value: string): boolean {
+  const expected: string[] = [];
+  for (const char of value) {
+    if (char === "(") expected.push(")");
+    else if (char === "[") expected.push("]");
+    else if ((char === ")" || char === "]") && expected.pop() !== char) return true;
+  }
+  return expected.length !== 0;
+}
+
 /** Keep a scalar in one CSS declaration, both in the bundled stylesheet and on the live root. */
 export function sanitizeCssValue(value: string): string {
-  return escapeCssString(value.replace(/[;{}<>]/g, ""), "variable");
+  const text = value.replace(/[;{}<>]/g, "");
+  // Complete comments are valid in calc() and may contain unmatched punctuation.
+  const parts = text.split(/(\/\*[\s\S]*?\*\/)/g);
+  const code = parts.filter((_, index) => index % 2 === 0).join("");
+  const special = hasUnbalancedBrackets(code)
+    ? /[\\'"!\n\r\f()[\]]|\/(?=\*)/g
+    : /[\\'"!\n\r\f]|\/(?=\*)/g;
+  // A hex escape also survives a trailing backslash in computed custom properties.
+  return parts
+    .map((part, index) =>
+      index % 2 === 1
+        ? part
+        : part.replace(special, (char) => "\\" + char.charCodeAt(0).toString(16) + " "),
+    )
+    .join("");
 }
 
 /** CSS custom-property value for a variable, or null when not CSS-applicable. */

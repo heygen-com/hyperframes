@@ -82,7 +82,7 @@ describe("applyVariableBindings", () => {
     ["declared properties", injectCompositionCssVariables],
     ["preview bindings", applyVariableBindings],
   ] as const)("preserves an overridden title and the next style in %s", (_, apply) => {
-    const title = "Don't stop\\41\nAfter";
+    const title = "Don't stop\\41\nAfter ([ /* now !important";
     win.__hfVariables = { title };
     document.body.innerHTML =
       '<div data-composition-id="card"><h1 data-var-text="title"></h1></div>';

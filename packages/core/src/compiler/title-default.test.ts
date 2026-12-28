@@ -1,7 +1,9 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { sanitizeCssValue } from "../runtime/applyVariableBindings";
 import { decodeCssEscapes } from "@hyperframes/parsers/asset-paths";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { expect, it } from "vitest";
@@ -10,6 +12,12 @@ import { parseHTMLContent } from "./htmlDocument";
 
 it.each([
   "Todays forecast",
+  "Q3 (draft",
+  "List [one",
+  "Sale /* today",
+  "End ) ]",
+  "Mixed ([)]",
+  "Buy now !important",
   "Today's forecast",
   "Backslash before a quote: \\' and \\\"",
   'A 12" display',
@@ -42,4 +50,28 @@ it.each([
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it.each(["rgb(var(--red), 2, 3)", "calc(100% /* gutter */ - 2px)", "calc(24px /* ( */ - 2px)"])(
+  "keeps the CSS expression %s usable",
+  (value) => {
+    expect(sanitizeCssValue(value)).toBe(value);
+  },
+);
+
+it("keeps the host image path ahead of the Gallery Tunnel default", () => {
+  const block = readFileSync(
+    new URL("../../../../registry/blocks/gallery-tunnel/gallery-tunnel.html", import.meta.url),
+    "utf8",
+  );
+  const readers = block.slice(block.indexOf("function raw(id)"), block.indexOf("var SPEED ="));
+  const image = "assets/Bob's photo (1).png";
+  const images = runInNewContext(readers + '\nlist("images")', {
+    CS: {
+      getPropertyValue: (name: string) => (name === "--images" ? sanitizeCssValue(image) : ""),
+    },
+    V: { images: "override.png" },
+    DECL: { images: "default.png" },
+  });
+  expect(images).toEqual([image]);
 });

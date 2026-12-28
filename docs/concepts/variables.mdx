@@ -136,8 +136,9 @@ Use direct bindings for the normal cases:
 - `data-var-text` replaces the element’s own text.
 - `data-var-src` replaces an image, video, audio, or source URL.
 - Scalar variables are available as CSS custom properties such as
-  `var(--accent)`. Write titles as plain text. Preview and render escape quotes,
-  backslashes, and line breaks for CSS while `data-var-text` keeps the original text.
+  `var(--accent)`. Write titles as plain text. CSS custom properties can contain
+  CSS escapes. For the original text, use `data-var-text` or
+  `window.__hyperframes.getVariables()`.
 
 Use `window.__hyperframes.getVariables()` only when the result needs conditions,
 loops, or derived values:
