@@ -22,6 +22,13 @@ describe("createRenderPlan", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
+  it("keeps default outputs distinct for two ranges started together", () => {
+    const now = new Date("2026-07-10T12:34:56Z");
+    const first = createRenderPlan({ dir: projectDir, start: "0", end: "1" }, now);
+    const second = createRenderPlan({ dir: projectDir, start: "1", end: "2" }, now);
+    expect(first.outputPath).not.toBe(second.outputPath);
+  });
+
   it("resolves defaults once into a frozen execution plan", () => {
     const plan = createRenderPlan(
       { dir: projectDir, output: "result.mp4" },
