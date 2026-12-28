@@ -34,17 +34,6 @@ export function resolveCarveVoices(doc: Document, sources: readonly string[]): C
   return voices;
 }
 
-/** Remove the filters and lanes a carve generated once it no longer names a voice. */
-export async function dropCarveOutput(
-  chain: HfAudioFxChain,
-  automation: HfAutomation,
-  onSetAttributeQuiet: (attr: string, value: string | null) => void | Promise<void>,
-): Promise<void> {
-  for (const [attr, value] of Object.entries(carveRemoval(chain, automation))) {
-    await onSetAttributeQuiet(attr, value);
-  }
-}
-
 export function carveRemoval(chain: HfAudioFxChain, automation: HfAutomation) {
   const updates: Record<string, string | null> = {};
   const carriedOver = withoutCarveLanes(automation, chain);

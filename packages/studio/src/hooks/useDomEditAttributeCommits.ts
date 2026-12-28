@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import { useCallback, useRef } from "react";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { HTML_BOOLEAN_ATTRIBUTES, type PatchOperation } from "../utils/sourcePatcher";
@@ -252,18 +253,15 @@ export function useDomEditAttributeCommits({
       options: DataAttributeCommitOptions & {
         prepareContent?: (html: string) => string;
         syncAutomation?: boolean;
+        edit?: { attr: string; value: Extract<TimelineAttributeValue, object> };
       },
     ): Promise<boolean> => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
       const iframe = previewIframeRef.current;
-      const entries = ops.map((op) => ({
-        fullAttr: previewAttributeName(op),
-        value: previewAttributeValue(op),
-      }));
-      const commitKey = `${options.coalescePrefix}:${ops
-        .map((op) => op.property)
-        .sort()
-        .join(",")}:${getDomEditTargetKey(selection)}`;
+      let entries: { fullAttr: string; value: string | null }[] = [];
+      const edit = options.edit;
+      const names = edit ? [edit.attr, ...edit.value.also] : ops.map((op) => op.property);
+      const commitKey = `${options.coalescePrefix}:${names.sort().join(",")}:${getDomEditTargetKey(selection)}`;
       const isLatestCommit = bumpDomEditCommitMapVersion(
         domAttributeCommitVersionRef.current,
         commitKey,
@@ -272,27 +270,32 @@ export function useDomEditAttributeCommits({
       let sealedEdit: PreviewElementEdit | null = null;
       let landed = false;
 
+      const draw = (operations: PatchOperation[]) => {
+        entries = operations.map((op) => ({
+          fullAttr: previewAttributeName(op),
+          value: previewAttributeValue(op),
+        }));
+        captured = captureMultiAttributeElement(
+          iframe?.contentDocument,
+          selection,
+          activeCompPath,
+          entries.map((entry) => entry.fullAttr),
+        );
+        if (!captured) {
+          const attributes = entries.map(({ fullAttr, value }): [string, string | null] => [
+            fullAttr,
+            value,
+          ]);
+          sealedEdit = editSealedSelection(iframe, selection, { attributes });
+          return;
+        }
+        for (const entry of entries)
+          setOrRemovePreviewAttribute(captured.element, entry.fullAttr, entry.value);
+      };
       await runDomEditCommit({
-        capture: () => {
-          captured = captureMultiAttributeElement(
-            iframe?.contentDocument,
-            selection,
-            activeCompPath,
-            entries.map((entry) => entry.fullAttr),
-          );
-        },
+        capture: () => {},
         apply: () => {
-          if (!captured) {
-            const attributes = entries.map(({ fullAttr, value }): [string, string | null] => [
-              fullAttr,
-              value,
-            ]);
-            sealedEdit = editSealedSelection(iframe, selection, { attributes });
-            return;
-          }
-          for (const entry of entries) {
-            setOrRemovePreviewAttribute(captured.element, entry.fullAttr, entry.value);
-          }
+          if (!edit) draw(ops);
         },
         persist: () =>
           afterSealedDraw(sealedEdit, (drawn) =>
@@ -301,6 +304,15 @@ export function useDomEditAttributeCommits({
               coalesceKey: commitKey,
               skipRefresh: options.skipRefresh && drawn,
               prepareContent: options.prepareContent,
+              attributes: edit
+                ? {
+                    edit: edit.value,
+                    draw: (resolved) => {
+                      draw(resolved);
+                      return afterSealedDraw(sealedEdit, (ok) => ok);
+                    },
+                  }
+                : undefined,
             }),
           ),
         shouldRevert: (error) =>
@@ -414,16 +426,24 @@ export function useDomEditAttributeCommits({
    * edit computes from a pre-edit value and appears to do nothing.
    */
   const handleDomAttributeQuietCommit = useCallback(
-    async (attr: string, value: string | null, onSettled?: (ok: boolean) => void) => {
-      await commitDataAttribute(attr, value, {
+    async (attr: string, value: TimelineAttributeValue, onSettled?: (ok: boolean) => void) => {
+      const options = {
         label: `Edit ${attr.replace(/^(data-)?/, "").replace(/-/g, " ")}`,
         coalescePrefix: "attr-quiet",
         skipRefresh: true,
         refreshAfter: true,
         onSettled,
-      });
+      };
+      if (value !== null && typeof value === "object") {
+        if (!domEditSelection) return;
+        await commitAttributeOps(domEditSelection, [], {
+          ...options,
+          edit: { attr, value },
+          syncAutomation: true,
+        });
+      } else await commitDataAttribute(attr, value, options);
     },
-    [commitDataAttribute],
+    [commitDataAttribute, commitAttributeOps, domEditSelection],
   );
 
   const handleDomHtmlAttributeCommit = useCallback(

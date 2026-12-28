@@ -1,10 +1,4 @@
 import {
-  HF_AUDIO_FX_ATTR,
-  parseAudioFxChain,
-  serializeAudioFxChain,
-  type HfAudioFxChain,
-} from "@hyperframes/core/audio-fx";
-import {
   clipsOverlap,
   DEFAULT_CARVE,
   HF_AUDIO_CARVE_ATTR,
@@ -12,7 +6,13 @@ import {
   type HfCarveSettings,
 } from "@hyperframes/core/audio-carve";
 import { resolveCarveSourceIds } from "@hyperframes/core/audio-groups";
-import { parseAutomation, type HfAutomation } from "@hyperframes/core/audio-automation";
+import {
+  cancelCarve,
+  carveKey,
+  removeCarve,
+  runCarve,
+  savedMix,
+} from "../../components/editor/carveEdit";
 import {
   carveBedRoles,
   carverAgainst,
@@ -21,17 +21,9 @@ import {
   isPromiseLike,
   resolveNextCarveSettings,
 } from "../../components/editor/useFxCarveGrouping";
-import {
-  carveRemoval,
-  resolveCarveVoices,
-  withoutCarveLanes,
-} from "../../components/editor/carveOutput";
-import { carveLanes, measureCarve, mintCarveNodes } from "../../components/editor/useFxCarveNodes";
+import { resolveCarveVoices } from "../../components/editor/carveOutput";
+import { measureCarve } from "../../components/editor/useFxCarveNodes";
 import { readClipClock } from "../../components/editor/clipAudioClock";
-import {
-  automationAttrValue,
-  HF_AUDIO_AUTOMATION_ATTR,
-} from "../../components/editor/propertyPanelAutomation";
 import { spanOf } from "../../components/editor/propertyPanelAudioFxGroupUtils";
 
 import type { TimelineAttributeValue } from "./timelineCallbacks";
@@ -47,16 +39,6 @@ export function readBedCarve(bed: Element): HfCarveSettings | null {
   } catch {
     return null;
   }
-}
-
-function savedMix(read: (name: string) => string | null, removing = false) {
-  const fx = read(HF_AUDIO_FX_ATTR);
-  const raw = read(HF_AUDIO_AUTOMATION_ATTR);
-  const chain: HfAudioFxChain = fx ? parseAudioFxChain(fx) : { version: 1, nodes: [] };
-  const needLanes = !removing || chain.nodes.some((n) => n.fromCarve);
-  const automation: HfAutomation =
-    raw && needLanes ? parseAutomation(raw) : { version: 1, lanes: [] };
-  return { chain, automation };
 }
 
 export function isDuckableBed(bed: Element | null): bed is Element {
@@ -82,8 +64,6 @@ export function offersDuck(doc: Document | null, bed: Element | null): boolean {
   return readBedCarve(bed)?.enabled === true || duckVoiceSources(doc, bed).length > 0;
 }
 
-const measuring = new Map<string, HfCarveSettings>();
-
 async function writeMeasuredCarve(
   key: string,
   doc: Document,
@@ -95,48 +75,24 @@ async function writeMeasuredCarve(
   const expanded = resolveCarveSourceIds(doc, settings.sources).filter((id) => id !== bed.id);
   const voices = resolveCarveVoices(doc, expanded);
   if (voices.length === 0) return "ducked";
-  const measured = await measureCarve(
-    doc,
-    voices,
-    settings.strength,
-    {
-      src: bed.getAttribute("src"),
-      start: bed.getAttribute("data-start"),
-      clock: readClipClock((name) => bed.getAttribute(name)),
-    },
-    projectId,
+  const current = await runCarve(
+    key,
+    settings,
+    () =>
+      measureCarve(
+        doc,
+        voices,
+        settings.strength,
+        {
+          src: bed.getAttribute("src"),
+          start: bed.getAttribute("data-start"),
+          clock: readClipClock((name) => bed.getAttribute(name)),
+        },
+        projectId,
+      ),
+    write,
   );
-  if (!measured) return "ducked";
-  let superseded = false;
-  await write(HF_AUDIO_FX_ATTR, {
-    also: [HF_AUDIO_AUTOMATION_ATTR],
-    resolve(read): Record<string, string | null> {
-      if (
-        measuring.get(key) !== settings ||
-        read(HF_AUDIO_CARVE_ATTR) !== JSON.stringify(settings)
-      ) {
-        superseded = true;
-        return {};
-      }
-      const { chain, automation } = savedMix(read);
-      const nodes = mintCarveNodes(chain, measured.carved, measured.duck);
-      const lanes = carveLanes(
-        nodes.carvedNodes,
-        nodes.duckNode,
-        measured.duck,
-        measured.voiceMix,
-        measured.bands,
-        measured.sampleRate,
-      );
-      const carriedOver = withoutCarveLanes(automation, chain);
-      return {
-        [HF_AUDIO_FX_ATTR]: serializeAudioFxChain(nodes.next),
-        [HF_AUDIO_AUTOMATION_ATTR]:
-          automationAttrValue({ version: 1, lanes: [...carriedOver.lanes, ...lanes] }) || null,
-      };
-    },
-  });
-  return superseded ? null : "ducked";
+  return current ? "ducked" : null;
 }
 
 export type DuckOutcome = "ducked" | "no-voice" | "aborted" | "off";
@@ -155,21 +111,16 @@ export async function setDuckUnderVoice(
   groupClips?: GroupClips,
   sourceFile = "index.html",
 ): Promise<DuckOutcome | null> {
-  const key = JSON.stringify([projectId, sourceFile, bed.id]);
+  const key = carveKey(projectId, sourceFile, bed.id);
   if (!on) {
-    await write(HF_AUDIO_CARVE_ATTR, {
-      also: [HF_AUDIO_FX_ATTR, HF_AUDIO_AUTOMATION_ATTR],
-      resolve(read) {
-        const { chain, automation } = savedMix(read, true);
-        const raw = read(HF_AUDIO_CARVE_ATTR);
+    await write(
+      HF_AUDIO_CARVE_ATTR,
+      removeCarve((raw) => {
         const current = raw ? normalizeCarveSettings(JSON.parse(raw)) : DEFAULT_CARVE;
-        return {
-          ...carveRemoval(chain, automation),
-          [HF_AUDIO_CARVE_ATTR]: JSON.stringify({ ...current, enabled: false }),
-        };
-      },
-    });
-    measuring.delete(key);
+        return JSON.stringify({ ...current, enabled: false });
+      }),
+    );
+    cancelCarve(key);
     return "off";
   }
   const sources = duckVoiceSources(doc, bed);
@@ -184,10 +135,5 @@ export async function setDuckUnderVoice(
       return { [HF_AUDIO_CARVE_ATTR]: JSON.stringify(settings) };
     },
   });
-  measuring.set(key, settings);
-  try {
-    return await writeMeasuredCarve(key, doc, bed, settings, write, projectId);
-  } finally {
-    if (measuring.get(key) === settings) measuring.delete(key);
-  }
+  return writeMeasuredCarve(key, doc, bed, settings, write, projectId);
 }

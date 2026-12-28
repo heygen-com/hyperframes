@@ -1517,6 +1517,47 @@ describe("useDomEditCommits attribute persist handling", () => {
     document.body.replaceChildren();
   });
 
+  it.each([true, false])(
+    "uses one quiet patch for coupled attributes from the queued file (saved %s)",
+    async (saved) => {
+      const source = '<audio data-hf-id="hf-card" data-volume="0.8"></audio>';
+      const patched = source.replace(
+        "></audio>",
+        ' data-fx-chain="fx" data-automation="0.8"></audio>',
+      );
+      const requests = stubPatchFetch(
+        saved ? { changed: true, content: patched } : new Error("network down"),
+        source,
+      );
+      const { iframe, element } = createPreviewElement(
+        '<audio data-hf-id="hf-card" data-volume="0.2"></audio>',
+      );
+      const rendered = renderDomEditCommits(createSelection(element), iframe);
+      try {
+        await act(async () =>
+          rendered.hook.handleDomAttributeQuietCommit("data-fx-chain", {
+            also: ["data-automation"],
+            resolve: (read) => ({ "data-fx-chain": "fx", "data-automation": read("data-volume") }),
+          }),
+        );
+        const posts = requests.mock.calls.filter(([url]) =>
+          requestUrl(url).includes("/patch-element/"),
+        );
+        expect(posts).toHaveLength(1);
+        expect(JSON.parse(String(posts[0]![1]?.body)).operations).toEqual([
+          { type: "attribute", property: "data-fx-chain", value: "fx" },
+          { type: "attribute", property: "data-automation", value: "0.8" },
+        ]);
+        expect(element.getAttribute("data-fx-chain")).toBe(saved ? "fx" : null);
+        expect(element.getAttribute("data-automation")).toBe(saved ? "0.8" : null);
+        expect(rendered.recordEdit).toHaveBeenCalledTimes(saved ? 1 : 0);
+        expect(rendered.reloadPreview).not.toHaveBeenCalled();
+      } finally {
+        rendered.cleanup();
+      }
+    },
+  );
+
   it("toasts and reverts a data-attribute commit when the server cannot resolve the source element", async () => {
     stubPatchFetch({ ok: true, changed: false, matched: false });
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
