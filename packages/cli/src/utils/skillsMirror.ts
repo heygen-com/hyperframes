@@ -28,7 +28,6 @@ import {
   mkdirSync,
   renameSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -42,6 +41,7 @@ import {
   createFileAtomically,
   replaceFileAtomically,
 } from "@hyperframes/core/atomic-file";
+import { plainTailSync } from "./fsSteps.js";
 import { contentHash } from "./contentHashing.js";
 import { copyDirSync } from "./copyDir.js";
 import { homedir } from "node:os";
@@ -245,14 +245,15 @@ export function snapshotSkills(store: string, skills: readonly string[]): Map<st
 
 function copyRecord(target: string) {
   const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
-  const file = lstatSync(path, { throwIfNoEntry: false });
   const prefix = "hyperframes-copy-v1 ";
-  const text = file?.isFile() && file.size === prefix.length + 64 ? readFileSync(path, "utf8") : "";
-  const digest = text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
+  const record = plainTailSync(path, prefix.length + 64);
+  const digest =
+    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
   return {
     digest,
     save(next: string) {
-      if (!file) createFileAtomically(path, prefix + next);
+      if (!record && !lstatSync(path, { throwIfNoEntry: false }))
+        createFileAtomically(path, prefix + next);
       else if (digest && /^[a-f0-9]{64}$/.test(digest)) replaceFileAtomically(path, prefix + next);
     },
   };

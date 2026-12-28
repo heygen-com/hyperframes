@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { mirrorGlobalSkills, skillInstallFolders, snapshotSkills } from "./skillsMirror.js";
 import * as copy from "./copyDir.js";
+import * as records from "./fsSteps.js";
 import { AGENT_GLOBAL_DIRS } from "./agentDirs.generated.js";
 
 const tmpDirs: string[] = [];
@@ -107,6 +108,24 @@ describe("mirrorGlobalSkills", () => {
     expect(readFileSync(edited, "utf8")).toBe("My notes");
     expect(result.skipped).toEqual([
       expect.objectContaining({ agent: "windsurf", reason: "local_copy" }),
+    ]);
+  });
+
+  it("keeps a Windows copy when the record changes while opening it", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const file = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
+    const before = readFileSync(file);
+    writeFileSync(join(home, ".claude", "skills", "slideshow", "SKILL.md"), "Updated");
+    vi.spyOn(records, "plainTailSync").mockReturnValue(null);
+
+    const result = mirrorGlobalSkills(options);
+    expect(readFileSync(file)).toEqual(before);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ agent: "cursor", reason: "local_copy" }),
     ]);
   });
 
