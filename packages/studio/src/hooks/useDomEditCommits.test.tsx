@@ -1517,6 +1517,76 @@ describe("useDomEditCommits attribute persist handling", () => {
     document.body.replaceChildren();
   });
 
+  it.each([
+    { latest: "0.9", saved: true, slowRead: true },
+    { latest: "0.9", saved: false, slowRead: true },
+    { latest: "0.9", saved: true, slowRead: false },
+    { latest: "measured", saved: true, slowRead: false },
+    { latest: null, saved: true, slowRead: false },
+    { latest: "0.9", saved: false, slowRead: false },
+  ])(
+    "keeps the last saved mix with overlapping effects and volume ($latest, saved $saved, slow read $slowRead)",
+    async ({ latest, saved, slowRead }) => {
+      const source = '<audio data-hf-id="hf-card" data-automation="0.8"></audio>';
+      const { iframe, element } = createPreviewElement(source);
+      const queue = createDomEditSaveQueue();
+      const rendered = renderDomEditCommits(createSelection(element), iframe, {
+        queueDomEditSave: queue.enqueue,
+      });
+      const started = createDeferred<void>();
+      const first = createDeferred<Response>();
+      const measured = source.replace(
+        'data-automation="0.8"',
+        'data-automation="measured" data-fx-chain="fx"',
+      );
+      const patched = (slowRead ? measured : source).replace(
+        / data-automation="[^"]*"/,
+        latest ? ` data-automation="${latest}"` : "",
+      );
+      const requests = stubPatchFetch(
+        saved ? { changed: true, matched: true, content: patched } : new Error("also failed"),
+        source,
+      );
+      if (!slowRead) requests.mockResolvedValueOnce(jsonResponse({ content: source }));
+      requests.mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
+      });
+      if (slowRead)
+        requests.mockResolvedValueOnce(
+          jsonResponse({
+            changed: true,
+            matched: true,
+            content: measured,
+          }),
+        );
+      try {
+        await act(async () => {
+          const save = rendered.hook.handleDomAttributeQuietCommit;
+          const measure = save("data-fx-chain", {
+            also: ["data-automation"],
+            resolve: () => ({ "data-fx-chain": "fx", "data-automation": "measured" }),
+          });
+          await started.promise;
+          expect(element.getAttribute("data-fx-chain")).toBe(slowRead ? null : "fx");
+          const volume = save("data-automation", latest);
+          expect(element.getAttribute("data-automation")).toBe(latest);
+          if (slowRead) first.resolve(jsonResponse({ content: source }));
+          else first.reject(new Error("network down"));
+          await Promise.all([measure, volume]);
+        });
+        expect(rendered.recordEdit).toHaveBeenCalledTimes(Number(saved) + Number(slowRead));
+        expect(element.getAttribute("data-fx-chain")).toBe(slowRead ? "fx" : null);
+        expect(element.getAttribute("data-automation")).toBe(
+          saved ? latest : slowRead ? "measured" : "0.8",
+        );
+      } finally {
+        rendered.cleanup();
+        queue.destroy();
+      }
+    },
+  );
+
   it.each([true, false])(
     "uses one quiet patch for coupled attributes from the queued file (saved %s)",
     async (saved) => {
