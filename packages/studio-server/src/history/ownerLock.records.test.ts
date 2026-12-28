@@ -9,7 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, rename, rmdir } from "node:fs/promises";
+import { link, open, rename, rmdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -22,13 +22,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     link: vi.fn(actual.link),
+    open: vi.fn(actual.open),
     rename: vi.fn(actual.rename),
     rmdir: vi.fn(actual.rmdir),
   };
 });
 
-const { rename: realRename, rmdir: realRmdir } =
-  await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+const {
+  open: realOpen,
+  rename: realRename,
+  rmdir: realRmdir,
+} = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const DEAD = "2147483646";
 const parentStart = await processStart(process.ppid);
 const ownStart = await processStart(process.pid);
@@ -49,6 +53,7 @@ function windows(withoutLinks = false) {
   onTestFinished(() => {
     Object.defineProperty(process, "platform", { value: platform });
     vi.mocked(link).mockReset();
+    vi.mocked(open).mockReset();
     vi.mocked(rename).mockReset();
   });
 }
@@ -120,18 +125,18 @@ describe("takeHistoryOwnership and start records", () => {
     const file = join(home, "owner.pid");
     windows(true);
     let replaced = false;
-    vi.mocked(rename).mockImplementation(async (from, to) => {
-      if (
-        !replaced &&
-        (to === file || to === file + ".start") &&
-        existsSync(file) &&
-        !readFileSync(file, "utf8")
-      ) {
-        replaced = true;
+    vi.mocked(open).mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      if (args[0] !== file || args[1] !== "wx") return handle;
+      try {
         rmSync(file);
-        writeFileSync(file, String(process.ppid));
+        writeFileSync(file, String(process.ppid), { flag: "wx" });
+        replaced = true;
+        return handle;
+      } catch (error) {
+        await handle.close();
+        throw error;
       }
-      return realRename(from, to);
     });
     await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
     expect(replaced).toBe(true);
