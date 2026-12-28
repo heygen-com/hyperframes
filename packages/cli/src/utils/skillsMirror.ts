@@ -35,8 +35,8 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { fileId } from "@hyperframes/core/file-id";
 import { createHash } from "node:crypto";
+import { tryAcquire, release } from "./projectLock.js";
 import {
   createStagingDir,
   createFileAtomically,
@@ -244,47 +244,24 @@ export function snapshotSkills(store: string, skills: readonly string[]): Map<st
   return previous;
 }
 
-// A local revert can match the old digest, but it lives in a different folder.
-function directoryId(path: string) {
-  return fileId(lstatSync(path, { bigint: true }));
-}
-
-function copyVersions(next: string, digest: string, target: string, local?: string) {
-  const staged = directoryId(next);
-  const current = local && !local.startsWith("link:") ? local : undefined;
-  const previous = current ? directoryId(target) : null;
-  const value = staged
-    ? `hyperframes-copy-v2 ${staged} ${digest}` + (previous ? ` ${previous} ${current}` : "")
-    : `hyperframes-copy-v1 ${digest}`;
-  return {
-    value,
-    rollback: current && !(previous && staged) ? `hyperframes-copy-v1 ${current}` : undefined,
-  };
-}
-
 function copyRecord(target: string) {
   const path = join(dirname(target), ".hyperframes-" + basename(target) + ".sha256");
-  const record = plainTailSync(path, 256);
-  const text = record?.whole ? record.text : undefined;
-  const legacy = text?.match(/^hyperframes-copy-v1 ([a-f0-9]{0,64})$/);
-  const pair = text?.match(
-    /^hyperframes-copy-v2 (\d+:\d+) ([a-f0-9]{64})(?: (\d+:\d+) ([a-f0-9]{64}))?$/,
-  );
+  const prefix = "hyperframes-copy-v1 ";
+  const record = plainTailSync(path, prefix.length + 64);
+  const value =
+    record?.whole && record.text.startsWith(prefix) ? record.text.slice(prefix.length) : undefined;
+  const owned = value !== undefined && /^[a-f0-9]{0,64}$/.test(value);
   return {
-    matches(local: string) {
-      if (!pair) return legacy?.[1] === local;
-      const id = directoryId(target);
-      return (id === pair[1] && local === pair[2]) || (id === pair[3] && local === pair[4]);
-    },
-    save(next: string, digest: string, local: string | undefined) {
-      const { value, rollback } = copyVersions(next, digest, target, local);
-      if (!record && !lstatSync(path, { throwIfNoEntry: false })) createFileAtomically(path, value);
-      else if (text === "" || legacy || pair) replaceFileAtomically(path, value);
+    digest: owned && value.length === 64 ? value : undefined,
+    save(next: string, local?: string) {
+      if (!record && !lstatSync(path, { throwIfNoEntry: false }))
+        createFileAtomically(path, prefix + next);
+      else if (owned || (record?.whole && record.text === ""))
+        replaceFileAtomically(path, prefix + next);
       else return;
-      if (rollback)
+      if (local && !local.startsWith("link:"))
         return () => {
-          const saved = plainTailSync(path, 256);
-          if (saved?.whole && saved.text === value) replaceFileAtomically(path, rollback);
+          if (copyRecord(target).digest === next) replaceFileAtomically(path, prefix + local);
         };
     },
   };
@@ -313,7 +290,7 @@ function cleanCopy(
   return (
     local &&
     (local === previous ||
-      (platform === "win32" && copyRecord(target).matches(local)) ||
+      (platform === "win32" && local === copyRecord(target).digest) ||
       local === copyDigest(source))
   );
 }
@@ -322,6 +299,12 @@ function stageCopy(source: string, next: string, platform: NodeJS.Platform) {
   if (platform !== "win32") return undefined;
   copyDirSync(source, next);
   return copyDigest(next);
+}
+
+function isCopyLockOrMissing(path: string) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return true;
+  const lock = plainTailSync(path, 256);
+  return lock?.whole && /^\{"pid":\d+,"command":"skills","startedAt":\d+\}$/.test(lock.text);
 }
 
 function linkOrCopy(
@@ -334,15 +317,26 @@ function linkOrCopy(
 ): MirrorSkipReason | "local_copy" | null {
   const unsafe = safety();
   if (unsafe) return unsafe;
-  const target = lstatSync(targetSkill, { throwIfNoEntry: false });
-  const local = target && mirrorState(targetSkill);
-  if (local?.startsWith("link:")) {
-    if (sameExistingNode(targetSkill, sourceSkill)) return null;
-    if (!storeLink(targetSkill, local.slice(5), stores)) return "local_copy";
-  } else if (target) {
-    if (!cleanCopy(local, previous, sourceSkill, targetSkill, platform)) return "local_copy";
+  const publish = (): MirrorSkipReason | "local_copy" | null => {
+    const target = lstatSync(targetSkill, { throwIfNoEntry: false });
+    const local = target && mirrorState(targetSkill);
+    if (local?.startsWith("link:")) {
+      if (sameExistingNode(targetSkill, sourceSkill)) return null;
+      if (!storeLink(targetSkill, local.slice(5), stores)) return "local_copy";
+    } else if (target) {
+      if (!cleanCopy(local, previous, sourceSkill, targetSkill, platform)) return "local_copy";
+    }
+    return replaceMirror(sourceSkill, targetSkill, platform, local, safety);
+  };
+  if (platform !== "win32") return publish();
+  const lock = join(dirname(targetSkill), ".hyperframes-" + basename(targetSkill) + ".sha256.lock");
+  const holder = { pid: process.pid, command: "skills", startedAt: Date.now() };
+  if (!isCopyLockOrMissing(lock) || !tryAcquire(lock, holder)) return "local_copy";
+  try {
+    return publish();
+  } finally {
+    release(lock, holder);
   }
-  return replaceMirror(sourceSkill, targetSkill, platform, local, safety);
 }
 
 function replaceMirror(
@@ -362,33 +356,30 @@ function replaceMirror(
     const copied = stageCopy(sourceSkill, next, platform);
     const beforeSwap = safety();
     if (beforeSwap) return beforeSwap;
-    if (copied) restoreRecord = copyRecord(targetSkill).save(next, copied, local);
     if (local) {
       renameSync(targetSkill, backup);
       restore = true;
       // A save during staging belongs to the editor, even if we started with a clean copy.
       if (mirrorState(backup) !== local) return "local_copy";
     }
+    if (copied) restoreRecord = copyRecord(targetSkill).save(copied, local);
     if (platform === "win32") renameSync(next, targetSkill);
     else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill, "dir");
     restore = false;
-    restoreRecord = undefined;
     return null;
   } finally {
-    // If another writer took the name, leave the backup intact.
-    if (restore && !lstatSync(targetSkill, { throwIfNoEntry: false })) {
-      renameSync(backup, targetSkill);
-      restore = false;
-    }
-    finishMirror(stage, restore, restoreRecord);
+    finishMirror(stage, targetSkill, restore ? backup : undefined, restoreRecord);
   }
 }
 
-function finishMirror(stage: string, keepBackup: boolean, restoreRecord?: () => void) {
+function finishMirror(stage: string, target: string, backup?: string, restoreRecord?: () => void) {
+  // If another writer took the name, leave the backup intact.
+  if (backup && lstatSync(target, { throwIfNoEntry: false })) return;
   try {
-    restoreRecord?.();
+    if (backup) restoreRecord?.();
   } finally {
-    if (!keepBackup) rmSync(stage, { recursive: true, force: true });
+    if (backup) renameSync(backup, target);
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 

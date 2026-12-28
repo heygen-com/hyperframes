@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { mirrorGlobalSkills, skillInstallFolders, snapshotSkills } from "./skillsMirror.js";
 import * as copy from "./copyDir.js";
 import * as ids from "@hyperframes/core/file-id";
@@ -95,37 +95,32 @@ describe("mirrorGlobalSkills", () => {
     expect(realpathSync(link)).toBe(realpathSync(join(home, ".claude", "skills", "slideshow")));
   });
 
-  it.each([true, false])(
-    "refreshes an untouched Windows copy after a missed update and preserves a local edit (file ids: %s)",
-    (known) => {
-      if (!known) vi.spyOn(ids, "fileId").mockReturnValue(null);
-      const home = makeHome();
-      const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
-      seedStore(home, options.skills);
-      installMarker(home, ".cursor");
-      installMarker(home, ".codeium/windsurf");
-      mirrorGlobalSkills(options);
-      if (!known)
-        expect(
-          readFileSync(join(home, ".cursor", "skills", ".hyperframes-slideshow.sha256"), "utf8"),
-        ).toMatch(/^hyperframes-copy-v1 /);
-      const store = join(home, ".claude", "skills");
-      const source = join(store, "slideshow", "SKILL.md");
-      const edited = join(home, ".codeium", "windsurf", "skills", "slideshow", "SKILL.md");
-      writeFileSync(edited, "My notes");
-      writeFileSync(source, "Second");
-      const previous = snapshotSkills(store, options.skills);
-      writeFileSync(source, "Third");
-      const result = mirrorGlobalSkills({ ...options, previous });
-      expect(readFileSync(join(home, ".cursor", "skills", "slideshow", "SKILL.md"), "utf8")).toBe(
-        "Third",
-      );
-      expect(readFileSync(edited, "utf8")).toBe("My notes");
-      expect(result.skipped).toEqual([
-        expect.objectContaining({ agent: "windsurf", reason: "local_copy" }),
-      ]);
-    },
-  );
+  it("refreshes an untouched Windows copy after a missed update and preserves a local edit", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    installMarker(home, ".codeium/windsurf");
+    mirrorGlobalSkills(options);
+    expect(
+      readFileSync(join(home, ".cursor", "skills", ".hyperframes-slideshow.sha256"), "utf8"),
+    ).toMatch(/^hyperframes-copy-v1 /);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const edited = join(home, ".codeium", "windsurf", "skills", "slideshow", "SKILL.md");
+    writeFileSync(edited, "My notes");
+    writeFileSync(source, "Second");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Third");
+    const result = mirrorGlobalSkills({ ...options, previous });
+    expect(readFileSync(join(home, ".cursor", "skills", "slideshow", "SKILL.md"), "utf8")).toBe(
+      "Third",
+    );
+    expect(readFileSync(edited, "utf8")).toBe("My notes");
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ agent: "windsurf", reason: "local_copy" }),
+    ]);
+  });
 
   it.each(["stale", "incomplete", "empty"] as const)(
     "refreshes a clean Windows copy after a missed update (%s record)",
@@ -189,45 +184,123 @@ describe("mirrorGlobalSkills", () => {
     expect(readFileSync(file, "utf8")).toBe(original);
   });
 
-  it.each([true, false])(
-    "can retry a refused swap on a drive without file ids (cleanup fails: %s)",
-    async (cleanupFails) => {
-      vi.spyOn(ids, "fileId").mockReturnValue(null);
-      const home = makeHome();
-      const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
-      seedStore(home, options.skills);
-      installMarker(home, ".cursor");
+  it("leaves someone else's file at the Windows copy lock path alone", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    const folder = join(home, ".cursor", "skills");
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, ".hyperframes-slideshow.sha256.lock");
+    const notes = JSON.stringify({ notes: "personal" });
+    writeFileSync(path, notes);
+    mirrorGlobalSkills(options);
+    expect(readFileSync(path, "utf8")).toBe(notes);
+  });
+
+  it("never gives a competing Windows copy the other installer's digest", async () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const target = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Second");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const compete = vi.fn(() => {
+      writeFileSync(source, "Third");
       mirrorGlobalSkills(options);
-      const store = join(home, ".claude", "skills");
-      const source = join(store, "slideshow", "SKILL.md");
-      const target = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
-      const initial = readFileSync(target, "utf8");
-      const previous = snapshotSkills(store, options.skills);
-      writeFileSync(source, "Updated");
-      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-      const refused = vi.fn(() => {
-        throw new Error("held");
-      });
-      const busy = vi.fn(() => {
-        throw new Error("busy");
-      });
-      await vi.mocked(renameSync).withImplementation(
-        (from, to) => {
-          if (from !== dirname(target)) return fs.renameSync(from, to);
-          if (cleanupFails) vi.mocked(rmSync).mockImplementationOnce(busy);
-          return refused();
-        },
-        () => {
-          mirrorGlobalSkills({ ...options, previous });
-        },
-      );
-      expect(refused).toHaveBeenCalledOnce();
-      expect(busy).toHaveBeenCalledTimes(cleanupFails ? 1 : 0);
-      expect(readFileSync(target, "utf8")).toBe(initial);
-      mirrorGlobalSkills({ ...options, previous: snapshotSkills(store, options.skills) });
-      expect(readFileSync(target, "utf8")).toBe("Updated");
-    },
-  );
+    });
+    await vi.mocked(renameSync).withImplementation(
+      (from, to) => {
+        fs.renameSync(from, to);
+        if (from === dirname(target)) compete();
+      },
+      () => {
+        mirrorGlobalSkills({ ...options, previous });
+      },
+    );
+    expect(compete).toHaveBeenCalledOnce();
+    const installed = readFileSync(target, "utf8");
+    expect(["Second", "Third"]).toContain(installed);
+    const edited = installed === "Second" ? "Third" : "Second";
+    writeFileSync(target, edited);
+    writeFileSync(source, "Fourth");
+    mirrorGlobalSkills(options);
+    expect(readFileSync(target, "utf8")).toBe(edited);
+  });
+
+  it("can retry after a stop before moving the old Windows copy", async () => {
+    vi.spyOn(ids, "fileId").mockReturnValue(null);
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const folder = join(home, ".cursor", "skills");
+    const target = join(folder, "slideshow", "SKILL.md");
+    const record = join(folder, ".hyperframes-slideshow.sha256");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(join(store, "slideshow", "SKILL.md"), "Updated");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let atStop: string | undefined;
+    await vi.mocked(renameSync).withImplementation(
+      (from, to) => {
+        if (from !== dirname(target)) return fs.renameSync(from, to);
+        atStop = readFileSync(record, "utf8");
+        throw new Error("stopped");
+      },
+      () => {
+        mirrorGlobalSkills({ ...options, previous });
+      },
+    );
+    // A stopped process leaves the record as it was at the rename, without rollback.
+    expect(atStop).toBeDefined();
+    writeFileSync(record, atStop!);
+    mirrorGlobalSkills({ ...options, previous: snapshotSkills(store, options.skills) });
+    expect(readFileSync(target, "utf8")).toBe("Updated");
+  });
+
+  it.each([true, false])("can retry a refused swap (cleanup fails: %s)", async (cleanupFails) => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const target = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
+    const initial = readFileSync(target, "utf8");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Updated");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const refused = vi.fn(() => {
+      throw new Error("held");
+    });
+    const busy = vi.fn(() => {
+      throw new Error("busy");
+    });
+    await vi.mocked(renameSync).withImplementation(
+      (from, to) => {
+        if (to !== dirname(target) || basename(String(from)) !== "next")
+          return fs.renameSync(from, to);
+        if (cleanupFails) vi.mocked(rmSync).mockImplementationOnce(busy);
+        return refused();
+      },
+      () => {
+        mirrorGlobalSkills({ ...options, previous });
+      },
+    );
+    expect(refused).toHaveBeenCalledOnce();
+    expect(busy).toHaveBeenCalledTimes(cleanupFails ? 1 : 0);
+    expect(readFileSync(target, "utf8")).toBe(initial);
+    mirrorGlobalSkills({ ...options, previous: snapshotSkills(store, options.skills) });
+    expect(readFileSync(target, "utf8")).toBe("Updated");
+  });
 
   it("leaves an unrelated file at the Windows record path intact", () => {
     const home = makeHome();
