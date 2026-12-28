@@ -66,8 +66,8 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
     expect(bad.segments?.[0]?.pass).toBe(false);
   });
 
-  // A label (three white strokes) over a soft bottom half, a regenerated person (here 5 frames late); yours
-  // draws it 24 px off.
+  // The last second has enough background motion to expose ink picked up from the presenter.
+  // The presenter is five frames late. The misplaced label is 24 px off.
   const strokes = (x0: number) =>
     [0, 14, 28].map((x) => `drawbox=x=${x0 + x}:y=110:w=6:h=24:color=white:t=fill`).join(",");
   const soft = (delay: number) =>
@@ -81,6 +81,8 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
           ref,
           "-filter_complex",
           `${soft(delay)},${strokes(x0)}`,
+          "-ss",
+          "2",
           "-t",
           labelSeconds,
         ]);
