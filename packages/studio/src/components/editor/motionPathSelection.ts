@@ -4,6 +4,8 @@
  * import between the two).
  */
 import type { GsapAnimation } from "@hyperframes/parsers/gsap-parser";
+import { resolveTweenStart } from "../../utils/globalTimeCompiler";
+import type { MotionPathGeometry } from "./motionPathGeometry";
 import type { DomEditSelection } from "./domEditing";
 import { tweenTargetsElement, writeTargetSelector } from "../../hooks/gsapShared";
 
@@ -30,6 +32,7 @@ export function editableAnimationId(
   animations: GsapAnimation[],
   kind: "linear" | "arc",
   sel: DomEditSelection | null,
+  sourceTiming?: MotionPathGeometry["sourceTiming"],
 ): string | null {
   const own = selectorFor(sel);
   const ok = (a: GsapAnimation) =>
@@ -38,13 +41,31 @@ export function editableAnimationId(
     !a.provenance &&
     !!own &&
     tweenTargetsElement(a.targetSelector, own, sel?.element);
-  if (kind === "arc") return animations.find((a) => a.arcPath?.enabled && ok(a))?.id ?? null;
-  const a = animations.find(
-    (anim) =>
+  if (sourceTiming === null) return null;
+  const paths = animations.filter((anim) => {
+    if (sourceTiming && !matchesTiming(anim, sourceTiming)) return false;
+    if (kind === "arc") return anim.arcPath?.enabled;
+    return (
       anim.keyframes &&
-      ok(anim) &&
+      !anim.arcPath?.enabled &&
       (anim.propertyGroup === "position" ||
-        anim.keyframes.keyframes.some((k) => "x" in k.properties || "y" in k.properties)),
+        anim.keyframes.keyframes.some((k) => "x" in k.properties || "y" in k.properties))
+    );
+  });
+  // A read-only path can share timing with an editable one. Do not redirect its edits.
+  const path = paths.length === 1 ? paths[0] : null;
+  return path && ok(path) ? path.id : null;
+}
+
+function matchesTiming(
+  anim: GsapAnimation,
+  timing: NonNullable<MotionPathGeometry["sourceTiming"]>,
+) {
+  const start = resolveTweenStart(anim);
+  if (start === null) return false;
+  const delay = anim.inspectionTiming?.delay ?? 0;
+  return (
+    Math.abs(start + delay - timing.start) <= 1e-3 &&
+    (anim.duration === undefined || Math.abs(anim.duration - timing.duration) <= 1e-3)
   );
-  return a?.id ?? null;
 }

@@ -52,6 +52,8 @@ export interface RuntimeTimeline {
 
 type Pct = { percentage: number; properties: Record<string, number | string>; step?: number };
 export type ReadTween = {
+  /** Timing of the live path, including delay. A flat tween has no editable nodes. */
+  sourceTiming?: { start: number; duration: number } | null;
   keyframes: Pct[];
   easeEach?: string;
   arcPath?: ArcPathConfig;
@@ -218,16 +220,18 @@ export function readRuntimeKeyframes(
     // fallow-ignore-next-line code-duplication
     for (const tween of timeline.getChildren(true)) {
       if (!tween.vars || !matchesElement(tween, targetEl)) continue;
-      const dur = typeof tween.duration === "function" ? tween.duration() : 0;
-      if (isZeroDurationSet(dur)) continue; // skip hold/set tweens (see isZeroDurationSet)
+      const timing = tweenTiming(tween);
+      if (isZeroDurationSet(timing.duration)) continue;
       const read = readTween(tween.vars);
       if (!read) continue;
       if (requireChannels && !readCarriesChannel(read, requireChannels)) continue;
+      read.sourceTiming = tween.vars.keyframes || read.arcPath ? timing : null;
       if (firstRead === null) firstRead = withParsedStart(read, tween);
       // Prefer the tween whose [start, start+dur] contains the playhead.
       if (now != null) {
-        const start = typeof tween.startTime === "function" ? tween.startTime() : 0;
-        if (now >= start - 1e-3 && now <= start + dur + 1e-3) return withParsedStart(read, tween);
+        const { start, duration } = timing;
+        if (now >= start - 1e-3 && now <= start + duration + 1e-3)
+          return withParsedStart(read, tween);
       }
     }
   }
