@@ -1103,6 +1103,11 @@ describe("applyMediaTreatmentToHtml", () => {
         );
         expect(checking).toHaveBeenCalled();
         expect(history).toHaveBeenCalledTimes(late ? 1 : 0);
+        if (late)
+          expect(history.mock.calls[0]?.[3]).toMatchObject({
+            path: "index.html",
+            version: expect.any(String),
+          });
         expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({ ok: false });
         if (change === "deletion") expect(() => readFileSync(file)).toThrow(/ENOENT/);
         else expect(readFileSync(file, "utf8")).toBe(late || change === "edit" ? edited : VIDEO);

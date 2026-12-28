@@ -18,13 +18,20 @@ export async function withCliWrites<T>(
   projectDir: string,
   command: string,
   write: () => Promise<T> | T,
+  page?: { path: string; version: string },
 ): Promise<T> {
   let outcome: Outcome<T> | undefined;
   if (existsSync(join(projectDir, "index.html"))) {
     await withOwner(
       projectDir,
       async (owner, turn) => {
-        const close = turn ? null : await owner.window(`hyperframes ${command}`);
+        const label = `hyperframes ${command}`;
+        if (page && !turn) {
+          outcome = await settle(write);
+          if (outcome.ok) await owner.claimPage(label, page.path, page.version);
+          return;
+        }
+        const close = turn ? null : await owner.window(label);
         outcome = await settle(write);
         await close?.();
       },

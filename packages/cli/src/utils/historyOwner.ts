@@ -66,6 +66,7 @@ export interface Owner {
     exclusive?: boolean,
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
+  claimPage(label: string, path: string, version: string): Promise<void>;
   window(label: string): Promise<() => Promise<void>>;
   checkpoint(): Promise<string[]>;
   takeRead(path: string, stat: string, hash: string): Promise<void>;
@@ -323,6 +324,9 @@ function previewOwner(route: (path: string) => string): Owner {
       json(`/window/${encodeURIComponent(id)}/close`, {})
         .then((closed) => closed.entry as HistoryEntry | null)
         .catch(async () => (await list()).find((entry) => entry.id === id) ?? null),
+    claimPage: async (label, path, version) => {
+      await json("/claim", { label, paths: [path], overwrote: { [path]: version } });
+    },
     window: async (label) => {
       const { windowId } = await json("/window", { who: CLI_WRITER, label });
       return async () => void (await json(`/window/${encodeURIComponent(windowId)}/close`, {}));
@@ -441,6 +445,9 @@ async function directOwner(
       // Opening filed every earlier write; the turn's own writes are filed to it when the next open passes it.
       begin: async () => ({ id: randomUUID(), startedAt: historyDeps.now() }),
       end: async (id) => history.list().find((entry) => entry.id === id) ?? null,
+      claimPage: async (label, path, version) => {
+        await history.claim(CLI_WRITER, label, [path], { overwrote: { [path]: version } });
+      },
       window: async (label) => {
         const open = await history.beginWindow(CLI_WRITER, label);
         return async () => void (await open.close());

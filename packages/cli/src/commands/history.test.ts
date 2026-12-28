@@ -29,6 +29,7 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { pathArg } from "../utils/shellArg.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
 
@@ -187,6 +188,34 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     };
     return { ...p, personWrites, agentWrites };
   }
+
+  it.each([true, false])(
+    "only records a completed page write under the command (saved: %s)",
+    async (saved) => {
+      const { dir, write } = await setup();
+      const task = withCliWrites(
+        dir,
+        "media-treatment",
+        () => {
+          write(saved ? "notes.html" : "index.html", "outside");
+          if (!saved) throw new Error("stale");
+          write("index.html", "B");
+        },
+        { path: "index.html", version: fileContentVersion("A") },
+      );
+      if (saved) await task;
+      else await expect(task).rejects.toThrow("stale");
+      const log = await withOwner(dir, async (owner) => {
+        await owner.checkpoint();
+        return owner.list();
+      });
+      const changes = Object.fromEntries(
+        log.map((entry) => [entry.label, entry.files.map((file) => file.path)]),
+      );
+      expect(changes["Changed outside the app"]).toEqual([saved ? "notes.html" : "index.html"]);
+      expect(changes["hyperframes media-treatment"]).toEqual(saved ? ["index.html"] : undefined);
+    },
+  );
 
   it("refuses an empty start restore with exit 2 and leaves files intact", async () => {
     const p = project();
