@@ -278,7 +278,7 @@ function replaceMirror(
       if (copyDigest(backup) !== local) return "local_copy";
     }
     if (platform === "win32") renameSync(next, targetSkill);
-    else symlinkSync(relative(dir, sourceSkill), targetSkill);
+    else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill);
     restore = false;
     return null;
   } finally {

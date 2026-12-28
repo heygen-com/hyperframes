@@ -58,6 +58,21 @@ afterEach(() => {
 });
 
 describe("mirrorGlobalSkills", () => {
+  it("links from the real editor directory when the skills folder is redirected", () => {
+    const home = makeHome();
+    const elsewhere = makeHome();
+    seedStore(home, ["slideshow"]);
+    installMarker(home, ".cursor");
+    symlinkSync(elsewhere, join(home, ".cursor", "skills"), "junction");
+    const source = join(home, ".claude", "skills", "slideshow");
+    mkdirSync(join(elsewhere, "slideshow"));
+    writeFileSync(join(elsewhere, "slideshow", "SKILL.md"), "# slideshow\n");
+
+    mirrorGlobalSkills({ skills: ["slideshow"], home, platform: "linux", env: ENV });
+
+    expect(realpathSync(join(elsewhere, "slideshow"))).toBe(realpathSync(source));
+  });
+
   it("keeps the working copy if copying an update fails on Windows", () => {
     const home = makeHome();
     const name = "slideshow";
