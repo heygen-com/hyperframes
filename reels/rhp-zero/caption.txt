@@ -1,0 +1,3 @@
+Command +1 and the output goes backward first. G(s) = (1 − s)/(s + 1)² is stable, yet its unit-step response is y(t) = 1 − e^(−t) − 2t·e^(−t): it dives to −0.213 at t = 0.5 s, crosses zero at about 1.26 s and settles at 1.
+The cause is the zero at s = +1, in the right half plane. Compare (1 + s)/(s + 1)² = 1/(s + 1): the zero is at −1, it cancels one pole, and the step response 1 − e^(−t) rises directly.
+RHP zero = initial undershoot (inverse response). Exam trap: a stable system can still start in the wrong direction.

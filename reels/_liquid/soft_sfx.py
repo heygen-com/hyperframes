@@ -38,19 +38,21 @@ def smooth(x, a, b):
 # ---- pad
 CH_A = [(220.0, 0.55), (329.63, 0.42), (440.0, 0.30), (523.25, 0.16)]      # A3 E4 A4 C5 (A minor, open)
 CH_B = [(261.63, 0.55), (392.0, 0.42), (523.25, 0.30), (659.26, 0.16)]     # C4 G4 C5 E5 (C major, open)
-wB = smooth(t, T["ans"] - 0.5, T["ans"] + 0.4) - smooth(t, T["rule1"] + 0.2, T["ret1"] - 0.1)
-wA = 1 - wB
-def voice(f, det, ph):
-    f = q(f) + det
-    return (np.sin(2 * np.pi * f * t + ph) + 0.30 * np.sin(4 * np.pi * f * t + 2 * ph) + 0.08 * np.sin(6 * np.pi * f * t + 3 * ph))
-padL = np.zeros(n); padR = np.zeros(n)
-for ch, w in ((CH_A, wA), (CH_B, wB)):
-    for k, (f, a) in enumerate(ch):
-        padL += w * a * voice(f, -1 / DUR, 0.7 * k)
-        padR += w * a * voice(f, +1 / DUR, 0.7 * k + 1.1)
-PAD = 0.10
-S.dry[0] += PAD * padL; S.dry[1] += PAD * padR
-S.send += 0.5 * PAD * (padL + padR) * 0.5
+_cfg = json.loads((root / "scripts" / "cues.json").read_text()) if (root / "scripts" / "cues.json").exists() else {}
+if _cfg.get("pad", True):
+    wB = smooth(t, T["ans"] - 0.5, T["ans"] + 0.4) - smooth(t, T["rule1"] + 0.2, T["ret1"] - 0.1)
+    wA = 1 - wB
+    def voice(f, det, ph):
+        f = q(f) + det
+        return (np.sin(2 * np.pi * f * t + ph) + 0.30 * np.sin(4 * np.pi * f * t + 2 * ph) + 0.08 * np.sin(6 * np.pi * f * t + 3 * ph))
+    padL = np.zeros(n); padR = np.zeros(n)
+    for ch, w in ((CH_A, wA), (CH_B, wB)):
+        for k, (f, a) in enumerate(ch):
+            padL += w * a * voice(f, -1 / DUR, 0.7 * k)
+            padR += w * a * voice(f, +1 / DUR, 0.7 * k + 1.1)
+    PAD = 0.10
+    S.dry[0] += PAD * padL; S.dry[1] += PAD * padR
+    S.send += 0.5 * PAD * (padL + padR) * 0.5
 
 # ---- cues: rounded bell / marimba, 15 ms attack, 2nd partial only slightly, no noise
 def note(f0, length=1.7, tau=0.55, bright=0.22):
@@ -100,7 +102,8 @@ def meter(sig):
         r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(p), "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True).stderr
     return float(re.findall(r"I:\s+(-?\d+\.\d+) LUFS", r)[-1]), float(re.findall(r"Peak:\s+(-?\d+\.\d+) dBFS", r)[-1])
 
-I0, _ = meter(mix); g = 10 ** ((-14.0 - I0) / 20); out = mix * g
+TGT = float(_cfg.get("lufs", -14.0))
+I0, _ = meter(mix); g = 10 ** ((TGT - I0) / 20); out = mix * g
 FADE = int(0.02 * SR); ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(FADE) / FADE)       # 20 ms at both ends (the signal is periodic; this only protects the AAC start)
 out[:FADE] *= ramp[:, None]; out[-FADE:] *= ramp[::-1][:, None]
 I1, TP = meter(out)
@@ -108,7 +111,7 @@ Fs = np.abs(np.fft.rfft(out.mean(axis=1))) ** 2
 hf = 100 * Fs[f > 4000].sum() / Fs.sum()
 step = float(np.max(np.abs(out[0] - out[-1])))
 print(f"{root.name}: {I1:.2f} LUFS, true peak {TP:.2f} dBFS, energy above 4 kHz {hf:.3f} %, seam step {step:.5f}, key event {t_key:.2f} s, no limiter")
-print("targets met" if abs(I1 + 14) < 0.3 and TP <= -1.5 else "TARGETS MISSED"); assert abs(I1 + 14) < 0.3 and TP <= -1.5
+print("targets met" if abs(I1 - TGT) < 0.3 and TP <= -1.5 else "TARGETS MISSED"); assert abs(I1 - TGT) < 0.3 and TP <= -1.5
 (root / "out").mkdir(exist_ok=True)
 tmp = root / "out" / "audio_master.wav"
 wavfile.write(tmp, SR, out.astype(np.float32))

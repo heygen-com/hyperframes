@@ -88,6 +88,7 @@ function CV(opt) {
     ctx.restore();
   }
   function drawWash(t) {
+    if (opt.noWash) return;
     const a = t < 1 ? 0.16 * (1 - ez(t / 0.45)) : 0.16 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
     if (a <= 0.001) return;
     ctx.save(); ctx.globalAlpha = a * 6.25;
