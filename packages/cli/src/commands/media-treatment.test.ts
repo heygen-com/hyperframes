@@ -989,12 +989,16 @@ describe("applyMediaTreatmentToHtml", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32").each(["stable", "redirected", "outside"])(
+  it
+    .skipIf(process.platform === "win32")
+    .each(["stable", "redirected", "outside", "project moved"])(
     "applies to the original in-project page only when the link stays put (%s)",
     async (state) => {
       const root = mkdtempSync(join(tmpdir(), "hf-treatment-link-"));
       const dir = join(root, "film");
       mkdirSync(dir);
+      const project = join(root, "current");
+      symlinkSync(dir, project, "dir");
       const file = join(dir, "index.html");
       const page = join(dir, "real.html");
       const other = join(root, "other.html");
@@ -1011,13 +1015,20 @@ describe("applyMediaTreatmentToHtml", () => {
             rmSync(file);
             symlinkSync(other, file);
           }
+          if (state === "project moved") {
+            const next = join(root, "next");
+            mkdirSync(next);
+            symlinkSync(page, join(next, "index.html"));
+            rmSync(project);
+            symlinkSync(next, project, "dir");
+          }
           return result;
         });
       try {
         const run = runCommand(mediaTreatmentCommand, {
           rawArgs: [
             "--project",
-            dir,
+            project,
             "--selector",
             "#hero",
             "--grading",
@@ -1036,7 +1047,9 @@ describe("applyMediaTreatmentToHtml", () => {
           await expect(run).rejects.toThrow();
           expect(readFileSync(page, "utf8")).toBe(VIDEO);
         }
-        expect(readlinkSync(file)).toBe(state === "stable" ? "real.html" : other);
+        expect(readlinkSync(file)).toBe(
+          state === "redirected" || state === "outside" ? other : "real.html",
+        );
         expect(readFileSync(other, "utf8")).toBe(VIDEO);
       } finally {
         checking.mockRestore();

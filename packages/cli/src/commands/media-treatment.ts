@@ -770,7 +770,7 @@ function readTreatmentPage(path: string) {
 function saveTreatmentPage(
   projectDir: string,
   path: string,
-  target: string,
+  { root, target }: { root: string; target: string },
   before: ReturnType<typeof readTreatmentPage>,
   html: string,
 ) {
@@ -778,6 +778,7 @@ function saveTreatmentPage(
     const current = readTreatmentPage(target);
     const named = lstatSync(target, { bigint: true });
     if (
+      resolveWritePath(projectDir) !== root ||
       resolveWritePath(path) !== target ||
       !named.isFile() ||
       !unchangedFile(before.stat, current.stat) ||
@@ -790,7 +791,7 @@ function saveTreatmentPage(
       );
   }
   checkPage();
-  return withCliWrites(projectDir, "media-treatment", () =>
+  return withCliWrites(root, "media-treatment", () =>
     replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
   );
 }
@@ -803,11 +804,9 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const apply = args.apply === true;
   const dryRun = args["dry-run"] === true;
   const selectorIndex = parseSelectorIndex(readOptionalString(args["selector-index"]));
+  const root = resolveWritePath(project.dir);
   const target = resolveWritePath(filePath);
-  if (
-    !isPathInside(target, resolveWritePath(project.dir)) ||
-    !target.toLowerCase().endsWith(".html")
-  ) {
+  if (!isPathInside(target, root) || !target.toLowerCase().endsWith(".html")) {
     throw new CliUsageError("--file must resolve to an HTML file inside the project");
   }
   const before = readTreatmentPage(target);
@@ -821,7 +820,7 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
   if (result.changed && !dryRun)
-    await saveTreatmentPage(project.dir, filePath, target, before, result.html);
+    await saveTreatmentPage(project.dir, filePath, { root, target }, before, result.html);
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"
