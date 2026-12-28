@@ -85,7 +85,10 @@ function parseSubCompHtml(html: string): ParsableDocumentLike {
 const sourceFile = (projectDir: string, compSrcPath?: string) =>
   resolve(projectDir, compSrcPath ?? "index.html");
 
+type LintDocument = ReturnType<typeof parseLintHtml>["document"];
+
 interface HtmlSource {
+  document?: LintDocument;
   html: string;
   compSrcPath?: string;
 }
@@ -219,12 +222,11 @@ function collectLocalStylesheets(
 
 function collectExternalStyles(
   projectDir: string,
-  html: string,
+  document: LintDocument,
   compSrcPath: string | undefined,
   reader: LinkedFileReader,
 ): NonNullable<HyperframeLinterOptions["externalStyles"]> {
   const styles: NonNullable<HyperframeLinterOptions["externalStyles"]> = [];
-  const { document } = parseLintHtml(html);
   for (const { href, content, rootRelativePath } of collectLocalStylesheets(
     projectDir,
     document,
@@ -246,10 +248,19 @@ export function linkedSources(
   HyperframeLinterOptions,
   "externalStyles" | "externalScripts" | "scriptsOutsideProjectUnread" | "linkedFilesOverLimit"
 > {
+  return readLinkedSources(projectDir, html, compSrcPath, parseLintHtml(html).document);
+}
+
+function readLinkedSources(
+  projectDir: string,
+  html: string,
+  compSrcPath: string | undefined,
+  document: LintDocument,
+) {
   const reader = linkedFileReader(projectDir);
   return {
-    externalStyles: collectExternalStyles(projectDir, html, compSrcPath, reader),
-    ...collectExternalScripts(projectDir, html, compSrcPath, reader),
+    externalStyles: collectExternalStyles(projectDir, document, compSrcPath, reader),
+    ...collectExternalScripts(projectDir, html, document, compSrcPath, reader),
     ...(reader.overLimit.length > 0 && { linkedFilesOverLimit: reader.overLimit }),
   };
 }
@@ -309,6 +320,7 @@ function resolveProjectScript(
 function collectExternalScripts(
   projectDir: string,
   html: string,
+  document: LintDocument,
   compSrcPath: string | undefined,
   reader: LinkedFileReader,
 ): Pick<HyperframeLinterOptions, "externalScripts" | "scriptsOutsideProjectUnread"> {
@@ -317,7 +329,6 @@ function collectExternalScripts(
   const visited = new Map<string, (typeof scripts)[number]>();
   const moduleQueue: Array<{ content: string; fromPath: string | undefined; inactive: boolean }> =
     [];
-  const { document } = parseLintHtml(html);
   const template = document.querySelector("template");
   const root =
     template && buildLintContext(html).unwrappedTemplate ? templateContent(template) : document;
@@ -406,9 +417,12 @@ function collectExternalScripts(
   return { externalScripts: scripts, scriptsOutsideProjectUnread };
 }
 
-function collectCssSources(projectDir: string, html: string, compSrcPath?: string): CssSource[] {
+function collectCssSources(
+  projectDir: string,
+  document: LintDocument,
+  compSrcPath?: string,
+): CssSource[] {
   const sources: CssSource[] = [];
-  const { document } = parseLintHtml(html);
 
   for (const style of querySelectorAllIncludingTemplates(document, "style")) {
     sources.push({ content: style.textContent ?? "" });
@@ -453,12 +467,12 @@ function resolveCssAssetCandidates(
 const WINDOWS_LONG_PATH_LIMIT = 32_767;
 const longerThanAnyPath = (src: string) => src.length > WINDOWS_LONG_PATH_LIMIT;
 
-function mountedSources(projectDir: string, rootHtml: string, rootCompSrcPath?: string) {
-  const sources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
+function mountedSources(projectDir: string, root: HtmlSource) {
+  const sources: HtmlSource[] = [root];
   const byPath = new Map<string, string | null>();
   const sceneHtml = new Map<string, string>();
   for (const source of sources) {
-    const { document } = parseLintHtml(source.html);
+    const document = source.document ?? parseLintHtml(source.html).document;
     for (const host of querySelectorAllIncludingTemplates(document, "[data-composition-src]")) {
       const src = host.getAttribute("data-composition-src")?.trim();
       if (!src || longerThanAnyPath(src)) continue;
@@ -485,8 +499,7 @@ function mountedSources(projectDir: string, rootHtml: string, rootCompSrcPath?: 
 
 function declaredProjectFontFamilies(projectDir: string, sources: HtmlSource[]): string[] {
   const families = new Set<string>();
-  for (const { html, compSrcPath } of sources) {
-    const { document } = parseLintHtml(html);
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of sources) {
     const styles = [
       ...querySelectorAllIncludingTemplates(document, "style").map((style) => ({
         content: style.textContent ?? "",
@@ -520,7 +533,10 @@ export async function lintProject(
   let totalInfos = 0;
 
   const rootHtml = readTextFile(indexPath);
-  const { sources: mounted, sceneHtml } = mountedSources(projectDir, rootHtml, rootCompSrcPath);
+  // Only the root is shared. Retaining every scene would keep the entire project in memory.
+  const { document } = parseLintHtml(rootHtml);
+  const root = { html: rootHtml, compSrcPath: rootCompSrcPath, document };
+  const { sources: mounted, sceneHtml } = mountedSources(projectDir, root);
   const mountedPaths = new Set(mounted.map((source) => source.compSrcPath));
   const unmountedCompositions: string[] = [];
   const unmountedSources: HtmlSource[] = [];
@@ -530,7 +546,7 @@ export async function lintProject(
     filePath: indexPath,
     sceneHtml: hostOptions.isSubComposition ? undefined : sceneHtml,
     compSrcPath: rootFile,
-    ...linkedSources(projectDir, rootHtml, rootCompSrcPath),
+    ...readLinkedSources(projectDir, rootHtml, rootCompSrcPath, document),
     projectFontFamilies,
   });
   results.push({ file: rootFile, result: rootResult, contentHash: contentDigest(rootHtml) });
@@ -538,7 +554,7 @@ export async function lintProject(
   totalWarnings += rootResult.warningCount;
   totalInfos += rootResult.infoCount;
 
-  const allHtmlSources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
+  const allHtmlSources: HtmlSource[] = [root];
   const compositionsDir = resolve(projectDir, "compositions");
   if ((!entryFile || includeMounted) && existsSync(compositionsDir)) {
     const ignored = projectIgnore(projectDir);
@@ -607,9 +623,9 @@ export async function lintProject(
     ...lintLinkedStylesheetAssets(projectDir, allHtmlSources),
     ...(!entryFile ? lintMultipleRootCompositions(projectDir) : []),
     ...(!entryFile
-      ? lintBlankRootWithStandaloneComposition(rootHtml, [...allHtmlSources, ...unmountedSources])
+      ? lintBlankRootWithStandaloneComposition(document, [...allHtmlSources, ...unmountedSources])
       : []),
-    ...lintDuplicateAudioTracks(projectDir, rootHtml),
+    ...lintDuplicateAudioTracks(projectDir, document),
     ...lintMissingOrEmptySubComposition(projectDir, rootHtml),
     ...(await lintVideoMediaStartPastEof(projectDir, allHtmlSources)),
     ...(await lintHevcPreviewCodec(collectLocalVideoCandidates(projectDir, allHtmlSources))),
@@ -636,10 +652,9 @@ export async function lintProject(
 }
 
 function lintBlankRootWithStandaloneComposition(
-  rootHtml: string,
+  rootDocument: LintDocument,
   htmlSources: HtmlSource[],
 ): HyperframeLintFinding[] {
-  const { document: rootDocument } = parseLintHtml(rootHtml);
   const root = rootDocument.querySelector("body [data-composition-id]");
   // A no-media scaffold has no rendered descendants and can silently mask an authored file below.
   // A scaffold that retained its A-roll <video>/<audio> is visibly non-blank, so this rule leaves it
@@ -867,9 +882,9 @@ function lintTextureMaskAssetNotFound(
 ): HyperframeLintFinding[] {
   const missingByFile = new Map<string, Set<string>>();
 
-  for (const { html, compSrcPath } of htmlSources) {
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of htmlSources) {
     const file = sourceFile(projectDir, compSrcPath);
-    for (const cssSource of collectCssSources(projectDir, html, compSrcPath)) {
+    for (const cssSource of collectCssSources(projectDir, document, compSrcPath)) {
       let matches: CssUrlMatch[] = [];
       try {
         parseCss(cssSource.content).walkDecls(/^(?:-webkit-)?mask-image$/i, (declaration) => {
@@ -932,10 +947,10 @@ function lintLinkedStylesheetAssets(
 ): HyperframeLintFinding[] {
   const seen = new Set<string>();
   const findings: HyperframeLintFinding[] = [];
-  for (const { html, compSrcPath } of htmlSources) {
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of htmlSources) {
     for (const { content, rootRelativePath } of collectLocalStylesheets(
       projectDir,
-      parseLintHtml(html).document,
+      document,
       compSrcPath,
     )) {
       let root: postcss.Root;
@@ -1027,7 +1042,7 @@ const localDuration = (file: TimingFile, el: Element) =>
   resolveReferencedDuration(file.doc, el, file.starts, new Set());
 
 /** Audible media on the main timeline, walked from the root through the scenes it mounts. */
-function collectMainTimelineAudio(projectDir: string, rootHtml: string): AudioSpan[] {
+function collectMainTimelineAudio(projectDir: string, rootDocument: LintDocument): AudioSpan[] {
   const spans: AudioSpan[] = [];
   type Placement = { file: TimingFile; origin: number; slots: HostSlot[]; mounting: string[] };
   const mount = (html: string, at: Omit<Placement, "file">) => {
@@ -1061,8 +1076,7 @@ function collectMainTimelineAudio(projectDir: string, rootHtml: string): AudioSp
       visit(el, inner);
     }
   };
-  const { document } = parseLintHtml(rootHtml);
-  visit(document, { file: timingFile(document), origin: 0, slots: [], mounting: [] });
+  visit(rootDocument, { file: timingFile(rootDocument), origin: 0, slots: [], mounting: [] });
   return spans;
 }
 
@@ -1109,9 +1123,12 @@ function audioSpanOf(
 
 const formatSeconds = (t: number) => (Number.isFinite(t) ? String(Number(t.toFixed(2))) : "end");
 
-function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): HyperframeLintFinding[] {
+function lintDuplicateAudioTracks(
+  projectDir: string,
+  rootDocument: LintDocument,
+): HyperframeLintFinding[] {
   const findings: HyperframeLintFinding[] = [];
-  const tracks = collectMainTimelineAudio(projectDir, rootHtml);
+  const tracks = collectMainTimelineAudio(projectDir, rootDocument);
   for (let i = 0; i < tracks.length; i++) {
     for (let j = i + 1; j < tracks.length; j++) {
       const a = tracks[i]!;
