@@ -219,6 +219,7 @@ export {
   sessionFailure,
   settlePageResponsivenessFailure,
 } from "./services/pageResponsiveness.js";
+export type { StallPageCounts, StallStop } from "./services/stallPageCounts.js";
 export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {
   createChromeMemorySampler,

@@ -385,6 +385,67 @@ describe("executeParallelCapture peer abort", () => {
     }
   });
 
+  // fails without the fix: the stop was never told what the stuck page held.
+  it("tells a stall's stop what the wedged worker's page held before closing it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-stall-counts-"));
+    const counts = {
+      elements: 9,
+      shapes: 3,
+      dashedShapes: 2,
+      mostDashes: 5_000,
+      filters: 1,
+      canvases: 0,
+      videos: 0,
+    };
+    const order: string[] = [];
+    const evaluate = vi.fn(async () => {
+      order.push("read");
+      return counts;
+    });
+    let wedge = () => {};
+    const wedged = new Promise<void>((resolve) => (wedge = resolve));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async () => ({
+        browserConsoleBuffer: [],
+        page: { evaluate },
+        pageSilence: async () => 0,
+      })),
+      initializeSession: vi.fn(async () => {}),
+      captureFrame: vi.fn(() => {
+        wedge();
+        return new Promise<void>(() => {});
+      }),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {
+        order.push("close");
+      }),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const controller = new AbortController();
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [{ workerId: 0, startFrame: 0, endFrame: 3, outputDir: join(root, "worker-0") }],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        controller.signal,
+      );
+      await wedged;
+      const notePage = vi.fn();
+      controller.abort(Object.assign(new Error("stalled"), { stallMs: 60_000, notePage }));
+
+      await expect(result).rejects.toMatchObject({ name: "CaptureFailure" });
+      expect(notePage.mock.calls).toEqual([[counts]]);
+      expect(order).toEqual(["read", "close"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("worker 0 verifies its session before any worker captures, and a failed check fails every worker", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-first-session-gate-"));
     const order: string[] = [];

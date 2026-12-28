@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure, createStallClock } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  createStallClock,
+  type StallPageCounts,
+  type StallStop,
+} from "@hyperframes/engine";
 import { failureAfterStall } from "./captureStageError.js";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
@@ -631,15 +637,26 @@ export interface StageStallRule {
   activity?: () => number;
 }
 
+function describePage(counts: StallPageCounts): string {
+  const { shapes, dashedShapes, mostDashes, filters, canvases, videos, elements } = counts;
+  return (
+    `Page at the stall: ${shapes} SVG shapes, ${dashedShapes} dashed (most dashes on one: ${mostDashes}), ` +
+    `${filters} CSS filters, ${canvases} canvases, ${videos} videos, ${elements} elements.`
+  );
+}
+
 /**
  * Classified like the per-call protocol timeout it replaces, so the capture retry ladder retries it.
  * Not retryable on the wire: the producer already spent its retries on it.
  */
-export class RenderStageStalledError extends CaptureFailure {
+export class RenderStageStalledError extends CaptureFailure implements StallStop {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
   readonly stallMs: number;
+  /** What the stuck page held, once a worker has read it. */
+  pageCounts?: StallPageCounts;
+  private readonly unnoted: string;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -648,6 +665,16 @@ export class RenderStageStalledError extends CaptureFailure {
     });
     this.name = "RenderStageStalledError";
     this.stallMs = silentMs;
+    this.unnoted = this.message;
+  }
+
+  /** Several workers can be stuck on the same scene: the highest of each number is kept. */
+  notePage(counts: StallPageCounts): void {
+    const kept = { ...counts };
+    for (const key of Object.keys(kept) as (keyof StallPageCounts)[])
+      kept[key] = Math.max(kept[key], this.pageCounts?.[key] ?? 0);
+    this.pageCounts = kept;
+    this.message = `${this.unnoted} ${describePage(kept)}`;
   }
 }
 
@@ -670,6 +697,8 @@ function watchStall(phase: string, rule: StageStallRule) {
   let inTail = false;
   let failedWith: unknown;
   let stall: RenderStageStalledError | undefined;
+  // Kept past a retry that lands nothing: its own call can time out first, or its page not answer.
+  let lastStall: RenderStageStalledError | undefined;
   const activityMoved = (): boolean => {
     const activity = rule.activity?.();
     if (activity === lastActivity) return false;
@@ -684,8 +713,9 @@ function watchStall(phase: string, rule: StageStallRule) {
   const tripped = new Promise<never>((_, reject) => {
     const trip = (current: number) => {
       const error = new RenderStageStalledError(phase, budgetMs, current, detail());
+      if (lastStall?.pageCounts) error.notePage(lastStall.pageCounts);
       if (attempt && !stall) {
-        stall = error;
+        stall = lastStall = error;
         if (!attempt.signal.aborted) attempt.abort(error);
         return restartWindow(rule.noProgressMs);
       }
@@ -700,7 +730,7 @@ function watchStall(phase: string, rule: StageStallRule) {
         return restartWindow(rule.tailMs ?? rule.noProgressMs);
       }
       if (current !== last) {
-        stall = undefined;
+        stall = lastStall = undefined;
         return restartWindow(rule.noProgressMs);
       }
       if (activityMoved()) return silence.reset();
@@ -717,7 +747,8 @@ function watchStall(phase: string, rule: StageStallRule) {
     return parent ? AbortSignal.any([parent, attempt.signal]) : attempt.signal;
   };
   const stalledBy = (): unknown => stall;
-  return { tripped, openAttempt, stalledBy, stop: () => clearInterval(timer) };
+  const lastPage = () => lastStall?.pageCounts;
+  return { tripped, openAttempt, stalledBy, lastPage, stop: () => clearInterval(timer) };
 }
 
 const openUnwatchedAttempt: OpenStallAttempt = (parent) => parent ?? new AbortController().signal;
@@ -762,6 +793,11 @@ export async function observeRenderStage<T>(
     return result;
   } catch (caught) {
     const error = failureAfterStall(caught, stall?.stalledBy());
+    const page = stall?.lastPage();
+    const timedOut =
+      !(error instanceof RenderStageStalledError) &&
+      classifyCaptureFailure(error).kind === "protocol_timeout";
+    if (page && timedOut && error instanceof Error) error.message += ` ${describePage(page)}`;
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;

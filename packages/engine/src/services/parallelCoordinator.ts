@@ -49,6 +49,7 @@ import {
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
+import { noteStalledPage } from "./stallPageCounts.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1011,6 +1012,8 @@ async function executeWorkerTask(
       : signal?.aborted
         ? await stalledSessionFailure(session, error, signal.reason)
         : sessionFailure(session, error);
+    // A page that stayed silent has its own verdict and would not answer this either.
+    if (signal?.aborted && verdict === error) await noteStalledPage(session?.page, signal.reason);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
