@@ -597,10 +597,13 @@ function* fontFaceStylesheets(css: string): Generator<postcss.Root> {
 function* fontFaceBlocks(css: string): Generator<string> {
   const input = new postcss.Input(css, { map: false });
   const tokens = tokenize(input, { ignoreErrors: true });
+  let boundary = true;
   let start: number | undefined;
   while (!tokens.endOfFile()) {
     const [type, value, offset] = tokens.nextToken();
-    if (type === "at-word" && value.toLowerCase() === "@font-face") start = offset;
+    if (["space", "comment"].includes(type)) continue;
+    if (boundary && type === "at-word" && value.toLowerCase() === "@font-face") start = offset;
+    boundary = [";", "{", "}"].includes(type);
     if (type !== "}" || start === undefined) continue;
     yield input.css.slice(start, offset + 1);
     start = undefined;

@@ -23,6 +23,10 @@ describe("font rules in page text", () => {
       `<style>@font-face bogus { font-family: Inter; src: local(Inter); }</style>`,
     ],
     ["a custom property", `<style>:root { --example: ${interFace}; }</style>`],
+    [
+      "a value beside broken CSS",
+      `<style>.bad { color red; } :root { --x: ${interFace}; }</style>`,
+    ],
     ["a script", `<script>const example = "${interFace}";</script>`],
   ])("embeds Inter when its only font rule is in %s", async (_, example) => {
     const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
