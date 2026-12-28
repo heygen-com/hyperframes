@@ -4390,6 +4390,7 @@ async function executeRenderPipeline(input: {
       log.info("[Render] Capture: png (chromaSubsampling 444, lossless)");
     }
     const captureOptions: CaptureOptions = {
+      solidFineDashes: true,
       onSetupPassed,
       width,
       height,
