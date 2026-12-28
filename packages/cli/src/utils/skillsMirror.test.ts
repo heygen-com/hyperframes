@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
   lstatSync,
@@ -13,7 +13,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { mirrorGlobalSkills, skillInstallFolders } from "./skillsMirror.js";
+import { mirrorGlobalSkills, skillInstallFolders, snapshotSkills } from "./skillsMirror.js";
+import * as copy from "./copyDir.js";
+import * as records from "./fsSteps.js";
 import { AGENT_GLOBAL_DIRS } from "./agentDirs.generated.js";
 
 const tmpDirs: string[] = [];
@@ -52,10 +54,201 @@ function installMarker(home: string, marker: string): void {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 describe("mirrorGlobalSkills", () => {
+  it("moves the editor link from the shared store to the newly installed store", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "linux" as const };
+    seedUniversal(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const link = join(home, ".cursor", "skills", "slideshow");
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".agents", "skills", "slideshow")));
+    seedStore(home, options.skills);
+
+    expect(mirrorGlobalSkills(options).skipped).toEqual([]);
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".claude", "skills", "slideshow")));
+  });
+
+  it("repairs the old relative link under a redirected skills folder", () => {
+    const home = makeHome();
+    const elsewhere = join(makeHome(), "editor", "skills");
+    mkdirSync(elsewhere, { recursive: true });
+    seedStore(home, ["slideshow"]);
+    installMarker(home, ".cursor");
+    symlinkSync(elsewhere, join(home, ".cursor", "skills"), "junction");
+    const link = join(elsewhere, "slideshow");
+    symlinkSync(join("..", "..", ".claude", "skills", "slideshow"), link);
+    expect(existsSync(link)).toBe(false);
+    mirrorGlobalSkills({ home, skills: ["slideshow"], env: ENV, platform: "linux" });
+    expect(realpathSync(link)).toBe(realpathSync(join(home, ".claude", "skills", "slideshow")));
+  });
+
+  it("refreshes an untouched Windows copy after a missed update and preserves a local edit", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    installMarker(home, ".codeium/windsurf");
+    mirrorGlobalSkills(options);
+    const store = join(home, ".claude", "skills");
+    const source = join(store, "slideshow", "SKILL.md");
+    const edited = join(home, ".codeium", "windsurf", "skills", "slideshow", "SKILL.md");
+    writeFileSync(edited, "My notes");
+    writeFileSync(source, "Second");
+    const previous = snapshotSkills(store, options.skills);
+    writeFileSync(source, "Third");
+    const result = mirrorGlobalSkills({ ...options, previous });
+    expect(readFileSync(join(home, ".cursor", "skills", "slideshow", "SKILL.md"), "utf8")).toBe(
+      "Third",
+    );
+    expect(readFileSync(edited, "utf8")).toBe("My notes");
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ agent: "windsurf", reason: "local_copy" }),
+    ]);
+  });
+
+  it.each(["stale", "incomplete"] as const)(
+    "refreshes a clean Windows copy after a missed update (%s record)",
+    (state) => {
+      const home = makeHome();
+      const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+      seedStore(home, options.skills);
+      installMarker(home, ".cursor");
+      mirrorGlobalSkills(options);
+      const store = join(home, ".claude", "skills");
+      const source = join(store, "slideshow", "SKILL.md");
+      const folder = join(home, ".cursor", "skills");
+      const file = join(folder, "slideshow", "SKILL.md");
+      const record = join(folder, ".hyperframes-slideshow.sha256");
+      // An older installer updated both copies without writing a new record.
+      writeFileSync(source, "Second");
+      writeFileSync(file, "Second");
+      if (state === "incomplete") writeFileSync(record, "hyperframes-copy-v1 abc");
+      const previous = snapshotSkills(store, options.skills);
+      writeFileSync(source, "Third");
+      mirrorGlobalSkills({ ...options, previous });
+      expect(readFileSync(file, "utf8")).toBe("Third");
+
+      writeFileSync(source, "Fourth");
+      const skipped = snapshotSkills(store, options.skills);
+      writeFileSync(source, "Fifth");
+      mirrorGlobalSkills({ ...options, previous: skipped });
+      expect(readFileSync(file, "utf8")).toBe("Fifth");
+    },
+  );
+
+  it("leaves an unrelated file at the Windows record path intact", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    const folder = join(home, ".cursor", "skills");
+    mkdirSync(folder, { recursive: true });
+    const record = join(folder, ".hyperframes-slideshow.sha256");
+    writeFileSync(record, "Personal notes");
+    mirrorGlobalSkills(options);
+    expect(readFileSync(record, "utf8")).toBe("Personal notes");
+    expect(existsSync(join(folder, "slideshow", "SKILL.md"))).toBe(true);
+  });
+
+  it("keeps a Windows copy when the record changes while opening it", () => {
+    const home = makeHome();
+    const options = { home, skills: ["slideshow"], env: ENV, platform: "win32" as const };
+    seedStore(home, options.skills);
+    installMarker(home, ".cursor");
+    mirrorGlobalSkills(options);
+    const file = join(home, ".cursor", "skills", "slideshow", "SKILL.md");
+    const before = readFileSync(file);
+    writeFileSync(join(home, ".claude", "skills", "slideshow", "SKILL.md"), "Updated");
+    vi.spyOn(records, "plainTailSync").mockReturnValue(null);
+
+    const result = mirrorGlobalSkills(options);
+    expect(readFileSync(file)).toEqual(before);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ agent: "cursor", reason: "local_copy" }),
+    ]);
+  });
+
+  it("cleans obsolete duplicate links for other publisher skills without copying those skills", () => {
+    const home = makeHome();
+    const owned = ["hyperframes", "slideshow"];
+    seedStore(home, owned);
+    seedUniversal(home, owned);
+    installMarker(home, ".cursor");
+    installMarker(home, ".codex/skills");
+    const link = join(home, ".codex", "skills", "slideshow");
+    symlinkSync(join(home, ".claude", "skills", "slideshow"), link);
+    mirrorGlobalSkills({
+      home,
+      skills: ["hyperframes"],
+      cleanupSkills: owned,
+      env: ENV,
+      platform: "linux",
+    });
+    expect(existsSync(link)).toBe(false);
+    expect(existsSync(join(home, ".cursor", "skills", "slideshow"))).toBe(false);
+  });
+
+  it("keeps a link to an unselected skill if the two stores disagree", () => {
+    const home = makeHome();
+    const owned = ["hyperframes", "slideshow"];
+    seedStore(home, owned);
+    seedUniversal(home, owned);
+    installMarker(home, ".codex/skills");
+    writeFileSync(join(home, ".agents", "skills", "slideshow", "SKILL.md"), "Older");
+    const link = join(home, ".codex", "skills", "slideshow");
+    symlinkSync(join(home, ".claude", "skills", "slideshow"), link);
+    mirrorGlobalSkills({
+      home,
+      skills: ["hyperframes"],
+      cleanupSkills: owned,
+      env: ENV,
+      platform: "linux",
+    });
+    expect(existsSync(link)).toBe(true);
+  });
+
+  it("links from the real editor directory when the skills folder is redirected", () => {
+    const home = makeHome();
+    const elsewhere = makeHome();
+    seedStore(home, ["slideshow"]);
+    installMarker(home, ".cursor");
+    symlinkSync(elsewhere, join(home, ".cursor", "skills"), "junction");
+    const source = join(home, ".claude", "skills", "slideshow");
+    mkdirSync(join(elsewhere, "slideshow"));
+    writeFileSync(join(elsewhere, "slideshow", "SKILL.md"), "# slideshow\n");
+
+    mirrorGlobalSkills({ skills: ["slideshow"], home, platform: "linux", env: ENV });
+
+    expect(realpathSync(join(elsewhere, "slideshow"))).toBe(realpathSync(source));
+  });
+
+  it("keeps the working copy if copying an update fails on Windows", () => {
+    const home = makeHome();
+    const name = "slideshow";
+    seedStore(home, [name]);
+    installMarker(home, ".cursor");
+    const options = { skills: [name], home, platform: "win32" as const, env: ENV };
+    mirrorGlobalSkills(options);
+    const source = join(home, ".claude", "skills", name);
+    const previous = snapshotSkills(join(home, ".claude", "skills"), [name]);
+    writeFileSync(join(source, "SKILL.md"), "Updated");
+    vi.spyOn(copy, "copyDirSync").mockImplementation(() => {
+      throw new Error("disk full");
+    });
+
+    mirrorGlobalSkills({ ...options, previous });
+
+    expect(copy.copyDirSync).toHaveBeenCalled();
+    expect(readFileSync(join(home, ".cursor", "skills", name, "SKILL.md"), "utf8")).toBe(
+      "# slideshow\n",
+    );
+  });
+
   it.each([
     [
       "absolute",
@@ -233,6 +426,60 @@ describe("mirrorGlobalSkills", () => {
     expect(mirrored.map((m) => m.agent)).not.toContain("cline");
     // ~/.agents/skills is the real universal store — must stay untouched (no link created)
     expect(existsSync(join(home, ".agents", "skills"))).toBe(false);
+  });
+
+  it.each(["linux", "win32"] as const)(
+    "keeps a changed copy and mirrors the next skill on %s",
+    (platform) => {
+      const home = makeHome();
+      seedStore(home, ["hyperframes", "media-use"]);
+      const target = join(home, ".cursor", "skills");
+      const local = join(target, "hyperframes", "SKILL.md");
+      mkdirSync(join(target, "hyperframes"), { recursive: true });
+      writeFileSync(local, "Local instructions");
+
+      const result = mirrorGlobalSkills({
+        skills: ["hyperframes", "media-use"],
+        home,
+        platform,
+        env: ENV,
+      });
+
+      expect(readFileSync(local, "utf8")).toBe("Local instructions");
+      expect(result.skipped).toContainEqual(
+        expect.objectContaining({
+          agent: "cursor",
+          skill: "hyperframes",
+          reason: "local_copy",
+        }),
+      );
+      expect(readFileSync(join(target, "media-use", "SKILL.md"), "utf8")).toBe("# media-use\n");
+    },
+  );
+
+  it("leaves a link to a personal skill in place", () => {
+    const home = makeHome();
+    seedStore(home, ["hyperframes"]);
+    const target = join(home, ".cursor", "skills");
+    const personal = join(home, "personal");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(personal);
+    writeFileSync(join(personal, "SKILL.md"), "My copy");
+    const link = join(target, "hyperframes");
+    symlinkSync(personal, link, "junction");
+
+    const result = mirrorGlobalSkills({
+      skills: ["hyperframes"],
+      home,
+      platform: "linux",
+      env: ENV,
+    });
+
+    expect(realpathSync(link)).toBe(realpathSync(personal));
+    expect(result.mirrored).toEqual([]);
+    expect(result.skipped).toContainEqual(
+      expect.objectContaining({ agent: "cursor", reason: "local_copy" }),
+    );
   });
 
   it("is idempotent and refreshes stale entries", () => {
