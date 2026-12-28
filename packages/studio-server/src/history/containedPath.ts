@@ -1,5 +1,5 @@
 import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
-import { link, lstat, rm } from "node:fs/promises";
+import { link, lstat, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import { atomicTempPath, cannotHardLink } from "@hyperframes/core/atomic-file";
 import { compareFiles, fileId, unchangedFile } from "@hyperframes/core/file-id";
@@ -91,12 +91,12 @@ async function publishAside(aside: string, at: string, before: BigIntStats, path
   }
 
   // Without hard links, another process can still take the name between the check and rename.
-  return retryWindowsHold<"restored" | "skip">(() => {
-    const now = lstatSync(aside, { bigint: true });
+  return retryWindowsHold<"restored" | "skip">(async () => {
+    const now = await lstat(aside, { bigint: true });
     if (!now.isFile() || compareFiles(before, now) === "different")
       throw new ChangedMeanwhileError(path);
-    if (lstatSync(at, { throwIfNoEntry: false })) return "skip";
-    renameSync(aside, at);
+    if (await lstat(at).catch(missingAsUndefined)) return "skip";
+    await rename(aside, at);
     return "restored";
   });
 }
