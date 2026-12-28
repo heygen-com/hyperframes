@@ -580,12 +580,24 @@ function existingFaceFamily(rule: AtRule): string | undefined {
   }
 }
 
+function parseFontFaceStylesheet(css: string): postcss.Root | null {
+  try {
+    return parseCss(css);
+  } catch (error) {
+    // A later unfinished rule must not hide an earlier complete face. Retry only the prefix once.
+    if (!(error instanceof postcss.CssSyntaxError) || !error.input) return null;
+    const end = css.lastIndexOf("}", error.input.offset - 1);
+    return end < 0 ? null : parseCssRoot(css.slice(0, end + 1));
+  }
+}
+
 function extractExistingFontFaces(html: string): Set<string> {
   const families = new Set<string>();
   for (const style of readPage(html).querySelectorAll("style")) {
     const css = style.textContent ?? "";
     if (!FONT_FACE_RULE_RE.test(css) || !css.includes("}")) continue;
-    parseCssRoot(css)?.walkAtRules(/^font-face$/i, (rule) => {
+    parseFontFaceStylesheet(css)?.walkAtRules(/^font-face$/i, (rule) => {
+      if (rule.params) return;
       const family = existingFaceFamily(rule);
       if (family) families.add(family);
     });

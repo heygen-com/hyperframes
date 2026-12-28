@@ -18,6 +18,10 @@ describe("font rules in page text", () => {
   it.each([
     ["a CSS comment", `<style>/* ${interFace} */</style>`],
     ["a CSS string", `<style>p::after { content: "${interFace}"; }</style>`],
+    [
+      "an invalid header",
+      `<style>@font-face bogus { font-family: Inter; src: local(Inter); }</style>`,
+    ],
     ["a script", `<script>const example = "${interFace}";</script>`],
   ])("embeds Inter when its only font rule is in %s", async (_, example) => {
     const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
@@ -25,6 +29,11 @@ describe("font rules in page text", () => {
     expect(result).toContain("data-hyperframes-deterministic-fonts");
     expect(result).toContain("data:font/woff2;base64,");
     expect(result).toContain(example);
+  });
+
+  it("keeps an authored face when a later rule is unfinished", async () => {
+    const html = `<style>${interFace} .unfinished {</style><h1 style="font-family: Inter">Title</h1>`;
+    expect(await injectDeterministicFontFaces(html, { allowSystemFontCapture: false })).toBe(html);
   });
 
   it("keeps an active Inter rule even after a commented rule", async () => {
