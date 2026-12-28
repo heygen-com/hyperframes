@@ -16,6 +16,8 @@ it.each([
   "List [one",
   "Sale /* today",
   "url(/*) (( */x)",
+  "myurl(()",
+  "myurl([)",
   "End ) ]",
   "Mixed ([)]",
   "Buy now !important",

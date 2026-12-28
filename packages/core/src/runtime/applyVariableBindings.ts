@@ -66,7 +66,7 @@ function hasUnbalancedBrackets(value: string): boolean {
 export function sanitizeCssValue(value: string): string {
   const text = value.replace(/[;{}<>]/g, "");
   // Ignore punctuation inside complete comments. In an unquoted url(), /* is path text.
-  const parts = text.split(/(url\([^)]*\)|\/\*[\s\S]*?\*\/)/gi);
+  const parts = text.split(/((?<![\w\u0080-\uFFFF-])url\([^()]*\)|\/\*[\s\S]*?\*\/)/gi);
   const code = parts.filter((_, index) => index % 2 === 0).join("");
   const unbalanced = hasUnbalancedBrackets(code);
   const special = unbalanced ? /[\\'"!\n\r\f()[\]]|\/(?=\*)/g : /[\\'"!\n\r\f]|\/(?=\*)/g;
