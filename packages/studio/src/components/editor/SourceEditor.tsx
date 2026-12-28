@@ -71,6 +71,21 @@ function externalChange(current: string, next: string) {
   };
 }
 
+function numberChanges(before: string, after: string, offset: number) {
+  const oldParts = before.split(/(\d+)/);
+  const newParts = after.split(/(\d+)/);
+  if (oldParts.length !== newParts.length) return null;
+  const changes = [];
+  for (let i = 0; i < oldParts.length; i++) {
+    if (oldParts[i] !== newParts[i]) {
+      if (i % 2 === 0) return null;
+      changes.push({ from: offset, to: offset + oldParts[i].length, insert: newParts[i] });
+    }
+    offset += oldParts[i].length;
+  }
+  return changes;
+}
+
 // A drop inserts lines above the selection and can renumber tracks below it.
 // Match from the end so a reused track number cannot attract another track's selection.
 function externalChanges(current: Text, next: Text) {
@@ -82,10 +97,9 @@ function externalChanges(current: Text, next: Text) {
     const a = current.line(current.lines - i);
     const b = next.line(next.lines - i);
     if (a.text !== b.text) {
-      const change = externalChange(a.text, b.text);
-      if (!/^\d*$/.test(a.text.slice(change.from, change.to)) || !/^\d*$/.test(change.insert))
-        break;
-      changes.push({ ...change, from: a.from + change.from, to: a.from + change.to });
+      const numbers = numberChanges(a.text, b.text, a.from);
+      if (!numbers) break;
+      for (const change of numbers.reverse()) changes.push(change);
     }
     before = a.from - 1;
     after = b.from - 1;

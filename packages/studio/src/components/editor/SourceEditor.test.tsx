@@ -256,6 +256,7 @@ it.each(["\n", "\n  <p>Body</p>"])(
       "  <p>Body</p>",
       '  <div data-track-index="1"></div>',
       "  <p>Body</p>",
+      '  <div data-track-index="9"></div><div data-track-index="10"></div>',
       "</main>",
     ].join("\n");
     const from = before.lastIndexOf("\n  <p>");
@@ -263,7 +264,10 @@ it.each(["\n", "\n  <p>Body</p>"])(
     focus();
     act(() => view.dispatch({ selection: { anchor: from, head: from + selected.length } }));
     const after = insertTimelineAssetIntoSource(
-      before.replace('index="1"', 'index="2"').replace('index="0"', 'index="1"'),
+      before.replace(
+        /data-track-index="(\d+)"/g,
+        (_, n) => 'data-track-index="' + (Number(n) + 1) + '"',
+      ),
       '<img src="sun.png">',
     );
     refresh(after);
