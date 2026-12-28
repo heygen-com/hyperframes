@@ -5,7 +5,7 @@
  * tsx/esbuild __name injection (see esbuild issue #1031).
  */
 
-import type { Page } from "puppeteer-core";
+import type { HTTPResponse, Page } from "puppeteer-core";
 import type { ExtractedHtml } from "./types.js";
 import { safeFetch } from "./assetDownloader.js";
 import { CAPTURE_USER_AGENT } from "./userAgent.js";
@@ -14,12 +14,75 @@ const DEFAULT_SETTLE_TIME = 3000;
 // Best-effort inlining: a page with hundreds of slow images or sheets must not hold the capture.
 const DEFAULT_INLINE_BUDGET_MS = 20_000;
 
+export type LoadedStylesheets = ReadonlyMap<string, Pick<HTTPResponse, "text" | "url">>;
+
+export function trackStylesheets(page: Page): LoadedStylesheets {
+  const loaded = new Map<string, HTTPResponse>();
+  // A history change can navigate the frame without replacing the document.
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loaded.clear();
+  });
+  page.on("requestfinished", (request) => {
+    if (request.resourceType() !== "stylesheet" || request.frame() !== page.mainFrame()) return;
+    const response = request.response();
+    if (response?.ok() && /^text\/css(?:;|$)/i.test(response.headers()["content-type"] ?? ""))
+      loaded.set(request.redirectChain()[0]?.url() ?? response.url(), response);
+  });
+  return loaded;
+}
+
+async function downloadStylesheet(href: string) {
+  let base = href;
+  const res = await safeFetch(
+    href,
+    {
+      signal: AbortSignal.timeout(10000),
+      headers: { "User-Agent": CAPTURE_USER_AGENT },
+    },
+    (url) => {
+      base = url;
+    },
+  );
+  if (res?.ok) return { css: await res.text(), base };
+  await res?.body?.cancel().catch(() => {});
+  return null;
+}
+
+async function loadedStylesheet(
+  page: Pick<Page, "evaluate">,
+  href: string,
+  occurrence: number,
+  responses?: LoadedStylesheets,
+) {
+  const rules = await page.evaluate(
+    (url: string, at: number) => {
+      const link = Array.from(
+        document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]'),
+      ).filter((item) => item.href === url)[at];
+      if (!link?.sheet || link.disabled || link.sheet.disabled) return null;
+      try {
+        return { css: Array.from(link.sheet.cssRules, (rule) => rule.cssText).join("\n") };
+      } catch {
+        // A cross-origin sheet can be applied but hide its rules from the document.
+        return { css: null };
+      }
+    },
+    href,
+    occurrence,
+  );
+  if (!rules) return null;
+  const response = responses?.get(href.split("#", 1)[0] ?? href);
+  const css = rules.css ?? (await response?.text());
+  return css == null ? null : { css, base: response?.url() ?? href };
+}
+
 // Pre-existing capture pipeline size — surfaced by a one-line escape fix, not new logic.
 // fallow-ignore-next-line complexity
 export async function extractHtml(
   page: Pick<Page, "evaluate" | "url">,
   opts: {
     settleTime?: number;
+    loadedStylesheets?: LoadedStylesheets;
     inlineBudgetMs?: number;
     onWarning?: (message: string) => void;
   } = {},
@@ -39,6 +102,8 @@ export async function extractHtml(
   })()`)) as string[];
 
   const sheetsDeadline = Date.now() + inlineBudgetMs;
+  // A failed link stays in the document and must not hide the next use of the same URL.
+  const retained = new Map<string, number>();
   for (const [index, href] of stylesheetUrls.entries()) {
     if (Date.now() >= sheetsDeadline) {
       opts.onWarning?.(
@@ -46,42 +111,44 @@ export async function extractHtml(
       );
       break;
     }
+    const occurrence = retained.get(href) ?? 0;
+    retained.set(href, occurrence + 1);
     try {
-      const res = await safeFetch(href, {
-        signal: AbortSignal.timeout(10000),
-        headers: { "User-Agent": CAPTURE_USER_AGENT },
-      });
-      if (!res?.ok) {
-        await res?.body?.cancel().catch(() => {});
-        continue;
-      }
-      let css = await res.text();
+      const downloaded = await downloadStylesheet(href).catch(() => null);
+      const sheet =
+        downloaded ?? (await loadedStylesheet(page, href, occurrence, opts.loadedStylesheets));
+      if (!sheet) continue;
       // Fix relative url() references
       // fallow-ignore-next-line complexity
-      css = css.replace(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g, (match: string, url: string) => {
-        if (url.startsWith("data:") || url.startsWith("http") || url.startsWith("//")) return match;
-        try {
-          return `url('${new URL(url, href).href}')`;
-        } catch {
-          return match;
-        }
-      });
-      await page.evaluate(
-        (targetHref: string, content: string) => {
-          const links = document.querySelectorAll('link[rel="stylesheet"]');
-          for (const link of links) {
-            if (link instanceof HTMLLinkElement && link.href === targetHref) {
-              const style = document.createElement("style");
-              style.textContent = content;
-              style.media = link.media;
-              link.replaceWith(style);
-              break;
-            }
+      const css = sheet.css.replace(
+        /url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g,
+        (match: string, url: string) => {
+          if (url.startsWith("data:") || url.startsWith("http") || url.startsWith("//"))
+            return match;
+          try {
+            return `url('${new URL(url, sheet.base).href}')`;
+          } catch {
+            return match;
           }
         },
-        href,
-        css,
       );
+      const replaced = await page.evaluate(
+        (url: string, at: number, content: string) => {
+          const link = Array.from(
+            document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]'),
+          ).filter((item) => item.href === url)[at];
+          if (!link || link.disabled || link.sheet?.disabled) return false;
+          const style = document.createElement("style");
+          style.textContent = content;
+          style.media = link.media;
+          link.replaceWith(style);
+          return true;
+        },
+        href,
+        occurrence,
+        css.replace(/<\/style/gi, (end) => "<\\" + end.slice(1)),
+      );
+      if (replaced) retained.set(href, occurrence);
     } catch {
       /* network error — skip */
     }
