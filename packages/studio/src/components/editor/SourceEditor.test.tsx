@@ -209,6 +209,8 @@ it("does not extend a selection over a new asset inside it", () => {
 });
 
 it.each([
+  ["forward", "\n"],
+  ["backward", "\n"],
   ["forward", "\n  <h1>Title</h1>"],
   ["backward", "\n  <h1>Title</h1>"],
   ["forward", "  <h1>Title</h1>\n"],
@@ -219,10 +221,13 @@ it.each([
     '<main data-composition-id="main">',
     '  <div data-track-index="0"></div>',
     "  <h1>Title</h1>",
+    "  <p>Body</p>",
+    "  <p>Body</p>",
     '  <div data-track-index="1"></div>',
     "</main>",
   ].join("\n");
-  const from = before.indexOf(selected);
+  const target = selected === "\n" ? "\n  <p>" : selected;
+  const from = before.indexOf(target);
   const to = from + selected.length;
   refresh(before);
   focus();
@@ -237,5 +242,46 @@ it.each([
   );
   refresh(after);
   act(() => view.dispatch(view.state.replaceSelection("A")));
-  expect(change).toHaveBeenCalledExactlyOnceWith(after.replace(selected, "A"));
+  const expected = after.replace(target, "A" + target.slice(selected.length));
+  expect(change).toHaveBeenCalledExactlyOnceWith(expected);
+});
+
+it.each(["\n", "\n  <p>Body</p>"])(
+  "keeps %j on its own track when two paragraphs match",
+  (selected) => {
+    const { change, view, focus, refresh } = openEditor();
+    const before = [
+      '<main data-composition-id="main">',
+      '  <div data-track-index="0"></div>',
+      "  <p>Body</p>",
+      '  <div data-track-index="1"></div>',
+      "  <p>Body</p>",
+      "</main>",
+    ].join("\n");
+    const from = before.lastIndexOf("\n  <p>");
+    refresh(before);
+    focus();
+    act(() => view.dispatch({ selection: { anchor: from, head: from + selected.length } }));
+    const after = insertTimelineAssetIntoSource(
+      before.replace('index="1"', 'index="2"').replace('index="0"', 'index="1"'),
+      '<img src="sun.png">',
+    );
+    refresh(after);
+    act(() => view.dispatch(view.state.replaceSelection("A")));
+    const at = after.lastIndexOf("\n  <p>");
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      after.slice(0, at) + "A" + after.slice(at + selected.length),
+    );
+  },
+);
+
+it.each(["prepend", "remove"])("keeps the line break when we %s the first line", (direction) => {
+  const { view, refresh, change } = openEditor();
+  const expanded = '<img src="sun.png">\n' + page;
+  const [before, after] = direction === "prepend" ? [page, expanded] : [expanded, page];
+  refresh(before);
+  expect(view.state.doc.toString()).toBe(before);
+  refresh(after);
+  expect(view.state.doc.toString()).toBe(after);
+  expect(change).not.toHaveBeenCalled();
 });

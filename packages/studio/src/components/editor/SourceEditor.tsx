@@ -58,56 +58,48 @@ function detectLanguage(filePath: string): string {
 }
 
 // Keep the selection and existing Undo history mapped through the changed range.
-function externalChange(current: string, next: string, offset = 0) {
+function externalChange(current: string, next: string) {
   let from = 0;
   const shorter = Math.min(current.length, next.length);
   while (from < shorter && current[from] === next[from]) from++;
   let suffix = 0;
   while (suffix < shorter - from && current.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
   return {
-    from: offset + from,
-    to: offset + current.length - suffix,
+    from,
+    to: current.length - suffix,
     insert: next.slice(from, next.length - suffix),
   };
 }
 
-function atLineBoundary(text: string, offset: number) {
-  return (
-    offset === 0 || offset === text.length || text[offset - 1] === "\n" || text[offset] === "\n"
-  );
-}
-
-function uniqueLineStart(text: string, lines: string) {
-  if (!lines) return -1;
-  const start = text.indexOf(lines);
-  if (start < 0 || start !== text.lastIndexOf(lines)) return -1;
-  return atLineBoundary(text, start) && atLineBoundary(text, start + lines.length) ? start : -1;
-}
-
-// A single save can insert an asset above the caret and renumber tracks below it.
-function externalUpdate(state: EditorState, next: string) {
-  const current = state.doc.toString();
-  const range = state.selection.main;
-  const first = state.doc.lineAt(range.from);
-  const last = state.doc.lineAt(range.to);
-  const from = !range.empty && range.from === first.to ? range.from : first.from;
-  const to = !range.empty && range.to === last.from ? range.to : last.to;
-  const lines = current.slice(from, to);
-  const start = uniqueLineStart(next, lines);
-  if (start >= 0 && uniqueLineStart(current, lines) === from) {
-    const offset = start - from;
-    return {
-      changes: [
-        externalChange(current.slice(0, from), next.slice(0, start)),
-        externalChange(current.slice(to), next.slice(start + lines.length), to),
-      ],
-      selection: { anchor: range.anchor + offset, head: range.head + offset },
-    };
+// A drop inserts lines above the selection and can renumber tracks below it.
+// Match from the end so a reused track number cannot attract another track's selection.
+function externalChanges(current: Text, next: Text) {
+  const changes = [];
+  let before = current.length;
+  let after = next.length;
+  const sharedLines = Math.min(current.lines, next.lines);
+  for (let i = 0; i < sharedLines - 1; i++) {
+    const a = current.line(current.lines - i);
+    const b = next.line(next.lines - i);
+    if (a.text !== b.text) {
+      const change = externalChange(a.text, b.text);
+      if (!/^\d*$/.test(a.text.slice(change.from, change.to)) || !/^\d*$/.test(change.insert))
+        break;
+      changes.push({ ...change, from: a.from + change.from, to: a.from + change.to });
+    }
+    before = a.from - 1;
+    after = b.from - 1;
   }
-  const changes = state.changes(externalChange(current, next));
+  changes.push(externalChange(current.sliceString(0, before), next.sliceString(0, after)));
+  return changes.reverse();
+}
+
+function externalUpdate(state: EditorState, next: Text) {
+  const range = state.selection.main;
+  const changes = state.changes(externalChanges(state.doc, next));
   const mapped = range.map(changes);
   // A selection spanning new text must not delete it on the next keystroke.
-  if (current.slice(range.from, range.to) !== next.slice(mapped.from, mapped.to)) {
+  if (state.doc.sliceString(range.from, range.to) !== next.sliceString(mapped.from, mapped.to)) {
     return { changes, selection: { anchor: mapped.head } };
   }
   return { changes };
@@ -202,7 +194,7 @@ export const SourceEditor = memo(function SourceEditor({
     )
       return;
     view.dispatch({
-      ...externalUpdate(view.state, next.toString()),
+      ...externalUpdate(view.state, next),
       annotations: [ExternalSync.of(true), Transaction.addToHistory.of(false)],
     });
     accepted.current = view.state.doc;
