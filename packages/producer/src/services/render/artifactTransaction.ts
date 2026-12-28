@@ -7,6 +7,11 @@ import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
+import {
+  restoreDirectoryFiles,
+  checkDirectoryOutput,
+  type DirectoryFormat,
+} from "./directoryOutput.js";
 import { publishRefusedRename } from "./refusedRename.js";
 import {
   TRANSACTION_BACKUP,
@@ -15,7 +20,7 @@ import {
   removeTransactionDirectory,
 } from "./renderDirOwner.js";
 
-export type ArtifactKind = "file" | "directory";
+export type ArtifactKind = "file" | DirectoryFormat;
 
 export interface ArtifactTransactionFileSystem {
   existsSync(path: string): boolean;
@@ -333,8 +338,12 @@ export class ArtifactTransaction {
     private readonly logger: Pick<ProducerLogger, "debug"> = defaultLogger,
   ) {
     this.destinationPath = resolve(destinationPath);
+    if (kind !== "file") checkDirectoryOutput(this.destinationPath, kind);
     this.transactionDirectory = createSiblingTransactionDirectory(this.destinationPath);
-    this.stagingPath = join(this.transactionDirectory, basename(this.destinationPath));
+    this.stagingPath = join(
+      this.transactionDirectory,
+      kind === "file" ? basename(this.destinationPath) : "output",
+    );
     this.backupPath = join(this.transactionDirectory, TRANSACTION_BACKUP);
     this.durationProbe = durationProbe;
   }
@@ -500,11 +509,13 @@ export class ArtifactTransaction {
       return;
     }
 
-    // Portable Node filesystem APIs cannot atomically replace a non-empty
-    // directory. Keep the backup handoff for an existing PNG-sequence output;
-    // it provides recovery on ordinary errors, but not atomic visibility or
-    // crash recovery. Callers should publish directory outputs to a fresh path
-    // when they require the same visibility guarantee as file artifacts.
+    signal?.throwIfAborted();
+    this.replaceDirectory(this.kind);
+  }
+
+  // Publishing over a non-empty directory still needs two renames. Recover the old
+  // folder on a failed swap, and keep the backup if moving files back fails.
+  private replaceDirectory(format: DirectoryFormat): void {
     this.fileSystem.renameSync(this.destinationPath, this.backupPath);
     try {
       this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
@@ -515,9 +526,12 @@ export class ArtifactTransaction {
       // restore our backup while the destination remains unclaimed.
       this.restoreBackupIfDestinationUnclaimed();
       this.state = "rolled-back";
-      this.cleanupTransactionDirectory();
+      if (!this.fileSystem.existsSync(this.backupPath)) this.cleanupTransactionDirectory();
       throw error;
     }
+    restoreDirectoryFiles(this.backupPath, this.destinationPath, format, (from, to) =>
+      this.fileSystem.renameSync(from, to),
+    );
     // Promotion succeeded. Cleanup is best-effort: a stale private transaction
     // directory is safer than reporting failure after publishing the artifact.
     this.cleanupTransactionDirectory();
@@ -543,7 +557,7 @@ export class ArtifactTransaction {
       this.fileSystem.renameSync(this.backupPath, this.destinationPath);
     }
     // The drawn film goes with the directory, not before: it is the proof that a film left outside is its half.
-    this.cleanupTransactionDirectory();
+    if (!this.fileSystem.existsSync(this.backupPath)) this.cleanupTransactionDirectory();
     this.state = "rolled-back";
   }
 

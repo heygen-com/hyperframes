@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  closeSync,
   existsSync,
   lstatSync,
+  openSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
+  symlinkSync,
   renameSync as renamePathSync,
   rmSync,
   writeFileSync,
@@ -183,12 +187,238 @@ describe("ArtifactTransaction", () => {
     expect(transactionDirectories(dir)).toEqual([]);
   });
 
+  const directoryFormats = [
+    ["frame_000001.png", "png-sequence"],
+    ["master.m3u8", "hls"],
+  ] as const;
+  it.each(directoryFormats)("keeps unrelated files when publishing %s", async (name, format) => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(destination);
+    const notes = join(destination, "notes.txt");
+    const folder = join(destination, "drafts");
+    mkdirSync(folder);
+    writeFileSync(notes, "personal notes");
+    writeFileSync(join(folder, name), "not part of the render");
+    const transaction = new ArtifactTransaction(destination, format);
+    mkdirSync(transaction.stagingPath);
+    writeFileSync(join(transaction.stagingPath, name), "new render");
+    writeFileSync(notes, "edited during render");
+    await transaction.commit();
+    expect(readFileSync(notes, "utf8")).toBe("edited during render");
+    expect(readFileSync(join(folder, name), "utf8")).toBe("not part of the render");
+    expect(readFileSync(join(destination, name), "utf8")).toBe("new render");
+    expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it.each([
+    ["frame_000001.png", "png-sequence", "frame_000002.png", "audio.m4a"],
+    ["master.m3u8", "hls", "video_00001.ts", "audio.m3u8"],
+  ] as const)(
+    "clears previous parts of a longer export beside %s",
+    async (first, format, tail, sound) => {
+      const dir = tempDir();
+      const destination = join(dir, "out");
+      const old = new ArtifactTransaction(destination, format);
+      mkdirSync(old.stagingPath);
+      for (const file of [first, tail, sound]) writeFileSync(join(old.stagingPath, file), "old");
+      await old.commit();
+      writeFileSync(join(destination, "keep.txt"), "a note");
+      const next = new ArtifactTransaction(destination, format);
+      mkdirSync(next.stagingPath);
+      writeFileSync(join(next.stagingPath, first), "shorter");
+      await next.commit();
+      expect(existsSync(join(destination, tail))).toBe(false);
+      expect(existsSync(join(destination, sound))).toBe(false);
+      expect(readFileSync(join(destination, first), "utf8")).toBe("shorter");
+      expect(readFileSync(join(destination, "keep.txt"), "utf8")).toBe("a note");
+    },
+  );
+
+  it("leaves the existing folder intact when publishing fails", async () => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(destination);
+    const note = join(destination, "notes.txt");
+    writeFileSync(note, "my note");
+    const transaction = new ArtifactTransaction(destination, "hls", {
+      existsSync,
+      renameSync(from, to) {
+        if (from === transaction.stagingPath) throw new Error("publish failed");
+        renamePathSync(from, to);
+      },
+      rmSync,
+    });
+    mkdirSync(transaction.stagingPath);
+    writeFileSync(join(transaction.stagingPath, "master.m3u8"), "new");
+    await expect(transaction.commit()).rejects.toThrow("publish failed");
+    expect(readdirSync(destination)).toEqual(["notes.txt"]);
+    expect(readFileSync(note, "utf8")).toBe("my note");
+    expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it.each(directoryFormats)("names a folder blocking %s before staging", (name, format) => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(join(destination, name), { recursive: true });
+    expect(() => new ArtifactTransaction(destination, format)).toThrow(name);
+    expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it.each([
+    ["frame_000001.png", "png-sequence", "master.m3u8"],
+    ["master.m3u8", "hls", "frame_000001.png"],
+  ] as const)(
+    "leaves other formats and lookalike names beside %s intact",
+    async (first, format, other) => {
+      const dir = tempDir();
+      const destination = join(dir, "out");
+      mkdirSync(destination);
+      const keep = [
+        other,
+        "frame_000000.png",
+        "frame_0123456.png",
+        "frame_1.png",
+        "video_001.ts",
+        "audio_000001.ts",
+        "other.m3u8",
+      ];
+      for (const name of keep) writeFileSync(join(destination, name), "personal");
+      const transaction = new ArtifactTransaction(destination, format);
+      mkdirSync(transaction.stagingPath);
+      writeFileSync(join(transaction.stagingPath, first), "render");
+      await transaction.commit();
+      for (const name of keep)
+        expect(readFileSync(join(destination, name), "utf8")).toBe("personal");
+    },
+  );
+
+  it("keeps an open note connected to its writer after publishing", async () => {
+    const destination = join(tempDir(), "out");
+    mkdirSync(join(destination, "drafts"), { recursive: true });
+    const note = join(destination, "drafts", "notes.txt");
+    const writer = openSync(note, "a");
+    try {
+      writeFileSync(writer, "one");
+      const tx = new ArtifactTransaction(destination, "hls");
+      mkdirSync(tx.stagingPath);
+      writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
+      await tx.commit();
+      writeFileSync(writer, " two");
+      expect(readFileSync(note, "utf8")).toBe("one two");
+    } finally {
+      closeSync(writer);
+    }
+  });
+
+  it("keeps a note added just before the folder swap", async () => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(destination);
+    const note = join(destination, "late.txt");
+    const transaction = new ArtifactTransaction(destination, "hls", {
+      existsSync,
+      renameSync(from, to) {
+        if (from === destination) writeFileSync(note, "last edit");
+        renamePathSync(from, to);
+      },
+      rmSync,
+    });
+    mkdirSync(transaction.stagingPath);
+    writeFileSync(join(transaction.stagingPath, "master.m3u8"), "new");
+    await transaction.commit();
+    expect(readFileSync(note, "utf8")).toBe("last edit");
+    expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it.each(["collision", "failure", "late file"])(
+    "names the remaining folder after a move problem (%s)",
+    async (problem) => {
+      const destination = join(tempDir(), "out");
+      mkdirSync(destination);
+      const note = join(destination, "notes.txt");
+      writeFileSync(note, "original");
+      const tx = new ArtifactTransaction(destination, "hls", {
+        existsSync,
+        renameSync(from, to) {
+          if (to === note && problem === "failure") throw new Error("held");
+          renamePathSync(from, to);
+          if (from === tx.stagingPath && problem === "collision") writeFileSync(note, "concurrent");
+          if (to === note && problem === "late file") writeFileSync(from, "late");
+        },
+        rmSync,
+      });
+      const backup = join(dirname(tx.stagingPath), "backup");
+      mkdirSync(tx.stagingPath);
+      writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
+      await expect(tx.commit()).rejects.toThrow(basename(dirname(backup)));
+      tx.rollback();
+      expect(readFileSync(join(backup, "notes.txt"), "utf8")).toBe(
+        problem === "late file" ? "late" : "original",
+      );
+      if (problem === "collision") expect(readFileSync(note, "utf8")).toBe("concurrent");
+      if (problem === "late file") expect(readFileSync(note, "utf8")).toBe("original");
+    },
+  );
+
+  it.each(["backup", "owner.json"])("exports to an existing folder called %s", async (name) => {
+    const dir = tempDir();
+    const destination = join(dir, name);
+    mkdirSync(destination);
+    writeFileSync(join(destination, "keep.txt"), "personal");
+    const tx = new ArtifactTransaction(destination, "png-sequence");
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "frame_000001.png"), "new");
+    await tx.commit();
+    expect(readFileSync(join(destination, "keep.txt"), "utf8")).toBe("personal");
+    expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps an unrelated link as a link", async () => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(destination);
+    symlinkSync("../missing", join(destination, "shortcut"));
+    const tx = new ArtifactTransaction(destination, "hls");
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
+    await tx.commit();
+    expect(readlinkSync(join(destination, "shortcut"))).toBe("../missing");
+  });
+
+  it("preserves the displaced folder if another publisher wins the rollback race", async () => {
+    const dir = tempDir();
+    const destination = join(dir, "out");
+    mkdirSync(destination);
+    writeFileSync(join(destination, "keep.txt"), "personal");
+    const tx = new ArtifactTransaction(destination, "hls", {
+      existsSync,
+      renameSync(from, to) {
+        if (from === tx.stagingPath) {
+          mkdirSync(destination);
+          writeFileSync(join(destination, "master.m3u8"), "concurrent");
+          throw new Error("concurrent publish");
+        }
+        renamePathSync(from, to);
+      },
+      rmSync,
+    });
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
+    await expect(tx.commit()).rejects.toThrow("concurrent publish");
+    tx.rollback();
+    expect(readFileSync(join(destination, "master.m3u8"), "utf8")).toBe("concurrent");
+    expect(readFileSync(join(dirname(tx.stagingPath), "backup", "keep.txt"), "utf8")).toBe(
+      "personal",
+    );
+  });
+
   it("promotes a validated PNG sequence as one directory artifact", async () => {
     const dir = tempDir();
     const destination = join(dir, "frames");
     mkdirSync(destination);
     writeFileSync(join(destination, "frame_000001.png"), "old");
-    const transaction = new ArtifactTransaction(destination, "directory");
+    const transaction = new ArtifactTransaction(destination, "png-sequence");
     mkdirSync(transaction.stagingPath);
     writeFileSync(join(transaction.stagingPath, "frame_000001.png"), "png-1");
     writeFileSync(join(transaction.stagingPath, "frame_000002.png"), "png-2");
@@ -206,7 +436,7 @@ describe("ArtifactTransaction", () => {
     mkdirSync(destination);
     writeFileSync(join(destination, "frame_000001.png"), "existing-frame");
     let transaction: ArtifactTransaction;
-    transaction = new ArtifactTransaction(destination, "directory", {
+    transaction = new ArtifactTransaction(destination, "png-sequence", {
       existsSync,
       renameSync(source, target) {
         if (source === transaction.stagingPath && target === destination) {
@@ -230,12 +460,12 @@ describe("ArtifactTransaction", () => {
     const destination = join(dir, "frames");
     mkdirSync(destination);
     writeFileSync(join(destination, "frame_000001.png"), "existing-frame");
-    const concurrentTransaction = new ArtifactTransaction(destination, "directory");
+    const concurrentTransaction = new ArtifactTransaction(destination, "png-sequence");
     mkdirSync(concurrentTransaction.stagingPath);
     writeFileSync(join(concurrentTransaction.stagingPath, "frame_000001.png"), "concurrent-frame");
 
     let firstTransaction: ArtifactTransaction;
-    firstTransaction = new ArtifactTransaction(destination, "directory", {
+    firstTransaction = new ArtifactTransaction(destination, "png-sequence", {
       existsSync,
       renameSync(source, target) {
         if (source === firstTransaction.stagingPath && target === destination) {
@@ -269,7 +499,7 @@ describe("ArtifactTransaction", () => {
     const destination = join(dir, "frames");
     mkdirSync(destination);
     writeFileSync(join(destination, "frame_000001.png"), "existing-frame");
-    const transaction = new ArtifactTransaction(destination, "directory");
+    const transaction = new ArtifactTransaction(destination, "png-sequence");
     mkdirSync(transaction.stagingPath);
 
     await expect(transaction.commit()).rejects.toThrow("directory is empty");
@@ -303,7 +533,12 @@ describe("ArtifactTransaction", () => {
   it("does not probe duration when validating a directory artifact", async () => {
     const dir = tempDir();
     const destination = join(dir, "frames");
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, neverCalled);
+    const transaction = new ArtifactTransaction(
+      destination,
+      "png-sequence",
+      undefined,
+      neverCalled,
+    );
     mkdirSync(transaction.stagingPath);
     writeFileSync(join(transaction.stagingPath, "frame_000001.png"), "frame");
 
@@ -324,7 +559,12 @@ describe("ArtifactTransaction", () => {
       const destination = join(dir, "frames");
       mkdirSync(destination);
       writeFileSync(join(destination, "frame_000001.png"), "existing-frame");
-      const transaction = new ArtifactTransaction(destination, "directory", undefined, neverCalled);
+      const transaction = new ArtifactTransaction(
+        destination,
+        "png-sequence",
+        undefined,
+        neverCalled,
+      );
       mkdirSync(transaction.stagingPath);
       for (let frame = 1; frame <= capturedFrames; frame++) {
         writeFileSync(
@@ -353,7 +593,7 @@ describe("ArtifactTransaction", () => {
     const dir = tempDir();
     const transaction = new ArtifactTransaction(
       join(dir, "frames"),
-      "directory",
+      "png-sequence",
       undefined,
       neverCalled,
     );
@@ -379,7 +619,7 @@ describe("ArtifactTransaction", () => {
     const dir = tempDir();
     const transaction = new ArtifactTransaction(
       join(dir, "frames"),
-      "directory",
+      "png-sequence",
       undefined,
       neverCalled,
     );
@@ -755,7 +995,7 @@ describe("ArtifactTransaction", () => {
       probed.push(path);
       return { durationSeconds: 4.0 };
     };
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe);
+    const transaction = new ArtifactTransaction(destination, "hls", undefined, probe);
     stageHlsDirectory(transaction);
 
     await expect(
@@ -775,7 +1015,7 @@ describe("ArtifactTransaction", () => {
     const dir = tempDir();
     const destination = join(dir, "render-hls");
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 8.0 });
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe);
+    const transaction = new ArtifactTransaction(destination, "hls", undefined, probe);
     stageHlsDirectory(transaction);
 
     await expect(
@@ -798,7 +1038,7 @@ describe("ArtifactTransaction", () => {
     const destination = join(dir, "render-hls");
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4.0 });
     const debug = vi.fn();
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe, {
+    const transaction = new ArtifactTransaction(destination, "hls", undefined, probe, {
       debug,
     });
     stageHlsDirectory(transaction);
@@ -828,7 +1068,7 @@ describe("ArtifactTransaction", () => {
   it("rejects an HLS package with no master playlist before probing", async () => {
     const dir = tempDir();
     const destination = join(dir, "render-hls");
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, neverCalled);
+    const transaction = new ArtifactTransaction(destination, "hls", undefined, neverCalled);
     mkdirSync(transaction.stagingPath);
     writeFileSync(join(transaction.stagingPath, "video.m3u8"), "#EXTM3U\n");
 
@@ -849,7 +1089,7 @@ describe("ArtifactTransaction", () => {
     const probe: ArtifactDurationProbe = async () => {
       throw new Error("ffprobe: Invalid data found when processing input");
     };
-    const transaction = new ArtifactTransaction(destination, "directory", undefined, probe);
+    const transaction = new ArtifactTransaction(destination, "hls", undefined, probe);
     stageHlsDirectory(transaction);
 
     await expect(
