@@ -28,7 +28,6 @@ import {
   mkdirSync,
   renameSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -37,6 +36,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { contentHash } from "./contentHashing.js";
 import { copyDirSync } from "./copyDir.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -214,7 +214,9 @@ function copyDigest(dir: string): string | undefined {
         if (!child) return undefined;
         hash.update("dir").update(child);
       } else if (entry.isFile()) {
-        hash.update("file").update(createHash("sha256").update(readFileSync(path)).digest("hex"));
+        const digest = contentHash(path);
+        if (!digest) return undefined;
+        hash.update("file").update(digest);
       } else return undefined;
     }
     return hash.digest("hex");
