@@ -594,19 +594,39 @@ function* fontFaceStylesheets(css: string): Generator<postcss.Root> {
   }
 }
 
+function blockEnd(tokens: ReturnType<typeof tokenize>): number | undefined {
+  let depth = 1;
+  while (!tokens.endOfFile()) {
+    const [type, , offset] = tokens.nextToken();
+    if (type === "{") depth++;
+    if (type === "}") depth--;
+    if (depth === 0) return offset + 1;
+  }
+}
+
+function blockKind(type: string, value: string) {
+  if (type !== "at-word") return "style";
+  return value.toLowerCase() === "@font-face" ? "face" : "group";
+}
+
 function* fontFaceBlocks(css: string): Generator<string> {
   const input = new postcss.Input(css, { map: false });
   const tokens = tokenize(input, { ignoreErrors: true });
-  let boundary = true;
-  let start: number | undefined;
+  let kind: ReturnType<typeof blockKind> | undefined;
+  let start = 0;
   while (!tokens.endOfFile()) {
     const [type, value, offset] = tokens.nextToken();
     if (["space", "comment"].includes(type)) continue;
-    if (boundary && type === "at-word" && value.toLowerCase() === "@font-face") start = offset;
-    boundary = [";", "{", "}"].includes(type);
-    if (type !== "}" || start === undefined) continue;
-    yield input.css.slice(start, offset + 1);
-    start = undefined;
+    if (kind === undefined) {
+      kind = blockKind(type, value);
+      start = offset;
+    }
+    if (![";", "{", "}"].includes(type)) continue;
+    if (type === "{" && kind !== "group") {
+      const end = blockEnd(tokens);
+      if (kind === "face" && end !== undefined) yield input.css.slice(start, end);
+    }
+    kind = undefined;
   }
 }
 

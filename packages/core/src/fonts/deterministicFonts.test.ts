@@ -27,6 +27,10 @@ describe("font rules in page text", () => {
       "a value beside broken CSS",
       `<style>.bad { color red; } :root { --x: ${interFace}; }</style>`,
     ],
+    [
+      "a nested custom property beside broken CSS",
+      `<style>.bad { color red; } :root { --x: { ${interFace} }; }</style>`,
+    ],
     ["a script", `<script>const example = "${interFace}";</script>`],
   ])("embeds Inter when its only font rule is in %s", async (_, example) => {
     const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
@@ -38,6 +42,7 @@ describe("font rules in page text", () => {
 
   it.each([
     `${interFace} .unfinished {`,
+    `@media all { .broken { color red; } ${interFace} }`,
     `.broken { color red; } ${interFace}`,
     `.broken { color red; } ${interFace} .other { color red; }`,
   ])("keeps a complete authored face beside malformed CSS in %s", async (css) => {
