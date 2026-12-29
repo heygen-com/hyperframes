@@ -357,7 +357,7 @@ export function distributeFramesInterleaved(
 
 /**
  * Re-split a contiguous or interleaved pool for its first `keep` workers, in place. Worker 0 keeps its task (its
- * page is loaded); the others keep their output folders. Separate gaps can only shrink if the caller can queue the rest.
+ * page is loaded). Others keep their folders. Shrinking separate gaps requires a queue for deferred work.
  */
 export function shrinkTasks(
   tasks: WorkerTask[],
