@@ -2007,9 +2007,12 @@ export function initSandboxRuntimeModular(): void {
       if (!gsapApi || typeof gsapApi.timeline !== "function") return null;
       const compositeTimeline = gsapApi.timeline({ paused: true }) as RuntimeTimelineLike;
       builtRoots.add(compositeTimeline);
+      const resting = candidates.flatMap(({ timeline }) => restingWhereTransportPutIt(timeline));
       for (const candidate of candidates) nestAtHostStart(compositeTimeline, candidate);
-      // Before any duration read: GSAP leaves paused children out of the duration it caches.
+      // GSAP leaves paused children out of the duration it caches, so it is read while they are active.
       ensureChildCandidatesActive(nestedCandidates(compositeTimeline, candidates));
+      getTimelineDurationSeconds(compositeTimeline);
+      resting.forEach(restAgain);
       return compositeTimeline;
     };
     const addMissingChildCandidatesToRootTimeline = (
@@ -2045,7 +2048,7 @@ export function initSandboxRuntimeModular(): void {
         }
         const nested = nestedCandidates(rootTimeline, candidates);
         const resting = nested
-          .filter(({ compositionId }) => ![...addedIds, ...movedIds].includes(compositionId))
+          .filter(({ compositionId }) => !movedIds.includes(compositionId))
           .flatMap(({ timeline }) => restingWhereTransportPutIt(timeline));
         return { addedIds, nested, resting };
       } catch {
