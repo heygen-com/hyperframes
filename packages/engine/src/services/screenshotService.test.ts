@@ -1317,6 +1317,27 @@ describe("beginFrameCapture adaptive damage probing", () => {
     return { page, calls, send };
   }
 
+  it("keeps the same capture timestamp through a second of pending frames", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const attempts: number[] = [];
+      const { page, calls } = makeBeginFramePage(() => {
+        const elapsed = Date.now() - start;
+        attempts.push(elapsed);
+        if (elapsed < 1000) throw new Error("Another frame is pending");
+        return { hasDamage: true, screenshotData: frameB64(1) };
+      });
+      const capture = beginFrameCapture(page, opts, interval, interval);
+      await vi.runAllTimersAsync();
+      expect((await capture).buffer.toString()).toBe("frame-1");
+      expect(attempts).toEqual([0, 50, 150, 350, 750, 1550]);
+      expect(calls.every((call) => call.frameTimeTicks === interval)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("switches to single-call captures after sustained damage and re-probes with backoff", async () => {
     let seq = 0;
     const { page, calls } = makeBeginFramePage((params) => ({

@@ -267,16 +267,23 @@ export function withExactStepTimes(anim: GsapAnimation, tween: ParsedTween | nul
   return { ...anim, keyframes: { ...data, keyframes } };
 }
 
-/** The keyframe nearest `pct` within {@link KEYFRAME_PCT_MATCH}, or -1: two steps can sit under 1% apart. */
-export function nearestKeyframeIndex(keyframes: { percentage: number }[], pct: number): number {
+/** Index of the nearest keyframe in range, preferring the earlier time on ties, or -1. */
+export function nearestKeyframeIndex(
+  keyframes: readonly { percentage: number }[],
+  pct: number,
+  tolerance = KEYFRAME_PCT_MATCH,
+): number {
   let best = -1;
+  let distance = tolerance;
   keyframes.forEach((kf, i) => {
     const off = Math.abs(kf.percentage - pct);
     if (
-      off <= KEYFRAME_PCT_MATCH &&
-      (best < 0 || off < Math.abs(keyframes[best]!.percentage - pct))
-    )
+      off < distance ||
+      (off === distance && (best < 0 || kf.percentage < keyframes[best]!.percentage))
+    ) {
       best = i;
+      distance = off;
+    }
   });
   return best;
 }

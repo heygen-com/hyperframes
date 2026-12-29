@@ -540,6 +540,33 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     expect(codes.includes("content_overlap")).toBe(overlap);
   });
 
+  it("finds the one real overlap among labels that do not touch", async () => {
+    const labels: string[] = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        labels.push(
+          `<span style="position:absolute;left:${40 + col * 220}px;top:${40 + row * 120}px;font:56px/1 Arial">w${row}${col}</span>`,
+        );
+      }
+    }
+    // A 65th label with other text on top of the first one: the only pair that may collide.
+    labels.push(`<span style="position:absolute;left:40px;top:40px;font:56px/1 Arial">x00</span>`);
+
+    const page = await browser.newPage();
+    try {
+      await page.setContent(
+        `<body style="margin:0"><div data-composition-id="main" data-width="1920" data-height="1080" style="position:relative;width:1920px;height:1080px;background:#0b0d12;color:#fff;font-family:Arial">${labels.join("")}</div></body>`,
+      );
+      await page.addScriptTag({ content: script });
+      const codes = await page.evaluate(() =>
+        window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }).map((issue) => issue.code),
+      );
+      expect(codes.filter((code) => code === "content_overlap")).toHaveLength(1);
+    } finally {
+      await page.close();
+    }
+  });
+
   // The upper heading paints 100-220 px; the lower one sits at 150-270 px, so only its top 60% can touch it.
   const upper = heading(100, "Upper");
   const lower = (style: string) => heading(150, "Lower", style);
@@ -877,12 +904,66 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   const outgoing = scene(heading(300, "Outgoing headline runs across"), "", "out");
   const incoming = (style: string, titleStyle = "") =>
     outgoing + scene(heading(300, "Incoming", titleStyle), `transform:translateX(50%);${style}`);
+  const panel = (style: string) => `<div style="position:absolute;background:#123;${style}"></div>`;
+  const card = (box: string, style = "") =>
+    `<div style="position:absolute;background:#123;${box};${style}"></div>`;
+  const underCard = (box: string, style = "", old = "Old title") =>
+    heading(300, old, "left:400px") + card(box, style) + heading(300, "New", "left:400px");
+  const wholeTitle = "left:360px;top:200px;width:900px;height:400px";
   it.each([
     { name: "an opaque scene sliding in", body: incoming("background:#123"), overlap: false },
+    { name: "an opaque card over a whole title", body: underCard(wholeTitle), overlap: false },
+    {
+      name: "a half-clear card over a whole title",
+      body: underCard(wholeTitle, "background:rgba(0,0,0,.8)"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the end of a title in view",
+      body: underCard("left:360px;top:200px;width:400px;height:400px"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the second line of a title in view",
+      body: underCard("left:360px;top:290px;width:900px;height:125px", "", "Old<br>title"),
+      overlap: true,
+    },
+    {
+      name: "a card behind both titles",
+      body:
+        card(wholeTitle) + heading(300, "Old", "left:400px") + heading(300, "New", "left:400px"),
+      overlap: true,
+    },
     {
       name: "an opaque gradient scene that takes no pointer events",
       body: `<style>[data-composition-id]{pointer-events:none}</style>${incoming("background:linear-gradient(#123,#456)")}`,
       overlap: false,
+    },
+    {
+      name: "the two opaque halves of a split screen",
+      body:
+        outgoing +
+        panel("left:0;width:960px;top:0;height:1080px") +
+        panel("left:960px;width:960px;top:0;height:1080px") +
+        heading(300, "Left") +
+        heading(300, "Right", "left:1060px"),
+      overlap: false,
+    },
+    {
+      name: "an opaque band across the frame",
+      body:
+        outgoing + panel("left:0;width:1920px;top:280px;height:160px") + heading(300, "Incoming"),
+      overlap: false,
+    },
+    {
+      name: "an opaque card narrower and shorter than the frame",
+      body: outgoing + panel("left:0;width:960px;top:200px;height:600px") + heading(300, "Left"),
+      overlap: true,
+    },
+    {
+      name: "a half of a split screen that ends inside its text",
+      body: outgoing + panel("left:0;width:400px;top:0;height:1080px") + heading(300, "Incoming"),
+      overlap: true,
     },
     { name: "a transparent scene", body: incoming(""), overlap: true },
     { name: "a half-clear scene", body: incoming("background:rgba(0,0,0,.8)"), overlap: true },

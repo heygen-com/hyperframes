@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,7 @@ function googleFetch(): { fetchImpl: typeof fetch; cssUrls: URL[] } {
       );
     }
     if (url.hostname === "fonts.gstatic.com") {
-      return new Response(`BYTES-${url.searchParams.get("kit")}`, { status: 200 });
+      return new Response(woff2Fixture(`BYTES-${url.searchParams.get("kit")}`), { status: 200 });
     }
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
@@ -121,6 +122,18 @@ describe("Google Fonts text= past one request's budget", () => {
     );
     return { html, cssUrls };
   }
+
+  it("packs the same subsets in code point order when the page is rearranged", async () => {
+    const { cssUrls } = await render(`葛\u{E0100}a\u0301${[...CJK].reverse().join("")}`);
+    expect(cssUrls.length).toBeGreaterThan(1);
+    for (const url of cssUrls) {
+      const points = [...url.searchParams.get("text")!].map((c) => c.codePointAt(0)!);
+      expect(points).toEqual([...new Set(points)].sort((a, b) => a - b));
+    }
+    _clearGoogleFontCssCacheForTests();
+    const next = await render(`${CJK}a\u0301葛\u{E0100}`);
+    expect(next.cssUrls.map(String)).toEqual(cssUrls.map(String));
+  });
 
   it("keeps characters that shape together in one face: Arabic lam-alef beside 600 CJK", async () => {
     const { html, cssUrls } = await render(`ل${CJK}ا`);

@@ -50,7 +50,8 @@ export type LayoutIssueCode =
   | "motion_off_frame"
   | "motion_frozen"
   | "motion_selector_missing"
-  | "motion_selector_ambiguous";
+  | "motion_selector_ambiguous"
+  | "motion_hidden_in_window";
 
 export type LayoutIssueSeverity = "error" | "warning" | "info";
 
@@ -515,7 +516,7 @@ function isContentOverlapHeldLongEnough(issue: LayoutIssue, occurrences: number)
 }
 
 // Platform guidance, not a defect: it never fails --strict and is the first to go past --max-issues.
-export function isGuidanceIssue(issue: Pick<LayoutIssue, "code">): boolean {
+export function isGuidanceIssue(issue: { code: string }): boolean {
   return issue.code === "outside_safe_zone";
 }
 

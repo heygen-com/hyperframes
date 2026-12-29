@@ -69,6 +69,7 @@ import {
   openSettledCompositionPage,
   parseZoomTarget,
   prelaunchCompositionBrowser,
+  type CaptureGpuDecision,
   type PrelaunchedBrowser,
   resolveCropRegion,
   runFfmpegOnce,
@@ -1145,7 +1146,7 @@ export async function createVideoFrameSource(opts: {
         };
         // Every time this clip will be asked for is planned at its first request, so one pass decodes them.
         const planKey = `${v.id}\0${ffmpegInput}`;
-        if (onlyIds || !plannedClips.has(planKey)) {
+        if ((onlyIds && upcoming.length === 1) || !plannedClips.has(planKey)) {
           plannedClips.add(planKey);
           await frameBank.plan(
             ffmpegInput,
@@ -1325,6 +1326,17 @@ export function computeSnapshotTimes(
   return { times: times.map(round), appendedTail: false };
 }
 
+function unregisteredGsapRoot(): string | null {
+  const root = document.querySelector("[data-composition-id]");
+  const id = root?.getAttribute("data-composition-id");
+  if (!id || root?.hasAttribute("data-no-timeline")) return null;
+  // The runtime can bind a sole timeline under another key or compose registered children.
+  if (Object.values(Reflect.get(window, "__timelines") ?? {}).some(Boolean)) return null;
+  const children: { paused(): boolean; duration(): number }[] =
+    Reflect.get(window, "gsap")?.globalTimeline?.getChildren?.(false, false, true) ?? [];
+  return children.some((timeline) => timeline.paused() && timeline.duration() > 0) ? id : null;
+}
+
 export function compositionFps(html: string): number {
   const root = parseHTML(html).document.querySelector("[data-composition-id]");
   const declared = parseFpsWithDefault(root?.getAttribute("data-fps") ?? undefined);
@@ -1451,11 +1463,14 @@ async function captureSnapshotsFrom(
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
+    const gpuDecision: CaptureGpuDecision = {};
     const openPage = (transitions: "as-render" | "as-preview") =>
       openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
+        probeOnCapturePage: true,
+        gpuDecision,
         prelaunched,
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
@@ -1780,6 +1795,14 @@ async function captureSnapshotsFrom(
           stageMs[b] > stageMs[a] ? b : a,
         ),
       });
+      const missingRoot = await page.evaluate(unregisteredGsapRoot).catch(() => null);
+      if (typeof missingRoot === "string") {
+        const message =
+          "A paused GSAP animation has no registered root timeline. These frames may be blank or frozen. " +
+          `Register the timeline at window.__timelines[${JSON.stringify(missingRoot)}] and run hyperframes check.`;
+        warnings.push(message);
+        console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+      }
       completed = true;
     } finally {
       await chromeBrowser.close();
@@ -1844,15 +1867,34 @@ interface CapturedSnapshots {
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
+  const warn = (message: string) => {
+    warnings.push(message);
+    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+  };
+  const failed: string[] = [];
+  const fonts = new Set<string>();
+  for (const source of images.failed) {
+    const type =
+      /^data:(font\/[^;,]+|application\/(?:(?:x-)?font-[^;,]+|vnd\.ms-fontobject))[;,]/i.exec(
+        source,
+      )?.[1];
+    if (type) fonts.add(type);
+    else failed.push(source);
+  }
+  if (fonts.size) {
+    warn(
+      `An image source at ${time}s contains font data (${[...fonts].join(", ")}). Use @font-face for fonts and check the image or background URL.`,
+    );
+  }
   const groups = [
     [images.pending, `did not finish loading within ${SCREENSHOT_IMAGE_WAIT_MS} ms`],
-    [images.failed, "failed to load"],
+    [failed, "failed to load"],
   ] as const;
   for (const [sources, what] of groups) {
     if (sources.length === 0) continue;
-    const message = `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`;
-    warnings.push(message);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+    warn(
+      `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`,
+    );
   }
 }
 

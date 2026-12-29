@@ -183,6 +183,7 @@ export interface PatchElementResponse {
   ok?: boolean;
   changed?: boolean;
   matched?: boolean;
+  before?: string;
   content?: string;
   path?: string;
   version?: string;

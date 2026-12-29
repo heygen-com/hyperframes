@@ -46,7 +46,7 @@ describe("waitForShownLateImages", () => {
     );
     await waitForShownLateImages(session, 12);
     expect(evaluate).toHaveBeenCalledTimes(2);
-    expect(session.lateImages.size).toBe(0);
+    expect(session.lateImages).toEqual(new Set());
     await waitForShownLateImages(session, 13);
     expect(evaluate).toHaveBeenCalledTimes(2);
   });
@@ -106,10 +106,27 @@ describe("waitForShownLateImages", () => {
     }
   });
 
+  it("leaves the file name out of the late image log when names are off", async () => {
+    const src = "http://localhost:1/assets/poster.sample-banner";
+    const { session } = sessionReading([{ arrived: [src], waiting: [], broken: [] }], [src]);
+    session.config = { ...session.config, fileNamesInErrors: false };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await waitForShownLateImages(session, 12);
+      expect(warn).toHaveBeenCalledWith(
+        "[FrameCapture:late_image_arrived]",
+        expect.objectContaining({ extension: "", timing: "no-entry" }),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/poster|sample-banner/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("captures on when the late image is not in this frame, and keeps it listed", async () => {
     const { session } = sessionReading([{ arrived: [], waiting: [], broken: [] }], [PHOTO]);
     await waitForShownLateImages(session, 0);
-    expect([...session.lateImages]).toEqual([PHOTO]);
+    expect(session.lateImages).toEqual(new Set([PHOTO]));
   });
 
   // fails without the fix: the frame was captured with the image missing and the render reported success.

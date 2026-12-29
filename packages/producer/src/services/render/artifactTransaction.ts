@@ -2,7 +2,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
-  mkdirSync,
+  lstatSync,
   openSync,
   readSync,
   readdirSync,
@@ -10,23 +10,37 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { isWindowsHold } from "@hyperframes/core/rename-retry";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
+import {
+  restoreDirectoryFiles,
+  checkDirectoryOutput,
+  type DirectoryFormat,
+} from "./directoryOutput.js";
+import { publishRefusedRename } from "./refusedRename.js";
+import {
+  TRANSACTION_BACKUP,
+  createOwnedRenderDir,
+  ensureFolder,
+  removeTransactionDirectory,
+} from "./renderDirOwner.js";
 
-export type ArtifactKind = "file" | "directory";
+export type ArtifactKind = "file" | DirectoryFormat;
 
 export interface ArtifactTransactionFileSystem {
   existsSync(path: string): boolean;
   renameSync(source: string, destination: string): void;
   rmSync(path: string, options: { recursive: true; force: true }): void;
+  /** Another way to the final name for a finished film whose rename Windows refused; never replaces a file. */
+  publishRefusedRename?: typeof publishRefusedRename;
 }
 
 const defaultFileSystem: ArtifactTransactionFileSystem = {
-  existsSync: (path) => existsSync(toWin32LongPath(path)),
+  existsSync: (path) => !!lstatSync(toWin32LongPath(path), { throwIfNoEntry: false }),
   renameSync: (source, destination) =>
     renameWithRetry(toWin32LongPath(source), toWin32LongPath(destination)),
   rmSync: (path, options) => rmSync(toWin32LongPath(path), options),
@@ -177,7 +191,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
-  mkdirSync(toWin32LongPath(parent), { recursive: true });
+  ensureFolder(parent);
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;
@@ -333,8 +347,12 @@ export class ArtifactTransaction {
     private readonly logger: Pick<ProducerLogger, "debug"> = defaultLogger,
   ) {
     this.destinationPath = resolve(destinationPath);
+    if (kind !== "file") checkDirectoryOutput(this.destinationPath, kind);
     this.transactionDirectory = createSiblingTransactionDirectory(this.destinationPath);
-    this.stagingPath = join(this.transactionDirectory, basename(this.destinationPath));
+    this.stagingPath = join(
+      this.transactionDirectory,
+      kind === "file" ? basename(this.destinationPath) : "output",
+    );
     this.backupPath = join(this.transactionDirectory, TRANSACTION_BACKUP);
     this.durationProbe = durationProbe;
   }
@@ -477,7 +495,7 @@ export class ArtifactTransaction {
     }
   }
 
-  async commit(): Promise<void> {
+  async commit(signal?: AbortSignal): Promise<void> {
     if (this.state !== "active") {
       throw new Error(`Cannot commit an artifact transaction in state ${this.state}`);
     }
@@ -489,17 +507,24 @@ export class ArtifactTransaction {
     // atomically, so readers see either the complete old file or the complete
     // new file and a failed rename leaves the old file untouched.
     if (this.kind === "file" || !hadDestination) {
-      this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
+      try {
+        this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
+      } catch (error) {
+        if (this.kind !== "file" || hadDestination || !isWindowsHold(error)) throw error;
+        await this.publishAnotherWay(error, signal);
+      }
       this.state = "committed";
       this.cleanupTransactionDirectory();
       return;
     }
 
-    // Portable Node filesystem APIs cannot atomically replace a non-empty
-    // directory. Keep the backup handoff for an existing PNG-sequence output;
-    // it provides recovery on ordinary errors, but not atomic visibility or
-    // crash recovery. Callers should publish directory outputs to a fresh path
-    // when they require the same visibility guarantee as file artifacts.
+    signal?.throwIfAborted();
+    this.replaceDirectory(this.kind);
+  }
+
+  // Publishing over a non-empty directory still needs two renames. Recover the old
+  // folder on a failed swap, and keep the backup if moving files back fails.
+  private replaceDirectory(format: DirectoryFormat): void {
     this.fileSystem.renameSync(this.destinationPath, this.backupPath);
     try {
       this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
@@ -510,24 +535,38 @@ export class ArtifactTransaction {
       // restore our backup while the destination remains unclaimed.
       this.restoreBackupIfDestinationUnclaimed();
       this.state = "rolled-back";
-      this.cleanupTransactionDirectory();
+      if (!this.fileSystem.existsSync(this.backupPath)) this.cleanupTransactionDirectory();
       throw error;
     }
+    restoreDirectoryFiles(this.backupPath, this.destinationPath, format, (from, to) =>
+      this.fileSystem.renameSync(from, to),
+    );
     // Promotion succeeded. Cleanup is best-effort: a stale private transaction
     // directory is safer than reporting failure after publishing the artifact.
     this.cleanupTransactionDirectory();
   }
 
+  /** Rejects with the cancel, a full disk, or else the rename's own error. */
+  private async publishAnotherWay(refused: unknown, signal?: AbortSignal): Promise<void> {
+    const publish = this.fileSystem.publishRefusedRename ?? publishRefusedRename;
+    try {
+      await publish(this.stagingPath, this.destinationPath, { signal });
+    } catch (error) {
+      const diskFull = (error as NodeJS.ErrnoException).code === "ENOSPC";
+      throw signal?.aborted || diskFull ? error : refused;
+    }
+  }
+
   rollback(): void {
     if (this.state !== "active") return;
-    this.fileSystem.rmSync(this.stagingPath, { recursive: true, force: true });
     if (
       this.fileSystem.existsSync(this.backupPath) &&
       !this.fileSystem.existsSync(this.destinationPath)
     ) {
       this.fileSystem.renameSync(this.backupPath, this.destinationPath);
     }
-    this.cleanupTransactionDirectory();
+    // The drawn film goes with the directory, not before: it is the proof that a film left outside is its half.
+    if (!this.fileSystem.existsSync(this.backupPath)) this.cleanupTransactionDirectory();
     this.state = "rolled-back";
   }
 
@@ -550,7 +589,9 @@ export class ArtifactTransaction {
 
   private cleanupTransactionDirectory(): void {
     try {
-      this.fileSystem.rmSync(this.transactionDirectory, { recursive: true, force: true });
+      removeTransactionDirectory(this.transactionDirectory, (path) =>
+        this.fileSystem.rmSync(path, { recursive: true, force: true }),
+      );
     } catch {
       // Never turn a successfully published artifact into a failed render just
       // because best-effort cleanup of its private transaction directory failed.
@@ -561,7 +602,8 @@ export class ArtifactTransaction {
 export async function commitArtifactTransaction(
   transaction: ArtifactTransaction,
   assertNotAborted: () => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   assertNotAborted();
-  await transaction.commit();
+  await transaction.commit(signal);
 }

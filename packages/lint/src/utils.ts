@@ -16,7 +16,13 @@ export type OpenTag = {
   endIndex?: number;
 };
 
+export function executableScriptType(value: string | null): boolean {
+  const type = value?.trim() ?? "";
+  return !type || /^(module|(text|application)\/(java|ecma)script)$/i.test(type);
+}
+
 export type ExtractedBlock = {
+  inactive?: boolean;
   contentStart?: number;
   file?: string;
   rootRelativePath?: string;
@@ -314,7 +320,10 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): V 
 const rawTagAttrCache = new Map<string, Map<string, string>>();
 const decodedTagAttrCache = new Map<string, Map<string, string>>();
 
-function parseTagAttributes(tagSource: string, decodeEntities: boolean): Map<string, string> {
+export function parseTagAttributes(
+  tagSource: string,
+  decodeEntities: boolean,
+): ReadonlyMap<string, string> {
   const cache = decodeEntities ? decodedTagAttrCache : rawTagAttrCache;
   const cached = cache.get(tagSource);
   if (cached) return cached;

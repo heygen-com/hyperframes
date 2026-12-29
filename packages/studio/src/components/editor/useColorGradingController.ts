@@ -1,7 +1,16 @@
 import { mediaMetadataUrl } from "../../utils/studioHelpers";
 import { useLivePreviewIframe } from "../../player/store/previewIframeStore";
 import { onPreviewContentReplaced } from "../../player/sceneSwap";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import {
   hasHfColorGradingAuthoredValues,
   isHfColorGradingActive,
@@ -167,7 +176,8 @@ export interface ColorGradingControllerState {
   effectPreviews: ColorGradingPresetPreviews;
   requestPresetPreviews: () => void;
   requestEffectPreviews: (effects: readonly HfColorGradingActiveEffectKey[]) => void;
-  commitColorGrading: (next: NormalizedHfColorGrading) => void;
+  lutChoiceVersion: RefObject<number>;
+  commitColorGrading: (next: SetStateAction<NormalizedHfColorGrading>) => void;
   previewColorGrading: (
     next: NormalizedHfColorGrading | null,
     options?: ColorGradingPreviewOptions,
@@ -218,6 +228,7 @@ export function useColorGradingController({
   const confirmedGradingRef = useRef(grading);
   const statusTimersRef = useRef<number[]>([]);
   const latestGradingRef = useRef(grading);
+  const lutChoiceVersion = useRef(0);
   const compareEnabledRef = useRef(compareEnabled);
   latestGradingRef.current = grading;
   compareEnabledRef.current = compareEnabled;
@@ -415,8 +426,23 @@ export function useColorGradingController({
     [postCompare],
   );
 
+  const activeProjectRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeProjectRef.current = projectId;
+    return () => {
+      activeProjectRef.current = null;
+    };
+  }, [projectId]);
+
   const commitColorGrading = useCallback(
-    (nextGrading: NormalizedHfColorGrading) => {
+    (next: SetStateAction<NormalizedHfColorGrading>) => {
+      if (
+        typeof next === "function" &&
+        (identityKeyRef.current !== identityKey || activeProjectRef.current !== projectId)
+      ) {
+        return;
+      }
+      const nextGrading = typeof next === "function" ? next(latestGradingRef.current) : next;
       latestGradingRef.current = nextGrading;
       setGrading(nextGrading);
       setRuntimeStatus({ state: "pending", message: "Updating shader" });
@@ -429,7 +455,14 @@ export function useColorGradingController({
       scheduleRuntimeStatusRefresh();
       schedulePersist(nextGrading);
     },
-    [postColorGrading, postCompare, schedulePersist, scheduleRuntimeStatusRefresh],
+    [
+      identityKey,
+      projectId,
+      postColorGrading,
+      postCompare,
+      schedulePersist,
+      scheduleRuntimeStatusRefresh,
+    ],
   );
 
   const commitCompare = useCallback(
@@ -467,6 +500,7 @@ export function useColorGradingController({
     effectPreviews: previewController.effectPreviews,
     requestPresetPreviews: previewController.requestPresetPreviews,
     requestEffectPreviews: previewController.requestEffectPreviews,
+    lutChoiceVersion,
     commitColorGrading,
     previewColorGrading: previewController.previewColorGrading,
     captureGradedFrame: previewController.captureGradedFrame,

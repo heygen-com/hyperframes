@@ -11,6 +11,7 @@ const safeExtractionFailure = vi.hoisted(() => ({
       sourceFingerprint: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       host: "media.customer-cdn.example",
       statusClass: "http_5xx",
+      retryAfterSeconds: 120,
       retry: { phase: "download", used: 1, budget: 1 },
     },
   ],

@@ -19,6 +19,7 @@ let errorReported = false;
 for (const stream of [process.stdout, process.stderr]) {
   stream.on("error", (err) => {
     if ((err as NodeJS.ErrnoException).code === "EPIPE") {
+      if (stream === process.stderr && outlivesClosedStderr()) return;
       handleStreamEpipe();
     }
   });
@@ -33,6 +34,7 @@ for (const stream of [process.stdout, process.stderr]) {
 // probe lands in a directory that does not contain the bundled worker.
 // We emit the worker entry next to cli.js (see tsup.config.ts) and tell
 // the pool where to find it via the published env-var override.
+import { outlivesClosedStderr } from "./utils/stepLines.js";
 import "./utils/hideChildConsoles.js";
 import "./utils/envProxyFetch.js";
 import "./utils/windowsExeSearch.js";

@@ -7,13 +7,53 @@ import {
 } from "../components/editor/domEditing";
 import { editSealedSelection } from "../components/editor/previewSelection";
 import { escapeHtmlText } from "../components/editor/domEditingLayers";
-import type { PreviewElementEdit } from "../player/lib/previewElements";
+import { previewStandIn } from "../components/editor/previewDrafts";
+import { needsTextReread, selectionWithSavedKeys } from "./textSaves";
+import { describePreviewElements, type PreviewElementEdit } from "../player/lib/previewElements";
 import type { TextWriteClaim } from "./domEditCommitRunner";
 import { reportDomEditPersistFailure } from "./domEditPersistFailure";
 import { usesSerializedTextFields, type planDomTextCommit } from "./domEditTextCommitPlan";
 import { refreshTimelineRowText } from "./refreshTimelineRowText";
 import type { UseDomEditTextCommitsParams } from "./useDomEditTextCommits";
 import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
+
+export const textEditNotSaved = (reason: string) => `Couldn't save the text edit: ${reason}`;
+
+/** At its turn, a save that followed another on the element reads it as that save left it. */
+export async function selectionAtTurn(
+  claim: TextWriteClaim,
+  snapshot: DomEditSelection,
+  build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
+  showToast: UseDomEditTextCommitsParams["showToast"],
+  fieldKey?: string,
+) {
+  await claim.turn();
+  const selection = needsTextReread(claim, snapshot)
+    ? await readTextSelection(snapshot, build, fieldKey)
+    : snapshot;
+  if (
+    selection &&
+    (fieldKey === undefined || selection.textFields.some((field) => field.key === fieldKey))
+  ) {
+    return selection;
+  }
+  claim.release();
+  showToast(textEditNotSaved("the text layers changed in the preview"), "error");
+  return null;
+}
+
+async function readTextSelection(
+  snapshot: DomEditSelection,
+  build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
+  fieldKey?: string,
+) {
+  const sealed = previewStandIn(snapshot.element);
+  const target = sealed
+    ? (await describePreviewElements(sealed.iframe, [sealed.handle]))?.[0]
+    : snapshot.element;
+  const fresh = target ? await build(target, { exactTarget: true, skipSourceProbe: true }) : null;
+  return selectionWithSavedKeys(snapshot, fresh, fieldKey);
+}
 
 export async function resyncDomTextSelectionFromPreview(
   doc: Document | null | undefined,

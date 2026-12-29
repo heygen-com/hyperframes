@@ -68,13 +68,27 @@ describe("seekMediaElement", () => {
 
   it("on iPhone makes a kept seek also when the page has redefined the video's readyState", () => {
     const { el, seeks } = clip(IPHONE, 1);
-    const browsers = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
-    onTestFinished(() => browsers.mockRestore());
+    Object.assign(el, { browserReadyState: 1 });
     expect(seekMediaElement(el, 2)).toBe(false);
-    browsers.mockReturnValue(2);
+    Object.assign(el, { browserReadyState: 2 });
     el.dispatchEvent(new Event("loadeddata"));
     expect(seeks).toEqual([mediaElementTime(2)]);
     expect(seekMediaElement(el, 5)).toBe(true);
+  });
+
+  it("on iPhone keeps a seek of a video without a picture also when the page says it has one", () => {
+    const { el, seeks } = clip(IPHONE, 4);
+    Object.assign(el, { browserReadyState: 1 });
+    expect(seekMediaElement(el, 2)).toBe(false);
+    expect(seeks).toEqual([]);
+  });
+
+  it("on iPhone asks the browser also when the page has redefined readyState for every video", () => {
+    const { el, seeks } = clip(IPHONE, 2);
+    const pages = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
+    onTestFinished(() => pages.mockRestore());
+    expect(seekMediaElement(el, 2)).toBe(true);
+    expect(seeks).toEqual([mediaElementTime(2)]);
   });
 
   it.each([
@@ -168,6 +182,25 @@ describe("media currentTime writers", () => {
         /\.currentTime\s*=\s*mediaElementTime\(/.test(readFileSync(file, "utf8")) &&
         !mayWriteDirectly.includes(basename(file)),
     );
+    expect(direct).toEqual([]);
+  });
+
+  // The page's is for "may the film run on" alone: a page can say 1 to hold the film for a clip. Loading, seeking
+  // and drawing go by the browser's.
+  it("read a clip's readyState as the browser's or as the page's, by name", () => {
+    const direct = sources(join(packages, "core/src/runtime"))
+      .concat(
+        ["compositionReadiness.ts", "lottieReadiness.ts"].map((name) =>
+          join(packages, "core/src", name),
+        ),
+      )
+      .filter((file) => basename(file) !== "mediaClock.ts")
+      .flatMap((file) =>
+        readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => /(?<!\b(document|doc))\??\.readyState\b/.test(line))
+          .map((line) => `${relative(packages, file)}: ${line.trim()}`),
+      );
     expect(direct).toEqual([]);
   });
 

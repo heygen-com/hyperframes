@@ -101,6 +101,16 @@ function playPodcast(
   return { music, musicReady, voice, voiceReady, states, playFor, step };
 }
 
+it("a page that calls a loaded clip not ready holds the film until it calls it ready", () => {
+  const { voice, voiceReady, playFor } = playPodcast();
+  Object.assign(voice, { browserReadyState: 4 });
+  playFor(1);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  voiceReady.value = 4;
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.8);
+});
+
 it("a track not ready pauses everything with Buffering, and resumes when it can play", () => {
   const { music, voice, voiceReady, states, playFor } = playPodcast();
 

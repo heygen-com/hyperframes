@@ -225,6 +225,7 @@ describe("extractAllVideoFrames download failure metadata", () => {
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.errors[0]?.group?.retryAfterSeconds).toBe(0);
     expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 2, budget: 2 });
   });
 
@@ -252,6 +253,7 @@ describe("extractAllVideoFrames download failure metadata", () => {
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.errors[0]?.group?.retryAfterSeconds).toBe(60);
     expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 0, budget: 2 });
   });
 });
