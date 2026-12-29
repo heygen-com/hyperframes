@@ -588,7 +588,6 @@ const reportsFrames = (el: HTMLMediaElement): el is HTMLVideoElement =>
 
 function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
   if (outPointWatch.get(el)?.outPoint === outPoint) return;
-  // An outstanding callback can arrive after seeking back into this same clip.
   const watch = { outPoint };
   outPointWatch.set(el, watch);
   let previous: number | null = null;
@@ -600,7 +599,6 @@ function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
       outPointWatch.delete(el);
       return;
     }
-    // Slow playback still needs several source frames to measure their spacing.
     const windowSeconds = OUT_POINT_WATCH_SECONDS * Math.max(1, el.playbackRate);
     if (el.seeking || outPoint - frame.mediaTime > windowSeconds) {
       if (previous !== null) {
