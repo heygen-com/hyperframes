@@ -423,6 +423,7 @@ describe("a clip that changes while a jump waits for its picture", () => {
 
 it.each([
   { timeSeconds: 2, playing: true },
+  { timeSeconds: 10 - Number.EPSILON * 10, playing: false },
   { timeSeconds: 10, playing: false },
 ])(
   "keeps playback across a bridge jump to $timeSeconds unless at the end",

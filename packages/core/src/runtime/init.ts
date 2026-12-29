@@ -7783,10 +7783,10 @@ export function initSandboxRuntimeModular(): void {
     onSeek: (timeSeconds, seekMode, keepPlaying) => {
       // The parent's clock was anchored before the seek; it re-posts one once its buffers start again.
       state.parentAudioClock = null;
-      // Playing at the end rewinds. Jumping to the end must leave the playhead there.
+      const landing = quantizeTimeToFrame(timeSeconds, state.canonicalFps);
       player.seek(timeSeconds, {
         seekMode,
-        keepPlaying: keepPlaying && timeSeconds < clock.getStopTime(),
+        keepPlaying: keepPlaying && Math.max(timeSeconds, landing) < clock.getStopTime(),
       });
       emitAnalyticsEvent("composition_seeked", { time: timeSeconds });
     },
