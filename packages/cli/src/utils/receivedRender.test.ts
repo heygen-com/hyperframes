@@ -858,7 +858,7 @@ describe("outsideAssetsAllowed", () => {
   });
 });
 
-// Reproduce: load GSAP through `assets -> ../shared` (or `../shared/gsap.min.js`) and render without --include-outside-files.
+// Reproduce: load GSAP from a folder next to the project, linked or by a parent path, and render without --include-outside-files.
 describe("leftOutScriptHint", () => {
   const FLAG = "--include-outside-files";
 
