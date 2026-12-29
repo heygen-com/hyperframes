@@ -130,7 +130,7 @@ export function createRuntimeStartTimeResolver(params: {
     const resolved =
       resolveAuthoredDuration(element) ??
       positive(
-        isMediaElement(element)
+        !params.durationRoot && isMediaElement(element)
           ? resolveNaturalMediaTimelineDuration(element, sourceLengthOf(element))
           : null,
       ) ??

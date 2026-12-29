@@ -19,6 +19,7 @@ import {
 import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
 import { patchIframeDomTiming } from "./previewTimingPatch";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
 import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
 import type { TimelineElement } from "../player/store/playerStore";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
@@ -864,4 +865,43 @@ it("can shorten the movie to a scene that bounds a video awaiting metadata", () 
     '</div><div id="after" data-start="clip + 1" data-duration="3"></div>',
   );
   expect(syncCompositionDurationWithEnd(dependent).contentEnd).toBe(10);
+});
+
+it.each([
+  {
+    name: "long audio",
+    root: 30,
+    loaded: 120,
+    clips: `<audio src="intro.mp3" data-start="0"></audio><div data-start="0" data-duration="25"></div>`,
+    end: 30,
+  },
+  {
+    name: "a followed video",
+    root: 10,
+    loaded: 4,
+    clips: `<video id="v" src="intro.mp4" data-start="0"></video><div data-start="v + 1" data-duration="3"></div>`,
+    end: 10,
+  },
+  {
+    name: "a title following a video inside a shorter scene",
+    root: 10,
+    loaded: 4,
+    clips: `<div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="v" src="intro.mp4" data-start="1"></video></div>
+      <div data-start="v + 1" data-duration="8"></div>`,
+    end: 10,
+  },
+  {
+    name: "a followed video with an explicit end",
+    root: 10,
+    loaded: 120,
+    clips: `<video id="v" src="intro.mp4" data-start="2" data-end="6"></video><div data-start="v + 1" data-duration="2"></div>`,
+    end: 9,
+  },
+])("keeps preview and save in sync after loading $name", ({ root, loaded, clips, end }) => {
+  const source = `<div data-composition-id="main" data-duration="${root}">${clips}</div>`;
+  const preview = new DOMParser().parseFromString(source, "text/html");
+  Object.defineProperty(preview.querySelector("audio,video")!, "duration", { value: loaded });
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(end);
+  expect(furthestClipEndFromDocument(preview)).toBe(end);
 });
