@@ -796,3 +796,44 @@ it.each([
 
   expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
 });
+
+it.each([
+  '<img id="last" src="last.png" data-start="intro + 1">',
+  '<div id="last" data-start="intro + 1" data-end="8"></div>',
+  '<div id="last" data-start="intro + 1" data-hf-authored-end="8"></div>',
+])("keeps a relative final clip with no duration attribute: %s", (clip) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    ${clip}
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it("bounds a relative title by the timed section that hides it", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <section id="scene" data-start="0" data-duration="8">
+      <div id="intro" data-start="6" data-duration="2"></div>
+      <div id="title" data-start="intro + 2" data-duration="2"></div>
+    </section>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it.each(["audio", "video"])(
+  "keeps the declared end while a referenced %s awaits metadata",
+  (tag) => {
+    const source = `<div data-composition-id="main" data-duration="8">
+    <${tag} id="intro" src="intro.mp4" data-start="0" muted></${tag}>
+    <div id="title" data-start="intro + 1" data-duration="3"></div>
+  </div>`;
+
+    expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+    const extended = source.replace(
+      "</div>",
+      '</div><div id="last" data-start="8" data-duration="2"></div>',
+    );
+    expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+  },
+);

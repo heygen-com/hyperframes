@@ -10,7 +10,8 @@ import {
   resolveNaturalMediaTimelineDuration,
   resolveTimedImageDurationSeconds,
 } from "./playbackRate";
-import { isMediaElement } from "./domRealm";
+import { isAudioElement, isMediaElement, isStylableElement } from "./domRealm";
+import { RUNTIME_STAMPED_ATTR } from "../studioPreviewMark";
 import { parseStartExpression } from "./startExpression";
 import {
   compositionOriginSeconds,
@@ -28,6 +29,8 @@ export function createRuntimeStartTimeResolver(params: {
   includeAuthoredTimingAttrs?: boolean;
   /** While measuring this root, starts tied to its own end resolve to NaN, even through a chain. */
   durationRoot?: Element | null;
+  /** A detached document cannot measure a reference to media awaiting its source length. */
+  onPendingMediaReference?: () => void;
   /** Pass the iframe's document so references like `intro + 2` resolve there instead of on the host page. */
   documentRef?: Document;
 }): {
@@ -163,6 +166,19 @@ export function createRuntimeStartTimeResolver(params: {
     return compositionRoot ? resolveCompositionOrigin(compositionRoot) : 0;
   };
 
+  const referencedStart = (element: Element, target: Element, offset: number): number => {
+    if (target === params.durationRoot) return Number.NaN;
+    const targetStart = resolveEffectiveTargetStart(target);
+    const targetDuration = resolveDurationForElement(target);
+    if (params.durationRoot && targetDuration == null && isMediaElement(target)) {
+      params.onPendingMediaReference?.();
+      return Number.NaN;
+    }
+    // Clamped at local 0, as a numeric start is, once an in-point puts local 0 before 0.
+    const floor = Math.min(0, resolveHostOffsetForElement(element));
+    return Math.max(floor, targetStart + (targetDuration ?? 0) + offset);
+  };
+
   const computeStart = (element: Element): number | null => {
     const expression = parseStartExpression(element.getAttribute("data-start"));
     if (!expression) {
@@ -175,12 +191,7 @@ export function createRuntimeStartTimeResolver(params: {
     }
     const target = findReferenceTarget(expression.refId, element);
     if (!target) return null;
-    if (target === params.durationRoot) return Number.NaN;
-    const targetStart = resolveEffectiveTargetStart(target);
-    const targetDuration = resolveDurationForElement(target) ?? 0;
-    // Clamped at local 0, as a numeric start is, once an in-point puts local 0 before 0.
-    const floor = Math.min(0, resolveHostOffsetForElement(element));
-    return Math.max(floor, targetStart + targetDuration + expression.offset);
+    return referencedStart(element, target, expression.offset);
   };
 
   const resolveStartForElementRaw = (element: Element): number | null => {
@@ -230,13 +241,25 @@ export function createRuntimeStartTimeResolver(params: {
     });
   };
 
+  const isTimedParent = (node: Element, element: Element) =>
+    params.durationRoot &&
+    !isAudioElement(element) &&
+    node.hasAttribute("data-start") &&
+    !node.hasAttribute(RUNTIME_STAMPED_ATTR) &&
+    isStylableElement(node);
+
+  const boundsPlayback = (node: Element, element: Element): boolean => {
+    if (isTimedParent(node, element)) return true;
+    if (!isCompositionHost(node) || inheritedTimingHost(node)) return false;
+    return !!params.durationRoot || hostInPointSeconds(node) > 0;
+  };
+
   // Playback clips at in-points. When measuring the root, even untrimmed hosts bound their children.
   const resolveHostSlotsForElement = (element: Element): HostSlot[] => {
     const slots: HostSlot[] = [];
     for (let node = element.parentElement; node; node = node.parentElement) {
       if (node === params.durationRoot) break;
-      if (!isCompositionHost(node) || inheritedTimingHost(node)) continue;
-      if (!params.durationRoot && hostInPointSeconds(node) <= 0) continue;
+      if (!boundsPlayback(node, element)) continue;
       const start = params.durationRoot
         ? resolveEffectiveTargetStart(node)
         : resolveStartForElementInternal(node, 0);

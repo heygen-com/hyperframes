@@ -119,9 +119,10 @@ function authoredClipEnd(
   node: Element,
   resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
 ): number {
-  const duration = readDurationAttribute(node);
   const expression = parseStartExpression(node.getAttribute("data-start"));
-  if (!expression || duration <= 0) return 0;
+  if (!expression) return 0;
+  const duration = resolver.resolveDurationForElement(node);
+  if (duration == null) return 0;
 
   const slots = resolver.resolveHostSlotsForElement(node);
   if (expression.kind === "absolute" && slots.length === 0) {
@@ -138,17 +139,21 @@ function authoredClipEnd(
 export function furthestClipEndFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
   const root = doc.querySelector("[data-composition-id]");
+  let pendingMedia = false;
   const resolver = createRuntimeStartTimeResolver({
     documentRef: doc,
     durationRoot: root,
     includeAuthoredTimingAttrs: true,
+    onPendingMediaReference: () => {
+      pendingMedia = true;
+    },
   });
   let maxEnd = 0;
   for (const node of Array.from(doc.querySelectorAll("[data-start]"))) {
     if (node === root || isTimelineIgnoredElement(node)) continue;
     maxEnd = Math.max(maxEnd, authoredClipEnd(node, resolver));
   }
-  return maxEnd;
+  return pendingMedia ? Math.max(maxEnd, readDurationAttribute(root)) : maxEnd;
 }
 
 export function readRootDeclaredDuration(doc: Document | null | undefined): number {
@@ -159,7 +164,17 @@ export function readTimelineDurationFromDocument(doc: Document | null | undefine
   if (!doc) return 0;
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));
   if (rootDuration > 0) return rootDuration;
-  return furthestClipEndFromDocument(doc);
+
+  // The preview fallback uses the file's local times. Applying host offsets here would
+  // expand the window before parseTimelineFromDOM can filter out unplayed clips.
+  let maxEnd = 0;
+  for (const node of getTimelineDomNodes(doc)) {
+    const start = parseStartExpression(node.getAttribute("data-start"));
+    if (start?.kind !== "absolute" || start.value < 0) continue;
+    const duration = readDurationAttribute(node);
+    if (duration > 0) maxEnd = Math.max(maxEnd, start.value + duration);
+  }
+  return maxEnd;
 }
 
 // ---------------------------------------------------------------------------
