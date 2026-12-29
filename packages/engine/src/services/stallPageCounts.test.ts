@@ -1,4 +1,4 @@
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hasBrowser } from "./__fixtures__/motionBlur/blurPage.js";
 import { acquireBrowser, buildChromeArgs, releaseBrowser } from "./browserManager.js";
@@ -16,19 +16,39 @@ const COUNTS: StallPageCounts = {
   filters: 1,
   canvases: 0,
   videos: 0,
+  waits: { "hf-seek": 1 },
+  openRequests: {},
 };
 const answering = (counts: unknown) =>
   ({ evaluate: async () => counts }) as unknown as Pick<Page, "evaluate">;
 
-async function noted(page: Pick<Page, "evaluate"> | undefined, stallMs: unknown = 60_000) {
+const request = (kind: string, answered: boolean) =>
+  ({ resourceType: () => kind, response: () => (answered ? {} : null) }) as unknown as HTTPRequest;
+
+async function noted(page: Pick<Page, "evaluate"> | undefined, requests: HTTPRequest[] = []) {
   const notePage = vi.fn();
-  await noteStalledPage(page, { stallMs, notePage });
+  const session = page && { page: page as Page, requestsInFlight: new Set(requests) };
+  await noteStalledPage(session, { stallMs: 60_000, notePage });
   return notePage.mock.calls.map(([counts]) => counts);
 }
 
 describe("noteStalledPage", () => {
   it("hands the stop what the page counted, and nothing else the page added", async () => {
     expect(await noted(answering({ ...COUNTS, title: "own text" }))).toEqual([COUNTS]);
+  });
+
+  it("keeps only the kinds of wait it knows", async () => {
+    const waits = { vfx: 2, "own text": 1, "hf-seek": "own text" };
+    expect(await noted(answering({ ...COUNTS, waits }))).toEqual([
+      { ...COUNTS, waits: { vfx: 2 } },
+    ]);
+  });
+
+  it("counts the files that have no answer yet, by kind", async () => {
+    const files = [request("image", false), request("image", false), request("media", true)];
+    expect(await noted(answering(COUNTS), files)).toEqual([
+      { ...COUNTS, openRequests: { image: 2 } },
+    ]);
   });
 
   it.each([
@@ -42,8 +62,9 @@ describe("noteStalledPage", () => {
 
   it("asks no page when the stop is not a stall's", async () => {
     const evaluate = vi.fn();
-    await noteStalledPage({ evaluate }, new DOMException("stop", "AbortError"));
-    await noteStalledPage({ evaluate }, undefined);
+    const session = { page: { evaluate } as unknown as Page };
+    await noteStalledPage(session, new DOMException("stop", "AbortError"));
+    await noteStalledPage(session, undefined);
     expect(evaluate).not.toHaveBeenCalled();
   });
 
@@ -100,7 +121,15 @@ describe.skipIf(!hasBrowser)("the counts of a real page", () => {
       filters: 1,
       canvases: 1,
       videos: 1,
+      openRequests: {},
     });
+  });
+
+  it("reads the waits the runtime still has open", async () => {
+    const counts = await count(
+      "<script>window.__hfPendingSeekHolds = () => ({ 'frame-source': 2 })</script>",
+    );
+    expect(counts.waits).toEqual({ "frame-source": 2 });
   });
 
   it.each([

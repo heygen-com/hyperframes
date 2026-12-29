@@ -1013,7 +1013,7 @@ async function executeWorkerTask(
         ? await stalledSessionFailure(session, error, signal.reason)
         : sessionFailure(session, error);
     const pageAnswered = verdict === error;
-    if (signal?.aborted && pageAnswered) await noteStalledPage(session?.page, signal.reason);
+    if (signal?.aborted && pageAnswered) await noteStalledPage(session, signal.reason);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],

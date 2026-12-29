@@ -396,6 +396,8 @@ describe("executeParallelCapture peer abort", () => {
       filters: 1,
       canvases: 0,
       videos: 0,
+      waits: { "hf-seek": 1 },
+      openRequests: {},
     };
     const order: string[] = [];
     const evaluate = vi.fn(async () => {

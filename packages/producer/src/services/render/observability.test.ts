@@ -326,9 +326,12 @@ describe("RenderObservabilityRecorder", () => {
       filters: 1,
       canvases: 0,
       videos: 4,
+      waits: { "hf-seek": 1 },
+      openRequests: { image: 2, font: 1 },
     };
     const described =
-      "Page at the stall: 3 SVG shapes, 2 dashed (most dashes on one: 578072), 1 CSS filters, 0 canvases, 4 videos, 29 elements.";
+      "Page at the stall: 3 SVG shapes, 2 dashed (most dashes on one: 578072), 1 CSS filters, 0 canvases, 4 videos, 29 elements. " +
+      "Seek still waits for: hf-seek=1. Files with no answer yet: image=2 font=1.";
     const timeout = () => new Error("Page.captureScreenshot timed out.");
 
     /** A stage that stalls once; `during` acts on the stop, `fail` then ends the stage's own work. */
@@ -386,11 +389,19 @@ describe("RenderObservabilityRecorder", () => {
       );
     });
 
+    it("name no wait when the page's runtime cannot tell", async () => {
+      const unknown = { ...counts, waits: undefined };
+      const message = await stallThenFail((stop) => stop.notePage(unknown), timeout(), undefined);
+      expect(message).toBe(
+        `[Render] capture_disk stalled: no progress for 10000ms (stuck at 0). ${described.replace("Seek still waits for: hf-seek=1. ", "")}`,
+      );
+    });
+
     it("keep the highest number when several workers were stuck", async () => {
       const message = await stallThenFail(
         (stop) => {
           stop.notePage({ ...counts, mostDashes: 7, videos: 4 });
-          stop.notePage({ ...counts, videos: 1 });
+          stop.notePage({ ...counts, videos: 1, waits: {}, openRequests: { image: 1 } });
         },
         timeout(),
         undefined,

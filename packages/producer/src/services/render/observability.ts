@@ -637,11 +637,24 @@ export interface StageStallRule {
   activity?: () => number;
 }
 
+const listed = (counts: Record<string, number>) =>
+  Object.entries(counts)
+    .map(([kind, n]) => `${kind}=${n}`)
+    .join(" ") || "none";
+
+function highest(a: Record<string, number> = {}, b: Record<string, number> = {}) {
+  const kept = { ...b };
+  for (const [key, n] of Object.entries(a)) kept[key] = Math.max(n, kept[key] ?? 0);
+  return kept;
+}
+
 function describePage(counts: StallPageCounts): string {
   const { shapes, dashedShapes, mostDashes, filters, canvases, videos, elements } = counts;
   return (
     `Page at the stall: ${shapes} SVG shapes, ${dashedShapes} dashed (most dashes on one: ${mostDashes}), ` +
-    `${filters} CSS filters, ${canvases} canvases, ${videos} videos, ${elements} elements.`
+    `${filters} CSS filters, ${canvases} canvases, ${videos} videos, ${elements} elements. ` +
+    (counts.waits ? `Seek still waits for: ${listed(counts.waits)}. ` : "") +
+    `Files with no answer yet: ${listed(counts.openRequests)}.`
   );
 }
 
@@ -670,9 +683,15 @@ export class RenderStageStalledError extends CaptureFailure implements StallStop
 
   /** Several workers can be stuck on the same scene: the highest of each number is kept. */
   notePage(counts: StallPageCounts): void {
-    const kept = { ...counts };
-    for (const key of Object.keys(kept) as (keyof StallPageCounts)[])
-      kept[key] = Math.max(kept[key], this.pageCounts?.[key] ?? 0);
+    const { waits, openRequests, ...page } = counts;
+    const before = this.pageCounts;
+    const kept: StallPageCounts = {
+      ...page,
+      waits: waits || before?.waits ? highest(waits, before?.waits) : undefined,
+      openRequests: highest(openRequests, before?.openRequests),
+    };
+    for (const key of Object.keys(page) as (keyof typeof page)[])
+      kept[key] = Math.max(kept[key], before?.[key] ?? 0);
     this.pageCounts = kept;
     this.message = `${this.unnoted} ${describePage(kept)}`;
   }
