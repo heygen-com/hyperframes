@@ -32,6 +32,7 @@ export function createRuntimeStartTimeResolver(params: {
   documentRef?: Document;
 }): {
   resolveStartForElement: (element: Element, fallback?: number) => number;
+  resolvePlaybackStartForElement: (element: Element) => number;
   resolveDurationForElement: (element: Element) => number | null;
   resolveAuthoredDuration: (element: Element) => number | null;
   resolveMediaStartForElement: (element: Element) => number;
@@ -229,14 +230,16 @@ export function createRuntimeStartTimeResolver(params: {
     });
   };
 
-  // Hosts with an in-point, found by their composition attributes so an anonymous one counts too.
+  // Playback clips at in-points. When measuring the root, even untrimmed hosts bound their children.
   const resolveHostSlotsForElement = (element: Element): HostSlot[] => {
     const slots: HostSlot[] = [];
     for (let node = element.parentElement; node; node = node.parentElement) {
       if (node === params.durationRoot) break;
       if (!isCompositionHost(node) || inheritedTimingHost(node)) continue;
-      if (hostInPointSeconds(node) <= 0) continue;
-      const start = resolveStartForElementInternal(node, 0);
+      if (!params.durationRoot && hostInPointSeconds(node) <= 0) continue;
+      const start = params.durationRoot
+        ? resolveEffectiveTargetStart(node)
+        : resolveStartForElementInternal(node, 0);
       const duration = resolveAuthoredDuration(node);
       slots.push({ start, end: duration ? start + duration : Infinity });
     }
@@ -249,6 +252,7 @@ export function createRuntimeStartTimeResolver(params: {
   return {
     resolveStartForElement: (element: Element, fallback = 0) =>
       resolveStartForElementInternal(element, Math.max(0, fallback)),
+    resolvePlaybackStartForElement: resolveEffectiveTargetStart,
     resolveDurationForElement: (element: Element) => resolveDurationForElement(element),
     resolveAuthoredDuration,
     resolveMediaStartForElement,

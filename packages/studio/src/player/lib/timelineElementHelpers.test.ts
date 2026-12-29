@@ -127,16 +127,26 @@ describe("furthestClipEndFromDocument", () => {
     expect(furthestClipEndFromDocument(doc)).toBe(9.5);
   });
 
-  it("shortens to the remaining clip without counting ignored or unresolved starts", () => {
+  it("shortens to the remaining clip without counting ignored content", () => {
     const doc = new DOMParser().parseFromString(
       `<div data-composition-id="main" data-start="0" data-duration="8">
         <div id="intro" data-start="0" data-duration="4"></div>
         <div data-hf-ignore><div data-start="intro + 1" data-duration="3"></div></div>
-        <div data-start="missing" data-duration="10"></div>
       </div>`,
       "text/html",
     );
 
     expect(furthestClipEndFromDocument(doc)).toBe(4);
+  });
+  it("measures a scene from playback's fallback when the overlay it follows was deleted", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div data-composition-id="main" data-duration="11">
+        <div id="intro" data-start="0" data-duration="4"></div>
+        <div data-start="flash" data-duration="6"></div>
+      </div>`,
+      "text/html",
+    );
+
+    expect(furthestClipEndFromDocument(doc)).toBe(6);
   });
 });

@@ -71,6 +71,21 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(measuring.resolveStartForElement(title)).toBeNaN();
     });
 
+    it("bounds missing references by the nested scene only while measuring the root", () => {
+      document.body.innerHTML = `<div data-composition-id="main" data-duration="2">
+        <div data-composition-id="scene" data-start="5" data-duration="3">
+          <div id="title" data-start="deleted" data-duration="6"></div>
+        </div>
+      </div>`;
+      const title = document.getElementById("title")!;
+      const measuring = createRuntimeStartTimeResolver({
+        durationRoot: document.body.firstElementChild,
+      });
+      expect(measuring.resolvePlaybackStartForElement(title)).toBe(5);
+      expect(measuring.resolveHostSlotsForElement(title)).toEqual([{ start: 5, end: 8 }]);
+      expect(createRuntimeStartTimeResolver({}).resolveHostSlotsForElement(title)).toEqual([]);
+    });
+
     it("resolves reference with positive offset", () => {
       const a = document.createElement("div");
       a.id = "intro";

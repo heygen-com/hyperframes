@@ -128,10 +128,7 @@ function authoredClipEnd(
     return expression.value < 0 ? 0 : expression.value + duration;
   }
 
-  // A missing reference must not invent a clip at zero.
-  const start = resolver.isRootGlobalMediaStartForElement(node)
-    ? resolver.resolveMediaStartForElement(node)
-    : resolver.resolveStartForElement(node, Number.NaN);
+  const start = resolver.resolvePlaybackStartForElement(node);
   if (!Number.isFinite(start)) return 0;
   const played = cutToHostSlots({ start, end: start + duration }, slots);
   return played.end > played.start ? played.end : 0;

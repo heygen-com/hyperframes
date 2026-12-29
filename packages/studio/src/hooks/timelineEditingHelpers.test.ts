@@ -781,16 +781,18 @@ it("does not grow the movie on each save when a clip follows the movie's own end
   expect(second.source).toBe(source);
 });
 
-it.each(["intro + 2", "intro", "9"])(
-  "limits a clip starting at %s to the trimmed scene that contains it",
-  (start) => {
-    const source = `<div data-composition-id="main" data-duration="8">
-      <div data-composition-id="scene" data-start="5" data-duration="3" data-playback-start="1">
+it.each([
+  ["intro + 2", 1],
+  ["intro", 1],
+  ["9", 1],
+  ["intro + 2", 0],
+])("limits a clip starting at %s to a scene with in-point %s", (start, inPoint) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+      <div data-composition-id="scene" data-start="5" data-duration="3"${inPoint ? ' data-playback-start="1"' : ""}>
         <div id="intro" data-start="1" data-duration="2"></div>
         <div data-start="${start}" data-duration="2"></div>
       </div>
     </div>`;
 
-    expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
-  },
-);
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
