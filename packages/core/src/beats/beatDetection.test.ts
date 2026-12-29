@@ -17,6 +17,7 @@ import {
   analyzeMusicFromBuffer,
   analyzeMusicFromSignal,
   analyzeMusicFromUrl,
+  computeRmsAt,
 } from "./beatDetection";
 
 const RATE = 22_050;
@@ -97,6 +98,16 @@ function recall(found: number[], truth: number[]): number {
   const heard = (t: number) => found.some((f) => Math.abs(f - t) <= 0.07);
   return truth.filter(heard).length / truth.length;
 }
+
+describe("computeRmsAt", () => {
+  it("measures 50 ms either side of the time, and nothing outside the audio", () => {
+    const samples = new Float32Array(RATE).fill(0.5);
+    expect(computeRmsAt(samples, RATE, 0.5)).toBe(0.5);
+    expect(computeRmsAt(samples, RATE, 0)).toBe(0.5);
+    expect(computeRmsAt(samples, RATE, -1)).toBe(0);
+    expect(computeRmsAt(samples, RATE, 2)).toBe(0);
+  });
+});
 
 describe("analyzeMusicFromSignal", () => {
   // Loud stabs every 2 beats once averaged a ~52 BPM energy-peak tempo with 96 into 74 BPM;
@@ -206,6 +217,13 @@ describe("analyzeMusicFromSignal", () => {
     expect(sliced.peak).toBe(whole.peak);
     expect(sliced.channelData).toEqual(whole.channelData);
   }, 60_000);
+
+  it("finds the same beats and strengths without keeping the levels", async () => {
+    const kept = await analyzeMusicFromSignal(stereoTrack(30));
+    const dropped = await analyzeMusicFromSignal(stereoTrack(30), { keepChannelData: false });
+    expect(kept.channelData).toHaveLength(30 * kept.sampleRate);
+    expect(dropped).toEqual({ ...kept, channelData: null });
+  });
 });
 
 describe("analyzeMusicFromBuffer", () => {
