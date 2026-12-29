@@ -1025,6 +1025,30 @@ describe("registerFileRoutes", () => {
     expect(readFileSync(path, "utf-8")).toBe(saved ?? original);
   });
 
+  it("preserves sequential escaping of xmp text during a layer reorder", async () => {
+    const projectDir = createProjectDir();
+    const source =
+      '<xmp id="t"><b>raw</b></xmp><div id="a"></div><div id="b"></div><div id="c"></div>';
+    writeFileSync(join(projectDir, "index.html"), source);
+    writeFileSync(join(projectDir, "sequential.html"), source);
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(projectDir));
+    const patches = ["a", "b", "c"].map((id, i) => ({
+      target: { id },
+      operations: [{ type: "inline-style", property: "z-index", value: String(i + 1) }],
+    }));
+
+    for (const patch of patches) {
+      const step = await postElementPatchBatch(app, "sequential.html", [patch]);
+      expect(await step.json()).toMatchObject({ changed: true, matched: [true] });
+    }
+    const batch = await postElementPatchBatch(app, "index.html", patches);
+    expect(await batch.json()).toMatchObject({ changed: true, matched: [true, true, true] });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe(
+      readFileSync(join(projectDir, "sequential.html"), "utf-8"),
+    );
+  });
+
   it.each(["head", "body"])(
     "keeps a new id on an empty nested %s after styling it",
     async (tag) => {
