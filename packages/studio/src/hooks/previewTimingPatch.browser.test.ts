@@ -14,7 +14,7 @@ let studioBundle: string;
 beforeAll(async () => {
   browser = await launchTestChrome();
   studioBundle = await buildStudioBundle([
-    `export { captureDurationRollback, patchIframeDomTiming, removeIframeTimelineElements, syncPreviewContentDuration } from "./hooks/previewTimingPatch";`,
+    `export { applyPreviewTimingDuration, patchIframeDomTiming, removeIframeTimelineElements } from "./hooks/previewTimingPatch";`,
     `export { finishTimelineTimingFallback } from "./hooks/timelineTimingSync";`,
     `export { announcePreviewPromoted } from "./player/sceneSwap";`,
     `export { retirePreviewEditingClient } from "./player/lib/previewChannel";`,
@@ -44,8 +44,11 @@ function previewHtml(): string {
 type Studio = {
   usePlayerStore: { getState(): { duration: number }; setState(state: object): void };
   patchIframeDomTiming(...args: unknown[]): void;
-  syncPreviewContentDuration(iframe: HTMLIFrameElement): void;
-  captureDurationRollback(iframe: HTMLIFrameElement): () => void;
+  applyPreviewTimingDuration(
+    iframe: HTMLIFrameElement,
+    path: string,
+    changes: object[],
+  ): { rollbackDuration: () => void };
   removeIframeTimelineElements(
     iframe: HTMLIFrameElement,
     elements: unknown[],
@@ -101,9 +104,11 @@ async function timingEdit(mode: string) {
         ["data-start", "2"],
         ["data-duration", "3"],
       ]);
-      (window as unknown as { rollback: () => void }).rollback =
-        studio.captureDurationRollback(iframe);
-      studio.syncPreviewContentDuration(iframe);
+      (window as unknown as { rollback: () => void }).rollback = studio.applyPreviewTimingDuration(
+        iframe,
+        "index.html",
+        [{ element: clip, start: 2, duration: 3 }],
+      ).rollbackDuration;
     });
     const patched = { duration: 5, frame: { start: "2", length: "3", root: "5" } };
     await expect.poll(() => shown(preview)).toEqual(patched);

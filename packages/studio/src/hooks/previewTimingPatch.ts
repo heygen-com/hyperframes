@@ -29,7 +29,7 @@ import {
   findPreviewElementForTimelineElement,
 } from "../components/editor/previewSelection";
 import { patchDocumentRootDuration } from "./timelineEditingGsap";
-import { findTimelineElementInIframe } from "./timelineEditingHelpers";
+import { extendRootDurationIfNeeded, findTimelineElementInIframe } from "./timelineEditingHelpers";
 import { inOrder, noteTimingPatch, writesWaiting } from "./sealedTimingQueue";
 
 export function patchIframeDomTiming(
@@ -263,8 +263,27 @@ function syncContentDuration(
   return Promise.resolve();
 }
 
+export function applyPreviewTimingDuration(
+  iframe: HTMLIFrameElement | null,
+  activeCompPath: string | null,
+  changes: readonly { element: TimelineElement; start: number; duration?: number }[],
+) {
+  const active = activeCompPath || "index.html";
+  const end = (change: (typeof changes)[number]) =>
+    change.start + (change.duration ?? change.element.duration);
+  const duration = usePlayerStore.getState().duration;
+  const needsExtension = changes.some((change) => end(change) > duration);
+  const local = changes.filter(({ element }) => (element.sourceFile || active) === active);
+  if (!local.length) return { needsExtension, rollbackDuration: () => undefined };
+
+  const rollbackDuration = captureDurationRollback(iframe);
+  extendRootDurationIfNeeded(Math.max(...local.map(end)));
+  syncPreviewContentDuration(iframe);
+  return { needsExtension, rollbackDuration };
+}
+
 /** Keep the duration readout and live root aligned with optimistically patched clips. */
-export function syncPreviewContentDuration(iframe: HTMLIFrameElement | null): void {
+function syncPreviewContentDuration(iframe: HTMLIFrameElement | null): void {
   if (iframe && previewFrameOpaque(iframe)) {
     inOrder(iframe, () =>
       readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc)),
