@@ -1327,7 +1327,13 @@ describe("render telemetry events", () => {
     const cutShort = sanitizeObservationMessage(stall.message);
     expect(cutShort).toContain("578072");
 
-    trackRenderError({ fps: 30, quality: "standard", docker: false, errorMessage: stall.message });
+    trackRenderError({
+      fps: 30,
+      quality: "standard",
+      docker: false,
+      errorMessage: stall.message,
+      failedStage: `Failed: ${stall.message}`,
+    });
     trackRenderObservation({ status: "error", message: cutShort });
     trackCliError({ error_name: "Error", error_message: stall.message, kind: "command_error" });
 
@@ -1340,6 +1346,7 @@ describe("render telemetry events", () => {
       ["render_observation", withoutCounts],
       ["cli_error", withoutCounts],
     ]);
+    expect(trackEvent.mock.calls[0]?.[1].failed_stage).toBe(`Failed: ${withoutCounts}`);
   });
 
   it("carries capture_parallel_stream on render_error via the shared payload", () => {
