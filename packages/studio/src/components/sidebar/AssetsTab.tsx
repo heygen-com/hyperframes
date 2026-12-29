@@ -17,6 +17,7 @@ import { AudioRow } from "./AudioRow";
 import { GlobalAssetsView } from "./GlobalAssetsView";
 import { AssetCard, FontRow } from "./AssetCard";
 import { studioApiFetch } from "../../utils/studioApiFetch";
+import { GenerateSpeech } from "./GenerateSpeech";
 
 interface AssetsTabProps {
   projectId: string;
@@ -393,6 +394,7 @@ export const AssetsTab = memo(function AssetsTab({
           </>
         )}
 
+        {viewMode === "local" && <GenerateSpeech projectId={projectId} />}
         {/* Search — gated on the UNFILTERED pool so it never unmounts itself */}
         {allMediaAssets.length > 0 && (
           <SearchInput

@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { readNodeRequestBody } from "./vite.request-body.js";
 import { bindNodeRequestSignal } from "./vite.request-signal.js";
@@ -204,6 +205,14 @@ export function devProjectApi(): Plugin {
           // Same env var as the CLI preview server: extra hosts whose
           // writes the API accepts (Codespaces, tunnels).
           const api = mod.createStudioApi(adapter, {
+            ttsCli: {
+              executable: process.execPath,
+              args: [
+                "--import",
+                createRequire(import.meta.url).resolve("tsx"),
+                resolve(__dirname, "../cli/src/cli.ts"),
+              ],
+            },
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,

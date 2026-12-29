@@ -1251,6 +1251,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Use fetch() forwarding (not .route()) so the sub-app sees paths without
   // the /api prefix — the shared module's path extraction uses c.req.path.
   const api = createStudioApi(adapter, {
+    ttsCli: { executable: process.execPath, args: [...process.execArgv, process.argv[1]!] },
     allowedHosts,
     sandboxThumbnailCaptures: true,
     sandboxDirectOpens: true,

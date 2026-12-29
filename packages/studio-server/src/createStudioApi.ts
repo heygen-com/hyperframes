@@ -5,6 +5,7 @@ import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { registerTtsRoutes } from "./routes/tts.js";
 import {
   PREVIEW_CAPTURE_PARAM,
   PREVIEW_PROXY_PARAM,
@@ -217,6 +218,7 @@ const reportRefusals =
 const HISTORY_CLAIM = /^\/projects\/[^/]+\/history\/claim$/;
 
 export interface StudioApiOptions extends CaptureSandboxOption {
+  ttsCli?: { executable: string; args: string[] };
   allowedHosts?: readonly string[];
   rootPreviewDeadlineMs?: number;
   subCompositionDeadlineMs?: number;
@@ -350,6 +352,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
 
   registerProjectRoutes(api, adapter);
   registerFileRoutes(api, adapter);
+  registerTtsRoutes(api, adapter, options.ttsCli);
   registerPreviewRoutes(api, adapter, {
     sandboxThumbnailCaptures,
     rootPreviewDeadlineMs: options.rootPreviewDeadlineMs,
