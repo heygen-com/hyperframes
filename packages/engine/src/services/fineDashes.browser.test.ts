@@ -390,6 +390,59 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     expect(drawn).toHaveLength(1);
   });
 
+  const painted = ["black", "red", "lime", "blue", "yellow", "white", "#ff000080"]
+    .concat(["rgb(0 0 0 / 50%)", "color(srgb 1 0 0)", "color(srgb 1 0 0 / 0.5)", "oklch(0 0 0)"])
+    .concat(["url(#fill)", "url(#fill) black", "url(#fill) transparent"]);
+  // fails without the fix: a colour whose blue is 0 is taken for a see-through one and keeps its dashes
+  it.each(painted)("draws a stalling line of %s solid", async (stroke) => {
+    const html = svg(line("", `stroke:${stroke}`));
+    expect(await drawnWith(guarded.page, { html, dash: "0.0008px" })).toEqual(["solid"]);
+  });
+
+  const clear = ["transparent", "#f000", "#00f0", "rgb(255 0 0 / 0)", "color(srgb 1 0 0 / 0)"];
+  it.each(clear)("leaves a line of %s alone", async (stroke) => {
+    const html = svg(line("", `stroke:${stroke}`));
+    expect(await drawnWith(guarded.page, { html, dash: "0.0008px" })).toEqual([0.0008]);
+  });
+
+  const MEDIA = "@media all{path{stroke-dasharray:20px}}";
+  const edits: [string, string, string][] = [
+    [
+      "a rule's own value",
+      "path{stroke-dasharray:20px}",
+      "sheet.cssRules[0].style.strokeDasharray = '.0008px'",
+    ],
+    [
+      "a value in a media query",
+      MEDIA,
+      "sheet.cssRules[0].cssRules[0].style.strokeDasharray = '.0008px'",
+    ],
+    [
+      "a rule added in a media query",
+      MEDIA,
+      "sheet.cssRules[0].insertRule('path{stroke-dasharray:.0008px}', 1)",
+    ],
+    [
+      "a rule swapped for another",
+      "path{stroke-dasharray:20px}",
+      "sheet.deleteRule(0); sheet.insertRule('path{stroke-dasharray:.0008px}', 0)",
+    ],
+    ["a rule's selector", "b{stroke-dasharray:.0008px}", "sheet.cssRules[0].selectorText = 'path'"],
+  ];
+  // fails without the fix: the second seek uses what it read from the sheet before the edit
+  it.each(edits)("reads %s again after the page changes it", async (_name, css, edit) => {
+    const seekAfter = (code: string) =>
+      guarded.page.evaluate((run) => {
+        const { sheet } = document.getElementById("css") as HTMLStyleElement;
+        new Function("sheet", run)(sheet);
+        window.__hf?.seek?.(0);
+        return getComputedStyle(document.querySelector("path") as Element).strokeDasharray;
+      }, code);
+    await drawnWith(guarded.page, { html: svg(line()), css });
+    expect(await seekAfter(edit)).toBe("none");
+    expect(await seekAfter("")).toBe("none");
+  });
+
   const under: [string, Scene, number][] = [
     ["one line of 480,000 dashes", { html: svg(line()), dash: "0.00104px" }, 0.00104],
     ["a line Chrome draws solid", { html: svg(line()), dash: "0.0004px" }, 0.0004],
@@ -463,6 +516,14 @@ describe.skipIf(!hasBrowser)("very fine dash patterns", () => {
     [
       "a rule in a media query",
       { html: svg(line()), css: "@media all{path{stroke-dasharray:.0008px}}" },
+    ],
+    ["a nested rule", { html: svg(line()), css: "svg{& path{stroke-dasharray:.0008px}}" }],
+    [
+      "a dash set by keyframes",
+      {
+        html: svg(line()),
+        css: "@keyframes k{0%,to{stroke-dasharray:.0008px}}path{animation:k 1s paused}",
+      },
     ],
     ["a stroke that does not scale", { html: SCALED_FIXED, dash: "0.0016px" }],
     ["a page scaled by 2", { html: SCALED, dash: "0.0008px" }],

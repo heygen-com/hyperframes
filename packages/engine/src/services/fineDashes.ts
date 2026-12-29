@@ -71,7 +71,6 @@ function wrapSeek(settings: FineDashSettings): void {
   let ready = false;
   let warned = false;
   let seeking = false;
-  const sheetsRead = new WeakMap<CSSStyleSheet, { rules: number; selectors: string[] }>();
 
   /** False for no pattern, and for one a user unit or more long: only a page zoomed far out shrinks that enough. */
   const mayBeFine = (dashes: string): boolean => {
@@ -81,26 +80,24 @@ function wrapSeek(settings: FineDashSettings): void {
     return !plain || lengths.reduce((sum, n) => sum + parseFloat(n), 0) < 1;
   };
 
-  const rulesIn = (rule: CSSRule): CSSRule[] =>
-    rule instanceof CSSGroupingRule ? Array.from(rule.cssRules).flatMap(rulesIn) : [rule];
+  const innerSelectors = (rule: CSSRule): string[] => {
+    const { cssRules } = rule as Partial<CSSGroupingRule>;
+    return cssRules?.length ? Array.from(cssRules).flatMap(fineDashSelectors) : [];
+  };
 
-  /** What the sheet's rules with fine dashes match: every shape for keyframes and nested rules. */
-  const fineDashSelectors = (candidate: CSSStyleSheet): string[] => {
+  /** What a rule with fine dashes matches: every shape for keyframes and nested rules. */
+  const fineDashSelectors = (rule: CSSRule): string[] => {
+    const inner = innerSelectors(rule);
+    if (inner.length > 0) return rule instanceof CSSGroupingRule ? inner : [SHAPES];
+    if (!mayBeFine((rule as Partial<CSSStyleRule>).style?.strokeDasharray ?? "")) return [];
+    return rule instanceof CSSStyleRule ? [rule.selectorText] : [SHAPES];
+  };
+
+  /** Read on every seek: a page can change a rule in place, which leaves no sign to look for. */
+  const selectorsIn = (candidate: CSSStyleSheet): string[] => {
     try {
-      const rules = candidate.cssRules;
-      const known = sheetsRead.get(candidate);
-      if (known?.rules === rules.length) return known.selectors;
-      sheetsRead.set(candidate, { rules: rules.length, selectors: [] });
-      const selectors = Array.from(rules)
-        .flatMap(rulesIn)
-        .filter((r) =>
-          Array.from(r.cssText.matchAll(/stroke-dasharray:([^;}]*)/g)).some(([, dashes = ""]) =>
-            mayBeFine(dashes.replace("!important", "").trim()),
-          ),
-        )
-        .map((r) => (r instanceof CSSStyleRule && !r.cssRules.length ? r.selectorText : SHAPES));
+      const selectors = Array.from(candidate.cssRules).flatMap(fineDashSelectors);
       if (selectors.length > 0) document.querySelector(selectors.join());
-      sheetsRead.set(candidate, { rules: rules.length, selectors });
       return selectors;
     } catch {
       return []; // a sheet from another origin cannot be read
@@ -117,7 +114,7 @@ function wrapSeek(settings: FineDashSettings): void {
       if ([el.getAttribute("stroke-dasharray") ?? "", el.style.strokeDasharray].some(mayBeFine))
         add(el);
     const adopted = document.adoptedStyleSheets.filter((s) => s !== sheet);
-    const selectors = [...document.styleSheets, ...adopted].flatMap(fineDashSelectors);
+    const selectors = [...document.styleSheets, ...adopted].flatMap(selectorsIn);
     if (selectors.length > 0) document.querySelectorAll(selectors.join()).forEach(add);
     return shapes;
   };
@@ -171,13 +168,16 @@ function wrapSeek(settings: FineDashSettings): void {
     return canvas !== null && !canvas.contains(document.querySelector("[data-composition-id]"));
   };
 
+  /** `rgb(255, 0, 0)` ends in a zero too, and a gradient can name a clear color to fall back on. */
+  const isClear = (color: string): boolean => /^(rgba\(.*,|(?!url\().*\/) 0\)$/.test(color);
+
   const showsFineDashes = (
     shape: Element,
     { strokeDasharray, stroke, strokeOpacity }: CSSStyleDeclaration,
   ) =>
     mayBeFine(strokeDasharray) &&
     stroke !== "none" &&
-    !/[,/] 0\)$/.test(stroke) &&
+    !isClear(stroke) &&
     strokeOpacity !== "0" &&
     shape instanceof SVGGeometryElement &&
     !shape.closest("defs,symbol,clipPath,marker,pattern") &&
