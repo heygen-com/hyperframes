@@ -1222,11 +1222,51 @@
   // Two solid text blocks whose boxes overlap by more than a fifth of the
   // smaller block read as a collision — unreadable, and invisible to the
   // overflow checks, which only compare an element against its container.
+  const COPY_ALIGNMENT = 0.8;
+
+  function sameTextPosition(a, b, text, otherRects = b.layoutRects) {
+    const rects = a.layoutRects;
+    const area = rectsArea(rects);
+    const otherArea = rectsArea(otherRects);
+    if (fragmentIntersectionArea(rects, otherRects) >= Math.max(area, otherArea) * COPY_ALIGNMENT)
+      return true;
+    if (rects.length !== 1 || otherRects.length !== 1 || /\s/.test(text)) return false;
+    if (!isCaptionsText(a.element) || !isCaptionsText(b.element)) return false;
+
+    // A pulsing word still covers its base. Compare each axis so the scale isn't counted twice.
+    const [copy, large, small] =
+      area > otherArea ? [a, rects[0], otherRects[0]] : [b, otherRects[0], rects[0]];
+    const transform = straightTransform(copy.element);
+    return (
+      transform?.scale.every((scale) => scale > 1) &&
+      !overflowFor(small, large, 0) &&
+      small.width >= large.width * COPY_ALIGNMENT &&
+      small.height >= large.height * COPY_ALIGNMENT
+    );
+  }
+
   function isCopyStackedOnSameText(a, b) {
-    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
-    // A karaoke wipe changes how much of the copy is painted without moving its text.
-    const larger = Math.max(rectsArea(a.layoutRects), rectsArea(b.layoutRects));
-    return fragmentIntersectionArea(a.layoutRects, b.layoutRects) >= larger * 0.8;
+    const left = textContentFor(a.element);
+    const right = textContentFor(b.element);
+    if (left === right) return sameTextPosition(a, b, left);
+    if (left.length === right.length) return false;
+    const [part, line, text, full] =
+      left.length < right.length ? [a, b, left, right] : [b, a, right, left];
+    if (!full.includes(text) || !isCaptionsText(part.element) || !isCaptionsText(line.element))
+      return false;
+    line.words ??= wordClientRects(line.element);
+    const rendered = full.split(" ");
+    if (rendered.length !== line.words.length) return false;
+    const match = line.words.find(
+      ({ rects }, index) => rendered[index] === text && sameTextPosition(part, line, text, rects),
+    );
+    if (!match) return false;
+    return !line.words.some(
+      (other) =>
+        other !== match &&
+        fragmentIntersectionArea(part.rects, other.rects) > 0 &&
+        overlapsByAFifth(part.rects, cropToPainted(line.element, other.rects)),
+    );
   }
 
   function overlapIssue(a, b, time) {

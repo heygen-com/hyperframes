@@ -930,6 +930,105 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   });
 
   it.each([
+    ["Light", "", false],
+    ["Light", " up", false],
+    ["counterrevolutionary", " I", true],
+    ["counterrevolutionary", " next", true],
+  ] as const)(
+    "checks a karaoke pulse on %s%s against its neighbors",
+    async (word, rest, coversNext) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setContent(
+          stage(
+            `<div data-track-kind="captions" style="display:inline-grid;font:40px/1 monospace">
+          <span style="grid-area:1/1">${word}${rest}</span>
+          <span id="pulse" style="grid-area:1/1;justify-self:start;color:yellow">${word}</span>
+        </div>`,
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() => {
+          const copy = document.getElementById("pulse")!;
+          const line = copy.previousElementSibling as HTMLElement;
+          if (line.textContent?.endsWith(" next")) line.style.clipPath = "inset(0 14% 0 0)";
+          return [
+            "none",
+            "scale(1.15)",
+            "translateX(10%)",
+            "translateY(18px) scale(1.15)",
+            "scale(1.5)",
+          ].map((transform) => {
+            copy.style.transform = transform;
+            return [
+              window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time: 1 }),
+            ].map((issues) => issues.some((issue) => issue.code === "content_overlap"));
+          });
+        });
+        expect(hits).toEqual([
+          [false, false],
+          [coversNext, coversNext],
+          [coversNext, coversNext],
+          [true, true],
+          [true, true],
+        ]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it.each(["word wipe", "line wipe", "one visible word", "uppercase"])(
+    "recognizes karaoke highlights over the matching part of a line (%s)",
+    async (mode) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        const words = ["Light", "up", "the", "room"];
+        const pieces = words.map((text) => `<span>${text}</span>`).join(" ");
+        const wordLayer = `<div id="words" style="grid-area:1/1">${pieces}</div>`;
+        const lineLayer = `<span id="line" style="grid-area:1/1">${words.join(" ")}</span>`;
+        const layers = mode === "line wipe" ? wordLayer + lineLayer : lineLayer + wordLayer;
+        await page.setContent(
+          stage(
+            `<div data-track-kind="captions" style="display:inline-grid;font:700 48px/1 Arial">${layers}</div>`,
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate((mode) => {
+          const check = () =>
+            [
+              window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time: 1 }),
+            ].map((issues) => issues.some((issue) => issue.code === "content_overlap"));
+          const layer = document.querySelector<HTMLElement>(
+            mode === "line wipe" ? "#line" : "#words",
+          )!;
+          if (mode === "uppercase") layer.parentElement!.style.textTransform = "uppercase";
+          if (mode === "one visible word") {
+            layer.querySelectorAll<HTMLElement>("span:not(:first-child)").forEach((word) => {
+              word.style.visibility = "hidden";
+            });
+          } else layer.style.clipPath = "inset(0 25% 0 0)";
+          const aligned = check();
+          layer.style.transform = "translateY(18px)";
+          const shifted = check();
+          layer.style.transform = "none";
+          document.querySelector("#words span")!.textContent = "room";
+          return [aligned, shifted, check()];
+        }, mode);
+        expect(hits).toEqual([
+          [false, false],
+          [true, true],
+          [true, true],
+        ]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it.each([
     { mode: "crossfade", samples: 9, expected: [] },
     { mode: "color fade", samples: 17, expected: [] },
     { mode: "flicker", samples: 9, expected: [{ severity: "warning", occurrences: 4, heldMs: 0 }] },
