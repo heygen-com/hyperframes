@@ -796,6 +796,8 @@ describe("background preview lifecycle", () => {
       spawned = true;
       return { pid: 4321, unref };
     });
+    vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
+    onTestFinished(() => void vi.unstubAllEnvs());
     const stateHome = tempDir("hf-preview-state-");
 
     const result = await startBackgroundPreview(projectDir, 3002, {
@@ -816,6 +818,7 @@ describe("background preview lifecycle", () => {
     expect(launch?.[2].detached).toBe(true);
     expect(launch?.[2].stdio).toEqual(["ignore", expect.any(Number), expect.any(Number)]);
     expect(launch?.[2].env).toMatchObject({ PATH: process.env.PATH });
+    expect(launch?.[2].env?.HYPERFRAMES_RENDER_OWNER_PID).toBeUndefined();
     expect(unref).toHaveBeenCalledOnce();
     expect(existsSync(previewSessionPath(projectDir, stateHome))).toBe(true);
   });

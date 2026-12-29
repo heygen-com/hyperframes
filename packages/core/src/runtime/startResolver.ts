@@ -36,6 +36,7 @@ export function createRuntimeStartTimeResolver(params: {
 }): {
   resolveStartForElement: (element: Element, fallback?: number) => number;
   resolveDurationForElement: (element: Element) => number | null;
+  resolveAuthoredDuration: (element: Element) => number | null;
   resolveMediaStartForElement: (element: Element) => number;
   resolveHostStartForElement: (element: Element) => number;
   resolveHostSlotsForElement: (element: Element) => HostSlot[];
@@ -96,7 +97,8 @@ export function createRuntimeStartTimeResolver(params: {
     // global-basis media and non-media elements measure `data-end` in root time (matching timeline.ts).
     const isGlobalBasis =
       readMediaStartBasis(element.getAttribute(MEDIA_START_BASIS_ATTR)) === "global";
-    const start = isMediaElement(element)
+    const media = isMediaElement(element);
+    const start = media
       ? isGlobalBasis
         ? resolveMediaStartForElement(element)
         : resolveMediaStartForElement(element) - resolveHostOffsetForElement(element)
@@ -104,6 +106,7 @@ export function createRuntimeStartTimeResolver(params: {
     return (
       resolveAuthoredTimingWindow({
         start,
+        allowNegativeStart: media,
         end,
         authoredEnd,
       })?.duration ?? null
@@ -248,6 +251,7 @@ export function createRuntimeStartTimeResolver(params: {
     resolveStartForElement: (element: Element, fallback = 0) =>
       resolveStartForElementInternal(element, Math.max(0, fallback)),
     resolveDurationForElement: (element: Element) => resolveDurationForElement(element),
+    resolveAuthoredDuration,
     resolveMediaStartForElement,
     resolveHostStartForElement: (element: Element) => resolveHostOffsetForElement(element),
     resolveHostSlotsForElement,

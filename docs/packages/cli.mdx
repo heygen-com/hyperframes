@@ -259,7 +259,7 @@ npx hyperframes init my-video --tailwind
 
 | Flag                | Description                                                                                                                                                                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list.                                                                                                                                                                                     |
+| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list. Takes a name, not a path.                                                                                                                                                           |
 | `--resolution`      | Canvas preset: `landscape` (1920×1080), `portrait` (1080×1920), `landscape-4k` (3840×2160), `portrait-4k` (2160×3840), `square` (1080×1080), `square-4k` (2160×2160), `landscape-1440p` (2560×1440), `portrait-1440p` (1440×2560), `square-1440p` (1440×1440). Aliases: `1080p`, `4k`, `uhd`, `1440p`, `qhd`, `1080p-square`, `square-1080p`, `4k-square`, `1440p-portrait`, `1440p-square`. Default: keep template dimensions. |
 | `--video, -v`       | Path to a video file (MP4, WebM, MOV)                                                                                                                                                                                                                                                |
 | `--audio, -a`       | Path to an audio file (MP3, WAV, M4A)                                                                                                                                                                                                                                                |
@@ -603,8 +603,14 @@ example template's, or a `caption-*` component added with `hyperframes add`), it
 automatically and the command lists the files; a component whose words are written by hand is
 listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
 `hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
+SRT and VTT files are read as UTF-8, or UTF-16LE with a byte
+order mark. A file in another encoding, such as the CP949 (EUC-KR), Shift_JIS or GBK
+that older subtitle tools save, is refused with the `iconv` command that
+converts it, instead of being imported as replacement characters.
 
-Word-level transcripts get grouped into readable cues at sentence boundaries.
+Word-level transcripts get grouped into readable cues at sentence boundaries,
+up to 42 columns each. A Korean, Chinese or Japanese character takes two columns,
+so those cues hold about 21 characters, as wide on screen as a 42-character Latin cue.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
@@ -1598,6 +1604,7 @@ did, in one command and one browser session.
 
 ```bash
 npx hyperframes check [dir]
+npx hyperframes check index.9x16.html --snapshots  # Check another page in the same project
 npx hyperframes check [dir] --json         # {ok, browserSkipped, scope, lint, runtime, layout, motion, contrast, craft, audio, hdr, snapshots}
 npx hyperframes check [dir] --snapshots
 npx hyperframes check [dir] --at 1.5,4,7.25
@@ -1629,6 +1636,11 @@ lists the remote videos and images whose HDR colour space was not read.
 When the browser never ran (no composition to load, a linter crash, or a
 browser launch failure), `browserSkipped` is `true` and the `layout`, `motion` and `contrast`
 sections are empty, not clean.
+
+The report ends on one verdict line. A failed check names its cause there: each
+section that has errors, with its error count and its most frequent codes
+(`Check failed: Layout 2 errors (content_overlap ×2)`). When only `--strict`
+fails the run, the line says so and names the warnings that count.
 
 Scoped checks add `scope` to the JSON report with the requested range and
 components, hidden-finding count, and scope notes. Component filtering changes
@@ -1793,7 +1805,7 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `line_unread`       | A reading-size line (30 px or taller at 1080) is on screen for less than its floor: 0.4 s for one or two words, otherwise three quarters of 0.5 s + 0.3 s a word. The film's last line needs 2 s.          |
 | `dead_stretch`      | Matching layout signatures and rendered samples indicate a still picture for more than 3 s.                                                                                                                    |
-| `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per file lists every such element.                                                                    |
+| `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per rendered size lists every such element and its file.                                              |
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
 | `blank_span`        | Nothing is visible for 0.5 s or more between two hard cuts: content at full opacity just before and after, and every sample in between renders only the stage colour with nothing under the root rendered, even off the canvas. |
@@ -1839,9 +1851,16 @@ The check runs alongside the browser pass, up to four files at a time. A clip
 longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
 
+Two texts do not overlap where a scene or panel with an opaque background colour or
+gradient hides one of them, as when it slides over the last scene. It must be as wide or
+as tall as the frame, like one half of a split screen. A smaller panel does the same if
+it hides the whole text, not just a part. A crossfade still counts: both
+texts show.
+
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
-keeps from painting does not count.
+keeps from painting does not count. Neither does a copy of the same text stacked on
+itself, such as an outline or shadow layer drawn under the fill.
 
 #### Mark intentional layout choices
 
@@ -1873,9 +1892,15 @@ edge, on any aspect ratio. Mark text that may sit outside them with
 
 Layout sampling cannot catch a render-≠-preview bug: an entrance the seek lands
 past, a broken stagger order, an element that drifts off-frame mid-tween, a shot
-that freezes. Motion assertions can. Drop a `*.motion.json` sidecar next to the
-composition and `check` evaluates it automatically — no flag, no changes to your
-HTML. Without a sidecar, nothing changes.
+that freezes. Motion assertions can. When you check an HTML file, only
+the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
+uses `index.9x16.motion.json` and `check compositions/scene.html` uses
+`compositions/scene.motion.json`. If the matching file is missing, no motion
+assertions run. If the project root contains other motion files, `check` warns
+about each one it skipped and names the file the selected page expects.
+
+Checking a folder still looks for a motion file at the project root. To run a
+nested scene’s assertions, check that scene directly.
 
 ```json
 {
@@ -1895,6 +1920,7 @@ HTML. Without a sidecar, nothing changes.
 | `before(a, b)`                 | Broken stagger order — `a` must first appear strictly before `b` (`motion_out_of_order`)                        |
 | `staysInFrame(selector)`       | Off-frame drift — once visible, the box never leaves the canvas (`motion_off_frame`)                            |
 | `keepsMoving(withinSelector?)` | A frozen shot — no fully static window longer than `maxStaticSec`, default 2s (`motion_frozen`); the film's last 3 s never count |
+| `visibleDuring(selector, fromSec, toSec)` | Disappearing in window — element must remain visible (opacity ≥ 0.5) across `[fromSec, toSec]` (`motion_hidden_in_window`) |
 
 `keepsMoving` uses the same motion classifier as the frozen-sweep guard: box
 geometry, opacity, text and generated content, form-control state, painted CSS
@@ -2237,7 +2263,7 @@ npx hyperframes timeline delete '#outro' --start 6 --end 7   # cut one second ou
 | Command                     | What it does                                                                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `move <ref> <time>`         | Start the clip at `<time>`, keeping its length                                                                                            |
-| `trim <ref>`                | Change the clip's `--start`, `--end`, or `--duration` (at least one)                                                                      |
+| `trim <ref>`                | Change the clip's `--start`, `--end`, or `--duration` (at least one). A new `--start` keeps the end and cuts into the clip                |
 | `split <ref> <time>`        | Cut the clip in two at `<time>`                                                                                                           |
 | `delete <ref>`              | Remove the clip, or only its `--start` to `--end` range, keeping the parts before and after                                               |
 | `set <ref> <field>=<value>` | Set `volume`, `rate` (playback rate) or `track` (a whole number)                                                                          |
@@ -2462,13 +2488,16 @@ npx hyperframes render --format hls --output stream
 
 npx hyperframes render --output output.mp4 --fps 60 --quality high
 npx hyperframes render --gpu --output gpu.mp4
+
+# Keep a long render running after this command exits
+npx hyperframes render --background --output output.mp4
 ```
 
 The flags that come up most:
 
 | Flag                | Default                       | Description                                                                                                                                       |
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
+| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>_<id>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
@@ -2478,6 +2507,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
+| `--background`      | off                           | Return within a few seconds and keep the render running, or waiting its turn behind another. See [Background renders](#background-renders).        |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2510,7 +2540,7 @@ How it uses the machine, and when it gives up:
 | `--browser-gpu` / `--no-browser-gpu`                     | auto locally, off in Docker                | Host GPU for Chrome and WebGL capture, or software rendering. Auto probes WebGL once and falls back. When calibration finds the GPU slow, auto also times software capture and renders in software if it is faster. `render` measures this once per machine, GPU driver and HyperFrames version (even with `--workers`), keeps the answer in `gpu-choice.json` under `HYPERFRAMES_CONFIG_DIR`, and reuses it. |
 | `--page-side-compositing` / `--no-page-side-compositing`  | on                                         | Page-side WebGL for SDR shader transitions in mp4, hls and gif, ~6× faster. webm and mov use the layered path; gif always uses page-side WebGL, even with `--no-page-side-compositing`. |
 | `--experimental-fast-capture`                            | on where it can engage                     | Chrome's draw-element capture, ~2× faster; falls back to screenshots on its own. Env: `PRODUCER_EXPERIMENTAL_FAST_CAPTURE`. |
-| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames cache. `off`, `none`, `false`, or `0` disables it. `doctor` reports the live value.   |
+| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames cache. On Windows with its usual temp folder: `%LOCALAPPDATA%\hyperframes\work` instead. `off`, `none`, `false`, or `0` disables it. `doctor` reports the live value.   |
 | `--max-concurrent-renders`                               | `2`                                        | Concurrent jobs on the Producer server, 1–10                                                                       |
 | `--best-effort` / `--no-best-effort`                     | on                                         | Finish with capture-readiness warnings, or fail when media is missing or unready                                   |
 | `--wait` / `--no-wait`                                   | on                                         | One local render at a time per user account: wait while another runs, or fail at once. Env: `HYPERFRAMES_RENDER_LOCK=off` renders side by side. |
@@ -2630,6 +2660,49 @@ variable that is not passed through, list its name in
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH`, separated by commas, for example
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH=KRB5CCNAME,RADV_PERFTEST`.
 
+#### Background renders
+
+A render stops when the process that started it exits, such as an agent's shell
+or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
+is the way to keep it running: the command watches the render for up to 3
+seconds, prints its process id, the file it writes, its log file and the command
+that stops it, then returns. By then the render may still be waiting for another
+one to finish. A render that fails in those seconds fails the command with the
+same exit code and the last lines of its log. After that, read the log: it ends
+with the result or the reason for the failure, unless the render was killed
+outright or run with `--quiet`.
+
+```bash
+npx hyperframes render --background --output output.mp4
+# Rendering in the background (process 4321).
+# Output: /path/to/project/output.mp4
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z-4320.log
+# Stop it with: kill 4321
+```
+
+Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
+`taskkill /PID <pid> /T /F`. Ctrl+C before the command returns stops the render
+too, and the command exits 130. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
+`finished` is `true` when the render was already done. `--background` cannot be
+combined with `--docker`, or with variables read from stdin.
+
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone. The render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+
+With `--batch` (a regular file, not a pipe) the command prints the path of the
+batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).
+The render writes it when the batch starts and updates it as rows finish; until
+then the folder may hold an earlier batch's. Once the process has ended, read the
+results there: `--batch --json --background` does not print the final result
+document.
+
 #### When a render times out
 
 Three separate budgets can expire, and the error message tells you which. All
@@ -2692,6 +2765,9 @@ back to screenshot capture if the browser refuses to start with it or the check
 fails, and the render summary names the path used. Supersampled renders and
 sub-frame motion blur capture by screenshot either way. A distributed render's
 plan records the setting, so every worker captures the same way.
+
+On Windows, hardware GPU capture asks Chrome for the high-performance GPU, so a
+laptop with two GPUs uses the dedicated one.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
@@ -2890,7 +2966,7 @@ and BGM models, FFmpeg, FFprobe, Chrome, fonts on Linux, and Docker.
 
 The **fonts** row counts the fonts fontconfig lists (`fc-list`). Chrome draws no
 text at all when there are none, web fonts included, so `doctor` fails and
-`render` stops before rendering. Install any font package to fix it, for
+`render`, `check` and `snapshot` stop before rendering. Install any font package to fix it, for
 example `fonts-dejavu-core` on Debian or Ubuntu. When `fc-list` can't run, the
 row only warns.
 
@@ -3489,9 +3565,13 @@ hyperframes auth refresh
 
 Removes the stored credential, with a confirmation on a TTY.
 
+When you sign out with `--keep-api-key`, the CLI keeps the API key and clears the
+signed-out account’s saved name and email. If only an API key is stored, its
+profile stays unchanged.
+
 ```bash
 hyperframes auth logout
-hyperframes auth logout --keep-api-key   # clear only the OAuth session
+hyperframes auth logout --keep-api-key   # keep the saved API key
 hyperframes auth logout --yes            # no prompt
 ```
 

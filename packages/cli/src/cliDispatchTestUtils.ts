@@ -13,6 +13,7 @@ export function mockTelemetry(
   } = {},
 ): void {
   vi.doMock("./telemetry/index.js", () => ({
+    dropUnsent: vi.fn(),
     flush: vi.fn(async () => {}),
     flushSync: overrides.flushSync ?? vi.fn(),
     incrementCommandCount: vi.fn(),

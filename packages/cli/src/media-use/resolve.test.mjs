@@ -656,6 +656,69 @@ test("music whose first sound fails to download uses the next sound the search f
   cleanup();
 });
 
+function checkLockedPartial(ids) {
+  setup();
+  try {
+    const sounds = ids.map((id) => ({
+      id,
+      audio_url: `https://cdn.heygen.test/${id}.mp3`,
+      description: "calm piano",
+      score: 0.8,
+    }));
+    const partial = join(tmp, ".media/audio/bgm/bgm_001.mp3");
+    const lock = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const partial = ${JSON.stringify(partial)};
+const { openSync, writeFileSync, rmSync } = fs;
+let destination;
+fs.openSync = (path, ...args) => {
+  const fd = openSync(path, ...args);
+  if (path === partial) destination = fd;
+  return fd;
+};
+fs.writeFileSync = (path, data, options) => {
+  if (path !== partial && path !== destination) return writeFileSync(path, data, options);
+  writeFileSync(path, data.subarray(0, 4), options);
+  throw new Error("short write");
+};
+fs.rmSync = (path, options) => {
+  if (path === partial) throw Object.assign(new Error("partial file busy"), { code: "EBUSY" });
+  return rmSync(path, options);
+};
+syncBuiltinESMExports();`;
+    const result = spawnResolve(
+      ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+      {
+        env: signedInEnv(tmp),
+        nodeArgs: [
+          `--import=data:text/javascript,${encodeURIComponent(lock)}`,
+          ...heygenSoundsImport(sounds, join(tmp, "sounds.log")),
+        ],
+      },
+    );
+    assert.equal(readFileSync(partial, "utf8"), "ID3 ");
+    assert.equal(result.status, 1, result.stdout);
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.ok, false);
+    assert.match(response.error, /short write/);
+    assert.match(response.error, /partial file busy/);
+    assert.ok(response.error.includes(".media/audio/bgm/bgm_001.mp3"));
+    assert.deepEqual(readdirSync(dirname(partial)), ["bgm_001.mp3"]);
+    assert.doesNotMatch(result.stderr, /trying the next match/);
+    assert.deepEqual(readManifest(tmp), []);
+  } finally {
+    cleanup();
+  }
+}
+
+test("music stops before the next match when a partial file cannot be removed", () => {
+  checkLockedPartial(["first", "next"]);
+});
+
+test("music reports both failures and the partial path on the last match", () => {
+  checkLockedPartial(["first"]);
+});
+
 test("music whose sign-in HeyGen refuses, with no heygen CLI, says to sign in again", () => {
   setup();
   const result = spawnResolve(
@@ -1866,6 +1929,32 @@ test("lut --params builds, validates, and freezes a cube", () => {
   cleanup();
 });
 
+test("a custom LUT leaves another file created during validation intact", () => {
+  setup();
+  try {
+    const target = join(tmp, ".media/luts/lut_001.cube");
+    const collision = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const target = ${JSON.stringify(target)};
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...args) => {
+  if (String(path).startsWith(target + ".hf")) fs.writeFileSync(target, "other", { flag: "wx" });
+  return read(path, ...args);
+};
+syncBuiltinESMExports();`;
+    const result = spawnResolve(
+      ["-t", "lut", "--params", JSON.stringify({ contrast: 0.2 }), "-p", tmp, "--json"],
+      { nodeArgs: [`--import=data:text/javascript,${encodeURIComponent(collision)}`] },
+    );
+    assert.equal(readFileSync(target, "utf8").slice(0, 12), "other");
+    assert.equal(result.status, 1);
+    assert.match(JSON.parse(result.stdout).error, /EEXIST/);
+    assert.deepEqual(readdirSync(dirname(target)), ["lut_001.cube"]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("grade --params returns a grading block with a frozen valid cube", () => {
   setup();
   const out = runResolve([
@@ -2174,9 +2263,8 @@ globalThis.fetch = async (url, init) => {
   cleanup();
 });
 
-test("a local generator's private output folder is gone once the file is in the project", () => {
-  setup();
-  const privateTmp = join(tmp, "tmp");
+function resolveLocalVoice() {
+  const privateTmp = join(tmp, "private files");
   mkdirSync(privateTmp);
   // A stand-in for `hyperframes tts`: write a few bytes to the --output path it is given.
   const entry = join(tmp, "fake-cli.mjs");
@@ -2184,7 +2272,8 @@ test("a local generator's private output folder is gone once the file is in the 
     entry,
     'import { writeFileSync } from "node:fs";\n' +
       'const at = process.argv.indexOf("--output");\n' +
-      'writeFileSync(process.argv[at + 1], "RIFF-voice");\n',
+      'writeFileSync(process.argv[at + 1], "RIFF-voice");\n' +
+      'writeFileSync(process.env.HOME + "/generated-path", process.argv[at + 1]);\n',
   );
   const result = spawnResolve(
     [
@@ -2208,6 +2297,12 @@ test("a local generator's private output folder is gone once the file is in the 
       },
     },
   );
+  return { result, privateTmp };
+}
+
+test("a local generator's private output folder is gone once the file is in the project", () => {
+  setup();
+  const { result, privateTmp } = resolveLocalVoice();
   assert.equal(result.status, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   assert.equal(readFileSync(join(tmp, parsed.path), "utf8"), "RIFF-voice");
@@ -2215,6 +2310,22 @@ test("a local generator's private output folder is gone once the file is in the 
     readdirSync(privateTmp).filter((name) => name.startsWith("media-use-")),
     [],
   );
+  cleanup();
+});
+
+test("a refused reservation leaves the finished voice at the path in the JSON error", () => {
+  setup();
+  mkdirSync(join(tmp, ".media", ".lock"), { recursive: true });
+  const { result } = resolveLocalVoice();
+  assert.equal(result.status, 1);
+  const { ok, error } = JSON.parse(result.stdout);
+  assert.equal(ok, false);
+  assert.match(error, /is not a lock file/);
+  const out = readFileSync(join(tmp, "generated-path"), "utf8");
+  assert.equal(readFileSync(out, "utf8"), "RIFF-voice");
+  assert.deepEqual(readdirSync(dirname(out)), ["output.wav"]);
+  assert.ok(error.includes(out), error);
+  assert.deepEqual(readManifest(tmp), []);
   cleanup();
 });
 
@@ -2248,6 +2359,24 @@ function fakeGenerateCli(answer, exitCode = 0, { printed } = {}) {
   );
   return { entry, log };
 }
+
+test("a blocked record change leaves the generated voice at the path printed on stderr", () => {
+  setup();
+  mkdirSync(join(tmp, ".media", ".lock"), { recursive: true });
+  const { entry, log } = fakeGenerateCli({ ok: true, type: "voice" });
+  const result = spawnResolve(
+    ["--type", "voice", "--intent", "Hello there", "--provider", "heygen", "--project", tmp],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /is not a lock file/);
+  const { args } = JSON.parse(readFileSync(log, "utf8"));
+  const out = args.find((arg) => arg.startsWith("--out=")).slice(6);
+  assert.equal(readFileSync(out, "utf8"), "ID3 heygen bytes");
+  assert.ok(result.stderr.includes(out), result.stderr);
+  assert.equal(readManifest(tmp).length, 1);
+  cleanup();
+});
 
 test("a HeyGen voice in resolve is made by the CLI's media-use generate, run in the project", () => {
   setup();

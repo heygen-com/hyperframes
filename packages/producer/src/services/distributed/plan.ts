@@ -5,7 +5,7 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { audioFailureDiagnostics, type CaptureSession } from "@hyperframes/engine";
+import { audioFailureDiagnostics, shownFile, type CaptureSession } from "@hyperframes/engine";
 /**
  * Activity A of the distributed render pipeline.
  *
@@ -70,7 +70,7 @@ import {
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
-import { refusesOutsideLink } from "../../utils/paths.js";
+import { refusesOutsideLink, withProjectFile } from "../../utils/paths.js";
 import { LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import {
   applyRenderWarningPolicy,
@@ -1334,7 +1334,8 @@ async function compilePlanComposition(
   const entryFile = config.entryFile ?? "index.html";
   const htmlPath = join(projectDir, entryFile);
   if (!existsSync(htmlPath)) {
-    throw new Error(`[plan] entry file not found: ${htmlPath}`);
+    const missing = new Error(`[plan] entry file not found: ${shownFile(htmlPath)}`);
+    throw withProjectFile(missing, projectDir, htmlPath);
   }
 
   const workDir = join(planDir, ".plan-work");
@@ -1652,6 +1653,8 @@ async function extractPlanVideos(c: PlanComposition, deferRangeExtraction: boole
     urlByAbsentLocalPath: c.urlByAbsentLocalPath,
   });
   if (extractResult.failureToEnforce) throw extractResult.failureToEnforce;
+  for (const { code, message } of c.job.warnings)
+    if (code === "hdr_colour_label_guessed") c.log.warn(`[plan] ${message}`);
   if (extractResult.extractionResult) {
     // A chunk cannot fall back to decoding a source the planner held: a missing frame set
     // renders as a silent blank video, so every declared source must extract.

@@ -1,6 +1,7 @@
 // Shared scaffolding for the lightweight composition servers used by `play` and
 // `present`: locating the built runtime/player/slideshow bundles, serving
 // composition asset files, and binding to a free port.
+import { serverEndsWithStderr } from "./stepLines.js";
 import { responseBody } from "@hyperframes/core/failed-response";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
@@ -313,6 +314,7 @@ export async function listenOnFreePort(server: PortBindable, startPort: number):
         server.once("listening", onOk);
         server.listen(port);
       });
+      serverEndsWithStderr();
       return port;
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") continue;

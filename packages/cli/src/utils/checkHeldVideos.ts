@@ -1,9 +1,10 @@
 import { relative } from "node:path";
+import { isHeavyForPreview } from "@hyperframes/core";
 import type { Page } from "puppeteer-core";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
   decideMediaProxyEligibility,
-  scanProjectMediaCodecMap,
+  scanProjectMedia,
   shouldPrewarmProxy,
   type AssetCodecFacts,
 } from "@hyperframes/studio-server/media-codec-map";
@@ -14,13 +15,16 @@ import {
   projectLocalFile,
   type HeldVideoProbe,
 } from "../commands/snapshotHeldVideos.js";
+import { findStageProxyBox } from "./compositionViewport.js";
 
-/** Videos Chrome cannot play, drawn from FFmpeg into check's screenshots, so check waits for no browser copy. */
+/** Local videos drawn by FFmpeg while check takes a picture. */
 export interface HeldVideos {
+  planPictures?(times: readonly number[]): void;
   beforeNavigate(page: Page): Promise<void>;
   onLoaded(page: Page): Promise<void>;
   /** Takes `shot` with the frames of `time` on the page, then puts the page back as the audits know it. */
   shoot<T>(page: Page, time: number, shot: () => Promise<T>): Promise<T>;
+  missedAt(time: number): boolean;
   /** The first frame of each file that could not be drawn, and why. */
   unread(): { time: number; message: string }[];
   /** Drops what Chrome only says because a video is held, such as a texture upload that finds no frame. */
@@ -32,6 +36,7 @@ export const NO_HELD_VIDEOS: HeldVideos = {
   beforeNavigate: async () => {},
   onLoaded: async () => {},
   shoot: (_page, _time, shot) => shot(),
+  missedAt: () => false,
   unread: () => [],
   withoutEchoes: (drafts) => drafts,
 };
@@ -83,18 +88,33 @@ function removeDrawnFrames(): void {
   }
 }
 
-/** Holds every video Chrome cannot play, or undefined when there is none, or one that needs a browser copy. */
-export async function holdUnplayableVideos(
+/** Draw unplayable videos and groups of heavy videos that would seek together in Chrome. */
+export async function holdCheckVideos(
   projectDir: string,
   html: string,
   durationOf: (page: Page) => Promise<number>,
   onFrame?: () => void,
 ): Promise<HeldVideos | undefined> {
-  const codecMap = await scanProjectMediaCodecMap(projectDir, [{ html }]).catch(() => ({}));
-  const unplayable = Object.entries(codecMap).filter(([, facts]) => needsDrawing(facts));
-  // ponytail: an audit reads a see-through video's own pixels, so one sends the whole film to browser copies.
-  if (unplayable.length === 0 || unplayable.some(([, facts]) => facts.hasAlpha)) return undefined;
+  const scan = await scanProjectMedia(projectDir, [{ html }]).catch(() => undefined);
+  if (!scan) return undefined;
+  const unplayable = Object.entries(scan.codecMap).filter(([, facts]) => needsDrawing(facts));
+  if (unplayable.some(([, facts]) => facts.hasAlpha)) return undefined;
   const files = new Set(unplayable.map(([path]) => projectLocalFile(projectDir, path) ?? path));
+  const box = findStageProxyBox(html);
+  if (box) {
+    const heavy = new Set(
+      Object.entries(scan.sourceFacts).flatMap(([path, facts]) => {
+        const file = projectLocalFile(projectDir, path);
+        return file && !facts.hasAlpha && isHeavyForPreview(facts, box) ? [file] : [];
+      }),
+    );
+    const clips = localVideos(html).flatMap(({ src }) => {
+      const file = projectLocalFile(projectDir, src);
+      return file && heavy.has(file) ? [file] : [];
+    });
+    if (clips.length > 1) for (const file of clips) files.add(file);
+  }
+  if (!files.size) return undefined;
   const ids = drawableIds(projectDir, html, files);
   if (!ids || !findFFmpeg() || !findFFprobe()) return undefined;
 
@@ -106,7 +126,9 @@ export async function holdUnplayableVideos(
   const videos = localVideos(html).filter(({ id }) => drawn.has(id));
   const hints = await heldVideoHints(projectDir, videos, probes);
   const sizes = Object.fromEntries(hints.map(({ id, width, height }) => [id, { width, height }]));
+  const missed = new Set<number>();
   const unread = new Map<string, { time: number; message: string }>();
+  let pictures: readonly number[] = [];
   let source: ReturnType<typeof createVideoFrameSource> | undefined;
   const sourceFor = async (page: Page) =>
     createVideoFrameSource({
@@ -119,12 +141,16 @@ export async function holdUnplayableVideos(
       warnings: [],
       onFrame,
       onUnread: (path, time, why) => {
+        missed.add(time);
         const file = relative(projectDir, path);
         const message = `A frame of ${file} could not be read, so check did not see that video there: ${why.replaceAll(path, file)}`;
         if (!unread.has(path)) unread.set(path, { time, message });
       },
     });
   return {
+    planPictures(times) {
+      pictures = times;
+    },
     async beforeNavigate(page) {
       await page.evaluateOnNewDocument(holdRenderFrameVideos, ids, MEDIA_RENDER_ID_ATTR);
       await page.evaluateOnNewDocument((held) => {
@@ -140,13 +166,15 @@ export async function holdUnplayableVideos(
       const frames = await source;
       await page.evaluate(rememberVideoStyles, ids);
       try {
-        await frames.paint(page, time, [time]);
+        missed.delete(time);
+        await frames.paint(page, time, pictures.includes(time) ? pictures : [time]);
         return await shot();
       } finally {
         // expected: a page that died mid-shot cannot be put back, and the shot's own error says why
         await page.evaluate(removeDrawnFrames).catch(() => undefined);
       }
     },
+    missedAt: (time) => missed.has(time),
     unread: () => [...unread.values()],
     withoutEchoes: (drafts) => drafts.filter(({ message }) => !/Image2D: no video$/.test(message)),
   };

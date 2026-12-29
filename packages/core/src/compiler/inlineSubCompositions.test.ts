@@ -40,6 +40,59 @@ function makeHostDocument(compId: string) {
   return document;
 }
 
+it("renders the scene when a helper uses the host template name", () => {
+  const document = makeHostDocument("card");
+  const host = document.querySelector("[data-composition-src]")!;
+  inlineSubCompositions(document, [host], {
+    resolveHtml: () =>
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">Scene</div></template>',
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(host.textContent).toBe("Scene");
+});
+
+it("mounts the matching scene even when another template uses the host name", () => {
+  const document = makeHostDocument("credits");
+  const host = document.querySelector("[data-composition-src]")!;
+  inlineSubCompositions(document, [host], {
+    resolveHtml:
+      () => `<template id="credits-template"><div data-composition-id="intro">Intro</div></template>
+      <template id="outro"><div data-composition-id="credits">Credits</div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(host.textContent).toBe("Credits");
+});
+
+it("refuses competing scene roots without substituting the first template", () => {
+  const document = makeHostDocument("credits");
+  const host = document.querySelector("[data-composition-src]")!;
+  const missing: string[] = [];
+  inlineSubCompositions(document, [host], {
+    resolveHtml: () => `<template><div data-composition-id="credits">One</div></template>
+      <template><div data-composition-id="credits">Two</div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+    onMissingComposition: (_, detail) => missing.push(detail ?? ""),
+  });
+  expect(missing).toEqual([expect.stringContaining("rooted at credits")]);
+  expect(host.textContent).not.toContain("One");
+});
+
+it("renders the named scene for each host sharing a template file", () => {
+  const document = makeHostDocument("intro");
+  const intro = document.querySelector("[data-composition-src]")!;
+  const credits = intro.cloneNode(true) as Element;
+  credits.setAttribute("data-composition-id", "credits");
+  intro.after(credits);
+  inlineSubCompositions(document, [intro, credits], {
+    resolveHtml:
+      () => `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><div data-composition-id="credits"><b>Credits</b></div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(intro.textContent).toBe("Intro");
+  expect(credits.textContent).toBe("Credits");
+});
+
 describe("inlineSubCompositions – #ID selector scoping divergence", () => {
   it.each([
     { label: "empty", html: "" },
@@ -773,7 +826,7 @@ describe("inlineSubCompositions – sub-composition asset paths", () => {
     "design/shared/theme.css",
   ];
 
-  function inlineFrame() {
+  function inlineFrame(scene = SUB_COMP) {
     const { document } = parseHTML(`<!DOCTYPE html>
 <html><body>
   <div data-composition-id="main">
@@ -783,13 +836,21 @@ describe("inlineSubCompositions – sub-composition asset paths", () => {
 </body></html>`);
     const host = document.querySelector("[data-composition-src]")!;
     const result = inlineSubCompositions(document, [host], {
-      resolveHtml: () => SUB_COMP,
+      resolveHtml: () => scene,
       parseHtml: (html) => parseHTML(html).document,
       rewriteInlineStyles: true,
       assetExists: (path: string) => PROJECT_FILES.includes(path),
     });
     return { document, result };
   }
+
+  it("keeps a scene's emoji and escaped path in both styles after the move", () => {
+    const name = String.raw`../he\9 ro😀\ 1.png\20`;
+    const { document, result } = inlineFrame(SUB_COMP.replaceAll("frame.png", () => name));
+    const path = "design/hero%F0%9F%98%80%201.png";
+    expect(result.styles.map((style) => style.css).join("\n")).toContain(path);
+    expect(document.querySelector("[style]")?.getAttribute("style")).toContain(path);
+  });
 
   it("rewrites hoisted <link> hrefs against the sub-composition dir", () => {
     const { result } = inlineFrame();

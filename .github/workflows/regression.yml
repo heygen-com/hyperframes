@@ -7,6 +7,9 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
 
 # Graphite can update a branch and its PR base separately for the same head
@@ -153,8 +156,40 @@ jobs:
           archive: false
           retention-days: 1
 
+  prepare-fixtures:
+    name: Prepare regression fixtures
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      # Retried shards reuse the attempt that actually uploaded the fixtures.
+      attempt: ${{ github.run_attempt }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Checkout (with LFS)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+
+      - name: Pack regression fixtures
+        id: pack
+        run: |
+          tar -cf "$RUNNER_TEMP/regression-fixtures.tar" packages/producer/tests
+          digest=$(sha256sum "$RUNNER_TEMP/regression-fixtures.tar")
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload regression fixtures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regression-fixtures-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/regression-fixtures.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   regression-shards:
-    needs: [changes, preflight, build-image]
+    needs: [changes, preflight, build-image, prepare-fixtures]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -168,10 +203,20 @@ jobs:
       # To change shard count, set "shardCount" there.
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
-      - name: Checkout (with LFS)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download regression fixtures
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          lfs: true
+          name: regression-fixtures-${{ needs.prepare-fixtures.outputs.attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Verify and extract regression fixtures
+        env:
+          FIXTURES_SHA256: ${{ needs.prepare-fixtures.outputs.sha256 }}
+        run: |
+          : "${FIXTURES_SHA256:?missing fixture digest}"
+          archive="$RUNNER_TEMP/regression-fixtures.tar"
+          printf '%s  %s\n' "$FIXTURES_SHA256" "$archive" | sha256sum --check --strict
+          tar -xf "$archive"
 
       - name: Validate LFS files
         run: |

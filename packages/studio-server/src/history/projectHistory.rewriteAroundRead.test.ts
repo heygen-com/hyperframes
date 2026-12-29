@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   fstatSync,
   ftruncateSync,
@@ -34,8 +35,22 @@ import {
 const drive = vi.hoisted(() => ({
   stepMs: 0,
   as: "plain" as "plain" | "ctimeCopiesMtime" | "probeTimesFrozen" | "probeChangeTimeFrozen",
+  roundNanos(times: BigIntStats) {
+    if (drive.as === "ctimeCopiesMtime") times.ctimeNs = times.mtimeNs;
+    if (drive.stepMs) {
+      const step = BigInt(drive.stepMs) * 1_000_000n;
+      times.mtimeNs -= times.mtimeNs % step;
+      times.ctimeNs -= times.ctimeNs % step;
+    }
+    times.mtimeMs = times.mtimeNs / 1_000_000n;
+    times.ctimeMs = times.ctimeNs / 1_000_000n;
+  },
   coarse<T>(stats: T, path: string): T {
     if (!stats || typeof stats !== "object") return stats;
+    if ("mtimeNs" in stats) {
+      drive.roundNanos(stats as BigIntStats);
+      return stats;
+    }
     const times = stats as { mtimeMs: number; ctimeMs: number };
     if (drive.as === "ctimeCopiesMtime") times.ctimeMs = times.mtimeMs;
     if (path.endsWith("history-clock-probe")) {
@@ -286,13 +301,12 @@ describe.each([
         : "is not made",
     async () => {
       const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+      await vi.waitFor(() => expect(first.history.releaseBlocker()).toBeNull(), { timeout: 5_000 });
       const video = join(first.projectDir, "take.mp4");
       writeFileSync(video, Buffer.alloc(SIZE, 4));
       await untilDriveIsPast(first.projectDir, "take.mp4");
-      await vi.waitFor(async () => {
-        await first.history.checkpoint();
-        expect(named(first.history, "take.mp4")).toBe(onDisk(video));
-      });
+      await first.history.checkpoint();
+      expect(named(first.history, "take.mp4")).toBe(onDisk(video));
       const handedOn = readOf(first.historyRoot, "take.mp4");
       if (mustBeMade) expect(handedOn).toBeDefined();
       if (as === "plain" && handedOn) expect(handedOn).toBe(statOf(statSync(video)));

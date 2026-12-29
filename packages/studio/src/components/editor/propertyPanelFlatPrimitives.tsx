@@ -268,6 +268,18 @@ function sliderKeyTarget(
   return Math.max(min, Math.min(max, current + delta));
 }
 
+function releasedSliderValue(
+  stepped: number,
+  updated: number | null,
+  min: number,
+  max: number,
+): number {
+  if (updated === null) return stepped;
+  // Hue wraps over the full range. Presets can fall between ticks.
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(min), Math.abs(max));
+  return Math.abs(stepped - updated) > tolerance ? updated : stepped;
+}
+
 export function FlatSlider({
   label,
   value,
@@ -292,18 +304,14 @@ export function FlatSlider({
   disabled?: boolean;
   centerTick?: boolean;
   onReset?: () => void;
-  onCommit: (nextValue: number) => void;
+  /** A synchronous false refuses the draft and restores the current value. */
+  onCommit: (nextValue: number) => boolean | void | Promise<void>;
   /** Typed readout: return false to refuse the text, keep the field open, and mark it invalid. */
   onCommitText?: (text: string) => boolean | void;
 }) {
   const track = useTrackDesignInput();
-  // `draft` gives the knob instant, drag-local visual feedback. `onCommit` is
-  // throttled (not debounced) to at most once per 40ms: a real drag fires
-  // pointermove faster than that, and a pure debounce (reset the timer on
-  // every move) never commits until the pointer pauses or lifts — which kills
-  // live preview updates during a continuous drag. Throttling still fires on
-  // the leading edge and on a trailing timer, so the preview keeps updating
-  // while dragging, with an immediate flush on release for the final value.
+  // Keep the knob instant. A leading commit plus a trailing timer keeps preview
+  // updates flowing during a drag, then release flushes the final value.
   const [draft, setDraft] = useState(value);
   const delayedCommit = useDelayedStudioEdit("commit");
   const lastCommitAtRef = useRef(0);
@@ -313,12 +321,10 @@ export function FlatSlider({
   // up to 40ms stale (throttled commit), and syncing it mid-drag snaps the
   // knob backwards under the user's pointer.
   const draggingRef = useRef(false);
-  // Tracks the last value actually sent to onCommit — separate from `value`
-  // (the committed prop) because in a single pointerdown+pointerup click the
-  // leading-edge commit fires before the parent has re-rendered with the new
-  // prop, so the release flush must dedupe against what we just sent, not
-  // against the stale prop, or the same value commits twice.
+  // A quick click can finish before the parent renders. Deduplicate against
+  // the last value sent and remember any parent update for release.
   const lastCommittedRef = useRef(value);
+  const parentUpdateRef = useRef<number | null>(null);
   // Always the current render's onCommit — read inside the throttle timer
   // instead of closing over the callback at schedule time. A caller whose
   // onCommit spreads other current state (e.g. Grade's "...grading, details:
@@ -352,7 +358,10 @@ export function FlatSlider({
   const activePointerIdRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (draggingRef.current) return;
+    if (draggingRef.current) {
+      parentUpdateRef.current = value;
+      return;
+    }
     setDraft(value);
     lastCommittedRef.current = value;
   }, [value]);
@@ -370,8 +379,14 @@ export function FlatSlider({
     lastCommitAtRef.current = Date.now();
     return delayedCommit.commit(() => {
       if (nextDraft === lastCommittedRef.current) return undefined;
+      parentUpdateRef.current = null;
       lastCommittedRef.current = nextDraft;
-      return onCommitRef.current(nextDraft);
+      const result = onCommitRef.current(nextDraft);
+      if (result === false) {
+        lastCommittedRef.current = latestValueRef.current;
+        setDraft(latestValueRef.current);
+      }
+      return result;
     });
   };
   const scheduleCommit = (nextDraft: number) => {
@@ -422,6 +437,7 @@ export function FlatSlider({
         onPointerDown={(e) => {
           if (disabled) return;
           draggingRef.current = true;
+          parentUpdateRef.current = null;
           dragStartValueRef.current = latestValueRef.current;
           activePointerIdRef.current = e.pointerId;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -448,8 +464,10 @@ export function FlatSlider({
           // (e.g. a very fast click), the onPointerUp handler can still be
           // bound to the pre-drag render, making `draft` stale.
           const stepped = stepFromClientX(e.clientX, e.currentTarget.getBoundingClientRect());
-          setDraft(stepped);
-          commitDraft(stepped);
+          if (commitDraft(stepped) === false) return;
+          const released = releasedSliderValue(stepped, parentUpdateRef.current, min, max);
+          lastCommittedRef.current = released;
+          setDraft(released);
           if (stepped !== dragStartValueRef.current) track("slider", label);
         }}
         onPointerCancel={(e) => {
@@ -492,7 +510,7 @@ export function FlatSlider({
           if (next === null) return;
           e.preventDefault();
           setDraft(next);
-          commitDraft(next);
+          if (commitDraft(next) === false) return;
           if (next !== draft) track("slider", label);
         }}
         onContextMenu={(e) => {
@@ -504,27 +522,10 @@ export function FlatSlider({
           cancelDrag(e.currentTarget);
         }}
       >
-        <div className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-panel-hover">
-          {centerTick && (
-            <div
-              data-flat-slider-center-tick="true"
-              className="absolute left-1/2 -top-px h-1 w-px -translate-x-1/2 bg-panel-text-5"
-            />
-          )}
-          {tier === "explicitCustom" && (
-            <div
-              data-flat-slider-fill="true"
-              className="absolute inset-y-0 left-0 rounded-full bg-panel-text-5"
-              style={{ width: `${clampedPct}%` }}
-            />
-          )}
-        </div>
-        <div
-          data-flat-slider-knob="true"
-          className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-            tier === "explicitCustom" ? "h-2 w-2 bg-text-0" : "h-[7px] w-[7px] bg-panel-text-4"
-          }`}
-          style={{ left: `${clampedPct}%` }}
+        <FlatSliderMarks
+          centerTick={centerTick}
+          custom={tier === "explicitCustom"}
+          clampedPct={clampedPct}
         />
       </div>
       <FlatSliderReadout
@@ -555,6 +556,43 @@ export function FlatSlider({
         </span>
       )}
     </div>
+  );
+}
+
+function FlatSliderMarks({
+  centerTick,
+  custom,
+  clampedPct,
+}: {
+  centerTick?: boolean;
+  custom: boolean;
+  clampedPct: number;
+}) {
+  return (
+    <>
+      <div className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-panel-hover">
+        {centerTick && (
+          <div
+            data-flat-slider-center-tick="true"
+            className="absolute left-1/2 -top-px h-1 w-px -translate-x-1/2 bg-panel-text-5"
+          />
+        )}
+        {custom && (
+          <div
+            data-flat-slider-fill="true"
+            className="absolute inset-y-0 left-0 rounded-full bg-panel-text-5"
+            style={{ width: `${clampedPct}%` }}
+          />
+        )}
+      </div>
+      <div
+        data-flat-slider-knob="true"
+        className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+          custom ? "h-2 w-2 bg-text-0" : "h-[7px] w-[7px] bg-panel-text-4"
+        }`}
+        style={{ left: `${clampedPct}%` }}
+      />
+    </>
   );
 }
 

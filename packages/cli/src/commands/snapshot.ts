@@ -9,6 +9,7 @@ import {
   holdRenderFrameVideos,
   isHdrColorSpace,
   sdrCanvasColourFilters,
+  videoExtractionSourceLabel,
 } from "@hyperframes/engine";
 import { ffmpegCwd, fromEmptyFolder, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { projectFolder } from "../utils/projectRecords.js";
@@ -68,6 +69,7 @@ import {
   openSettledCompositionPage,
   parseZoomTarget,
   prelaunchCompositionBrowser,
+  type CaptureGpuDecision,
   type PrelaunchedBrowser,
   resolveCropRegion,
   runFfmpegOnce,
@@ -94,6 +96,8 @@ import {
   parseFpsWithDefault,
   MEDIA_RENDER_ID_ATTR,
   parseFirstFrameColour,
+  constantLuminanceNotice,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   readElementRateSpec,
   sourceTimeAt,
@@ -478,6 +482,7 @@ export function privateMediaDir(parent: string): string {
 }
 
 let remoteVideoDir: string | undefined;
+const nameOfRemoteCopy = new Map<string, string>();
 
 /** A local copy of a remote clip, or null: FFmpeg never gets the URL, since it would follow redirects unchecked. */
 export async function remoteVideoInput(
@@ -491,7 +496,9 @@ export async function remoteVideoInput(
   }
   try {
     remoteVideoDir ??= privateMediaDir(tmpdir());
-    return await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
+    const copy = await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
+    nameOfRemoteCopy.set(copy, videoExtractionSourceLabel(url, ""));
+    return copy;
   } catch {
     return null;
   }
@@ -705,19 +712,24 @@ function warnNoHdrFiltersOnce(): void {
 type VideoMetadata = Awaited<ReturnType<typeof extractMediaMetadata>>;
 
 /** The source's colour metadata and, for HDR footage, the SDR export's tone map, so a still matches the render. */
-async function videoColour(ffmpegPath: string, videoPath: string) {
+async function videoColour(ffmpegPath: string, videoPath: string, warnings: string[]) {
   const metadata: VideoMetadata | null = findFFprobe()
     ? await extractMediaMetadata(videoPath)
     : null;
   if (!metadata) warnColourUnknownOnce();
-  const toneMap =
-    metadata && isHdrColorSpace(metadata.colorSpace)
-      ? hdrToSdrToneMapFilter(
-          metadata.colorSpace ?? {},
-          await frameColour(ffmpegPath, videoPath, metadata.videoCodec),
-        )
-      : null;
-  return { metadata, toneMap };
+  if (!metadata || !isHdrColorSpace(metadata.colorSpace)) return { metadata, toneMap: null };
+  const probed = metadata.colorSpace ?? {};
+  const first = await frameColour(ffmpegPath, videoPath, metadata.videoCodec);
+  if (readsConstantLuminanceAsMislabelled(probed, first))
+    warnOddColourLabelOnce(videoPath, warnings);
+  return { metadata, toneMap: hdrToSdrToneMapFilter(probed, first) };
+}
+
+function warnOddColourLabelOnce(videoPath: string, warnings: string[]): void {
+  const message = constantLuminanceNotice(nameOfRemoteCopy.get(videoPath) ?? videoPath);
+  if (warnings.includes(message)) return;
+  warnings.push(message);
+  console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
 }
 
 async function frameColour(
@@ -766,6 +778,7 @@ export async function extractVideoFrameToBuffer(
   useVp9AlphaDecoder = false,
   holdLastFrame = false,
   displayedPixels = 0,
+  warnings: string[] = [],
 ): Promise<Buffer | null> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frame-"));
   const outPath = join(tmp, "frame.png");
@@ -777,7 +790,7 @@ export async function extractVideoFrameToBuffer(
       holdLastFrame,
     );
     if (seek === null) return null;
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const frameArgs = (toneMapFilter: string | null): string[] => {
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
@@ -831,11 +844,12 @@ export async function decodeFramesInOnePass(
   videoPath: string,
   frames: PlannedFrame[],
   useVp9AlphaDecoder = false,
+  warnings: string[] = [],
 ): Promise<Buffer[]> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frames-"));
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const seeks = frames.flatMap((frame) => frame.seek ?? []);
     const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
@@ -908,9 +922,12 @@ export async function frameOrWarn(
 
 export function extractVideoFrameOrWarn(
   warnings: string[],
-  ...args: Parameters<typeof extractVideoFrameToBuffer>
+  videoPath: string,
+  timeSeconds: number,
 ): Promise<Buffer | null> {
-  return frameOrWarn(warnings, () => extractVideoFrameToBuffer(...args));
+  return frameOrWarn(warnings, () =>
+    extractVideoFrameToBuffer(videoPath, timeSeconds, false, false, 0, warnings),
+  );
 }
 
 /** Draws each on-screen video's frame from FFmpeg over its <video>; `onlyIds` leaves every other video as it is. */
@@ -1022,6 +1039,7 @@ export async function createVideoFrameSource(opts: {
         path,
         frames,
         /^https?:\/\//i.test(path) ? false : await shouldUseVp9AlphaDecoder(path),
+        warnings,
       ),
   });
   const plannedClips = new Set<string>();
@@ -1128,7 +1146,7 @@ export async function createVideoFrameSource(opts: {
         };
         // Every time this clip will be asked for is planned at its first request, so one pass decodes them.
         const planKey = `${v.id}\0${ffmpegInput}`;
-        if (onlyIds || !plannedClips.has(planKey)) {
+        if ((onlyIds && upcoming.length === 1) || !plannedClips.has(planKey)) {
           plannedClips.add(planKey);
           await frameBank.plan(
             ffmpegInput,
@@ -1148,6 +1166,7 @@ export async function createVideoFrameSource(opts: {
               useVp9AlphaDecoder,
               want.holdLastFrame,
               want.displayedPixels,
+              warnings,
             ),
         );
         warnings.push(...said);
@@ -1307,6 +1326,17 @@ export function computeSnapshotTimes(
   return { times: times.map(round), appendedTail: false };
 }
 
+function unregisteredGsapRoot(): string | null {
+  const root = document.querySelector("[data-composition-id]");
+  const id = root?.getAttribute("data-composition-id");
+  if (!id || root?.hasAttribute("data-no-timeline")) return null;
+  // The runtime can bind a sole timeline under another key or compose registered children.
+  if (Object.values(Reflect.get(window, "__timelines") ?? {}).some(Boolean)) return null;
+  const children: { paused(): boolean; duration(): number }[] =
+    Reflect.get(window, "gsap")?.globalTimeline?.getChildren?.(false, false, true) ?? [];
+  return children.some((timeline) => timeline.paused() && timeline.duration() > 0) ? id : null;
+}
+
 export function compositionFps(html: string): number {
   const root = parseHTML(html).document.querySelector("[data-composition-id]");
   const declared = parseFpsWithDefault(root?.getAttribute("data-fps") ?? undefined);
@@ -1433,11 +1463,14 @@ async function captureSnapshotsFrom(
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
+    const gpuDecision: CaptureGpuDecision = {};
     const openPage = (transitions: "as-render" | "as-preview") =>
       openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
+        probeOnCapturePage: true,
+        gpuDecision,
         prelaunched,
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
@@ -1762,6 +1795,14 @@ async function captureSnapshotsFrom(
           stageMs[b] > stageMs[a] ? b : a,
         ),
       });
+      const missingRoot = await page.evaluate(unregisteredGsapRoot).catch(() => null);
+      if (typeof missingRoot === "string") {
+        const message =
+          "A paused GSAP animation has no registered root timeline. These frames may be blank or frozen. " +
+          `Register the timeline at window.__timelines[${JSON.stringify(missingRoot)}] and run hyperframes check.`;
+        warnings.push(message);
+        console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+      }
       completed = true;
     } finally {
       await chromeBrowser.close();
@@ -1826,15 +1867,34 @@ interface CapturedSnapshots {
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
+  const warn = (message: string) => {
+    warnings.push(message);
+    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+  };
+  const failed: string[] = [];
+  const fonts = new Set<string>();
+  for (const source of images.failed) {
+    const type =
+      /^data:(font\/[^;,]+|application\/(?:(?:x-)?font-[^;,]+|vnd\.ms-fontobject))[;,]/i.exec(
+        source,
+      )?.[1];
+    if (type) fonts.add(type);
+    else failed.push(source);
+  }
+  if (fonts.size) {
+    warn(
+      `An image source at ${time}s contains font data (${[...fonts].join(", ")}). Use @font-face for fonts and check the image or background URL.`,
+    );
+  }
   const groups = [
     [images.pending, `did not finish loading within ${SCREENSHOT_IMAGE_WAIT_MS} ms`],
-    [images.failed, "failed to load"],
+    [failed, "failed to load"],
   ] as const;
   for (const [sources, what] of groups) {
     if (sources.length === 0) continue;
-    const message = `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`;
-    warnings.push(message);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+    warn(
+      `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`,
+    );
   }
 }
 

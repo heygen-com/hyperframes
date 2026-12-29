@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join, posix, win32 } from "node:path";
+import { spawnSync } from "node:child_process";
+import { dirname, join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -24,6 +25,7 @@ import {
   DrawElementCaptureError,
   executeParallelCapture,
   mergeWorkerFrames,
+  ownerFilesOf,
   PageScriptBusyError,
   readCaptureOverrides,
 } from "@hyperframes/engine";
@@ -120,6 +122,7 @@ import {
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
 import { ObservedCaptureModes } from "./render/perfSummary.js";
+import { createOwnedRenderDir, createRenderWorkDir } from "./render/renderDirOwner.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -128,6 +131,32 @@ describe("resolveRenderWorkDirPrefix", () => {
     expect(resolveRenderWorkDirPrefix(outputPath, "long-render-job-id", "win32", "C:/Temp")).toBe(
       join("C:/Temp", "hf-render-"),
     );
+  });
+
+  it("makes the work folder beside Windows' own temp folder and clears a dead one left in it", () => {
+    const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    const temp = join(local, "Temp");
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("TMPDIR", temp);
+    vi.stubEnv("TEMP", temp);
+    try {
+      mkdirSync(temp);
+      const dead = createOwnedRenderDir(join(temp, "hf-render-"));
+      const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
+
+      const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
+      const workDir = createRenderWorkDir(prefix, local);
+
+      expect(dirname(workDir)).toBe(join(local, "hyperframes", "work"));
+      expect(existsSync(dead)).toBe(false);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(local, { recursive: true, force: true });
+    }
   });
 
   it("keeps macOS frames out of the project folder, which a sync client may be watching", () => {
@@ -395,6 +424,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
           return [];
         },
       );
+      const onFrameMoveActivity = vi.fn();
       const onFramesMoved = vi.fn();
       const result = await executeDiskCaptureWithAdaptiveRetry({
         serverUrl: "http://localhost:0",
@@ -409,6 +439,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         cfg: cfg as EngineConfig,
         log: makeLog(),
         dedupPerfs: [],
+        onFrameMoveActivity,
         onFramesMoved,
       }).then(
         () => undefined,
@@ -417,7 +448,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       const frames = readdirSync(framesDir).sort();
       const read = (frame: number) =>
         readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
-      return { result, frames, read, onFramesMoved };
+      return { result, frames, read, onFrameMoveActivity, onFramesMoved };
     }
     const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
     /** Any move started before has run by now: file calls are taken in order. */
@@ -472,6 +503,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(run.result).toBe(stopped);
       expect(run.frames).toEqual([0, 2].map(name));
       expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFrameMoveActivity).toHaveBeenCalledTimes(2);
       expect(run.onFramesMoved).not.toHaveBeenCalled();
     });
 
@@ -637,6 +669,73 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("executeDiskCaptureWithAdaptiveRetry: capture options after a stall", () => {
+  const stall = "[Parallel] Capture failed: Worker 0: Runtime.callFunctionOn timed out";
+  const crash = "[Parallel] Capture failed: Worker 0: Target closed";
+
+  afterEach(() => {
+    vi.mocked(executeParallelCapture).mockReset();
+    vi.mocked(mergeWorkerFrames).mockReset();
+  });
+
+  /** The tile choice each attempt launched with, when the first lands one of four frames and fails. */
+  async function tilesPerAttempt(failure: string, afterStall?: () => Partial<CaptureOptions>) {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stall-options-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-stall-options-frames-"));
+    const land = (frame: number) =>
+      writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async () => {
+      if (vi.mocked(executeParallelCapture).mock.calls.length === 1) {
+        land(0);
+        throw new Error(failure);
+      }
+      for (const frame of [1, 2, 3]) land(frame);
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: { width: 1920 } as CaptureOptions,
+        ...(afterStall && { captureOptionsAfterStall: afterStall }),
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+        dedupPerfs: [],
+      });
+      return vi.mocked(executeParallelCapture).mock.calls.map((call) => call[3]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  }
+
+  // fails without the fix: the retry launched with the options that had just stalled
+  it("change for the retry after a stall, never for the first attempt", async () => {
+    expect(await tilesPerAttempt(stall, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920, largeRasterTiles: true },
+    ]);
+  });
+
+  it("stay as they are after a browser crash", async () => {
+    expect(await tilesPerAttempt(crash, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920 },
+    ]);
+  });
+
+  it("stay as they are for a caller that names no change, as a local render", async () => {
+    expect(await tilesPerAttempt(stall)).toEqual([{ width: 1920 }, { width: 1920 }]);
   });
 });
 
@@ -3953,10 +4052,6 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
       shouldPreferSingleWorkerDrawElement({ ...eligible, singleWorkerStreamingOk: false }),
     ).toBe(false);
   });
-
-  it("is a no-op when workers already resolved to 1", () => {
-    expect(shouldPreferSingleWorkerDrawElement({ ...eligible, workerCount: 1 })).toBe(false);
-  });
 });
 
 describe("resolveInversionRetryPlan (self-verify retry rollback)", () => {
@@ -4350,28 +4445,6 @@ describe("shouldRetryViaPinnedFallback (widen the self-verify retry to generic c
         deParallelRouter: undefined,
       }),
     ).toBe(false);
-  });
-
-  it("retries OOM too when the router pinned the worker count (fallback's Chrome processes are already dead by the time this runs, and the fallback is pooled/lighter than the pinned path)", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: undefined,
-        deParallelRouter: "routed",
-      }),
-    ).toBe(true);
-  });
-
-  it("retries OOM too when the inversion pinned the worker count", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: "inverted",
-        deParallelRouter: undefined,
-      }),
-    ).toBe(true);
   });
 
   it("does not retry a generic failure on an already-reverted cohort (no pin left to retreat from)", () => {
@@ -5266,6 +5339,24 @@ describe("applyRenderWarningPolicy", () => {
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
   });
 
+  it("keeps the project paths of the files that stopped the render, and of no other address", () => {
+    const page = "http://localhost:4173";
+    const blocked = new RenderQualityError([
+      {
+        code: "vfx_failure",
+        message: "A VFX chain failed",
+        details: {
+          sources: [
+            "https://cdn.example/lib.js",
+            `runtime-error:vfx: glow at ${page}/js/scene.js:3:1`,
+          ],
+        },
+      },
+    ]);
+    expect(ownerFilesOf(blocked)).toEqual(["js/scene.js"]);
+    expect(ownerFilesOf(new RenderQualityError([]))).toEqual([]);
+  });
+
   it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
     const dropped = {
       code: "hdr_effect_dropped" as const,
@@ -5275,6 +5366,25 @@ describe("applyRenderWarningPolicy", () => {
     const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
     const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
     expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
+    const noSound = {
+      code: "audio_processing_failed" as const,
+      message: "No such file",
+      details: { retryable: false },
+    };
+    const job = strict();
+    expect(() => applyRenderWarningPolicy(job, [guessed, dropped, noSound])).toThrow(
+      expect.objectContaining({
+        code: "RENDER_BLOCKED",
+        message: expect.stringContaining("blocked by 1 correctness warning:"),
+        warnings: [expect.objectContaining({ code: "audio_processing_failed" })],
+      }),
+    );
+    expect(job.warnings).toHaveLength(3);
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );

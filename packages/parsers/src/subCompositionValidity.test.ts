@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
 import {
   checkSubCompositionUsability,
+  createSubCompositionCheck,
+  selectMountedTemplate,
   collectExternalCompositionReferences,
   findPageCompositionRoot,
   holdsCompositionRoot,
@@ -28,11 +30,145 @@ const VALID_HTML_NO_TEMPLATE = `<!doctype html>
 </body>
 </html>`;
 
+describe("selectMountedTemplate", () => {
+  const host = "credits-template";
+  const entry = (name: string, ...ids: string[]): [string, string[]] => [name, ids];
+  const cases = [
+    { templates: [entry(host, "credits")], selected: 0 },
+    { templates: [entry("one", "intro"), entry("outro", "credits")], selected: 1 },
+    { templates: [entry(host, "intro"), entry("outro", "credits")], selected: 1 },
+    { templates: [entry(host), entry(host, "credits")], selected: 1 },
+    { templates: [entry(host, "intro"), entry(host, "credits")], selected: 1 },
+    { templates: [entry("one", "intro"), entry("two", "other", "credits")], selected: 1 },
+    { templates: [entry("one", "intro"), entry(host)], selected: 1 },
+    { templates: [entry("helper"), entry("outro", "other")], selected: 1 },
+    { templates: [entry(host, "intro")], selected: 0 },
+    { templates: [entry(host, "intro"), entry("two", "other")], selected: null },
+    { templates: [entry(host), entry(host)], selected: null },
+    { templates: [entry(host, "credits", "credits")], selected: null },
+    { templates: [entry("one", "credits"), entry("two", "credits", "intro")], selected: null },
+    { templates: [entry("one", "intro"), entry("two", "other")], selected: null },
+    { templates: [entry("one"), entry("other")], selected: null },
+  ];
+
+  it.each(["captions-template", "captions-comp-template"])(
+    "keeps a single scene mounted under an alias with %s",
+    (name) => {
+      const html = `<template id="${name}"><div data-composition-id="captions"></div></template>`;
+      const templates = parse(html).querySelectorAll("template");
+      expect(selectMountedTemplate(templates, "captions-comp").template).toBe(templates[0]);
+    },
+  );
+
+  it.each(cases)("selects $selected from $templates", ({ templates, selected }) => {
+    const html = templates
+      .map(
+        ([name, roots]) =>
+          `<template id="${name}">${roots.map((id) => `<div data-composition-id="${id}"></div>`).join("")}</template>`,
+      )
+      .join("");
+    const entries = Array.from(parse(html).querySelectorAll("template"));
+    const result = selectMountedTemplate(entries, "credits");
+    if (selected !== null) {
+      expect(result.template).toBe(entries[selected]);
+      return;
+    }
+    expect(result.template).toBeUndefined();
+    expect(result.ambiguity).toContain("credits");
+    for (const [name, roots] of templates) {
+      expect(result.ambiguity).toContain(name);
+      for (const root of roots) expect(result.ambiguity).toContain(root);
+    }
+  });
+});
+
 describe("checkSubCompositionUsability", () => {
   // fails without the fix: an SVG element named template has no content, and the check read it as an HTML one.
   it("reads the HTML template after an SVG element named template", () => {
     const html = `<svg><template></template></svg>${VALID_HTML}`;
     expect(checkSubCompositionUsability(html, parse)).toEqual({ ok: true });
+  });
+
+  it.each(["<i>card</i>", "Card"])("ignores a helper named for the host: %s", (helper) => {
+    const html = `<template id="card-template">${helper}</template><template><div data-composition-id="card">Scene</div></template>`;
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
+  const credits = (id: string) =>
+    `<template id="${id}"><div data-composition-id="credits">Credits</div></template>`;
+  const siblings = (second: string) =>
+    `<template><div data-composition-id="credits">One</div><div data-composition-id="${second}">Two</div></template>`;
+  it.each([
+    [credits("credits-template") + credits("credits-template"), "2 scenes are rooted at credits"],
+    [credits("credits-template") + credits("alternate"), "rooted at credits"],
+    [credits("one") + credits("two"), "rooted at credits"],
+    [credits("one") + siblings("other"), "2 scenes are rooted at credits"],
+    [credits("credits-template") + siblings("credits"), "3 scenes are rooted at credits"],
+    [siblings("other") + siblings("other"), "2 scenes are rooted at credits"],
+    [
+      '<template id="credits-template">Helper</template><template id="credits-template">Another</template>',
+      "named credits-template",
+    ],
+  ])("rejects ambiguous scenes in %s", (scenes, detail) => {
+    const check = createSubCompositionCheck(VALID_HTML + scenes, parse);
+    expect(check("intro")).toEqual({ ok: true });
+    expect(check("credits")).toEqual({
+      ok: false,
+      reason: "ambiguous",
+      detail: expect.stringContaining(detail),
+    });
+  });
+
+  it("does not count a nested instance as a second outer scene", () => {
+    const html =
+      '<template><div data-composition-id="credits"><div data-composition-id="credits"></div></div></template>';
+    expect(createSubCompositionCheck(html, parse)("credits")).toEqual({ ok: true });
+  });
+
+  it("reports an empty named slot even when html declares the page id", () => {
+    const html =
+      '<html data-composition-id="page"><body><div data-composition-id="intro">Intro</div><template id="credits-template"></template></body></html>';
+    expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-content");
+  });
+
+  it("keeps an empty named scene authoritative over a valid sibling", () => {
+    const html = VALID_HTML + '<template id="credits-template"> </template>';
+    expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-content");
+  });
+
+  it.each([
+    "<div></div>",
+    '<div class="credits">Credits</div>',
+    "<style>div { color: red }</style>",
+  ])("refuses credits without a root instead of rendering the intro: %s", (body) => {
+    const html = VALID_HTML + `<template id="credits-template">${body}</template>`;
+    expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-composition-root");
+  });
+
+  it("selects only the scene rooted at the host when its name is taken by a helper", () => {
+    const html =
+      VALID_HTML +
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">Scene</div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
+  it("refuses a helper fallback that would mount two top-level scenes", () => {
+    const html =
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">One</div><div data-composition-id="card">Two</div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").reason).toBe("ambiguous");
+  });
+
+  it("allows nested compositions inside the matching scene", () => {
+    const html =
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card"><div data-composition-id="part"></div></div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
+  it("does not substitute an arbitrary scene for a named helper", () => {
+    const html =
+      VALID_HTML +
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="other"></div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(false);
   });
 
   it("accepts a valid <template>-based sub-composition", () => {

@@ -8,6 +8,8 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "child_process";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ffmpegInputIndexes, withPublicOnlyProxy } from "./urlInput.js";
@@ -23,7 +25,7 @@ import {
 
 export interface RunFfmpegOptions {
   signal?: AbortSignal;
-  /** Stop after this long without a higher frame count or output time (counted from spawn until one). */
+  /** Stop after this long without a higher frame count, output time or write to the output file (counted from spawn until one). */
   timeout?: number;
   onStderr?: (line: string) => void;
 }
@@ -181,6 +183,14 @@ function spawnFfmpeg(args: string[], env?: NodeJS.ProcessEnv): ChildProcess {
   return ffmpeg;
 }
 
+/** Moving an MP4's index to the front rewrites the file at an unchanged size and prints no stats. */
+async function outputWrittenAtMs(args: string[]): Promise<number | undefined> {
+  const output = args.at(-1);
+  if (output === undefined) return undefined;
+  const written = await stat(resolve(ffmpegCwd() ?? "", output)).catch(() => undefined);
+  return written?.mtimeMs;
+}
+
 function succeeded(outcome: ManagedChildProcessOutcome): boolean {
   return outcome.reason === "exit" && outcome.exitCode === 0;
 }
@@ -285,6 +295,7 @@ async function runFfmpegOnce(
     managed = new ManagedChildProcess(spawnFfmpeg(routed?.args ?? args, routed?.env), {
       signal: opts?.signal,
       inactivityTimeoutMs: opts?.timeout ?? DEFAULT_TIMEOUT,
+      lastOutputWriteAtMs: () => outputWrittenAtMs(args),
       onStderr: (chunk) => {
         readStats(chunk);
         noteRefusal?.(chunk);

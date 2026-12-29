@@ -28,6 +28,7 @@ export type NudgeTarget = {
 export function selectionIdentityKey(selection: DomEditSelection | null): string {
   if (!selection) return "";
   return [
+    selection.sourceFile ?? "",
     selection.id ?? "",
     selection.hfId ?? "",
     selection.selector ?? "",
@@ -49,22 +50,20 @@ const FALLBACK_NUDGE_RECT: OverlayRect = {
   editScaleY: 1,
 };
 
-function groupTargetsFromSelections(selections: DomEditSelection[]): NudgeTarget[] {
-  const seen = new Set<string>();
-  return selections.flatMap((selection) => {
-    const key = selectionCacheKey(selection);
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [{ key, selection, element: selection.element, rect: FALLBACK_NUDGE_RECT }];
-  });
-}
-
 export function resolveGroupNudgeTargets(
   groupItems: GroupOverlayItem[],
   groupSelections: DomEditSelection[],
 ): NudgeTarget[] | null {
-  const items: NudgeTarget[] =
-    groupItems.length > 1 ? groupItems : groupTargetsFromSelections(groupSelections);
+  const measured = new Map(groupItems.map((item) => [item.key, item]));
+  const seen = new Set<string>();
+  const items = groupSelections.flatMap((selection) => {
+    const key = selectionCacheKey(selection);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const item = measured.get(key);
+    if (item && item.selection.element === selection.element) return [{ ...item, selection }];
+    return [{ key, selection, element: selection.element, rect: FALLBACK_NUDGE_RECT }];
+  });
   if (items.length < 2 || !canCanvasNudgeTargets(items.map((item) => item.selection))) return null;
   return filterNestedDomEditGroupItems(items);
 }

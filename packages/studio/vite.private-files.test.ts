@@ -43,6 +43,13 @@ describe("the dev server serves no project or private file", () => {
       expect(devServesUrl(fsUrl(`${elsewhere}/${name}`), roots)).toBe(false);
   });
 
+  it("refuses the files of the project it was started for, linked or not", () => {
+    const own = join(checkout, "films", "demo");
+    file(join(own, "index.html"));
+    const url = fsUrl(join(own, "index.html"));
+    expect(devServesUrl(url, { ...roots, project: own })).toBe(false);
+  });
+
   it.each([
     "/data/sessions/s.json",
     "/data/renders/r.mp4",

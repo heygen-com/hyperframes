@@ -41,6 +41,18 @@ describe("describeLateImage", () => {
     });
   });
 
+  it.each([
+    ["poster.final.WEBP", "webp"],
+    ["poster.a1B23", "a1b23"],
+    ["poster.abcdef", ""],
+    ["poster.a-b", ""],
+    ["poster.a%20b", ""],
+    [".plain", ""],
+    ["favicon.ico", "ico"],
+  ])("keeps only a short file extension for %s", (name, extension) => {
+    expect(describeLateImage(`${PAGE}/${name}`, PAGE, QUEUED).extension).toBe(extension);
+  });
+
   it("counts a new connection as connect time, not queue time", () => {
     const fresh = { ...QUEUED, connectStart: 1_600, connectEnd: 1_900, requestStart: 1_900 };
     const record = describeLateImage(`${PAGE}/assets/logo.svg`, PAGE, fresh);

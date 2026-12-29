@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -185,6 +186,21 @@ test("windows-render skips Actions Bun cache tarballs and installs into a same-d
     assert.match(String(install.run), /--ignore-scripts/);
     assert.match(String(install.run), /--cache-dir\s+"\$env:RUNNER_TEMP\\bun-cache"/);
   }
+});
+
+test("Windows browser tests keep the managed shell and per-file temp folders on the runner scratch drive", () => {
+  const workflow = load(join(workflowsDir, "windows-render.yml"));
+  const lane = workflow.jobs["test-windows-lane"];
+  const prepare = lane.steps.find((step) => step.run?.includes("prepare-process-test-browser.mjs"));
+  const run = lane.steps.find((step) => step.run?.includes("bun run ${{ matrix.packages }} test"));
+  const testEnv = { ...workflow.env, ...lane.env, ...run.env };
+  assert.equal(prepare.env?.HYPERFRAMES_CACHE_DIR, "${{ runner.temp }}/hf-browser");
+  assert.equal(testEnv.HF_TEST_TMP_BASE, "${{ runner.temp }}");
+  assert.equal(
+    testEnv.HYPERFRAMES_CACHE_DIR,
+    undefined,
+    "test homes must not share the warm-up cache",
+  );
 });
 
 // A dispatched run's cache scope is its own ref; a ref chosen by an input would run that code under main's scope.
@@ -557,6 +573,22 @@ test("Windows jobs update Defender's signatures during setup and finish before t
   }
 });
 
+// fails without the fix: the npx shim job ran with scanning on, and a PowerShell test ran past its 20 s limit.
+test("the Windows CLI shards and the npx shim job turn off Defender's scanning first", () => {
+  const jobs = {
+    ...load(join(workflowsDir, "windows-render.yml")).jobs,
+    ...load(join(workflowsDir, "ci.yml")).jobs,
+  };
+  for (const [jobId, onlyIf] of [
+    ["test-windows-lane", undefined],
+    ["cli-npx-shim", "runner.os == 'Windows'"],
+  ]) {
+    const [first] = jobs[jobId].steps;
+    assert.match(String(first.run), /^Set-MpPreference -DisableRealtimeMonitoring \$true$/m, jobId);
+    assert.equal(first.if, onlyIf, jobId);
+  }
+});
+
 // fails without the fix: 8 Windows jobs downloaded all 224 LFS files and core ran player+shader-transitions.
 test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and keeps core lane on core alone", () => {
   const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
@@ -724,3 +756,58 @@ test("studio build preserves prior dist and cleans staging when either branch fa
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+const auditJob = load(join(workflowsDir, "ci.yml")).jobs.fallow;
+const auditScript = "scripts/ci/fallow-audit.sh";
+
+test("the audit keeps full history and reserves time after checkout", () => {
+  const checkout = auditJob.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with["fetch-depth"], 0);
+  assert.equal(checkout.with.filter, undefined);
+  assert.equal(checkout.with["sparse-checkout"], undefined);
+  assert.ok(checkout["timeout-minutes"] > 5);
+  assert.ok(checkout["timeout-minutes"] < auditJob["timeout-minutes"]);
+});
+
+test("local commits and CI use the same audit", () => {
+  const hook = load(join(root, "lefthook.yml"))["pre-commit"].jobs.find(
+    (step) => step.name === "fallow",
+  );
+  assert.ok(hook.run.includes(auditScript));
+  assert.ok(auditJob.steps.find((step) => step.id === "audit").run.includes(auditScript));
+});
+
+test(
+  "an audit removes only its own cache and preserves findings",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "audit test "));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const bin = join(cwd, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    const tmp = join(cwd, "tmp");
+    const sibling = "fallow-audit-base-cache-other";
+    mkdirSync(join(tmp, sibling), { recursive: true });
+    const sentinel = join(tmp, sibling, "active");
+    writeFileSync(sentinel, "running");
+    writeFileSync(
+      join(bin, "fallow"),
+      '#!/bin/sh\nmkdir "$TMPDIR/fallow-audit-base-cache-test" || exit 9\necho "$@"\nexit "$RESULT"\n',
+      { mode: 0o755 },
+    );
+    for (const status of [0, 7]) {
+      const result = spawnSync("bash", [join(root, auditScript), "--format", "pr-comment-github"], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, TMPDIR: tmp, RESULT: String(status) },
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(
+        result.stdout.trim(),
+        "audit --base origin/main --fail-on-issues --format pr-comment-github",
+      );
+      assert.deepEqual(readdirSync(tmp), [sibling]);
+      assert.equal(readFileSync(sentinel, "utf8"), "running");
+    }
+  },
+);

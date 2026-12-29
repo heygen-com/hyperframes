@@ -571,7 +571,9 @@ export function gcSweepDue(rootDir: string, maxAgeMs: number): boolean {
 
 function markGcSweep(rootDir: string): void {
   try {
-    writeFileSync(join(rootDir, GC_MARKER), "", "utf-8");
+    const marker = join(rootDir, GC_MARKER);
+    rmSync(marker, { force: true });
+    writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
   } catch {
     // Unwritable root: the sweep below will no-op on the same root anyway.
   }

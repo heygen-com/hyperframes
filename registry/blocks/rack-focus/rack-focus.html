@@ -163,7 +163,12 @@
         // to the declared value when it is unset.
         function raw(id) {
           var css = CS.getPropertyValue("--" + id.toLowerCase()).trim();
-          return css !== "" ? css : V[id];
+          if (css !== "") {
+            return css.replace(/\\([0-9a-f]{1,2})(?: |$)/gi, function (_, hex) {
+              return String.fromCharCode(parseInt(hex, 16));
+            });
+          }
+          return V[id];
         }
         function num(id, fallback) {
           var n = parseFloat(raw(id));

@@ -293,6 +293,47 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     60_000,
   );
 
+  it("warns once a render about a clip labelled constant luminance, also when its frames are cached", async () => {
+    const odd = join(fixtureDir, "constant-luminance.mp4");
+    await synthesizeHlgClip(
+      odd,
+      "colour_primaries=9:transfer_characteristics=18:matrix_coefficients=10",
+    );
+    const usual = join(fixtureDir, "usual-hlg.mp4");
+    await synthesizeHlgClip(usual);
+    const clips = [odd, "constant-luminance.mp4", usual].map(
+      (src, i): VideoElement => ({
+        id: `clip-${i}`,
+        src,
+        start: i,
+        end: i + 1,
+        mediaStart: 0,
+        loop: false,
+        hasAudio: false,
+      }),
+    );
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const run of ["first", "cached"]) {
+        stderr.mockClear();
+        const result = await extractAllVideoFrames(
+          structuredClone(clips),
+          fixtureDir,
+          { fps: 1, outputDir: join(fixtureDir, run), format: "png", toneMapHdrToSdr: true },
+          undefined,
+          { extractCacheDir: join(fixtureDir, "odd-cache") },
+        );
+        expect(result.errors).toEqual([]);
+        const said = stderr.mock.calls.map(String).filter((line) => line.includes("color label"));
+        expect(said, "the render says it at its end").toEqual([]);
+        expect(result.sourcesWithGuessedColours, run).toEqual(["constant-luminance.mp4"]);
+        expect(result.phaseBreakdown.cacheHits).toBe(run === "cached" ? 2 : 0);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  }, 60_000);
+
   it("probes each source's first frame once, however many cuts of it extract together", async () => {
     const sources = ["a", "b"].map((name) => join(fixtureDir, `cuts-${name}.mp4`));
     for (const source of sources) await synthesizeHlgClip(source);

@@ -1,4 +1,5 @@
 export { shouldBlockRender } from "./shouldBlockRender.js";
+import { buildLintContext } from "./context.js";
 import { createHash } from "node:crypto";
 import { parse as parseJs } from "acorn";
 import { simple as walkJs } from "acorn-walk";
@@ -6,7 +7,6 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isNonRelativeUrl, rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { spansOverlap } from "@hyperframes/parsers/time-spans";
 import {
   bareOrQuotedCssUrlMatches,
   maskImageUrlMatches,
@@ -27,7 +27,7 @@ import {
   type RefResolverEl,
 } from "@hyperframes/parsers/reference-resolver";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   templateContent,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { htmlReadUnlikeBrowserFinding, parseLintHtml } from "./readableHtml.js";
@@ -35,7 +35,7 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import {
   cleanAssetUrl,
-  collectSubCompositionSrcs,
+  collectSubCompositionMounts,
   isRemoteOrInlineUrl,
   isUnresolvedAssetPlaceholder,
   isWithinProjectRoot,
@@ -67,7 +67,14 @@ import type {
   HyperframeLinterOptions,
 } from "./types.js";
 import type { ParsableDocumentLike } from "@hyperframes/parsers/sub-composition-validity";
-import { isAudibleVideo, isAudibleVideoTag, mediaSrcOf, mediaSrcTagRe } from "./utils";
+import {
+  isAudibleVideo,
+  isAudibleVideoTag,
+  mediaSrcOf,
+  mediaSrcTagRe,
+  spansOverlapBeyondRounding,
+  executableScriptType,
+} from "./utils";
 
 /** Adapts `parseLintHtml` to the `checkSubCompositionUsability` contract. */
 function parseSubCompHtml(html: string): ParsableDocumentLike {
@@ -78,7 +85,10 @@ function parseSubCompHtml(html: string): ParsableDocumentLike {
 const sourceFile = (projectDir: string, compSrcPath?: string) =>
   resolve(projectDir, compSrcPath ?? "index.html");
 
+type LintDocument = ReturnType<typeof parseLintHtml>["document"];
+
 interface HtmlSource {
+  document?: LintDocument;
   html: string;
   compSrcPath?: string;
 }
@@ -117,6 +127,7 @@ export function unmountedNotice(count: number): string {
 }
 
 export interface ProjectLintOptions {
+  includeMounted?: boolean;
   includeUnmounted?: boolean;
 }
 
@@ -211,12 +222,11 @@ function collectLocalStylesheets(
 
 function collectExternalStyles(
   projectDir: string,
-  html: string,
+  document: LintDocument,
   compSrcPath: string | undefined,
   reader: LinkedFileReader,
 ): NonNullable<HyperframeLinterOptions["externalStyles"]> {
   const styles: NonNullable<HyperframeLinterOptions["externalStyles"]> = [];
-  const { document } = parseLintHtml(html);
   for (const { href, content, rootRelativePath } of collectLocalStylesheets(
     projectDir,
     document,
@@ -238,10 +248,19 @@ export function linkedSources(
   HyperframeLinterOptions,
   "externalStyles" | "externalScripts" | "scriptsOutsideProjectUnread" | "linkedFilesOverLimit"
 > {
+  return readLinkedSources(projectDir, html, compSrcPath, parseLintHtml(html).document);
+}
+
+function readLinkedSources(
+  projectDir: string,
+  html: string,
+  compSrcPath: string | undefined,
+  document: LintDocument,
+) {
   const reader = linkedFileReader(projectDir);
   return {
-    externalStyles: collectExternalStyles(projectDir, html, compSrcPath, reader),
-    ...collectExternalScripts(projectDir, html, compSrcPath, reader),
+    externalStyles: collectExternalStyles(projectDir, document, compSrcPath, reader),
+    ...collectExternalScripts(projectDir, html, document, compSrcPath, reader),
     ...(reader.overLimit.length > 0 && { linkedFilesOverLimit: reader.overLimit }),
   };
 }
@@ -286,7 +305,7 @@ function resolveProjectScript(
   allowRootFallback: boolean,
 ) {
   const path = src.split(/[?#]/)[0] ?? src;
-  const besideFile = fromPath ? join(dirname(fromPath), path) : path;
+  const besideFile = fromPath && !path.startsWith("/") ? join(dirname(fromPath), path) : path;
   const resolved =
     resolveExistingLocalAsset(projectDir, besideFile) ??
     (allowRootFallback && fromPath && staysInsideProjectRoot(path)
@@ -301,14 +320,19 @@ function resolveProjectScript(
 function collectExternalScripts(
   projectDir: string,
   html: string,
+  document: LintDocument,
   compSrcPath: string | undefined,
   reader: LinkedFileReader,
 ): Pick<HyperframeLinterOptions, "externalScripts" | "scriptsOutsideProjectUnread"> {
   const scripts: NonNullable<HyperframeLinterOptions["externalScripts"]> = [];
   const scriptsOutsideProjectUnread: string[] = [];
-  const visited = new Set<string>();
-  const moduleQueue: Array<{ content: string; fromPath: string | undefined }> = [];
-  const { document } = parseLintHtml(html);
+  const visited = new Map<string, (typeof scripts)[number]>();
+  const moduleQueue: Array<{ content: string; fromPath: string | undefined; inactive: boolean }> =
+    [];
+  const template = document.querySelector("template");
+  const root =
+    template && buildLintContext(html).unwrappedTemplate ? templateContent(template) : document;
+  const active = new Set<Element>(root?.querySelectorAll("script"));
 
   const loadScript = (
     src: string,
@@ -316,6 +340,7 @@ function collectExternalScripts(
     attrs: string,
     kinds: ReadonlySet<string>,
     allowRootFallback: boolean,
+    inactive: boolean,
   ) => {
     if (!isLocalStylesheetHref(src) || /\.min\.m?js(?:[?#]|$)/i.test(src)) return;
     const { resolved, escapes } = resolveProjectScript(
@@ -328,27 +353,40 @@ function collectExternalScripts(
       if (escapes) scriptsOutsideProjectUnread.push(src);
       return;
     }
-    if (visited.has(resolved.resolved) || !hasExtension(resolved.resolved, kinds)) return;
-    visited.add(resolved.resolved);
-    const content = reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
+    if (!hasExtension(resolved.resolved, kinds)) return;
+    const previous = visited.get(resolved.resolved);
+    if (previous && (inactive || !previous.inactive)) return;
+    const content =
+      previous?.content ?? reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
     if (content === null) return;
-    scripts.push({
-      src,
-      attrs,
-      content,
-      file: join(projectDir, resolved.rootRelativePath),
-      rootRelativePath: resolved.rootRelativePath,
-    });
+    if (previous) {
+      previous.inactive = false;
+    } else {
+      const script = {
+        src,
+        attrs,
+        content,
+        inactive,
+        file: join(projectDir, resolved.rootRelativePath),
+        rootRelativePath: resolved.rootRelativePath,
+      };
+      visited.set(resolved.resolved, script);
+      scripts.push(script);
+    }
     if (kinds === SCRIPT_EXTENSIONS) {
-      moduleQueue.push({ content, fromPath: resolved.rootRelativePath });
+      moduleQueue.push({ content, inactive, fromPath: resolved.rootRelativePath });
     }
   };
 
   for (const element of querySelectorAllIncludingTemplates(document, "script")) {
+    const inactive =
+      !active.has(element) ||
+      !!element.closest("template,noscript,iframe") ||
+      !executableScriptType(element.getAttribute("type"));
     const src = element.getAttribute("src");
     if (src === null) {
       const content = element.textContent ?? "";
-      if (content.trim()) moduleQueue.push({ content, fromPath: compSrcPath });
+      if (content.trim()) moduleQueue.push({ content, inactive, fromPath: compSrcPath });
       continue;
     }
     const kinds =
@@ -358,23 +396,33 @@ function collectExternalScripts(
     const attrs = Array.from(element.attributes)
       .map(({ name, value }) => `${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`)
       .join(" ");
-    loadScript(src, compSrcPath, attrs, kinds, true);
+    loadScript(src, compSrcPath, attrs, kinds, true, inactive);
   }
 
   for (let i = 0; i < moduleQueue.length; i++) {
-    const { content, fromPath } = moduleQueue[i]!;
+    const { content, fromPath, inactive } = moduleQueue[i]!;
     for (const spec of collectLocalModuleSpecifiers(content)) {
       if (!/^(?:\.{1,2}\/|\/)/.test(spec)) continue;
       const escaped = spec.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-      loadScript(spec, fromPath, `type="module" src="${escaped}"`, SCRIPT_EXTENSIONS, false);
+      loadScript(
+        spec,
+        fromPath,
+        `type="module" src="${escaped}"`,
+        SCRIPT_EXTENSIONS,
+        false,
+        inactive,
+      );
     }
   }
   return { externalScripts: scripts, scriptsOutsideProjectUnread };
 }
 
-function collectCssSources(projectDir: string, html: string, compSrcPath?: string): CssSource[] {
+function collectCssSources(
+  projectDir: string,
+  document: LintDocument,
+  compSrcPath?: string,
+): CssSource[] {
   const sources: CssSource[] = [];
-  const { document } = parseLintHtml(html);
 
   for (const style of querySelectorAllIncludingTemplates(document, "style")) {
     sources.push({ content: style.textContent ?? "" });
@@ -419,37 +467,39 @@ function resolveCssAssetCandidates(
 const WINDOWS_LONG_PATH_LIMIT = 32_767;
 const longerThanAnyPath = (src: string) => src.length > WINDOWS_LONG_PATH_LIMIT;
 
-function mountedSources(
-  projectDir: string,
-  rootHtml: string,
-  rootCompSrcPath?: string,
-): HtmlSource[] {
-  const sources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
-  const seen = new Set<string>();
+function mountedSources(projectDir: string, root: HtmlSource) {
+  const sources: HtmlSource[] = [root];
+  const byPath = new Map<string, string | null>();
+  const sceneHtml = new Map<string, string>();
   for (const source of sources) {
-    const { document } = parseLintHtml(source.html);
+    const document = source.document ?? parseLintHtml(source.html).document;
     for (const host of querySelectorAllIncludingTemplates(document, "[data-composition-src]")) {
       const src = host.getAttribute("data-composition-src")?.trim();
       if (!src || longerThanAnyPath(src)) continue;
       if (isUnresolvedAssetPlaceholder(src) || isRemoteOrInlineUrl(src)) continue;
       const path = resolveCompositionSrc(projectDir, src);
-      if (!path || seen.has(path)) continue;
-      seen.add(path);
+      if (!path) continue;
+      const existing = byPath.get(path);
+      if (existing !== undefined) {
+        if (existing !== null) sceneHtml.set(src, existing);
+        continue;
+      }
       const read = readLinkedProjectFile(projectDir, path);
+      byPath.set(path, read.kind === "file" ? read.text : null);
       if (read.kind !== "file") continue;
+      sceneHtml.set(src, read.text);
       sources.push({
         html: read.text,
         compSrcPath: relative(resolve(projectDir), path).replace(/\\/g, "/"),
       });
     }
   }
-  return sources;
+  return { sources, sceneHtml };
 }
 
 function declaredProjectFontFamilies(projectDir: string, sources: HtmlSource[]): string[] {
   const families = new Set<string>();
-  for (const { html, compSrcPath } of sources) {
-    const { document } = parseLintHtml(html);
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of sources) {
     const styles = [
       ...querySelectorAllIncludingTemplates(document, "style").map((style) => ({
         content: style.textContent ?? "",
@@ -466,7 +516,7 @@ export async function lintProject(
   projectDir: string,
   entryFile?: string,
   hostOptions: Pick<HyperframeLinterOptions, "host" | "isSubComposition"> = {},
-  { includeUnmounted = false }: ProjectLintOptions = {},
+  { includeUnmounted = false, includeMounted = false }: ProjectLintOptions = {},
 ): Promise<ProjectLintResult> {
   const indexPath = entryFile ? resolve(entryFile) : resolve(projectDir, "index.html");
   if (entryFile && !isWithinProjectRoot(projectDir, indexPath)) {
@@ -483,7 +533,9 @@ export async function lintProject(
   let totalInfos = 0;
 
   const rootHtml = readTextFile(indexPath);
-  const mounted = mountedSources(projectDir, rootHtml, rootCompSrcPath);
+  const { document } = parseLintHtml(rootHtml);
+  const root = { html: rootHtml, compSrcPath: rootCompSrcPath, document };
+  const { sources: mounted, sceneHtml } = mountedSources(projectDir, root);
   const mountedPaths = new Set(mounted.map((source) => source.compSrcPath));
   const unmountedCompositions: string[] = [];
   const unmountedSources: HtmlSource[] = [];
@@ -491,8 +543,9 @@ export async function lintProject(
   const rootResult = await lintHyperframeHtml(rootHtml, {
     ...hostOptions,
     filePath: indexPath,
+    sceneHtml: hostOptions.isSubComposition ? undefined : sceneHtml,
     compSrcPath: rootFile,
-    ...linkedSources(projectDir, rootHtml, rootCompSrcPath),
+    ...readLinkedSources(projectDir, rootHtml, rootCompSrcPath, document),
     projectFontFamilies,
   });
   results.push({ file: rootFile, result: rootResult, contentHash: contentDigest(rootHtml) });
@@ -500,9 +553,9 @@ export async function lintProject(
   totalWarnings += rootResult.warningCount;
   totalInfos += rootResult.infoCount;
 
-  const allHtmlSources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
+  const allHtmlSources: HtmlSource[] = [root];
   const compositionsDir = resolve(projectDir, "compositions");
-  if (!entryFile && existsSync(compositionsDir)) {
+  if ((!entryFile || includeMounted) && existsSync(compositionsDir)) {
     const ignored = projectIgnore(projectDir);
     const collectHtmlFiles = (dir: string, rel: string): string[] => {
       const out: string[] = [];
@@ -525,8 +578,11 @@ export async function lintProject(
     const files = collectHtmlFiles(compositionsDir, "").sort();
     for (const file of files) {
       const filePath = join(compositionsDir, file);
-      const html = readTextFile(filePath);
+      if (filePath === indexPath) continue;
       const compSrcPath = `compositions/${file}`;
+      if (!includeUnmounted && hostOptions.isSubComposition && !mountedPaths.has(compSrcPath))
+        continue;
+      const html = readTextFile(filePath);
       if (!includeUnmounted && !mountedPaths.has(compSrcPath)) {
         unmountedSources.push({ html, compSrcPath });
         if (!isSnippetFragment(html)) unmountedCompositions.push(compSrcPath);
@@ -566,9 +622,9 @@ export async function lintProject(
     ...lintLinkedStylesheetAssets(projectDir, allHtmlSources),
     ...(!entryFile ? lintMultipleRootCompositions(projectDir) : []),
     ...(!entryFile
-      ? lintBlankRootWithStandaloneComposition(rootHtml, [...allHtmlSources, ...unmountedSources])
+      ? lintBlankRootWithStandaloneComposition(document, [...allHtmlSources, ...unmountedSources])
       : []),
-    ...lintDuplicateAudioTracks(projectDir, rootHtml),
+    ...lintDuplicateAudioTracks(projectDir, document),
     ...lintMissingOrEmptySubComposition(projectDir, rootHtml),
     ...(await lintVideoMediaStartPastEof(projectDir, allHtmlSources)),
     ...(await lintHevcPreviewCodec(collectLocalVideoCandidates(projectDir, allHtmlSources))),
@@ -595,10 +651,9 @@ export async function lintProject(
 }
 
 function lintBlankRootWithStandaloneComposition(
-  rootHtml: string,
+  rootDocument: LintDocument,
   htmlSources: HtmlSource[],
 ): HyperframeLintFinding[] {
-  const { document: rootDocument } = parseLintHtml(rootHtml);
   const root = rootDocument.querySelector("body [data-composition-id]");
   // A no-media scaffold has no rendered descendants and can silently mask an authored file below.
   // A scaffold that retained its A-roll <video>/<audio> is visibly non-blank, so this rule leaves it
@@ -826,9 +881,9 @@ function lintTextureMaskAssetNotFound(
 ): HyperframeLintFinding[] {
   const missingByFile = new Map<string, Set<string>>();
 
-  for (const { html, compSrcPath } of htmlSources) {
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of htmlSources) {
     const file = sourceFile(projectDir, compSrcPath);
-    for (const cssSource of collectCssSources(projectDir, html, compSrcPath)) {
+    for (const cssSource of collectCssSources(projectDir, document, compSrcPath)) {
       let matches: CssUrlMatch[] = [];
       try {
         parseCss(cssSource.content).walkDecls(/^(?:-webkit-)?mask-image$/i, (declaration) => {
@@ -891,10 +946,10 @@ function lintLinkedStylesheetAssets(
 ): HyperframeLintFinding[] {
   const seen = new Set<string>();
   const findings: HyperframeLintFinding[] = [];
-  for (const { html, compSrcPath } of htmlSources) {
+  for (const { html, compSrcPath, document = parseLintHtml(html).document } of htmlSources) {
     for (const { content, rootRelativePath } of collectLocalStylesheets(
       projectDir,
-      parseLintHtml(html).document,
+      document,
       compSrcPath,
     )) {
       let root: postcss.Root;
@@ -986,7 +1041,7 @@ const localDuration = (file: TimingFile, el: Element) =>
   resolveReferencedDuration(file.doc, el, file.starts, new Set());
 
 /** Audible media on the main timeline, walked from the root through the scenes it mounts. */
-function collectMainTimelineAudio(projectDir: string, rootHtml: string): AudioSpan[] {
+function collectMainTimelineAudio(projectDir: string, rootDocument: LintDocument): AudioSpan[] {
   const spans: AudioSpan[] = [];
   type Placement = { file: TimingFile; origin: number; slots: HostSlot[]; mounting: string[] };
   const mount = (html: string, at: Omit<Placement, "file">) => {
@@ -1020,8 +1075,7 @@ function collectMainTimelineAudio(projectDir: string, rootHtml: string): AudioSp
       visit(el, inner);
     }
   };
-  const { document } = parseLintHtml(rootHtml);
-  visit(document, { file: timingFile(document), origin: 0, slots: [], mounting: [] });
+  visit(rootDocument, { file: timingFile(rootDocument), origin: 0, slots: [], mounting: [] });
   return spans;
 }
 
@@ -1068,15 +1122,18 @@ function audioSpanOf(
 
 const formatSeconds = (t: number) => (Number.isFinite(t) ? String(Number(t.toFixed(2))) : "end");
 
-function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): HyperframeLintFinding[] {
+function lintDuplicateAudioTracks(
+  projectDir: string,
+  rootDocument: LintDocument,
+): HyperframeLintFinding[] {
   const findings: HyperframeLintFinding[] = [];
-  const tracks = collectMainTimelineAudio(projectDir, rootHtml);
+  const tracks = collectMainTimelineAudio(projectDir, rootDocument);
   for (let i = 0; i < tracks.length; i++) {
     for (let j = i + 1; j < tracks.length; j++) {
       const a = tracks[i]!;
       const b = tracks[j]!;
       if (a.trackIndex !== b.trackIndex) continue;
-      if (spansOverlap(a.start, a.end, b.start, b.end)) {
+      if (spansOverlapBeyondRounding(a.start, a.end, b.start, b.end)) {
         findings.push({
           code: "duplicate_audio_track",
           severity: "warning",
@@ -1119,13 +1176,16 @@ function lintMissingOrEmptySubComposition(
 ): HyperframeLintFinding[] {
   // Dedup by src path — the same reference can appear from nested sub-comps.
   const checked = new Map<string, { srcPath: string; problem: string; folder?: true }>();
-  const visited = new Set<string>();
+  const checks = new Map<
+    string,
+    { check: ReturnType<typeof createSubCompositionCheck>; unvisited?: string }
+  >();
 
   // fallow-ignore-next-line complexity
   const walk = (html: string): void => {
-    // Shared scanner — see collectSubCompositionSrcs for why this must be a
+    // Shared scanner — see collectSubCompositionMounts for why this must be a
     // text scan rather than a DOM query (template content is inert).
-    for (const srcPath of collectSubCompositionSrcs(html)) {
+    for (const { srcPath, hostId } of collectSubCompositionMounts(html)) {
       if (longerThanAnyPath(srcPath)) {
         const shown = `${srcPath.slice(0, 80)}…`;
         checked.set(shown, { srcPath: shown, problem: "it is longer than any file path can be" });
@@ -1143,36 +1203,38 @@ function lintMissingOrEmptySubComposition(
         continue;
       }
 
-      // Circular reference guard — same as assertSubCompositionsUsable.
-      // Already-visited files were already checked (or are mid-walk); skip
-      // re-checking/re-recursing but still let a later distinct reference to
-      // the same broken file surface (checked is keyed by srcPath, not filePath).
-      if (visited.has(filePath)) continue;
-      visited.add(filePath);
-
-      const read = readLinkedProjectFile(projectDir, filePath);
-      if (read.kind === "missing") {
-        if (!checked.has(srcPath)) {
-          checked.set(srcPath, { srcPath, problem: "the file does not exist" });
+      let file = checks.get(filePath);
+      if (!file) {
+        const read = readLinkedProjectFile(projectDir, filePath);
+        if (read.kind === "missing") {
+          if (!checked.has(srcPath)) {
+            checked.set(srcPath, { srcPath, problem: "the file does not exist" });
+          }
+          continue;
         }
-        continue;
-      }
-      if (read.kind === "folder") {
-        if (!checked.has(srcPath)) {
-          checked.set(srcPath, {
-            srcPath,
-            problem: "it is a folder, not an HTML file",
-            folder: true,
-          });
+        if (read.kind === "folder") {
+          if (!checked.has(srcPath)) {
+            checked.set(srcPath, {
+              srcPath,
+              problem: "it is a folder, not an HTML file",
+              folder: true,
+            });
+          }
+          continue;
         }
-        continue;
-      }
 
-      const fileHtml = read.text;
-      const refusal = htmlReadUnlikeBrowserFinding(fileHtml);
-      const validity = refusal
-        ? { ok: false, detail: `the parser refuses it. ${refusal.message.replace(/\.$/, "")}` }
-        : checkSubCompositionUsability(fileHtml, parseSubCompHtml);
+        const fileHtml = read.text;
+        const refusal = htmlReadUnlikeBrowserFinding(fileHtml);
+        const check = refusal
+          ? () => ({
+              ok: false,
+              detail: `the parser refuses it. ${refusal.message.replace(/\.$/, "")}`,
+            })
+          : createSubCompositionCheck(fileHtml, parseSubCompHtml);
+        file = { check, unvisited: fileHtml };
+        checks.set(filePath, file);
+      }
+      const validity = file.check(hostId);
       if (!validity.ok) {
         if (!checked.has(srcPath)) {
           checked.set(srcPath, {
@@ -1182,10 +1244,11 @@ function lintMissingOrEmptySubComposition(
         }
         continue;
       }
-
-      // Usable — recurse into it so nested references are validated too,
-      // but only because this file is itself reachable from the root.
-      walk(fileHtml);
+      if (file.unvisited) {
+        const nested = file.unvisited;
+        delete file.unvisited;
+        walk(nested);
+      }
     }
   };
 
