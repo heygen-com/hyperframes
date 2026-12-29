@@ -1235,13 +1235,37 @@
     );
   }
 
-  function measureCaptionWords(root) {
+  const captionGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+  // Segment the rendered text once across inline spans. A mark may be in the next text node.
+  function addCaptionLetters(run, letters, used, node, part, paint) {
+    const end = used + part.word.length;
+    for (let offset = used; offset < end; ) {
+      const { segment, index } = letters.containing(offset);
+      const from = part.start + offset - used;
+      offset = Math.min(end, index + segment.length);
+      const box = unionRects(textRangeRects(node, from, part.start + offset - used));
+      if (!box) continue;
+      const painted = paint.map((area) => cropRect(box, area)).filter(Boolean);
+      if (!painted.length) continue;
+      const last = run.at(-1);
+      if (last?.index === index) {
+        last.box = unionRects([last.box, box]);
+        last.painted.push(...painted);
+      } else run.push({ text: segment, index, box, painted });
+    }
+  }
+
+  // Keep the source offsets for Range, but compare the letters as rendered (including casing).
+  function measureCaptionRuns(root) {
     const rendered = textContentFor(root).split(" ");
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const byOwner = new Map();
     let index = 0;
     let used = 0;
-    let word;
+    let run;
+    let letters;
+    let previous;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const owner = node.parentElement;
       const style = getComputedStyle(owner);
@@ -1249,140 +1273,122 @@
       const parts = wordClientRects(owner, [node]);
       if (!parts.length) continue;
       const metrics = horizontalTextMetrics(owner, style);
-      if (!metrics) return new Map();
+      if (!metrics) return null;
       const solid = isSolidCaption(owner);
-      const words = byOwner.get(owner) ?? [];
-      byOwner.set(owner, words);
-      for (const { word: raw, start, rects } of parts) {
-        // Use rendered casing, but keep each piece's source offset for words split by inline markup.
-        const text = rendered[index]?.slice(used, used + raw.length);
-        if (text?.length !== raw.length) return new Map();
-        const layout = rects.map(toRect);
-        if (!used || separatedPieces(word.layout.at(-1), layout[0])) {
-          word = { text: "", layout: [], painted: [], pieces: [] };
+      const runs = byOwner.get(owner) ?? [];
+      byOwner.set(owner, runs);
+      for (const part of parts) {
+        const { word, rects } = part;
+        if (!rendered[index] || used + word.length > rendered[index].length) return null;
+        if (!used) letters = captionGraphemes.segment(rendered[index]);
+        if (!used || separatedPieces(previous, rects[0])) run = [];
+        previous = rects.at(-1);
+        if (solid) {
+          const paint = cropToPainted(
+            owner,
+            rects.map((box) => inkRect(toRect(box), metrics)),
+          );
+          if (paint.length) {
+            addCaptionLetters(run, letters, used, node, part, paint);
+            if (run.length && runs.at(-1) !== run) runs.push(run);
+          }
         }
-        const painted = solid
-          ? cropToPainted(
-              owner,
-              layout.map((box) => inkRect(box, metrics)),
-            )
-          : [];
-        word.pieces.push({ node, start, text, layout, painted });
-        word.text += text;
-        word.layout.push(...layout);
-        word.painted.push(...painted);
-        if (painted.length && words.at(-1) !== word) words.push(word);
-        used += raw.length;
+        used += word.length;
         if (used === rendered[index].length) {
           index++;
           used = 0;
         }
       }
     }
-    return index === rendered.length && !used ? byOwner : new Map();
+    return index === rendered.length && !used ? byOwner : null;
   }
 
-  function captionWords(element, cache) {
+  function captionRuns(element, cache) {
     const root = readingBlock(element, document.body);
-    if (!cache.has(root)) cache.set(root, measureCaptionWords(root));
-    return cache.get(root).get(element) ?? [];
+    if (!cache.has(root)) cache.set(root, measureCaptionRuns(root));
+    return cache.get(root)?.get(element);
   }
 
-  function visibleWord(word) {
-    const pieces = word.pieces.filter((piece) => piece.painted.length);
-    if (pieces.length === word.pieces.length) return word;
-    return {
-      pieces,
-      text: pieces.map((piece) => piece.text).join(""),
-      layout: pieces.flatMap((piece) => piece.layout),
-    };
+  const edges = ["left", "right", "top", "bottom"];
+
+  function alignedLetter(a, b) {
+    const tolerance = 0.1 * Math.min(a.height, b.height);
+    return edges.every((edge) => Math.abs(a[edge] - b[edge]) <= tolerance);
   }
 
-  // Compare corresponding letters inside their words, so a pulse scales the pieces together.
-  function relativePiece(piece, start, end, bounds) {
-    const box = unionRects(textRangeRects(piece.node, piece.start + start, piece.start + end));
-    return (
-      box &&
-      rectFromOrigin(
-        (box.left - bounds.left) / bounds.width,
-        (box.top - bounds.top) / bounds.height,
-        box.width / bounds.width,
-        box.height / bounds.height,
-      )
-    );
-  }
-
-  function samePiecePositions(a, b) {
-    if (a.pieces.length === 1 && b.pieces.length === 1) return true;
-    const first = unionRects(a.layout);
-    const second = unionRects(b.layout);
-    let i = 0;
-    let j = 0;
-    let left = 0;
-    let right = 0;
-    while (i < a.pieces.length && j < b.pieces.length) {
-      const x = a.pieces[i];
-      const y = b.pieces[j];
-      const length = Math.min(x.text.length - left, y.text.length - right);
-      const one = relativePiece(x, left, left + length, first);
-      const two = relativePiece(y, right, right + length, second);
-      if (one && two && intersectionArea(one, two) < Math.max(rectArea(one), rectArea(two)) * 0.8)
-        return false;
-      left += length;
-      right += length;
-      if (left === x.text.length) {
-        i++;
-        left = 0;
-      }
-      if (right === y.text.length) {
-        j++;
-        right = 0;
-      }
-    }
-    return true;
-  }
-
-  // A wipe clips paint without moving the letters. A pulse may enlarge them around the line's bottom edge.
-  function sameCaptionWord(a, b) {
-    const left = visibleWord(a);
-    const right = visibleWord(b);
-    if (left.text === right.text) {
-      a = left;
-      b = right;
-    } else if (a.text !== b.text) return false;
-    if (!samePiecePositions(a, b)) return false;
-    const overlap = fragmentIntersectionArea(a.layout, b.layout);
-    const larger = Math.max(rectsArea(a.layout), rectsArea(b.layout));
-    if (overlap >= larger * 0.8) return true;
-    const first = unionRects(a.layout);
-    const second = unionRects(b.layout);
-    const [small, large] = rectArea(first) < rectArea(second) ? [first, second] : [second, first];
-    return (
-      overlap >= rectArea(small) * 0.95 &&
-      large.width <= small.width * 1.15 + 1 &&
-      large.height <= small.height * 1.15 + 1
-    );
-  }
-
-  function captionWordsCollide(a, b, cache) {
-    const left = captionWords(a, cache);
-    const right = captionWords(b, cache);
-    return left.some((word) =>
-      right.some(
-        (other) => overlapsByAFifth(word.painted, other.painted) && !sameCaptionWord(word, other),
+  // A pulse enlarges the whole run, including its spaces between letters. Compare in its original coordinates.
+  function alignedPulse(a, b) {
+    const first = unionRects(a.map((letter) => letter.box));
+    const second = unionRects(b.map((letter) => letter.box));
+    if (rectArea(first) > rectArea(second)) return alignedPulse(b, a);
+    if (
+      (second.width <= first.width + 1 && second.height <= first.height + 1) ||
+      second.width > first.width * 1.15 + 1 ||
+      second.height > first.height * 1.15 + 1 ||
+      second.left > first.left + 2 ||
+      second.right < first.right - 2 ||
+      second.top > first.top + 2 ||
+      second.bottom < first.bottom - 2
+    )
+      return false;
+    const sx = first.width / second.width;
+    const sy = first.height / second.height;
+    return b.every(({ box }, i) =>
+      alignedLetter(
+        a[i].box,
+        rectFromOrigin(
+          first.left + (box.left - second.left) * sx,
+          first.top + (box.top - second.top) * sy,
+          box.width * sx,
+          box.height * sy,
+        ),
       ),
     );
+  }
+
+  function touchesLetter(run, letter) {
+    return run.some((other) => overlapsByAFifth(other.painted, letter.painted));
+  }
+
+  function sameCaptionRun(a, b) {
+    const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+    for (let start = 0; start <= long.length - short.length; start++) {
+      if (!short.every((letter, i) => letter.text === long[start + i].text)) continue;
+      if (short.every((letter, i) => alignedLetter(letter.box, long[start + i].box))) return true;
+      const end = start + short.length;
+      if (!alignedPulse(short, long.slice(start, end))) continue;
+      // A pulse must leave adjacent letters readable, even without a space between them.
+      if (!long.some((letter, i) => (i < start || i >= end) && touchesLetter(short, letter)))
+        return true;
+    }
+    return false;
+  }
+
+  function captionCollision(a, b, cache) {
+    if (!isSolidCaption(a) || !isSolidCaption(b)) return null;
+    const left = captionRuns(a, cache);
+    const right = captionRuns(b, cache);
+    if (!left || !right) return null;
+    let matched = false;
+    for (const run of left) {
+      for (const other of right) {
+        if (!run.some((letter) => touchesLetter(other, letter))) continue;
+        if (!sameCaptionRun(run, other)) return true;
+        matched = true;
+      }
+    }
+    return matched ? false : null;
   }
 
   function overlapIssue(a, b, time, cache) {
     if (intersectionArea(a.rect, b.rect) === 0 || isNested(a.element, b.element)) return null;
     const captionOverlap = sharesManagedFlow(a.element, b.element);
-    if (isCaptionsText(a.element) && isCaptionsText(b.element)) {
-      if (!isSolidCaption(a.element) || !isSolidCaption(b.element)) return null;
-      if (!captionWordsCollide(a.element, b.element, cache)) return null;
+    if (captionOverlap) {
+      if (!captionCollision(a.element, b.element, cache)) return null;
     } else {
-      if (captionOverlap || !overlapsByAFifth(a.rects, b.rects)) return null;
-      if (isCopyStackedOnSameText(a, b)) return null;
+      if (!overlapsByAFifth(a.rects, b.rects)) return null;
+      const collision = captionCollision(a.element, b.element, cache);
+      if (collision === false || (collision === null && isCopyStackedOnSameText(a, b))) return null;
       if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
     }
     return {
