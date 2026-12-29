@@ -19,6 +19,7 @@ import {
   computeGlobalHistoryCap,
   pruneHistoryToGlobalCap,
 } from "./globalHistoryCap.js";
+import * as historyId from "./historyId.js";
 import { readId } from "./historyId.js";
 import * as historyLog from "./historyLog.js";
 import {
@@ -144,6 +145,7 @@ async function seedVersionedProject(
     baseline: new Map([["index.html", v1Hash]]),
     entries,
     pins: new Set(),
+    keepsLedger: true,
   };
   writeLog(join(home, "log.jsonl"), log);
   setAge(home, now - ageMs);
@@ -316,42 +318,95 @@ describe("pruneHistoryToGlobalCap", () => {
     },
   );
 
-  it("keeps all Undo steps when a window opens during the history scan", async () => {
-    const historyRoot = tempDir("hf-global-cap-scan-");
-    const now = Date.now();
-    const seed = (name: string, days: number) =>
-      seedVersionedProject(historyRoot, { name, now, ageMs: days * DAY_MS, oldStepBytes: MiB });
-    const reopened = await seed("reopened", 3);
-    const stale = await seed("stale", 2);
+  it.each(["during the history scan", "after the final pre-write check"])(
+    "keeps all Undo steps when a window opens %s",
+    async (when) => {
+      const historyRoot = tempDir("hf-global-cap-scan-");
+      const now = Date.now();
+      const seed = (name: string, days: number) =>
+        seedVersionedProject(historyRoot, { name, now, ageMs: days * DAY_MS, oldStepBytes: MiB });
+      const reopened = await seed("reopened", 3);
+      const stale = await seed("stale", 2);
 
-    let opening: ReturnType<typeof openProjectHistory> | undefined;
-    const read = historyLog.readLog;
-    const reading = vi.spyOn(historyLog, "readLog").mockImplementationOnce(async (...args) => {
-      expect(args[0]).toBe(join(reopened.home, "log.jsonl"));
-      opening = openProjectHistory({
-        projectDir: reopened.projectDir,
-        historyRoot,
-        pruneGoneProjectsBudgetMs: 0,
+      const file = join(reopened.home, "log.jsonl");
+      const before = readFileSync(file);
+      const marker = join(reopened.home, "project.json");
+      let opening: ReturnType<typeof openProjectHistory> | undefined;
+      async function startOpen() {
+        opening = openProjectHistory({
+          projectDir: reopened.projectDir,
+          historyRoot,
+          pruneGoneProjectsBudgetMs: 0,
+        });
+        await vi.waitFor(() => expect(statSync(marker).mtimeMs).toBeGreaterThan(now - DAY_MS));
+      }
+
+      const read = historyLog.readLog;
+      const stat = historyId.statOffThread;
+      const reading = vi.spyOn(historyLog, "readLog").mockImplementationOnce(async (...args) => {
+        expect(args[0]).toBe(file);
+        if (when === "during the history scan") {
+          await startOpen();
+        } else {
+          const checking = vi.spyOn(historyId, "statOffThread").mockImplementation(async (path) => {
+            const result = await stat(path);
+            if (path === marker && !opening) await startOpen();
+            return result;
+          });
+          onTestFinished(() => checking.mockRestore());
+        }
+        return read(...args);
       });
-      await vi.waitFor(() =>
-        expect(statSync(join(reopened.home, "project.json")).mtimeMs).toBeGreaterThan(now - DAY_MS),
-      );
-      return read(...args);
-    });
-    onTestFinished(() => reading.mockRestore());
+      onTestFinished(() => reading.mockRestore());
+      onTestFinished(async () => (await opening)?.close());
+      const result = await pruneHistoryToGlobalCap(historyRoot, {
+        now,
+        capBytes: 3 * MiB,
+        onError(error) {
+          throw error;
+        },
+      });
+      const opened = await opening;
+      expect(opened?.list()).toHaveLength(4);
+      expect(readFileSync(file)).toEqual(before);
+      for (const hash of [reopened.old1Hash, reopened.old2Hash]) {
+        expect(existsSync(join(reopened.home, "blobs", hash.slice(0, 2), hash))).toBe(true);
+      }
+      expect(result.trimmed.map(({ id }) => id)).toEqual([stale.id]);
+      expect(result.totalAfter).toBeLessThanOrEqual(result.capBytes);
+    },
+  );
 
-    onTestFinished(async () => (await opening)?.close());
-    const result = await pruneHistoryToGlobalCap(historyRoot, {
+  it("restores the log when the final project activity check fails", async () => {
+    const historyRoot = tempDir("hf-global-cap-stat-");
+    const now = Date.now();
+    const project = await seedVersionedProject(historyRoot, {
+      name: "stale",
       now,
-      capBytes: 3 * MiB,
-      onError(error) {
-        throw error;
-      },
+      ageMs: 2 * DAY_MS,
+      oldStepBytes: MiB,
     });
-    const opened = await opening;
-    expect(opened?.list()).toHaveLength(4);
-    expect(result.trimmed.map(({ id }) => id)).toEqual([stale.id]);
-    expect(result.totalAfter).toBeLessThanOrEqual(result.capBytes);
+    const file = join(project.home, "log.jsonl");
+    const before = readFileSync(file);
+    const failure = new Error("project marker unavailable");
+    const write = historyLog.writeLog;
+    const writing = vi.spyOn(historyLog, "writeLog").mockImplementationOnce((path, log) => {
+      write(path, log);
+      const checking = vi.spyOn(historyId, "statOffThread").mockRejectedValueOnce(failure);
+      onTestFinished(() => checking.mockRestore());
+    });
+    onTestFinished(() => writing.mockRestore());
+
+    const onError = vi.fn();
+    const result = await pruneHistoryToGlobalCap(historyRoot, { now, capBytes: MiB, onError });
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(result.trimmed).toEqual([]);
+    expect(result.totalAfter).toBe(result.totalBefore);
+    expect(readFileSync(file)).toEqual(before);
+    expect(existsSync(join(project.home, "owner.pid"))).toBe(false);
+    for (const hash of [project.old1Hash, project.old2Hash]) {
+      expect(existsSync(join(project.home, "blobs", hash.slice(0, 2), hash))).toBe(true);
+    }
   });
 
   it("skips a history whose owner.pid is held", async () => {

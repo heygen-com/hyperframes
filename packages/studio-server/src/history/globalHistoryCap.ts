@@ -1,5 +1,7 @@
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { terminalFailure } from "@hyperframes/core/terminal-text";
-import { lstat, readdir, rm, statfs } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { isHistoryId, statOffThread } from "./historyId.js";
 import {
@@ -210,13 +212,30 @@ async function trimOneHistory(
 
 async function persistFoldAndUnlink(
   home: string,
+  cutoff: number,
   log: HistoryLog,
   foldedEntries: number,
   toDelete: readonly string[],
-): Promise<void> {
-  // Write the folded log atomically before removing blobs so a crash never leaves dangling references.
-  if (foldedEntries > 0) writeLog(join(home, "log.jsonl"), log);
+  dryRun: boolean,
+): Promise<boolean> {
+  if (dryRun) return true;
+  if (foldedEntries > 0) {
+    const file = join(home, "log.jsonl");
+    const original = await retryWindowsHold(() => readFile(file));
+    writeLog(file, log);
+
+    // An open marks project.json before waiting for ownership. Our own write just changed log.jsonl.
+    let stillUnused = false;
+    try {
+      const project = await statOffThread(join(home, "project.json"));
+      stillUnused = (project?.mtimeMs ?? 0) <= cutoff;
+    } finally {
+      if (!stillUnused) replaceFileAtomically(file, original, 0o644);
+    }
+    if (!stillUnused) return false;
+  }
   for (const path of toDelete) await rm(path, { force: true });
+  return true;
 }
 
 async function foldUntilWithinCap(
@@ -243,7 +262,8 @@ async function foldUntilWithinCap(
   }
   if (freedBytes === 0 && foldedEntries === 0) return null;
   if ((await lastUsedOffThread(home)) > cutoff) return null;
-  if (!dryRun) await persistFoldAndUnlink(home, log, foldedEntries, toDelete);
+  if (!(await persistFoldAndUnlink(home, cutoff, log, foldedEntries, toDelete, dryRun)))
+    return null;
   for (const [key, count] of nextRefs) inodeRefs.set(key, count);
   return { freedBytes, foldedEntries };
 }
