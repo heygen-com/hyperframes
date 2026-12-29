@@ -83,6 +83,10 @@ function primePage(frames: number) {
 const PROJECT_HTML =
   '<html><body><div id="root" data-composition-id="main" data-width="640" data-height="360" data-start="0" data-duration="2">Visible</div><script>window.__timelines = { main: { duration() { return 2; }, seek() {} } };</script></body></html>';
 
+beforeEach(() => {
+  capture.screenshot.mockReset();
+});
+
 describe("snapshot contact sheet failures", () => {
   let project: string;
 
@@ -558,7 +562,6 @@ describe("snapshot --output", () => {
   beforeEach(() => {
     project = mkdtempSync(join(tmpdir(), "hf-snapshot-output-"));
     writeFileSync(join(project, "index.html"), PROJECT_HTML);
-    capture.screenshot.mockImplementation(async () => Buffer.from("captured PNG"));
     primePage(2);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);

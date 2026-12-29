@@ -17,6 +17,7 @@
  * so they are hermetic.
  */
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +62,7 @@ const SERVED_FACES: Record<string, { url: string; bytes: string }> = {
   },
 };
 
-const b64 = (s: string) => Buffer.from(s).toString("base64");
+const b64 = (s: string) => Buffer.from(woff2Fixture(s)).toString("base64");
 
 // 300 normal + 400 italic: no CANONICAL_FONTS bundle ships either, so both are
 // classified "missing from the bundle" and injected.
@@ -91,7 +92,7 @@ function makeGoogleFetch(queriedFamilies: string[]): typeof fetch {
       return new Response(cssFor(family), { status: 200 });
     }
     const served = Object.values(SERVED_FACES).find((face) => face.url === url);
-    if (served) return new Response(served.bytes, { status: 200 });
+    if (served) return new Response(woff2Fixture(served.bytes), { status: 200 });
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
 }
@@ -157,7 +158,8 @@ describe("aliased font-family supplementation", () => {
       const url = String(input);
       if (url.startsWith("https://fonts.googleapis.com/"))
         return new Response(css, { status: 200 });
-      if (url === sharedUrl) return new Response("INTER_VARIABLE_BYTES", { status: 200 });
+      if (url === sharedUrl)
+        return new Response(woff2Fixture("INTER_VARIABLE_BYTES"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -206,8 +208,10 @@ describe("aliased font-family supplementation", () => {
       const url = String(input);
       if (url.startsWith("https://fonts.googleapis.com/"))
         return new Response(css, { status: 200 });
-      if (url === latinUrl) return new Response("LATIN_VARIABLE_BYTES", { status: 200 });
-      if (url === latinExtUrl) return new Response("LATINEXT_VARIABLE_BYTES", { status: 200 });
+      if (url === latinUrl)
+        return new Response(woff2Fixture("LATIN_VARIABLE_BYTES"), { status: 200 });
+      if (url === latinExtUrl)
+        return new Response(woff2Fixture("LATINEXT_VARIABLE_BYTES"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -259,8 +263,8 @@ describe("aliased font-family supplementation", () => {
       const url = String(input);
       if (url.startsWith("https://fonts.googleapis.com/"))
         return new Response(css, { status: 200 });
-      if (url === firstUrl) return new Response("FIRST_BYTES", { status: 200 });
-      if (url === secondUrl) return new Response("SECOND_BYTES", { status: 200 });
+      if (url === firstUrl) return new Response(woff2Fixture("FIRST_BYTES"), { status: 200 });
+      if (url === secondUrl) return new Response(woff2Fixture("SECOND_BYTES"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 

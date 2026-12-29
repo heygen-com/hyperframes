@@ -9,6 +9,7 @@ import { AUTOMATION_LANE_H } from "./automationLaneHeight";
 import type { HfAudioFxChain } from "@hyperframes/core/audio-fx";
 import { MAX_AUDIO_GAIN } from "@hyperframes/core/audio-gain";
 import {
+  MAX_AUTOMATION_POINTS,
   normalizeAutomation,
   resolveAutomationRange,
   sampleAutomationLane,
@@ -271,6 +272,20 @@ describe("TimelineAutomationLane", () => {
       <TimelineAutomationLane {...laneProps({ target: "fx.n1.frequency" })} />,
     );
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("skips preview and save when a double-click cannot add a point to a full lane", () => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+      t: i / 400,
+      v: 0.25,
+    }));
+    const props = laneProps({ automation: { version: 1, lanes: [{ target: "volume", points }] } });
+    const { container } = render(<TimelineAutomationLane {...props} />);
+    const svg = container.querySelector("svg")!;
+    stubBox(svg, { left: 0, top: 0, width: 400, height: 48 });
+    fire(svg, "dblclick", { clientX: PAD + 200, clientY: 6 });
+    expect(props.onPreview).not.toHaveBeenCalled();
+    expect(props.onCommit).not.toHaveBeenCalled();
   });
 
   it("adds a point on double-click, at the value the pointer was at", () => {
