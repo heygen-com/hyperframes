@@ -55,7 +55,8 @@ export type CaptureWarningCode =
   | "script_error_isolated"
   | "vfx_failure"
   | "live_map_detected"
-  | "hdr_effect_dropped";
+  | "hdr_effect_dropped"
+  | "hdr_colour_label_guessed";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -106,6 +107,7 @@ export interface CaptureOptions {
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
   injectsVideoFrames?: boolean;
+  largeRasterTiles?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
@@ -173,6 +175,7 @@ export interface CaptureOptions {
   compositionHash?: string;
   /** The frames of this session's task, [start, end); an interleaved task captures only some of them. */
   staticDedupFrameRange?: { start: number; end: number };
+  visibilityChunkIndex?: number;
   deferStaticDedup?: boolean;
   onStaticDedupActivity?: () => void;
   /**

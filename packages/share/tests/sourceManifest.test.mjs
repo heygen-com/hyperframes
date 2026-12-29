@@ -32,11 +32,11 @@ function refusal(run) {
   return null;
 }
 
-test("the vectors are portable-source-v13's, and there are vectors of every kind", () => {
-  assert.equal(vectors.policy_version, "portable-source-v13");
+test("the vectors are portable-source-v14's, and there are vectors of every kind", () => {
+  assert.equal(vectors.policy_version, "portable-source-v14");
   assert.deepEqual(
     [vectors.valid.length, vectors.invalid.length, vectors.limits.length, vectors.stored.length],
-    [15, 248, 5, 8],
+    [16, 249, 5, 8],
   );
 });
 

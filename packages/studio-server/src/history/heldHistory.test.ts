@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -47,6 +47,23 @@ it("reports held, free and open without taking the history for itself", async ()
   expect(await held.state()).toMatchObject({ state: "open" });
 });
 
+it("judges a holder it saw by its pid for 30 s, then by its start time, which shows the pid was reused", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  expect(await held.state()).toEqual({ state: "held" });
+
+  const record = join(historyRoot, other.projectId, "owner.pid.start");
+  const [head] = readFileSync(record, "utf-8").split("\n");
+  writeFileSync(record, `${head}\n1000000000000`);
+  vi.advanceTimersByTime(29_999);
+  expect(await held.state()).toEqual({ state: "held" });
+  vi.advanceTimersByTime(1);
+  expect(await held.state()).toMatchObject({ state: "free" });
+});
+
 const eperm = (path?: string) =>
   Object.assign(new Error("operation not permitted"), { code: "EPERM", ...(path && { path }) });
 
@@ -77,12 +94,17 @@ it("reads a refused lock file as the last holder still letting go, and says so",
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("still looks held"));
 });
 
-it("reads a refusal on the lock file as held however long after the last holder", async () => {
-  const { held, refuseNext } = await afterAHolderLetGo();
-  vi.advanceTimersByTime(60_000);
-  refuseNext(eperm(join(historyRoot, "id", "owner.pid")));
-  expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
-});
+it.each(["owner.pid", "owner.claim", join("owner.claim", "7-token"), "owner.pid-7-0a1b2c"])(
+  "reads a refusal on %s as held however long after the last holder, then opens",
+  async (file) => {
+    const { held, refuseNext } = await afterAHolderLetGo();
+    vi.advanceTimersByTime(60_000);
+    refuseNext(eperm(join(historyRoot, "id", file)));
+    expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
+    expect(await held.get()).toHaveProperty("noteChange");
+    await held.close();
+  },
+);
 
 it("does not read a real permission error as another app long after the last holder", async () => {
   const { held, warn, refuseNext } = await afterAHolderLetGo();

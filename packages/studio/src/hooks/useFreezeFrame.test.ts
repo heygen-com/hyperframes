@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../player";
 import { requestFreezeFrame, useFreezeFrame } from "./useFreezeFrame";
+import { UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -96,6 +97,7 @@ describe("useFreezeFrame", () => {
       label: "Freeze frame",
       files: { "index.html": { before: "a", after: "b" } },
       created: ["assets/freeze/talk.png"],
+      editIds: [expect.stringMatching(UUID_PATTERN)],
     });
     act(() => root.unmount());
   });

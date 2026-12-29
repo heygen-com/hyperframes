@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ import type { FontAttemptDiag, FontDiagnostics } from "./fontDiagnostics.js";
 const FAMILY = "Bricolage Grotesque";
 const PAGE_TEXT = "quick brown fox";
 const PRIVATE_FAMILY = "PRIVATE_FONT_SENTINEL_7f3a";
-const WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3]);
+const WOFF2 = woff2Fixture();
 
 const block = (family = FAMILY, fmt = "woff2", n = 0): string =>
   `/* latin */\n@font-face {\n  font-family: '${family}';\n  font-style: normal;\n  font-weight: 200 800;\n  src: url(https://fonts.gstatic.com/s/b/v9/f${n}.woff2) format('${fmt}');\n  unicode-range: U+0000-00FF;\n}\n`;

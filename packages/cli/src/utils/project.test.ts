@@ -8,6 +8,7 @@ import {
   resolveLintTarget,
   resolveProjectOrThrow,
 } from "./project.js";
+import { resolveSnapshotTarget } from "../commands/snapshotEntry.js";
 
 describe("resolveProjectOrThrow", () => {
   it("rejects # as a project directory with a helpful message", () => {
@@ -63,6 +64,22 @@ describe("resolveProjectOrThrow", () => {
       expect(project.dir).toBe(dir);
       expect(project.indexPath).toBe(join(dir, "index.html"));
       expect(project.name).toBe(basename(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["", " \n\t", "\uFEFF"])("says index.html is empty when it holds %j", (html) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-empty-index-"));
+    try {
+      writeFileSync(join(dir, "index.html"), html);
+      expect(() => resolveProjectOrThrow(dir)).toThrowError(
+        "index.html is empty: " + join(dir, "index.html"),
+      );
+      expect(resolveProjectOrThrow(dir, { allowEmptyIndex: true }).dir).toBe(dir);
+      expect(resolveProjectOrThrow(dir, { entry: "scene.html" }).dir).toBe(dir);
+      expect(() => resolveProjectOrThrow(dir, { entry: "./index.html" })).toThrowError(/is empty/);
+      expect(resolveProjectOrThrow(dir, { requireIndex: false }).dir).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -166,6 +183,23 @@ describe("resolveLintTarget", () => {
       expect(target.entryFile).toBeUndefined();
       expect(target.project.dir).toBe(dir);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an empty index.html passed by name, in lint and in snapshot", () => {
+    const dir = project();
+    const index = join(dir, "index.html");
+    writeFileSync(index, "");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() => resolveLintTarget(index)).toThrow();
+      expect(() => resolveSnapshotTarget(index)).toThrow();
+      const said = vi.mocked(console.error).mock.calls.flat().join("\n");
+      expect(said.match(/index\.html is empty/g)).toHaveLength(2);
+      expect(resolveLintTarget(join(dir, "compositions", "intro.html")).project.dir).toBe(dir);
+    } finally {
+      vi.restoreAllMocks();
       rmSync(dir, { recursive: true, force: true });
     }
   });

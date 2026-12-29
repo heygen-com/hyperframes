@@ -44,12 +44,13 @@ const temp = join(root, "tmp");
 const preexisting = join(temp, "hf-txt-preexisting");
 fs.mkdirSync(preexisting);
 fs.writeFileSync(join(preexisting, "marker"), "keep");
+const ownedPrefix = join(temp, { transcription: "hf-trans-", heygen: "hf-tts-" }[provider] ?? "hf-txt-");
 const injected = Object.assign(new Error("synthetic " + mode), { code: "EACCES" });
 const originalMkdtemp = fs.mkdtempSync;
 const originalWrite = fs.writeFileSync;
 const originalRm = fs.rmSync;
 if (mode === "allocation") fs.mkdtempSync = (prefix, ...args) => {
-  if (prefix.startsWith(join(temp, "hf-txt-"))) throw injected;
+  if (prefix.startsWith(ownedPrefix)) throw injected;
   return originalMkdtemp(prefix, ...args);
 };
 if (mode === "write") fs.writeFileSync = (file, ...args) => {
@@ -61,18 +62,34 @@ if (mode === "write") fs.writeFileSync = (file, ...args) => {
 };
 if (mode === "spawn-throw") childProcess.spawn = () => { throw injected; };
 if (mode === "cleanup") fs.rmSync = (dir, ...args) => {
-  if (String(dir).startsWith(join(temp, "hf-txt-"))) throw injected;
+  if (String(dir).startsWith(ownedPrefix)) throw injected;
   return originalRm(dir, ...args);
 };
 syncBuiltinESMExports();
-const { synthesizeOne } = await import(${JSON.stringify(ttsUrl)});
+const { synthesizeOne, synthesizeHeygen, transcribeWav } = await import(${JSON.stringify(ttsUrl)});
 const project = join(root, "project");
 const wavAbs = join(project, "line.wav");
 const request = (chosen = provider, text = "synthetic café", output = wavAbs) =>
   synthesizeOne({ provider: chosen, text, voiceId: "synthetic-voice", lang: "es",
     speed: 0.8, wavAbs: output, hyperframesDir: project });
 const owned = () => fs.readdirSync(temp).filter(name => name !== "hf-txt-preexisting");
-if (["allocation", "write", "spawn-throw"].includes(mode)) {
+if (provider === "heygen") {
+  const result = await synthesizeHeygen({ text: "ok", voiceId: "v", wavAbs }, {
+    heygenAuthHeaders: () => ({}),
+    heygenJSON: async () => ({ audio_url: "https://audio.example/x" }),
+    fetch: async () => new Response("audio"),
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fs.readFileSync(wavAbs, "utf8"), "voice");
+} else if (provider === "transcription") {
+  fs.writeFileSync(process.env.HYPERFRAMES_CLI_ENTRY, \`
+    const dir = process.argv[process.argv.indexOf("--dir")+1];
+    const words = [{ text: "ok", start: 0, end: 0.4 }];
+    require("node:fs").writeFileSync(require("node:path").join(dir, "transcript.json"), JSON.stringify(words));
+  \`);
+  const result = await transcribeWav({ wavRel: "line.wav", hyperframesDir: project });
+  assert.deepEqual(result, mode === "allocation" ? null : [{ text: "ok", start: 0, end: 0.4 }]);
+} else if (["allocation", "write", "spawn-throw"].includes(mode)) {
   await assert.rejects(request(), error => error === injected);
   assert.equal(fs.existsSync(wavAbs), false);
 } else if (mode === "concurrent") {
@@ -138,7 +155,15 @@ function runCase(provider, mode) {
   const root = mkdtempSync(join(tmpdir(), "tts-cleanup-test-"));
   try {
     for (const dir of ["home", "tmp", "bin", "project"]) mkdirSync(join(root, dir));
-    if (mode !== "enoent") {
+    if (provider === "heygen") {
+      writeFileSync(
+        join(root, "bin", "ffmpeg"),
+        `#!${process.execPath}
+require("node:fs").writeFileSync(process.argv.at(-1), "voice");
+`,
+        { mode: 0o755 },
+      );
+    } else if (mode !== "enoent") {
       const python = join(root, "bin", "python3");
       writeFileSync(python, stub);
       chmodSync(python, 0o755);
@@ -170,6 +195,15 @@ function runCase(provider, mode) {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+test("cleanup preserves a transcoded voice", { skip: process.platform === "win32" }, () =>
+  runCase("heygen", "cleanup"),
+);
+
+for (const mode of ["allocation", "cleanup"]) {
+  test(`a temporary directory ${mode} error does not abort transcription of other lines`, () =>
+    runCase("transcription", mode));
 }
 
 for (const provider of ["elevenlabs", "kokoro"]) {

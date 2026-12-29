@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Creation times and inodes a test sets for its folders: a test cannot make a folder in the past, or make a file
-// system give a freed inode out again, on every file system.
+// Creation times, inodes and device ids a test sets for its folders: a test cannot make a folder in the past, make a
+// file system give a freed inode out again, or mount another volume, on every file system.
 const births = vi.hoisted(() => new Map<string, number>());
 const inodes = vi.hoisted(() => new Map<string, bigint>());
+const devices = vi.hoisted(() => new Map<string, bigint>());
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const statSync = ((path: string, options?: { bigint?: boolean }) => {
@@ -11,9 +12,11 @@ vi.mock("node:fs", async (importOriginal) => {
     if (!options?.bigint || !stats) return stats;
     const born = births.get(String(path));
     const ino = inodes.get(String(path));
+    const dev = devices.get(String(path));
     if (born !== undefined)
       Object.assign(stats, { birthtimeMs: BigInt(born), birthtimeNs: BigInt(born) * 1_000_000n });
     if (ino !== undefined) Object.assign(stats, { ino });
+    if (dev !== undefined) Object.assign(stats, { dev });
     return stats;
   }) as typeof actual.statSync;
   return { ...actual, statSync };
@@ -74,6 +77,7 @@ beforeEach(() => {
 afterEach(() => {
   births.clear();
   inodes.clear();
+  devices.clear();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -286,5 +290,66 @@ describe("the own-projects list", () => {
       JSON.stringify({ [downloaded]: new Date().toISOString() }),
     );
     expect(isOwnProject(downloaded)).toBe(false);
+  });
+
+  it("does not take a folder for the listed one where the file system reports inode 0", () => {
+    const made = folder("made", BEFORE_RULE);
+    inodes.set(made, 0n);
+    expect(addOwnProject(made)).toBe(true);
+    expect(isOwnProject(made)).toBe(false);
+    replace(made, AFTER_RULE);
+    inodes.set(made, 0n);
+    expect(isOwnProject(made)).toBe(false);
+  });
+
+  it("does not take a folder for the listed one where the file system keeps no creation time", () => {
+    const made = folder("made", BEFORE_RULE);
+    births.set(made, 0);
+    expect(addOwnProject(made)).toBe(true);
+    expect(isOwnProject(made)).toBe(false);
+    replace(made, AFTER_RULE);
+    births.set(made, 0);
+    expect(isOwnProject(made)).toBe(false);
+  });
+
+  it("does not take a folder for the listed one with neither an inode nor a creation time", () => {
+    const made = folder("made", BEFORE_RULE);
+    inodes.set(made, 0n);
+    births.set(made, 0);
+    expect(addOwnProject(made)).toBe(true);
+    expect(isOwnProject(made)).toBe(false);
+    const saved = JSON.parse(readFileSync(ownProjectsFile(), "utf-8"));
+    expect(saved.folders).toEqual({});
+  });
+
+  it("does not take a later folder given the same inode with no creation time", () => {
+    const made = folder("made", BEFORE_RULE);
+    inodes.set(made, 42n);
+    expect(addOwnProject(made)).toBe(true);
+    expect(isOwnProject(made)).toBe(true);
+    replace(made);
+    inodes.set(made, 42n);
+    births.set(made, 0);
+    expect(isOwnProject(made)).toBe(false);
+  });
+
+  it("does not take a folder on a different volume mounted at the listed path", () => {
+    const made = folder("made", BEFORE_RULE);
+    inodes.set(made, 42n);
+    devices.set(made, 1n);
+    expect(addOwnProject(made)).toBe(true);
+    expect(isOwnProject(made)).toBe(true);
+    devices.set(made, 2n);
+    expect(isOwnProject(made)).toBe(false);
+  });
+
+  it("does not pin a path listed with only a time on a creation time of 0", () => {
+    const byApp = folder("by-app", LONG_BEFORE);
+    births.set(byApp, 0);
+    writeFileSync(
+      ownProjectsFile(),
+      JSON.stringify({ projects: { [byApp]: BEFORE_RULE }, seededAt: BEFORE_RULE }),
+    );
+    expect(isOwnProject(byApp)).toBe(false);
   });
 });

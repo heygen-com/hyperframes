@@ -1,6 +1,7 @@
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { promisify } from "node:util";
+import { startingParentAlive } from "./startingParent.js";
 
 type Spawner = (command: string, ...rest: unknown[]) => unknown;
 type ChildProcessModule = Record<string, unknown>;
@@ -26,6 +27,11 @@ function hidden(command: string, rest: unknown[]): unknown[] {
   return [command, ...args];
 }
 
+function lookAtParentThenStart(original: Spawner, command: string, rest: unknown[]): unknown {
+  startingParentAlive();
+  return original(...(hidden(command, rest) as [string, ...unknown[]]));
+}
+
 /** Windows opens a console window for every child that does not say `windowsHide`; `false` opts out. */
 export function hideChildConsoles(
   target: ChildProcessModule = childProcess as unknown as ChildProcessModule,
@@ -41,11 +47,11 @@ export function hideChildConsoles(
             command.trim().split(/\s+/).slice(1),
             ...rest,
           )
-        : original(...(hidden(command, rest) as [string, ...unknown[]]));
+        : lookAtParentThenStart(original, command, rest);
     const custom = original[promisify.custom];
     if (custom)
       wrapped[promisify.custom] = (command, ...rest) =>
-        custom(...(hidden(command, rest) as [string]));
+        lookAtParentThenStart(custom, command, rest);
     target[name] = wrapped;
   }
   if (target === (childProcess as unknown as ChildProcessModule)) syncBuiltinESMExports();

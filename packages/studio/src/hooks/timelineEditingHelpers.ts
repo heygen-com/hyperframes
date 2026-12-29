@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
   HF_AUDIO_AUTOMATION_DATA_KEY,
@@ -36,10 +37,12 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { setCompositionDurationToContent } from "../utils/timelineAssetDrop";
 import { rootCompositionDurationOf } from "../utils/rootDuration";
 import { readFileContent } from "./timelineTimingSync";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import {
   findElementForSelection,
   findElementForTimelineElement,
 } from "../components/editor/domEditingElement";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 export { deleteSelectedKeyframes } from "./deleteSelectedKeyframes";
 export { readFileContent };
 export function extendRootDurationIfNeeded(newEnd: number): boolean {
@@ -300,6 +303,7 @@ export interface PersistTimelineEditInput {
   pendingTimelineEditPathRef: React.MutableRefObject<Set<string>>;
   coalesceKey?: string;
   coalesceMs?: number;
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
@@ -324,6 +328,7 @@ export async function persistTimelineEdit(input: PersistTimelineEditInput): Prom
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -389,6 +394,7 @@ export interface PersistTimelineBatchEditInput {
   coalesceKey?: string;
   /** Per-entry undo coalesce window override (ms) — see EditHistoryEntry.coalesceMs. */
   coalesceMs?: number;
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineBatchEdit(
@@ -423,6 +429,7 @@ export async function persistTimelineBatchEdit(
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -455,43 +462,62 @@ export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 
-export interface PersistElementAttributeInput {
+export function editedAttributes(attr: string, value: TimelineAttributeValue) {
+  return value && typeof value === "object" ? [attr, ...value.also] : [attr];
+}
+
+interface PersistElementAttributeInput {
   projectId: string;
   targetPath: string;
   patchTarget: PatchTarget;
   attr: string;
-  value: string | null;
+  value: TimelineAttributeValue;
   label: string;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   recordEdit: (input: RecordEditInput) => Promise<void>;
   pendingTimelineEditPathRef: { current: Set<string> };
   /** Write the attribute directly on the live preview DOM node. */
-  patchLive: (value: string | null) => void;
+  patchLive: (value: string | null, name: string) => void;
   /** What the file held for the attribute, read inside the queue before this write. */
-  onFileRead: (value: string | null) => void;
+  onFileRead: (value: string | null, name: string) => void;
 }
 
-/**
- * One attribute, persisted to source and optimistically patched onto the
- * live preview, with a revert on save failure. The shared core behind
- * `setAudioGroupAttribute` (a group id addressed by its own DOM id) and
- * `useSetElementAttribute` (an arbitrary timeline clip) — same shape, only
- * how the live node is found and where the patch target resolves to differs,
- * which is exactly what `patchLive`/`patchTarget` parameterize.
- */
-export async function persistElementAttribute({
-  projectId,
-  targetPath,
-  patchTarget,
-  attr,
-  value,
-  label,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-  patchLive,
-  onFileRead,
-}: PersistElementAttributeInput): Promise<string[]> {
+function prepareAttributeEdit(
+  before: string,
+  patchTarget: PatchTarget,
+  attr: string,
+  edit: TimelineAttributeValue,
+  read: (name: string) => string | null,
+  onFileRead: PersistElementAttributeInput["onFileRead"],
+) {
+  const names = editedAttributes(attr, edit);
+  for (const name of names) onFileRead(read(name), name);
+  const updates = edit !== null && typeof edit === "object" ? edit.resolve(read) : { [attr]: edit };
+  let patched = before;
+  for (const [property, value] of Object.entries(updates)) {
+    if (!names.includes(property)) throw new Error("Unexpected clip attribute");
+    patched = applyPatchByTarget(patched, patchTarget, { type: "attribute", property, value });
+  }
+  return { updates, patched };
+}
+
+// Clip attributes saved to source and patched onto the live preview, reverted on a failed save.
+async function persistElementAttributeInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    targetPath,
+    patchTarget,
+    attr,
+    value: edit,
+    label,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+    patchLive,
+    onFileRead,
+  }: PersistElementAttributeInput,
+): Promise<string[]> {
   // Joins the file's mutation queue before reading, so saves land in the order they start
   // and each patches what the save before it wrote. Resolve the target before patching
   // the live DOM, so an unresolvable target never leaves an unsaved preview.
@@ -500,14 +526,17 @@ export async function persistElementAttribute({
     if (readTagSnippetByTarget(before, patchTarget) === undefined) {
       throw new Error(`Unable to patch element in ${targetPath}`);
     }
-    // Unwind to the file's value: live writers already patched the DOM, so `readLive()`
-    // would equal `value` and a failed save would keep a never-saved preview.
-    const previousValue = readAttributeByTarget(before, patchTarget, attr) ?? null;
-    onFileRead(previousValue);
-    patchLive(value);
-
-    const operation: PatchOperation = { type: "attribute", property: attr, value };
-    const patched = applyPatchByTarget(before, patchTarget, operation);
+    const read = (name: string) => readAttributeByTarget(before, patchTarget, name) ?? null;
+    const { updates, patched } = prepareAttributeEdit(
+      before,
+      patchTarget,
+      attr,
+      edit,
+      read,
+      onFileRead,
+    );
+    if (!Object.keys(updates).length) return [];
+    for (const [name, value] of Object.entries(updates)) patchLive(value, name);
 
     pendingTimelineEditPathRef.current.add(targetPath);
     try {
@@ -518,12 +547,15 @@ export async function persistElementAttribute({
         readFile: async () => before,
         writeFile: writeProjectFile,
         recordEdit,
+        editIds,
       });
     } catch (error) {
       // The optimistic live write already ran; unwind it on a save failure so
       // the preview doesn't show a value that never reached disk.
-      patchLive(previousValue);
+      for (const name of Object.keys(updates)) patchLive(read(name), name);
       throw error;
     }
   });
 }
+
+export const persistElementAttribute = openingStudioEdit(persistElementAttributeInEdit);

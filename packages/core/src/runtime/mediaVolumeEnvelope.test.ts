@@ -578,6 +578,51 @@ describe("probeAndCacheElementVolume", () => {
     expect(interpolateVolumeGain(envelope, 1)).toBeCloseTo(1, 5);
   });
 
+  it.each<[string, Record<string, string>, number, boolean?]>([
+    ["scene-local end", { start: "1", end: "4" }, 3],
+    ["preserved end", { start: "1", hfAuthoredEnd: "4" }, 3],
+    ["global end", { start: "3", end: "6", hfMediaStartBasis: "global" }, 3],
+    ["explicit duration", { start: "1", duration: "3", end: "3.5" }, 3],
+    ["negative local start", { start: "-1", end: "4" }, 5],
+    ["negative global start", { start: "-1", end: "6", hfMediaStartBasis: "global" }, 7],
+    ["loop without an authored stop", { start: "1" }, 3, true],
+  ])("keeps the last second of a nested fade with a %s", (_, timing, duration, loop = false) => {
+    const host = document.createElement("div");
+    host.dataset.compositionId = "scene";
+    host.dataset.start = "2";
+    const audio = document.createElement("audio");
+    Object.assign(audio.dataset, timing);
+    if (loop) {
+      audio.loop = true;
+      Object.defineProperty(audio, "duration", { value: 1 });
+    }
+    host.append(audio);
+    document.body.append(host);
+    let playhead = 1.5;
+    const timeline = {
+      totalTime(next?: number) {
+        if (next !== undefined) {
+          playhead = next;
+          audio.volume = Math.max(0, Math.min(1, 6 - next));
+        }
+        return playhead;
+      },
+    };
+    const cache = new WeakMap<HTMLMediaElement, { time: number; volume: number }[]>();
+    try {
+      probeAndCacheElementVolume(audio, timeline, loop ? 6 : 8, cache);
+      expect(playhead).toBe(1.5);
+      const envelope = cache.get(audio);
+      if (!envelope) throw new Error("Missing the final fade");
+      expect(interpolateVolumeGain(envelope, duration - 1)).toBeCloseTo(1, 5);
+      expect(interpolateVolumeGain(envelope, duration - 0.5)).toBeCloseTo(0.5, 5);
+      expect(interpolateVolumeGain(envelope, duration)).toBeCloseTo(0, 5);
+      expect(envelope.at(-1)?.time).toBeCloseTo(duration, 5);
+    } finally {
+      host.remove();
+    }
+  });
+
   it("keeps a fade that starts from an above-unity authored gain", () => {
     const audio = document.createElement("audio");
     audio.dataset.start = "0";

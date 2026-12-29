@@ -1156,7 +1156,7 @@ export async function runCaptureStreamingStage(
                   canvasDrawElement: phase.canvasDrawElement,
                   gpuBackend: phase.gpuBackend,
                 });
-                if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
+                reportWorkerStartup(job, progress, onProgress);
                 return;
               }
               if (progress.capturedFrames > lastCapturedFrames) {

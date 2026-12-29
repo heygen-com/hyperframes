@@ -19,6 +19,36 @@ Close narrative.
 `;
 
 describe("setFrameVoiceover / setFrameStatus", () => {
+  it.each(["\n", "\r\n"])(
+    "skips frame headings inside the header when editing voiceover (%j)",
+    (eol) => {
+      const header = ["", "---", "message: Hi", "## Frame 9", "---", ""].join(eol);
+      const body = ["## Frame 1", "- vo: one", "## Frame 2", "- vo: two"].join(eol);
+      const next = setFrameVoiceover(header + body, 1, "new line");
+      expect(next).toBe(header + body.replace("- vo: one", '- vo: "new line"'));
+      expect(parseStoryboard(next).frames.map((f) => f.voiceover)).toEqual(["new line", "two"]);
+    },
+  );
+
+  it("inserts status on the selected frame even with a heading in the header", () => {
+    const header = "---\r\n## Frame 9\r\n---\r\n";
+    const body = "## Frame 1\n- status: outline\n## Frame 2\n";
+    const next = setFrameStatus(header + body, 2, "built");
+    expect(next).toBe(header + body + "- status: built\n");
+    expect(parseStoryboard(next).frames.map((f) => f.status)).toEqual(["outline", "built"]);
+  });
+
+  it("uses the preceding line ending when inserting after a final heading", () => {
+    const doc = "## Frame 1\r\n## Frame 2";
+    expect(setFrameStatus(doc, 2, "built")).toBe(doc + "\r\n- status: built");
+  });
+
+  it("treats an unclosed header as body like the parser", () => {
+    const doc = "---\n## Frame 1\n- status: outline\n";
+    const next = setFrameStatus(doc, 1, "built");
+    expect(parseStoryboard(next).frames[0].status).toBe("built");
+  });
+
   it("replaces an existing voiceover line in place, leaving other frames untouched", () => {
     const next = setFrameVoiceover(DOC, 1, "new line");
     const parsed = parseStoryboard(next);

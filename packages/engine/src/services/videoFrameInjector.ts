@@ -11,7 +11,11 @@ import { type Page } from "puppeteer-core";
 import { promises as fs } from "fs";
 import { type FrameLookupTable } from "./videoFrameExtractor.js";
 import { touchCacheDir } from "./extractionCache.js";
-import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
+import {
+  type InjectedVideo,
+  injectVideoFramesBatch,
+  syncVideoFrameVisibility,
+} from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
@@ -369,8 +373,9 @@ export async function measureVideoShownBoxRanges(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBoxRange>> {
-  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times, onMeasured);
   if (seen.everyFullSize) return new Map();
   const fullSize = new Set(seen.fullSize);
   return new Map(
@@ -426,14 +431,51 @@ interface SeenVideoBoxes {
   everyFullSize: boolean;
 }
 
+/** One browser call that lasts too long fails, and this may seek a whole film: so it takes many of about a second. */
 async function seekAndMeasureVideoBoxes(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured: (done: number, total: number) => void = () => {},
 ): Promise<SeenVideoBoxes> {
-  if (videoIds.length === 0 || times.length === 0) {
-    return { boxes: [], fullSize: [], everyFullSize: false };
+  const boxes = new Map<string, { largest: ShownBox; smallest: ShownBox | null }>();
+  const fullSize = new Set<string>();
+  for (let measured = 0; videoIds.length > 0 && measured < times.length; ) {
+    const seen = await measureVideoBoxesForATurn(page, videoIds, times.slice(measured));
+    if (seen.everyFullSize) return { boxes: [], fullSize: [], everyFullSize: true };
+    for (const id of seen.fullSize) fullSize.add(id);
+    for (const [id, box] of seen.boxes) boxes.set(id, joinBoxes(boxes.get(id), box));
+    measured += seen.measured;
+    onMeasured(measured, times.length);
   }
+  return { boxes: [...boxes], fullSize: [...fullSize], everyFullSize: false };
+}
+
+function joinBoxes(
+  before: { largest: ShownBox; smallest: ShownBox | null } | undefined,
+  now: { largest: ShownBox; smallest: ShownBox | null },
+) {
+  if (!before) return now;
+  const pick = (choose: typeof Math.max, a: ShownBox, b: ShownBox): ShownBox => ({
+    width: choose(a.width, b.width),
+    height: choose(a.height, b.height),
+  });
+  return {
+    largest: pick(Math.max, before.largest, now.largest),
+    smallest:
+      before.smallest && now.smallest
+        ? pick(Math.min, before.smallest, now.smallest)
+        : (before.smallest ?? now.smallest),
+  };
+}
+
+const MEASURE_TURN_MS = 1_000;
+
+async function measureVideoBoxesForATurn(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<SeenVideoBoxes & { measured: number }> {
   return page.evaluate(
     async (
       ids: string[],
@@ -442,9 +484,14 @@ async function seekAndMeasureVideoBoxes(
       gradingCanvasPrefix: string,
       groupAttr: string,
       groupTag: string,
+      turnMs: number,
     ) => {
+      // The render holds the page's clocks still; an event's own time stamp runs on.
+      const now = () => new Event("turn").timeStamp;
+      const startedAt = now();
+      let measured = 0;
       const hf = (window as Window & { __hf?: { seek?: (t: number) => void } }).__hf;
-      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true };
+      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true, measured };
       if (typeof hf?.seek !== "function") return everyFullSize;
       const waitForSeek = (window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> })
         .__hfWaitForSeekCompletion;
@@ -497,6 +544,8 @@ async function seekAndMeasureVideoBoxes(
         // A canvas could sample any video, so every video keeps full size.
         if (pageHasCanvas()) return everyFullSize;
         for (const id of ids) measure(id);
+        measured += 1;
+        if (now() - startedAt >= turnMs) break;
       }
       return {
         boxes: Array.from(largest).map(
@@ -507,6 +556,7 @@ async function seekAndMeasureVideoBoxes(
         ),
         fullSize: Array.from(fullSize),
         everyFullSize: false,
+        measured,
       };
     },
     [...videoIds],
@@ -515,6 +565,7 @@ async function seekAndMeasureVideoBoxes(
     HF_COLOR_GRADING_CANVAS_ID_PREFIX,
     HF_COLOR_GROUP_ATTR,
     HF_COLOR_GROUP_TAG,
+    MEASURE_TURN_MS,
   );
 }
 
@@ -595,6 +646,8 @@ export interface ElementStackingInfo {
    */
   renderFrameVisible: boolean;
   isHdr: boolean;
+  /** Native media can paint even when the injector hides its video element. */
+  hdrPaintable?: boolean;
   transform: string; // CSS transform matrix string, e.g. "matrix(1,0,0,1,0,0)" or "none"
   borderRadius: [number, number, number, number]; // [tl, tr, br, bl] in CSS px from nearest clipping ancestor
   /**
@@ -892,6 +945,15 @@ export async function queryElementStacking(
         );
       }
 
+      function canHoldNativeFrame(el: Element, rect: DOMRect): boolean {
+        if (!(el instanceof HTMLVideoElement) || rect.width <= 0 || rect.height <= 0) return false;
+        return (
+          (el as InjectedVideo).__hfHostVisible === true &&
+          !!el.parentElement &&
+          window.getComputedStyle(el.parentElement).visibility === "visible"
+        );
+      }
+
       function isClippedOrMasked(node: Element): boolean {
         for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
           const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
@@ -937,7 +999,10 @@ export async function queryElementStacking(
           opacity,
           visible,
           renderFrameVisible,
-          isHdr: hdrSet.has(id),
+          isHdr: isHdrEl,
+          ...(isHdrEl && {
+            hdrPaintable: visible || renderFrameVisible || canHoldNativeFrame(el, rect),
+          }),
           clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM

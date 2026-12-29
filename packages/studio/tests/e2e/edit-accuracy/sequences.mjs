@@ -287,6 +287,8 @@ async function driveStep(ctx, step, state) {
         () => measure(ctx.A),
         from,
         () => nextFrame(page),
+        // Keys pressed behind held saves are drawn once those have landed.
+        ctx.slowSaves ? 20_000 : 2000,
       )
     ).visible;
     return { do: "nudge", count: step.count };
@@ -538,7 +540,11 @@ async function measureSequence(
   history,
 ) {
   const { page, pre, zoom, shoot, consoleErrors } = session;
-  const ctx = { A: session.ctx, B: { ...session.ctx, handles: null, selector: "#other" } };
+  const ctx = {
+    A: session.ctx,
+    B: { ...session.ctx, handles: null, selector: "#other" },
+    slowSaves: spec.slowSaves,
+  };
   const state = {
     selected: "A",
     last: null,

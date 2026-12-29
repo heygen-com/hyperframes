@@ -3,7 +3,11 @@ import { findUnsafeDomPatchValues } from "@hyperframes/core/studio-api/finite-mu
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { buildDomEditPatchTarget, type DomEditSelection } from "../components/editor/domEditing";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
-import type { PatchOperation } from "../utils/sourcePatcher";
+import {
+  readAttributeByTarget,
+  readTagSnippetByTarget,
+  type PatchOperation,
+} from "../utils/sourcePatcher";
 import {
   DomEditPersistUnsafeValueError,
   DomEditPersistPreparedWriteError,
@@ -21,8 +25,10 @@ import type { CutoverResult } from "../utils/sdkCutover";
 import { reseekPreviewRuntime } from "./timelineTrackVisibility";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import { editContextTarget, readProjectFileContent } from "../utils/studioFileHistory";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 
 import type { RecordEditInput } from "../utils/studioFileHistory";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 export type { RecordEditInput } from "../utils/studioFileHistory";
 
 export interface UseDomEditPersistParams {
@@ -40,7 +46,12 @@ export interface UseDomEditPersistParams {
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options?: { label?: string; coalesceKey?: string; skipRefresh?: boolean },
+    options: {
+      label?: string;
+      coalesceKey?: string;
+      skipRefresh?: boolean;
+      editIds: StudioEditIds;
+    },
   ) => Promise<CutoverResult>;
 }
 
@@ -67,6 +78,7 @@ export function useDomEditPersist({
       operations: PatchOperation[],
       options: Parameters<PersistDomEditOperations>[2],
       expectedProjectId: string,
+      editIds: StudioEditIds,
     ) => {
       if (projectIdRef.current !== expectedProjectId) {
         throw new Error("Active project changed before the edit could be saved");
@@ -75,8 +87,9 @@ export function useDomEditPersist({
       if (options?.shouldSave && !options.shouldSave()) return;
 
       const targetPath = selection.sourceFile || activeCompPath || "index.html";
+      let skipRefresh = options?.skipRefresh;
       const completePersistence = <T>(result: T, changed: boolean): T => {
-        if (options?.skipRefresh && changed && !options.deferRender)
+        if (skipRefresh && changed && !options?.deferRender)
           reseekPreviewRuntime(previewIframeRef.current);
         return result;
       };
@@ -100,24 +113,27 @@ export function useDomEditPersist({
         operations,
         ...(font ? { fontFaceCss: importedFontFaceCssFor(font, targetPath) } : {}),
       };
-      const unsafeFields = findUnsafeDomPatchValues(patchBody);
-      if (unsafeFields.length > 0) {
-        const fields = formatUnsafeFieldList(unsafeFields);
-        showToast("Couldn't save edit because it contains invalid layout values", "error");
-        throw new DomEditPersistUnsafeValueError(`DOM patch contains unsafe values: ${fields}`, {
-          alreadyToasted: true,
-        });
-      }
-
+      const validate = () => {
+        const unsafeFields = findUnsafeDomPatchValues(patchBody);
+        if (unsafeFields.length > 0) {
+          const fields = formatUnsafeFieldList(unsafeFields);
+          showToast("Couldn't save edit because it contains invalid layout values", "error");
+          throw new DomEditPersistUnsafeValueError(`DOM patch contains unsafe values: ${fields}`, {
+            alreadyToasted: true,
+          });
+        }
+      };
+      validate();
       // An imported font or prepareContent takes the server patch; the SDK serializes only the patched
       // DOM. The SDK re-reads in the file queue; this read is its fallback.
-      if (onTrySdkPersist && !font && !options?.prepareContent) {
+      if (onTrySdkPersist && !font && !options?.prepareContent && !options?.attributes) {
         const originalContent = await readTarget();
         if (originalContent === null) return;
         const cutover = await onTrySdkPersist(selection, operations, originalContent, targetPath, {
           label: options?.label,
           coalesceKey: options?.coalesceKey,
           skipRefresh: options?.skipRefresh,
+          editIds,
         });
         if (cutover.status === "failed") throw cutover.error;
         if (cutover.status === "committed") {
@@ -137,12 +153,37 @@ export function useDomEditPersist({
       };
       const prepare = options?.prepareContent;
       let preparedWriteFailed = false;
+      const attributes = options?.attributes;
+      const resolveAttributes =
+        attributes &&
+        (async (originalContent: string) => {
+          if (readTagSnippetByTarget(originalContent, patchTarget) === undefined)
+            throw new DomEditPersistUnresolvableError(targetPath);
+          const { edit, draw } = attributes;
+          const updates = edit.resolve(
+            (name) => readAttributeByTarget(originalContent, patchTarget, name) ?? null,
+          );
+          patchBody.operations = Object.entries(updates).map(([property, value]) => ({
+            type: "attribute",
+            property,
+            value,
+          }));
+          if (!patchBody.operations.length) return false;
+          validate();
+          skipRefresh = await draw(patchBody.operations);
+          if (projectIdRef.current !== expectedProjectId)
+            throw new Error("Active project changed before the edit could be saved");
+          return true;
+        });
       // Read, server patch, follow-up write and history hold the file's queue, so no save lands between them.
       const saved = await serializeStudioFileMutations(writeProjectFile, [targetPath], async () => {
         const originalContent = await readTarget();
         if (originalContent === null) return null;
+        if (resolveAttributes && !(await resolveAttributes(originalContent))) return null;
         const patchData = await postPatchElement(pid, targetPath, patchBody, showToast);
         if (!patchData.changed) return { patchData, patchedContent: null, finalContent: null };
+        const before = patchData.before ?? originalContent;
+        options?.onReplaced?.(before);
 
         const patchedContent =
           typeof patchData.content === "string" ? patchData.content : originalContent;
@@ -161,7 +202,8 @@ export function useDomEditPersist({
         await editHistory.recordEdit({
           ...history,
           targets: [editContextTarget(targetPath, selection)],
-          files: { [targetPath]: { before: originalContent, after: finalContent } },
+          files: { [targetPath]: { before, after: finalContent } },
+          editIds,
         });
         return { patchData, patchedContent, finalContent };
       });
@@ -182,7 +224,7 @@ export function useDomEditPersist({
           }
           throw new DomEditPersistUnresolvableError(targetPath);
         }
-        warnDomEditPersistNoOp(selection, operations);
+        warnDomEditPersistNoOp(selection, patchBody.operations);
         return completePersistence(
           typeof patchData.path === "string" && typeof patchData.version === "string"
             ? { sourceFile: patchData.path, version: patchData.version, changed: false }
@@ -191,8 +233,9 @@ export function useDomEditPersist({
         );
       }
       forceReloadSdkSession?.();
+      options?.onWritten?.(finalContent);
 
-      if (!options?.skipRefresh) {
+      if (!skipRefresh) {
         reloadPreview();
       }
       const outcome = completePersistence(
@@ -223,12 +266,20 @@ export function useDomEditPersist({
     (selection, operations, options) => {
       const expectedProjectId = projectIdRef.current;
       if (!expectedProjectId) return Promise.reject(new Error("No active project"));
-      // Counted, so a preview reload requested before this save settles is not shown over it.
-      const save = () =>
-        queueDomEditSave(() =>
-          performPersistDomEditOperations(selection, operations, options, expectedProjectId),
-        );
-      return selection.element ? countStudioManualEditSave(selection.element, save) : save();
+      return openStudioEdit((editIds) => {
+        // Counted, so a preview reload requested before this save settles is not shown over it.
+        const save = () =>
+          queueDomEditSave(() =>
+            performPersistDomEditOperations(
+              selection,
+              operations,
+              options,
+              expectedProjectId,
+              editIds,
+            ),
+          );
+        return selection.element ? countStudioManualEditSave(selection.element, save) : save();
+      });
     },
     [performPersistDomEditOperations, projectIdRef, queueDomEditSave],
   );

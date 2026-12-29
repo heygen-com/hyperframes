@@ -118,13 +118,18 @@ export function createViteAdapter(
     openHistory = openProjectHistory,
     onResolveProject,
     followChanges,
+    previewed,
   }: {
     historyRoot?: string;
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
     followChanges?: (onChange: (changedPath: string) => void) => void;
+    /** The project this server was started for. */
+    previewed?: Pick<ResolvedProject, "id" | "dir">;
   } = {},
 ) {
+  // Every preview of a folder with this name writes the same link in dataDir: only the last one's leads home.
+  const folderOf = (id: string) => (id === previewed?.id ? previewed.dir : resolve(dataDir, id));
   const histories = new Map<string, HeldHistory>();
   const historyOf = (projectDir: string) => {
     let held = histories.get(projectDir);
@@ -201,7 +206,6 @@ export function createViteAdapter(
 
     // fallow-ignore-next-line complexity
     listProjects() {
-      if (!existsSync(dataDir)) return [];
       const sessionsDir = resolve(dataDir, "../sessions");
       const sessionMap = new Map<string, { sessionId: string; title: string }>();
       if (existsSync(sessionsDir)) {
@@ -219,20 +223,21 @@ export function createViteAdapter(
           }
         }
       }
-      return readdirSync(dataDir, { withFileTypes: true })
+      const linked = existsSync(dataDir) ? readdirSync(dataDir, { withFileTypes: true }) : [];
+      const ids = linked.filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => d.name);
+      return [...new Set(previewed ? [previewed.id, ...ids] : ids)]
         .filter(
-          (d) =>
-            isServableProjectId(d.name) &&
-            (d.isDirectory() || d.isSymbolicLink()) &&
-            (existsSync(join(dataDir, d.name, "index.html")) ||
-              existsSync(join(dataDir, d.name, `${d.name}.html`))),
+          (id) =>
+            isServableProjectId(id) &&
+            (existsSync(join(folderOf(id), "index.html")) ||
+              existsSync(join(folderOf(id), `${id}.html`))),
         )
-        .map((d) => {
-          const session = sessionMap.get(d.name);
+        .map((id) => {
+          const session = sessionMap.get(id);
           return {
-            id: d.name,
-            dir: join(dataDir, d.name),
-            title: session?.title ?? d.name,
+            id,
+            dir: folderOf(id),
+            title: session?.title ?? id,
             sessionId: session?.sessionId,
           } satisfies ResolvedProject;
         })
@@ -251,8 +256,8 @@ export function createViteAdapter(
     // fallow-ignore-next-line complexity
     resolveProject(id: string) {
       if (!isServableProjectId(id)) return null;
-      let projectDir = resolve(dataDir, id);
-      if (!isPathWithin(dataDir, projectDir)) return null;
+      if (!isPathWithin(dataDir, resolve(dataDir, id))) return null;
+      let projectDir = folderOf(id);
       if (!existsSync(projectDir)) {
         const sessionsDir = resolve(dataDir, "../sessions");
         const sessionFile = resolve(sessionsDir, `${id}.json`);
@@ -261,8 +266,8 @@ export function createViteAdapter(
           try {
             const session = JSON.parse(readFileSync(sessionFile, "utf-8"));
             if (typeof session.projectId === "string" && isServableProjectId(session.projectId)) {
-              projectDir = resolve(dataDir, session.projectId);
-              if (!isPathWithin(dataDir, projectDir)) return null;
+              if (!isPathWithin(dataDir, resolve(dataDir, session.projectId))) return null;
+              projectDir = folderOf(session.projectId);
               if (existsSync(projectDir)) {
                 const project = {
                   id: session.projectId,

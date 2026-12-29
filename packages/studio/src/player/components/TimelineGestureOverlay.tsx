@@ -50,6 +50,7 @@ export const TimelineGestureOverlay = memo(function TimelineGestureOverlay({
     previewStart: drag.previewStart,
     previewTrack: drag.previewTrack,
   });
+  const clipWithItsLoadedPicture = drag.element;
   let position = getTimelineDragOverlayPosition(drag, scrollRef.current);
   const insertRow = drag.insertRow;
   if (insertRow !== null)
@@ -125,7 +126,7 @@ export const TimelineGestureOverlay = memo(function TimelineGestureOverlay({
               onDoubleClick={() => {}}
             >
               {renderClipChildren(
-                element,
+                clipWithItsLoadedPicture,
                 getTrackStyle(element.tag),
                 renderClipContent,
                 renderClipOverlay,

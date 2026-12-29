@@ -11,6 +11,8 @@ import {
   type HeldHistoryOptions,
   type HistoryHeldElsewhere,
   type HistoryState,
+  type HistoryWho,
+  type NamedUndoRefusal,
   type ProjectHistory,
   type ReleaseBlocker,
 } from "@hyperframes/studio-server";
@@ -39,6 +41,13 @@ export type ReleaseAnswer =
   | { outcome: "busy"; reason: ReleaseBlocker | "requests" | "opening" }
   | { outcome: "not_holder"; reclaims: boolean };
 
+export type UndoNamedAnswer =
+  | { outcome: "undone"; entryId: string }
+  | {
+      outcome: "not_undone";
+      reason: NamedUndoRefusal | "not_holder" | "held_elsewhere" | "releasing";
+    };
+
 export interface PreviewHistory {
   get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
   state(): Promise<HistoryState | null>;
@@ -48,10 +57,16 @@ export interface PreviewHistory {
   tabOpened(onAway: () => void): () => void;
   /** For a caller already proven to be this user. */
   release(ask: { historyId: string; holderPid: number }): Promise<ReleaseAnswer>;
+  undoNamed(ask: {
+    historyId: string;
+    holderPid: number;
+    entryId: string;
+  }): Promise<UndoNamedAnswer>;
   close(): Promise<void>;
 }
 
 const OPENING = Promise.resolve("opening" as const);
+const PERSON: HistoryWho = { kind: "person", name: "You" };
 
 function settledBy(deadline: number, done: Promise<boolean>): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
@@ -193,20 +208,36 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     return { outcome: "not_holder", reclaims: ours && waits() };
   };
 
+  const get = async () => {
+    const done = await gate.begin("claim");
+    try {
+      if (await keepsOff()) return HISTORY_HELD_ELSEWHERE;
+      const found = await inner.get();
+      if (found === HISTORY_HELD_ELSEWHERE) {
+        if (!away) setAway({ why: "held" });
+      } else if (away) setAway(null);
+      return found;
+    } finally {
+      done();
+    }
+  };
+
+  const undoIn = async (
+    history: ProjectHistory | HistoryHeldElsewhere | null,
+    historyId: string,
+    entryId: string,
+  ): Promise<UndoNamedAnswer> => {
+    if (history === HISTORY_HELD_ELSEWHERE)
+      return { outcome: "not_undone", reason: "held_elsewhere" };
+    if (history?.projectId !== historyId) return { outcome: "not_undone", reason: "not_holder" };
+    const result = await history.undoNamed(entryId, PERSON);
+    return result.ok
+      ? { outcome: "undone", entryId: result.entry.id }
+      : { outcome: "not_undone", reason: result.reason };
+  };
+
   return {
-    get: async () => {
-      const done = await gate.begin("claim");
-      try {
-        if (await keepsOff()) return HISTORY_HELD_ELSEWHERE;
-        const found = await inner.get();
-        if (found === HISTORY_HELD_ELSEWHERE) {
-          if (!away) setAway({ why: "held" });
-        } else if (away) setAway(null);
-        return found;
-      } finally {
-        done();
-      }
-    },
+    get,
     state: async () => {
       if (await keepsOff()) return { state: "held" };
       const found = await inner.state();
@@ -246,6 +277,16 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
       handover = { historyId, answer };
       void answer.then(() => closing).finally(() => (handover = null));
       return answer;
+    },
+    undoNamed: async ({ historyId, holderPid, entryId }) => {
+      if (holderPid !== process.pid) return { outcome: "not_undone", reason: "not_holder" };
+      if (handover || closing) return { outcome: "not_undone", reason: "releasing" };
+      const done = await gate.begin("write");
+      try {
+        return await undoIn(await get(), historyId, entryId);
+      } finally {
+        done();
+      }
     },
     close: async () => {
       stopped = true;

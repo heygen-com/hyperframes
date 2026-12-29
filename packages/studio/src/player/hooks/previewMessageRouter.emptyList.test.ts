@@ -29,7 +29,6 @@ function routeTimeline(iframe: HTMLIFrameElement, frame: object, adapter: Playba
       setDuration: () => {},
       setCurrentTime: () => {},
       requestTimelineReady: () => {},
-      setIsPlaying: () => {},
       attachIframeShortcutListeners: () => {},
       applyPreviewAudioState: () => {},
     });

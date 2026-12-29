@@ -5,6 +5,7 @@
   "title": "Spain Map",
   "description": "Animated Spain choropleth by autonomous community with staggered reveals and gradient legend — D3 conic conformal projection",
   "tags": ["data", "map", "geography", "spain", "europe", "choropleth"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080
