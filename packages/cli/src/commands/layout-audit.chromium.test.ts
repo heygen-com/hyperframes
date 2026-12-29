@@ -1106,7 +1106,19 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     ["one word", caption, "Light", false],
     ["emphasis", "Light <em>up</em> the room", pieces, false],
     ["inline spans", "Light <span>up</span> the room", phrases, false],
-    ["nested markup", caption, "<span>Light <span><b>up</b></span></span> the room", false],
+    // A bolder face can move the following words. Match the weight while varying only the nesting.
+    [
+      "nested markup",
+      "Light <b>up</b> the room",
+      "<span>Light <span><b>up</b></span></span> the room",
+      false,
+    ],
+    [
+      "shifted nested word",
+      "Light <b>up</b> the room",
+      '<span>Light <span style="position:relative;top:24px"><b>up</b></span></span> the room',
+      true,
+    ],
     ["split word", caption, "<span>Li</span><span>ght</span> up the room", false],
     ["repeated phrase", "I am I am", "<span>I am</span> <span>I am</span>", false],
     ["wrapped phrase", caption, phrases, false, "", "width:300px"],
