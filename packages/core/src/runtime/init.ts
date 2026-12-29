@@ -7783,10 +7783,14 @@ export function initSandboxRuntimeModular(): void {
         if (isMediaElement(el) && !el.paused) el.pause();
       }
     },
-    onSeek: (timeSeconds, seekMode) => {
+    onSeek: (timeSeconds, seekMode, keepPlaying) => {
       // The parent's clock was anchored before the seek; it re-posts one once its buffers start again.
       state.parentAudioClock = null;
-      player.seek(timeSeconds, { seekMode });
+      const landing = quantizeTimeToFrame(timeSeconds, state.canonicalFps);
+      player.seek(timeSeconds, {
+        seekMode,
+        keepPlaying: keepPlaying && Math.max(timeSeconds, landing) < clock.getStopTime(),
+      });
       emitAnalyticsEvent("composition_seeked", { time: timeSeconds });
     },
     onSetMuted: (muted) => {

@@ -1114,6 +1114,20 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.isPlaying()).toBe(true);
   });
 
+  it("asks the runtime to keep playing only when requested, independently of seek mode", () => {
+    const { iframe, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.seek(1, { keepPlaying: true });
+    adapter.seek(2, { keepPlaying: true, settled: true });
+    adapter.seek(3, { keepPlaying: false });
+    adapter.seek(4);
+
+    expect(posted[0]).toMatchObject({ action: "seek", timeSeconds: 1, keepPlaying: true });
+    expect(posted[1]).toMatchObject({ action: "seek", seekMode: "commit", keepPlaying: true });
+    expect(posted[2]).not.toHaveProperty("keepPlaying");
+    expect(posted[3]).not.toHaveProperty("keepPlaying");
+  });
+
   it("posts seekMode drag on unsettled seeks and commit on settled or plain seeks", () => {
     const { iframe, posted } = opaqueFrame();
     const adapter = bridgePlaybackAdapter(iframe)!;
