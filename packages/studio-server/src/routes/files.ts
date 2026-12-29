@@ -1485,6 +1485,10 @@ function containsRawGsapExpression(value: unknown): boolean {
   return Object.values(value).some(containsRawGsapExpression);
 }
 
+function registersTimeline(html: string): boolean {
+  return /window\.__timelines\s*\[/.test(html);
+}
+
 async function prepareGsapMutationScript(
   c: RouteContext,
   res: ResolvedGsapFile,
@@ -1499,7 +1503,12 @@ async function prepareGsapMutationScript(
 > {
   let html = beforeHtml;
   let block = extractGsapScriptBlock(html);
-  if (!block && (firstMutation.type === "add" || firstMutation.type === "add-with-keyframes")) {
+  const bootstrapWouldReplaceTimeline = !block && registersTimeline(html);
+  if (
+    !block &&
+    !bootstrapWouldReplaceTimeline &&
+    (firstMutation.type === "add" || firstMutation.type === "add-with-keyframes")
+  ) {
     const compId = html.match(/data-composition-id="([^"]+)"/)?.[1] ?? "main";
     const { GSAP_CDN } = await import("@hyperframes/core");
     const bootstrap = [
@@ -1536,6 +1545,15 @@ async function prepareGsapMutationScript(
       path: res.filePath,
       backupPath: null,
     });
+  }
+  if (!block && bootstrapWouldReplaceTimeline) {
+    return c.json(
+      {
+        error:
+          "composition already registers its own root timeline; a bootstrapped timeline would replace it",
+      },
+      409,
+    );
   }
   if (!block) return c.json({ error: "no GSAP script found in file" }, 400);
   return { html, block };
