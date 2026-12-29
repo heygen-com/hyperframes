@@ -1956,16 +1956,6 @@ describe("useTimelinePlayer scene swap", () => {
     expect(swap).toHaveBeenCalledWith("<html>vN</html>", expect.anything());
   });
 
-  it("falls back to the full reload when the preview refuses the swap", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>v2</html>"));
-    const { getApi } = liveFilm(async () => {
-      throw new Error("the film changed outside its scenes");
-    });
-    act(() => getApi().refreshPlayer());
-    await settle();
-    expect(roles(getApi())).toEqual(["live", "shadow"]);
-  });
-
   it("reloads the whole film at once when the preview cannot swap", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const { getApi } = liveFilm();

@@ -145,7 +145,11 @@
 
         function raw(id) {
           var css = CS.getPropertyValue("--" + id.toLowerCase()).trim();
-          if (css !== "") return css;
+          if (css !== "") {
+            return css.replace(/\\([0-9a-f]{1,2})(?: |$)/gi, function (_, hex) {
+              return String.fromCharCode(parseInt(hex, 16));
+            });
+          }
           if (V[id] !== undefined && V[id] !== "") return V[id];
           return DECL[id];
         }

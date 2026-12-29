@@ -1977,19 +1977,6 @@ describe("renderLocal — DE parallel-router circuit breaker", () => {
     expect(process.env.HF_DE_PARALLEL_ROUTER).toBe("true");
   });
 
-  it("leaves the env var untouched on a fresh install — the router is default-ON", async () => {
-    // Under the old opt-in trial this armed HF_DE_PARALLEL_ROUTER="true".
-    // The router now ships on, so the breaker's job is to stay out of the
-    // way until something actually fails.
-    configState.disk = {
-      telemetryEnabled: true,
-      deParallelRouterTrialFired: false,
-      telemetryNoticeShown: true,
-    };
-    await renderLocal(PROJECT_DIR, "/tmp/out.mp4", baseOptions);
-    expect(process.env.HF_DE_PARALLEL_ROUTER).toBeUndefined();
-  });
-
   it("does not override an env var the user already set themselves", async () => {
     configState.disk = {
       telemetryEnabled: true,

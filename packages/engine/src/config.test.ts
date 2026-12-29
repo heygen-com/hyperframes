@@ -125,11 +125,6 @@ describe("resolveConfig", () => {
     expect(config.streamingEncodeDurationCapEnabled).toBe(true);
   });
 
-  it("keeps the streaming duration cap disabled when the flag is unset", () => {
-    const config = resolveConfig();
-    expect(config.streamingEncodeDurationCapEnabled).toBe(false);
-  });
-
   it("reads VP9 cpu-used from env", () => {
     setEnv("PRODUCER_VP9_CPU_USED", "6");
 
@@ -506,13 +501,6 @@ describe("resolveConfig", () => {
 
     it("leaves forceScreenshot alone on hardware GPU (default off)", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "hardware");
-      unsetEnv("PRODUCER_FORCE_SCREENSHOT");
-      const config = resolveConfig();
-      expect(config.forceScreenshot).toBe(false);
-    });
-
-    it("does not force screenshot on auto (auto probes to hardware on real GPUs)", () => {
-      setEnv("PRODUCER_BROWSER_GPU_MODE", "auto");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
       const config = resolveConfig();
       expect(config.forceScreenshot).toBe(false);

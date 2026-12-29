@@ -774,14 +774,6 @@ describe("WebAudioTransport", () => {
       expect(mock.sourceNode.playbackRate.value).toBe(2);
     });
 
-    it("sets sourceNode.playbackRate.value when rate is provided", async () => {
-      const { transport, mock, gen } = setupTransport(100);
-
-      await transport.schedulePlayback(mockEl, mockBuffer, 5, 0, () => 8, 1, gen, 2);
-
-      expect(mock.sourceNode.playbackRate.value).toBe(2);
-    });
-
     it("defaults rate to 1 when not provided", async () => {
       const { transport, mock, gen } = setupTransport(100);
 
