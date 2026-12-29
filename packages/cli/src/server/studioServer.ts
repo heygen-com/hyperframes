@@ -836,14 +836,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           state.error = err instanceof Error ? err.message : String(err);
           // fallow-ignore-next-line code-duplication
           refreshTelemetryPosture();
-          emitStudioRenderError(
-            opts,
-            Date.now() - startTime,
-            state.stage,
-            err,
-            renderJob,
-            cpu.stop(),
-          );
+          emitStudioRenderError(opts, Date.now() - startTime, err, renderJob, cpu.stop());
           try {
             const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
             writeFileSync(metaPath, JSON.stringify({ status: "failed" }));
