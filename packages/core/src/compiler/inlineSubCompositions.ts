@@ -1,3 +1,4 @@
+import { markTemplatePickIndices } from "./markTemplatePickIndices";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
@@ -533,6 +534,7 @@ export function inlineSubCompositions(
 
     chargeElements?.(src, elementCount(compHtml));
     const compDoc = parseCopy(compHtml);
+    if (tagScenes) markTemplatePickIndices(compDoc);
 
     const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc, compId);
     if (!contentHtml.trim()) {
