@@ -283,8 +283,10 @@ function renderCpuEventProperties(props: RenderCpuTelemetryPayload) {
 
 const FEEDBACK_TEXT_MAX = 2000;
 
+const STALLED_PAGE_COUNTS_TO_LINE_END = / ?Page at the stall: .*/g;
+
 function redactTelemetryMessage(value: string): string {
-  return redactTelemetryString(value);
+  return redactTelemetryString(value.replace(STALLED_PAGE_COUNTS_TO_LINE_END, ""));
 }
 
 export function trackCommand(command: string, runId?: string): void {
