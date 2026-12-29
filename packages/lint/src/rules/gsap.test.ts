@@ -1252,6 +1252,60 @@ describe("GSAP rules", () => {
     },
   );
 
+  describe("GSAP loaded as an ES module", () => {
+    const timeline = `window.__timelines = window.__timelines || {};
+    window.__timelines["main"] = gsap.timeline({ paused: true });`;
+    const loadCodes = async (scripts: string) => {
+      const { findings } = await lintHyperframeHtml(`
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080"></div>
+  ${scripts}
+</body></html>`);
+      return findings
+        .map((finding) => finding.code)
+        .filter((code) => code === "missing_gsap_script" || code === "gsap_loaded_after_use");
+    };
+    const importMap = (imports: Record<string, string>) =>
+      `<script type="importmap">${JSON.stringify({ imports })}</script>`;
+    const cdn = "https://cdn.jsdelivr.net/npm/gsap@3/+esm";
+
+    it.each([
+      ["a local file", 'import gsap from "./gsap/index.js";', ""],
+      ["a CDN URL", `import { gsap } from "${cdn}";`, ""],
+      ["an import map name", 'import gsap from "gsap";', importMap({ gsap: cdn })],
+      ["an import map folder", 'import gsap from "gsap/index.js";', importMap({ "gsap/": "./g/" })],
+    ])("accepts an import from %s", async (_name, statement, head) => {
+      expect(
+        await loadCodes(`${head}<script type="module">${statement}\n${timeline}</script>`),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ["a bare name with no import map", 'import gsap from "gsap";', ""],
+      ["an import map nothing imports from", "", importMap({ gsap: cdn })],
+      ["a plugin only", 'import { Flip } from "./gsap/Flip.js";', ""],
+      ["a commented-out import", '// import gsap from "./gsap/index.js";', ""],
+      ["the module namespace, which has no timeline()", `import * as gsap from "${cdn}";`, ""],
+      [
+        "an import in another module, which sets no global",
+        "",
+        `<script type="module">import gsap from "${cdn}";</script>`,
+      ],
+    ])("still reports missing_gsap_script for %s", async (_name, statement, head) => {
+      expect(
+        await loadCodes(`${head}<script type="module">${statement}\n${timeline}</script>`),
+      ).toEqual(["missing_gsap_script"]);
+    });
+
+    it("accepts a module that puts its import on window, for the scripts that run after it", async () => {
+      const shared = `<script type="module">import gsap from "${cdn}"; window.gsap = gsap;</script>`;
+      expect(await loadCodes(`${shared}<script type="module">${timeline}</script>`)).toEqual([]);
+      expect(await loadCodes(`${shared}<script>${timeline}</script>`)).toEqual([
+        "gsap_loaded_after_use",
+      ]);
+    });
+  });
+
   it("does not report missing_gsap_script when GSAP is bundled inline", async () => {
     const fakeGsapLib = "/*!\n * GSAP 3.15.0\n * https://gsap.com\n */\n" + " ".repeat(6000);
     const html = `
