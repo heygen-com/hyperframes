@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -100,6 +101,20 @@ describe("upgradeProjectPins", () => {
       scripts: { preview: "npx hyperframes@0.7.55 preview" },
     });
     expect(result.from).toEqual(["0.7.49"]);
+  });
+
+  it("reports no project if package.json disappears during the registry lookup", async () => {
+    const d = project({ render: "npx hyperframes@0.7.48 render" });
+    const path = join(d, "package.json");
+    const wrapper = join(d, "render.sh");
+    const original = "npx hyperframes@0.7.48 render";
+    writeFileSync(wrapper, original);
+    const pending = upgradeProjectPins(d, { json: true, check: false });
+    rmSync(path);
+
+    expect(await pending).toEqual({ changed: false, from: [], to: "", path });
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(wrapper, "utf8")).toBe(original);
   });
 
   it("rewrites project-root shell wrapper pins alongside package scripts", async () => {
