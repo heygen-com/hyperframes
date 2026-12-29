@@ -1143,9 +1143,10 @@
     const blocks = [];
     for (const element of elementsOnScreenScenes(root)) {
       if (!isSolidTextBlock(element)) continue;
-      const rects = visibleTextClientRects(element, true);
+      const layoutRects = textClientRects(element, true).map(toRect);
+      const rects = cropToPainted(element, layoutRects);
       const rect = unionRects(rects);
-      if (rect) blocks.push({ element, rect, rects });
+      if (rect) blocks.push({ element, rect, rects, layoutRects });
     }
     return blocks;
   }
@@ -1223,8 +1224,9 @@
   // overflow checks, which only compare an element against its container.
   function isCopyStackedOnSameText(a, b) {
     if (textContentFor(a.element) !== textContentFor(b.element)) return false;
-    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
-    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+    // A karaoke wipe changes how much of the copy is painted without moving its text.
+    const larger = Math.max(rectsArea(a.layoutRects), rectsArea(b.layoutRects));
+    return fragmentIntersectionArea(a.layoutRects, b.layoutRects) >= larger * 0.8;
   }
 
   function overlapIssue(a, b, time) {

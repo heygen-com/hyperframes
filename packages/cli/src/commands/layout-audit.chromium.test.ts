@@ -888,6 +888,48 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   );
 
   it.each([
+    ["a line", ["Light up the room"], "grid-area:1/1"],
+    ["each word", ["Light", "up", "the", "room"], "grid-area:1/1"],
+    ["a positioned line", ["Light up the room"], "position:absolute;inset:0"],
+  ] as const)("allows a karaoke wipe on %s in both passes", async (_, words, layer) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      const lines = words
+        .map(
+          (text) => `<div style="display:grid;position:relative">
+          <span style="grid-area:1/1">${text}</span>
+          <span class="highlight" style="${layer};color:yellow;clip-path:inset(0 50% 0 0)">${text}</span>
+        </div>`,
+        )
+        .join("");
+      await page.setContent(
+        stage(
+          `<div data-track-kind="captions" style="display:flex;gap:12px;font:700 48px/1 Arial">${lines}</div>`,
+        ),
+      );
+      await page.addScriptTag({ content: script });
+      const hits = await page.evaluate(() => {
+        const check = () =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        const wipe = check();
+        document.querySelectorAll<HTMLElement>(".highlight").forEach((el) => {
+          el.style.transform = "translateY(18px)";
+        });
+        return [wipe, check()];
+      });
+      expect(hits).toEqual([
+        [0, 0],
+        [words.length, words.length],
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it.each([
     { mode: "crossfade", samples: 9, expected: [] },
     { mode: "color fade", samples: 17, expected: [] },
     { mode: "flicker", samples: 9, expected: [{ severity: "warning", occurrences: 4, heldMs: 0 }] },
