@@ -11,6 +11,7 @@
 
 import { useMemo, useState } from "react";
 import type { Composition, CompositionVariable } from "@hyperframes/sdk";
+import { primaryFontFamilyToken } from "../editor/fontAssets";
 import type { DomEditSelection } from "../editor/domEditingTypes";
 
 import { variableDefaultText, VARIABLES_INPUT_CLASS } from "./VariablesValueControls";
@@ -52,9 +53,9 @@ export function rgbToHex(value: string): string {
     .join("")}`;
 }
 
-function firstFontFamily(value: string): string {
-  const first = value.split(",")[0] ?? "";
-  return first.trim().replace(/^["']|["']$/g, "") || "sans-serif";
+function fontVariableDefault(value: string): string {
+  const family = primaryFontFamilyToken(value);
+  return family.replace(/^(["'])([^,"'\\]+)\1$/, "$2") || "sans-serif";
 }
 
 // fallow-ignore-next-line complexity
@@ -145,7 +146,7 @@ export function buildBindActions(
           id,
           type: "font",
           label: `${selection.label} font`,
-          default: firstFontFamily(computed["font-family"] ?? "sans-serif"),
+          default: fontVariableDefault(computed["font-family"] ?? ""),
         }),
       },
     );
