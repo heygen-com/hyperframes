@@ -139,6 +139,11 @@ interface Writing {
   writeToken?: string;
 }
 
+interface RestoreOptions extends Writing {
+  /** Only these files (project-relative) go back; every other file keeps its content. Refused whole if one cannot. */
+  paths?: readonly string[];
+}
+
 export interface ClosedWindow {
   id: string;
   who: HistoryWho;
@@ -206,8 +211,8 @@ export interface ProjectHistory {
   /** A file changed since returns a conflict; `mode` takes a choice (keep-later-edits: null when none is left). */
   undo(id: string, options: { who: HistoryWho; mode?: UndoMode } & Writing): Promise<HistoryResult>;
   undoNamed(id: string, who: HistoryWho): Promise<NamedUndoResult>;
-  /** Makes the files equal what they were right after `point` (an entry id, or START). */
-  restore(point: string, who: HistoryWho, options?: Writing): Promise<HistoryEntry | null>;
+  /** Makes the files (or only `paths`) equal what they were right after `point` (an entry id, or START). */
+  restore(point: string, who: HistoryWho, options?: RestoreOptions): Promise<HistoryEntry | null>;
   /** The files at `point` without writing anything: path to hash, read through readBlob. */
   peek(point: string): Record<string, string> | null;
   checkout(entryId: string, side: HistoryEntrySide, emptyDir: string): Promise<void>;
@@ -2940,6 +2945,48 @@ class Engine {
     return this.writeAs(who, label, target, { restoredTo: point });
   }
 
+  /** Restores only `paths`. It never deletes a file: one that did not exist at `point` refuses the whole restore. */
+  async restorePathsNow(
+    point: string,
+    who: HistoryWho,
+    paths: readonly string[],
+  ): Promise<HistoryEntry | null> {
+    const files = manifestAt(this.log, point);
+    if (!files) throw notKept("That point is no longer kept in this project's history.");
+    if (!paths.length) throw notKept("No file was named to restore, so nothing was changed.");
+    const spelledThen = new Map([...files.keys()].map((path) => [this.nameKey(path), path]));
+    const restored = new Map<string, string>();
+    for (const named of paths) {
+      const path = await this.restorablePath(named, spelledThen);
+      restored.set(path, files.get(path)!);
+    }
+    const target = new Map<string, string | null>(restored);
+    // Where `A` and `a` are one name, a file respelled since is replaced, not written beside itself.
+    if (this.foldsCase) {
+      const keys = new Set([...restored.keys()].map((path) => this.nameKey(path)));
+      for (const path of this.tracked.keys())
+        if (keys.has(this.nameKey(path)) && !restored.has(path)) target.set(path, null);
+    }
+    const names = [...restored.keys()];
+    const more = names.length > 2 ? ` +${names.length - 2}` : "";
+    const label = `Restored ${names.slice(0, 2).join(", ")}${more}: ${this.pointLabel(point)}`;
+    return this.writeAs(who, label, target, { restoredTo: point, restoredPaths: names });
+  }
+
+  /** `named` as the point spells it, or a refusal that says why that file cannot go back. */
+  async restorablePath(named: string, spelledThen: ReadonlyMap<string, string>): Promise<string> {
+    const inside = this.projectPathOf(named);
+    if (!inside) throw notKept(`${named} is not a file inside the project. Nothing was changed.`);
+    if ([...this.adopting.keys()].some((path) => this.nameKey(path) === this.nameKey(inside)))
+      throw startingCopySaving();
+    const path = spelledThen.get(this.nameKey(inside));
+    if (path === undefined)
+      throw notKept(`${inside} did not exist at that point. Nothing was changed.`);
+    if (!this.studioWouldWrite(path) || !(await this.recordsOnDisk(path)))
+      throw notKept(`Restore never writes ${path}; change it in your editor. Nothing was changed.`);
+    return path;
+  }
+
   /** Settles, then runs `task` with its writes labelled `writeToken`. */
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
     return this.queue(async () => {
@@ -3023,10 +3070,12 @@ class Engine {
         return this.operation(writeToken, () => this.undoNow(id, who, mode));
       },
       undoNamed: (id, who) => this.operation(undefined, () => this.undoNamedNow(id, who)),
-      restore: async (point, who, { writeToken } = {}) => {
+      restore: async (point, who, { writeToken, paths } = {}) => {
         if (this.leftReads.size) await this.readLeft();
         return this.operation(writeToken, () =>
-          this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
+          paths
+            ? this.restorePathsNow(point, who, paths)
+            : this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
         );
       },
       peek: (point) => {

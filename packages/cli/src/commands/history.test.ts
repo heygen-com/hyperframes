@@ -511,6 +511,51 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     expect(read("index.html")).toBe("A");
   });
 
+  it("restore --path puts back only the named files, as one entry undo reverts", async () => {
+    const { files, write, hf, json, turn } = await setup();
+    const entry = await turn("claude", "Round 1", "index.html", "A2");
+    await turn("claude", "Round 2", "index.html", "A3");
+    await turn("claude", "Notes", "notes.html", "N2");
+
+    const restored = await json("restore", entry.id, "--path", "index.html", "--who", "claude");
+    expect(restored.entry).toMatchObject({
+      label: "Restored index.html: Round 1",
+      files: ["index.html"],
+      who: { kind: "agent", name: "claude" },
+    });
+    expect(files()).toEqual(["A2", "N2"]);
+    expect((await hf("undo", restored.entry.id)).code).toBe(0);
+    expect(files()).toEqual(["A3", "N2"]);
+
+    write("index.html", "A4");
+    const both = await json("restore", "start", "--path", "index.html", "--path=notes.html");
+    expect(both.entry.files).toEqual(["index.html", "notes.html"]);
+    expect(files()).toEqual(["A", "N"]);
+    expect((await hf("restore", "start", "--path", "index.html")).out).toBe("Already there.");
+  });
+
+  it("restore --path refuses with exit 2 and restores nothing when a file did not exist then", async () => {
+    const { files, hf, turn } = await setup();
+    await turn("claude", "Retitle", "index.html", "A2");
+    const args = ["restore", "start", "--path", "index.html", "--path", "gone.html"];
+    const refused = await hf(...args);
+    expect(refused.code).toBe(2);
+    expect(refused.err).toBe("gone.html did not exist at that point. Nothing was changed.");
+    expect(files()).toEqual(["A2", "N"]);
+  });
+
+  it.each([["--path="], ["--path", ""], ["--path", "index.html", "--path="]])(
+    "restore refuses %s %s instead of restoring every file",
+    async (...flags) => {
+      const { files, hf, turn } = await setup();
+      await turn("claude", "Retitle", "index.html", "A2");
+      const refused = await hf("restore", "start", ...flags);
+      expect(refused.code).toBe(2);
+      expect(refused.err).toContain("--path takes a file in the project");
+      expect(files()).toEqual(["A2", "N"]);
+    },
+  );
+
   it("pin marks an entry kept, --off unmarks it", async () => {
     const { json, hf, turn } = await setup();
     const entry = await turn("claude", "Retitle", "index.html", "A2");
@@ -522,6 +567,36 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
 });
 
 describe("hyperframes history, one owner", () => {
+  it("restore --path sends nothing to an older preview, which would restore every file", async () => {
+    const { dir, hf } = project();
+    const posted: string[] = [];
+    const older = new Hono()
+      .get("/api/projects/demo/history", (c) => c.json({ entries: [], back: null, forward: null }))
+      .post("*", (c) => {
+        posted.push(c.req.path);
+        return c.json(null);
+      });
+    const server = createAdaptorServer({ fetch: older.fetch });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    onTestFinished(() => void server.close());
+    const { port } = server.address() as AddressInfo;
+    historyDeps.findServer = async () =>
+      ({
+        port,
+        host: "127.0.0.1",
+        projectName: "demo",
+        projectDir: dir,
+        version: "test",
+        pid: null,
+      }) as never;
+    const refused = await hf("restore", "start", "--path", "index.html");
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain("older version");
+    expect(posted).toEqual([]);
+    expect((await hf("restore", "start")).code).toBe(0);
+    expect(posted).toEqual(["/api/projects/demo/history/restore"]);
+  });
+
   it("lets go of the history when a new project takes the folder's path mid-command", async () => {
     const { dir, hf } = project();
     await hf("begin", "--who", "claude", "--label", "Retitle");

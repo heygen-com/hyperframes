@@ -925,7 +925,7 @@ describe("generate", () => {
       '"motion_masks":[[30,90,120,50,0,0.5]]',
     );
     expect(() => parseMask("30,90,120")).toThrow(/x,y,w,h/);
-    const { repeated } = await import("../commands/media-use/generate.js");
+    const { repeated } = await import("../utils/repeatedFlag.js");
     expect(
       repeated(["--mask", "1,1,2,2", "--out", "a.mp4", "--mask=3,3,4,4,0-1"], "--mask"),
     ).toEqual(["1,1,2,2", "3,3,4,4,0-1"]);

@@ -17,7 +17,7 @@ import {
 } from "../measure/diff.js";
 import { Fix, formatJson, outDir, parseNumbers, parseRange } from "../measure/media.js";
 import { readSegments } from "../measure/segments.js";
-import { repeated } from "./media-use/generate.js";
+import { repeated } from "../utils/repeatedFlag.js";
 import { parseMask } from "../heygen/generate.js";
 
 export const examples: Example[] = [

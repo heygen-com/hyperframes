@@ -41,6 +41,8 @@ export interface HistoryEntry {
   undoes?: string;
   /** Set on a restore: the point (an entry id, or START) the files were made equal to. */
   restoredTo?: string;
+  /** Set on a restore of named files only: the files made equal to `restoredTo`; the rest were left as they stood. */
+  restoredPaths?: string[];
   keptInPlace?: Record<string, string>;
   wentAheadOf?: string[];
 }
