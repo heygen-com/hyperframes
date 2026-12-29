@@ -1,4 +1,5 @@
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
+import { markTemplatePickIndices } from "./markTemplatePickIndices";
 import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
   compositionStyle,
@@ -1239,6 +1240,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
+  if (options?.sceneParts) markTemplatePickIndices(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);

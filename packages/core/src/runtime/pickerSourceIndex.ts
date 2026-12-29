@@ -1,5 +1,5 @@
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
-import { previewElementSourceHost } from "../studioPreviewMark";
+import { PICKER_INDEX_ATTR, previewElementSourceHost } from "../studioPreviewMark";
 import { escapeCssString } from "./editingElement";
 
 const inlineTemplateRoots = new WeakMap<Element, { host: Element; template: Element }>();
@@ -23,6 +23,8 @@ export function pickerSourceIndex(el: Element): number | undefined {
   const name = el.id ? "id" : "data-hf-id";
   const value = el.getAttribute(name);
   if (!value) return undefined;
+  const bundled = el.getAttribute(PICKER_INDEX_ATTR[name]);
+  if (bundled !== null && /^\d+$/.test(bundled)) return Number(bundled);
   const file = previewElementSourceHost(el);
   const key = `[${name}="${escapeCssString(value)}"]`;
   const matches = (file ?? el.ownerDocument).querySelectorAll(`${key},template`);

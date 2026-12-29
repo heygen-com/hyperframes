@@ -9,6 +9,10 @@ export { isRemovableNode } from "./runtime/editing/removeElements.js";
 
 export const STUDIO_PREVIEW_MARK_META = "hyperframes-studio-preview";
 export const PREVIEW_DOCUMENT_HANDOFF = "__hfPreviewDocumentSecret";
+export const PICKER_INDEX_ATTR = {
+  id: "data-hf-picker-index",
+  "data-hf-id": "data-hf-picker-hf-index",
+} as const;
 export const PREVIEW_SEEK_HOLD_ATTR = "data-hf-preview-seek-hold";
 export const PREVIEW_VIDEO_FRAME_ATTR = "data-hf-preview-video-frame";
 export const PREVIEW_VIDEO_SOURCE_ATTR = "data-hf-preview-video-source";
@@ -92,6 +96,7 @@ export const STUDIO_PREVIEW_FAR_SCENE_ATTR = "data-hf-far-scene";
 export const STUDIO_PREVIEW_PARKED_SCENE_ATTR = "data-hf-parked-scene";
 export const PREVIEW_FILE_SIZE_ATTR = "data-hf-file-size";
 export const PREVIEW_ONLY_ATTRS = [
+  ...Object.values(PICKER_INDEX_ATTR),
   PREVIEW_VIDEO_FRAME_ATTR,
   PREVIEW_VIDEO_SOURCE_ATTR,
   PREVIEW_VIDEO_CANVAS_ATTR,

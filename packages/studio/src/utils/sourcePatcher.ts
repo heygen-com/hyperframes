@@ -255,23 +255,38 @@ function replaceTagAtMatch(html: string, match: TagMatch, newTag: string): strin
   return `${html.slice(0, match.start)}${newTag}${html.slice(match.end)}`;
 }
 
+function attributeMatches(name: string, value: string) {
+  return (tag: ReturnType<typeof scanHtmlOpeningTags>[number]) => {
+    const attr = tag.attributes.find((attr) => attr.name === name);
+    return tag.closed && attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === value;
+  };
+}
+
+export function hasUniqueSourceId(html: string, id: string | null, hfId?: string): boolean {
+  if (!id && !hfId) return false;
+  const matches = id ? attributeMatches("id", id) : attributeMatches("data-hf-id", hfId!);
+  return scanHtmlOpeningTags(html).filter(matches).length === 1;
+}
+
 function findTagByAttribute(
   html: string,
   name: string,
   value: string,
   target?: PatchTarget,
 ): TagMatch | null {
-  const tags = scanHtmlOpeningTags(html).filter((tag) => {
-    const attr = tag.attributes.find((attr) => attr.name === name);
-    return tag.closed && attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === value;
-  });
-  const found = tags.length > 1 ? repeatedTag(tags, target) : tags[0];
+  const tags = scanHtmlOpeningTags(html);
+  const matches = attributeMatches(name, value);
+  const found =
+    target?.attributeIndex !== undefined || target?.trackIndex !== undefined
+      ? repeatedTag(tags.filter(matches), target)
+      : tags.find(matches);
   return found
     ? { tag: html.slice(found.start, found.bodyEnd), start: found.start, end: found.bodyEnd }
     : null;
 }
 
 function repeatedTag(tags: ReturnType<typeof scanHtmlOpeningTags>, target?: PatchTarget) {
+  if (tags.length < 2) return tags[0];
   if (target?.trackIndex !== undefined) {
     const onTrack = tags.filter((tag) => {
       const attr = tag.attributes.find((attr) => attr.name === "data-track-index");

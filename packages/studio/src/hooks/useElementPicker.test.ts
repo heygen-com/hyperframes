@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as pickerWrites from "./elementPickerWrites";
 import { useElementPicker } from "./useElementPicker";
 import {
   detachedFakeIframe,
@@ -329,6 +330,132 @@ describe("an edit to a picked element without an id", () => {
     });
     act(() => picker().setTextContent("Edited"));
     expect(synced).toEqual([{ "index.html": files["index.html"].replace(">Two<", ">Edited<") }]);
+  });
+
+  it.each([
+    ["inserts", ["Zero", "One", "Two", "Three"]],
+    ["deletes", ["Two", "Three"]],
+  ] as const)("requires a fresh pick when the host %s an earlier matching paragraph", (_, next) => {
+    const paragraphs = (texts: readonly string[]) =>
+      texts.map((text) => `<p data-hf-id="copy">${text}</p>`).join("");
+    const initial = paragraphs(["One", "Two", "Three"]);
+    const { iframe, picker, setHostFiles, synced } = mountPicker(
+      { "index.html": initial },
+      "p",
+      initial,
+    );
+    const pick = (sourceIndex: number) =>
+      pickerMessage(iframe.contentWindow, {
+        type: "element-picked",
+        elementInfo: {
+          tagName: "p",
+          selector: `p:nth-of-type(${sourceIndex + 1})`,
+          dataAttributes: { "data-hf-id": "copy" },
+          sourceIndex,
+        },
+      });
+    pick(1);
+    const updated = paragraphs(next);
+    setHostFiles({ "index.html": updated });
+    act(() => picker().setTextContent("Stale"));
+    expect(synced).toEqual([]);
+    expect(iframe.contentDocument?.querySelector("p:nth-of-type(2)")?.textContent).toBe("Two");
+
+    iframe.contentDocument!.body.innerHTML = updated;
+    pick(next.indexOf("Two"));
+    act(() => picker().setTextContent("Edited"));
+    expect(synced).toEqual([{ "index.html": updated.replace(">Two<", ">Edited<") }]);
+  });
+
+  it("drops a preview reply when the file changed while the edit was in flight", async () => {
+    const pair = '<p data-hf-id="copy">One</p><p data-hf-id="copy">Two</p>';
+    const { iframe, picker, setHostFiles, synced } = mountPicker({ "index.html": pair }, "p", pair);
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: {
+        tagName: "p",
+        selector: "p:nth-of-type(2)",
+        sourceIndex: 1,
+        textContent: "Two",
+      },
+    });
+    const reply = Promise.resolve({ hfId: "copy", ownFile: "index.html" });
+    vi.spyOn(pickerWrites, "writePicked").mockReturnValueOnce(reply);
+    act(() => picker().setTextContent("Late"));
+    setHostFiles({ "index.html": '<p data-hf-id="copy">Zero</p>' + pair });
+    await act(async () => {
+      await reply;
+    });
+    expect(synced).toEqual([]);
+    expect(picker().pickedElement?.textContent).toBe("Two");
+  });
+
+  it.each(["insert", "remove"])("does not redirect a unique pick after an outside %s", (action) => {
+    const only = '<p data-hf-id="copy">Two</p>';
+    const other = '<p data-hf-id="copy">One</p>';
+    const { iframe, picker, setHostFiles, synced } = mountPicker({ "index.html": only }, "p", only);
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: { tagName: "p", selector: "p", dataAttributes: { "data-hf-id": "copy" } },
+    });
+    setHostFiles({
+      "index.html": action === "insert" ? other + only : "<main></main>",
+      "other.html": other,
+    });
+    act(() => picker().setTextContent("Stale"));
+    expect(synced).toEqual([]);
+    expect(iframe.contentDocument?.querySelector("p")?.textContent).toBe("Two");
+  });
+
+  it("does not move a pick to a different preview file with the same selector", () => {
+    const page = '<p id="caption">Main</p>';
+    const card = '<p id="caption">Card</p>';
+    const { iframe, picker, synced } = mountPicker(
+      { "index.html": page, "card.html": card },
+      "p",
+      page,
+    );
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: { tagName: "p", selector: "#caption", id: "caption" },
+    });
+    const other = mountPreview();
+    other.contentDocument!.body.innerHTML = card;
+    const get = other.getAttribute.bind(other);
+    vi.spyOn(other, "getAttribute").mockImplementation((key) =>
+      key === "src" ? "/preview/comp/card.html" : get(key),
+    );
+    act(() => picker().setActiveIframe(other));
+    act(() => picker().setTextContent("Stale"));
+    expect(synced).toEqual([]);
+    expect(other.contentDocument!.querySelector("p")?.textContent).toBe("Card");
+  });
+
+  it("keeps an indexed pick through pending edits and the host's own-write echoes", () => {
+    const pair = '<p data-hf-id="copy">One</p><p data-hf-id="copy">Two</p>';
+    const { iframe, picker, setHostFiles, synced } = mountPicker(
+      { "index.html": pair },
+      "p",
+      pair,
+      false,
+    );
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: { tagName: "p", selector: "p:first-of-type", sourceIndex: 0 },
+    });
+    act(() => {
+      picker().setTextContent("First");
+      picker().setTextContent("Second");
+    });
+    setHostFiles({ "index.html": pair.replace("One", "First"), "other.html": "Changed" });
+    act(() => picker().setTextContent("Third"));
+    setHostFiles({ "index.html": pair.replace("One", "Third") });
+    act(() => picker().setTextContent("Fourth"));
+    expect(synced).toEqual(
+      ["First", "Second", "Third", "Fourth"].map((text) => ({
+        "index.html": pair.replace("One", text),
+      })),
+    );
   });
 
   it("uses the picked file when a mounted paragraph repeats the page's id", () => {
