@@ -109,6 +109,9 @@ function wordIndexRanges(words, value) {
     .map((range) => (typeof range === "string" ? range.trim() : range))
     .filter(Boolean)
     .map((range) => {
+      if (typeof range === "string" && !/^\d+(?:\s*-\s*\d+)?$/.test(range)) {
+        throw new Error(`invalid word range: ${range}`);
+      }
       const [first, last = first] =
         typeof range === "string" ? range.split("-").map((n) => n.trim()) : range;
       const startIndex = Number(first);
