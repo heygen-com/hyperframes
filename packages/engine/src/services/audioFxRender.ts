@@ -15,6 +15,7 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -43,7 +44,7 @@ import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { acquireBrowser, buildChromeArgs } from "./browserManager.js";
 import { openPage } from "./openPage.js";
 import { createEnvelopeWalker } from "./audioVolumeEnvelope.js";
-import { riffChunks, wavFormatTag } from "./wavChunks.js";
+import { wavFormatTag } from "./wavChunks.js";
 import { windowPrerollSeconds } from "./audioFxWarmup.js";
 import type { AudioVolumeKeyframe } from "./audioMixer.types.js";
 import { terminalText } from "@hyperframes/core";
@@ -120,47 +121,7 @@ interface WavData {
   float: boolean;
 }
 
-/**
- * Reads 16-bit PCM and 32-bit float WAVs and rejects unsupported formats.
- */
-/** Walk the chunks for the format and the payload, in whatever order they sit. */
-function readWavChunks(buf: Buffer): {
-  format: number;
-  channels: number;
-  sampleRate: number;
-  bits: number;
-  data?: Buffer;
-  dataBody?: number;
-  dataSize?: number;
-} {
-  const head = { format: 1, channels: 1, sampleRate: 48000, bits: 16 };
-  let data: Buffer | undefined;
-  let dataBody: number | undefined;
-  let dataSize: number | undefined;
-  for (const { id, body, size } of riffChunks(buf)) {
-    if (id === "fmt ") {
-      const format = wavFormatTag(buf, body, size);
-      if (format === null)
-        throw new AudioFxRenderError("Invalid or unsupported WAV format header", false);
-      head.format = format;
-      head.channels = buf.readUInt16LE(body + 2);
-      head.sampleRate = buf.readUInt32LE(body + 4);
-      head.bits = buf.readUInt16LE(body + 14);
-    } else if (id === "data") {
-      data = buf.subarray(body, body + resolveDataBytes(size, buf.length - body));
-      dataBody = body;
-      dataSize = size;
-      // The payload is the rest of the file for anything the mixer writes, and
-      // reading past it buys nothing: `fmt ` precedes `data` in every WAV these
-      // steps produce, and the alternative is walking a several-hundred-megabyte
-      // tail chunk by chunk.
-      break;
-    }
-  }
-  return { ...head, data, dataBody, dataSize };
-}
-
-/** Where a WAV's samples sit, read from its head alone. */
+/** Where a WAV's samples sit, read without its payload. */
 export interface WavHeader {
   format: number;
   channels: number;
@@ -183,41 +144,64 @@ export function resolveDataBytes(declared: number, availableBytes: number): numb
     : Math.min(declared, availableBytes);
 }
 
-/** The header of `path`, or null when the head holds no readable `fmt `/`data` pair. */
+/** The header of `path`, or null when it is not a WAV with a `data` chunk. Tags of any length may sit ahead of the samples. */
 export function readWavHeader(path: string): WavHeader | null {
   const fd = openSync(path, "r");
   try {
-    const head = Buffer.alloc(HEADER_PROBE_BYTES);
-    const read = readSync(fd, head, 0, head.length, 0);
-    const buf = head.subarray(0, read);
-    if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF") return null;
-    const { format, channels, sampleRate, bits, dataBody, dataSize } = readWavChunks(buf);
-    if (dataBody === undefined || dataSize === undefined) return null;
-    const dataBytes = resolveDataBytes(dataSize, statSync(path).size - dataBody);
-    return {
-      format,
-      channels,
-      sampleRate,
-      bits,
-      float: format === 3 && bits === 32,
-      dataOffset: dataBody,
-      dataBytes,
+    const fileSize = fstatSync(fd).size;
+    const probe = Buffer.alloc(HEADER_PROBE_BYTES);
+    let start = 0;
+    let end = readSync(fd, probe, 0, probe.length, 0);
+    if (end < 44 || probe.toString("ascii", 0, 4) !== "RIFF") return null;
+    const bytesAt = (offset: number, length: number): Buffer => {
+      if (offset + length > end) {
+        start = offset;
+        end = offset + readSync(fd, probe, 0, probe.length, offset);
+      }
+      return probe.subarray(offset - start, Math.min(offset + length, end) - start);
     };
+    const head = { format: 1, channels: 1, sampleRate: 48000, bits: 16 };
+    for (let offset = 12; offset + 8 <= fileSize; ) {
+      const chunk = bytesAt(offset, 8);
+      const id = chunk.toString("ascii", 0, 4);
+      const size = chunk.readUInt32LE(4);
+      const body = offset + 8;
+      if (id === "data") {
+        return {
+          ...head,
+          float: head.format === 3 && head.bits === 32,
+          dataOffset: body,
+          dataBytes: resolveDataBytes(size, fileSize - body),
+        };
+      }
+      if (id === "fmt ") {
+        const fmt = bytesAt(body, Math.min(size, probe.length));
+        const format = wavFormatTag(fmt, 0, fmt.length);
+        if (format === null)
+          throw new AudioFxRenderError("Invalid or unsupported WAV format header", false);
+        head.format = format;
+        head.channels = fmt.readUInt16LE(2);
+        head.sampleRate = fmt.readUInt32LE(4);
+        head.bits = fmt.readUInt16LE(14);
+      }
+      offset = body + size + (size % 2);
+    }
+    return null;
   } finally {
     closeSync(fd);
   }
 }
 
+/** Reads 16-bit PCM and 32-bit float WAVs and rejects unsupported formats. */
 export function readWav(path: string): WavData {
   const buf = readFileSync(path);
-  if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF") {
-    throw new AudioFxRenderError(`Not a WAV file: ${path}`, false);
-  }
-  const { format, channels, sampleRate, bits, data } = readWavChunks(buf);
-  if (!data) throw new AudioFxRenderError(`WAV has no data chunk: ${path}`, false);
-  const samples = new Float32Array(Math.floor(data.length / (bits / 8)));
+  const header = readWavHeader(path);
+  if (!header) throw new AudioFxRenderError(`Not a WAV file: ${path}`, false);
+  const { format, channels, sampleRate, bits, float, dataOffset, dataBytes } = header;
+  const samples = new Float32Array(Math.floor(dataBytes / (bits / 8)));
+  const data = buf.subarray(dataOffset, dataOffset + dataBytes);
   decodeInto([samples], 0, data, format, bits, path);
-  return { samples, sampleRate, channels, float: format === 3 && bits === 32 };
+  return { samples, sampleRate, channels, float };
 }
 
 /** Decode an interleaved payload into `planes` from `frame` on, from either format the mixer emits upstream; one plane takes the samples as the file interleaves them. */

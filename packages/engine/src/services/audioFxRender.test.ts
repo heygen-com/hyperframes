@@ -1018,6 +1018,26 @@ describe("windowed rendering of a long input", () => {
     ],
   };
 
+  it.each(["fmt ", "data"])("renders a file with over 64 KiB of tags before `%s`", async (id) => {
+    const plain = join(dir, "plain.wav");
+    writeWav(plain, new Float32Array(SR).fill(0.25), SR, 2, true);
+    const bytes = readFileSync(plain);
+    const at = bytes.indexOf(id);
+    const tags = Buffer.alloc(8 + 70_001 + 1);
+    tags.write("LIST", 0, "ascii");
+    tags.writeUInt32LE(70_001, 4);
+    const tagged = join(dir, "tagged.wav");
+    writeFileSync(tagged, Buffer.concat([bytes.subarray(0, at), tags, bytes.subarray(at)]));
+
+    expect(readWav(tagged)).toEqual(readWav(plain));
+    for (const options of [{}, { streaming: limits }, { inputGain: 0.5 }]) {
+      const [want, got] = [join(dir, "want.wav"), join(dir, "got.wav")];
+      await applyAudioFxChain(plain, limiter, want, { trackId: "plain", ...options });
+      await applyAudioFxChain(tagged, limiter, got, { trackId: "tagged", ...options });
+      expect(readFileSync(got).equals(readFileSync(want))).toBe(true);
+    }
+  });
+
   it.skipIf(!HAS_BROWSER)(
     "renders a long mix window by window, never reading the file whole, and matches the whole render",
     async () => {
