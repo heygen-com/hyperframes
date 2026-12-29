@@ -214,8 +214,11 @@ export {
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
 export {
+  PageCrashedError,
   PageScriptBusyError,
+  isPageCrashedError,
   isPageScriptBusyError,
+  listenForCapturePageCrash,
   sessionFailure,
   settlePageResponsivenessFailure,
 } from "./services/pageResponsiveness.js";
