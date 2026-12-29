@@ -4,27 +4,33 @@ import "./utils/windowsExeSearch.js";
 import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { prelaunchBrowserForCheck } from "./commands/check.js";
-import "./utils/checkBrowser.js";
 import { registerRootExitRequester } from "./utils/commandResult.js";
+import { executableIdentity } from "./utils/executableIdentity.js";
 import {
   Frame,
   encodeFrame,
-  envDigest,
   frameForwarder,
   frameReader,
   keyed,
+  matchingWarmEnvironment,
   parseWarmServerArgs,
   sameProof,
   warmCheckEndpoint,
   type WarmRequest,
 } from "./warmCheckProtocol.js";
 
-const { idleMs, checkArgs } = parseWarmServerArgs(process.argv.slice(2));
-const endpoint = warmCheckEndpoint();
+const { idleMs, command, commandArgs } = parseWarmServerArgs(process.argv.slice(2));
+const endpoint = warmCheckEndpoint(process.env, command);
 if (!endpoint) process.exit(0);
+const prelaunch =
+  command === "snapshot"
+    ? (await import("./commands/snapshot.js")).prelaunchBrowserForSnapshot
+    : command === "check"
+      ? (await import("./commands/check.js")).prelaunchBrowserForCheck
+      : process.exit(0);
+if (command === "check") await import("./utils/checkBrowser.js");
 const { address, token } = endpoint;
-const startDigest = envDigest(token, process.env);
+const launchEnv = { ...process.env };
 const exit = process.exit.bind(process);
 let idle: NodeJS.Timeout | undefined;
 registerRootExitRequester(exit);
@@ -41,7 +47,7 @@ process.on("exit", () => {
 
 const RELAYED_SIGNALS = new Set(["SIGINT", "SIGTERM", "SIGHUP"]);
 
-async function serve(socket: Socket, request: WarmRequest): Promise<void> {
+async function serve(socket: Socket, request: WarmRequest, toolContext?: string): Promise<void> {
   let finished = false;
   const finish = (code: number) => {
     if (finished) return;
@@ -53,12 +59,17 @@ async function serve(socket: Socket, request: WarmRequest): Promise<void> {
   socket.on("close", () => {
     if (!finished) process.kill(process.pid, "SIGKILL");
   });
+  if (chromeChanged(await ready)) {
+    finished = true;
+    return decline(socket, true);
+  }
   process.stdout.write = frameForwarder(socket, Frame.Stdout);
   process.stderr.write = frameForwarder(socket, Frame.Stderr);
   process.exit = ((code?: number | string | null) =>
     finish(Number(code ?? process.exitCode ?? 0))) as typeof process.exit;
   process.chdir(request.cwd);
   process.argv = [process.execPath, request.script, ...request.argv];
+  if (toolContext !== undefined) process.env.HF_TOOL_CONTEXT = toolContext;
   await import(new URL("./cli.js", import.meta.url).href);
   setImmediate(() => finish(Number(process.exitCode ?? 0)));
 }
@@ -71,10 +82,21 @@ function decline(socket: Socket, yieldToNewEnvironment: boolean): void {
 
 function accept(socket: Socket, request: WarmRequest, nonce: string): void {
   const fresh = !served && sameProof(keyed(token, "client", nonce), request.proof);
-  if (!fresh || !sameProof(startDigest, request.envDigest)) return decline(socket, fresh);
+  const env = fresh && environmentForRun(request);
+  if (!env) return decline(socket, fresh);
   served = socket;
   clearTimeout(idle);
-  void serve(socket, request);
+  void serve(socket, request, env.HF_TOOL_CONTEXT);
+}
+
+function environmentForRun(request: WarmRequest): NodeJS.ProcessEnv | undefined {
+  if (request.argv[0] !== command) return undefined;
+  return matchingWarmEnvironment(token, launchEnv, request);
+}
+
+function chromeChanged(launched: Awaited<typeof ready>): boolean {
+  const chrome = launched?.chromeBeforeLaunch;
+  return chrome !== undefined && executableIdentity(chrome.path) !== chrome.identity;
 }
 
 function parsedRequest(body: Buffer): WarmRequest | undefined {
@@ -140,7 +162,7 @@ function startIdleWindowOnceChromeSettles(): void {
   if (!served) idle = setTimeout(() => exit(0), idleMs);
 }
 
-void prelaunchBrowserForCheck(checkArgs)
+const ready = prelaunch(commandArgs)
   .then((prelaunched) => prelaunched?.launched)
-  .catch(() => undefined)
-  .then(startIdleWindowOnceChromeSettles);
+  .catch(() => undefined);
+void ready.then(startIdleWindowOnceChromeSettles);

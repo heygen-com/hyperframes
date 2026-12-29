@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import {
   mkdirSync,
@@ -25,7 +25,10 @@ import { registerPeakRoutes } from "../routes/peaks.js";
 import { stubAdapter } from "../routes/stubAdapter.test-helpers.js";
 
 const dirs: string[] = [];
+// Timeouts pass only when a test moves the clock, so a slow machine cannot end a write early.
+beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] }));
 afterEach(() => {
+  vi.useRealTimers();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -34,6 +37,11 @@ function tempCachePath(name = "entry.json"): { dir: string; cacheDir: string; ca
   dirs.push(dir);
   const cacheDir = join(dir, ".waveform-cache");
   return { dir, cacheDir, cachePath: join(cacheDir, name) };
+}
+
+function tracking(): { track: (done: Promise<void>) => void; settled: () => Promise<unknown> } {
+  const tracked: Promise<void>[] = [];
+  return { track: (done) => tracked.push(done), settled: () => Promise.all(tracked) };
 }
 
 describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () => {
@@ -104,19 +112,20 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
       },
     };
 
+    const { track, settled } = tracking();
     const write = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
       ops: hungOps,
       timeoutMs: 30,
+      track,
     });
     expect(write).toBeInstanceOf(Promise);
     await writeStarted;
+    vi.advanceTimersByTime(30);
     await expect(write).rejects.toThrow(/timed out/i);
 
     releaseWrite?.();
-    await vi.waitFor(() => {
-      const remaining = readdirSync(cacheDir);
-      expect(remaining.filter((name) => name.startsWith(".waveform-"))).toEqual([]);
-    });
+    await settled();
+    expect(readdirSync(cacheDir).filter((name) => name.startsWith(".waveform-"))).toEqual([]);
     expect(renameSpy).not.toHaveBeenCalled();
     expect(readdirSpy).not.toHaveBeenCalled();
   });
@@ -218,17 +227,23 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
 
     const wedgeA = makeWedgedOps();
     const wedgeB = makeWedgedOps();
+    const { track, settled } = tracking();
     const first = writeWaveformCache(folderA.cachePath, [0.1], WAVEFORM_CACHE_LIMITS, {
       ops: wedgeA.ops,
       timeoutMs: 30,
+      track,
     });
     const second = writeWaveformCache(folderB.cachePath, [0.2], WAVEFORM_CACHE_LIMITS, {
       ops: wedgeB.ops,
       timeoutMs: 30,
+      track,
     });
     await Promise.all([wedgeA.started, wedgeB.started]);
-    await expect(first).rejects.toThrow(/timed out/i);
-    await expect(second).rejects.toThrow(/timed out/i);
+    vi.advanceTimersByTime(30);
+    await Promise.all([
+      expect(first).rejects.toThrow(/timed out/i),
+      expect(second).rejects.toThrow(/timed out/i),
+    ]);
 
     // Same folder bails without starting another op.
     await expect(
@@ -247,13 +262,12 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     expect(mkdtempSpy).toHaveBeenCalledTimes(2);
 
     for (const release of releases) release();
-    await vi.waitFor(async () => {
-      await writeWaveformCache(folderC.cachePath, [0.3], WAVEFORM_CACHE_LIMITS, {
-        ops: fsp,
-        timeoutMs: 2_000,
-      });
-      expect(JSON.parse(readFileSync(folderC.cachePath, "utf8"))).toEqual([0.3]);
+    await settled();
+    await writeWaveformCache(folderC.cachePath, [0.3], WAVEFORM_CACHE_LIMITS, {
+      ops: fsp,
+      timeoutMs: 2_000,
     });
+    expect(JSON.parse(readFileSync(folderC.cachePath, "utf8"))).toEqual([0.3]);
   });
 
   // fails on 94f578f8: parallel same-key writes serialized and ran two full publications instead of coalescing.
@@ -343,7 +357,8 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
       },
     };
     const app = new Hono();
-    registerPeakRoutes(app, stubAdapter(dir), async () => [0.2, 0.8], { ops: slowOps });
+    const { track, settled } = tracking();
+    registerPeakRoutes(app, stubAdapter(dir), async () => [0.2, 0.8], { ops: slowOps, track });
 
     const res = await app.request("http://localhost/projects/p/peaks/talk.mp4");
     expect(res.status).toBe(200);
@@ -352,11 +367,10 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     await renameStarted;
     expect(readdirSync(cacheDir).some((n) => n.startsWith(".waveform-"))).toBe(true);
     releaseRename?.();
-    await vi.waitFor(() => {
-      const files = readdirSync(cacheDir);
-      expect(files.some((n) => n.endsWith(".json"))).toBe(true);
-      expect(files.some((n) => n.startsWith(".waveform-"))).toBe(false);
-    });
+    await settled();
+    const files = readdirSync(cacheDir);
+    expect(files.some((n) => n.endsWith(".json"))).toBe(true);
+    expect(files.some((n) => n.startsWith(".waveform-"))).toBe(false);
   });
 
   // fails on c7f60ef3: cancellation was checked before awaiting lstat, so a slow final identity read still renamed.
@@ -384,17 +398,25 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
       },
     };
 
+    const { track, settled } = tracking();
     const write = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
       ops: slowIdOps,
       timeoutMs: 30,
+      track,
     });
     await lstatStarted;
+    vi.advanceTimersByTime(30);
     await expect(write).rejects.toThrow(/timed out/i);
 
-    releaseLstat?.();
-    await vi.waitFor(() => {
-      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
-    });
+    // A timer can fire just before the monotonic deadline. Only the abort can stop rename then.
+    const now = vi.spyOn(performance, "now").mockReturnValue(29);
+    try {
+      releaseLstat?.();
+      await settled();
+    } finally {
+      now.mockRestore();
+    }
+    expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
     expect(renameSpy).not.toHaveBeenCalled();
   });
 
@@ -496,6 +518,10 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
   it("tracks underlying background cleanup after a scheduled write times out", async () => {
     const { cachePath } = tempCachePath("track-after-timeout.json");
     let releaseWrite!: () => void;
+    let writeEntered!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      writeEntered = resolve;
+    });
     let cleanupFinished = false;
     const tracked: Promise<void>[] = [];
 
@@ -507,6 +533,7 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
         writeFile: async (...args) => {
           await new Promise<void>((resolve) => {
             releaseWrite = resolve;
+            writeEntered();
           });
           return fsp.writeFile(...args);
         },
@@ -518,13 +545,11 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     });
 
     try {
-      await vi.waitFor(() => expect(releaseWrite).toBeDefined());
-      // Wait until the timeout callback has fired and marked the slot wedged, with no fixed sleep.
-      await vi.waitFor(async () => {
-        await expect(
-          writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, { ops: fsp }),
-        ).rejects.toThrow(/busy/i);
-      });
+      await writeStarted;
+      vi.advanceTimersByTime(20);
+      await expect(
+        writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, { ops: fsp }),
+      ).rejects.toThrow(/busy/i);
       let settledEarly = false;
       void Promise.all(tracked).then(() => {
         settledEarly = true;
@@ -629,13 +654,16 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     let now = 1_000;
     const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
     let releaseRename!: () => void;
-    let renameEntered = false;
+    let renameEntered!: () => void;
+    const renameStarted = new Promise<void>((resolve) => {
+      renameEntered = resolve;
+    });
     const ops = {
       ...fsp,
       rename: async (...args: Parameters<typeof fsp.rename>) => {
-        renameEntered = true;
         await new Promise<void>((resolve) => {
           releaseRename = resolve;
+          renameEntered();
         });
         now += 5_075;
         return fsp.rename(...args);
@@ -650,7 +678,7 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
           tracked = done;
         },
       });
-      await vi.waitFor(() => expect(renameEntered).toBe(true));
+      await renameStarted;
       const joiner = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
         ops,
         timeoutMs: 2_000,
@@ -677,13 +705,16 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
   it("times out a shorter-deadline coalesced joiner while letting the primary succeed without wedging the slot", async () => {
     const { cacheDir, cachePath } = tempCachePath("joiner-timeout-primary-ok.json");
     let releaseRename!: () => void;
-    let renameEntered = false;
+    let renameEntered!: () => void;
+    const renameStarted = new Promise<void>((resolve) => {
+      renameEntered = resolve;
+    });
     const ops = {
       ...fsp,
       rename: async (...args: Parameters<typeof fsp.rename>) => {
-        renameEntered = true;
         await new Promise<void>((resolve) => {
           releaseRename = resolve;
+          renameEntered();
         });
         return fsp.rename(...args);
       },
@@ -697,12 +728,13 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
           tracked = done;
         },
       });
-      await vi.waitFor(() => expect(renameEntered).toBe(true));
-      // Joiner has a short real timer and times out while the primary's rename is still in flight.
+      await renameStarted;
+      // The joiner times out while the primary's rename is still in flight.
       const joiner = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
         ops,
         timeoutMs: 20,
       });
+      vi.advanceTimersByTime(20);
       await expect(joiner).rejects.toThrow(/timed out/i);
 
       releaseRename();

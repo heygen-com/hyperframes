@@ -2,8 +2,11 @@ export interface TimelineEditCapabilities {
   canMove: boolean;
   canTrimStart: boolean;
   canTrimEnd: boolean;
+  canWrite: boolean;
   readOnly?: boolean;
 }
+
+export const UNADDRESSABLE_CLIP = "Ask the agent to change this clip.";
 
 function isDeterministicTimelineWindow(input: {
   tag: string;
@@ -45,16 +48,17 @@ export function getTimelineEditCapabilities(input: {
   sourceDuration?: number;
   timelineLocked?: boolean;
 }): TimelineEditCapabilities {
+  const canPatch = hasPatchableTimelineTarget(input);
   if (input.timelineLocked) {
-    return { canMove: false, canTrimStart: false, canTrimEnd: false };
+    return { canMove: false, canTrimStart: false, canTrimEnd: false, canWrite: canPatch };
   }
 
-  const canPatch = hasPatchableTimelineTarget(input);
   const hasFiniteDuration = Number.isFinite(input.duration) && input.duration > 0;
   const hasDeterministicWindow = isDeterministicTimelineWindow(input);
   return {
     canMove: canPatch && (hasDeterministicWindow || hasFiniteDuration),
     canTrimEnd: canPatch && hasFiniteDuration,
     canTrimStart: canPatch && hasFiniteDuration,
+    canWrite: canPatch,
   };
 }

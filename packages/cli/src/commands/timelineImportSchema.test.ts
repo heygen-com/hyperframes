@@ -170,6 +170,8 @@ describe("the schema and the parser agree", () => {
     ["no fps", { schema: minimal.schema, clips: minimal.clips }],
     ["a zero frame rate numerator", { ...minimal, fps: { num: 0, den: 1 } }],
     ["a zero frame rate denominator", { ...minimal, fps: { num: 30, den: 0 } }],
+    ["a fractional frame rate numerator", { ...minimal, fps: { num: 29.97, den: 1 } }],
+    ["a fractional frame rate denominator", { ...minimal, fps: { num: 30, den: 1.001 } }],
     ["an fps that is not an object", { ...minimal, fps: 30 }],
     ["no clips", { ...minimal, clips: [] }],
     ["clips that are not an array", { ...minimal, clips: "a.mp4" }],

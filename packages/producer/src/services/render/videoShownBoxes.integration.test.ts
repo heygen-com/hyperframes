@@ -20,6 +20,7 @@ const FILM = `<!doctype html>
   <div id="root" data-composition-id="root" data-width="64" data-height="36" data-start="0" data-duration="0.5">
     <video id="still" src="clip.mp4" muted data-start="0" data-duration="0.5" style="position:absolute;left:0;top:0;width:64px;height:36px"></video>
     <video id="zoom" src="clip.mp4" muted data-start="0" data-duration="0.5" style="position:absolute;left:0;top:0;width:16px;height:9px"></video>
+    <div class="clip" data-composition-id="title" data-composition-src="title.html" data-start="0" data-duration="0.5" data-playback-start="0.2" style="position:absolute;left:0;top:26px;width:64px;height:10px"></div>
   </div>
   <script>
     window.__timelines = window.__timelines || {};
@@ -29,6 +30,18 @@ const FILM = `<!doctype html>
     window.__timelines["root"] = tl;
   </script>
 </body></html>`;
+
+// Cut to start after the title's first entrance; its second one comes at 0.5 s.
+const TITLE = `<template><div data-composition-id="title" data-width="64" data-height="10" data-start="0" data-duration="0.9" style="position:relative;width:64px;height:10px;background:#000">
+  <div id="t" style="position:absolute;left:28px;top:0;width:8px;height:10px;background:#fff"></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.from("#t", { x: 10, duration: 0.1 }, 0).from("#t", { x: 20, duration: 0.1 }, 0.5);
+    tl.set({}, {}, 0.9);
+    window.__timelines["title"] = tl;
+  </script>
+</div></template>`;
 
 let root: string;
 const savedRendersDir = process.env.PRODUCER_RENDERS_DIR;
@@ -43,6 +56,16 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** Where the white title starts in each frame, from a row of pixels through its middle. */
+function titleLefts(film: string): number[] {
+  const row = ["-vf", "format=gray,crop=64:1:0:31", "-f", "rawvideo", "-"];
+  const { stdout: pixels, stderr } = spawnSync(FFMPEG, ["-v", "error", "-i", film, ...row]);
+  if (pixels.length === 0) throw new Error(`no pixels: ${stderr}`);
+  return Array.from({ length: pixels.length / 64 }, (_, frame) =>
+    pixels.subarray(frame * 64, (frame + 1) * 64).findIndex((value) => value > 127),
+  );
+}
+
 describe.skipIf(!CAN_RUN)("a local render extracts each video at the size it is shown", () => {
   it("halves a static clip onto its box and keeps a zooming clip's frames over its peak", async () => {
     const project = join(root, "film");
@@ -53,6 +76,7 @@ describe.skipIf(!CAN_RUN)("a local render extracts each video at the size it is 
     ]);
     if (synth.status !== 0) throw new Error(synth.stderr.toString());
     writeFileSync(join(project, "index.html"), FILM);
+    writeFileSync(join(project, "title.html"), TITLE);
     let measured: unknown;
     const quiet = () => {};
     const logger: ProducerLogger = {
@@ -91,5 +115,7 @@ describe.skipIf(!CAN_RUN)("a local render extracts each video at the size it is 
     expect(frameSize("still")).toBe("64,36");
     // Sized from its first frame (16x9) it would be halved twice to 32x18, under its 40x23 peak.
     expect(frameSize("zoom")).toBe("64,36");
+    // The measure looks ahead; on the page that renders, that would leave the title where its second entrance starts.
+    expect(titleLefts(join(root, "film.mp4")).slice(0, 9)).toEqual(Array(9).fill(28));
   }, 90_000);
 });

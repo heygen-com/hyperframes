@@ -32,6 +32,8 @@ import {
   crossfade,
   initTransparentBackground,
   initializeSession,
+  isPageBusyOnly,
+  sessionFailure,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -81,7 +83,6 @@ export interface HybridLoopInput {
   createRenderVideoFrameInjector: () => Parameters<typeof createCaptureSession>[3];
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
-  compositeTransfer: "srgb" | "pq" | "hlg";
   workerCount: number;
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
@@ -108,7 +109,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     createRenderVideoFrameInjector,
     transitionRanges,
     sceneElements,
-    compositeTransfer,
     workerCount,
     debugDumpEnabled,
     debugDumpDir,
@@ -131,9 +131,13 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
         createRenderVideoFrameInjector(),
         cfg,
       );
-      await initializeSession(s);
-      await initTransparentBackground(s.page, { clearCompositionRoot: true });
       workerSessions.push(s);
+      try {
+        await initializeSession(s);
+        await initTransparentBackground(s.page, { clearCompositionRoot: true });
+      } catch (error) {
+        throw sessionFailure(s, error);
+      }
     }
     const sessions: CaptureSession[] = [domSession, ...workerSessions];
     const activeWorkerCount = sessions.length;
@@ -185,9 +189,13 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     // parked on the reorder buffer for a frame that will never be written.
     let failure: Error | null = null;
     const fail = (err: unknown): void => {
-      if (failure) return;
-      failure = err instanceof Error ? err : new Error(String(err));
-      reorderBuffer.abort(failure);
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (failure) {
+        if (isPageBusyOnly(failure) && !isPageBusyOnly(error)) failure = error;
+        return;
+      }
+      failure = error;
+      reorderBuffer.abort(error);
     };
     const throwIfFailed = (): void => {
       if (failure) throw failure;
@@ -224,6 +232,9 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
 
     const workerTaskOf = async (w: number): Promise<void> => {
       const session = sessions[w];
+      const pageFailure = (error: unknown): never => {
+        throw sessionFailure(session, error);
+      };
       const canvas = workerCanvases[w];
       const range = workerRanges[w];
       const ring = workerTransitionRings[w];
@@ -266,12 +277,8 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               nativeHdrIds,
               sceneElements,
               hdrCompositeCtx,
-              width,
-              height,
-              compositeTransfer,
               hdrPerf,
-              log,
-            });
+            }).catch(pageFailure);
             const progress =
               activeTransition.endFrame === activeTransition.startFrame
                 ? 1
@@ -297,8 +304,12 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
             })();
             ringInFlight[slot] = dispatch.then(() => undefined, fail);
           } else {
-            // Rebind ctx to this worker's session for per-layer captures
-            const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
+            // Rebind ctx to this worker's session and hook for per-layer captures
+            const wctx: HdrCompositeContext = {
+              ...hdrCompositeCtx,
+              domSession: session,
+              beforeCaptureHook: session.onBeforeCapture,
+            };
             await drawNormalFrame(wctx, canvas, workerAlphas[w], { index: i, frame, time }, () =>
               seekInjectAndQueryStacking(
                 session.page,
@@ -310,7 +321,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
                 "frameInjectMs",
                 "stackingQueryMs",
               ),
-            );
+            ).catch(pageFailure);
             if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
               writeFileExclusiveSync(
                 join(debugDumpDir, `frame_${String(i).padStart(4, "0")}_final_rgb48le.bin`),

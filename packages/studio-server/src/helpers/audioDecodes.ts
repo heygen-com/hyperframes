@@ -1,4 +1,5 @@
 import { createJobSlots, JobAbandonedError } from "./jobSlots.js";
+import { readWhileOpen } from "./servedFiles.js";
 
 export type DecodeAudio = (mediaPath: string, signal: AbortSignal) => Promise<number[]>;
 
@@ -38,8 +39,9 @@ function decodeWithTimeout(mediaPath: string, decode: DecodeAudio, stop: AbortSi
 
 function startDecode(key: string, mediaPath: string, decode: DecodeAudio): SharedDecode {
   const stop = new AbortController();
-  const result = runDecode(
-    () => decodeWithTimeout(mediaPath, decode, stop.signal),
+  const result = readWhileOpen(
+    mediaPath,
+    (signal) => runDecode(() => decodeWithTimeout(mediaPath, decode, signal), signal),
     stop.signal,
   ).finally(() => {
     if (inFlight.get(key) === shared) inFlight.delete(key);

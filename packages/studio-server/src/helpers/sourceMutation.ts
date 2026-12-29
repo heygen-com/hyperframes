@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { replacementTimelineAssetId } from "@hyperframes/core/timeline-asset-id";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { removeElementWithGsapCascade } from "@hyperframes/parsers";
@@ -5,18 +6,19 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import selectorParser from "postcss-selector-parser";
 import { isAllowedHtmlAttribute, isSafeAttributeValue } from "@hyperframes/core/html-attr-safety";
-import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
+import { replaceRichText } from "@hyperframes/core/rich-text-sanitize";
 import {
   assignHfIds,
   ensureHfIds,
   isNonContentElement,
+  hfIdsOf,
   mintHfId,
-  walkCompositionDescendants,
 } from "@hyperframes/parsers/hf-ids";
 import { writeClipTiming } from "@hyperframes/core/composition-contract";
 import { relinkSplitHalves } from "@hyperframes/core/media-link";
 import {
   applySplit,
+  holdContentAtStartTrim,
   nextUniqueId,
   planSplit,
   type SplitRefusal as CoreSplitRefusal,
@@ -65,30 +67,79 @@ export function serializeSourceDocument(page: {
 /** New elements get their data-hf-id, and the page's ids count as in its source, as if parsed again. */
 function settleSourceDocument(document: Document): void {
   if (document.body) assignHfIds(document.body);
-  const ids = querySelectorAllWithTemplates(document, "[data-hf-id]").map(
-    (el) => el.getAttribute("data-hf-id") ?? "",
-  );
-  pinnedInSource.set(document, new Set(ids));
+  pinnedInSource.set(document, hfIdsOf(document));
 }
 
-/** Drops the rules that style `id` alone (every selector in the list names it), in each style sheet of the page. */
-function dropCssRulesForId(document: Document, id: string): void {
-  const idToken = `#${id}`;
-  const namesId = (selector: string) => {
+interface Names {
+  ids: Set<string>;
+  hfIds: Set<string>;
+}
+
+/** Every element in `root`, in templates too: linkedom's own search stops at them. */
+const elementsIn = (root: Document | Element): Element[] =>
+  Array.from(root.querySelectorAll("*")).flatMap((el) =>
+    el.localName === "template" ? [el, ...elementsIn(el)] : [el],
+  );
+
+const namesOf = (elements: Element[]): Names => ({
+  ids: new Set(elements.map((el) => el.getAttribute("id") ?? "")),
+  hfIds: new Set(elements.map((el) => el.getAttribute("data-hf-id") ?? "")),
+});
+
+/** Case does not count: a page without a doctype matches `#a` with `id="A"`. */
+function without(names: Set<string>, others: Set<string>): Set<string> {
+  const kept = new Set([...others].map((name) => name.toLowerCase()));
+  return new Set([...names].filter((name) => name && !kept.has(name.toLowerCase())));
+}
+
+/** Inside brackets such as `:not()` or `:is()` a name does not say whom the rule styles: it may style others too. */
+function isInBrackets(node: selectorParser.Node): boolean {
+  for (let up = node.parent; up; up = up.parent as typeof up) if (up.type === "pseudo") return true;
+  return false;
+}
+
+/** `:is(&, .keep)` in a nested rule styles others too, and a nested `@layer` sets the order of the page's layers. */
+function nestsForOthers(rule: postcss.Rule): boolean {
+  let nests = false;
+  rule.walkRules(({ selector }) => {
+    if (/\(.*&/s.test(selector)) nests = true;
+  });
+  rule.walkAtRules(/^layer$/i, () => {
+    nests = true;
+  });
+  return nests;
+}
+
+/** Drops the rules whose every selector names a removed element, by an id or data-hf-id no other element has. */
+function dropCssRulesFor(document: Document, removed: Names): void {
+  const elements = elementsIn(document);
+  const left = namesOf(elements);
+  const ids = without(removed.ids, left.ids);
+  const hfIds = without(removed.hfIds, left.hfIds);
+  const written = [...[...ids].map((id) => `#${id}`), ...hfIds];
+  const isName = (node: selectorParser.Node): boolean => {
+    if (node.type === "id") return ids.has(node.value);
+    if (node.type !== "attribute" || node.attribute.toLowerCase() !== "data-hf-id") return false;
+    return node.operator === "=" && !node.insensitive && hfIds.has(node.value ?? "");
+  };
+  const namesElement = (selector: selectorParser.Selector) => {
     let found = false;
-    selectorParser((selectors) => {
-      selectors.walkIds((node) => {
-        // an id inside :not() excludes the element, so the rule styles the others
-        let up = node.parent;
-        while (up && !(up.type === "pseudo" && up.value === ":not")) up = up.parent as typeof up;
-        if (node.value === id && !up) found = true;
-      });
-    }).processSync(selector);
+    selector.walk((node) => {
+      if (isName(node) && !isInBrackets(node)) found = true;
+    });
     return found;
   };
-  for (const styleEl of document.querySelectorAll("style")) {
+  const stylesItAlone = (rule: postcss.Rule): boolean => {
+    if (nestsForOthers(rule)) return false;
+    try {
+      return selectorParser().astSync(rule.selector).nodes.every(namesElement);
+    } catch {
+      return false; // a selector the parser cannot read may style others
+    }
+  };
+  for (const styleEl of elements.filter((el) => el.localName === "style")) {
     const css = styleEl.textContent ?? "";
-    if (!css.includes(idToken)) continue;
+    if (!written.some((name) => css.includes(name))) continue;
     let root: postcss.Root;
     try {
       root = parseCss(css);
@@ -97,7 +148,7 @@ function dropCssRulesForId(document: Document, id: string): void {
     }
     let dropped = false;
     root.walkRules((rule) => {
-      if (rule.selectors.length > 0 && rule.selectors.every(namesId)) {
+      if (stylesItAlone(rule)) {
         rule.remove();
         dropped = true;
       }
@@ -128,7 +179,7 @@ function querySelectorAllWithTemplates(root: Document | Element, selector: strin
 // backslashes first, then double-quotes. Keeps a malformed/hostile value from
 // breaking out of the `[data-hf-id="…"]` selector once callers beyond the
 // internal mint contract (R2+ user flows) pass values here.
-function escapeCssAttrValue(value: string): string {
+export function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
@@ -143,7 +194,7 @@ function findByHfId(document: Document, hfId: string): Element | null {
       // id drift. Don't silently patch an arbitrary one — surface it.
       // eslint-disable-next-line no-console
       console.warn(
-        `sourceMutation: data-hf-id "${hfId}" matched ${matches.length} elements; using the first. ids must be unique per document.`,
+        `sourceMutation: data-hf-id "${terminalText(hfId)}" matched ${matches.length} elements; using the first. ids must be unique per document.`,
       );
     }
     return matches[0] ?? null;
@@ -200,17 +251,19 @@ export function removeElementsFromDocument(
   targets: readonly SourceMutationTarget[],
   options?: HoldsCompositionRootOptions,
 ): boolean {
-  let removed = false;
-  for (const target of targets) {
-    const element = findTargetElement(document, target);
+  // Found before any goes: a selectorIndex counts in the page as it was.
+  const found = new Set(targets.map((target) => findTargetElement(document, target)));
+  const removed: Element[] = [];
+  for (const element of found) {
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
-    const id = element.getAttribute("id");
+    removed.push(element);
+    for (const inside of elementsIn(element)) removed.push(inside);
     removeElementWithGsapCascade(document, element);
-    if (id && !document.getElementById(id)) dropCssRulesForId(document, id);
-    removed = true;
   }
-  if (removed) settleSourceDocument(document);
-  return removed;
+  if (removed.length === 0) return false;
+  dropCssRulesFor(document, namesOf(removed));
+  settleSourceDocument(document);
+  return true;
 }
 
 export function removeElementFromHtml(
@@ -224,6 +277,10 @@ export function removeElementFromHtml(
 export function isHTMLElement(el: Node): el is HTMLElement {
   const HTMLEl = el.ownerDocument?.defaultView?.HTMLElement;
   return HTMLEl ? el instanceof HTMLEl : el.nodeType === 1 && "style" in el;
+}
+
+export function isHTMLElementOrSvgClip(el: Element): el is HTMLElement {
+  return isHTMLElement(el) || (el.hasAttribute("data-start") && el.closest("svg") !== null);
 }
 
 export function dedupeClonedCompositionId(document: Document, clone: Element): void {
@@ -254,6 +311,7 @@ export interface PatchOperation {
   value: string | null;
   childSelector?: string;
   childIndex?: number;
+  childCount?: number;
 }
 
 interface ResolvedPatchOperation {
@@ -261,10 +319,18 @@ interface ResolvedPatchOperation {
   target: HTMLElement;
 }
 
+function sameChildMeant({ childIndex, childCount }: PatchOperation, inFile: number): boolean {
+  if (childCount === undefined || childCount === inFile) return true;
+  const previewHoldsCopiesBehindIt = !childIndex && inFile === 1 && childCount > 1;
+  return previewHoldsCopiesBehindIt;
+}
+
 function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLElement | null {
   if (op.childSelector === undefined) return parent;
   try {
-    const child = parent.querySelectorAll(op.childSelector)[op.childIndex ?? 0] ?? null;
+    const found = parent.querySelectorAll(op.childSelector);
+    if (!sameChildMeant(op, found.length)) return null;
+    const child = found[op.childIndex ?? 0] ?? null;
     return child && isHTMLElement(child) ? child : null;
   } catch {
     return null;
@@ -288,12 +354,7 @@ function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLEl
  * put the markup back as one.
  */
 function stampNewChildIds(parent: Element): void {
-  const assigned = new Set<string>();
-  const root = parent.ownerDocument?.body ?? parent;
-  walkCompositionDescendants(root, (el) => {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  });
+  const assigned = hfIdsOf(parent.ownerDocument);
   for (const el of parent.querySelectorAll("*")) {
     if (el.getAttribute("data-hf-id")) continue;
     if (isNonContentElement(el)) continue;
@@ -315,6 +376,70 @@ function isNotALayerToRestructure(
   );
 }
 
+function findPatchTarget(document: Document, target: SourceMutationTarget): HTMLElement | null {
+  const el = findTargetElement(document, target);
+  return el && isHTMLElementOrSvgClip(el) && !isNonContentElement(el) ? el : null;
+}
+
+// Write the attribute directly so custom properties and individual transforms survive linkedom.
+function applyInlineStyle(el: HTMLElement, op: PatchOperation): void {
+  const raw = el.getAttribute("style") ?? "";
+  el.setAttribute("style", patchStyleAttrString(raw, op.property, op.value));
+}
+
+function directStyleValue(op: PatchOperation | undefined, property: string) {
+  if (op?.type === "inline-style" && op.childSelector === undefined && op.property === property) {
+    return op.value;
+  }
+  return undefined;
+}
+
+function isLayerOrderEdit(operations: PatchOperation[]): boolean {
+  const z = directStyleValue(operations[0], "z-index");
+  return (
+    typeof z === "string" &&
+    Number.isSafeInteger(Number(z)) &&
+    String(Number(z)) === z &&
+    (operations.length === 1 ||
+      (operations.length === 2 && directStyleValue(operations[1], "position") === "relative"))
+  );
+}
+
+function needsLayerReparse(el: HTMLElement): boolean {
+  // Styling an empty nested head or body can make it eligible for an id.
+  if (PAGE_SHELL_TAGS.has(el.tagName.toLowerCase())) return true;
+  // A style can itself contain markup or id markers read by parseSourceDocument.
+  return /[<&]|data-hf-id/i.test(el.getAttribute("style") ?? "");
+}
+
+export function patchLayerOrderInHtml(
+  source: string,
+  patches: readonly { target: SourceMutationTarget; operations: PatchOperation[] }[],
+): { content: string; matched: boolean[] } | null {
+  if (patches.length < 3 || !patches.every((p) => isLayerOrderEdit(p.operations))) return null;
+  // Until an edit changes the file, new ids are not pinned for later lookups.
+  const matched: boolean[] = [];
+  let content = source;
+  for (const { target, operations } of patches) {
+    const result = patchElementInHtml(source, target, operations);
+    matched.push(result.matched);
+    content = result.html;
+    if (content !== source) break;
+  }
+  if (matched.length === patches.length) return { content, matched };
+
+  const page = parseSourceDocument(content);
+  if (serializeSourceDocument(page) !== content) return null;
+  for (const { target, operations } of patches.slice(matched.length)) {
+    const el = findPatchTarget(page.document, target);
+    matched.push(el !== null);
+    if (!el) continue;
+    if (needsLayerReparse(el)) return null;
+    for (const op of operations) applyInlineStyle(el, op);
+  }
+  return { content: serializeSourceDocument(page), matched };
+}
+
 // fallow-ignore-next-line complexity
 export function patchElementInHtml(
   source: string,
@@ -323,10 +448,8 @@ export function patchElementInHtml(
   takenIds?: ReadonlySet<string>,
 ): { html: string; matched: boolean; elementId?: string | null } {
   const { document, wrappedFragment } = parseSourceDocument(source);
-  const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el)) return { html: source, matched: false };
-  if (isNonContentElement(el)) return { html: source, matched: false };
-  const htmlEl = el;
+  const htmlEl = findPatchTarget(document, target);
+  if (!htmlEl) return { html: source, matched: false };
   const originalHtml = wrappedFragment ? document.body.innerHTML || "" : document.toString();
 
   const resolved: ResolvedPatchOperation[] = [];
@@ -339,15 +462,7 @@ export function patchElementInHtml(
   for (const { op, target: opTarget } of resolved) {
     switch (op.type) {
       case "inline-style":
-        // linkedom's CSSStyleDeclaration does not support CSS custom properties
-        // (--foo) or newer individual transform properties (translate, rotate,
-        // scale) via style.setProperty(). Manipulate the style attribute string
-        // directly so all property names survive the round-trip.
-        {
-          const raw = opTarget.getAttribute("style") ?? "";
-          const patched = patchStyleAttrString(raw, op.property, op.value);
-          opTarget.setAttribute("style", patched);
-        }
+        applyInlineStyle(opTarget, op);
         break;
       case "attribute":
         {
@@ -390,8 +505,7 @@ export function patchElementInHtml(
       // can actually judge, and linkedom never runs anything it parses.
       case "rich-text":
         if (op.value != null) {
-          opTarget.innerHTML = op.value;
-          sanitizeRichTextChildren(opTarget);
+          if (!replaceRichText(opTarget, op.value)) return { html: source, matched: false };
           stampNewChildIds(opTarget);
         }
         break;
@@ -468,7 +582,7 @@ export function splitElementInDocument(
 ): Omit<SplitElementResult, "html"> {
   const refused = (refusal: SplitRefusal) => ({ matched: false, newId: null, refusal });
   const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el) || isNotALayerToRestructure(document, el))
+  if (!el || !isHTMLElementOrSvgClip(el) || isNotALayerToRestructure(document, el))
     return refused("target-not-found");
   const plan = planSplit(el, splitTime, fallbackTiming);
   if ("refusal" in plan) return refused(plan.refusal);
@@ -482,6 +596,26 @@ export function splitElementInDocument(
     originalId: done.originalId,
     skippedSelectors: done.skippedSelectors,
   };
+}
+
+export type TrimRefusal = "target-not-found" | "before-media-start";
+
+/** Gives a clip a new window. A start moved from `from.start` cuts the clip's content; it doesn't shift it. */
+export function trimElementInHtml(
+  source: string,
+  target: SourceMutationTarget,
+  from: { start: number },
+  to: { start: number; duration: number },
+): { html: string; refusal?: TrimRefusal } {
+  const page = parseSourceDocument(source);
+  const el = findTargetElement(page.document, target);
+  if (!el || !isHTMLElementOrSvgClip(el) || isNonContentElement(el))
+    return { html: source, refusal: "target-not-found" };
+  if (!holdContentAtStartTrim(el, to.start - from.start))
+    return { html: source, refusal: "before-media-start" };
+  el.setAttribute("data-start", String(to.start));
+  el.setAttribute("data-duration", String(to.duration));
+  return { html: serializeSourceDocument(page) };
 }
 
 // --- Element grouping -------------------------------------------------------

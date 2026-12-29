@@ -19,7 +19,7 @@ export interface RemoveBackgroundOptions {
   input: string;
   /** Format from the extension: .webm (VP9 alpha), .mov (ProRes 4444) or .png (image input only). */
   output: string;
-  /** Inverse-alpha background plate, .webm or .mov, video input only. Hole-cut, not inpainted. */
+  /** Inverse-alpha plate (.png for images, .webm or .mov for video). */
   backgroundOutput?: string;
   /** Default "auto". */
   device?: RemoveBackgroundDevice;

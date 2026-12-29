@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SFNClient } from "@aws-sdk/client-sfn";
@@ -276,10 +284,17 @@ describe("renderToLambda", () => {
       s3.ops.length = 0;
       return { site, expiredKey };
     }
-    const renderWith = (s3: FakeS3, sfn: FakeSFN, site: SiteHandle, dir?: string) =>
+    const renderWith = (
+      s3: FakeS3,
+      sfn: FakeSFN,
+      site: SiteHandle,
+      dir?: string,
+      includeOutsideFiles?: boolean,
+    ) =>
       renderToLambda({
         siteHandle: site,
         projectDir: dir,
+        includeOutsideFiles,
         bucketName: "test-bucket",
         stateMachineArn: "arn:aws:states:us-east-1:123456789012:stateMachine:hf",
         config: baseConfig,
@@ -333,6 +348,129 @@ describe("renderToLambda", () => {
       expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
       expect(sfn.starts).toHaveLength(0);
     });
+
+    // fails without the fix: restore judged only the manifest's name, so a key-folder link with matching bytes went up.
+    it("never re-uploads a linked file from a key folder an older site manifest still lists", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const site = await deploySite({ projectDir, bucketName: "test-bucket", s3: asS3Client(s3) });
+      const keys = mkdtempSync(join(tmpdir(), "hf-restore-keys-"));
+      try {
+        const key = "-----BEGIN KEY-----";
+        mkdirSync(join(keys, ".ssh"));
+        writeFileSync(join(keys, ".ssh", "work"), key);
+        symlinkSync(join(keys, ".ssh", "work"), join(projectDir, "notes.txt"));
+        const manifestId = `test-bucket/sites/${site.siteId}/files.json`;
+        const files = parseSiteManifest(s3.bodies.get(manifestId)!.toString());
+        const sha256 = createHash("sha256").update(key).digest("hex");
+        files.push({ path: "notes.txt", sha256, sizeBytes: key.length });
+        s3.bodies.set(manifestId, Buffer.from(serializeSiteManifest(files)));
+        s3.ops.length = 0;
+
+        await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
+          name: "SITE_FILES_MISSING",
+        });
+        expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+      } finally {
+        rmSync(keys, { recursive: true, force: true });
+      }
+    });
+
+    // fails without the fix: restore judged only the file's own name, not the skipped folder an upload never walks.
+    it("never re-uploads a file under a folder an upload skips", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const site = await deploySite({ projectDir, bucketName: "test-bucket", s3: asS3Client(s3) });
+      const script = "module.exports = 1;";
+      mkdirSync(join(projectDir, "node_modules", "pkg"), { recursive: true });
+      writeFileSync(join(projectDir, "node_modules", "pkg", "index.js"), script);
+      const manifestId = `test-bucket/sites/${site.siteId}/files.json`;
+      const files = parseSiteManifest(s3.bodies.get(manifestId)!.toString());
+      const sha256 = createHash("sha256").update(script).digest("hex");
+      files.push({ path: "node_modules/pkg/index.js", sha256, sizeBytes: script.length });
+      s3.bodies.set(manifestId, Buffer.from(serializeSiteManifest(files)));
+      s3.ops.length = 0;
+
+      await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
+        name: "SITE_FILES_MISSING",
+      });
+      expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+    });
+
+    // fails without the fix: an empty project dir was read as the working folder and its copy went up.
+    it("treats an empty project dir as no project dir", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const { site } = await deployThenExpire(s3);
+      const cwd = process.cwd();
+      process.chdir(projectDir);
+      try {
+        await expect(renderWith(s3, sfn, site, "")).rejects.toMatchObject({
+          name: "SITE_FILES_MISSING",
+        });
+      } finally {
+        process.chdir(cwd);
+      }
+      expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+    });
+
+    // fails without the fix: restore always read files linked in from outside, whatever the render asked for.
+    it("re-uploads a file linked in from outside only when the render includes outside files", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const outside = mkdtempSync(join(tmpdir(), "hf-restore-outside-"));
+      try {
+        writeFileSync(join(outside, "logo.txt"), "outside logo");
+        symlinkSync(join(outside, "logo.txt"), join(projectDir, "logo.txt"));
+        const site = await deploySite({
+          projectDir,
+          bucketName: "test-bucket",
+          includeOutsideFiles: true,
+          s3: asS3Client(s3),
+        });
+        const digest = createHash("sha256").update("outside logo").digest("hex");
+        const expiredKey = `test-bucket/cas/sha256/${digest.slice(0, 2)}/${digest}`;
+        expect(s3.existing.delete(expiredKey)).toBe(true);
+        s3.ops.length = 0;
+
+        await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
+          name: "SITE_FILES_MISSING",
+        });
+        // A JavaScript caller's truthy non-boolean is not the approval either.
+        for (const notTrue of ["yes", 1, {}]) {
+          await expect(
+            renderWith(s3, sfn, site, projectDir, notTrue as unknown as boolean),
+          ).rejects.toMatchObject({ name: "SITE_FILES_MISSING" });
+        }
+        expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+        await renderWith(s3, sfn, site, projectDir, true);
+        expect(
+          s3.ops.filter((op) => op.kind === "put").map((op) => `${op.bucket}/${op.key}`),
+        ).toEqual([expiredKey]);
+        expect(sfn.starts).toHaveLength(1);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    // fails without the fix: an entry that could not be read was reported as an expired file.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "names an entry it cannot read instead of calling it expired",
+      async () => {
+        const s3 = new FakeS3();
+        const sfn = new FakeSFN();
+        const { site } = await deployThenExpire(s3);
+        chmodSync(projectDir, 0o000);
+        try {
+          await expect(renderWith(s3, sfn, site, projectDir)).rejects.toThrow(
+            /cannot read index\.html/,
+          );
+        } finally {
+          chmodSync(projectDir, 0o700);
+        }
+        expect(sfn.starts).toHaveLength(0);
+      },
+    );
 
     it("without a project dir, refuses with the missing-file count before starting", async () => {
       const s3 = new FakeS3();

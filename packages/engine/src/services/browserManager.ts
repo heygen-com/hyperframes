@@ -95,7 +95,7 @@ export const SOFTWARE_WEBGL_RENDERER_TOKENS: readonly string[] = [
   "software rasterizer",
 ];
 
-function isSoftwareWebGlRenderer(rendererInfo: string): boolean {
+export function isSoftwareWebGlRenderer(rendererInfo: string): boolean {
   const renderer = rendererInfo.trim().toLowerCase();
   return SOFTWARE_WEBGL_RENDERER_TOKENS.some((token) => renderer.includes(token));
 }
@@ -121,6 +121,32 @@ interface GpuProbeOptions {
 }
 
 const GPU_PROBE_TIMEOUT_MS = 15_000;
+
+function withGpuProbeTimeout<T>(probe: Promise<T>, signal?: AbortSignal): Promise<T> {
+  return rejectAfter(
+    probe,
+    GPU_PROBE_TIMEOUT_MS,
+    `GPU probe page did not answer within ${GPU_PROBE_TIMEOUT_MS}ms`,
+    signal,
+  );
+}
+
+/** Open a blank page for capture only if that page can use hardware WebGL. The caller owns Chrome. */
+export async function openHardwareWebGlPage(
+  browser: Browser,
+  signal?: AbortSignal,
+): Promise<Page | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const { page, info } = await withGpuProbeTimeout(readWebGlInfo(browser), signal);
+    signal?.throwIfAborted();
+    return resolveWebGlProbeMode(info) === "hardware" ? page : undefined;
+  } catch (error) {
+    signal?.throwIfAborted();
+    warnBrowserGpuProbeFailed(formatProbeFailure(error));
+    return undefined;
+  }
+}
 
 async function probeHardwareWebGlInfo(
   ppt: PuppeteerNode,
@@ -151,13 +177,11 @@ async function probeHardwareWebGlInfo(
     });
     absorbBrowserPipeErrors(probeBrowser);
     const browser = probeBrowser;
-    return await rejectAfter(
-      readWebGlInfo(browser).then(async (info) => ({
+    return await withGpuProbeTimeout(
+      readWebGlInfo(browser).then(async ({ info }) => ({
         ...info,
         driver: await readGpuDriver(browser),
       })),
-      GPU_PROBE_TIMEOUT_MS,
-      `GPU probe page did not answer within ${GPU_PROBE_TIMEOUT_MS}ms`,
     );
   } finally {
     if (probeBrowser) {
@@ -167,9 +191,9 @@ async function probeHardwareWebGlInfo(
   }
 }
 
-async function readWebGlInfo(browser: Browser): Promise<WebGlProbeInfo> {
+async function readWebGlInfo(browser: Browser): Promise<{ page: Page; info: WebGlProbeInfo }> {
   const page = await openPage(browser);
-  return await page.evaluate(() => {
+  const info = await page.evaluate(() => {
     const unavailable = { hasWebGL: false, vendor: "", renderer: "" };
     const c = document.createElement("canvas");
     let gl = c.getContext("webgl") as WebGLRenderingContext | null;
@@ -195,6 +219,7 @@ async function readWebGlInfo(browser: Browser): Promise<WebGlProbeInfo> {
       renderer: renderer == null ? "" : String(renderer),
     };
   });
+  return { page, info };
 }
 
 async function readGpuDriver(browser: Browser): Promise<string> {
@@ -388,12 +413,19 @@ async function rejectAfter<T>(
   operation: Promise<T>,
   timeoutMs: number,
   error: string | Error,
+  signal?: AbortSignal,
 ): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
   try {
     return await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
+        if (signal) {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+        }
         timeout = setTimeout(
           () => reject(typeof error === "string" ? new Error(error) : error),
           timeoutMs,
@@ -402,6 +434,7 @@ async function rejectAfter<T>(
     ]);
   } finally {
     if (timeout) clearTimeout(timeout);
+    if (abort) signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -618,10 +651,14 @@ function getHardwareGpuProbeArgs(platform: NodeJS.Platform, sandbox: boolean): s
   ];
 }
 
-function resolveWebGlProbeMode(info: WebGlProbeInfo): "software" | "hardware" {
-  if (!info.hasWebGL) return "software";
-  if (!info.vendor.trim() && !info.renderer.trim()) return "software";
-  return isSoftwareWebGlRenderer(info.renderer) ? "software" : "hardware";
+function resolveWebGlProbeMode(info: WebGlProbeInfo, label = ""): "software" | "hardware" {
+  const hardware =
+    info.hasWebGL &&
+    (info.vendor.trim() || info.renderer.trim()) &&
+    !isSoftwareWebGlRenderer(info.renderer);
+  const resolved = hardware ? "hardware" : "software";
+  logResolvedBrowserGpuMode(resolved, label + describeWebGlProbe(info));
+  return resolved;
 }
 
 function describeWebGlProbe(info: WebGlProbeInfo): string {
@@ -672,8 +709,7 @@ async function probeWebGlMode(
       probeLifecycle: options.probeLifecycle,
       env,
     });
-    const resolved = resolveWebGlProbeMode(info);
-    logResolvedBrowserGpuMode(resolved, label + describeWebGlProbe(info));
+    const resolved = resolveWebGlProbeMode(info, label);
     return resolved === "hardware"
       ? { mode: "hardware", gpu: [info.renderer, info.driver].filter(Boolean).join(" | ") }
       : { mode: "software", cause: "no-gpu" };
@@ -1244,6 +1280,8 @@ export interface BuildChromeArgsOptions {
   requiresWebGpu?: boolean;
   injectsVideoFrames?: boolean;
   sandbox?: boolean;
+  deviceScaleFactor?: number;
+  largeRasterTiles?: boolean;
 }
 
 const CANVAS_DRAW_ELEMENT_FEATURE_FLAG = "--enable-features=CanvasDrawElement";
@@ -1276,6 +1314,19 @@ function frameRateLimitArgs(platform: NodeJS.Platform, injectsVideoFrames?: bool
   return platform === "darwin" && injectsVideoFrames === false
     ? [DISABLE_FRAME_RATE_LIMIT_FLAG]
     : [];
+}
+
+const MIN_LARGE_RASTER_TILE_PX = 512;
+
+/** Chrome redoes a filter once per raster tile, so a quarter of the frame each draws zoomed glows far faster. */
+function largeRasterTileArgs(options: BuildChromeArgsOptions): string[] {
+  if (!options.largeRasterTiles) return [];
+  const half = (cssPx: number) =>
+    Math.max(MIN_LARGE_RASTER_TILE_PX, Math.ceil((cssPx * (options.deviceScaleFactor ?? 1)) / 2));
+  return [
+    `--default-tile-width=${half(options.width)}`,
+    `--default-tile-height=${half(options.height)}`,
+  ];
 }
 
 export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuConfig): string[] {
@@ -1363,7 +1414,7 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
   // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu", ...largeRasterTileArgs(options));
   }
 
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
@@ -1493,7 +1544,12 @@ function getBrowserGpuArgs(
     case "darwin":
       return ["--use-gl=angle", "--use-angle=metal", "--enable-gpu-rasterization"];
     case "win32":
-      return ["--use-gl=angle", "--use-angle=d3d11", "--enable-gpu-rasterization"];
+      return [
+        "--use-gl=angle",
+        "--use-angle=d3d11",
+        "--enable-gpu-rasterization",
+        "--force_high_performance_gpu",
+      ];
     case "linux":
       // Chrome 131+ headless shell only accepts (gl=angle, angle=gl-egl);
       // the old --use-gl=egl causes the GPU process to exit silently.

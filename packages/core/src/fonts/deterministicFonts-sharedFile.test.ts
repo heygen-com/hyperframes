@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import {
   injectDeterministicFontFaces,
 } from "./deterministicFonts.js";
 
-const WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3]);
+const WOFF2 = woff2Fixture();
 const SHARED = "https://fonts.gstatic.com/s/b/v9/variable.woff2";
 const ITALIC = "https://fonts.gstatic.com/s/b/v9/italic.woff2";
 

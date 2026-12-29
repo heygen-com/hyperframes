@@ -64,6 +64,20 @@ describe("jsonErrorBody", () => {
     });
   });
 
+  it("carries a runtime error's details for a caller that acts on them", () => {
+    recordFailure("Project too large for cloud render");
+    const error = new CliRuntimeError("Command failed", {
+      presented: true,
+      code: "archive_too_large",
+      details: { size_bytes: 209_715_201, upload_limit_bytes: 209_715_200 },
+    });
+    expect(jsonErrorBody(error, runtime, "x")).toEqual({
+      code: "archive_too_large",
+      message: "Project too large for cloud render",
+      details: { size_bytes: 209_715_201, upload_limit_bytes: 209_715_200 },
+    });
+  });
+
   it("keeps a runtime error's own code next to the failure the command reported", () => {
     recordFailure("FFmpeg not found", "Configured path does not exist");
     const error = new CliRuntimeError("Command failed", {

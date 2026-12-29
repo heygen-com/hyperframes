@@ -1,6 +1,16 @@
-import { closeSync, fstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { MAX_PAGE_BYTES, readBoundedTextSync } from "../../core/src/boundedText";
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  constants,
+  readSync,
+  type Stats,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
 import { extname, join, posix, relative, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { parse, type Node } from "acorn";
 import { Parser } from "htmlparser2";
 import { parseCss } from "@hyperframes/parsers/postcss";
@@ -69,15 +79,43 @@ function sourceFiles(project: string) {
   return files.sort();
 }
 const HF_ID_ATTRIBUTE = /\sdata-hf-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g;
+function withSource<T>(path: string, read: (fd: number, stat: Stats) => T): T {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("source_changed_during_load");
+    return read(fd, stat);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function hashBytes(hash: Hash, fd: number, size: number, buffer: Buffer) {
+  let remaining = size;
+  while (remaining > 0) {
+    const count = readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
+    if (!count) throw new Error("source_changed_during_load");
+    hash.update(buffer.subarray(0, count));
+    remaining -= count;
+  }
+  if (readSync(fd, buffer, 0, 1, null)) throw new Error("source_changed_during_load");
+}
+
 export function fingerprint(project: string, { ignoreHfIds = false } = {}) {
   const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(64 * 1024);
   for (const path of sourceFiles(project)) {
     hash.update(relative(project, path));
-    hash.update(
-      ignoreHfIds && extname(path) === ".html"
-        ? readFileSync(path, "utf8").replace(HF_ID_ATTRIBUTE, "")
-        : readFileSync(path),
-    );
+    withSource(path, (fd, stat) => {
+      if (!ignoreHfIds || extname(path) !== ".html" || stat.size > MAX_PAGE_BYTES)
+        return hashBytes(hash, fd, stat.size, buffer);
+      const text = readBoundedTextSync(fd, stat);
+      if (text === null) throw new Error("source_changed_during_load");
+      hash.update(text.replace(HF_ID_ATTRIBUTE, ""));
+    });
   }
   return hash.digest("hex");
 }
@@ -220,8 +258,8 @@ export function authoredHtml(project: string): AuthoredHtml {
   for (const path of sourceFiles(project)) {
     const file = relative(project, path);
     if (!file.endsWith(".html") || /(?:^|\/)(?:vendor|lib)\//.test(file)) continue;
-    const text = readFileSync(path, "utf8");
-    if (text.length > 2_000_000) continue;
+    const text = withSource(path, readBoundedTextSync);
+    if (text === null || text.length > 2_000_000) continue;
     html.files.set(file, { text });
     html.htmlTags.push(...htmlTagsOf(file, text));
   }
@@ -243,14 +281,8 @@ export class Sources {
       const file = relative(project, path);
       if (/(?:^|\/)(?:vendor|lib)\//.test(file)) continue;
       if (bundled && !bundled.has(file)) continue;
-      const fd = openSync(path, "r");
-      let text: string;
-      try {
-        if (fstatSync(fd).size > 2_000_000) continue;
-        text = readFileSync(fd, "utf8");
-      } finally {
-        closeSync(fd);
-      }
+      const text = withSource(path, (fd, stat) => readBoundedTextSync(fd, stat, 2_000_000));
+      if (text === null) continue;
       this.files.set(file, { text, lines: starts(text) });
       if (/\.m?js$/.test(file)) this.addChunk(file, text, 0);
       if (/\.css$/.test(file)) this.addCss(file, text, 0);

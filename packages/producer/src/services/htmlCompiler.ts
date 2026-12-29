@@ -40,6 +40,7 @@ import {
 } from "./htmlTagScans.js";
 import {
   COMPOSITION_SOURCE_URL,
+  closeRoundedCuts,
   compileTimingAttrs,
   injectDurations,
   extractResolvedMedia,
@@ -49,6 +50,7 @@ import {
   parseStrictFiniteTimingNumber,
   readMediaStart,
   redactTelemetryString,
+  redactUrlQueryStrings,
   resolveNaturalMediaTimelineDurationFromValues,
   rewriteAssetPath,
   rewriteAssetPaths,
@@ -67,7 +69,9 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
+  loadsCompositionFile,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
@@ -93,8 +97,9 @@ import {
   isRuntimeFileUrl,
 } from "@hyperframes/core/compiler";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   type ParsableDocumentLike,
+  readAuthoredCompositionId,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
   isUnresolvedAssetPlaceholder,
@@ -122,6 +127,7 @@ import {
   type OutsideFilePolicy,
   refusesOutsideLink,
   toExternalAssetKey,
+  withProjectFile,
 } from "../utils/paths.js";
 import { collectHiddenVideoIds, collectRenderMedia } from "./renderMediaCollector.js";
 import {
@@ -133,11 +139,16 @@ import {
   analyzeKeyframeIntervals,
   assertMediaPayload,
   createConcurrencyLimit,
+  isMediaInputRejected,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
+  FfprobeInterruptedError,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  RENDER_FOLDERS,
+  shownFile,
+  shownText,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -154,6 +165,7 @@ import {
 } from "@hyperframes/core/fonts/embed";
 import { prepareAnimatedGifInputs } from "./animatedGifPrep.js";
 import { prepareHeifImageInputs } from "./heifImagePrep.js";
+import { shortenedAudioSlotWarnings, type ShortenedAudioSlot } from "./audioSlotWarnings.js";
 import {
   createStudioPositionSeekReapplyScript,
   htmlHasStudioPositionEdits,
@@ -255,8 +267,8 @@ class EmptyCompositionError extends Error {
   readonly code = "EMPTY_COMPOSITION" as const;
   readonly problems: ReadonlyArray<{ srcPath: string; detail: string }>;
 
-  constructor(problems: ReadonlyArray<{ srcPath: string; detail: string }>) {
-    const lines = problems.map((p) => `  - ${p.srcPath}: ${p.detail}`);
+  constructor(projectDir: string, problems: ReadonlyArray<{ srcPath: string; detail: string }>) {
+    const lines = problems.map((p) => `  - ${shownFile(p.srcPath)}: ${p.detail}`);
     super(
       `${problems.length} composition file${problems.length === 1 ? "" : "s"} referenced by ` +
         `data-composition-src cannot be rendered:\n${lines.join("\n")}\n\n` +
@@ -265,7 +277,11 @@ class EmptyCompositionError extends Error {
         "step is still running, wait for it to finish before referencing the file.",
     );
     this.name = "EmptyCompositionError";
-    this.problems = problems;
+    this.problems = problems.map((p) => ({ ...p, srcPath: shownFile(p.srcPath) }));
+    const files = problems
+      .filter((p) => !isNonRelativeUrl(p.srcPath))
+      .map((p) => resolveCompositionSrc(projectDir, p.srcPath) ?? []);
+    withProjectFile(this, projectDir, ...files.flat());
   }
 }
 
@@ -321,7 +337,9 @@ function assertOutsideMarkupAsked(
   outsideFiles: OutsideFilePolicy,
 ): void {
   if (runsOutsideMarkupUnasked(projectDir, filePath, assetRoot, outsideFiles)) {
-    throw new EmptyCompositionError([{ srcPath, detail: OUTSIDE_COMPOSITION_NEEDS_FLAG }]);
+    throw new EmptyCompositionError(projectDir, [
+      { srcPath, detail: OUTSIDE_COMPOSITION_NEEDS_FLAG },
+    ]);
   }
 }
 
@@ -331,19 +349,27 @@ const isPrivateCompositionFile = (projectDir: string, filePath: string): boolean
 
 type CompositionProblem = { srcPath: string; detail: string };
 
+type CompositionMount = { srcPath: string; hostId: string | null };
+
 /** `templated` holds mounts inside templates. Reading `template.content` per level would clone each subtree again. */
-function compositionSrcsIn(html: string): { mounts: string[]; templated: string[] } {
+function compositionSrcsIn(html: string): {
+  mounts: CompositionMount[];
+  templated: CompositionMount[];
+} {
   const { document } = parseHTML(html);
-  const mounts: string[] = [];
-  const templated: string[] = [];
+  const mounts: CompositionMount[] = [];
+  const templated: CompositionMount[] = [];
   const stack: Array<[Element, boolean]> = [...document.children]
     .reverse()
     .map((el) => [el, false]);
   for (let next = stack.pop(); next; next = stack.pop()) {
     const [el, inTemplate] = next;
     const srcPath = el.getAttribute("data-composition-src");
-    if (srcPath && !isUnresolvedAssetPlaceholder(srcPath)) {
-      (inTemplate ? templated : mounts).push(srcPath);
+    if (srcPath && loadsCompositionFile(el) && !isUnresolvedAssetPlaceholder(srcPath)) {
+      (inTemplate ? templated : mounts).push({
+        srcPath,
+        hostId: readAuthoredCompositionId((name) => el.getAttribute(name)),
+      });
     }
     const childrenInTemplate = inTemplate || el.localName === "template";
     const children = [...el.children];
@@ -374,15 +400,20 @@ function compositionPathProblem(
 function readSubCompositionFile(
   filePath: string,
   srcPath: string,
-): { detail: string } | { bytes: number; mounts: string[]; templated: string[] } {
+):
+  | { detail: string }
+  | {
+      bytes: number;
+      check: ReturnType<typeof createSubCompositionCheck>;
+      mounts: CompositionMount[];
+      templated: CompositionMount[];
+    } {
   assertCompositionFileSize(filePath, srcPath);
   const read = readProjectFile(filePath);
   if (read.kind === "missing") return { detail: "the file does not exist" };
   if (read.kind === "folder") return { detail: "it is a folder, not an HTML file" };
-  const validity = checkSubCompositionUsability(read.text, parseSubCompHtmlForValidity);
-  if (!validity.ok)
-    return { detail: validity.detail ?? "the file is empty or could not be parsed" };
-  return { bytes: Buffer.byteLength(read.text), ...compositionSrcsIn(read.text) };
+  const check = createSubCompositionCheck(read.text, parseSubCompHtmlForValidity);
+  return { check, bytes: Buffer.byteLength(read.text), ...compositionSrcsIn(read.text) };
 }
 
 /**
@@ -423,8 +454,8 @@ function assertSubCompositionsUsable(
   // data-composition-src resolves root-relative at every level, as parseSubCompositions and the inliner
   // resolve it, so `projectDir` stays unchanged. Each path is checked, and each file read, once.
   // A mount inside a template is charged to the budget but not reported: the inliner skips it with a warning.
-  const walk = (srcPaths: readonly string[], quiet: boolean): void => {
-    for (const srcPath of srcPaths) {
+  const walk = (srcPaths: readonly CompositionMount[], quiet: boolean): void => {
+    for (const { srcPath, hostId } of srcPaths) {
       let resolved = paths.get(srcPath);
       if (!resolved) {
         resolved = resolveMount(srcPath);
@@ -446,6 +477,11 @@ function assertSubCompositionsUsable(
         if (!quiet) report(srcPath, file.detail);
         continue;
       }
+      const validity = file.check(hostId);
+      if (!validity.ok) {
+        if (!quiet) report(srcPath, validity.detail ?? "the file is empty or could not be parsed");
+        continue;
+      }
       budget.charge(srcPath, file.bytes);
       chain.add(filePath);
       walk(file.mounts, quiet);
@@ -458,7 +494,7 @@ function assertSubCompositionsUsable(
   walk(entry.templated, true);
 
   if (problems.size > 0) {
-    throw new EmptyCompositionError([...problems.values()]);
+    throw new EmptyCompositionError(projectDir, [...problems.values()]);
   }
 }
 
@@ -822,6 +858,7 @@ async function resolveMediaDuration(
   assetRoot?: string,
 ): Promise<{ duration: number | null; resolvedPath: string }> {
   let filePath = src;
+  let projectPath: string | null = null;
 
   if (isHttpUrl(src)) {
     const remoteDir = join(downloadDir, REMOTE_MEDIA_SUBDIR);
@@ -844,6 +881,7 @@ async function resolveMediaDuration(
     ) {
       return { duration: null, resolvedPath: filePath };
     }
+    projectPath = filePath;
     // ffprobe reads only the header of a remote source, so it is probed in place.
     filePath = urlByAbsentLocalPath?.get(filePath) ?? filePath;
     if (!isHttpUrl(filePath) && namesAnotherNetworkRoot(baseDir, filePath)) {
@@ -871,13 +909,17 @@ async function resolveMediaDuration(
     // `.owner = "user"`, `.retryable = false`, `.elementFingerprints`. Wrapping
     // it in a bare Error drops all four, flipping a user-input bug to
     // generic/system/retryable: it pages ops and re-runs the render. Pass it
-    // through untouched.
-    if (error instanceof NotMediaPayloadError) return error;
+    // through with only the project file beside it.
+    if (error instanceof FfprobeInterruptedError) return error;
+    if (error instanceof NotMediaPayloadError)
+      return projectPath ? withProjectFile(error, projectDir, projectPath) : error;
     const originalMessage = error instanceof Error ? error.message : String(error);
-    const safeSrc = redactTelemetryString(src);
-    const wrapped = new Error(`${originalMessage} [src=${safeSrc}]`);
+    const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
+    if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return wrapped;
+    return isMediaInputRejected(error)
+      ? Object.assign(wrapped, { mediaInputRejected: true })
+      : wrapped;
   };
 
   const probe = () =>
@@ -920,7 +962,7 @@ async function resolveMediaDuration(
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${src}) is a text document, not a media ` +
+          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a text document, not a media ` +
             "file, so the element is dropped from the render. Point it at a rendered media file.",
         );
       }
@@ -932,6 +974,7 @@ async function resolveMediaDuration(
     tagName === "video" ? "video" : "audio",
     outcome.profile,
     elementIdentity,
+    { path: projectPath, projectDir },
   );
   if (outcome.fileDuration === null) return { duration: null, resolvedPath: filePath };
   const duration = resolveNaturalMediaTimelineDurationFromValues(
@@ -973,7 +1016,7 @@ async function compileHtmlFile(
   run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ html: string; unresolvedCompositions: UnresolvedElement[] }> {
-  const { html: staticCompiled, unresolved } = compileTimingAttrs(html);
+  const { html: staticCompiled, unresolved } = compileTimingAttrs(closeRoundedCuts(html));
 
   const mediaUnresolved = unresolved.filter(
     (el) => (el.tagName === "video" || el.tagName === "audio") && el.src,
@@ -1036,24 +1079,21 @@ async function compileHtmlFile(
     }),
   );
   const clampList: ResolvedDuration[] = [];
+  const shortenedSlots: ShortenedAudioSlot[] = [];
   for (const r of clampResults) {
     if (
       r.maxDuration != null &&
       shouldClampResolvedMediaDuration(r.tagName, r.duration, r.maxDuration)
     ) {
       clampList.push({ id: r.id, duration: r.maxDuration });
-      // This clip's `data-duration` is being silently shortened to its source.
-      // Surface it so the author can confirm the longer slot wasn't intended.
-      // ponytail: top-level only — sub-composition audio still gets clamped;
-      // thread `log` through parseSubCompositions to warn for it too.
-      log?.warn(
-        `[compile] Audio "${r.id}" (${r.src}) is ${r.maxDuration.toFixed(2)}s but its ` +
-          `data-duration is ${r.duration.toFixed(2)}s, so the slot is shortened to the media ` +
-          `length. Set data-duration to ~${r.maxDuration.toFixed(2)}s, trim data-media-start, ` +
-          `or use a longer/looping source if that isn't intended.`,
-      );
+      shortenedSlots.push({ ...r, maxDuration: r.maxDuration });
     }
   }
+  // These clips' `data-duration` is being silently shortened to their source.
+  // Surface it so the author can confirm the longer slot wasn't intended.
+  // ponytail: top-level only — sub-composition audio still gets clamped;
+  // thread `log` through parseSubCompositions to warn for it too.
+  for (const warning of shortenedAudioSlotWarnings(shortenedSlots)) log?.warn(warning);
 
   if (clampList.length > 0) {
     compiledHtml = clampDurations(compiledHtml, clampList);
@@ -1119,7 +1159,7 @@ async function parseSubCompositions(
 
   for (const el of compEls) {
     const srcPath = el.getAttribute("data-composition-src");
-    if (!srcPath) continue;
+    if (!srcPath || !loadsCompositionFile(el)) continue;
 
     const filePath = resolveCompositionFile(projectDir, srcPath, assetRoot);
     if (filePath === null || isPrivateCompositionFile(projectDir, filePath)) continue;
@@ -1275,12 +1315,7 @@ class ProducerHostIdentityMap extends Map<Element, BundledHostCompositionIdentit
     // The shared inliner discovers nested hosts after the producer's initial
     // DOM scan. Assign those late hosts on first use so their scope and
     // variables key are fixed before any content is processed.
-    const authoredCompositionId =
-      (
-        host.getAttribute("data-hf-original-composition-id") ||
-        host.getAttribute("data-composition-id") ||
-        ""
-      ).trim() || null;
+    const authoredCompositionId = readAuthoredCompositionId((name) => host.getAttribute(name));
     if (!authoredCompositionId) {
       const identity = { authoredCompositionId: null, runtimeCompositionId: null };
       this.set(host, identity);
@@ -1403,7 +1438,9 @@ function inlineSubCompositions(
   budget.chargeElements(ENTRY_PAGE, document.querySelectorAll("*").length);
   const head = document.querySelector("head");
   const body = document.querySelector("body");
-  const hosts = Array.from(document.querySelectorAll("[data-composition-src]"));
+  const hosts = Array.from(document.querySelectorAll("[data-composition-src]")).filter(
+    loadsCompositionFile,
+  );
 
   if (!hosts.length) {
     const dropped = dropAuthoredSvgReferenceAliases(document as unknown as Document);
@@ -1417,7 +1454,12 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
+    assignMediaRenderIds(document as unknown as Document);
+    const stamped = document.querySelector(`[${MEDIA_RENDER_ID_ATTR}]`) !== null;
+    return {
+      html: emitted || dropped || stamped ? document.toString() : html,
+      variablesByComp: {},
+    };
   }
 
   const readOnce = new Map<string, string | null>();
@@ -1488,6 +1530,7 @@ function inlineSubCompositions(
       // Mirrors the preview bundler: a sub-composition's SIBLING assets resolve
       // against its own directory, project-root refs stay as authored.
       assetExists: projectAssetExists(projectDir),
+      rewriteInlineStyles: true,
       // Preserve the authored root wrapper as a child of the host, matching
       // the preview bundler's shape (htmlBundler.ts's prepareFlattenedInnerRoot,
       // which the runtime compositionLoader mirrors with its own copy for the
@@ -1503,7 +1546,7 @@ function inlineSubCompositions(
         // check and this later inline step (e.g. a concurrent scene-writer).
         console.warn(
           terminalText(
-            `[Compiler] Skipping sub-composition "${srcPath}": ${reason ?? "the file is missing or empty"}.`,
+            `[Compiler] Skipping sub-composition "${shownFile(srcPath)}": ${reason ?? "the file is missing or empty"}.`,
           ),
         );
       },
@@ -1864,7 +1907,12 @@ export async function inlineExternalScripts(
             const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
             if (!standIn) throw error;
             defaultLogger.warn(
-              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              shownText(
+                redactUrlQueryStrings(
+                  `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+                ),
+                redactUrlQueryStrings(src),
+              ),
             );
             return standIn;
           },
@@ -1886,7 +1934,7 @@ export async function inlineExternalScripts(
       } else {
         bytes = await fetchOnce(src);
         if (!matchesScriptIntegrity(bytes, integrity)) {
-          fail(new ScriptIntegrityError(`Subresource integrity mismatch for ${src}`));
+          fail(new ScriptIntegrityError(`Subresource integrity mismatch for ${shownFile(src)}`));
         }
         if (placed.has(src)) charge(bytes.byteLength);
         placed.add(src);
@@ -1911,15 +1959,22 @@ export async function inlineExternalScripts(
       }
       inlineScript.textContent = `/* inlined: ${src} */\n${safeText}\n//# sourceURL=${new URL(src).href}\n`;
       el.replaceWith(inlineScript);
-      defaultLogger.debug(`[Compiler] Inlined CDN script: ${src}`);
+      defaultLogger.debug(
+        `[Compiler] Inlined CDN script: ${shownFile(redactUrlQueryStrings(src))}`,
+      );
     } else {
       // A verified mismatch must never fall back to an executable external tag:
       // browser support for integrity metadata (including casing) can differ.
       if (download.reason instanceof ScriptIntegrityError) throw download.reason;
       defaultLogger.warn(
-        `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
-          `The render may fail if this script is required (e.g. GSAP). ` +
-          `Consider bundling it locally in your project.`,
+        shownText(
+          redactUrlQueryStrings(
+            `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
+              `The render may fail if this script is required (e.g. GSAP). ` +
+              `Consider bundling it locally in your project.`,
+          ),
+          redactUrlQueryStrings(src),
+        ),
       );
     }
   }
@@ -1956,7 +2011,8 @@ export function collectExternalAssets(
     if (!onShare && !existsSync(absPath)) return null;
     const refusal = onShare ? "network_share" : outsideAssetRefusal(absProjectDir, absPath, policy);
     if (refusal) {
-      if (!leftOut.has(trimmed)) log.warn(`[Compiler] ${leftOutOfRender(file, trimmed, refusal)}`);
+      if (!leftOut.has(trimmed))
+        log.warn(`[Compiler] ${leftOutOfRender(shownFile(file), trimmed, refusal)}`);
       leftOut.add(trimmed);
       return null;
     }
@@ -2016,7 +2072,7 @@ export function collectExternalAssets(
   };
 }
 
-export const REMOTE_MEDIA_SUBDIR = "_remote_media";
+export const REMOTE_MEDIA_SUBDIR = RENDER_FOLDERS.remoteMedia;
 /**
  * Download a set of remote URLs in parallel into `remoteDir`, build the
  * `{ relPath → absPath }` asset map, and rewrite every occurrence of each
@@ -2525,7 +2581,7 @@ async function localFontDataUri(
     if (font.kind === "file-backed") {
       dataUriByAbsolutePath.set(absPath, undefined);
       defaultLogger.debug(
-        `[Compiler] Kept large local font file-backed: ${localPath} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
+        `[Compiler] Kept large local font file-backed: ${shownFile(localPath)} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
       );
       return undefined;
     }
@@ -2533,16 +2589,15 @@ async function localFontDataUri(
     const dataUri = await fontToDataUri(font.buffer, ext, { compressToWoff2: false });
     dataUriByAbsolutePath.set(absPath, dataUri);
     defaultLogger.debug(
-      `[Compiler] Embedded local font file: ${localPath} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
+      `[Compiler] Embedded local font file: ${shownFile(localPath)} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
     );
     return dataUri;
   } catch (error) {
     // Keep the original path: a font that cannot be read must not fail the render, but say why
     // it renders in a fallback typeface.
+    const reason = error instanceof Error ? error.message : String(error);
     defaultLogger.warn(
-      `[Compiler] Could not embed local font ${localPath}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `[Compiler] Could not embed local font ${shownFile(localPath)}: ${reason.replaceAll(absPath, shownFile(absPath))}`,
     );
     return undefined;
   }
@@ -2572,7 +2627,7 @@ async function embedLocalFontFaces(
     if (warned) return;
     warned = true;
     log.warn(
-      `[Compiler] Kept local font ${localPath} file-backed: the page reached its inline size limit`,
+      `[Compiler] Kept local font ${shownFile(localPath)} file-backed: the page reached its inline size limit`,
     );
   };
   // The fonts read here are kept until every copy is placed, so together they fit the budget's room.
@@ -2825,17 +2880,19 @@ async function compileWithAssets(
 ): Promise<CompiledComposition> {
   const assetRoot = options.allowOutsideProjectAssets ? undefined : projectDir;
   const outsideFiles: OutsideFilePolicy = { includeScripts: options.includeOutsideScripts };
+  const entryRefused = (why: string) =>
+    withProjectFile(new Error(`Entry file ${shownFile(htmlPath)} ${why}`), projectDir, htmlPath);
   if (isPathInside(htmlPath, projectDir) && escapesAssetRoot(htmlPath, assetRoot)) {
-    throw new Error(`Entry file ${htmlPath} leads outside the project folder`);
+    throw entryRefused("leads outside the project folder");
   }
   if (
     isPathInside(htmlPath, projectDir) &&
     runsOutsideMarkupUnasked(projectDir, htmlPath, assetRoot, outsideFiles)
   ) {
-    throw new Error(`Entry file ${htmlPath} ${OUTSIDE_COMPOSITION_NEEDS_FLAG}`);
+    throw entryRefused(OUTSIDE_COMPOSITION_NEEDS_FLAG);
   }
   if (!COMPOSITION_FILE.test(htmlPath)) {
-    throw new Error(`Entry file ${htmlPath} is not an .html file, so it is refused`);
+    throw entryRefused("is not an .html file, so it is refused");
   }
   assertCompositionFileSize(htmlPath, basename(htmlPath));
   const budget = new CompositionExpansionBudget();
@@ -3096,7 +3153,7 @@ async function compileWithAssets(
       continue;
     advised.add(videoPath);
     if (options.abortSignal?.aborted) continue;
-    const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    const reencode = `ffmpeg -i <this video> -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
     const advisorySignal = options.abortSignal
       ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(30_000)])
       : AbortSignal.timeout(30_000);
@@ -3110,7 +3167,7 @@ async function compileWithAssets(
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(
-          `[Compiler] WARNING: Video "${video.id}" has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
+          `[Compiler] WARNING: Video "${video.id}" (${shownFile(video.src)}) has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
             `Long GOPs can make preview seeking slower; rendering is unaffected. If preview seeking is slow, re-encode with: ${reencode}`,
         );
       }
@@ -3118,7 +3175,7 @@ async function compileWithAssets(
         // defaultLogger (stderr), not console.info (stdout) — matches the sibling
         // warning above; a stdout line here corrupts `check --json` / `validate --json`.
         defaultLogger.warn(
-          `[Compiler] Video "${video.id}" is variable frame rate (VFR); ` +
+          `[Compiler] Video "${video.id}" (${shownFile(video.src)}) is variable frame rate (VFR); ` +
             `the engine will normalize it to CFR before frame extraction. ` +
             `If rendering feels slow on this video, pre-encode once with: ${reencode}`,
         );
@@ -3334,46 +3391,63 @@ export async function discoverMediaFromBrowser(page: Page): Promise<BrowserMedia
   );
 }
 
+type FilmWalkTurn = { walked: number; results?: unknown };
+type FilmWalkWindow = {
+  __hfFilmWalk?: (turnMs: number) => FilmWalkTurn;
+  __hfSeekAudioProbe?: (seconds: number) => void;
+};
+
+const FILM_WALK_TURN_MS = 1_000;
+
+/**
+ * Runs the page's `__hfFilmWalk` to its results. A browser call that lasts too long ends the render,
+ * and a walk seeks the whole film, so it takes many calls of about a second.
+ */
+async function walkFilmInTurns<T>(page: Page, onWalked: (walked: number) => void): Promise<T> {
+  for (;;) {
+    const turn = await page.evaluate(
+      (turnMs) => (window as unknown as FilmWalkWindow).__hfFilmWalk!(turnMs),
+      FILM_WALK_TURN_MS,
+    );
+    onWalked(turn.walked);
+    if (turn.results) return turn.results as T;
+  }
+}
+
 export async function discoverAudioVolumeAutomationFromTimeline(
   page: Page,
-  audioIds: string[],
+  tracks: readonly Pick<AudioElement, "id" | "start" | "end">[],
   compositionDuration: number,
   sampleFps: number,
+  onProgress: (done: number, total: number) => void = () => {},
+  mutedVideoIds: string[] = [],
 ): Promise<BrowserAudioVolumeAutomation[]> {
-  if (audioIds.length === 0 || compositionDuration <= 0) return [];
+  if (tracks.length === 0 || compositionDuration <= 0) return [];
 
   const sampleStep = 1 / Math.min(60, Math.max(1, sampleFps));
-  const rawWindows = await page.evaluate((ids: string[]) => {
-    return ids.flatMap((id) => {
-      const el =
-        window.__hfMediaEl?.(id) ??
-        document.getElementById(id) ??
-        document.getElementById(id.replace(/-audio$/, ""));
+  const rawWindows = await page.evaluate((targets) => {
+    const root = document.querySelector("[data-composition-id]");
+    return targets.flatMap((target) => {
+      const el = window.__hfMediaEl?.(target.id) ?? document.getElementById(target.id);
       if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) return [];
+      const host = el.parentElement?.closest("[data-composition-id]");
       return [
         {
-          id,
-          startRaw: el.dataset.start ?? null,
-          endRaw: el.dataset.end ?? null,
-          durationRaw: el.dataset.duration ?? null,
+          ...target,
+          nested: !!host && host !== root,
+          durationRaw: host && host !== root ? null : (el.dataset.duration ?? null),
         },
       ];
     });
-  }, audioIds);
-  const clips = rawWindows.map(({ id, startRaw, endRaw, durationRaw }) => {
-    const start = parseStrictFiniteTimingNumber(startRaw) ?? 0;
-    const authoredDuration = parseStrictFiniteTimingNumber(durationRaw);
-    const authoredEnd = parseStrictFiniteTimingNumber(endRaw);
+  }, tracks);
+  const clips = rawWindows.map(({ durationRaw, ...track }) => {
+    const duration = parseStrictFiniteTimingNumber(durationRaw);
     const end =
-      authoredDuration != null && authoredDuration > 0
-        ? start + authoredDuration
-        : authoredEnd != null && authoredEnd > start
-          ? authoredEnd
-          : compositionDuration;
-    return { id, start, end };
+      duration != null && duration > 0 ? track.start + duration : track.end || compositionDuration;
+    return { ...track, end };
   });
-  return page.evaluate(
-    ({ clips, duration, step, maxGain }) => {
+  const ready = await page.evaluate(
+    ({ clips, duration, step, maxGain, mutedVideoIds }) => {
       const results: { id: string; keyframes: { time: number; volume: number }[] }[] = [];
       const clampGain = (value: number) =>
         Number.isFinite(value) ? Math.max(0, Math.min(maxGain, value)) : 1;
@@ -3412,25 +3486,32 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
       const timelines = (window as unknown as { __timelines?: Record<string, unknown> })
         .__timelines;
-      if (!timelines) return results;
+      if (!timelines) return false;
 
       const rootEl = document.querySelector("[data-composition-id]");
       const compId = rootEl?.getAttribute("data-composition-id");
-      if (!compId) return results;
+      if (!compId) return false;
 
       const tl = timelines[compId] as
         | {
             totalTime?: (t: number, suppressEvents?: boolean) => unknown;
             seek?: (t: number, suppressEvents?: boolean) => unknown;
+            time?: () => number;
           }
         | undefined;
-      if (!tl) return results;
-
+      // Full playback would clamp the scene gain before the probe reads it.
+      const seekScenes =
+        clips.some((clip) => clip.nested) && Object.keys(timelines).some((id) => id !== compId)
+          ? (window as FilmWalkWindow).__hfSeekAudioProbe
+          : undefined;
+      if (!tl && !seekScenes) return false;
       const seekTl = (t: number) => {
-        if (typeof tl.totalTime === "function") {
+        if (seekScenes) {
+          seekScenes(t);
+        } else if (typeof tl?.totalTime === "function") {
           tl.totalTime(t, true);
-        } else if (typeof tl.seek === "function") {
-          tl.seek(t, true);
+        } else {
+          tl?.seek?.(t, true);
         }
       };
 
@@ -3445,10 +3526,7 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
       const sampled: Sampled[] = [];
       for (const { id, start, end } of clips) {
-        const el =
-          window.__hfMediaEl?.(id) ??
-          document.getElementById(id) ??
-          document.getElementById(id.replace(/-audio$/, ""));
+        const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
         if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) continue;
         sampled.push({
           id,
@@ -3488,8 +3566,9 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         clip.previousSample = sample;
       };
 
-      const walkEveryClip = () => {
-        let timelineRestsAt = Number.NaN;
+      let walked = 0;
+      let timelineRestsAt = Number.NaN;
+      const walkEveryClip = function* () {
         for (let first = 0; first < sampled.length; ) {
           const lead = sampled[first]!;
           const { sampleStart, sampleEnd } = lead;
@@ -3503,49 +3582,105 @@ export async function discoverAudioVolumeAutomationFromTimeline(
               clipsSharingThisWalk.push(clip);
             }
           }
-          for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
+          // Seed an adjacent clip before seeking its opening frame. GSAP won't draw it twice.
+          if (sampleStart <= sampleEnd) {
+            for (let next = first + clipsSharingThisWalk.length; next < sampled.length; next++) {
+              const clip = sampled[next]!;
+              if (clip.sampleStart > clip.sampleEnd) continue;
+              if (clip.sampleStart === sampleEnd) setAuthoredStartVolume(clip);
+              break;
+            }
+          }
+          if (timelineRestsAt !== sampleStart) {
+            for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
+          }
           for (let t = sampleStart; t <= sampleEnd + 0.000001; t = Math.min(sampleEnd, t + step)) {
             seekTl(t);
             timelineRestsAt = t;
             for (const clip of clipsSharingThisWalk) record(clip, t);
+            walked += clipsSharingThisWalk.length;
+            yield;
             if (t === sampleEnd) break;
           }
           first += clipsSharingThisWalk.length;
         }
       };
-      const everyProbedElement = new Set(sampled.map((clip) => clip.el));
       const restoreVolumes: (() => void)[] = [];
-      const restoreFailures: unknown[] = [];
-      try {
-        for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
-        walkEveryClip();
-        seekTl(0);
-      } finally {
+      const restoreEveryVolume = () => {
+        delete (window as unknown as FilmWalkWindow).__hfFilmWalk;
+        const failures: unknown[] = [];
         for (const restore of restoreVolumes) {
           try {
             restore();
           } catch (error) {
-            restoreFailures.push(error);
+            failures.push(error);
           }
         }
-      }
-      if (restoreFailures.length > 0) throw restoreFailures[0];
-
-      for (const { id, el, keyframes } of sampled) {
-        const staticAttr = Number.parseFloat(el.dataset.volume ?? "");
-        const staticVolume = Number.isFinite(staticAttr) ? clampGain(staticAttr) : 1;
-        const hasAutomation = keyframes.some(
-          (keyframe) => Math.abs(keyframe.volume - staticVolume) > 0.0001,
-        );
-        if (hasAutomation) {
-          results.push({ id, keyframes });
+        if (failures.length > 0) throw failures[0];
+      };
+      const automated = () => {
+        for (const { id, el, keyframes } of sampled) {
+          const staticAttr = Number.parseFloat(el.dataset.volume ?? "");
+          const staticVolume = Number.isFinite(staticAttr) ? clampGain(staticAttr) : 1;
+          const hasAutomation = keyframes.some(
+            (keyframe) => Math.abs(keyframe.volume - staticVolume) > 0.0001,
+          );
+          if (hasAutomation) results.push({ id, keyframes });
         }
-      }
+        return results;
+      };
 
-      return results;
+      const volumeElements = new Set(sampled.map((clip) => clip.el));
+      for (const id of mutedVideoIds) {
+        const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
+        if (el instanceof HTMLVideoElement) volumeElements.add(el);
+      }
+      const everyProbedElement = [...volumeElements];
+      const walk = walkEveryClip();
+      let leftAt: { volumes: number[]; time: number | undefined } | undefined;
+      (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
+        // The render holds the page's clocks still; an event's own time stamp runs on.
+        const startedAt = new Event("turn").timeStamp;
+        let ended = false;
+        try {
+          if (!leftAt) for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
+          // The page runs between two turns; whatever it moved or set then is not the walk's.
+          if (leftAt && (seekScenes || tl?.time?.() !== leftAt.time)) seekTl(timelineRestsAt);
+          leftAt?.volumes.forEach((volume, n) => {
+            const el = everyProbedElement[n]!;
+            if (el.volume !== volume) el.volume = volume;
+          });
+          do ended = walk.next().done === true;
+          while (!ended && new Event("turn").timeStamp - startedAt < turnMs);
+          leftAt = { volumes: everyProbedElement.map((el) => el.volume), time: tl?.time?.() };
+          if (ended) seekTl(0);
+        } catch (error) {
+          try {
+            restoreEveryVolume();
+          } catch {
+            // expected: the walk's own failure is the one to report
+          }
+          throw error;
+        }
+        if (!ended) return { walked };
+        restoreEveryVolume();
+        return { walked, results: automated() };
+      };
+      return true;
     },
-    { clips, duration: compositionDuration, step: sampleStep, maxGain: MAX_AUDIO_GAIN },
+    {
+      clips,
+      duration: compositionDuration,
+      step: sampleStep,
+      maxGain: MAX_AUDIO_GAIN,
+      mutedVideoIds,
+    },
   );
+  if (!ready) return [];
+  const inFilm = (time: number) => Math.max(0, Math.min(compositionDuration, time));
+  const total =
+    clips.reduce((sum, { start, end }) => sum + inFilm(end) - inFilm(start), 0) / sampleStep;
+  return walkFilmInTurns(page, (walked) => onProgress(Math.min(walked, total), total));
 }
 
 export interface VideoVisibilityWindow {
@@ -3561,110 +3696,151 @@ export interface VideoVisibilityWindow {
 export async function discoverVideoVisibilityFromTimeline(
   page: Page,
   compositionDuration: number,
+  onProgress: (done: number, total: number) => void = () => {},
 ): Promise<VideoVisibilityWindow[]> {
   if (compositionDuration <= 0) return [];
 
-  return page.evaluate((duration: number) => {
-    const results: { videoId: string; visibleStart: number; visibleEnd: number }[] = [];
-    const videos = document.querySelectorAll("video[data-hf-auto-start]");
-    if (videos.length === 0) return results;
+  const step = 0.1;
+  const ready = await page.evaluate(
+    ({ duration, SAMPLE_STEP }) => {
+      const results: { videoId: string; visibleStart: number; visibleEnd: number }[] = [];
+      const videos = document.querySelectorAll("video[data-hf-auto-start]");
+      if (videos.length === 0) return false;
 
-    const timelines = (window as unknown as { __timelines?: Record<string, unknown> }).__timelines;
-    if (!timelines) return results;
+      const timelines = (window as unknown as { __timelines?: Record<string, unknown> })
+        .__timelines;
+      if (!timelines) return false;
 
-    const rootEl = document.querySelector("[data-composition-id]");
-    const compId = rootEl?.getAttribute("data-composition-id");
-    if (!compId) return results;
+      const rootEl = document.querySelector("[data-composition-id]");
+      const compId = rootEl?.getAttribute("data-composition-id");
+      if (!compId) return false;
 
-    const tl = timelines[compId] as
-      | {
-          totalTime?: (t: number, suppressEvents?: boolean) => unknown;
-          seek?: (t: number, suppressEvents?: boolean) => unknown;
+      const tl = timelines[compId] as
+        | {
+            totalTime?: (t: number, suppressEvents?: boolean) => unknown;
+            seek?: (t: number, suppressEvents?: boolean) => unknown;
+          }
+        | undefined;
+      if (!tl) return false;
+
+      const seekTl = (t: number) => {
+        if (typeof tl.totalTime === "function") {
+          tl.totalTime(t, true);
+        } else if (typeof tl.seek === "function") {
+          tl.seek(t, true);
         }
-      | undefined;
-    if (!tl) return results;
+      };
 
-    const seekTl = (t: number) => {
-      if (typeof tl.totalTime === "function") {
-        tl.totalTime(t, true);
-      } else if (typeof tl.seek === "function") {
-        tl.seek(t, true);
+      const BINARY_PRECISION = 1 / 60;
+
+      // Seek once per timestep and sample every video — seeking dominates and is
+      // independent of which element we read.
+      const entries: {
+        id: string;
+        sceneEl: Element;
+        firstVisible: number | null;
+        lastVisible: number | null;
+      }[] = [];
+      for (const videoEl of videos) {
+        const id = videoEl.getAttribute?.("data-hf-render-id") || videoEl.id;
+        if (!id) continue;
+        entries.push({
+          id,
+          sceneEl: videoEl.closest(".scene") || videoEl,
+          firstVisible: null,
+          lastVisible: null,
+        });
       }
-    };
+      if (entries.length === 0) return false;
 
-    const SAMPLE_STEP = 0.1;
-    const BINARY_PRECISION = 1 / 60;
-
-    // Seek once per timestep and sample every video — seeking dominates and is
-    // independent of which element we read.
-    const entries: {
-      id: string;
-      sceneEl: Element;
-      firstVisible: number | null;
-      lastVisible: number | null;
-    }[] = [];
-    for (const videoEl of videos) {
-      const id = videoEl.getAttribute?.("data-hf-render-id") || videoEl.id;
-      if (!id) continue;
-      entries.push({
-        id,
-        sceneEl: videoEl.closest(".scene") || videoEl,
-        firstVisible: null,
-        lastVisible: null,
-      });
-    }
-    if (entries.length === 0) return results;
-
-    for (let t = 0; t <= duration; t += SAMPLE_STEP) {
-      seekTl(t);
-      for (const entry of entries) {
-        const opacity = parseFloat(window.getComputedStyle(entry.sceneEl).opacity);
-        if (opacity > 0) {
-          if (entry.firstVisible === null) entry.firstVisible = t;
-          entry.lastVisible = t;
+      const walkFilm = function* () {
+        for (let t = 0; t <= duration; t += SAMPLE_STEP) {
+          seekTl(t);
+          for (const entry of entries) {
+            const opacity = parseFloat(window.getComputedStyle(entry.sceneEl).opacity);
+            if (opacity > 0) {
+              if (entry.firstVisible === null) entry.firstVisible = t;
+              entry.lastVisible = t;
+            }
+          }
+          yield;
         }
-      }
-    }
 
-    // Per-video boundary refinement (cheap: O(log(step)) seeks each).
-    for (const entry of entries) {
-      const { id, sceneEl, firstVisible, lastVisible } = entry;
-      if (firstVisible === null || lastVisible === null) continue;
+        // Per-video boundary refinement (cheap: O(log(step)) seeks each).
+        for (const entry of entries) {
+          const { id, sceneEl, firstVisible, lastVisible } = entry;
+          if (firstVisible === null || lastVisible === null) continue;
 
-      // Binary search left boundary
-      let lo = Math.max(0, firstVisible - SAMPLE_STEP);
-      let hi = firstVisible;
-      while (hi - lo > BINARY_PRECISION) {
-        const mid = (lo + hi) / 2;
-        seekTl(mid);
-        const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
-        if (opacity > 0) hi = mid;
-        else lo = mid;
-      }
-      const exactStart = hi;
+          // Binary search left boundary
+          let lo = Math.max(0, firstVisible - SAMPLE_STEP);
+          let hi = firstVisible;
+          while (hi - lo > BINARY_PRECISION) {
+            const mid = (lo + hi) / 2;
+            seekTl(mid);
+            const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
+            if (opacity > 0) hi = mid;
+            else lo = mid;
+          }
+          const exactStart = hi;
 
-      // Binary search right boundary
-      lo = lastVisible;
-      hi = Math.min(duration, lastVisible + SAMPLE_STEP);
-      while (hi - lo > BINARY_PRECISION) {
-        const mid = (lo + hi) / 2;
-        seekTl(mid);
-        const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
-        if (opacity > 0) lo = mid;
-        else hi = mid;
-      }
-      const exactEnd = lo;
+          // Binary search right boundary
+          lo = lastVisible;
+          hi = Math.min(duration, lastVisible + SAMPLE_STEP);
+          while (hi - lo > BINARY_PRECISION) {
+            const mid = (lo + hi) / 2;
+            seekTl(mid);
+            const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
+            if (opacity > 0) lo = mid;
+            else hi = mid;
+          }
+          const exactEnd = lo;
 
-      results.push({
-        videoId: id,
-        visibleStart: Math.max(0, exactStart),
-        visibleEnd: Math.min(duration, exactEnd),
-      });
-    }
+          results.push({
+            videoId: id,
+            visibleStart: Math.max(0, exactStart),
+            visibleEnd: Math.min(duration, exactEnd),
+          });
+          yield;
+        }
+        seekTl(0);
+      };
 
-    seekTl(0);
-    return results;
-  }, compositionDuration);
+      // A scene's CSS fade stands still during a call but would run on between two, and with it the
+      // opacity the walk reads. Setting its time makes the pause count from here, not the next frame.
+      const held = new Set<Animation>();
+      const holdFades = () => {
+        for (const fade of entries.flatMap(({ sceneEl }) => sceneEl.getAnimations())) {
+          if (fade.playState !== "running") continue;
+          const at = fade.currentTime;
+          fade.pause();
+          fade.currentTime = at;
+          held.add(fade);
+        }
+      };
+
+      const walk = walkFilm();
+      let walked = 0;
+      (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
+        const startedAt = new Event("turn").timeStamp;
+        do {
+          if (walk.next().done) {
+            delete (window as unknown as FilmWalkWindow).__hfFilmWalk;
+            for (const fade of held) if (fade.playState === "paused") fade.play();
+            return { walked, results };
+          }
+          walked += 1;
+        } while (new Event("turn").timeStamp - startedAt < turnMs);
+        holdFades();
+        return { walked };
+      };
+      return true;
+    },
+    { duration: compositionDuration, SAMPLE_STEP: step },
+  );
+  if (!ready) return [];
+  return walkFilmInTurns(page, (walked) =>
+    onProgress(Math.min(walked * step, compositionDuration), compositionDuration),
+  );
 }
 
 /**

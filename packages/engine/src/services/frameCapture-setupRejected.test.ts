@@ -37,6 +37,7 @@ function startupErrorPage(
   const marker = input.marker ?? { key: "scene", message: REJECTION, pending: [] };
   const cleanPolls = [...(input.cleanPolls ?? [])];
   return {
+    url: () => "http://localhost:4173/index.html",
     evaluate: async (expr: unknown) => {
       if (expr === HF_READY_DIAGNOSTIC_EXPR) {
         return { pendingBuildReadyKeys: pendingKeys, rejectedBuildReadyKeys: ["scene"] };
@@ -183,6 +184,7 @@ describe("pollHfReadyForSession", () => {
 
   it("keeps the runtime's start-up message when the page cannot be asked what recorded it", async () => {
     const page = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) => {
         if (String(expr).includes("__hfBuildReadyRejection")) {
           throw new Error("Execution context was destroyed");

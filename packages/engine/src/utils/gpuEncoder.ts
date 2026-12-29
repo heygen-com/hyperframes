@@ -10,7 +10,7 @@ import { spawn } from "child_process";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
-import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 export type ConcreteGpuEncoder = "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf";
 export type GpuEncoder = ConcreteGpuEncoder | null;
@@ -170,6 +170,24 @@ export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): 
   }
 }
 
+/** nvenc, qsv and vaapi read 0 as "not set" and take their own default, so 0 is sent as 1. */
+export function gpuQualityArgs(
+  encoder: Exclude<ConcreteGpuEncoder, "videotoolbox">,
+  quality: number,
+): string[] {
+  const best = String(Math.max(1, quality));
+  switch (encoder) {
+    case "nvenc":
+      return ["-cq", best];
+    case "qsv":
+      return ["-global_quality", best];
+    case "vaapi":
+      return ["-qp", best];
+    case "amf":
+      return ["-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality)];
+  }
+}
+
 export function buildVideoToolboxRateControlArgs(input: {
   bitrate?: string;
   width: number;
@@ -179,10 +197,10 @@ export function buildVideoToolboxRateControlArgs(input: {
 }): string[] {
   if (input.bitrate) return ["-b:v", input.bitrate, "-allow_sw", "1"];
 
-  // VideoToolbox rejects FFmpeg's generic qscale path on supported macOS
-  // builds. Derive a bitrate from pixel rate instead: the three CRF-shaped
-  // quality tiers map to roughly 5M / 10M / 12M at 1080p24.
-  const bitsPerPixel = input.quality <= 15 ? 0.24 : input.quality <= 18 ? 0.16 : 0.08;
+  // VideoToolbox rejects FFmpeg's generic qscale path on supported macOS builds, so derive a bitrate
+  // from pixel rate. Standard and high are where H.264 matched libx264 on VMAF for text-heavy motion
+  // graphics at 1080p30 (25M / 50M). HEVC shares these rates; only H.264 was measured.
+  const bitsPerPixel = input.quality <= 15 ? 0.8 : input.quality <= 18 ? 0.4 : 0.08;
   const megabitsPerSecond = Math.max(
     1,
     Math.round((input.width * input.height * input.fps * bitsPerPixel) / 1_000_000),
@@ -407,6 +425,9 @@ async function readNvencPresets(): Promise<ReadonlySet<string>> {
     ["-hide_banner", "-h", "encoder=h264_nvenc"],
     GPU_PROBE_TIMEOUT_MS,
     GPU_PROBE_KILL_GRACE_MS,
-  ).catch(() => null);
+  ).catch((error: unknown) => {
+    if (isSpawnLockExhausted(error)) cachedNvencPresets = undefined;
+    return null;
+  });
   return help === null ? new Set() : parseEncoderPresetNames(help);
 }

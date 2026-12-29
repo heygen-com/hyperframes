@@ -21,8 +21,10 @@ import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
 import {
   holdsCompositionRoot,
+  queryIncludingTemplates,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
+import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -30,7 +32,10 @@ import {
   escapeHfId,
   findRoot,
   declarationElement,
+  isStylePropertyName,
+  variableCssValue,
   getElementStyles,
+  isSingleStyleEntry,
   setElementStyles,
   toCamel,
   getOwnText,
@@ -61,7 +66,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
-import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
+import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
@@ -75,6 +80,7 @@ import {
   addAnimationWithKeyframesToScript,
   updateAnimationInScript,
   removeAnimationFromScript,
+  editAnimationsInScript,
   removePropertyFromAnimation,
   addKeyframeToScript,
   removeKeyframeFromScript,
@@ -91,9 +97,11 @@ import {
   removeArcPathFromScript,
   unrollDynamicAnimations,
   unrollTarget,
+  isStandaloneTweenCall,
   clipQueryRoot,
-  clipTweenMatcher,
-  hasExplicitTime,
+  retimeClipTweensInScript,
+  tweensLeftBehind,
+  type ClipTweenRetime,
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
 import {
@@ -113,6 +121,7 @@ import {
   DANGEROUS_URI_SCHEMES,
   DANGEROUS_DATA_URI,
 } from "@hyperframes/core/html-attr-safety";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 export interface MutationResult {
   forward: JsonPatchOp[];
@@ -425,7 +434,7 @@ export function applyOp(
   if (gsap !== undefined) return gsap;
   switch (op.type) {
     case "setStyle":
-      return handleSetStyle(parsed, targets(op.target), op.styles);
+      return handleSetStyle(parsed, targets(op.target), { ...op.styles });
     case "setText":
       return handleSetText(parsed, targets(op.target), op.value);
     case "setAttribute":
@@ -469,11 +478,24 @@ export function applyOp(
 
 // ─── Op handlers ────────────────────────────────────────────────────────────
 
+function validateStyles(styles: Record<string, string | null>): CanResult {
+  for (const [prop, value] of Object.entries(styles)) {
+    if (!isSingleStyleEntry(prop, value))
+      return canErr(
+        "E_INVALID_ARGS",
+        `setStyle: expected one CSS property and value for "${prop}".`,
+      );
+  }
+  return CAN_OK;
+}
+
 function handleSetStyle(
   parsed: ParsedDocument,
   ids: HfId[],
   styles: Record<string, string | null>,
 ): MutationResult {
+  const check = validateStyles(styles);
+  if (!check.ok) throw new Error(check.message);
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
@@ -597,6 +619,68 @@ function handleSetAttribute(
   return result;
 }
 
+function clipSelectors(el: Element, id: HfId): string[] {
+  const hfId = el.getAttribute("data-hf-id") ?? id;
+  const domId = el.getAttribute("id");
+  const own = [`[data-hf-id="${hfId}"]`, `[data-hf-id='${hfId}']`, `#${hfId}`];
+  return domId ? [...own, `#${domId}`] : own;
+}
+
+/** What a timing change asks of the clip's tweens: a new length scales them, a new start alone shifts them. */
+function clipRetime(
+  targetSelector: string[],
+  was: { start: number | null; duration: number | null },
+  next: { start?: number; duration?: number },
+): ClipTweenRetime | null {
+  // A clip with no readable data-start plays from 0.
+  const oldStart = Number.isFinite(was.start) ? Number(was.start) : 0;
+  const newStart = next.start ?? oldStart;
+  if (was.duration && next.duration && next.duration !== was.duration) {
+    const timing = { oldStart, oldDuration: was.duration, newStart, newDuration: next.duration };
+    return { kind: "scale", targetSelector, ...timing };
+  }
+  const delta = newStart - oldStart;
+  return delta === 0 ? null : { kind: "shift", targetSelector, delta };
+}
+
+const tweenRoot = (parsed: ParsedDocument, { slot }: ScriptEdit) =>
+  slot.element ? clipQueryRoot(slot.element) : parsed.document;
+
+/** The animations a move would leave at their old time, moved in the steps `applySetTiming` takes. */
+function leftBehindBy(parsed: ParsedDocument, steps: PartnerEdit[][]): string[] {
+  const scripts = scriptEdits(parsed);
+  const all = new Map<ScriptEdit, ClipTweenRetime[]>();
+  for (const step of steps) {
+    const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
+    for (const { id, timing } of step) {
+      const el = resolveEditable(parsed.document, id);
+      const edit = el && scripts.of(el);
+      const retime = edit && clipRetime(clipSelectors(el, id), readClipTiming(el), timing);
+      if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
+    }
+    for (const [edit, list] of retimes) {
+      edit.after = retimeClipTweensInScript(edit.after, list, tweenRoot(parsed, edit)).script;
+      all.set(edit, [...(all.get(edit) ?? []), ...list]);
+    }
+  }
+  return [...all].flatMap(([edit, list]) =>
+    tweensLeftBehind(edit.before, edit.after, list, tweenRoot(parsed, edit)),
+  );
+}
+
+function validateTiming(
+  parsed: ParsedDocument,
+  ids: HfId[],
+  op: Extract<EditOp, { type: "setTiming" }>,
+): CanResult {
+  const linked = op.linked === false ? null : planLinkedTiming(parsed, ids, op);
+  if (linked?.refusal) return canErr("E_LINKED_PARTNER_CROSSED", linked.refusal);
+  const own = ids.map((id) => ({ id, timing: op }));
+  const partners = linked?.partners ?? [];
+  const leftBehind = leftBehindBy(parsed, [own, ...partners.map((partner) => [partner])]);
+  return leftBehind.length > 0 ? { ok: true, animationsLeftBehind: leftBehind } : CAN_OK;
+}
+
 // fallow-ignore-next-line complexity
 function handleSetTiming(
   parsed: ParsedDocument,
@@ -606,12 +690,12 @@ function handleSetTiming(
   const result: MutationResult = { forward: [], inverse: [] };
 
   const scripts = scriptEdits(parsed);
+  const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
 
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const edit = scripts.of(el);
-    const clipRoot = edit?.slot.element ? clipQueryRoot(edit.slot.element) : parsed.document;
 
     const beforeAttributes = {
       start: el.getAttribute("data-start"),
@@ -621,11 +705,6 @@ function handleSetTiming(
       layer: el.getAttribute("data-layer"),
     };
     const oldTiming = readClipTiming(el);
-    const oldStart = oldTiming.start;
-    const oldDuration = oldTiming.duration;
-
-    const newStart = timing.start ?? oldStart;
-    const newDuration = timing.duration ?? oldDuration;
 
     writeClipTiming(el, timing);
     const afterAttributes = {
@@ -688,63 +767,13 @@ function handleSetTiming(
       false,
     );
 
-    // Sync GSAP tween positions: the GSAP script is the source of truth at play time —
-    // the timeline rebuilds from it on every seek. Without this, DOM attribute edits
-    // have zero playback effect; the script's position/duration silently overrides them.
-    const hfId = el.getAttribute("data-hf-id") ?? id;
-    const domId = el.getAttribute("id");
-    const carries = clipTweenMatcher(
-      [
-        `[data-hf-id="${hfId}"]`,
-        `[data-hf-id='${hfId}']`,
-        `#${hfId}`,
-        ...(domId ? [`#${domId}`] : []),
-      ],
-      clipRoot,
-    );
-    if (edit?.parsed) {
-      // A missing data-start means an implicit start of 0 (matching the server
-      // shiftGsapPositions path); a malformed attr parses to NaN. Sanitize to a
-      // finite number so a start-less/blank clip still shifts and never feeds
-      // NaN into the tween positions.
-      const oldStartNum = oldStart !== null && Number.isFinite(oldStart) ? oldStart : 0;
-      // Per-tween shift/scale (mirrors shiftGsapPositions/scaleGsapPositions): a
-      // multi-tween stagger maps each tween's own intra-clip position by the
-      // start DELTA and scales its duration by the clip-duration RATIO. Writing
-      // the absolute newStart/newDuration onto every tween would collapse the
-      // stagger onto one point and blow each tween's duration to the full clip.
-      const startChanged = timing.start !== undefined && newStart !== null;
-      const durChanged = timing.duration !== undefined && newDuration !== null;
-      const ratio =
-        durChanged && oldDuration !== null && oldDuration > 0 && newDuration !== null
-          ? newDuration / oldDuration
-          : 1;
-      const remapStart = startChanged && newStart !== null ? newStart : oldStartNum;
-      for (const { id: animId, animation } of edit.parsed.located) {
-        if (!carries(animation)) continue;
-        // Skip tweens whose position is a label or relative string ("+=0.5",
-        // "<", ">"): relative positions already track their neighbours, and a
-        // string position can't be safely shifted by the clip delta here.
-        // ponytail: known ceiling — string positions are not re-synced on
-        // move/resize; numeric positions only.
-        if (typeof animation.position !== "number") continue;
-        const updates: Partial<GsapAnimation> = {};
-        // Don't write an absolute position onto an auto-sequenced tween (no
-        // explicit position arg → parsed as implicitPosition): the writer would
-        // APPEND a position arg, collapsing the stagger onto one point. Duration
-        // still scales below.
-        if ((startChanged || durChanged) && hasExplicitTime(animation)) {
-          const shifted = remapStart + (animation.position - oldStartNum) * ratio;
-          updates.position = Math.max(0, Math.round(shifted * 1000) / 1000);
-        }
-        if (durChanged && typeof animation.duration === "number" && animation.duration > 0) {
-          updates.duration = Math.max(0.001, Math.round(animation.duration * ratio * 1000) / 1000);
-        }
-        if (Object.keys(updates).length === 0) continue;
-        edit.after = updateAnimationInScript(edit.after, animId, updates);
-      }
-    }
+    // The timeline rebuilds from its script on every seek, so a clip's tweens have to move with its attributes.
+    const retime = edit && clipRetime(clipSelectors(el, id), oldTiming, timing);
+    if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
   }
+
+  for (const [edit, list] of retimes)
+    edit.after = retimeClipTweensInScript(edit.before, list, tweenRoot(parsed, edit)).script;
 
   scripts.flush(result);
 
@@ -817,9 +846,7 @@ function handleRemoveElement(
     result.inverse.push(patchAdd(path, { html, parentId, siblingIndex }));
 
     if (edit) {
-      for (const subtreeId of subtreeIds) {
-        edit.after = cascadeRemoveAnimations(edit.after, subtreeId);
-      }
+      edit.after = cascadeRemoveAnimations(edit.after, subtreeIds);
     }
   }
 
@@ -831,30 +858,18 @@ function handleRemoveElement(
 // ─── addElement handler ───────────────────────────────────────────────────────
 
 /**
- * Resolve all existing hf-ids in the document into `assigned` so that
- * mintHfId cannot issue an id that already exists in the composition.
- */
-function collectDocumentHfIds(document: Document): Set<string> {
-  const assigned = new Set<string>();
-  for (const el of Array.from(document.querySelectorAll("[data-hf-id]"))) {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  }
-  return assigned;
-}
-
-/**
  * Stamp data-hf-id onto every un-stamped element in `root` and its
  * descendants, minting ids against `assigned` (the live document's id set).
  * Returns the minted id of `root` (or its existing id if already stamped).
  */
 function mintFragmentIds(root: Element, assigned: Set<string>): string {
-  if (!root.getAttribute("data-hf-id") && !EXCLUDED_TAGS.has(root.tagName.toLowerCase())) {
-    root.setAttribute("data-hf-id", mintHfId(root, assigned));
+  const elements = [root, ...querySelectorAllDeep(root, "*")];
+  for (const el of elements) {
+    const pinned = el.getAttribute("data-hf-id");
+    if (pinned) assigned.add(pinned);
   }
-  for (const el of Array.from(root.querySelectorAll("*"))) {
-    if (EXCLUDED_TAGS.has(el.tagName.toLowerCase())) continue;
-    if (el.getAttribute("data-hf-id")) continue; // pinned
+  for (const el of elements) {
+    if (el.getAttribute("data-hf-id") || EXCLUDED_TAGS.has(el.tagName.toLowerCase())) continue;
     el.setAttribute("data-hf-id", mintHfId(el, assigned));
   }
   return root.getAttribute("data-hf-id") ?? "";
@@ -875,14 +890,40 @@ function mintFragmentIds(root: Element, assigned: Set<string>): string {
  * The dispatch path skips validateOp, so these guards are re-enforced here:
  * never insert raw <script>, never silently drop extra roots.
  */
-function parseInsertableFragment(document: Document, html: string): Element | null {
-  // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
-  const tmp = document.createElement("div");
+function parseInsertableFragment(parent: Element, html: string): Element | null {
+  // Same holder as apply-patches.ts to avoid cross-document issues.
+  const tmp = holderUnder(parent);
   tmp.innerHTML = html;
-  if (tmp.querySelector("script")) return null;
+  if (queryIncludingTemplates(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
-  if (!node || node.nextElementSibling) return null;
+  if (!node || node.nextElementSibling || isNonContentElement(node)) return null;
   return node;
+}
+
+const CONTEXT_A_PAGE_READS_DIFFERENTLY =
+  /^(?:svg|math|foreignobject|desc|title|textarea|xmp|noscript|iframe|noembed|noframes)$/i;
+
+/** Whether a page with `html` under `parent` opens again: setting it with innerHTML never refuses. */
+function opensInAPage(html: string, parent: Element | null): boolean {
+  let page = html;
+  let wrappers = 0;
+  for (let up = parent; up; up = up.parentElement)
+    if (CONTEXT_A_PAGE_READS_DIFFERENTLY.test(up.localName)) {
+      page = `<${up.localName}>${page}</${up.localName}>`;
+      wrappers++;
+    }
+  try {
+    let at: Node | null = parseHTML(page).document;
+    for (; at && wrappers > 0; wrappers--) {
+      const leftByStrayEndTag = at.childNodes.length !== 1;
+      if (leftByStrayEndTag) return false;
+      at = at.firstChild;
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof HtmlReadUnlikeBrowserError) return false;
+    throw error;
+  }
 }
 
 function handleAddElement(
@@ -897,15 +938,15 @@ function handleAddElement(
     parent === null
       ? ((parsed.document as Document & { body?: Element | null }).body ?? null)
       : resolveEditable(parsed.document, parent);
-  if (!parentEl) return EMPTY;
+  if (!parentEl || !opensInAPage(html, parentEl)) return EMPTY;
 
-  const node = parseInsertableFragment(parsed.document, html);
+  const node = parseInsertableFragment(parentEl, html);
   if (!node) return EMPTY;
 
   // Mint ids against the LIVE doc's existing id set (the #1 landmine — a fresh
   // ensureHfIds(fragment) is blind to existing doc ids and can collide).
   // Order: mint → capture outerHTML → insert → build patch (id needed for path).
-  const assigned = collectDocumentHfIds(parsed.document);
+  const assigned = hfIdsOf(parsed.document);
   const newId = mintFragmentIds(node, assigned);
   const stampedHtml = node.outerHTML;
 
@@ -1012,6 +1053,13 @@ function isObjectVariableValue(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A declared id is always settable; an undeclared one lives only as `--{id}`, so CSS must be able to name it. */
+function canSetVariable(parsed: ParsedDocument, id: string): boolean {
+  if (isStylePropertyName(id)) return true;
+  const declEl = declarationElement(parsed.document, parsed.wrapped, id);
+  return declEl !== null && findVariableDeclaration(declEl, id) !== undefined;
+}
+
 function handleSetVariableValue(
   parsed: ParsedDocument,
   id: string,
@@ -1019,6 +1067,7 @@ function handleSetVariableValue(
 ): MutationResult {
   const root = findRoot(parsed.document);
   if (!root) return EMPTY;
+  if (!canSetVariable(parsed, id)) return EMPTY;
   const declEl = declarationElement(parsed.document, parsed.wrapped, id);
 
   const modelPath = variablePath(id);
@@ -1035,7 +1084,7 @@ function handleSetVariableValue(
   const forward: JsonPatchOp[] = [modelP.forward];
   const inverse: JsonPatchOp[] = [modelP.inverse];
 
-  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : String(value));
+  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : value);
   if (css) {
     forward.push(css.forward);
     inverse.push(css.inverse);
@@ -1053,11 +1102,12 @@ function handleSetVariableValue(
 function cssCompatChange(
   parsed: ParsedDocument,
   id: string,
-  newVal: string | null,
+  value: string | number | boolean | null,
 ): { forward: JsonPatchOp; inverse: JsonPatchOp } | null {
+  const newVal = variableCssValue(value);
   const root = findRoot(parsed.document);
   const rootId = root?.getAttribute("data-hf-id");
-  if (!root || !rootId) return null;
+  if (!root || !rootId || !isStylePropertyName(id)) return null;
   const cssVar = `--${id}`;
   const oldCssValue = getElementStyles(root)[cssVar] ?? null;
   if (newVal !== null) {
@@ -1065,7 +1115,11 @@ function cssCompatChange(
     setElementStyles(root, { [cssVar]: newVal });
     return scalarChange(stylePath(rootId, cssVar), oldCssValue, newVal);
   }
-  if (oldCssValue === null) return null;
+  if (oldCssValue === null) {
+    if (typeof value !== "string") return null;
+    const clearHostCopy = patchRemove(stylePath(rootId, cssVar));
+    return { forward: clearHostCopy, inverse: clearHostCopy };
+  }
   setElementStyles(root, { [cssVar]: null });
   return scalarDelete(stylePath(rootId, cssVar), oldCssValue);
 }
@@ -1153,7 +1207,7 @@ function handleDeclareVariable(
   // Same CSS compat channel every other variable op maintains — a composition
   // CSS-bound to var(--id) must resolve regardless of which op set the value.
   if (isScalar(declaration.default)) {
-    const css = cssCompatChange(parsed, declaration.id, String(declaration.default));
+    const css = cssCompatChange(parsed, declaration.id, declaration.default);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
@@ -1186,7 +1240,7 @@ function handleUpdateVariableDeclaration(
     const valueP = valueChange(variablePath(id), oldDefault ?? null, newDefault);
     result.forward.push(valueP.forward);
     result.inverse.push(valueP.inverse);
-    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? String(newDefault) : null);
+    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? newDefault : null);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
@@ -1216,15 +1270,11 @@ function handleRemoveVariableDeclaration(parsed: ParsedDocument, id: string): Mu
 
 // ─── GSAP selector helpers ───────────────────────────────────────────────────
 
-function selectorMatchesId(selector: string, id: HfId): boolean {
-  return (
-    selector === `[data-hf-id="${id}"]` ||
-    selector === `[data-hf-id='${id}']` ||
-    selector === `#${id}`
-  );
+function selectorsForId(id: HfId): string[] {
+  return [`[data-hf-id="${id}"]`, `[data-hf-id='${id}']`, `#${id}`];
 }
 
-// v1 limitation: selectorMatchesId uses bare-id matching across the whole script, so a
+// v1 limitation: selectorsForId uses bare-id matching across the whole script, so a
 // selector targeting "hf-leaf" will cascade-remove animations for both "hf-parent/hf-leaf"
 // and any other element whose scoped or bare id matches "hf-leaf". Acceptable for typical
 // single-comp use; sub-composition authors with leaf-id collisions should use
@@ -1235,26 +1285,24 @@ function collectSubtreeHfIds(el: Element): string[] {
   const ids: string[] = [];
   const own = el.getAttribute("data-hf-id");
   if (own) ids.push(own);
-  for (const child of Array.from(el.querySelectorAll("[data-hf-id]"))) {
+  for (const child of querySelectorAllDeep(el, "[data-hf-id]")) {
     const id = child.getAttribute("data-hf-id");
     if (id) ids.push(id);
   }
   return ids;
 }
 
-function cascadeRemoveAnimations(script: string, id: HfId): string {
-  // Re-parse after each removal: animation ids are positional, so removing one
-  // tween renumbers the survivors — ids from a single up-front parse go stale and
-  // no-op, orphaning later tweens on the removed element. Same fix as
-  // stripGsapForId in htmlParser.ts (R3 #3); this is its SDK-side twin.
+function cascadeRemoveAnimations(script: string, ids: HfId[]): string {
+  const selectors = new Set(ids.flatMap(selectorsForId));
   let current = script;
   for (;;) {
-    const parsedGsap = parseGsapScriptAcornForWrite(current);
-    if (!parsedGsap) return current;
-    const match = parsedGsap.located.find((l) => selectorMatchesId(l.animation.targetSelector, id));
-    if (!match) return current;
-    const next = removeAnimationFromScript(current, match.id);
-    if (next === current) return current; // guard against a non-removing match
+    const located = parseGsapScriptAcornForWrite(current)?.located ?? [];
+    const remove = located
+      .filter(({ animation }) => selectors.has(animation.targetSelector))
+      .map(({ id }) => id);
+    const next = editAnimationsInScript(current, { remove });
+    // Two tweens can share an id, and an id names only the first: look again until nothing goes.
+    if (next === current) return current;
     current = next;
   }
 }
@@ -1373,24 +1421,22 @@ const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
 
 const topLevelScript = (parsed: ParsedDocument) => gsapScriptFor(parsed.document, null);
 
+interface ScriptEdit {
+  slot: GsapScriptSlot;
+  before: string;
+  after: string;
+}
+
 /** The scripts an op edits, one per composition, each read once and written back once with its own patch pair. */
 function scriptEdits(parsed: ParsedDocument) {
-  const open = new Map<
-    string,
-    { slot: GsapScriptSlot; before: string; after: string; parsed: ParsedGsapForWrite }
-  >();
+  const open = new Map<string, ScriptEdit>();
   return {
     of(el: Element) {
       const slot = gsapScriptFor(parsed.document, el);
       if (slot.text === null) return null;
       let edit = open.get(slot.path);
       if (!edit) {
-        edit = {
-          slot,
-          before: slot.text,
-          after: slot.text,
-          parsed: parseGsapScriptAcornForWrite(slot.text),
-        };
+        edit = { slot, before: slot.text, after: slot.text };
         open.set(slot.path, edit);
       }
       return edit;
@@ -1406,12 +1452,10 @@ function scriptEdits(parsed: ParsedDocument) {
   };
 }
 
-type ParsedGsapForWrite = ReturnType<typeof parseGsapScriptAcornForWrite>;
-
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 
 // Build the GSAP target selector for an add op. The SDK's whole element↔tween
-// attribution is data-hf-id based (selectorMatchesId, cascadeRemoveAnimations,
+// attribution is data-hf-id based (selectorsForId, cascadeRemoveAnimations,
 // buildAnimationIdMap), so ALWAYS emit the canonical [data-hf-id="…"] form.
 //
 // Resolve the target first: a normal element resolves to itself (hf-id ==
@@ -1788,6 +1832,15 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
+function unrollVerdict(call: Parameters<typeof isStandaloneTweenCall>[0], animationId: string) {
+  if (isStandaloneTweenCall(call)) return null;
+  return canErr(
+    "E_TARGET_CHAINED",
+    `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
+    "Split the chain into separate statements in the script, then unroll.",
+  );
+}
+
 function gsapAnimationMissing(
   parsed: ParsedDocument,
   animationId: string,
@@ -1796,7 +1849,8 @@ function gsapAnimationMissing(
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
   const written = parseGsapScriptAcornForWrite(slot.text);
-  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const unrolled = forUnroll && written ? unrollTarget(written, animationId) : undefined;
+  if (unrolled) return unrollVerdict(unrolled.call, animationId);
   const located = written?.located ?? [];
   if (
     located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
@@ -1859,6 +1913,7 @@ export function validateOp(
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "setStyle") return validateStyles(op.styles);
       if (op.type === "removeElement") {
         const protectedIds = ids.filter(
           (id) => resolveRemovable(parsed.document, id, externalRefs) === null,
@@ -1869,14 +1924,11 @@ export function validateOp(
             `Cannot remove composition root: ${protectedIds.join(", ")}.`,
           );
       }
-      const refusal =
-        op.type === "setTiming" && op.linked !== false
-          ? planLinkedTiming(parsed, ids, op).refusal
-          : null;
-      return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
+      return op.type === "setTiming" ? validateTiming(parsed, ids, op) : CAN_OK;
     }
     case "addElement": {
-      if (op.parent !== null && resolveScoped(parsed.document, op.parent) === null)
+      const parent = op.parent === null ? null : resolveScoped(parsed.document, op.parent);
+      if (op.parent !== null && parent === null)
         return canErr(
           "E_TARGET_NOT_FOUND",
           `Parent element not found: "${op.parent}".`,
@@ -1886,16 +1938,25 @@ export function validateOp(
       if (!op.html || op.html.trim().length === 0)
         return canErr("E_INVALID_HTML", "html must not be empty.");
       // Parse to check for <script> and zero-element fragments.
-      // Use the same temp-div pattern as apply-patches.ts for consistency.
-      const tmp = parsed.document.createElement("div");
+      const tmp = holderUnder(parent ?? parsed.document.body);
       tmp.innerHTML = op.html;
       if (tmp.firstElementChild === null)
         return canErr("E_INVALID_HTML", "html parses to zero element nodes.");
-      if (tmp.querySelector("script") !== null)
+      if (tmp.firstElementChild.nextElementSibling !== null)
+        return canErr("E_INVALID_HTML", "html must have one root element.", "Wrap it in one.");
+      if (queryIncludingTemplates(tmp, "script").length > 0)
         return canErr(
           "E_INVALID_HTML",
           "<script> elements are not permitted in addElement html.",
           "GSAP is managed by the composition's single script block; add tweens via addGsapTween.",
+        );
+      if (isNonContentElement(tmp.firstElementChild))
+        return canErr("E_INVALID_HTML", "addElement requires an editable root element.");
+      if (!opensInAPage(op.html, parent))
+        return canErr(
+          "E_INVALID_HTML",
+          "HTML that a browser reads differently is not permitted in addElement html.",
+          `${new HtmlReadUnlikeBrowserError().message} A stray end tag is refused too.`,
         );
       return CAN_OK;
     }
@@ -1917,6 +1978,11 @@ export function validateOp(
     case "removeVariable":
       if (findRoot(parsed.document) === null)
         return canErr("E_NO_ROOT", "Composition root element not found.");
+      if (op.type === "setVariableValue" && !canSetVariable(parsed, op.id))
+        return canErr(
+          "E_INVALID_VARIABLE_ID",
+          `Variable id ${JSON.stringify(op.id)} is not declared and cannot name a CSS custom property.`,
+        );
       return CAN_OK;
     case "declareVariable": {
       const preErr = declarationPreconditionErr(parsed, op.declaration);

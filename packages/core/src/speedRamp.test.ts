@@ -111,6 +111,13 @@ describe("lane parsing", () => {
     expect(resolveRateSpec("{nope", 2)).toBe(2);
     expect(parseRateLane("{nope")).toBeNull();
   });
+
+  it("follows a speed curve without a version, and no other version", () => {
+    const { target, points } = ramp([[0, 2]]);
+    const attr = (extra: object) => JSON.stringify({ ...extra, lanes: [{ target, points }] });
+    expect(rateAt(resolveRateSpec(attr({}), 1), 0)).toBe(2);
+    expect(resolveRateSpec(attr({ version: 2 }), 1)).toBe(1);
+  });
 });
 
 describe("presets", () => {

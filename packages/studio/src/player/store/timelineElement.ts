@@ -178,6 +178,7 @@ export type TimelineElementPatch = Partial<
     | "zIndex"
     | "hasExplicitZIndex"
     | "playbackStart"
+    | "automation"
     | "hidden"
     | "audioGroup"
     | "audioGroupLabel"

@@ -26,7 +26,7 @@ afterEach(() => {
 
 // Windows needs a privilege to create symlinks.
 it.skipIf(process.platform === "win32")(
-  "stamps over a symlink swapped in at the path without writing through it",
+  "leaves a symlink swapped in during staging and its target untouched",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-stamp-nofollow-"));
     dirs.push(dir);
@@ -35,10 +35,10 @@ it.skipIf(process.platform === "win32")(
     const file = join(dir, "index.html");
     writeFileSync(file, `<div class="clip"><p>Hi</p></div>`);
 
-    stampFileHfIds(file);
+    expect(stampFileHfIds(file)).toBeNull();
 
     expect(readFileSync(swap.to, "utf-8")).toBe("outside");
-    expect(readFileSync(file, "utf-8")).toContain("data-hf-id");
-    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe("outside");
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
   },
 );

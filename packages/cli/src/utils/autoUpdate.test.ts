@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { homedir, tmpdir } from "node:os";
@@ -422,7 +423,7 @@ describe("scheduleBackgroundInstall", () => {
     expect(spawnSpy).not.toHaveBeenCalled();
   });
 
-  it("writes completed updates atomically in the detached child script", async () => {
+  it("starts the shipped installer file, never code as text", async () => {
     const { spawnSpy } = setupMocks({
       installer: { kind: "npm", command: "npm install -g hyperframes@0.4.4" },
     });
@@ -433,9 +434,9 @@ describe("scheduleBackgroundInstall", () => {
 
     const spawnArgs = spawnSpy.mock.calls[0]?.[1];
     expect(Array.isArray(spawnArgs)).toBe(true);
-    expect(spawnArgs?.[0]).toBe("-e");
-    expect(spawnArgs?.[1]).toContain("renameSync");
-    expect(spawnArgs?.[1]).toContain(".tmp");
+    expect(spawnArgs).toHaveLength(2);
+    expect(spawnArgs?.[0]).toMatch(/[\\/]autoInstall\.js$/);
+    expect(JSON.parse(String(spawnArgs?.[1]))).toMatchObject({ version: "0.4.4" });
   });
 
   it("surfaces failed installs once but still blocks retries for the same version", async () => {
@@ -526,7 +527,7 @@ describe("scheduleBackgroundInstall", () => {
       vi.doUnmock("node:os");
     });
 
-    /** The script the CLI would spawn, pointed at a throwaway home and an install that does nothing. */
+    /** The installer the CLI would spawn, pointed at a throwaway home and an install that does nothing. */
     async function runChild(): Promise<void> {
       const { spawnSpy } = setupMocks({ installer: { kind: "npm", command: "npm i" } });
       vi.doMock("node:os", async () => ({
@@ -540,8 +541,9 @@ describe("scheduleBackgroundInstall", () => {
       const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
       expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(true);
       const args = spawnSpy.mock.calls[0]?.[1] as unknown as string[];
-      expect(args[1]).toContain(JSON.stringify(cfg));
-      execFileSync(process.execPath, args);
+      const installer = fileURLToPath(new URL("../autoInstall.ts", import.meta.url));
+      expect(JSON.parse(args[1]!).configFile).toBe(cfg);
+      execFileSync(process.execPath, ["--import", "tsx", installer, args[1]!]);
     }
 
     it("waits for another process's locked write, then keeps the no it saved", async () => {

@@ -2,10 +2,7 @@ import { terminalText } from "@hyperframes/core";
 import { isUnattended } from "../../utils/attendedTerminal.js";
 import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 /**
- * `hyperframes auth logout` — remove the credential file. With
- * `--keep-api-key`, only the OAuth block is cleared (no-op for
- * API-key-only stores).
- *
+ * Keeping the API key still signs out the session and clears its display profile.
  * Env-only credentials (`HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`,
  * `HEYGEN_ACCESS_TOKEN`) can't be cleared by this command — we tell the user to unset them.
  */
