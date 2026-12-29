@@ -86,6 +86,7 @@ describe("cleanLeftovers", () => {
     const own = createOwnedRenderDir(join(scratch, "self-"));
     stamp = JSON.parse(readFileSync(join(own, "owner.json"), "utf-8"));
     rmSync(own, { recursive: true });
+    vi.stubEnv("LOCALAPPDATA", scratch);
     vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", join(scratch, "extract-cache"));
     // Stands in for a render in progress: a running process that owns its work dir.
     liveRender = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -131,7 +132,23 @@ describe("cleanLeftovers", () => {
     expect(existsSync(debugNotes)).toBe(true);
   });
 
-  it("clears the frame cache an earlier version left in Windows' temp folder, never through a link", async () => {
+  it("cleans abandoned work and cached frames from the previous Windows folder only with --global", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const legacy = join(scratch, "hyperframes", "work");
+      const abandoned = plant(legacy, "hf-render-Qw12Er", undefined, true);
+      const cache = join(legacy, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
+      const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
+      await run();
+      expect([existsSync(abandoned), existsSync(partial)]).toEqual([true, true]);
+      await run({ global: true });
+      expect([existsSync(abandoned), existsSync(partial)]).toEqual([false, false]);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("clears the default Windows frame cache with an override, never through a link", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
       const name = `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`;
