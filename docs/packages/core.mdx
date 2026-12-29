@@ -73,7 +73,9 @@ const html = generateHyperframesHtml(elements, 6, {
 ```
 
 The second argument is the requested duration in seconds. Pass a stable
-`compositionId` when output must be reproducible.
+`compositionId` when output must be reproducible. With `includeScripts: true`,
+an audio or video clip starts at `startTime` on the timeline and plays from
+`mediaStartTime` seconds into its source file.
 
 Composition generators require trusted authors for code-bearing inputs. `styles` and
 `generateHyperframesStyles` preserve authored CSS, which can load external resources.

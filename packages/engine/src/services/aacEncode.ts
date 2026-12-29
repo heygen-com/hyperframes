@@ -22,7 +22,6 @@ const MAX_SEGMENTS = 8;
 // quiet sound codes the first loud frame up to 4.5 dB hot, so the first segment opens in silence.
 const PRE_ROLL_FRAMES = 469;
 const POST_ROLL_FRAMES = 8;
-const AAC_ARGS = ["-acodec", "aac", "-b:a", "192k"];
 
 export function aacSegmentCount(totalDuration: number): number {
   return Math.max(1, Math.min(MAX_SEGMENTS, Math.floor(totalDuration / MIN_SEGMENT_SECONDS)));
@@ -88,19 +87,6 @@ function supportsSettsDuration(binary = getFfmpegBinary()): Promise<boolean> {
   return supported;
 }
 
-function encodeInOnePass(
-  input: string,
-  outputPath: string,
-  inputArgs: string[],
-  { signal, timeout, filter }: { signal?: AbortSignal; timeout: number; filter?: string },
-): Promise<RunFfmpegResult> {
-  const filters = [filter, `aresample=${SAMPLE_RATE}`].filter(Boolean).join(",");
-  return runFfmpeg([...inputArgs, "-i", input, "-af", filters, ...AAC_ARGS, "-y", outputPath], {
-    signal,
-    timeout,
-  });
-}
-
 /** `input`, after `filter`, is audio of exactly `totalDuration`. */
 export async function encodeAac(
   input: string,
@@ -111,6 +97,7 @@ export async function encodeAac(
     timeout,
     filter,
     inputContainer,
+    audioBitrate = "192k",
     segments: count = aacSegmentCount(totalDuration),
   }: {
     signal?: AbortSignal;
@@ -118,11 +105,17 @@ export async function encodeAac(
     filter?: string;
     segments?: number;
     inputContainer?: "mov";
+    audioBitrate?: string;
   },
 ): Promise<RunFfmpegResult> {
   const inputArgs = localContainerInputArgs(inputContainer);
+  const aacArgs = ["-acodec", "aac", "-b:a", audioBitrate];
   if (!(await supportsSettsDuration())) {
-    return encodeInOnePass(input, outputPath, inputArgs, { signal, timeout, filter });
+    const filters = [filter, `aresample=${SAMPLE_RATE}`].filter(Boolean).join(",");
+    return runFfmpeg([...inputArgs, "-i", input, "-af", filters, ...aacArgs, "-y", outputPath], {
+      signal,
+      timeout,
+    });
   }
   const dir = createStagingDir(dirname(outputPath), ".aac-segments-");
   try {
@@ -141,7 +134,7 @@ export async function encodeAac(
             input,
             "-af",
             [filter, `aresample=${SAMPLE_RATE}`, trim].filter(Boolean).join(","),
-            ...AAC_ARGS,
+            ...aacArgs,
             "-f",
             "adts",
             "-y",

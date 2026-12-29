@@ -193,12 +193,43 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("keeps each timed segment from whisper-cli --output-json without word tokens", () => {
+    const transcription = [
+      { text: " Please open the window.", offsets: { from: 0, to: 1300 } },
+      { text: " [BLANK_AUDIO]", offsets: { from: 1300, to: 3200 } },
+      { text: "下雪了。", offsets: { from: 3260, to: 5320 } },
+    ];
+    const { words, format } = loadTranscript(
+      tmpFile("plain.json", JSON.stringify({ transcription })),
+    );
+    expect(format).toBe("whisper-cpp");
+    expect(words).toEqual([
+      { id: "w0", text: "Please open the window.", start: 0, end: 1.3 },
+      { id: "w1", text: "下雪了。", start: 3.26, end: 5.32 },
+    ]);
+  });
+
+  it("does not invent timings for whisper-cpp segments with missing or invalid offsets", () => {
+    const transcription = [
+      { text: " No timing" },
+      { text: " No end", offsets: { from: 100 } },
+      { text: " Negative", offsets: { from: -100, to: 100 } },
+      { text: " Empty", offsets: { from: 100, to: 100 } },
+      { text: " Backwards", offsets: { from: 500, to: 300 } },
+    ];
+    expect(
+      loadTranscript(tmpFile("untimed.json", JSON.stringify({ transcription }))).words,
+    ).toEqual([]);
+  });
+
   it("parses whisper-cpp JSON with punctuation merging", () => {
     const path = tmpFile(
       "transcript.json",
       JSON.stringify({
         transcription: [
           {
+            text: " Hello, world.",
+            offsets: { from: 0, to: 1300 },
             tokens: [
               { text: " Hello", offsets: { from: 0, to: 500 } },
               { text: ",", offsets: { from: 500, to: 550 } },
