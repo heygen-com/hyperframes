@@ -887,60 +887,61 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     },
   );
 
-  it.each(["crossfade", "color fade", "flicker", "held"])(
-    "grades a caption %s across both passes",
-    async (mode) => {
-      const page = await browser.newPage({ type: "window" });
-      try {
-        await page.setContent(
-          stage(`<div data-track-kind="captions" style="display:flex;flex-direction:column;font:700 48px/1 Arial">
+  it.each([
+    { mode: "crossfade", samples: 9, expected: [] },
+    { mode: "color fade", samples: 17, expected: [] },
+    { mode: "flicker", samples: 9, expected: [{ severity: "warning", occurrences: 4, heldMs: 0 }] },
+    { mode: "held", samples: 9, expected: [{ severity: "error", heldMs: 1000 }] },
+    { mode: "expo.out", samples: 10, expected: [{ severity: "error", heldMs: 625 }] },
+    { mode: "pulse", samples: 10, expected: [{ severity: "error", heldMs: 1125 }] },
+  ])("grades a caption $mode across both passes", async ({ mode, samples, expected }) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      await page.setContent(
+        stage(`<div data-track-kind="captions" style="display:flex;flex-direction:column;font:700 48px/1 Arial">
         <div><span>First line</span></div>
         <div style="transform:translateY(-48px)"><span>Next line</span></div>
       </div>`),
-        );
-        await page.addScriptTag({ content: script });
-        const times = Array.from({ length: mode === "color fade" ? 17 : 9 }, (_, i) => i / 8);
-        const passes = await page.evaluate(
-          (mode, times) => {
-            const [outgoing, incoming] =
-              document.querySelectorAll<HTMLElement>("[data-track-kind] > div");
-            return times.map((time, i) => {
-              if (mode === "color fade") {
-                outgoing!.style.color = `rgba(255,255,255,${1 - time / 2})`;
-                incoming!.style.color = `rgba(255,255,255,${time / 2})`;
-              }
-              outgoing!.style.opacity = String(mode === "crossfade" ? 1 - time : 1);
-              incoming!.style.opacity = String(
-                mode === "crossfade" ? time : mode === "flicker" ? i % 2 : 1,
-              );
-              return [
-                window.__hyperframesLayoutAudit({ time, tolerance: 2 }),
-                window.__hyperframesOverlapAudit({ time }),
-              ];
-            });
-          },
-          mode,
-          times,
-        );
-        for (const pass of [0, 1]) {
-          const hits = passes
-            .flatMap((sample) => sample[pass]!)
-            .flatMap(parseLayoutIssue)
-            .filter((issue) => issue.code === "content_overlap");
-          const graded = collapseStaticLayoutIssues(hits, times.length, times);
-          if (mode === "crossfade" || mode === "color fade") expect(graded).toEqual([]);
-          else
-            expect(graded).toMatchObject([
-              mode === "held"
-                ? { severity: "error", heldMs: 1000 }
-                : { severity: "warning", occurrences: 4, heldMs: 0 },
-            ]);
-        }
-      } finally {
-        await page.close();
+      );
+      await page.addScriptTag({ content: script });
+      const times = Array.from({ length: samples }, (_, i) => i / 8);
+      const passes = await page.evaluate(
+        (mode, times) => {
+          const [outgoing, incoming] =
+            document.querySelectorAll<HTMLElement>("[data-track-kind] > div");
+          return times.map((time, i) => {
+            if (mode === "color fade") {
+              outgoing!.style.color = `rgba(255,255,255,${1 - time / 2})`;
+              incoming!.style.color = `rgba(255,255,255,${time / 2})`;
+            }
+            outgoing!.style.opacity = String(mode === "crossfade" ? 1 - time : 1);
+            incoming!.style.opacity = String(
+              mode === "crossfade" ? time : mode === "flicker" ? i % 2 : 1,
+            );
+            if (mode === "expo.out")
+              incoming!.style.opacity = String(1 - 2 ** ((-10 * time) / 1.2));
+            if (mode === "pulse") incoming!.style.opacity = String(1 - 0.03 * (i % 2));
+            return [
+              window.__hyperframesLayoutAudit({ time, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time }),
+            ];
+          });
+        },
+        mode,
+        times,
+      );
+      for (const pass of [0, 1]) {
+        const hits = passes
+          .flatMap((sample) => sample[pass]!)
+          .flatMap(parseLayoutIssue)
+          .filter((issue) => issue.code === "content_overlap");
+        const graded = collapseStaticLayoutIssues(hits, times.length, times);
+        expect(graded).toMatchObject(expected);
       }
-    },
-  );
+    } finally {
+      await page.close();
+    }
+  });
 
   const scene = (text: string, style = "", id = "in") =>
     `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;

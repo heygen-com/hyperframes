@@ -1209,11 +1209,11 @@
     return !!container && container === nearestFlexGridAncestor(b);
   }
 
-  // Only opaque captions can establish a held collision. Rotated boxes cannot prove one.
+  // Nearly opaque captions can establish a held collision. Rotated boxes cannot prove one.
   function isSolidCaption(element) {
     return (
       isCaptionsText(element) &&
-      colorAlpha(getComputedStyle(element).color) * opacityChain(element) >= 0.999 &&
+      colorAlpha(getComputedStyle(element).color) * opacityChain(element) >= 0.9 &&
       paintFlips(element) !== null
     );
   }

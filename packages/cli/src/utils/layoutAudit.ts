@@ -586,7 +586,7 @@ function uniqueSortedTimes(times: number[]): number[] {
   return [...new Set(rounded)].sort((a, b) => a - b);
 }
 
-export const MAX_TRANSITION_SAMPLES = 1000;
+const MAX_TRANSITION_SAMPLES = 1000;
 
 export interface TransitionSampleOptions {
   duration: number;
