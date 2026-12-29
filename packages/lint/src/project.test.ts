@@ -720,6 +720,75 @@ describe("local script files", () => {
     expect(codes).not.toContain("missing_timeline_registry");
   });
 
+  describe("a linked GSAP or Three.js build", () => {
+    // Banners from gsap@3.14.2 and three@0.188.0; the internals are cut down to the calls the rules match.
+    const greenSock = (title: string) =>
+      `/*!\n * ${title} 3.14.2\n * https://gsap.com\n *\n * @license Copyright 2008-2025, GreenSock. All rights reserved.\n */`;
+    const threeBanner =
+      "/**\n * @license\n * Copyright 2010-2026 Three.js Authors\n * SPDX-License-Identifier: MIT\n */";
+    const internals =
+      "function shuffle(a) { return a.sort(function () { return .5 - Math.random(); }); }\n" +
+      "function wake() { _id = requestAnimationFrame(_tick); setTimeout(wake, 500); }";
+    const umd = (body: string) =>
+      `(function (global, factory) {
+  typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
+  typeof define === 'function' && define.amd ? define(['exports'], factory) :
+  (global = global || self, factory(global.window = global.window || {}));
+}(this, (function (exports) { 'use strict';
+${body}
+})));`;
+    const wallClockCodes = new Set([
+      "non_deterministic_code",
+      "requestanimationframe_in_composition",
+      "timer_in_composition",
+    ]);
+
+    async function wallClockFindings(path: string, code: string, load: string) {
+      const project = makeProject(validHtml().replace("</body>", `${load}</body>`));
+      mkdirSync(dirname(join(project, path)), { recursive: true });
+      writeFileSync(join(project, path), code);
+      return (await lintProject(project)).results
+        .flatMap((entry) => entry.result.findings)
+        .filter((finding) => wallClockCodes.has(finding.code));
+    }
+    const tag = (path: string) => `<script src="${path}"></script>`;
+    const moduleImport = (path: string) => `<script type="module">import "./${path}";</script>`;
+
+    it.each([
+      ["lib/gsap.js", umd(`${greenSock("GSAP")}\n${internals}`), tag],
+      ["lib/gsap-3.14.2.js", umd(`${greenSock("GSAP")}\n${internals}`), tag],
+      [
+        "lib/ScrollTrigger.js",
+        umd(`${greenSock("Observer")}\n${internals}\n${greenSock("ScrollTrigger")}`),
+        tag,
+      ],
+      ["lib/gsap-core.js", `${greenSock("GSAP")}\n${internals}\nexport { shuffle };`, moduleImport],
+      ["lib/three.module.js", `${threeBanner}\n${internals}\nexport { shuffle };`, moduleImport],
+    ])("does not lint %s as the author's code", async (path, code, load) => {
+      expect(await wallClockFindings(path, code, load(path))).toEqual([]);
+    });
+
+    it.each([
+      ["scene.js", umd(`${greenSock("GSAP")}\n${internals}`), tag],
+      ["three-scene.js", `${threeBanner}\n${internals}`, moduleImport],
+      ["gsap.js", internals, tag],
+    ])("still lints %s, which is not a library's own file", async (path, code, load) => {
+      const findings = await wallClockFindings(path, code, load(path));
+      expect(new Set(findings.map((finding) => finding.code))).toEqual(wallClockCodes);
+    });
+
+    it("still counts the file as the page's GSAP script", async () => {
+      const project = makeProject(
+        validHtml().replace(/<script src="[^"]*gsap[^"]*"><\/script>/, tag("gsap.js")),
+      );
+      writeFileSync(join(project, "gsap.js"), umd(`${greenSock("GSAP")}\n${internals}`));
+      const codes = (await lintProject(project)).results
+        .flatMap((entry) => entry.result.findings)
+        .map((finding) => finding.code);
+      expect(codes).not.toContain("missing_gsap_script");
+    });
+  });
+
   it.each([
     ['<script type="module" src="main.js"></script>', 1],
     ['<script type="module">import "./lookup.js"</script>', 1],

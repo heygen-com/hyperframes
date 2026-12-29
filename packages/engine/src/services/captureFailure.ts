@@ -19,6 +19,10 @@ export interface CaptureWorkerDiagnostic {
   lines: readonly string[];
 }
 
+function frozenCopy<T>(values: readonly T[] = []): readonly T[] {
+  return Object.freeze([...values]);
+}
+
 export class CaptureFailure extends Error {
   readonly kind: CaptureFailureKind;
   readonly cause: unknown;
@@ -26,6 +30,7 @@ export class CaptureFailure extends Error {
   readonly pageErrorLines: readonly string[];
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
+  readonly reusableWorkerIds: readonly number[];
   readonly launchModes: readonly string[];
   readonly pageBusy: boolean;
 
@@ -37,6 +42,7 @@ export class CaptureFailure extends Error {
     pageErrorLines?: readonly string[];
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
+    reusableWorkerIds?: readonly number[];
     launchModes?: readonly string[];
     pageBusy?: boolean;
   }) {
@@ -49,10 +55,11 @@ export class CaptureFailure extends Error {
         Object.freeze({ ...diagnostic, lines: Object.freeze([...diagnostic.lines]) }),
       ),
     );
-    this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
-    this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
-    this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
-    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageErrorLines = frozenCopy(input.pageErrorLines);
+    this.sessionModes = frozenCopy(input.sessionModes);
+    this.frameModes = frozenCopy(input.frameModes);
+    this.reusableWorkerIds = frozenCopy(input.reusableWorkerIds);
+    this.launchModes = frozenCopy(input.launchModes);
     this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }

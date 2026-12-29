@@ -40,6 +40,33 @@ const cases = [
   },
 ] satisfies { declaration: CompositionVariable; expected: string }[];
 
+const selection: DomEditSelection = {
+  hfId: "hf-selected",
+  element: document.createElement("img"),
+  label: "Selected image",
+  tagName: "IMG",
+  sourceFile: "index.html",
+  compositionPath: "index.html",
+  isCompositionHost: false,
+  isInsideLockedComposition: false,
+  boundingBox: { x: 0, y: 0, width: 100, height: 100 },
+  textContent: null,
+  dataAttributes: {},
+  inlineStyles: {},
+  computedStyles: {},
+  textFields: [],
+  capabilities: {
+    canSelect: true,
+    canEditStyles: true,
+    canCrop: false,
+    canMove: false,
+    canResize: false,
+    canApplyManualOffset: false,
+    canApplyManualSize: false,
+    canApplyManualRotation: false,
+  },
+};
+
 describe("VariablesBindElement existing defaults", () => {
   it.each(cases)(
     "shows $expected when binding to a $declaration.type",
@@ -48,32 +75,6 @@ describe("VariablesBindElement existing defaults", () => {
         '<html><body><img id="selected" data-hf-id="hf-selected" src="own.svg"></body></html>',
       );
       session.declareVariable(declaration);
-      const selection: DomEditSelection = {
-        hfId: "hf-selected",
-        element: document.createElement("img"),
-        label: "Selected image",
-        tagName: "IMG",
-        sourceFile: "index.html",
-        compositionPath: "index.html",
-        isCompositionHost: false,
-        isInsideLockedComposition: false,
-        boundingBox: { x: 0, y: 0, width: 100, height: 100 },
-        textContent: null,
-        dataAttributes: {},
-        inlineStyles: {},
-        computedStyles: {},
-        textFields: [],
-        capabilities: {
-          canSelect: true,
-          canEditStyles: true,
-          canCrop: false,
-          canMove: false,
-          canResize: false,
-          canApplyManualOffset: false,
-          canApplyManualSize: false,
-          canApplyManualRotation: false,
-        },
-      };
       const host = document.createElement("div");
       document.body.append(host);
       const root = createRoot(host);
@@ -102,4 +103,34 @@ describe("VariablesBindElement existing defaults", () => {
       }
     },
   );
+});
+
+it("keeps the id field open on the Escape that cancels an IME conversion", async () => {
+  const session = await openComposition(
+    '<html><body><img id="selected" data-hf-id="hf-selected" src="own.svg"></body></html>',
+  );
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = (init: KeyboardEventInit) =>
+    act(async () => {
+      host
+        .querySelector("input")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...init }));
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <VariablesBindElement selection={selection} sdkSession={session} onBind={vi.fn()} />,
+      ),
+    );
+    await act(async () => host.querySelector("button")!.click());
+    await press({ isComposing: true });
+    expect(host.querySelector("input")).not.toBeNull();
+    await press({});
+    expect(host.querySelector("input")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    session.dispose();
+  }
 });

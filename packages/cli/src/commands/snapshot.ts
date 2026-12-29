@@ -1000,7 +1000,7 @@ export async function createVideoFrameSource(opts: {
     if (known) return known;
     const checked = projectVideoFile(serveDir, src).then((project) => {
       if (project?.refused) {
-        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, a streaming playlist, or a playlist naming files outside its folder`;
         warnings.push(message);
         console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
       }

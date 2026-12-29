@@ -54,6 +54,7 @@ import {
 } from "./pageResponsiveness.js";
 import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
+import { installFineDashGuard } from "./fineDashes.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
   DEFAULT_SAMPLES_PER_FRAME,
@@ -3985,6 +3986,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
     await pollHfReadyForSession(session, page, pageReadyTimeout);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
@@ -4148,6 +4150,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
     await pollHfReadyForSession(session, page, pageReadyTimeout);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
@@ -5093,6 +5096,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     );
     await page.evaluate(`window.__hfFlushSync?.()`);
     await pollHfReady(page, pageReadyTimeout, undefined, undefined, session.config);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     await pollSubCompositionTimelines(page, pageReadyTimeout, {
       getScriptLoadFailures: () => session.scriptLoadFailures,
       knownUnregisteredIds: session.subTimelineWaitMemo.unregisteredIds,

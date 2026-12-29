@@ -22,6 +22,11 @@ describe("buildChunkCaptureOptions", () => {
     expect(buildChunkCaptureOptions(input).pageMotionBlur).toBeUndefined();
   });
 
+  // fails without the fix: the option is absent, so a chunk keeps a dash pattern that stalls its frame
+  it("guards against very fine dash patterns, as the in-process renderer does", () => {
+    expect(buildChunkCaptureOptions(input).solidFineDashes).toBe(true);
+  });
+
   it("asks for no engine motion blur either", () => {
     expect(buildChunkCaptureOptions(input).motionBlur).toBeUndefined();
   });

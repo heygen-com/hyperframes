@@ -663,6 +663,19 @@ function isLibraryBanner(comment: Comment): boolean {
   );
 }
 
+const LIBRARY_FILE_NAME = /^([a-z\d]+)(?:[-.](?:core|module|webgpu|\d+))*\.m?js$/i;
+const GREENSOCK_TITLE = /\/\*!\s*\*\s*([A-Z]\w+):?\s+\d/g;
+
+/** A linked file that is GSAP or Three.js itself. A bundle with author code keeps the banner, not the file name. */
+export function isLibraryBuild(fileName: string, source: string): boolean {
+  const name = LIBRARY_FILE_NAME.exec(fileName)?.[1];
+  if (!name) return false;
+  if (name === "three") return source.includes("Three.js Authors");
+  if (!source.includes("GreenSock")) return false;
+  const title = name === "gsap" ? "GSAP" : name;
+  return [...source.matchAll(GREENSOCK_TITLE)].some((banner) => banner[1] === title);
+}
+
 /** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */
 function isUmdWrapperCall(call: CallExpression): boolean {
   const [scope, factory] = call.arguments;

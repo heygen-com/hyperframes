@@ -31,6 +31,7 @@ and a pixel comparison confirms the picture did not change.
 
 - Use fewer large `backdrop-filter` and `filter: blur()` layers.
 - Avoid animating dozens of shadowed elements at once.
+- To draw an SVG line on, animate `stroke-dashoffset`, or give `stroke-dasharray` a long gap (`"0 2000"` to `"2000 2000"`). A single value growing from 0 passes through dashes thousands of times finer than a pixel, which are slow to draw. When a frame has so many that it would take about 20 seconds or more, a render draws those lines solid, so the line's texture on that frame can differ from the preview.
 - Replace a static blur or texture stack with a pre-rendered image.
 - Size images near their actual delivery dimensions. A very large JPEG still decodes into a very large bitmap.
 - Keep work inside animation callbacks small. Do not repeatedly read layout and write styles in the same frame.
@@ -58,6 +59,12 @@ npx hyperframes render --quality draft --output review.mp4
 ```
 
 Use `standard` or `high` for delivery. Draft changes capture and encoder quality; it does not change the composition's timing.
+
+## Skip frame extraction for a full-screen video
+
+If one local video fills the canvas for the whole timeline, try `HF_VIDEO_LAYER_PASSTHROUGH=true` for a software-encoded SDR MP4. FFmpeg can place the video beneath your captions and overlays during encoding.
+
+Keep `object-fit: contain` when the video and canvas share an aspect ratio, such as 1280×720 on a 1920×1080 canvas. If their shapes differ, HyperFrames renders normally to preserve the space around the video.
 
 ## Tune transparent WebM only when needed
 

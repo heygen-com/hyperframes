@@ -85,6 +85,7 @@ import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
+import { leftOutScriptHint } from "../utils/receivedRender.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
 import {
@@ -178,6 +179,7 @@ import {
   type PageMotionBlurSummary,
   type ProresProfile,
   type VideoFrameFormat,
+  ownerFilesOf,
 } from "@hyperframes/engine";
 import {
   checkOutputResolutionCompatibility,
@@ -1421,7 +1423,10 @@ async function executeLocalRender(
       startTime,
       cpu,
       false,
-      localRenderFailureHint(cancellation.signal.aborted),
+      leftOutScriptHint(projectDir, options.entryFile, ownerFilesOf(error), {
+        includeOutsideFiles: includeOutsideScripts,
+        refuseOutsideFiles: options.refuseOutsideFiles,
+      }) ?? localRenderFailureHint(cancellation.signal.aborted),
       job.failedStage,
       job,
     );

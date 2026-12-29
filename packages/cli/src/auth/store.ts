@@ -8,10 +8,12 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
-import { ErrInvalidStore } from "./errors.js";
+import { withStoreLock } from "./storeLock.js";
+import { ErrInvalidStore, ErrLoginChanged, isAuthError } from "./errors.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -30,6 +32,7 @@ const KNOWN_ROOT_KEYS = new Set(["api_key", "oauth", "user"]);
 /** Keys this CLI version models inside the `oauth` sub-object. */
 const KNOWN_OAUTH_KEYS = new Set([
   "access_token",
+  "login_id",
   "refresh_token",
   "expires_at",
   "scope",
@@ -41,6 +44,7 @@ const KNOWN_OAUTH_KEYS = new Set([
 const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username"]);
 
 export interface OAuthTokens {
+  login_id?: string;
   access_token: string;
   refresh_token?: string;
   /** ISO-8601 UTC. */
@@ -86,6 +90,54 @@ export interface ReadResult {
 }
 
 export async function readStore(path = credentialPath()): Promise<ReadResult> {
+  return readRecord(path, false);
+}
+
+async function withLockedRecord<T>(path: string, task: (record: string) => Promise<T>): Promise<T> {
+  await fs.mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
+  return withStoreLock(path, task);
+}
+
+// Sign-in and refresh must see the same id even when both open an older login at once.
+export async function readGrantStore(
+  select: (login: OAuthTokens) => boolean,
+  path = credentialPath(),
+  replaceInvalid = false,
+): Promise<ReadResult> {
+  return withLockedRecord(path, async (record) => {
+    const result = await readRecord(path, replaceInvalid);
+    const login = result.credentials.oauth;
+    if (login && select(login) && !login.login_id) {
+      login.login_id = randomUUID();
+      await writeRecord(result.credentials, path, record);
+    }
+    return result;
+  });
+}
+
+export interface SignInSnapshot extends Credentials {
+  logoutGeneration: string | undefined;
+}
+
+async function readLogoutGeneration(path: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(path + ".logout", "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return undefined;
+  }
+}
+
+export async function readBeforeSignIn(options?: { oauth: true }): Promise<SignInSnapshot> {
+  const path = credentialPath();
+  const logoutGeneration = await readLogoutGeneration(path);
+  const { credentials } = options?.oauth
+    ? await readGrantStore(() => true, path, true)
+    : await readRecord(path, true);
+  return { ...credentials, logoutGeneration };
+}
+
+async function readRecord(path: string, replaceInvalid: boolean): Promise<ReadResult> {
   let raw: string;
   try {
     raw = await fs.readFile(path, "utf8");
@@ -96,6 +148,16 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
     throw ErrInvalidStore(`unable to read ${path}: ${(err as Error).message}`);
   }
 
+  try {
+    return parseRecord(raw);
+  } catch (err) {
+    if (replaceInvalid && isAuthError(err) && err.code === "INVALID_STORE")
+      return { credentials: {}, source: "absent" };
+    throw err;
+  }
+}
+
+function parseRecord(raw: string): ReadResult {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { credentials: {}, source: "absent" };
 
@@ -111,26 +173,75 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
 }
 
 export async function writeStore(credentials: Credentials, path = credentialPath()): Promise<void> {
-  await ensureDir(dirname(path));
+  return updateStore(() => credentials, path);
+}
+
+type StoreReader = (options?: {
+  replaceInvalid: true;
+  signIn?: SignInSnapshot;
+}) => Promise<Credentials>;
+
+// The read belongs inside the same lock as the rename. A null result removes the file.
+export async function updateStore(
+  change: (read: StoreReader) => Promise<Credentials | null | undefined> | Credentials | null,
+  path = credentialPath(),
+  afterLogout?: () => Promise<void>,
+): Promise<void> {
+  const cleanupFailure = await withLockedRecord(path, async (record) => {
+    const next = await change(async (options) => {
+      if (
+        options?.signIn &&
+        options.signIn.logoutGeneration !== (await readLogoutGeneration(path))
+      ) {
+        throw ErrLoginChanged();
+      }
+      return (await readRecord(path, !!options?.replaceInvalid)).credentials;
+    });
+    // An empty store can mean a newer login came and went. Fence pending sign-ins before removal.
+    if (afterLogout && next !== undefined) {
+      await fs.writeFile(record, randomUUID(), { flag: "wx", mode: FILE_MODE });
+      await fs.rename(record, path + ".logout");
+    }
+    if (next === null) return removeRecord(path, record);
+    if (next !== undefined) await writeRecord(next, path, record);
+    return undefined;
+  });
+  await afterLogout?.();
+  if (cleanupFailure) throw cleanupFailure.error;
+}
+
+async function writeRecord(credentials: Credentials, path: string, tmp: string): Promise<void> {
+  await restrictDirectoryMode(dirname(path));
   const body = JSON.stringify(serializeCredentials(credentials), null, 2);
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, `${body}\n`, { mode: FILE_MODE, encoding: "utf8" });
-  // `mode` on `writeFile` is masked by umask and only applies on file
-  // creation — explicit chmod is the only reliable way to land on 0600.
-  // `rename` moves the (already-0600) tmp inode over the destination,
-  // so the final file carries the tmp's mode; no post-rename chmod
-  // needed even when overwriting a looser-permissioned file.
-  await fs.chmod(tmp, FILE_MODE);
+  const file = await fs.open(tmp, "wx", FILE_MODE);
+  try {
+    await file.writeFile(body + "\n");
+    await file.chmod(FILE_MODE);
+  } finally {
+    await file.close();
+  }
   await fs.rename(tmp, path);
 }
 
 export async function deleteStore(path = credentialPath()): Promise<void> {
+  return updateStore(() => null, path);
+}
+
+async function removeRecord(path: string, record: string): Promise<{ error: unknown } | undefined> {
   try {
-    await fs.unlink(path);
+    if ((await fs.lstat(path)).isDirectory()) throw ErrInvalidStore("expected a file");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
   }
+  await fs.rename(path, record);
+  // The login is already gone. Report cleanup failure after revoking the removed grant.
+  try {
+    await fs.rm(record, { force: true });
+  } catch (error) {
+    return { error };
+  }
+  return undefined;
 }
 
 /**
@@ -161,28 +272,38 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
 
 /** Remove the OAuth session and its display profile when retaining an API key. */
 export async function clearOAuth(path = credentialPath()): Promise<void> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent" || !credentials.oauth) return;
-  // The retained key can belong to a different account.
-  delete credentials.oauth;
-  if (credentials.user) credentials.user = { [UNKNOWN]: credentials.user[UNKNOWN] };
-  if (!credentials.api_key && !hasPreservedUnknownData(credentials)) {
-    await deleteStore(path);
-    return;
-  }
-  await writeStore(credentials, path);
+  await removeLogin(true, path);
 }
 
-async function ensureDir(dir: string): Promise<void> {
-  try {
-    const stat = await fs.stat(dir);
-    if (!stat.isDirectory()) {
-      throw ErrInvalidStore(`${dir} exists and is not a directory`);
+export async function removeLogin(
+  keepApiKey: boolean,
+  path = credentialPath(),
+  revoke?: (grant: OAuthTokens) => Promise<void>,
+): Promise<OAuthTokens | undefined> {
+  let removed: OAuthTokens | undefined;
+  const change = async (read: StoreReader) => {
+    if (!keepApiKey) {
+      // Full logout can still remove an unreadable file. Only remote sign-out needs the old record.
+      removed = await read().then(
+        (current) => current.oauth,
+        () => undefined,
+      );
+      return null;
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    await fs.mkdir(dir, { recursive: true, mode: DIR_MODE });
-  }
+    const next = await read();
+    removed = next.oauth;
+    if (!removed) return;
+    delete next.oauth;
+    if (next.user) next.user = { [UNKNOWN]: next.user[UNKNOWN] };
+    return next.api_key || hasPreservedUnknownData(next) ? next : null;
+  };
+  await updateStore(change, path, async () => {
+    if (removed) await revoke?.(removed);
+  });
+  return removed;
+}
+
+async function restrictDirectoryMode(dir: string): Promise<void> {
   try {
     await fs.chmod(dir, DIR_MODE);
   } catch {
@@ -204,7 +325,8 @@ function parseJsonStore(text: string): Credentials {
     out.oauth = parseOAuth(obj["oauth"]);
   }
   if (obj["user"] !== undefined && obj["user"] !== null) {
-    out.user = parseUser(obj["user"]);
+    const user = parseUser(obj["user"]);
+    if (Reflect.ownKeys(user).length) out.user = user;
   }
   // Capture any top-level keys this CLI version doesn't model so the
   // next write round-trips them instead of dropping another CLI's data.
@@ -244,6 +366,7 @@ function assignOptionalStrings(
 }
 
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
+  ["login_id", "header_safe"],
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
   ["refresh_token", "header_safe"],
@@ -391,6 +514,7 @@ function serializeCredentials(c: Credentials): Record<string, unknown> {
 function serializeOAuth(o: OAuthTokens): Record<string, unknown> {
   const oauth: Record<string, unknown> = { ...(o[UNKNOWN] ?? {}) };
   oauth["access_token"] = o.access_token;
+  if (o.login_id) oauth["login_id"] = o.login_id;
   if (o.refresh_token) oauth["refresh_token"] = o.refresh_token;
   if (o.expires_at) oauth["expires_at"] = o.expires_at;
   if (o.scope) oauth["scope"] = o.scope;
