@@ -47,7 +47,6 @@ export function selectFindingFrames(
   const findings: FramedFinding[] = [];
   let skipped = 0;
   for (const { section, index, finding } of candidates) {
-    // Caption holds already chose their middle before grouping with other flashes.
     const time =
       "captionOverlap" in finding && finding.captionOverlap
         ? finding.time

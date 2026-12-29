@@ -1895,7 +1895,6 @@ async function probeSettledFinalFrameIssues(
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
   const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
-  // This additional look can also break a caption hold between two dense samples.
   collected.overlapSamples.push(settleTime);
   collected.layoutIssues.push(...earlier.filter((issue) => issue.captionOverlap));
   return [
@@ -2744,7 +2743,6 @@ function shapeLayoutFindings(
       firstSeen: finding.times[0] ?? finding.time,
       lastSeen: finding.times.at(-1) ?? finding.time,
       occurrences: finding.times.length,
-      // Grouping can combine different collision partners. Keep the graded caption pair's span.
       heldMs: finding.captionOverlap ? finding.heldMs : longestContiguousRunMs(finding.times),
     }));
   }
