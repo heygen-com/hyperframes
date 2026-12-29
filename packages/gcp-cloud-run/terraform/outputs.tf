@@ -14,8 +14,26 @@ output "render_service_name" {
 }
 
 output "service_url" {
-  description = "HTTPS URL of the Cloud Run render service. Pass as renderToCloudRun({ serviceUrl })."
+  description = "HTTPS URL of the Cloud Run render service, the audience of the workflow's ID token. Pass as renderToCloudRun({ serviceUrl })."
   value       = google_cloud_run_v2_service.render.uri
+}
+
+output "revision_url" {
+  description = "Tag URL of the revision this apply deployed. Pass as renderToCloudRun({ revisionUrl }): every call of that render goes to this revision, whatever is deployed afterwards."
+  value = one([
+    for status in google_cloud_run_v2_service.render.traffic_statuses : status.uri
+    if status.tag == "r${local.revision_id}"
+  ])
+}
+
+output "revision_id" {
+  description = "Id of the revision this apply deployed."
+  value       = local.revision_id
+}
+
+output "tagged_revision_ids" {
+  description = "Ids of the revisions that keep a tag URL, newest first. `hyperframes cloudrun deploy` passes the first ones back as retained_revisions."
+  value       = local.tagged_revision_ids
 }
 
 output "workflow_name" {

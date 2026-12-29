@@ -166,6 +166,7 @@ export interface StackOutputBag {
   reservedConcurrency?: number;
   /** Present when the stack has the arm64 video function. */
   videoFunctionName?: string;
+  videoFunctionVersionArn?: string;
 }
 
 /**
@@ -219,6 +220,7 @@ export function fetchStackOutputs(opts: {
     stateMachineArn,
     reservedConcurrency: reserved > 0 ? reserved : undefined,
     videoFunctionName: byKey.get("VideoFunctionArn")?.split(":").pop(),
+    videoFunctionVersionArn: byKey.get("VideoFunctionVersionArn"),
   };
 }
 

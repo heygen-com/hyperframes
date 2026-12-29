@@ -95,6 +95,19 @@ describe("fetchStackOutputs", () => {
     vi.mocked(execFileSync).mockReturnValue(stack("-1", [video]));
     expect(fetchStackOutputs({ stackName: "s", region: "r" }).videoFunctionName).toBe("v");
   });
+
+  it("reads the video function version the state machine calls, whole, so the warm-up reaches it", () => {
+    const version = "arn:aws:lambda:r:1:function:v:7";
+    const output = { OutputKey: "VideoFunctionVersionArn", OutputValue: version };
+    vi.mocked(execFileSync).mockReturnValue(stack("-1", [output]));
+    expect(fetchStackOutputs({ stackName: "s", region: "r" }).videoFunctionVersionArn).toBe(
+      version,
+    );
+    vi.mocked(execFileSync).mockReturnValue(stack("-1"));
+    expect(
+      fetchStackOutputs({ stackName: "s", region: "r" }).videoFunctionVersionArn,
+    ).toBeUndefined();
+  });
 });
 
 describe("deleteEcrRepository", () => {

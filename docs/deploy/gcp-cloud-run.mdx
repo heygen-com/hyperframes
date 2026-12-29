@@ -44,7 +44,13 @@ hyperframes cloudrun deploy --project my-gcp-project
 
 The command enables the required Google Cloud APIs, builds and pushes the
 renderer when needed, applies the bundled Terraform module, and stores the
-resulting bucket, service URL, and workflow name in `~/.hyperframes/`.
+resulting bucket, service URL, revision URL, and workflow name in `~/.hyperframes/`.
+
+Every deploy that changes the service creates a new Cloud Run revision with its
+own tag URL. Renders use the revision that was current when they started, so a
+deploy does not change a render that is running; the three revisions before the
+new one stay callable for that. Run `hyperframes cloudrun deploy` again before
+rendering on a stack deployed by an earlier version, which has no revision URL.
 
 The default region is `us-central1`. Machine and scaling controls include
 `--region`, `--cpu`, `--memory`, `--max-instances`, and `--timeout`.

@@ -72,6 +72,27 @@ complete. Site ids from earlier versions keep working after the redeploy:
 when `sites/<id>/files.json` is missing, the render uses that site's
 `project.tar.gz`.
 
+### One version per render
+
+Every Lambda task in the state machine invokes a published version, never the
+function name, so a deploy only reaches renders that start after it. Step
+Functions runs an execution on the definition it started with, which is what
+carries the version ARN across a deploy. That only holds while three things do:
+
+- The old version still exists: SAM sets `VersionDeletionPolicy: Retain` and the
+  CDK construct passes `RemovalPolicy.RETAIN` to `currentVersionOptions`. The
+  nested video function publishes its own `AWS::Lambda::Version`, retained too.
+- A change publishes a new version: SAM hashes every function property
+  (`AutoPublishAliasAllProperties`); the video function's version `Description`
+  names each input that reaches the function, because CloudFormation replaces
+  a version resource only when a property of it changes.
+- The role may invoke `<function ARN>:*`: the new deploy replaces the role's
+  policy, and an older execution still calls its older version.
+
+`stitchParts` calls stay by name (`HYPERFRAMES_STITCH_FUNCTION`): the function
+cannot name its own version in its environment without a cycle, and the event is
+a plain S3 range copy.
+
 ## Chrome runtime
 
 The package supports two Chromium sources:
