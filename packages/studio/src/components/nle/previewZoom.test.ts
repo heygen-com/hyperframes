@@ -217,11 +217,7 @@ describe("clampPreviewPan", () => {
 });
 
 describe("canStartPreviewPan", () => {
-  it("allows middle mouse pan at fit zoom", () => {
-    expect(canStartPreviewPan(1)).toBe(true);
-  });
-
-  it("allows middle mouse pan when zoomed in", () => {
+  it("allows middle mouse pan", () => {
     expect(canStartPreviewPan(1)).toBe(true);
   });
 

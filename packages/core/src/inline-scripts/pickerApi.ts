@@ -16,6 +16,7 @@ export type HyperframePickerElementInfo = {
   src: string | null;
   dataAttributes: Record<string, string>;
   sourceFile: string | null;
+  sourceIndex?: number;
   animatedByGsap: boolean;
 };
 

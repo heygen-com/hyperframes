@@ -596,7 +596,9 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
+in `transcript.json`. With whisper.cpp, `--output-json` gives you one entry per
+timed segment. Use `--output-json-full` for word-level timing.
+SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
 and text style such as `{\an8}`. It keeps an override when removing it would turn literal text into markup, and it keeps
 comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
 example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
@@ -2246,6 +2248,9 @@ graphics (3)
 | `[dir]`  | Project directory (default: current)                          |
 | `--json` | Every track and clip with its start, duration, file and track |
 
+For a scene mounted at `/scenes/take%201.html?v=2#cut`, `timeline --json`
+lists its clips under `scenes/take 1.html`. Edits to those clips go to that file.
+
 The edit commands take a clip ref, such as `#outro`, and write the change to the
 file that holds the clip:
 
@@ -2740,6 +2745,12 @@ does not.
   injected and `page` is the composition's own code, whose file and function
   names are left out. Reading that line takes up to 2 s more before the page is
   closed.
+- **The browser page process crashed.** If Chrome's page process dies or is
+  killed, often from running out of memory, the render treats that as a browser
+  failure. Segmented capture retries the segment once on a fresh browser. After
+  that retry is exhausted, the error says the page crashed and suggests
+  `--workers 1` or `--low-memory-mode`. This is not the busy-script failure
+  above: the composition did not keep the page in a loop.
 
 #### Long renders and the capture path
 
@@ -3484,6 +3495,8 @@ it is pseudonymous until you sign in. Nothing calls it by hand.
 Sign into your HeyGen account through the dedicated HyperFrames OAuth client.
 Credentials live in `~/.hyperframes/credentials` (mode `0600`), independently
 of the `heygen` CLI. A previous shared login requires a fresh HyperFrames sign-in.
+Concurrent HyperFrames commands take turns updating this file. Signing out
+leaves a later sign-in in place even if the old session takes time to end.
 
 First match wins:
 

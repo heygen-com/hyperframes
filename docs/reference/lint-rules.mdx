@@ -192,6 +192,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Author at the real size: set `data-width` and `data-height` (and the root's width and height) and drop the canvas-level `zoom`. To scale the output without changing layout, pass `--output-resolution` to render. `zoom` on descendants is fine.
 
+### `seek_waits_on_timer`
+
+**Error.** An `hf-seek` handler passes `event.detail.waitUntil` a promise that only a `setTimeout` or `setInterval` can settle. During a render, timers run on film time, and the next frame waits for this promise, so the timer never fires and the render stalls. A timer that only limits real work, such as `Promise.race([image.decode(), delay(5000)])`, is not reported.
+
+**Fix:** Draw the frame right away from `event.detail.time`, or wait on the work itself (image decode, GPU submit). If the preview has to wait for a video, draw again on its `seeked` event instead of holding the frame.
+
 ### `split_data_attribute_selector`
 
 **Error.** A CSS selector combines two attributes inside one `[...]` block, which browsers reject — GSAP timelines or `querySelector` calls fail before they register.
@@ -371,6 +377,8 @@ For a state of your own, toggle a class or data attribute from your script and s
 ### `non_deterministic_code`
 
 **Error.** A script uses a non-deterministic value source (`Math.random`, `Date.now`, `gsap.utils.random`, `"random(...)"`), so renders can differ between frames or runs.
+
+Library code is not checked: `*.min.js` files, and a local GSAP or Three.js build that keeps its license banner and file name, such as `gsap.js`, `ScrollTrigger.js` or `three.module.js`.
 
 **Fix:** Precompute the value once at build time and pass a constant, or seed and freeze it.
 

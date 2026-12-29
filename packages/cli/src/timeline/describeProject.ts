@@ -10,10 +10,12 @@ import { HF_AUDIO_FX_ATTR, parseAudioFxChain } from "@hyperframes/core/audio-fx"
 import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { byStart, type ClipFact, type ClipLane } from "@hyperframes/core/clip-facts";
 import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
-import { findSyncPartner, readLinkTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
+import { findSyncPartner, readSyncTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
 import {
+  isRemoteOrInlineUrl,
   namesAnotherNetworkRoot,
   resolveAuthoredAssetFile,
+  resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { parseNumeric } from "@hyperframes/parsers/composition-contract";
@@ -139,7 +141,6 @@ function readLanes(el: Element): { lanes: ClipLane[]; laneError: string | null }
 /** One per document: `startCache` memoises `data-start` references across all its rows. */
 interface DocScope {
   doc: Document;
-  dir: string;
   startCache: Map<Element, number>;
   /** Sub-composition files must stay inside the project. */
   projectDir: string;
@@ -349,7 +350,7 @@ function describeRowFields(scope: DocScope, node: DomNode, timing: RowTiming): C
 
 function syncOffsetOf(el: Element, fps: number): number | null {
   const partner = findSyncPartner(el);
-  return partner ? syncOffsetFrames(readLinkTiming(el), readLinkTiming(partner), fps) : null;
+  return partner ? syncOffsetFrames(readSyncTiming(el), readSyncTiming(partner), fps) : null;
 }
 
 async function describeRow(scope: DocScope, node: DomNode, depth: number): Promise<ClipDraft> {
@@ -362,7 +363,9 @@ async function readSubComposition(
   origin: number,
   slots: readonly HostSlot[],
 ): Promise<ClipDraft[]> {
-  const authored = resolve(parent.dir, src);
+  if (isRemoteOrInlineUrl(src)) return [];
+  const authored = resolveCompositionSrc(parent.projectDir, src);
+  if (!authored) return [];
   const file = realFileInside(parent.projectDir, authored);
   if (!file) return [];
   const relativeFile = relative(parent.projectDir, authored).split(sep).join("/");
@@ -372,11 +375,10 @@ async function readSubComposition(
   if (!root) return [];
   const scope: DocScope = {
     doc,
-    dir: dirname(file),
     startCache: new Map(),
     projectDir: parent.projectDir,
     origin,
-    file: relative(parent.projectDir, authored).split(sep).join("/"),
+    file: relativeFile,
     withProbeSlot: parent.withProbeSlot,
     measure: parent.measure,
     sourceOverrides: parent.sourceOverrides,
@@ -507,12 +509,10 @@ async function describeProjectAt(
   const source = sourceOverrides.get(basename(indexPath)) ?? readFileSync(indexPath, "utf-8");
   const doc = new DOMParser().parseFromString(source, "text/html");
   const root = doc.querySelector("[data-composition-id]") ?? doc.body;
-  const dir = projectDir;
   const scope: DocScope = {
     doc,
-    dir,
     startCache: new Map(),
-    projectDir: dir,
+    projectDir,
     origin: 0,
     file: basename(indexPath),
     withProbeSlot: createProbeGate(PROBE_CONCURRENCY),
