@@ -12,7 +12,7 @@
  */
 
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { isHeaderSafe, readStore } from "./store.js";
+import { isHeaderSafe, oauthLoginId, readStore } from "./store.js";
 import {
   ErrGatewayNeedsKey,
   ErrInvalidStore,
@@ -44,6 +44,7 @@ export interface ApiKeyCredential {
 }
 
 interface OAuthCredential {
+  loginId?: string;
   type: "oauth";
   access_token: string;
   refresh_token?: string;
@@ -242,6 +243,7 @@ function pickOAuth(
   const out: OAuthCredential = {
     type: "oauth",
     access_token: tokens.access_token,
+    loginId: oauthLoginId(tokens),
     source,
     refreshable: expired && tokens.refresh_token !== undefined,
   };

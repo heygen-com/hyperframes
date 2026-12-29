@@ -209,6 +209,19 @@ describe("auth/oauth", () => {
       },
     );
 
+    it("does not apply an old refresh after signing in again with the same refresh token", async () => {
+      const tokens = { access_token: "first", refresh_token: "shared" };
+      await persistFreshOAuth(tokens);
+      const fetchImpl = (async () => {
+        await persistFreshOAuth({ ...tokens, access_token: "next" });
+        return Response.json({ access_token: "late" });
+      }) as typeof fetch;
+      await expect(refreshTokens("shared", { fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect((await readStore()).credentials.oauth?.access_token).toBe("next");
+    });
+
     it("posts grant_type=refresh_token and persists the response", async () => {
       process.env["HEYGEN_API_URL"] = "https://api.test.example";
       await writeStore({ oauth: { access_token: "old_at", refresh_token: "old_rt" } });
@@ -701,6 +714,75 @@ describe("auth/oauth", () => {
         code: "LOGIN_CHANGED",
       });
       expect((await readStore()).source).toBe("absent");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it.each([1, 2])(
+      "allows a refresh during billing account lookup %i without losing the new login",
+      async (during) => {
+        const { signInToOwnSpace } = await import("../heygen/plan.js");
+        await writeStore({ oauth: { access_token: "original", refresh_token: "before" } });
+        const switching = vi.fn();
+        const answer = signInAs(BOB);
+        let lookups = 0;
+        vi.spyOn(globalThis, "fetch").mockImplementation((async (
+          url: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const target = String(url);
+          if (target.endsWith("/v3/users/me") && ++lookups === during) {
+            await refreshTokens("before", {
+              fetchImpl: tokenFetch({ access_token: "renewed", refresh_token: "rotated" }),
+            });
+          }
+          if (target.endsWith("/v1/pacific/account.get"))
+            return Response.json({ data: { space_info: { space_id: BOB.username } } });
+          return answer(url, init);
+        }) as typeof fetch);
+
+        await expect(
+          signInToOwnSpace(60_000, new AbortController().signal, switching),
+        ).resolves.toBe(true);
+        expect(lookups).toBe(2);
+        expect(switching).toHaveBeenCalledOnce();
+        expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+        expect(revoked).toEqual([]);
+      },
+    );
+
+    it("keeps the same login through two refreshes during account confirmation", async () => {
+      await persistVerifiedOAuthSession(
+        { access_token: "original", refresh_token: "before" },
+        { username: "alice" },
+      );
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs(BOB),
+        confirmAccountSwitch: async () => {
+          await refreshTokens("before", {
+            fetchImpl: tokenFetch({ access_token: "first", refresh_token: "rotated" }),
+          });
+          await refreshTokens("rotated", { fetchImpl: tokenFetch({ access_token: "second" }) });
+          return true;
+        },
+      });
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user?.username).toBe(BOB.username);
+      expect(revoked).toEqual([]);
+    });
+
+    it("refuses an older sign-in after the same account signs in again with identical tokens", async () => {
+      const tokens = { access_token: "same", refresh_token: "again" };
+      await persistVerifiedOAuthSession(tokens, BOB);
+      const answer = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) await persistVerifiedOAuthSession(tokens, BOB);
+        return answer(url, init);
+      }) as typeof fetch;
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect((await readStore()).credentials.oauth?.access_token).toBe("same");
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 

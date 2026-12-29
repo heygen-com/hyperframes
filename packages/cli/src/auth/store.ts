@@ -8,7 +8,7 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
@@ -32,6 +32,7 @@ const KNOWN_ROOT_KEYS = new Set(["api_key", "oauth", "user"]);
 /** Keys this CLI version models inside the `oauth` sub-object. */
 const KNOWN_OAUTH_KEYS = new Set([
   "access_token",
+  "login_id",
   "refresh_token",
   "expires_at",
   "scope",
@@ -43,6 +44,7 @@ const KNOWN_OAUTH_KEYS = new Set([
 const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username"]);
 
 export interface OAuthTokens {
+  login_id?: string;
   access_token: string;
   refresh_token?: string;
   /** ISO-8601 UTC. */
@@ -89,6 +91,16 @@ export interface ReadResult {
 
 export async function readStore(path = credentialPath()): Promise<ReadResult> {
   return readRecord(path, false);
+}
+
+// Older files have no login id. The first refresh keeps this same identity without saving old tokens.
+export function oauthLoginId(tokens: OAuthTokens): string {
+  return (
+    tokens.login_id ??
+    createHash("sha256")
+      .update(JSON.stringify([tokens.access_token, tokens.refresh_token]))
+      .digest("hex")
+  );
 }
 
 export interface SignInSnapshot extends Credentials {
@@ -340,6 +352,7 @@ function assignOptionalStrings(
 }
 
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
+  ["login_id", "header_safe"],
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
   ["refresh_token", "header_safe"],
@@ -487,6 +500,7 @@ function serializeCredentials(c: Credentials): Record<string, unknown> {
 function serializeOAuth(o: OAuthTokens): Record<string, unknown> {
   const oauth: Record<string, unknown> = { ...(o[UNKNOWN] ?? {}) };
   oauth["access_token"] = o.access_token;
+  if (o.login_id) oauth["login_id"] = o.login_id;
   if (o.refresh_token) oauth["refresh_token"] = o.refresh_token;
   if (o.expires_at) oauth["expires_at"] = o.expires_at;
   if (o.scope) oauth["scope"] = o.scope;

@@ -44,12 +44,14 @@ import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { userDisplayName, withUserInfo } from "./user.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   type SignInSnapshot,
+  oauthLoginId,
   readBeforeSignIn,
   readStore,
   updateStore,
@@ -90,7 +92,7 @@ export interface AuthorizeFlowOptions {
   timeoutMs?: number;
   workspaceHint?: string;
   expectedUsername?: string;
-  expectedAccessToken?: string;
+  expectedLoginId?: string;
   /** Ends the wait for the browser; once it fires nothing is stored. */
   signal?: AbortSignal;
   /** Set false to return the verified login without saving it. */
@@ -161,8 +163,8 @@ export async function startAuthorizationCodeFlow(
   opts.signal?.throwIfAborted();
   const previous = await readBeforeSignIn();
   if (
-    opts.expectedAccessToken !== undefined &&
-    previous.oauth?.access_token !== opts.expectedAccessToken
+    opts.expectedLoginId !== undefined &&
+    (!previous.oauth || oauthLoginId(previous.oauth) !== opts.expectedLoginId)
   ) {
     throw ErrLoginChanged();
   }
@@ -559,7 +561,7 @@ async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
   // Refresh grant → preserve a refresh_token the server didn't rotate.
-  await persistOAuth(tokens, { refreshed: refresh_token });
+  await persistOAuth(tokens, { refreshed: credentials.oauth });
   return tokens;
 }
 
@@ -757,17 +759,36 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
  *     dropping it would brick future refreshes. Throws `LOGIN_CHANGED`
  *     without writing if the stored login is no longer the refreshed one.
  */
-async function persistOAuth(tokens: OAuthTokens, opts: { refreshed?: string } = {}): Promise<void> {
+async function persistOAuth(
+  tokens: OAuthTokens,
+  opts: { refreshed?: OAuthTokens } = {},
+): Promise<void> {
   await updateStore(async (read) => {
     const existing = await read(
       opts.refreshed === undefined ? { replaceInvalid: true } : undefined,
     );
-    if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
+    if (
+      opts.refreshed &&
+      (!sameLogin(existing.oauth, opts.refreshed) ||
+        existing.oauth?.refresh_token !== opts.refreshed.refresh_token)
+    )
       throw ErrLoginChanged();
-    }
-    const prior = opts.refreshed === undefined ? undefined : existing.oauth;
-    return { ...existing, oauth: { ...prior, ...tokens, ...oauthIdentity() } };
+    return { ...existing, oauth: storedGrant(tokens, opts.refreshed && existing.oauth) };
   });
+}
+
+function sameLogin(current?: OAuthTokens, previous?: OAuthTokens): boolean {
+  if (!current || !previous) return current === previous;
+  return oauthLoginId(current) === oauthLoginId(previous);
+}
+
+function storedGrant(tokens: OAuthTokens, prior?: OAuthTokens): OAuthTokens {
+  return {
+    ...prior,
+    ...tokens,
+    ...oauthIdentity(),
+    login_id: prior ? oauthLoginId(prior) : randomUUID(),
+  };
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
@@ -793,12 +814,12 @@ export async function persistVerifiedOAuthSession(
     if (
       previous &&
       ((!previous.oauth && credentials.api_key !== previous.api_key) ||
-        !isDeepStrictEqual(credentials.oauth, previous.oauth) ||
+        !sameLogin(credentials.oauth, previous.oauth) ||
         !isDeepStrictEqual(credentials.user, previous.user))
     )
       throw ErrLoginChanged();
     beforePersist?.();
-    credentials.oauth = { ...tokens, ...oauthIdentity() };
+    credentials.oauth = storedGrant(tokens);
     return withUserInfo(credentials, user);
   });
 }

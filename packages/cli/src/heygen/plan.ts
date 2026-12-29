@@ -103,7 +103,7 @@ export async function signInToOwnSpace(
   await startAuthorizationCodeFlow({
     workspaceHint: username,
     expectedUsername: username,
-    expectedAccessToken: credential.access_token,
+    expectedLoginId: credential.loginId,
     timeoutMs,
     signal: stop,
     beforePersist: switching,
