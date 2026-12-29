@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { compileCutList } from "./cutlist.mjs";
+import { compileCutList, compileCutPlan } from "./cutlist.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // These legacy wrappers remain under skills/media-use/scripts because the
@@ -190,3 +190,61 @@ test("--plan on a fixture transcript prints the exact segment JSON", () => {
 function word(id, text, start, end) {
   return { id, text, start, end };
 }
+
+test("a source duration cannot turn untimed words into an unedited export", () => {
+  assert.deepEqual(
+    compileCutList([word("w0", "um", 0, 0)], { duration: 1, removeFillers: "um" }),
+    [],
+  );
+});
+
+test("a doubtful measurement preserves the original transcript edit with a warning", () => {
+  const words = [word("w0", "hi", 0, 0.6)];
+  for (const recording of [
+    { duration: 4, uncertain: true },
+    { duration: 0.34 },
+    { duration: 4, speechEnd: 0.34 },
+    { duration: 0.51 },
+  ]) {
+    const { segments, warning } = compileCutPlan(words, { recording, keep: "0.35-1" });
+    assert.deepEqual(segments, [{ start: 0.35, end: 0.6 }]);
+    assert.match(warning, /transcript/);
+  }
+});
+
+test("a small word timing overshoot keeps the measured end", () => {
+  const { segments, warning } = compileCutPlan([word("w0", "hi", 0, 1.04)], {
+    recording: { duration: 1 },
+    cutSilence: 5,
+  });
+  assert.deepEqual(segments, [{ start: 0, end: 1 }]);
+  assert.equal(warning, undefined);
+});
+
+test("a negative last timestamp cannot erase an explicit keep on uncertain input", () => {
+  const plan = compileCutPlan([word("a", "lead", -1, -0.1)], {
+    recording: { uncertain: true },
+    keep: "0-0.25",
+  });
+  assert.deepEqual(plan.segments, [{ start: 0, end: 0.25 }]);
+  assert.match(plan.warning, /transcript/);
+});
+
+test("an empty transcript cannot restore a keep wholly beyond a measured end", () => {
+  const plan = compileCutPlan([], { recording: { duration: 1 }, keep: "2-3" });
+  assert.deepEqual(plan.segments, []);
+});
+
+test("a shorter clock cannot silently discard the last of two playable segments", () => {
+  for (const edit of [{ keep: "0-0.4,0.83-1.04" }, { remove: "0.4-0.83" }]) {
+    const plan = compileCutPlan([word("a", "end", 0, 1.04)], {
+      recording: { duration: 1 },
+      ...edit,
+    });
+    assert.deepEqual(plan.segments, [
+      { start: 0, end: 0.4 },
+      { start: 0.83, end: 1.04 },
+    ]);
+    assert.match(plan.warning, /transcript/);
+  }
+});

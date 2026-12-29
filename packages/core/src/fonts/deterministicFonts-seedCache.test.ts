@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -13,21 +14,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { EMBEDDED_FONT_DATA } from "./fontData.generated.js";
 import {
+  FONT_FETCH_FAILED,
   _clearGoogleFontCssCacheForTests,
   injectDeterministicFontFaces,
 } from "./deterministicFonts.js";
-
-function makeValidWoff2(payload: string): Uint8Array {
-  const extra = Buffer.from(payload, "utf8");
-  const totalLength = 48 + extra.length;
-  const buf = Buffer.alloc(totalLength);
-  buf.writeUInt32BE(0x774f4632, 0); // "wOF2"
-  buf.writeUInt32BE(0x00010000, 4); // TrueType flavor
-  buf.writeUInt32BE(totalLength, 8); // totalLength
-  extra.copy(buf, 48);
-  return new Uint8Array(buf);
-}
 
 function woff2CacheFileName(url: string): string {
   return `${createHash("sha1").update(url).digest("hex").slice(0, 12)}.woff2`;
@@ -37,8 +29,8 @@ function cssCacheFileName(url: string): string {
   return `${createHash("sha256").update(url).digest("hex")}.json`;
 }
 
-const SEED_WOFF2 = makeValidWoff2("SEED_BYTES");
-const NET_WOFF2 = makeValidWoff2("NET_BYTES");
+const SEED_WOFF2 = woff2Fixture("SEED_BYTES");
+const NET_WOFF2 = woff2Fixture("NET_BYTES");
 
 function unlockTree(dir: string): void {
   if (!existsSync(dir)) return;
@@ -76,6 +68,37 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
     unlockTree(root);
     rmSync(root, { recursive: true, force: true });
   });
+
+  it.each([true, false])(
+    "rejects an HTML font response before caching it (strict %s)",
+    async (strict) => {
+      const dir = join(root, `fresh-${strict}`);
+      process.env.HYPERFRAMES_FONT_CACHE_DIR = dir;
+      const url = "https://fonts.gstatic.com/s/response/v1/file.woff2";
+      const file = join(dir, "response-sans", woff2CacheFileName(url));
+      const html = '<p style="font-family: Response Sans">Hello</p>';
+      const css = `@font-face { font-family: "Response Sans"; font-style: normal; font-weight: 400; src: url(${url}) format("woff2"); }`;
+      const uri = EMBEDDED_FONT_DATA.get("@fontsource/inter:400:normal")!;
+      const font = Buffer.from(uri.split(",")[1]!, "base64");
+      let body = Buffer.from("<html>Service unavailable</html>");
+      const fetchImpl: typeof fetch = async (input) =>
+        String(input) === url ? new Response(body) : new Response(css);
+      const render = () =>
+        injectDeterministicFontFaces(html, {
+          fetchImpl,
+          failClosedFontFetch: strict,
+          allowSystemFontCapture: false,
+        });
+
+      if (strict) await expect(render()).rejects.toMatchObject({ code: FONT_FETCH_FAILED, url });
+      else expect(await render()).toBe(html);
+      expect(existsSync(file)).toBe(false);
+
+      body = font;
+      expect(await render()).toContain(uri);
+      expect(readFileSync(file)).toEqual(font);
+    },
+  );
 
   it("serves CSS and woff2 from a read-only seed cache with zero network calls and logs files_seed_hit", async () => {
     const seedDir = join(root, "seed-1");

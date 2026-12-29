@@ -2,6 +2,7 @@
 import { StrictMode, act, useEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EditingFile } from "../utils/studioHelpers";
 import { useCompositionContentLoader } from "./useCompositionContentLoader";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,7 +29,10 @@ afterEach(() => {
 });
 
 function mountLoader(projectId: string, selectOnMount?: string) {
-  const setEditingFile = vi.fn();
+  let current: EditingFile | null = null;
+  const setEditingFile = vi.fn((next: React.SetStateAction<EditingFile | null>) => {
+    current = typeof next === "function" ? next(current) : next;
+  });
   const setActiveCompPath = vi.fn();
   const showToast = vi.fn();
   let select: (comp: string) => void = () => {};
@@ -52,6 +56,7 @@ function mountLoader(projectId: string, selectOnMount?: string) {
   const tree = <Probe id={projectId} />;
   act(() => root?.render(selectOnMount ? <StrictMode>{tree}</StrictMode> : tree));
   return {
+    current: () => current,
     setEditingFile,
     showToast,
     select: (comp: string) => select(comp),
@@ -75,11 +80,20 @@ async function respond(comp: string, response: Response) {
 const ok = (content: string) => new Response(JSON.stringify({ content }), { status: 200 });
 
 describe("useCompositionContentLoader", () => {
+  it("does not replace a newer save while the composition loads", async () => {
+    const loader = mountLoader("p");
+    loader.select("index.html");
+    const saved = { path: "index.html", content: '<img src="sun.png">' };
+    loader.setEditingFile(saved);
+    await respond("index.html", ok("<main>old</main>"));
+    expect(loader.current()).toEqual(saved);
+  });
+
   it("loads the selected composition's content", async () => {
     const loader = mountLoader("p");
     loader.select("index.html");
     await respond("index.html", ok("<main>index</main>"));
-    expect(loader.setEditingFile).toHaveBeenLastCalledWith({
+    expect(loader.current()).toEqual({
       path: "index.html",
       content: "<main>index</main>",
     });
@@ -91,7 +105,7 @@ describe("useCompositionContentLoader", () => {
     loader.select("index.html");
     await respond("index.html", ok("<main>index</main>"));
     await respond("groups.html", ok("<main>groups</main>"));
-    expect(loader.setEditingFile).toHaveBeenLastCalledWith({
+    expect(loader.current()).toEqual({
       path: "index.html",
       content: "<main>index</main>",
     });
@@ -118,13 +132,13 @@ describe("useCompositionContentLoader", () => {
     loader.select("index.html");
     loader.switchProject("q");
     await respond("index.html", ok("<main>old project</main>"));
-    expect(loader.setEditingFile).toHaveBeenLastCalledWith({ path: "index.html", content: null });
+    expect(loader.current()).toEqual({ path: "index.html", content: null });
   });
 
   it("keeps a load started while mounting under StrictMode", async () => {
     const loader = mountLoader("p", "index.html");
     await respond("index.html", ok("<main>index</main>"));
-    expect(loader.setEditingFile).toHaveBeenLastCalledWith({
+    expect(loader.current()).toEqual({
       path: "index.html",
       content: "<main>index</main>",
     });
@@ -136,6 +150,6 @@ describe("useCompositionContentLoader", () => {
     act(() => root?.unmount());
     root = null;
     await respond("index.html", ok("<main>late</main>"));
-    expect(loader.setEditingFile).toHaveBeenLastCalledWith({ path: "index.html", content: null });
+    expect(loader.current()).toEqual({ path: "index.html", content: null });
   });
 });

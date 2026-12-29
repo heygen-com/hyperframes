@@ -1,10 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   findMotionSpec,
-  findNestedMotionSpecs,
+  findIgnoredMotionSpecs,
   parseMotionSpec,
   readMotionSpec,
   type MotionSpec,
@@ -31,7 +39,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-describe("findNestedMotionSpecs", () => {
+describe("findIgnoredMotionSpecs", () => {
   it("reports sidecars next to sub-compositions but not the root sidecar", () => {
     const dir = tempDir("hf-motion-nested-");
     mkdirSync(join(dir, "compositions"));
@@ -39,10 +47,55 @@ describe("findNestedMotionSpecs", () => {
     writeFileSync(join(dir, "compositions", "scene-a.motion.json"), "{}");
     writeFileSync(join(dir, "compositions", "scene-b.motion.json"), "{}");
 
-    expect(findNestedMotionSpecs(dir)).toEqual([
+    expect(findIgnoredMotionSpecs(dir)).toEqual([
       join(dir, "compositions", "scene-a.motion.json"),
       join(dir, "compositions", "scene-b.motion.json"),
     ]);
+  });
+
+  it("lists every skipped root file alongside nested files when requested", () => {
+    const dir = tempDir("motion-skipped-");
+    mkdirSync(join(dir, "scenes"));
+    const files = ["film.motion.json", "index.motion.json", "scenes/card.motion.json"];
+    const paths = files.map((file) => join(dir, file));
+    for (const path of paths) writeFileSync(path, "{}");
+    expect(findIgnoredMotionSpecs(dir, { includeRoot: true })).toEqual(paths);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "warns for the linked motion file a folder check would use",
+    () => {
+      const dir = tempDir("motion-link-");
+      const link = join(dir, "film.motion.json");
+      writeFileSync(join(dir, "spec.json"), JSON.stringify(RFC_SPEC));
+      symlinkSync("spec.json", link);
+      expect(findMotionSpec(dir)).toBe(link);
+      expect(findIgnoredMotionSpecs(dir, { includeRoot: true })).toEqual([link]);
+    },
+  );
+
+  it("does not warn about the selected file under another spelling", () => {
+    const dir = tempDir("motion-case-");
+    const folder = join(dir, "compositions");
+    mkdirSync(folder);
+    const listed = join(folder, "scene.motion.json");
+    const selected = join(folder, "Scene.motion.json");
+    const other = join(folder, "other.motion.json");
+    writeFileSync(listed, "{}");
+    writeFileSync(other, "{}");
+    // On case-sensitive volumes give both spellings the same file identity.
+    if (!existsSync(selected)) linkSync(listed, selected);
+    expect(findIgnoredMotionSpecs(dir, { selected })).toEqual([other]);
+  });
+
+  it("still warns for a scene sharing its assertions with the root by hard link", () => {
+    const dir = tempDir("motion-linked-");
+    const root = join(dir, "index.motion.json");
+    const scene = join(dir, "compositions", "scene.motion.json");
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(root, "{}");
+    linkSync(root, scene);
+    expect(findIgnoredMotionSpecs(dir, { selected: root })).toEqual([scene]);
   });
 
   it("skips sidecars inside a subfolder that has its own index.html project", () => {
@@ -55,7 +108,7 @@ describe("findNestedMotionSpecs", () => {
     writeFileSync(join(dir, "subproject", "index.motion.json"), "{}");
     writeFileSync(join(dir, "subproject", "scenes", "intro.motion.json"), "{}");
 
-    expect(findNestedMotionSpecs(dir)).toEqual([join(dir, "compositions", "scene-a.motion.json")]);
+    expect(findIgnoredMotionSpecs(dir)).toEqual([join(dir, "compositions", "scene-a.motion.json")]);
   });
 });
 
@@ -184,6 +237,20 @@ describe("parseMotionSpec", () => {
 });
 
 describe("findMotionSpec", () => {
+  it("pairs a nested HTML file with its own sidecar, even with a dotted name", () => {
+    const dir = tempDir("motion-entry-");
+    const entry = "compositions/scene.9x16.HTM";
+    const sidecar = join(dir, "compositions/scene.9x16.motion.json");
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, entry), "<div></div>");
+    writeFileSync(join(dir, "index.motion.json"), "{}");
+    expect(findMotionSpec(dir, entry)).toBeNull();
+    writeFileSync(sidecar, "{}");
+    expect(findMotionSpec(dir, entry)).toBe(sidecar);
+    expect(findIgnoredMotionSpecs(dir, { selected: sidecar })).toEqual([]);
+    expect(findMotionSpec(dir)).toBe(join(dir, "index.motion.json"));
+  });
+
   it("returns null when no sidecar is present", () => {
     const dir = tempDir("motion-none-");
     writeFileSync(join(dir, "main.html"), "<div></div>");
