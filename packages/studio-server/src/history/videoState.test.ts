@@ -17,6 +17,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as safePath from "../helpers/safePath.js";
 import * as blobStore from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import {
@@ -321,6 +322,37 @@ describe("video state", () => {
       expect(warn).toHaveBeenCalled();
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it("repairs a main file replaced while checking the matching backup", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-swapped-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const main = join(dir, ".hyperframes/video-state.json");
+    const files = new Map([["take.mp4", "aa"]]);
+    const save = () => writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    await save();
+    await save();
+    const current = readFileSync(main);
+    const read = safePath.readProjectCacheFileAsync;
+    const swap = vi
+      .spyOn(safePath, "readProjectCacheFileAsync")
+      .mockImplementation(async (...args) => {
+        const bytes = await read(...args);
+        if (args[1] === `${main}.bak`) {
+          const incoming = join(dir, "incoming");
+          writeFileSync(incoming, "damaged");
+          renameSync(incoming, main);
+        }
+        return bytes;
+      });
+    try {
+      await save();
+      expect(swap).toHaveBeenCalled();
+      expect(readFileSync(main)).toEqual(current);
+      expect(readFileSync(`${main}.bak`)).toEqual(current);
+    } finally {
+      swap.mockRestore();
     }
   });
 

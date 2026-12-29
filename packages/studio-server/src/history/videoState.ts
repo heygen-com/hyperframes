@@ -3,11 +3,7 @@ import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
-import {
-  isProjectCacheFileAsync,
-  pinProjectRecord,
-  readProjectCacheFileAsync,
-} from "../helpers/safePath.js";
+import { pinProjectRecord, readProjectCacheFileAsync } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
 import { readId, recordedHistoryDir } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
@@ -98,10 +94,8 @@ function statePath(dir: string): string {
   return path;
 }
 
-const BACKUP_PATH = ".hyperframes/video-state.json.bak";
-
 function backupPath(dir: string): string {
-  const path = pinProjectRecord(dir, BACKUP_PATH);
+  const path = pinProjectRecord(dir, ".hyperframes/video-state.json.bak");
   if (!path) throw new Error("Video state backup must stay inside the project.");
   return path;
 }
@@ -170,7 +164,7 @@ async function readStateForRewrite(
   path: string,
 ): Promise<{
   state: VideoState;
-  previousGoodBytes: Buffer | null;
+  previousGoodText: string | null;
   damagedRaw: Buffer | null;
   recovery: RecoveryKind;
 }> {
@@ -182,7 +176,7 @@ async function readStateForRewrite(
     const restored = await readValidBackup(dir);
     return {
       state: restored ?? emptyState(),
-      previousGoodBytes: null,
+      previousGoodText: null,
       damagedRaw: null,
       recovery: restored ? "missing-backup" : null,
     };
@@ -191,7 +185,7 @@ async function readStateForRewrite(
   try {
     return {
       state: parseVideoState(text),
-      previousGoodBytes: raw,
+      previousGoodText: text,
       damagedRaw: null,
       recovery: null,
     };
@@ -200,7 +194,7 @@ async function readStateForRewrite(
     const restored = await readValidBackup(dir);
     return {
       state: restored ?? emptyState(),
-      previousGoodBytes: null,
+      previousGoodText: null,
       damagedRaw: raw,
       recovery: restored ? "corrupt-backup" : "corrupt-empty",
     };
@@ -273,21 +267,24 @@ function logRecoveryWarning(
 async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
   const path = statePath(dir);
   const bak = backupPath(dir);
-  const { state, previousGoodBytes, damagedRaw, recovery } = await readStateForRewrite(dir, path);
+  const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
-  const bytes = Buffer.from(JSON.stringify(state, null, 2) + "\n");
-  if (previousGoodBytes?.equals(bytes) && (await isProjectCacheFileAsync(dir, path))) {
-    const backup = await readProjectCacheFileAsync(dir, join(dir, BACKUP_PATH), bytes.length);
-    if (backup?.equals(bytes)) return;
+  const text = JSON.stringify(state, null, 2) + "\n";
+  if (previousGoodText === text) {
+    const bytes = Buffer.from(text);
+    const backup = await readProjectCacheFileAsync(dir, bak, bytes.length);
+    if (backup?.equals(bytes)) {
+      const current = await readProjectCacheFileAsync(dir, path, bytes.length);
+      if (current?.equals(bytes)) return;
+    }
   }
-  if (previousGoodBytes !== null)
-    await replaceFileAtomicallyAsync(bak, previousGoodBytes.toString("utf8"), 0o644);
+  if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
   const damagedPath = damagedRaw !== null ? `${path}.invalid-${randomUUID()}` : null;
   const keptDamaged =
     damagedPath !== null && damagedRaw !== null
       ? await writeDamagedCopy(damagedPath, damagedRaw)
       : false;
-  await replaceFileAtomicallyAsync(path, bytes, 0o644);
+  await replaceFileAtomicallyAsync(path, text, 0o644);
   logRecoveryWarning(damagedPath, keptDamaged, recovery);
 }
 
