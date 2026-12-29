@@ -192,6 +192,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Author at the real size: set `data-width` and `data-height` (and the root's width and height) and drop the canvas-level `zoom`. To scale the output without changing layout, pass `--output-resolution` to render. `zoom` on descendants is fine.
 
+### `seek_waits_on_timer`
+
+**Error.** An `hf-seek` handler passes `event.detail.waitUntil` a promise that only a `setTimeout` or `setInterval` can settle. During a render, timers run on film time, and the next frame waits for this promise, so the timer never fires and the render stalls. A timer that only limits real work, such as `Promise.race([image.decode(), delay(5000)])`, is not reported.
+
+**Fix:** Draw the frame right away from `event.detail.time`, or wait on the work itself (image decode, GPU submit). If the preview has to wait for a video, draw again on its `seeked` event instead of holding the frame.
+
 ### `split_data_attribute_selector`
 
 **Error.** A CSS selector combines two attributes inside one `[...]` block, which browsers reject — GSAP timelines or `querySelector` calls fail before they register.
