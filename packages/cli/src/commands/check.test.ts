@@ -4811,6 +4811,57 @@ describe("dense motion-overlap re-sampling", () => {
     expect(vi.mocked(driver.seekGeometry).mock.calls.length).toBeLessThanOrEqual(240);
   });
 
+  it("breaks a caption hold on a clear dense probe between full layout samples", async () => {
+    const sample = async (time: number) =>
+      time === 0.375
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({
+        getDuration: async () => 0.75,
+        collectLayout: sample,
+        collectOverlap: sample,
+      }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "warning", heldMs: 250 }),
+    );
+  });
+
+  it("breaks a caption hold when the closing frame probe sees a clear gap", async () => {
+    const sample = async (time: number) =>
+      time < 0.18 || (time >= 0.58 && time < 0.624)
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 0.75, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "content_overlap",
+        severity: "warning",
+        heldMs: expect.closeTo(375),
+      }),
+    );
+  });
+
+  it("shows the middle of the held caption collision even when flashes follow it", async () => {
+    const sample = async (time: number) =>
+      time <= 0.5 || time % 0.25 === 0
+        ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+        : [];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 2, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "error", heldMs: 500 }),
+    );
+    expect(selectFindingFrames(report).findings[0]?.time).toBe(0.25);
+  });
+
   it("still promotes an overlap held on a long film", async () => {
     const held = (time: number): boolean => time >= 200 && time <= 260;
     const driver = fakeDriver({
@@ -4876,6 +4927,20 @@ describe("scoped check", () => {
     expect(overlapTimes.every((time) => (String(time).split(".")[1]?.length ?? 0) <= 3)).toBe(true);
     expect(report.scope?.range).toEqual([7.8, 8.2]);
   });
+  it("filters a caption seen only on the earlier closing-frame probe by component", async () => {
+    const driver = fakeDriver({
+      getDuration: async () => 0.75,
+      collectLayout: async (time) =>
+        time === 0.617
+          ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+          : [layoutIssue("warning", { time, code: "clipped_text" })],
+      matchComponents: async (_components, findings) => findings.map(() => false),
+    });
+    const { report } = await runScenario(driver, { components: ["#selected"], samples: 2 });
+    expect(report.layout.findings).toHaveLength(0);
+    expect(report.scope?.hiddenFindings).toBe(2);
+  });
+
   it("keeps the full-check failure when the only error is hidden by filtering", async () => {
     const driver = fakeDriver({
       collectLayout: async () => [layoutIssue("error")],

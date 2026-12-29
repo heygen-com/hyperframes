@@ -394,6 +394,7 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  overlapSamples?: number[];
   finalFrameTime?: number;
   finalFrameSettledKeys?: string[];
   transitionSamples: number[];
