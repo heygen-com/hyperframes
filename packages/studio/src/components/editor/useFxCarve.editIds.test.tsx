@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 function mountCarvedBed(
-  onSetAttributeQuiet: (attr: string, value: string | null) => Promise<void>,
+  onSetAttributeQuiet: import("./carveEdit").WriteCarve,
   dataAttributes: Record<string, string> = { "fx-chain": CARVED_CHAIN, "fx-carve": CARVE_ON },
 ) {
   const bed = document.body.appendChild(document.createElement("audio"));
@@ -62,7 +62,11 @@ function mountCarvedBed(
 it("switches carve off as one edit: the dropped filters and the settings claim under one id a flush names", async () => {
   const claims: Array<{ attr: string; ids: string[] | null }> = [];
   let claim: () => Promise<void> = async () => {};
-  const toggle = mountCarvedBed(async (attr) => {
+  const toggle = mountCarvedBed(async (attr, edit) => {
+    if (!edit || typeof edit !== "object") throw Error("missing coupled edit");
+    const updates = edit.resolve((name) => (name === "data-fx-chain" ? CARVED_CHAIN : null));
+    expect(updates["data-fx-chain"]).not.toContain("fromCarve");
+    expect(JSON.parse(updates["data-fx-carve"]!).enabled).toBe(false);
     claims.push({ attr, ids: currentStudioEditIds() });
     return claim();
   }).querySelector<HTMLButtonElement>(".hf-fx-bypass")!;
@@ -70,9 +74,9 @@ it("switches carve off as one edit: the dropped filters and the settings claim u
     claim = () => recordEdit({ label: "Carve", files: {}, editIds: currentStudioEditIds()! });
     await act(async () => toggle.click());
   });
-  expect(claims.map((c) => c.attr)).toEqual(["data-fx-chain", "data-fx-carve"]);
+  expect(claims.map((c) => c.attr)).toEqual(["data-fx-carve"]);
   expect(claims[0]?.ids).not.toBeNull();
-  expect(claims[1]?.ids).toEqual(claims[0]?.ids);
+
   expect(seen.flushed).toContain(claims[0]?.ids?.[0]);
 });
 
@@ -137,3 +141,79 @@ it("names a carve re-analysis a flush starts during, and waits for the measured 
   );
   expect(new Set(claims.map((c) => c.ids?.join()))).toEqual(new Set([editIds.join()]));
 });
+
+it.each(["dial", "automatic", "disabled", "failed off"])(
+  "keeps the latest saved volume during %s carve",
+  async (mode) => {
+    const release = gateDecode();
+    document.body.innerHTML =
+      '<audio id="music" src="bed.m4a" data-start="0" data-duration="6"></audio><audio id="voiceover" src="voice.wav" data-start="1" data-duration="3"></audio>';
+    const bed = document.getElementById("music")!;
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    unmount = () => act(() => root.unmount());
+    const saved: Record<string, string> = { start: "0", duration: "6" };
+    if (mode === "dial")
+      saved["fx-carve"] = JSON.stringify({ sources: ["voiceover"], strength: 0.25 });
+    const write = (
+      attr: string,
+      edit: import("../../player/components/timelineCallbacks").TimelineAttributeValue,
+    ) => {
+      const values =
+        edit && typeof edit === "object"
+          ? edit.resolve((name) => saved[name.slice(5)] ?? null)
+          : { [attr]: edit };
+      for (const [name, value] of Object.entries(values)) {
+        if (value === null) delete saved[name.slice(5)];
+        else saved[name.slice(5)] = value;
+      }
+    };
+    const refuse = vi.fn((_: string, __: unknown, settle?: (ok: boolean) => void) =>
+      settle?.(false),
+    );
+    const draw = async (v: number, reselect = false) => {
+      saved.automation = JSON.stringify({
+        version: 1,
+        lanes: [{ target: "volume", points: [{ t: 1, v }] }],
+      });
+      const element = {
+        id: "music",
+        element: bed,
+        dataAttributes: { ...saved },
+      } as unknown as DomEditSelection;
+      await act(async () =>
+        root.render(
+          <AudioFxGroup
+            key={String(reselect)}
+            element={element}
+            onSetAttributeQuiet={reselect ? refuse : write}
+            onSetAttributeLive={() => {}}
+          />,
+        ),
+      );
+    };
+    await draw(0.2);
+    if (mode === "dial") {
+      const dial = document.querySelector<HTMLInputElement>(".hf-fx-carve input[type=range]")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(dial, "1");
+        dial.dispatchEvent(new Event("input", { bubbles: true }));
+        dial.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      });
+    }
+    expect(saved["fx-carve"]).toBeTruthy();
+    await draw(0.5);
+    await draw(0.8);
+    if (mode === "failed off") {
+      await draw(0.8, true);
+      const toggle = document.querySelector<HTMLButtonElement>(".hf-fx-carve .hf-fx-bypass")!;
+      await act(async () => toggle.click());
+      expect(refuse.mock.calls[0]?.[0]).toBe("data-fx-carve");
+    }
+    if (mode === "disabled") delete saved["fx-carve"];
+    await act(async () => release());
+    const lanes = JSON.parse(saved.automation!).lanes;
+    expect(lanes.find((l: { target: string }) => l.target === "volume").points[0].v).toBe(0.8);
+    expect(Boolean(saved["fx-chain"])).toBe(mode !== "disabled");
+    expect(lanes.length > 1).toBe(mode !== "disabled");
+  },
+);

@@ -79,7 +79,11 @@ function newestWriteMs(path: string): number {
 
 function isAbandoned(dir: string, ownerlessIdleMs: number | undefined, now: number): boolean {
   try {
-    if (!isOwnFolder(lstatSync(dir)) || existsSync(join(dir, TRANSACTION_BACKUP))) return false;
+    if (
+      !isOwnFolder(lstatSync(dir)) ||
+      lstatSync(join(dir, TRANSACTION_BACKUP), { throwIfNoEntry: false })
+    )
+      return false;
     const owner = ownerState(dir);
     if (owner === "gone") return true;
     return (

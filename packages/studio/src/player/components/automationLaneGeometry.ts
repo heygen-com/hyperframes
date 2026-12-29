@@ -9,6 +9,7 @@
 
 import {
   fxAutomationTarget,
+  MAX_AUTOMATION_POINTS,
   resolveAutomationRange,
   sampleAutomationLane,
   steadyViaPoint,
@@ -29,7 +30,7 @@ export function mergeInsertPoint(
   points: readonly HfAutomationLane["points"][number][],
   t: number,
   v: number,
-): HfAutomationLane["points"] {
+): HfAutomationLane["points"] | null {
   const next = points.slice();
   let nearest = -1;
   let bestDistance = Infinity;
@@ -44,6 +45,7 @@ export function mergeInsertPoint(
   if (nearest >= 0) {
     next[nearest] = { ...next[nearest], t, v };
   } else {
+    if (next.length >= MAX_AUTOMATION_POINTS) return null;
     // Give the first point a constant lead-in from the start of the clip.
     if (next.length === 0 && t > POINT_MERGE_SEC) next.push({ t: 0, v });
     next.push({ t, v });
