@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
+import { CaptureFailure, createStallClock } from "@hyperframes/engine";
+import { failureAfterStall } from "./captureStageError.js";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { MissingFrame } from "./missingFrame.js";
@@ -38,7 +39,17 @@ export interface BrowserDiagnosticSummary {
  */
 export type CapturePath = "streaming" | "disk" | "segmented" | "hdr_layered";
 
-export interface RenderCaptureObservability {
+interface StaticCompositionCounts {
+  /** Element/attribute counts from the same static scan; only set when the source above is "static". */
+  audioCount?: number;
+  imageCount?: number;
+  subCompositionCount?: number;
+  audioGroupCount?: number;
+  colorGradingCount?: number;
+  hasLut?: boolean;
+}
+
+export interface RenderCaptureObservability extends StaticCompositionCounts {
   forceScreenshot: boolean;
   captureMode: "screenshot" | "beginframe";
   captureBeyondViewport?: boolean;
@@ -128,13 +139,6 @@ export interface RenderCaptureObservability {
   heygenVideoCount?: number;
   /** Runtime adapters exercised (see `KNOWN_RUNTIME_ADAPTERS`), a live+static union, always set. */
   adaptersUsed?: readonly string[];
-  /** Element/attribute counts from the same static scan; only set when the source above is "static". */
-  audioCount?: number;
-  imageCount?: number;
-  subCompositionCount?: number;
-  audioGroupCount?: number;
-  colorGradingCount?: number;
-  hasLut?: boolean;
   /** Authored root data-width/height vs. the scaffold's html/body CSS size; absent when either is undetectable. */
   rootBodyMismatch?: boolean;
   rootBodyDeltaPxBucket?: "0" | "1-10" | "11-50" | "51+";
@@ -757,12 +761,7 @@ export async function observeRenderStage<T>(
     recorder.stageEnd(phase, startedAt, data);
     return result;
   } catch (caught) {
-    // A failure the composition caused explains its stall better than the stall does.
-    const stalled = stall?.stalledBy();
-    const error =
-      stalled !== undefined && classifyCaptureFailure(caught).kind !== "authoring"
-        ? stalled
-        : caught;
+    const error = failureAfterStall(caught, stall?.stalledBy());
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;
