@@ -965,7 +965,7 @@ async function resolveMediaDuration(
         const streaming = outcome.error instanceof StreamingPlaylistError;
         log?.warn(
           `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a ${streaming ? "streaming playlist" : "text document"}, not a media ` +
-            "file, so the element is dropped from the render. Point it at a rendered media file.",
+            "file, so a render that uses it stops. Point it at a rendered media file.",
         );
       }
       return { duration: null, resolvedPath: filePath };
