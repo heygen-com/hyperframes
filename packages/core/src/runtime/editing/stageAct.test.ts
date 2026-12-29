@@ -9,6 +9,7 @@ import {
   stageAct,
   stageActReadyEvent,
   stageInputEvent,
+  TYPED_WORDS_ATTR,
   type StageActParams,
 } from "./stageAct";
 
@@ -301,6 +302,24 @@ describe("stageAct", () => {
 
     run(parseStageActParams({ op: "restore", keys: ["hf-t"] }), port);
     expect(el.innerHTML).toBe(before);
+  });
+
+  // fails without the fix: held empty behind its caret, the element read as a box with no words to anything naming it
+  // meanwhile (a timeline label drew it as frame pictures until the words came back).
+  it("keeps a held typed element's words readable on it until it is given back", () => {
+    document.body.innerHTML = `<p data-hf-id="hf-t">Hi 👋🏽<b>x</b></p>`;
+    const el = document.querySelector<HTMLElement>("[data-hf-id=hf-t]")!;
+    const port = fakePort();
+    run(
+      hold([{ key: "hf-t", hfId: "hf-t", borrow: [], draw: {}, typing: { hidden: false } }]),
+      port,
+    );
+    expect(el.firstChild?.textContent).toBe("");
+    expect(el.getAttribute(TYPED_WORDS_ATTR)).toBe("Hi 👋🏽x");
+    run(parseStageActParams({ op: "frame", draws: [{ key: "hf-t", draw: { typed: 2 } }] }), port);
+    expect(el.getAttribute(TYPED_WORDS_ATTR)).toBe("Hi 👋🏽x");
+    run(parseStageActParams({ op: "restore", keys: ["hf-t"] }), port);
+    expect(el.hasAttribute(TYPED_WORDS_ATTR)).toBe(false);
   });
 
   it("gives a hidden typed element its own opacity back even when the act borrowed opacity too", () => {

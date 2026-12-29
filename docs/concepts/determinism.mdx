@@ -45,8 +45,9 @@ So the rules are short:
     [GSAP](/guides/gsap-animation) timelines are paused and seeked, never played.
   </Step>
   <Step title="Capture">
-    Chrome's `HeadlessExperimental.beginFrame` grabs the pixels in one atomic
-    operation. No half-painted frames.
+    Headless Chrome captures the pixels atomically via
+    `HeadlessExperimental.beginFrame` where BeginFrame is active, or via
+    whole-tile screenshot capture (`--disable-partial-raster`) otherwise.
   </Step>
   <Step title="Encode">
     FFmpeg turns the captured frames into the MP4 and mixes in the audio from
@@ -65,6 +66,70 @@ With screenshot capture, Chrome redraws each changed raster tile whole, so a fra
 pixels don't depend on what the page drew before it. The worker count, chunk boundaries
 and seek order don't change them. [Motion blur](/guides/motion-blur#cost-and-limits) is
 the exception.
+
+## How HyperFrames enforces determinism
+
+HyperFrames enforces determinism across three runtime layers and an authoring-time lint pass:
+
+1. **Page-side virtual clock (`VIRTUAL_TIME_SHIM`).** Before page scripts execute on any
+   render path (`packages/producer/src/services/fileServer.ts`), HyperFrames installs a
+   virtual clock (`window.__HF_VIRTUAL_TIME__`). From install, `Date`,
+   `performance.now()`, and `requestAnimationFrame` read virtual frame time, and
+   `Math.random()` and `crypto.getRandomValues()` are reseeded on each seek from that
+   frame time with a mulberry32 PRNG. `setTimeout` and `setInterval` stay on the wall
+   clock during page setup and switch to film time once the first seek runs after
+   `window.__renderReady === true`, so timers scheduled during rendering fire on film
+   time. Draws at page load or inside a frame repeat across re-renders and worker counts;
+   a random value resolved lazily on a tween's first render still depends on whichever
+   frame a worker reaches first.
+2. **Deterministic Chromium launch and raster pinning.** Every render launch pins text
+   and color rendering with `--font-render-hinting=none`, `--disable-lcd-text`,
+   `--force-color-profile=srgb`, and `--force-device-scale-factor=1`
+   (`packages/engine/src/services/browserManager.ts`). Capture-mode flags then branch by
+   platform and fallback:
+   - **BeginFrame capture** (when running `chrome-headless-shell` without forced
+     screenshot capture, on Linux by default, Windows when
+     `PRODUCER_WINDOWS_BEGINFRAME=true`, and never macOS; see `beginFrameRunsOn` in
+     `packages/engine/src/services/beginFramePlatform.ts` and `requestedCaptureMode` in
+     `browserManager.ts`) adds
+     `--deterministic-mode`, `--enable-begin-frame-control`,
+     `--run-all-compositor-stages-before-draw`, `--disable-threaded-animation`,
+     `--disable-checker-imaging`, and `--disable-image-animation-resync`.
+   - **Screenshot capture** (macOS, default Windows, launches without
+     `chrome-headless-shell`, forced screenshot mode, or a BeginFrame launch/probe
+     fallback) omits the BeginFrame flags and adds `--disable-partial-raster` so Chrome
+     redraws each changed raster tile whole rather than over previous tile pixels.
+3. **Pre-extracted video frames.** Rather than seeking `<video>.currentTime` live in the
+   browser during capture, FFmpeg pre-extracts exact frames into the extraction cache and
+   swaps each `<video>` element for an `<img>` frame at capture time
+   (`packages/engine/src/services/videoFrameExtractor.ts`). Project files are cache-keyed
+   by source path, mtime, and size (plus extraction parameters); downloaded media are
+   keyed by content SHA-256 (`packages/engine/src/services/extractionCache.ts`). Animated
+   GIFs are pre-converted the same way.
+4. **Authoring-time lint rules.** `hyperframes lint` catches non-deterministic patterns
+   before a render starts (`non_deterministic_code`, `timer_in_composition`,
+   `requestanimationframe_in_composition`, and `gsap_infinite_repeat`).
+
+### Parallel workers and frame-history verification
+
+Default parallel renders split frames into contiguous chunks across workers
+(`distributeFrames`); interleaved round-robin distribution
+(`distributeFramesInterleaved` in `packages/engine/src/services/parallelCoordinator.ts`)
+is used only when `HF_DE_PARALLEL_STREAM=true` or when the router forces a parallel
+stream (`packages/producer/src/services/render/stages/captureStreamingStage.ts`), to
+shrink the ordered writer's reorder window. Frame independence comes from absolute
+per-frame seeks, the virtual clock, and whole-tile raster (subject to the motion-blur and
+lazy first-render tween exceptions noted above).
+
+Screenshot capture's draw-history independence is verified pixel-for-pixel in
+`packages/engine/src/services/frameIndependence.browser.test.ts`: launching headless
+Chrome with `captureMode: "screenshot"` (SwiftShader everywhere, plus Metal hardware mode
+on macOS) on a fixed rotated-card and opacity scene driven via `page.evaluate`, both a
+forward pass and a reverse pass assert that every captured frame is byte-identical to the
+same frame drawn on a fresh page with no prior history
+(`framesDifferingFromFresh(...) === []`). That test specifically covers screenshot
+capture's whole-tile raster guarantee rather than BeginFrame, the virtual clock, worker
+orchestration, frame adapters, or encoding.
 
 ## Rule out your machine as a variable
 

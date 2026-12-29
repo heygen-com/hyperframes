@@ -50,6 +50,7 @@ export interface SkillEntry {
   hash: string;
   /** Number of files in the bundle (for a quick human sanity signal). */
   files: number;
+  community?: true;
 }
 
 export interface SkillsManifest {
@@ -66,6 +67,7 @@ export interface SkillDiff {
   status: SkillStatus;
   installedHash?: string;
   latestHash?: string;
+  community?: true;
 }
 
 /** The pure manifest diff (current / outdated / missing — what `diffSkills` returns). */
@@ -253,23 +255,38 @@ export function hashSkillBundle(skillDir: string): SkillEntry {
   return { hash: h.digest("hex").slice(0, 16), files: files.length };
 }
 
+const COMMUNITY_SKILLS_DIR = "community";
+
+function skillFoldersIn(dir: string): [string, string][] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => existsSync(join(dir, n, "SKILL.md")))
+    .map((n) => [n, join(dir, n)]);
+}
+
 /**
- * Build a manifest from a `skills/` root directory (a folder of
- * `<name>/SKILL.md` skill bundles). Used by the manifest generator. Output is
+ * Build a manifest from a `skills/` root directory (`<name>/SKILL.md` bundles
+ * plus `community/<name>/SKILL.md`). Used by the manifest generator. Output is
  * fully deterministic — same content in, byte-identical manifest out.
  */
 export function buildManifest(skillsRoot: string, meta: { source: string }): SkillsManifest {
-  const names = readdirSync(skillsRoot)
-    .filter((n) => existsSync(join(skillsRoot, n, "SKILL.md")))
-    .sort();
+  const bundled = skillFoldersIn(skillsRoot).filter(([n]) => n !== COMMUNITY_SKILLS_DIR);
+  const communityFolders = skillFoldersIn(join(skillsRoot, COMMUNITY_SKILLS_DIR));
+  const community = new Set(communityFolders.map(([, dir]) => dir));
+  const folders = [...bundled, ...communityFolders];
+  folders.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const skills: Record<string, SkillEntry> = {};
-  for (const name of names) skills[name] = hashSkillBundle(join(skillsRoot, name));
+  for (const [name, dir] of folders) {
+    if (skills[name]) throw new Error(`Skill "${name}" is published twice under ${skillsRoot}`);
+    const entry = hashSkillBundle(dir);
+    skills[name] = community.has(dir) ? { ...entry, community: true } : entry;
+  }
   return { source: meta.source, skills };
 }
 
 // ── Locating installed skills ────────────────────────────────────────────────
 
-interface SkillRoot {
+export interface SkillRoot {
   /** Absolute path to a `.../skills` directory. */
   dir: string;
   /** Agent convention this directory belongs to. */
@@ -421,12 +438,11 @@ function locateInstall(
   return null;
 }
 
-function globalInstallRoot(home = homedir()): SkillRoot {
-  return {
-    dir: join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude"), "skills"),
-    agent: "claude-code",
-    scope: "global",
-  };
+export function globalInstallRoot(home = homedir()): SkillRoot {
+  const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+  return existsSync(claudeHome)
+    ? { dir: join(claudeHome, "skills"), agent: "claude-code", scope: "global" }
+    : { dir: join(home, ".agents", "skills"), agent: "universal", scope: "global" };
 }
 
 /**
@@ -494,6 +510,7 @@ export function diffSkills(
       status,
       installedHash: installedEntry?.hash,
       latestHash: latestEntry.hash,
+      ...(latestEntry.community ? { community: true as const } : {}),
     });
   }
 

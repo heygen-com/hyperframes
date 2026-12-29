@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { isMainModule } from "./lib/main-module.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+const directRoot = fileURLToPath(new URL("../../", import.meta.url));
 const manifests = [
   "plugin.json",
   ".claude-plugin/plugin.json",
@@ -22,7 +23,7 @@ const manifests = [
 // or above the oldest release the HyperFrames Desktop app accepts, which has every protection for
 // projects received from someone else, so a pin copied from a project never runs a CLI without them.
 // Desktop's release checks read this line from the published package, so it stays a string literal.
-const CLI_FLOOR = "0.10.17";
+const CLI_FLOOR = "0.10.33";
 export const STANDALONE_CLI = `hyperframes@>=${CLI_FLOOR}`;
 
 const realOrResolved = (path) => {
@@ -83,8 +84,7 @@ function standaloneRelease(value) {
   return value;
 }
 
-export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
-  if (!isPluginBundle(pluginRoot, workDir)) return undefined;
+function readManifestVersion(pluginRoot) {
   for (const path of manifests) {
     const file = join(pluginRoot, path);
     if (!existsSync(file)) continue;
@@ -99,6 +99,20 @@ export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
     return manifest.version;
   }
   return undefined;
+}
+
+export function pluginVersion(pluginRoot = root, workDir = process.cwd()) {
+  if (!isPluginBundle(pluginRoot, workDir)) return undefined;
+  return readManifestVersion(pluginRoot);
+}
+
+// Claude Code caches `source: "./skills"` one level shallower than repo-root bundles.
+function defaultPluginVersion(workDir) {
+  if (!isPluginBundle(root, workDir)) return undefined;
+  return (
+    readManifestVersion(root) ??
+    (isPluginBundle(directRoot, workDir) ? readManifestVersion(directRoot) : undefined)
+  );
 }
 
 const statIfPresent = (path) => statSync(path, { throwIfNoEntry: false });
@@ -149,7 +163,7 @@ export function invocation(
   args,
   {
     cwd = process.cwd(),
-    version = pluginVersion(root, cwd),
+    version = defaultPluginVersion(cwd),
     env = process.env,
     platform = process.platform,
     node = process.execPath,

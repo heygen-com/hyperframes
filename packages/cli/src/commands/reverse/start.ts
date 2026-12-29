@@ -20,6 +20,7 @@ import { trackSkillCommandRan } from "../../telemetry/events.js";
 import { isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
 import { shadowingInstall } from "../../utils/installerDetection.js";
 import { VERSION } from "../../version.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -32,7 +33,7 @@ export const examples: Example[] = [
 const SKILL = "reverse-any-video";
 
 export function subscribeCommand(sessionId?: string): string {
-  return `npx hyperframes billing subscribe --feature reverse --skill ${SKILL}${sessionId ? ` --session ${sessionId}` : ""}`;
+  return `npx hyperframes billing subscribe --feature reverse --skill ${SKILL}${sessionId ? ` --session ${wordArg(sessionId, "<session id>")}` : ""}`;
 }
 
 async function freeFields(session: ReverseSession) {
@@ -52,7 +53,7 @@ function signInForThisTerminal() {
   if (isRemoteOrHeadless()) {
     return {
       login_command: "npx hyperframes auth login --device",
-      next: `Not signed in, and no browser can open here. Start \`auth login --device\` through the same launcher in the background now, then send the person one message: first why, in their language, for example: ${WHY} Then the link and code it printed. It returns once they approve; then run reverse start again. ${PLAIN}`,
+      next: `Not signed in, and no browser can open here. Start \`auth login --device\` through the same launcher in the background now, then send the person one message: first why, in their language, for example: ${WHY} Then the link and code it printed. It returns once they approve; in a sandbox where it returns at once, run \`auth login\` again after they approve. Then run reverse start again. ${PLAIN}`,
     };
   }
   return {

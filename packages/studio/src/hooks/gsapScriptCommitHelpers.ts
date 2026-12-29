@@ -1,3 +1,6 @@
+import type { CommitMutation, CommitMutationOptions } from "./gsapScriptCommitTypes";
+import { studioApiFetch } from "../utils/studioApiFetch";
+import { buildProjectApiPath } from "../utils/projectRouting";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
 export { PROPERTY_DEFAULTS } from "./gsapShared";
@@ -74,4 +77,48 @@ export function formatGsapMutationRejectionToast(error: GsapMutationHttpError): 
     )}${formatFieldsSuffix(body.fields)}`;
   }
   return `Couldn't save animation: ${error.message}`;
+}
+
+export async function recordingVersion(projectId: string, path: string) {
+  const response = await studioApiFetch(
+    buildProjectApiPath(projectId, `/files/${encodeURIComponent(path)}`),
+  );
+  if (!response.ok) throw new GsapMutationHttpError(response.status, null);
+  const { version } = await response.json();
+  if (!version || typeof version !== "string") throw new Error("Missing recording file version");
+  return version;
+}
+
+export function definiteRefusal(error: unknown) {
+  return (
+    error instanceof GsapMutationHttpError &&
+    error.statusCode >= 400 &&
+    error.statusCode < 500 &&
+    error.statusCode !== 409
+  );
+}
+
+export async function saveRecordingGroup(
+  commit: CommitMutation,
+  selection: DomEditSelection,
+  mutation: Record<string, unknown>,
+  options: CommitMutationOptions,
+  gestureVersion: string | undefined,
+) {
+  let saved = false;
+  let unchanged = false;
+  let version = gestureVersion;
+  await commit(
+    selection,
+    { ...mutation, gestureVersion },
+    {
+      ...options,
+      onResult: (result) => {
+        saved = result.ok && (result.changed === true || result.gestureSaved === true);
+        unchanged = result.ok && result.changed === false && !saved;
+        version = result.version ?? gestureVersion;
+      },
+    },
+  );
+  return { saved, unchanged, version };
 }

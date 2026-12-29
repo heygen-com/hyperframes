@@ -93,6 +93,17 @@ describe("buildDockerRunArgs", () => {
     );
   });
 
+  it("forwards the host's VP9 deadline and cpu-used into the container", () => {
+    const args = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      hostEnv: { PRODUCER_VP9_DEADLINE: "realtime", PRODUCER_VP9_CPU_USED: "6" },
+      options: BASE,
+    });
+    const beforeImage = args.slice(0, args.indexOf(FIXED_INPUT.imageTag));
+    expect(beforeImage).toContain("PRODUCER_VP9_DEADLINE=realtime");
+    expect(beforeImage).toContain("PRODUCER_VP9_CPU_USED=6");
+  });
+
   it("tells the container its output reaches a terminal only when the host's stdout is one", () => {
     const flags = (hostStdoutIsTty?: boolean) =>
       buildDockerRunArgs({ ...FIXED_INPUT, hostStdoutIsTty, options: BASE }).slice(0, 4);
@@ -228,6 +239,7 @@ describe("buildDockerRunArgs", () => {
         quiet: true,
         debug: true,
         bestEffort: false,
+        strictVariables: true,
         entryFile: "compositions/intro.html",
         experimentalFastCapture: true,
       },
@@ -248,6 +260,7 @@ describe("buildDockerRunArgs", () => {
     expect(args).toContain("--quiet");
     expect(args).toContain("--debug");
     expect(args).toContain("--no-best-effort");
+    expect(args).toContain("--strict-variables");
     expect(args).toContain("--gpu");
     expect(args).toContain("--no-browser-gpu");
     expect(args).toContain("--hdr");
@@ -269,6 +282,20 @@ describe("buildDockerRunArgs", () => {
       options: { ...BASE, bestEffort: false },
     });
     expect(strict).toContain("--no-best-effort");
+  });
+
+  it("forwards --strict-variables only when enabled", () => {
+    const on = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictVariables: true },
+    });
+    expect(on).toContain("--strict-variables");
+
+    const off = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictVariables: false },
+    });
+    expect(off).not.toContain("--strict-variables");
   });
 
   it("forwards --experimental-fast-capture only when enabled", () => {

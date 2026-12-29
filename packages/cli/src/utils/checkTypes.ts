@@ -12,6 +12,7 @@ import type { ComponentReport } from "@hyperframes/inspector/live";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import type { CheckPhase } from "./checkDeadline.js";
 import type { SafeZone } from "./safeZones.js";
+import type { PageSceneStarts } from "./checkSceneStart.js";
 
 export interface CheckOptions {
   samples: number;
@@ -42,6 +43,7 @@ export interface CheckOptions {
   includeUnmounted?: boolean;
   cache?: boolean;
   craft?: boolean;
+  faces?: boolean;
 }
 
 export interface CaptionZoneOptions {
@@ -63,6 +65,7 @@ export interface FrameCheckOptions {
 export interface LayoutOptions {
   /** Prose `text_occluded` coveredFraction floor (0–1; default 0.15); atomic labels still flag at any hit. */
   proseCoverageFloor?: number;
+  faces?: boolean;
 }
 
 export type CheckSeverity = "error" | "warning" | "info";
@@ -143,6 +146,8 @@ export interface GeometryCandidateRequest {
   media: boolean;
   blocks: boolean;
   tolerance: number;
+  painted?: boolean;
+  renderFrame?: { prefix: string; suffix: string; idAttribute: string };
 }
 
 /** A labeled rectangle drawn on an overview frame's annotation overlay
@@ -191,6 +196,8 @@ export interface CheckGeometryCandidate extends CheckAnchor {
 }
 
 export interface TextOverVideoCandidate extends CheckAnchor {
+  kind: "text" | "graphic";
+  card?: string;
   text: string;
   rect: LayoutRect;
   wordRects: CheckBbox[];
@@ -205,7 +212,13 @@ export interface TextOverVideoCandidate extends CheckAnchor {
   };
 }
 
-/** `candidates`: text-over-video samples examined. `faces`: distinct video frames a face was found in. */
+export interface OverlayReader {
+  clipEdgesIfVideo(): Promise<number[]>;
+  graphicsInFront(): Promise<Array<{ selector: string; middle: number }>>;
+  candidates(time: number): Promise<TextOverVideoCandidate[]>;
+}
+
+/** `candidates`: text or graphics seen over a video. `faces`: distinct video frames a face was found in. */
 export type FaceCheck =
   | { ran: true; candidates: number; faces: number; unreadVideos?: number; unreadTimes?: number }
   | { ran: false; reason: string };
@@ -290,6 +303,7 @@ export type MotionSpecResolution =
 
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
+  planPictures?(times: readonly number[]): void;
   markSamples?(phase: "start" | "end" | "drop"): void;
   matchComponents?(components: string[], findings: ComponentFinding[]): Promise<boolean[]>;
   getDuration(): Promise<number>;
@@ -314,8 +328,10 @@ export interface CheckAuditDriver {
    * motion-signature.browser.js (shared with motion-sample's liveness). Legacy name kept. */
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
+  restoredFrame?(time: number): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
+  readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
   /** rotation_pivot_drift: every rotatable element's bbox center/size/angle at
    * the current seeked state. Accumulated across the grid — see checkPipeline. */
   collectRotationSample(time: number): Promise<RotationSample[]>;
@@ -324,6 +340,7 @@ export interface CheckAuditDriver {
    * frame envelope. */
   collectOffPivotRotationSample(time: number): Promise<OffPivotFrame>;
   collectTextOverVideo?(time: number): Promise<TextOverVideoCandidate[]>;
+  overlays?: OverlayReader;
   collectGeometryCandidates(
     time: number,
     request: GeometryCandidateRequest,
@@ -341,9 +358,15 @@ export interface CheckAuditDriver {
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
+  collectLeadingCraftFrames?(times: number[]): Promise<CraftFrame[]>;
   collectCraftFilm?(): Promise<CraftFilm>;
-  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
+  stageLook?(
+    captureOnceColourIsRead: () => Promise<string>,
+    onlyStage?: boolean,
+  ): Promise<StageLook>;
 }
+
+export type StageLook = "stage" | "plain" | "content" | "unavailable";
 
 export interface CheckScreenshot {
   time: number;
@@ -370,6 +393,8 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  finalFrameTime?: number;
+  finalFrameSettledKeys?: string[];
   transitionSamples: number[];
   transitionSamplesDropped: number;
   runtimeFindings: CheckFinding[];
@@ -398,7 +423,15 @@ export interface CraftFinding extends CheckFinding {
   floorPx?: number;
   until?: number;
   measured?: { time: number; opacity: number | null; heightPx: number | null }[];
-  elements?: { selector: string; text: string; fontPx: number; time: number; seconds: number }[];
+  elements?: {
+    selector: string;
+    text: string;
+    fontPx?: number;
+    time: number;
+    seconds: number;
+    words?: number;
+    sourceFile?: string;
+  }[];
 }
 
 export interface CraftResult {
@@ -429,6 +462,7 @@ export interface CheckSection<T extends CheckFinding = CheckFinding> {
 }
 
 export interface CheckReport {
+  entryFile?: string;
   scope?: {
     range?: [number, number];
     components?: string[];
@@ -469,8 +503,12 @@ export interface CheckReport {
 }
 
 export interface CheckDependencies {
-  lintProject(projectDir: string, options?: ProjectLintOptions): Promise<ProjectLintResult>;
-  resolveMotionSpec(projectDir: string): MotionSpecResolution;
+  lintProject(
+    projectDir: string,
+    options?: ProjectLintOptions,
+    entryFile?: string,
+  ): Promise<ProjectLintResult>;
+  resolveMotionSpec(project: ProjectDir): MotionSpecResolution;
   runBrowserCheck(
     project: ProjectDir,
     options: CheckOptions,

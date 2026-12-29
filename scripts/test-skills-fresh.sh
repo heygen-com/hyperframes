@@ -45,7 +45,7 @@
 #   5. Installs the full skills tree from the LOCAL repo via `npx skills add
 #      --agent <agent>`, then prunes the internal _meta/ authoring skills so the
 #      installed set matches what an end user gets.
-#   6. Verifies the 7 published skills landed.
+#   6. Verifies the published skills landed.
 #   7. Prints the command to start the agent + example prompts to try.
 #
 # Iterate after editing:
@@ -254,7 +254,8 @@ fi
 say "Verifying skill installation..."
 
 SKILLS=(hyperframes hyperframes-cli hyperframes-registry media-use \
-        figma slideshow remotion-to-hyperframes reverse-any-video style-sampling)
+        figma slideshow remotion-to-hyperframes reverse-any-video style-sampling \
+        agent-wrapped)
 
 MISSING=()
 check_skill() { if [[ -d "$SKILLS_DIR/$1" ]]; then ok "$SKILLS_DIR/$1/"; else MISSING+=("$1"); fi; }

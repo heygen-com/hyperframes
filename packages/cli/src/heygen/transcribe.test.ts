@@ -71,6 +71,42 @@ describe("HeyGen transcription", () => {
     expect(JSON.parse(readFileSync(out, "utf8"))).toHaveLength(2);
   });
 
+  const refusing = (message: string) => async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "invalid_parameter",
+          param: "audio",
+          message,
+          doc_url: "https://docs.heygen.com",
+          request_id: "req_1",
+        },
+      }),
+      { status: 400 },
+    );
+
+  it.skipIf(!ffmpeg)(
+    "a clip whose audio is silent gets an empty transcript, not a failure",
+    async () => {
+      const audio = join(dir, "silent.wav");
+      execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=d=1", audio]);
+      vi.stubGlobal("fetch", refusing("The audio is silent, so there is nothing to transcribe."));
+      const out = join(dir, "silent.json");
+      const r = await transcribeWithHeygen(audio, out);
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual([]);
+      expect(r).toMatchObject({ durationSeconds: 0, speechOnsetSeconds: null });
+    },
+  );
+
+  it.skipIf(!ffmpeg)("any other refusal of the audio still fails", async () => {
+    const audio = join(dir, "short.wav");
+    execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=d=1", audio]);
+    vi.stubGlobal("fetch", refusing("The audio is too short to transcribe."));
+    await expect(transcribeWithHeygen(audio, join(dir, "short.json"))).rejects.toThrow(
+      /HeyGen 400 invalid_parameter: The audio is too short/,
+    );
+  });
+
   it.skipIf(!ffmpeg)(
     "replaces a link at transcript.json instead of writing through it",
     async () => {

@@ -38,8 +38,10 @@ const ZOOM_SENSITIVITY = 0.007; // previewZoom.ts: one wheel unit scales zoom by
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const up = (port) =>
-  fetch(`http://127.0.0.1:${port}/api/projects`).then(
+const up = (port, key) =>
+  fetch(`http://127.0.0.1:${port}/api/projects`, {
+    headers: key ? { "x-hyperframes-studio-key": key } : {},
+  }).then(
     (r) => r.ok,
     () => false,
   );
@@ -63,7 +65,8 @@ export function killServers() {
   for (const child of liveServers) signalGroup(child, "SIGKILL");
 }
 
-const announcedPort = (log) => /http:\/\/localhost:(\d+)/.exec(log.join(""))?.[1];
+const announcedPort = (log) => /http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/.exec(log.join(""))?.[1];
+const announcedKey = (log) => /[?&]hf_key=(\d+\.[0-9a-f]{32})/.exec(log.join(""))?.[1];
 
 /** The real node binary: a version manager's shim (Volta) finds node through HOME, which the server's env replaces. */
 const nodeBinary = () =>
@@ -83,6 +86,7 @@ export async function startServer(cli, dir, port, log, home) {
       env: {
         ...process.env,
         HOME: home,
+        HYPERFRAMES_PREVIEW_HOST: "127.0.0.1",
         HYPERFRAMES_NO_TELEMETRY: "1",
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       },
@@ -96,7 +100,8 @@ export async function startServer(cli, dir, port, log, home) {
     if (child.exitCode !== null)
       throw new Error(`studio exited ${child.exitCode}: ${log.join("").slice(-500)}`);
     const announced = Number(announcedPort(log));
-    if (announced && (await up(announced))) return { child, port: announced };
+    const key = announcedKey(log);
+    if (announced && (await up(announced, key))) return { child, port: announced, key };
   }
   await stopServer(child);
   throw new Error("studio did not start in 60s");
@@ -669,6 +674,23 @@ const overlayRect = (page, selector) =>
     }),
   );
 
+// The centre, else halfway to a corner: a person clicks the part of an element that another
+// selection's handles (always-live hit strips just outside its box) do not cover.
+function clickCandidates(c, quad) {
+  return [c, ...quad.map((p) => [(c[0] + p[0]) / 2, (c[1] + p[1]) / 2])];
+}
+
+async function uncoveredPoint(page, c, quad) {
+  for (const p of clickCandidates(c, quad)) {
+    const onHandle = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.tagName === "BUTTON",
+      p,
+    );
+    if (!onHandle) return p;
+  }
+  return c;
+}
+
 export async function selectTarget(ctx, m) {
   const c = m.map.toScreen(centre(m.visible));
   const want = m.visible.map(m.map.toScreen);
@@ -686,10 +708,11 @@ export async function selectTarget(ctx, m) {
       if (await isSelected()) return true;
     return false;
   };
-  await ctx.page.mouse.click(c[0], c[1]);
+  const [x, y] = await uncoveredPoint(ctx.page, c, want);
+  await ctx.page.mouse.click(x, y);
   if (await waitSelected()) return;
   // A nested composition's child takes a second click to enter the composition.
-  await ctx.page.mouse.click(c[0], c[1], { count: 2 });
+  await ctx.page.mouse.click(x, y, { count: 2 });
   if (!(await waitSelected())) {
     const boxes = await overlayRect(ctx.page, "[data-dom-edit-selection-box]");
     throw new Error(

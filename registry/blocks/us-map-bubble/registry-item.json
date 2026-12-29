@@ -5,6 +5,7 @@
   "title": "US Bubble Map",
   "description": "Animated US bubble map with proportional city markers, value callouts, and connection lines — composable with us-map",
   "tags": ["data", "map", "geography", "usa", "bubble", "cities"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080

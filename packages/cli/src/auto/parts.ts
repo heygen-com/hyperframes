@@ -1,7 +1,10 @@
 import { isObject, type JsonObject, listOf } from "./json.js";
 import type { Placed } from "./plan.js";
 import { placements } from "./placements.js";
+import { Refused } from "./refused.js";
 import type { Work } from "./work.js";
+
+const ROW_ID = /^p\d+$/;
 
 export interface PartRow extends JsonObject {
   id: string;
@@ -17,13 +20,20 @@ export async function partsOfWork(work: Work): Promise<PartRow[][]> {
       .filter(isObject)
       .map((r) => ({
         ...r,
-        id: String(r.id),
+        id: rowId(r.id),
         effect: String(r.effect),
         start: Number(r.start),
         end: Number(r.end),
         said: String(r.said ?? ""),
       })),
   );
+}
+
+function rowId(given: unknown): string {
+  const id = String(given);
+  if (!ROW_ID.test(id))
+    throw new Refused(`parts.json names a part ${JSON.stringify(id)} that Auto did not write.`);
+  return id;
 }
 
 /** The planned placements, as checked when the plan was taken. */

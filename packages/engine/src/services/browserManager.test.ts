@@ -314,15 +314,21 @@ describe("buildChromeArgs browser GPU mode", () => {
   const captureModes: CaptureMode[] = ["beginframe", "screenshot", "drawelement"];
 
   it.each(captureModes)("disables GPU compositing for software %s capture", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "software" }),
-    ).toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "software" },
+    );
+    expect(args).toContain("--disable-gpu-compositing");
+    expect(args).toContain("--disable-gpu");
   });
 
   it.each(captureModes)("leaves hardware %s capture on the GPU compositor", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "hardware" }),
-    ).not.toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "hardware" },
+    );
+    expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
   });
 
   // HF#7111: partial raster makes a frame's pixels depend on the frames drawn before it.
@@ -341,6 +347,37 @@ describe("buildChromeArgs browser GPU mode", () => {
     );
   });
 
+  describe("large raster tiles", () => {
+    const software = { browserGpuMode: "software" } as const;
+    const tiles = (options: Parameters<typeof buildChromeArgs>[0], config: object = software) =>
+      buildChromeArgs(options, config).filter((arg) => arg.startsWith("--default-tile"));
+
+    it.each([
+      [{ width: 1920, height: 1080 }, 960, 540],
+      [{ width: 1080, height: 1920 }, 540, 960],
+      [{ width: 1920, height: 1080, deviceScaleFactor: 2 }, 1920, 1080],
+      [{ width: 640, height: 360 }, 512, 512],
+    ])("are half the output's sides, never under 512 px (%o)", (size, width, height) => {
+      expect(tiles({ ...size, largeRasterTiles: true })).toEqual([
+        `--default-tile-width=${width}`,
+        `--default-tile-height=${height}`,
+      ]);
+    });
+
+    it("change nothing else, and nothing at all unless asked for", () => {
+      const asked = buildChromeArgs({ ...base, largeRasterTiles: true }, software);
+      const today = buildChromeArgs(base, software);
+      expect(asked.filter((arg) => !arg.startsWith("--default-tile"))).toEqual(today);
+      expect(buildChromeArgs({ ...base, deviceScaleFactor: 2 }, software)).toEqual(today);
+    });
+
+    it("never reach a browser that draws on a GPU", () => {
+      expect(tiles({ ...base, largeRasterTiles: true }, { browserGpuMode: "hardware" })).toEqual(
+        [],
+      );
+    });
+  });
+
   it("uses Metal-backed ANGLE for hardware browser GPU mode on macOS", () => {
     const args = buildChromeArgs({ ...base, platform: "darwin" }, { browserGpuMode: "hardware" });
     expect(args).toContain("--enable-unsafe-webgpu");
@@ -355,6 +392,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-gl=angle");
     expect(args).toContain("--use-angle=d3d11");
     expect(args).toContain("--enable-gpu-rasterization");
+    expect(args).toContain("--force_high_performance_gpu");
     expect(args).not.toContain("--use-angle=swiftshader");
   });
 
@@ -405,12 +443,12 @@ describe("buildChromeArgs browser GPU mode", () => {
     },
   );
 
-  it("keeps --disable-gpu authoritative when requested", () => {
+  it("keeps --disable-gpu authoritative without duplicating it when requested", () => {
     const args = buildChromeArgs(
       { ...base, platform: "darwin" },
       { browserGpuMode: "hardware", disableGpu: true },
     );
-    expect(args).toContain("--disable-gpu");
+    expect(args.filter((arg) => arg === "--disable-gpu")).toHaveLength(1);
     expect(args).toContain("--use-angle=swiftshader");
     expect(args).not.toContain("--use-angle=metal");
   });
@@ -449,6 +487,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-vulkan=swiftshader");
     expect(args).toContain("--enable-unsafe-webgpu");
     expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
   });
 
   it.each([
@@ -806,6 +845,8 @@ describe("resolveBrowserGpuMode", () => {
     _resetAutoBrowserGpuModeCacheForTests();
     // A named shell skips discovery, which starts any older Chrome in the user's cache to test it.
     vi.stubEnv("PRODUCER_HEADLESS_SHELL_PATH", process.execPath);
+    // A desktop session's WAYLAND_DISPLAY adds a second Linux probe; these cases count one.
+    vi.stubEnv("WAYLAND_DISPLAY", undefined);
   });
 
   afterEach(() => {
@@ -1321,7 +1362,7 @@ function resolveHeadlessShellAs(
   const savedEnv = { ...process.env };
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
-  const pins = PINNED_SHELL_DIGESTS["158.0.8127.88"] as string[];
+  const pins = PINNED_SHELL_DIGESTS["158.0.8127.107"] as string[];
   const pinCount = pins.length;
   try {
     const { PUPPETEER_EXECUTABLE_PATH: _runnerBrowser, ...rest } = env;
@@ -1685,7 +1726,7 @@ describe("resolveHeadlessShellPath", () => {
           ".cache",
           ...cache,
           "chrome-headless-shell",
-          "linux-158.0.8127.88",
+          "linux-158.0.8127.107",
         );
         mkdirSync(join(folder, "chrome-headless-shell-linux64"), { recursive: true });
         writeFileSync(
@@ -1757,7 +1798,7 @@ describe("resolveHeadlessShellPath", () => {
         );
       mkdirSync(shell("153.0.7990.1"), { recursive: true });
       for (const [version, content] of [
-        ["158.0.8127.88", ""],
+        ["158.0.8127.107", ""],
         ["150.0.7871.124", "shell"],
       ]) {
         mkdirSync(join(shell(version), ".."), { recursive: true });
@@ -2296,6 +2337,39 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
     await expect(pending).rejects.toThrow("render cancelled");
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches verified BeginFrame probes per browser/args fingerprint and skips re-probing parallel workers", async () => {
+    _resetBrowserPoolForTests();
+    let probePages = 0;
+    const makeBrowser = (version: string) => ({
+      ...base,
+      version: vi.fn().mockResolvedValue(version),
+      newPage: vi.fn().mockImplementation(async () => {
+        probePages++;
+        return healthyPage();
+      }),
+    });
+    const launch = vi
+      .fn()
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/160.0.0.0"));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    const w0 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w0.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Same browser version and launch args skips redundant BeginFrame probe page.
+    const w1 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w1.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Different browser version re-probes instead of reusing the cached entry.
+    const w2 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w2.captureMode).toBe("beginframe");
+    expect(probePages).toBe(2);
   });
 });
 

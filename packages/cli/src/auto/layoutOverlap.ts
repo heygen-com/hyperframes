@@ -72,7 +72,7 @@ export function overlapsInPage(only: string, least: number, gap: number): Overla
       const same = [...(at.parentElement?.children ?? [])].filter(
         (one) => one.tagName === at?.tagName,
       );
-      steps.unshift(`${at.tagName.toLowerCase()}:nth-of-type(${same.indexOf(at) + 1})`);
+      steps.unshift(`${CSS.escape(at.tagName.toLowerCase())}:nth-of-type(${same.indexOf(at) + 1})`);
     }
     return "";
   };

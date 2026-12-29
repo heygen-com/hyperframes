@@ -8,11 +8,14 @@
  * all relative URLs (compositions, CSS, JS, assets) resolving correctly.
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import {
   answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
+  refuseSignInReturns,
   boundedPageText,
   CAPTURE_OVERRIDE_DEFAULTS,
   settleOnBrowserSafePort,
@@ -33,7 +36,6 @@ import {
 } from "node:fs";
 import { promisify } from "node:util";
 
-import { Readable } from "node:stream";
 import { join, extname, resolve, sep } from "node:path";
 import { injectScriptsAtHeadStart, injectScriptsIntoHtml } from "@hyperframes/core/compiler";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
@@ -44,6 +46,8 @@ import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tag
 import { openRangeEnd } from "@hyperframes/studio-server/media-range";
 import { getVerifiedHyperframeRuntimeSource } from "./hyperframeRuntimeLoader.js";
 import { servedPath } from "./servedPath.js";
+import { existingInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
+import { HF_BRIDGE_SCRIPT } from "../bridge.js";
 import { getHfEarlyStub } from "../generated/hf-early-stub-inline.js";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
 import { refusesOutsideLink } from "../utils/paths.js";
@@ -615,101 +619,6 @@ export const HF_PAGE_SIDE_COMPOSITING_STUB = `(function() {
   window.__HF_PAGE_SIDE_COMPOSITING__ = true;
 })();`;
 
-/**
- * Bridge script: maps window.__player (Hyperframe runtime) → window.__hf (engine protocol).
- * Injected after RENDER_MODE_SCRIPT so the engine's frameCapture can find window.__hf.
- *
- * This script *patches* the existing __hf object rather than replacing it, so
- * fields written during page-script execution (e.g. transitions metadata from
- * @hyperframes/shader-transitions) are preserved through to engine query time.
- */
-const HF_BRIDGE_SCRIPT = `(function() {
-  var __realSetInterval =
-    window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalSetInterval === "function"
-      ? window.__HF_VIRTUAL_TIME__.originalSetInterval
-      : window.setInterval.bind(window);
-  var __realClearInterval =
-    window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.originalClearInterval === "function"
-      ? window.__HF_VIRTUAL_TIME__.originalClearInterval
-      : window.clearInterval.bind(window);
-  function getDeclaredDuration() {
-    var root = document.querySelector('[data-composition-id]');
-    if (!root) return 0;
-    var d = Number(root.getAttribute('data-duration'));
-    if (Number.isFinite(d) && d > 0) return d;
-    var comps = document.querySelectorAll('[data-composition-src]');
-    var maxEnd = 0;
-    for (var i = 0; i < comps.length; i++) {
-      var start = Number(comps[i].getAttribute('data-start')) || 0;
-      var dur = Number(comps[i].getAttribute('data-duration')) || 0;
-      if (dur > 0) maxEnd = Math.max(maxEnd, start + dur);
-    }
-    if (maxEnd > 0) console.warn('[HF Bridge] No root data-duration; derived ' + maxEnd + 's from sub-compositions');
-    return maxEnd;
-  }
-  function seekSameOriginChildFrames(frameWindow, nextTimeMs) {
-    var frames;
-    try {
-      frames = frameWindow.frames;
-    } catch (_error) {
-      return;
-    }
-    if (!frames || typeof frames.length !== "number") return;
-    for (var i = 0; i < frames.length; i++) {
-      var childWindow = null;
-      try {
-        childWindow = frames[i];
-        if (!childWindow || childWindow === frameWindow) continue;
-        if (
-          childWindow.__HF_VIRTUAL_TIME__ &&
-          typeof childWindow.__HF_VIRTUAL_TIME__.seekToTime === "function"
-        ) {
-          childWindow.__HF_VIRTUAL_TIME__.seekToTime(nextTimeMs);
-        }
-      } catch (_error) {
-        continue;
-      }
-      seekSameOriginChildFrames(childWindow, nextTimeMs);
-    }
-  }
-  function bridge() {
-    var p = window.__player;
-    if (!p || typeof p.renderSeek !== "function" || typeof p.getDuration !== "function") {
-      return false;
-    }
-    var hf = window.__hf || {};
-    Object.defineProperty(hf, "duration", {
-      configurable: true,
-      enumerable: true,
-      get: function() {
-        // While the GSAP tween-batching interceptor (HF_EARLY_STUB) is draining
-        // queued tweens via rAF, the real timelines are still empty. Return 0
-        // here so pollHfReady in the engine keeps waiting (its condition is
-        // __hf.duration > 0), preventing the capture pipeline from seeking
-        // empty timelines and producing blank/incorrect frames.
-        if (window.__hfTimelinesBuilding) return 0;
-        if (!window.__renderReady) return 0;
-        var d = p.getDuration();
-        return d > 0 ? d : getDeclaredDuration();
-      },
-    });
-    hf.seek = function(t, options) {
-      p.renderSeek(t, options);
-      var nextTimeMs = (Math.max(0, Number(t) || 0)) * 1000;
-      if (window.__HF_VIRTUAL_TIME__ && typeof window.__HF_VIRTUAL_TIME__.seekToTime === "function") {
-        window.__HF_VIRTUAL_TIME__.seekToTime(nextTimeMs);
-      }
-      seekSameOriginChildFrames(window, nextTimeMs);
-    };
-    window.__hf = hf;
-    return true;
-  }
-  if (bridge()) return;
-  var iv = __realSetInterval(function() {
-    if (bridge()) __realClearInterval(iv);
-  }, 50);
-})();`;
-
 export interface FileServerOptions {
   projectDir: string;
   compiledDir?: string;
@@ -728,6 +637,8 @@ export interface FileServerOptions {
   /** Serve project symlinks that lead outside projectDir, as local preview does. Default: false. */
   allowOutsideProjectAssets?: boolean;
   includeOutsideScripts?: boolean;
+  onMissingFile?: (projectPath: string, destination: string | undefined) => void;
+  fileNamesInErrors?: boolean;
 }
 
 export interface FileServerHandle {
@@ -824,10 +735,23 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
 
   const app = new Hono();
-  const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
+  app.onError(answerFailedRoute);
+  const htmlCache = new Map<string, { key: string; html: string }>();
+  const namesFiles = options.fileNamesInErrors !== false;
+  const warn = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
+  const warnLeftOut = (line: string) =>
+    warn(namesFiles ? line : "Left a project file out of the render");
   const outsidePolicy = { includeScripts: includeOutsideScripts };
   let listeningPort = -1;
 
+  const warnRefused = (line: string) =>
+    warn(
+      boundedPageText(
+        namesFiles ? line : line.replace(/^Refused .*: /s, "Refused a project file: "),
+      ),
+    );
+  refuseSignInReturns(app, warnRefused);
+  answerPageLoadsFromOwnOriginOnly(app, warnRefused);
   app.use(async function loadEachFileOnlyAsItsNamedType(c, next) {
     await next();
     c.res.headers.set("X-Content-Type-Options", "nosniff");
@@ -849,23 +773,35 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     // compiledDir (the build's output) wins over projectDir. A candidate `..` pushes outside its root is
     // rejected: `path.join` does not enforce containment, so `GET /../etc/passwd` would be served.
     // compiledDir stays lexical: it links extracted frame directories in from the work directory.
-    let file: ReturnType<typeof openRegularFile> = null;
-    for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
-      const candidate = join(root, relativePath);
-      const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
-      if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
-      if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
-      const checksLinks = allowOutsideProjectAssets && root !== compiledDir;
-      if (checksLinks && refusesOutsideLink(root, candidate, warnLeftOut, outsidePolicy)) continue;
-      file = openRegularFile(candidate);
-      if (file) break;
-    }
+    const openUnder = (spell: (root: string, file: string) => string | null) => {
+      for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
+        const candidate = spell(root, join(root, relativePath));
+        if (candidate === null) continue;
+        const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
+        if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
+        if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
+        const checksLinks = allowOutsideProjectAssets && root !== compiledDir;
+        if (checksLinks && refusesOutsideLink(root, candidate, warnLeftOut, outsidePolicy))
+          continue;
+        const opened = openRegularFile(candidate);
+        if (opened) return opened;
+      }
+      return null;
+    };
+    // The second pass opens only a name the disk spells in another form: the first already tried this one.
+    const otherForm = (root: string, exact: string) => {
+      const found = existingInAnyUnicodeForm(root, exact);
+      return found === exact ? null : found;
+    };
+    const file = openUnder((_root, exact) => exact) ?? openUnder(otherForm);
 
     if (!file) {
       const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
       if (font) return font;
+      options.onMissingFile?.(relativePath.replace(/^\/+/, ""), c.req.header("sec-fetch-dest"));
       if (!/favicon\.ico$/i.test(requestPath)) {
-        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(requestPath))}`);
+        const shown = namesFiles ? requestPath : "a project file";
+        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(shown))}`);
       }
       return c.text("Not found", 404);
     }
@@ -877,13 +813,13 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
       if (ext === ".html") {
-        // Use the async read here so we don't block the Node event loop while
-        // reading an HTML file (typically small, but a 200KB+ AI-generated
-        // composition during a concurrent render still costs a ms of stall).
-        // The injection step is sync — it's pure string ops on the buffered
-        // HTML — but the read itself is the only step that touches the disk.
-        const rawHtml = await readFileAsync(fd, "utf-8");
         const isIndex = relativePath === "index.html";
+        const cacheKey = `${stat.mtimeMs}:${stat.size}:${preHeadScripts.length}:${isIndex ? 1 : 0}`;
+        const cached = htmlCache.get(filePath);
+        if (cached?.key === cacheKey) {
+          return c.text(cached.html, 200, { "Content-Type": contentType });
+        }
+        const rawHtml = await readFileAsync(fd, "utf-8");
         let html = rawHtml;
         if (preHeadScripts.length > 0) {
           html = injectScriptsAtHeadStart(html, preHeadScripts);
@@ -892,20 +828,47 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
         html = markForAnotherSite(html);
+        if (htmlCache.size >= 32) {
+          const oldest = htmlCache.keys().next().value;
+          if (oldest !== undefined) htmlCache.delete(oldest);
+        }
+        htmlCache.set(filePath, { key: cacheKey, html });
         return c.text(html, 200, { "Content-Type": contentType });
       }
 
       if (ext === ".png") {
-        const untagged = stripSdrPngColourTags(await readFileAsync(fd));
-        if (untagged) {
-          const headers = {
-            "Content-Type": contentType,
-            "Content-Length": String(untagged.length),
-          };
-          return new Response(c.req.method === "HEAD" ? null : new Uint8Array(untagged), {
-            headers,
+        const rawPng = await readFileAsync(fd);
+        const body = stripSdrPngColourTags(rawPng) ?? rawPng;
+        const pngRange = parseRangeHeader(c.req.header("range"), body.length, contentType);
+        if (pngRange.kind === "unsatisfiable") {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              "Content-Type": contentType,
+              "Content-Range": `bytes */${body.length}`,
+              "Accept-Ranges": "bytes",
+            },
           });
         }
+        const slice =
+          pngRange.kind === "satisfiable" ? body.subarray(pngRange.start, pngRange.end + 1) : body;
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Content-Length": String(slice.length),
+          "Accept-Ranges": "bytes",
+          ...(pngRange.kind === "satisfiable"
+            ? { "Content-Range": `bytes ${pngRange.start}-${pngRange.end}/${body.length}` }
+            : {}),
+        };
+        const view = new Uint8Array(
+          slice.buffer as ArrayBuffer,
+          slice.byteOffset,
+          slice.byteLength,
+        );
+        return new Response(c.req.method === "HEAD" ? null : view, {
+          status: pngRange.kind === "satisfiable" ? 206 : 200,
+          headers,
+        });
       }
 
       // Stream binary file content rather than buffering it with readFileSync.
@@ -959,8 +922,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       });
       streamOwnsFd = true;
       try {
-        const webStream = Readable.toWeb(stream) as unknown as ReadableStream;
-        return new Response(webStream, responseOptions);
+        return new Response(responseBody(stream), responseOptions);
       } catch (error) {
         stream.destroy();
         throw error;

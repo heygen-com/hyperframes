@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchStudioChrome } from "./chrome-executable.mjs";
@@ -159,5 +160,7 @@ try {
   await browser?.close();
   proxy.closeAllConnections();
   await new Promise((resolve) => proxy.close(resolve));
-  for (const { dir } of projects) rmSync(dir, { recursive: true, force: true });
+  // The server may still save a file into a project while it goes; only the async rm reads the folder again.
+  for (const { dir } of projects)
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

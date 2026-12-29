@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { HfAutomation } from "@hyperframes/core/audio-automation";
+import {
+  MAX_AUTOMATION_POINTS,
+  parseAutomation,
+  type HfAutomation,
+} from "@hyperframes/core/audio-automation";
 import {
   automationAttrValue,
   withLane,
@@ -53,6 +57,33 @@ describe("withLane", () => {
 // A panel control has no drag gesture of its own, so a commit has to land on
 // the same point the timeline envelope's double-click would have produced.
 describe("withPointAt", () => {
+  it("keeps the next speed point and its curve when saving a nearby speed", () => {
+    const next = Object.freeze({ t: 1.028, v: 0.5, curve: 0.6 });
+    const end = Object.freeze({ t: 2, v: 1 });
+    const automation: HfAutomation = {
+      version: 1,
+      lanes: [{ target: "rate", points: [{ t: 1, v: 1 }, next, end] }],
+    };
+
+    const edited = withPointAt(automation, "rate", 1.01, 2);
+    const saved = parseAutomation(automationAttrValue(edited));
+    expect(saved.lanes[0]?.points).toEqual([{ t: 1.01, v: 2 }, next, end]);
+  });
+
+  it("changes the nearer later point without straightening either segment", () => {
+    const first = Object.freeze({ t: 1, v: 1, curve: -0.3 });
+    const second = Object.freeze({ t: 1.028, v: 0.5, viaX: 0.4, viaY: 0.6 });
+    const end = Object.freeze({ t: 2, v: 1 });
+    const automation: HfAutomation = {
+      version: 1,
+      lanes: [{ target: "rate", points: [first, second, end] }],
+    };
+
+    const edited = withPointAt(automation, "rate", 1.018, 2);
+    expect(edited.lanes[0]?.points).toEqual([first, { ...second, t: 1.018, v: 2 }, end]);
+    expect(automation.lanes[0]?.points[1]?.t).toBe(1.028);
+  });
+
   it("adds a point to an existing lane, keeping the others", () => {
     const next = withPointAt(carved(), "volume", 5, 0.3);
     const volume = next.lanes.find((l) => l.target === "volume");
@@ -137,5 +168,40 @@ describe("withoutLane", () => {
   it("empties the attribute when the last lane goes", () => {
     const one: HfAutomation = { version: 1, lanes: [{ target: "fx.n1.gain", points: [] }] };
     expect(automationAttrValue(withoutLane(one, "fx.n1.gain"))).toBe("");
+  });
+});
+
+describe("automation point capacity", () => {
+  const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+    t: i,
+    v: i % 2,
+  }));
+  const saved = (at: number, lane = points) => {
+    const next = withPointAt(
+      { version: 1, lanes: [{ target: "volume", points: lane }] },
+      "volume",
+      at,
+      0.25,
+    );
+    return parseAutomation(automationAttrValue(next)).lanes[0]!.points;
+  };
+
+  it("keeps the last authored point when an insertion would exceed the limit", () => {
+    const result = saved(0.5);
+    expect(result.at(-1)).toEqual(points.at(-1));
+    expect(result).toEqual(points);
+  });
+
+  it("still replaces an existing point at capacity", () => {
+    const result = saved(1);
+    expect(result).toEqual(points.map((p) => (p.t === 1 ? { ...p, v: 0.25 } : p)));
+  });
+
+  it("can use the last available slot without dropping the tail", () => {
+    const shorter = points.slice(0, -1);
+    const result = saved(0.5, shorter);
+    expect(result).toHaveLength(MAX_AUTOMATION_POINTS);
+    expect(result[1]).toEqual({ t: 0.5, v: 0.25 });
+    expect(result.at(-1)).toEqual(shorter.at(-1));
   });
 });

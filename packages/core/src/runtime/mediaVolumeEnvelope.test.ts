@@ -7,6 +7,11 @@ import {
   probeElementVolumeKeyframes,
   volumeMoversOf,
 } from "./mediaVolumeEnvelope";
+import {
+  CLIP_HIDDEN_ATTR,
+  hideTimedClipsUntilFirstPass,
+  revealTimedClipsAfterFirstPass,
+} from "./timedClipHide";
 
 describe("probeElementVolumeKeyframes", () => {
   it("treats trailing-garbage duration as unknown instead of truncating preview sampling", () => {
@@ -573,6 +578,51 @@ describe("probeAndCacheElementVolume", () => {
     expect(interpolateVolumeGain(envelope, 1)).toBeCloseTo(1, 5);
   });
 
+  it.each<[string, Record<string, string>, number, boolean?]>([
+    ["scene-local end", { start: "1", end: "4" }, 3],
+    ["preserved end", { start: "1", hfAuthoredEnd: "4" }, 3],
+    ["global end", { start: "3", end: "6", hfMediaStartBasis: "global" }, 3],
+    ["explicit duration", { start: "1", duration: "3", end: "3.5" }, 3],
+    ["negative local start", { start: "-1", end: "4" }, 5],
+    ["negative global start", { start: "-1", end: "6", hfMediaStartBasis: "global" }, 7],
+    ["loop without an authored stop", { start: "1" }, 3, true],
+  ])("keeps the last second of a nested fade with a %s", (_, timing, duration, loop = false) => {
+    const host = document.createElement("div");
+    host.dataset.compositionId = "scene";
+    host.dataset.start = "2";
+    const audio = document.createElement("audio");
+    Object.assign(audio.dataset, timing);
+    if (loop) {
+      audio.loop = true;
+      Object.defineProperty(audio, "duration", { value: 1 });
+    }
+    host.append(audio);
+    document.body.append(host);
+    let playhead = 1.5;
+    const timeline = {
+      totalTime(next?: number) {
+        if (next !== undefined) {
+          playhead = next;
+          audio.volume = Math.max(0, Math.min(1, 6 - next));
+        }
+        return playhead;
+      },
+    };
+    const cache = new WeakMap<HTMLMediaElement, { time: number; volume: number }[]>();
+    try {
+      probeAndCacheElementVolume(audio, timeline, loop ? 6 : 8, cache);
+      expect(playhead).toBe(1.5);
+      const envelope = cache.get(audio);
+      if (!envelope) throw new Error("Missing the final fade");
+      expect(interpolateVolumeGain(envelope, duration - 1)).toBeCloseTo(1, 5);
+      expect(interpolateVolumeGain(envelope, duration - 0.5)).toBeCloseTo(0.5, 5);
+      expect(interpolateVolumeGain(envelope, duration)).toBeCloseTo(0, 5);
+      expect(envelope.at(-1)?.time).toBeCloseTo(duration, 5);
+    } finally {
+      host.remove();
+    }
+  });
+
   it("keeps a fade that starts from an above-unity authored gain", () => {
     const audio = document.createElement("audio");
     audio.dataset.start = "0";
@@ -628,5 +678,95 @@ describe("probeAndCacheElementVolume", () => {
     expect(() => {
       audio.volume = 5;
     }).toThrow();
+  });
+
+  it("keeps a later scene's deferred autoAlpha layer visible after a setter-tween probe before first pass", () => {
+    try {
+      hideTimedClipsUntilFirstPass();
+      const audio = document.createElement("audio");
+      audio.dataset.start = "0";
+      audio.dataset.duration = "10";
+      const scene = document.createElement("div");
+      scene.dataset.start = "6";
+      scene.dataset.duration = "2";
+      const box = document.createElement("div");
+      scene.appendChild(box);
+      document.body.append(audio, scene);
+
+      let counterValue = 0;
+      const counter = {
+        get v() {
+          return counterValue;
+        },
+        set v(next: number) {
+          counterValue = next;
+        },
+      };
+      const tl = gsap.timeline({ paused: true });
+      tl.to(counter, { v: 100, duration: 10, ease: "none" }, 0);
+      tl.fromTo(
+        box,
+        { autoAlpha: 1 },
+        { autoAlpha: 0, duration: 0.2, immediateRender: false },
+        7.5,
+      );
+
+      probeAndCacheElementVolume(audio, tl, 10, new WeakMap());
+      revealTimedClipsAfterFirstPass();
+      tl.totalTime(6.5, true);
+
+      expect(getComputedStyle(box).visibility).toBe("visible");
+      expect(box.style.visibility).not.toBe("hidden");
+      expect(box.style.opacity).not.toBe("0");
+    } finally {
+      revealTimedClipsAfterFirstPass();
+      document.head.innerHTML = "";
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("keeps a later scene's deferred autoAlpha layer visible after a volume-ramp probe while the scene is clip-hidden", () => {
+    try {
+      hideTimedClipsUntilFirstPass();
+      revealTimedClipsAfterFirstPass();
+      const audio = document.createElement("audio");
+      audio.dataset.start = "0";
+      audio.dataset.duration = "10";
+      audio.dataset.volume = "1";
+      const scene = document.createElement("div");
+      scene.dataset.start = "6";
+      scene.dataset.duration = "2";
+      scene.setAttribute(CLIP_HIDDEN_ATTR, "");
+      scene.style.setProperty("visibility", "hidden", "important");
+      const box = document.createElement("div");
+      scene.appendChild(box);
+      document.body.append(audio, scene);
+
+      const tl = gsap.timeline({ paused: true });
+      tl.to(audio, { volume: 0.2, duration: 10, ease: "none" }, 0);
+      tl.fromTo(
+        box,
+        { autoAlpha: 1 },
+        { autoAlpha: 0, duration: 0.2, immediateRender: false },
+        7.5,
+      );
+
+      const cache = new WeakMap<HTMLMediaElement, { time: number; volume: number }[]>();
+      probeAndCacheElementVolume(audio, tl, 10, cache);
+      expect(cache.get(audio)).toBeDefined();
+      expect(scene.hasAttribute(CLIP_HIDDEN_ATTR)).toBe(true);
+
+      scene.removeAttribute(CLIP_HIDDEN_ATTR);
+      scene.style.removeProperty("visibility");
+      tl.totalTime(6.5, true);
+
+      expect(getComputedStyle(box).visibility).toBe("visible");
+      expect(box.style.visibility).not.toBe("hidden");
+      expect(box.style.opacity).not.toBe("0");
+    } finally {
+      revealTimedClipsAfterFirstPass();
+      document.head.innerHTML = "";
+      document.body.innerHTML = "";
+    }
   });
 });

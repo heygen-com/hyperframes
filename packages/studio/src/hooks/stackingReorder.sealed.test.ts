@@ -136,3 +136,35 @@ it("puts a sealed restack back when its save fails", async () => {
   expect(back.getAttribute("style")).toBe("position: static; z-index: 1;");
   watch.disconnect();
 });
+
+it("reads and restacks a scene's host in a sealed preview", async () => {
+  document.body.innerHTML = `<div data-composition-id="main"><div id="morning" data-composition-id="morning" data-composition-src="compositions/morning.html" data-composition-file="compositions/morning.html" style="position: absolute; z-index: 4"></div></div>`;
+  const scene: TimelineElement = {
+    ...clip("morning", 0, 0),
+    key: "index.html#morning",
+    kind: "composition",
+    compositionSrc: "compositions/morning.html",
+  };
+  const commit = vi.fn<TimelineZIndexReorderCommit>(async () => undefined);
+  const iframe = sealedPreviewFrame().iframe;
+  let sync!: ReturnType<typeof useTimelineStackingSync>;
+  function Harness() {
+    sync = useTimelineStackingSync({
+      expandedElementsRef: { current: [scene] },
+      previewIframeRef: { current: iframe },
+      onZIndexReorder: commit,
+    });
+    return null;
+  }
+  const root = mountReactHarness(createElement(Harness));
+  unmounts.push(() => root.unmount());
+
+  await expect(sync.readClipZIndex(scene)).resolves.toBe(4);
+  await act(() =>
+    sync.applyStackingPatches([{ key: "index.html#morning", zIndex: 5 }], "clip-lane-move:2"),
+  );
+  expect(commit).toHaveBeenCalledOnce();
+  expect(commit.mock.calls[0]![0]).toMatchObject([
+    { zIndex: 5, id: "morning", key: "index.html#morning", sourceFile: "index.html" },
+  ]);
+});

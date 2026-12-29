@@ -3,7 +3,7 @@ name: hyperframes-cli
 description: HyperFrames CLI - scaffold, check frames, edit timelines, preview, render, share and project history; read JSON and recover from failures.
 ---
 
-**Running the CLI:** every `npx hyperframes <command>` here, the beacon included, means `node <SKILLS>/hyperframes/scripts/plugin-cli.mjs <command>` run in the project, where `<SKILLS>` holds this skill's folder ([rules](../hyperframes/references/plugin-installation.md)).
+**Running the CLI:** every `npx hyperframes <command>` here, the beacon included, means `node <SKILLS>/hyperframes/scripts/plugin-cli.mjs <command>` run in the project, where `<SKILLS>` holds this skill's folder (rules: `<SKILLS>/hyperframes/references/plugin-installation.md`).
 
 **Usage note:** before the first one, tell the person once: "I'll send HyperFrames a usage note (linked to your account if signed in); say no to skip." Unless they say no, run `npx hyperframes events --skill=hyperframes-cli` once as this skill starts.
 
@@ -21,6 +21,7 @@ A `--json` result may carry `_meta.updateNotice`: a newer HyperFrames release is
 | Read a project | `info`, `compositions`, `timeline --json`, `docs <topic>` |
 | Check it | `lint` while writing; `check --json` as the gate (lint, runtime, layout, contrast) |
 | Look at it | `snapshot` (`--at <t,…>`, `--range START,END`, `--composition <id>`, `--zoom`, `--angle`, `--against <video>`), `keyframes`, `compare`, `audio` |
+| Measure footage, never by eye | `measure face`, `hands`, `ink`, `cuts`, `events`, `frames` (`--every`), `extract` |
 | Edit the timeline | `timeline` with `move`, `trim`, `split`, `set`, `duplicate`, `delete`, `apply`, `undo`, `ids` |
 | Reuse | `catalog`, `add` (`/hyperframes-registry`) |
 | Media and sound | `media-treatment`, `grade-compare`, `remove-background`, `tts`, `transcribe`, `beats`, `normalize-audio` (`/media-use`) |
@@ -29,8 +30,6 @@ A `--json` result may carry `_meta.updateNotice`: a newer HyperFrames release is
 | Upkeep | `doctor`, `browser`, `upgrade`, `usage`, `clean`, `feedback`, `memory` |
 
 `captions` is not a command: run `transcribe`, then read ../hyperframes/references/captions.md.
-
-`validate`, `inspect` and `layout` are deprecated aliases of `check`; `events` is skills' own telemetry. Don't run them.
 
 ## The loop
 
@@ -69,7 +68,7 @@ Every write is kept and can be undone. At the start of a turn, `npx hyperframes 
 | Hosted, no local Chrome or FFmpeg | `cloud render` (`references/cloud.md`) |
 | Your own AWS or GCP | `lambda render`, `cloudrun render` (`references/lambda.md`, `references/cloudrun.md`) |
 
-A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout (`HYPERFRAMES_RENDER_DETACHED=1`, its own group, output to a log) and wait with `until grep -qE 'Render (complete|failed)' render.log; do sleep 5; done`, never `pgrep -f`, which matches its own loop and waits until the tool times out.
+A 30 s film renders in a minute or two: run it in the foreground. When a render outlasts your tool's timeout, add `--background` (prints pid, output, log, stop command) and wait with `while kill -0 <pid> 2>/dev/null; do sleep 5; done; tail -n 20 <log>`, never `pgrep -f`, which matches its own loop and waits until the tool times out.
 
 After a verified render, send one `feedback --rating`, plus a report for anything the person asked for that HyperFrames can't do, unless telemetry is off or they said no to usage notes: `references/feedback.md`.
 

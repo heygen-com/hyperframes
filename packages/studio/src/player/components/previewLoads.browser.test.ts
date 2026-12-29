@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "../../../tests/chromeTestUtils";
+import {
+  closeTestChrome,
+  launchTestChromeWith,
+  openTestPage,
+} from "../../../tests/chromeTestUtils";
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import type { MountedPlayer } from "../../../tests/playerMount";
@@ -12,17 +16,18 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
 const ORIGIN = "http://studio.test";
 const TOKEN = "t".repeat(43);
-// The player's load check gives up after 30 s on Linux; the slow runtime file answers after that.
+// The player's load check gives up after 30 s on Linux; the test advances performance.now() past that.
 const LINUX_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
-const RUNTIME_LATE_MS = 32_000;
+const LOAD_LIMIT_ADVANCE_MS = 30_500;
 let browser: Browser;
 let bundle: string;
 let runtime: string;
 
 beforeAll(async () => {
-  browser = await launchTestChrome();
-  bundle = await buildStudioBundle([`export { mountPlayer } from "../tests/playerMount";`]);
+  [browser, bundle] = await launchTestChromeWith(() =>
+    buildStudioBundle([`export { mountPlayer } from "../tests/playerMount";`]),
+  );
   runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
 });
 
@@ -48,9 +53,9 @@ const film = (head: string, body = "") => `<!doctype html><html><head>${head}
       <div id="b" class="clip" data-start="1" data-duration="3" data-track-index="2" style="width:200px;height:200px;background:#00f"></div>
     </div>${body}</body></html>`;
 
-async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
-  const page: Page = await browser.newPage();
-  if (runtimeDelayMs) {
+async function openStudio(mode: string, html: string, holdRuntime = false) {
+  const page: Page = await openTestPage(browser);
+  if (holdRuntime) {
     const cdp = await page.createCDPSession();
     await cdp.send("Emulation.setUserAgentOverride", {
       userAgent: LINUX_UA,
@@ -62,6 +67,17 @@ async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
         model: "",
         mobile: false,
       },
+    });
+    await page.evaluateOnNewDocument(() => {
+      let offset = 0;
+      const realNow = performance.now.bind(performance);
+      Object.defineProperty(performance, "now", {
+        configurable: true,
+        value: () => realNow() + offset,
+      });
+      (window as unknown as { __advanceClock(ms: number): void }).__advanceClock = (ms: number) => {
+        offset += ms;
+      };
     });
   }
   const files: Record<string, { type: string; body: string }> = {
@@ -81,20 +97,36 @@ async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
     [`/api/projects/p/preview/~${TOKEN}`]: { type: "text/html", body: html },
     "/runtime.js": { type: "text/javascript", body: runtime },
   };
+  let markRuntimeRequested!: () => void;
+  const runtimeRequested = new Promise<void>((resolve) => {
+    markRuntimeRequested = resolve;
+  });
+  let releaseRuntime!: () => void;
+  const runtimeReleased = new Promise<void>((resolve) => {
+    releaseRuntime = resolve;
+  });
   await page.setRequestInterception(true);
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     const file = files[path];
     if (!file) return void request.respond({ status: 404, body: "" });
-    const answer = () =>
-      request.respond({
-        status: 200,
-        contentType: file.type,
-        headers: { "Access-Control-Allow-Origin": "*" },
-        body: file.body,
-      });
-    if (path === "/runtime.js" && runtimeDelayMs) setTimeout(answer, runtimeDelayMs);
-    else void answer();
+    const answer = () => {
+      if (page.isClosed()) return;
+      void request
+        .respond({
+          status: 200,
+          contentType: file.type,
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: file.body,
+        })
+        .catch(() => {});
+    };
+    if (path === "/runtime.js" && holdRuntime) {
+      markRuntimeRequested();
+      void runtimeReleased.then(answer);
+    } else {
+      answer();
+    }
   });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(bundle);
@@ -104,7 +136,7 @@ async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
     };
     w.mounted = w.hfStudio.mountPlayer(document.getElementById("app")!, "p", sealed);
   }, mode === "sealed");
-  return { page };
+  return { page, runtimeRequested, releaseRuntime };
 }
 
 async function filmFrame(page: Page): Promise<Frame> {
@@ -121,7 +153,7 @@ const state = (page: Page) =>
     return { sealed: m.sealed(), errors: m.errors, errorShown: m.errorShown() };
   });
 
-it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) => {
+it.concurrent.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) => {
   const { page } = await openStudio(mode, film(RUNTIME_TAG));
   await shown(page);
   expect(await state(page)).toEqual({ sealed: mode === "sealed", errors: [], errorShown: false });
@@ -138,18 +170,31 @@ it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) 
   await page.close();
 });
 
-it.each(MODES)(
+it.concurrent.each(MODES)(
   "a %s preview whose runtime answers after the player's load check still comes up",
   async (mode) => {
-    const { page } = await openStudio(mode, film("", RUNTIME_AT_LOAD), RUNTIME_LATE_MS);
-    await page.waitForFunction(() => (window as unknown as Host).mounted.errors.length > 0, {
-      timeout: 60_000,
-    });
-    await shown(page);
-    const after = await state(page);
-    expect(after.sealed).toBe(mode === "sealed");
-    expect(after.errors).toEqual([expect.stringContaining("not found after 30s")]);
-    expect(after.errorShown).toBe(false);
-    await page.close();
+    const { page, runtimeRequested, releaseRuntime } = await openStudio(
+      mode,
+      film("", RUNTIME_AT_LOAD),
+      true,
+    );
+    try {
+      await runtimeRequested;
+      await page.evaluate((ms) => {
+        (window as unknown as { __advanceClock(delta: number): void }).__advanceClock(ms);
+      }, LOAD_LIMIT_ADVANCE_MS);
+      await page.waitForFunction(() => (window as unknown as Host).mounted.errors.length > 0, {
+        timeout: 15_000,
+      });
+      releaseRuntime();
+      await shown(page);
+      const after = await state(page);
+      expect(after.sealed).toBe(mode === "sealed");
+      expect(after.errors).toEqual([expect.stringContaining("not found after 30s")]);
+      expect(after.errorShown).toBe(false);
+    } finally {
+      releaseRuntime();
+      await page.close();
+    }
   },
 );

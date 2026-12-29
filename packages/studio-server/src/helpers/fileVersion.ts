@@ -12,7 +12,12 @@ interface StoredReceipt extends FileWriteReceipt {
   recordedAt: number;
 }
 
-type OverwriteListener = (absPath: string, version: string, overwrote: string | Uint8Array) => void;
+type OverwriteListener = (
+  absPath: string,
+  version: string,
+  overwrote: string | Uint8Array,
+  sentToken: boolean,
+) => void;
 
 const RECEIPT_TTL_MS = 10_000;
 const receipts = new Map<string, StoredReceipt[]>();
@@ -35,21 +40,27 @@ export function hashOfVersion(version: string): string | undefined {
   return /^"sha256:([0-9a-f]{64})"$/.exec(version)?.[1];
 }
 
-/** A validator from a file's inode, change time and size, or null while the change is under three
- * seconds old. Change time, not mtime: copy tools (`cp -p`, rsync, robocopy) set mtime back but not
- * ctime, which Node reads from NTFS ChangeTime on Windows. A same-size rewrite within one tick keeps
- * both, so only a settled file is tagged. */
+/** A file's inode, change time and size. Change time, not mtime: copy tools (`cp -p`, rsync,
+ * robocopy) set mtime back but not ctime, which Node reads from NTFS ChangeTime on Windows. */
+export function fileStatStamp(stat: { ino: number; ctimeMs: number; size: number }): string {
+  return [stat.ino, stat.ctimeMs, stat.size].map((n) => n.toString(36)).join("-");
+}
+
+/** A validator from {@link fileStatStamp}, or null while the change is under three seconds old: a
+ * same-size rewrite within one tick keeps both, so only a settled file may be revalidated. */
 export function settledFileTag(
   stat: { ino: number; ctimeMs: number; size: number },
   now = Date.now(),
 ): string | null {
   if (now - stat.ctimeMs < 3000) return null;
-  return [stat.ino, stat.ctimeMs, stat.size].map((n) => n.toString(36)).join("-");
+  return fileStatStamp(stat);
 }
+
+const NO_TOKEN_SENT = "no-token-sent:";
 
 export function createWriteToken(requestToken?: string): string {
   const token = requestToken?.trim();
-  return token && token.length <= 200 ? token : randomUUID();
+  return token && token.length <= 200 ? token : `${NO_TOKEN_SENT}${randomUUID()}`;
 }
 
 /** Hears the bytes each API write replaced, so a project history can keep a save it never saw. */
@@ -72,7 +83,8 @@ export function recordFileWriteReceipt(
   const receipt = { path, version, writeToken };
   const absPath = realFilePath(filePath);
   if (overwrote !== undefined)
-    for (const listener of overwriteListeners) listener(absPath, receipt.version, overwrote);
+    for (const listener of overwriteListeners)
+      listener(absPath, version, overwrote, !writeToken.startsWith(NO_TOKEN_SENT));
   const now = Date.now();
   for (const [path, list] of receipts) {
     const live = list.filter((entry) => now - entry.recordedAt < RECEIPT_TTL_MS);

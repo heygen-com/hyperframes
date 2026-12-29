@@ -7,6 +7,7 @@ import type {
 import type { HyperframePickerApi } from "../inline-scripts/pickerApi";
 import type { PlayerAPI } from "../core.types";
 import type { ClipTree } from "./clipTree";
+import type { RuntimeGifFinding } from "./runtimeGif";
 import type { SvgSelectorAliases } from "../compiler/svgSelectorAliases";
 
 type ThreeClockLike = {
@@ -99,12 +100,16 @@ declare global {
      * freshly-injected `__render_frame__` images. See `forceDispatchSeekEvent`.
      */
     __hfReseekGpu?: (time: number) => void;
+    /** Capture-only timeline measurement, before playback adjusts the media volume. */
+    __hfSeekAudioProbe?: (seconds: number) => void;
     /**
      * Await GPU work registered synchronously by `hf-seek` listeners through
-     * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds.
+     * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds, `offScreenCopies: false`
+     * only those of clips not shown now, which may never load, and `"due"` those not due soon either.
      */
     __hfWaitForSeekCompletion?: (options?: {
       videoFrames?: boolean;
+      offScreenCopies?: boolean | "due";
       timeoutMs?: number;
     }) => Promise<void>;
     /**
@@ -113,6 +118,7 @@ declare global {
      * restoration, and arbitrary composition nesting cannot drift.
      */
     __hfResolveMediaStartSeconds?: (element: Element) => number;
+    __hfRuntimeGifs?: () => Promise<RuntimeGifFinding[]>;
     __HF_PICKER_API?: HyperframePickerApi;
     gsap?: {
       timeline: (params?: { paused?: boolean }) => RuntimeTimelineLike;

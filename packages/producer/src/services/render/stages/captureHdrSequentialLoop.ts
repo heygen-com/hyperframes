@@ -47,7 +47,7 @@ import {
   seekInjectAndQueryStacking,
   writeLayeredFrame,
 } from "./captureHdrFrameShared.js";
-import { reportFrameProgress } from "../shared.js";
+import { reportFrameProgress, streamingCaptureProgress } from "../shared.js";
 import { windowStartFrame } from "../frameWindow.js";
 
 export interface SequentialLoopInput {
@@ -57,7 +57,6 @@ export interface SequentialLoopInput {
   height: number;
   totalFrames: number;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   hdrCompositeCtx: HdrCompositeContext;
   hdrPerf: HdrPerfCollector | undefined;
   hdrEncoder: StreamingEncoder;
@@ -65,8 +64,6 @@ export interface SequentialLoopInput {
   domSession: CaptureSession;
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
-  compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   hdrVideoEndTimes: Map<string, number>;
   cleanedUpVideos: Set<string>;
   hdrVideoFrameSources: Map<string, import("../../hdrCompositor.js").HdrVideoFrameSource>;
@@ -84,7 +81,6 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     height,
     totalFrames,
     nativeHdrIds,
-    nativeHdrImageIds,
     hdrCompositeCtx,
     hdrPerf,
     hdrEncoder,
@@ -92,8 +88,6 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     domSession,
     transitionRanges,
     sceneElements,
-    compositeTransfer,
-    hdrTargetTransfer,
     hdrVideoEndTimes,
     cleanedUpVideos,
     hdrVideoFrameSources,
@@ -125,6 +119,7 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     const time = (frame * job.config.fps.den) / job.config.fps.num;
     if (hdrPerf) hdrPerf.frames += 1;
 
+    const activeTransition = transitionAtFrame(transitionRanges, frame);
     const stackingInfo = await seekInjectAndQueryStacking(
       domSession.page,
       time,
@@ -134,8 +129,8 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       "frameSeekMs",
       "frameInjectMs",
       "stackingQueryMs",
+      activeTransition,
     );
-    const activeTransition = transitionAtFrame(transitionRanges, frame);
 
     if (i % 30 === 0 && (log.isLevelEnabled?.("debug") ?? true)) {
       const hdrEl = stackingInfo.find((e) => e.isHdr);
@@ -156,35 +151,18 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
           ? 1
           : (frame - activeTransition.startFrame) /
             (activeTransition.endFrame - activeTransition.startFrame);
-      const sceneAIds = new Set(sceneElements[activeTransition.fromScene] ?? []);
-      const sceneBIds = new Set(sceneElements[activeTransition.toScene] ?? []);
       timeHdrPhase(hdrPerf, "canvasClearMs", () => {
         clearLayeredScenes(transitionBuffers);
       });
 
-      for (const [sceneBuf, sceneAlpha, sceneIds] of layeredScenes(
-        transitionBuffers,
-        sceneAIds,
-        sceneBIds,
-      )) {
+      for (const scene of layeredScenes(transitionBuffers, activeTransition, sceneElements)) {
         assertNotAborted();
         await captureSceneIntoBuffer({
+          ...scene,
           session: domSession,
-          sceneBuf,
-          sceneAlpha,
-          sceneIds,
           stackingInfo,
           time,
-          width,
-          height,
-          nativeHdrIds,
-          nativeHdrImageIds,
-          beforeCaptureHook,
           hdrCompositeCtx,
-          compositeTransfer,
-          hdrTargetTransfer,
-          hdrPerf,
-          log,
           frameIdx: frame,
         });
       }
@@ -255,7 +233,7 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     reportFrameProgress(
       job,
       `Layered composite frame ${i + 1}/${job.totalFrames}`,
-      Math.round(25 + ((i + 1) / totalFrames) * 55),
+      streamingCaptureProgress(i + 1, totalFrames),
       onProgress,
       i + 1,
       totalFrames,

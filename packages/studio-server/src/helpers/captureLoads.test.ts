@@ -142,7 +142,10 @@ describe("grantCaptureLoads", () => {
       responseCode: 202,
       responseHeaders: expect.arrayContaining([
         { name: "Access-Control-Allow-Origin", value: "null" },
-        { name: "Access-Control-Expose-Headers", value: expect.stringContaining("Retry-After") },
+        {
+          name: "Access-Control-Expose-Headers",
+          value: expect.stringMatching(/Retry-After.*X-HF-Copy-Error/),
+        },
       ]),
     });
   });

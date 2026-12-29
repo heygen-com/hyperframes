@@ -52,7 +52,7 @@ export function framesInPage(root: string): Framed[] {
     for (let at: Element | null = el; at && at !== top; at = at.parentElement) chain.unshift(at);
     const placed = chain.map(
       (at) =>
-        `${at.localName}:nth-child(${Array.prototype.indexOf.call(at.parentElement?.children ?? [], at) + 1})`,
+        `${CSS.escape(at.localName)}:nth-child(${Array.prototype.indexOf.call(at.parentElement?.children ?? [], at) + 1})`,
     );
     return (top === effect ? placed : [`#${CSS.escape(top.id)}`, ...placed]).join(" > ");
   };

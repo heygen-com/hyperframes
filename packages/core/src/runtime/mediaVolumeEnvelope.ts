@@ -1,9 +1,9 @@
 import { setRuntimeVolume } from "./runtimeVolume";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import { clampAudioGain, withUnclampedVolume } from "../audioGain.js";
-import { parseStrictFiniteTimingNumber } from "./playbackRate";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { isMediaElement } from "./domRealm";
+import { showHiddenClips } from "./timedClipHide";
 
 /**
  * Shared volume-automation utilities used by both the renderer (offline PCM
@@ -115,24 +115,16 @@ function resolveVolumeProbeWindow(
   el: HTMLAudioElement | HTMLVideoElement,
   compositionDuration: number,
 ): ProbeWindow {
-  // Probe samples are stamped with ROOT-timeline seek times, and
-  // `normaliseEnvelope` rebases them by this start — so it has to be the same
-  // absolute start the transport plays the clip at. Reading `data-start`
-  // directly gave a composition-local value, which put a nested clip's whole
-  // envelope at the wrong origin.
-  const start = createRuntimeStartTimeResolver({
+  // Samples use root time. A nested clip's authored end can be scene-local.
+  const timing = createRuntimeStartTimeResolver({
     timelineRegistry: (window as Window & { __timelines?: Record<string, RuntimeTimelineLike> })
       .__timelines,
     includeAuthoredTimingAttrs: true,
-  }).resolveMediaStartForElement(el);
-  const endAttr = parseStrictFiniteTimingNumber(el.dataset.end) ?? undefined;
-  const durAttr = parseStrictFiniteTimingNumber(el.dataset.duration) ?? undefined;
-  let end = compositionDuration;
-  if (durAttr !== undefined && durAttr > 0) {
-    end = start + durAttr;
-  } else if (endAttr !== undefined && endAttr > start) {
-    end = endAttr;
-  }
+    documentRef: el.ownerDocument,
+  });
+  const start = timing.resolveMediaStartForElement(el);
+  const duration = timing.resolveAuthoredDuration(el);
+  const end = duration == null ? compositionDuration : start + duration;
   const staticAttr = parseVolumeNumber(el.dataset.volume) ?? 1;
   return { start, end, staticVolume: clampAudioGain(staticAttr) };
 }
@@ -352,6 +344,15 @@ const playheadOf = (timeline: RuntimeTimelineRef): number =>
       ? Number(timeline.seek())
       : 0;
 
+function withHiddenClipsShown<T>(run: () => T): T {
+  const restoreHiddenClips = showHiddenClips();
+  try {
+    return run();
+  } finally {
+    restoreHiddenClips();
+  }
+}
+
 /**
  * Adds every media element a setter tween writes the volume of to `into`, from one ordered pass of
  * whole-timeline seeks. False when the tweens' timing can't be read.
@@ -367,9 +368,14 @@ function addSetterWriters(
   const playhead = playheadOf(timeline);
   const unwatch = watchVolumeWrites(media, (el) => into.add(el));
   try {
-    for (const t of times) seekTimeline(timeline, t);
+    withHiddenClipsShown(() => {
+      try {
+        for (const t of times) seekTimeline(timeline, t);
+      } finally {
+        if (Number.isFinite(playhead)) seekTimeline(timeline, playhead);
+      }
+    });
   } finally {
-    if (Number.isFinite(playhead)) seekTimeline(timeline, playhead);
     unwatch();
   }
   return true;
@@ -448,8 +454,13 @@ export function probeAndCacheElementVolume(
   // user scrub in the preview).
   const originalTime = playheadOf(timeline);
   const probeWindow = resolveVolumeProbeWindow(mediaEl, compositionDuration);
-  const keyframes = probeKeyframesInWindow(mediaEl, seekFn, compositionDuration, 60, probeWindow);
-  if (Number.isFinite(originalTime)) seekFn(originalTime);
+  const keyframes = withHiddenClipsShown(() => {
+    try {
+      return probeKeyframesInWindow(mediaEl, seekFn, compositionDuration, 60, probeWindow);
+    } finally {
+      if (Number.isFinite(originalTime)) seekFn(originalTime);
+    }
+  });
   if (keyframes) {
     const envelope = normaliseEnvelope(keyframes, probeWindow.start, probeWindow.staticVolume);
     if (envelope.length > 0) cache.set(mediaEl, envelope);

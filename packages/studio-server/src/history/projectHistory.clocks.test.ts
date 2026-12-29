@@ -8,14 +8,24 @@ import type { HistoryWho } from "./historyLog";
 
 // FAT keeps file times in 2 s steps: while `held` is set, every listed file reads that one time.
 const fat = vi.hoisted(() => ({ held: null as number | null }));
+// While `held` is set, a sweep that has read the folder waits for `release`, and the queue behind it too.
+const listing = vi.hoisted(() => ({
+  held: undefined as Promise<void> | undefined,
+  listed: () => {},
+  release: () => {},
+}));
 vi.mock("../helpers/projectSignature", async (importOriginal) => {
   const real = await importOriginal<typeof import("../helpers/projectSignature")>();
   return {
     ...real,
-    listProjectFilesAsync: async (dir: string) =>
-      (await real.listProjectFilesAsync(dir)).map((file) =>
+    listProjectFilesAsync: async (dir: string) => {
+      const files = await real.listProjectFilesAsync(dir);
+      listing.listed();
+      await listing.held;
+      return files.map((file) =>
         fat.held === null ? file : { ...file, mtimeMs: fat.held, ctimeMs: fat.held },
-      ),
+      );
+    },
   };
 });
 
@@ -25,6 +35,8 @@ const MINUTE = 60_000;
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   fat.held = null;
+  listing.release();
+  listing.held = undefined;
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
@@ -90,6 +102,46 @@ describe.each([
     expect((await window.close())?.id).toBe(window.id);
   });
 
+  // fails without the fix: the edit was filed as the turn's, so undoing the turn undid the person's edit.
+  it.each([
+    ["its timer fires late", false],
+    ["its timer is on time but the history is busy", true],
+  ])("keeps a person's edit out of an idle turn when %s", async (_when, busy) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanup.push(() => vi.useRealTimers());
+    let at = now();
+    const { history, write, read } = await project(
+      { "index.html": "a", "notes.html": "n" },
+      { now: () => at },
+    );
+    at += 3000; // Past the 2 s in which every sweep reads a file again.
+    await history.beginWindow(agent, "Never closed", { idleMs: 40 });
+    write("index.html", "b");
+    await history.claim(you, "scan", []);
+    if (busy) {
+      const listed = new Promise<void>((resolve) => (listing.listed = resolve));
+      listing.held = new Promise((resolve) => (listing.release = resolve));
+      void history.claim(you, "scan", []);
+      await listed;
+      at += 40;
+      vi.advanceTimersByTime(40);
+    }
+    at += MINUTE;
+    write("notes.html", "mine");
+    vi.advanceTimersByTime(40);
+    listing.release();
+    await history.flush();
+    expect(
+      history.list().map((entry) => [entry.who.kind, entry.files.map((file) => file.path)]),
+    ).toEqual([
+      ["agent", ["index.html"]],
+      ["outside", ["notes.html"]],
+    ]);
+    const turn = history.list().find((entry) => entry.who.kind === "agent")!;
+    expect(await history.undo(turn.id, { who: you })).toMatchObject({ ok: true });
+    expect([read("index.html"), read("notes.html")]).toEqual(["a", "mine"]);
+  });
+
   it("files what changed while closed to an earlier turn by file times alone", async () => {
     const { history, write, projectDir, historyRoot } = await project(
       { "a.html": "a1", "b.html": "b1" },
@@ -140,5 +192,51 @@ describe.each([
     write("a.html", "cc");
     const entry = await window.close();
     expect(history.peek(entry!.id)?.["a.html"]).toBe(hashOfVersion(fileContentVersion("cc")));
+  });
+});
+
+describe("a turn reopened from a file in the project", () => {
+  // fails without the fix: the reopened window kept the file's future times, so its entry, and every later one, was
+  // dated ahead of now; and a window of any author was reopened.
+  it("dates nothing ahead of now when the turn's times are", async () => {
+    let at = Date.now();
+    const now = () => at;
+    const { history, projectDir, historyRoot, write } = await project(
+      { "a.html": "a1", "b.html": "b1" },
+      { now },
+    );
+    await history.close();
+    write("a.html", "a2");
+    const ahead = at + 365 * 24 * 60 * MINUTE;
+    const closedWindow = {
+      ...{ id: "turn-1", who: agent, label: "Turn", startedAt: ahead, lastWriteAt: ahead },
+      idleMs: MINUTE,
+    };
+    const reopened = await openProjectHistory({ projectDir, historyRoot, now, closedWindow });
+    cleanup.push(() => reopened.close());
+    at += 2 * MINUTE;
+    write("b.html", "b2");
+    await reopened.checkpoint();
+    const entries = reopened.list();
+    expect(entries.map((entry) => [entry.who.kind, entry.files[0]?.path])).toEqual([
+      ["agent", "a.html"],
+      ["outside", "b.html"],
+    ]);
+    expect(entries.map((entry) => entry.endedAt <= at)).toEqual([true, true]);
+  });
+
+  it("is only ever an agent's turn", async () => {
+    const { history, projectDir, historyRoot } = await project({ "b.html": "b1" }, {});
+    await history.close();
+    const closedWindow = {
+      ...{ id: "turn-1", who: you, label: "Turn", startedAt: 1, lastWriteAt: Date.now() },
+      idleMs: MINUTE,
+    };
+    rmSync(join(projectDir, "b.html"));
+    const reopened = await openProjectHistory({ projectDir, historyRoot, closedWindow });
+    cleanup.push(() => reopened.close());
+    expect(reopened.list().map((entry) => [entry.who.kind, entry.files[0]?.path])).toEqual([
+      ["outside", "b.html"],
+    ]);
   });
 });

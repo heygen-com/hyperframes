@@ -6,17 +6,24 @@
  * Framework-agnostic — the caller decides what scripts to inject.
  */
 
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { readFileSync, openSync, fstatSync, closeSync, statSync, constants } from "node:fs";
 import { join, extname } from "node:path";
 import { hostname as machineName, networkInterfaces } from "node:os";
+import { terminalText } from "@hyperframes/core";
 import { injectScriptsIntoHtml } from "@hyperframes/core/compiler";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
-import { answerOwnLoopbackHostOnly } from "../utils/loopbackOnly.js";
+import {
+  answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
+  refuseSignInReturns,
+} from "../utils/loopbackOnly.js";
+import { boundedPageText } from "./pageTextBounds.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -160,6 +167,11 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const bodyScripts = options.bodyScripts ?? [];
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
+  const warnRefused = (line: string) =>
+    console.warn(`[FileServer] ${terminalText(boundedPageText(line))}`);
+  refuseSignInReturns(app, warnRefused);
+  answerPageLoadsFromOwnOriginOnly(app, warnRefused);
   let listeningPort = -1;
   const boundToLoopbackOnly = ["127.0.0.1", "localhost", "::1"].includes(hostname);
   if (boundToLoopbackOnly) answerOwnLoopbackHostOnly(app, () => listeningPort);

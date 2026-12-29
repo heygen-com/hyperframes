@@ -83,6 +83,8 @@ export type RuntimeStateMessage = {
 
 export type RuntimeTimelineClipIdentity = {
   id: string | null;
+  domId?: string | null;
+  hfId?: string | null;
   label: string;
   start: number;
   duration: number;
@@ -368,6 +370,8 @@ export type PreviewSizeBuckets = {
 
 export type PreviewStuckCause = "copy" | "buffering" | "seeking" | "no_src" | "other";
 
+export type PreviewUnheardCause = "suspended" | "interrupted" | "closed" | "stalled" | "unrouted";
+
 /** What went wrong in the preview while it played, counted since the page loaded. Numbers only. */
 export type PreviewTrouble = {
   blankMs: number;
@@ -386,6 +390,8 @@ export type PreviewTrouble = {
   copiesAbandoned: PreviewSizeBuckets;
   /** A lighter copy that was ready only after the playhead passed its clip. */
   copiesLate: PreviewSizeBuckets;
+  unheardOn?: Record<PreviewUnheardCause, number>;
+  audioRate?: number;
 };
 
 export type RuntimePreviewTroubleMessage = {
@@ -423,6 +429,7 @@ export type PreviewTiming = {
     longFrames: number;
     holds: number;
     heldS: number;
+    worstScene?: { startS: number; holds: number; heldS: number; longFrames: number } | null;
   };
   shape: PreviewShape | null;
   machine: { cores: number | null; memoryGb: number | null };
@@ -560,6 +567,7 @@ export type RuntimeDeterministicAdapter = {
   seek: (ctx: {
     time: number;
     suppressEvents?: boolean;
+    deferSeekEvent?: boolean;
     pageAnimations?: () => Animation[];
   }) => void;
   pause: (ctx?: { pageAnimations?: () => Animation[] }) => void;

@@ -25,7 +25,6 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -33,18 +32,19 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type CaptureOptions,
   extractVideoFramesRange,
+  getEncoderPreset,
   resolveConfig,
   VideoSourceExtractionError,
 } from "@hyperframes/engine";
+import { serveFileByRange } from "../../__test_utils__/serveFileByRange.js";
 import { HOST_CHROME_FAILURE_PATTERNS } from "./__test_utils__/hostChromeFailures.js";
 import { defaultLogger } from "../../logger.js";
 import { RenderQualityError } from "../renderOrchestrator.js";
@@ -81,30 +81,6 @@ const FIXTURE_HTML = `<!doctype html>
   </div>
 </body>
 </html>`;
-
-/** Serves one file with Range support and counts the bytes it sent. */
-async function serveFileByRange(path: string) {
-  const size = statSync(path).size;
-  const served = { bytes: 0, requests: 0 };
-  const server = createServer((req, res) => {
-    served.requests++;
-    const match = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
-    const start = match ? Number(match[1]) : 0;
-    const end = match?.[2] ? Number(match[2]) : size - 1;
-    res.writeHead(match ? 206 : 200, {
-      "Accept-Ranges": "bytes",
-      "Content-Length": end - start + 1,
-      ...(match ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
-    });
-    const body = createReadStream(path, { start, end, highWaterMark: 16 * 1024 });
-    body.on("data", (chunk) => (served.bytes += chunk.length));
-    body.pipe(res);
-    res.on("close", () => body.destroy());
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/video.mp4`;
-  return { url, size, served, close: () => server.close() };
-}
 
 let runRoot: string;
 let projectDir: string;
@@ -380,6 +356,46 @@ describe("renderChunk()", () => {
     },
     TIMEOUT_MS,
   );
+});
+
+describe("renderChunk() — its log lines", () => {
+  // fails without the fix: chunk lines went to the default logger and named no chunk.
+  it("go to the caller's logger, each naming its chunk", async () => {
+    if (!hasChrome) {
+      console.warn("[renderChunk.test] skipping log test — chrome-headless-shell not available");
+      return;
+    }
+    const projectDir = join(runRoot, "project-logs");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "plan-logs");
+    await planV2(
+      projectDir,
+      { fps: 30, width: 160, height: 120, format: "png-sequence", chunkSize: 3 },
+      planDir,
+    );
+    const chunkDir = join(runRoot, "chunk1-logs");
+    materializePlanV2Target(planDir, { role: "chunk", chunkIndex: 1 }, chunkDir);
+    const lines: [string, Record<string, unknown> | undefined][] = [];
+    const record = (message: string, meta?: Record<string, unknown>) =>
+      void lines.push([message, meta]);
+    const logger = { error: record, warn: record, info: record, debug: record };
+    try {
+      await renderChunk(chunkDir, 1, join(runRoot, "chunk1-logs-out"), { logger });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] skipping log test — host Chrome stack can't render:",
+        message.slice(0, 240),
+      );
+      return;
+    }
+    expect(lines.map(([message]) => message)).toContain("[renderChunk] capture sizing");
+    expect(lines.filter(([, meta]) => meta?.chunkIndex !== 1).map(([message]) => message)).toEqual(
+      [],
+    );
+  }, 120_000);
 });
 
 describe("renderChunk() — variables threading", () => {
@@ -729,6 +745,47 @@ describe("renderChunk() — script failure", () => {
   }, 60_000);
 });
 
+describe("renderChunk() — a page whose main thread stops answering", () => {
+  it("fails the chunk in seconds, naming the blocked page, instead of waiting for the protocol timeout", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping blocked-page test — chrome-headless-shell not available",
+      );
+      return;
+    }
+    const blockedDir = join(runRoot, "project-blocked-page");
+    mkdirSync(blockedDir, { recursive: true });
+    writeFileSync(
+      join(blockedDir, "index.html"),
+      FIXTURE_HTML.replace("</body>", "<script>for (;;) {}</script>\n</body>"),
+      "utf-8",
+    );
+    const blockedPlanDir = join(runRoot, "plan-blocked-page");
+    mkdirSync(blockedPlanDir, { recursive: true });
+    const before = process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = "5000";
+    try {
+      await plan(
+        blockedDir,
+        { fps: 30, width: 160, height: 120, format: "png-sequence" },
+        blockedPlanDir,
+      );
+      const started = Date.now();
+      const error = await renderChunk(blockedPlanDir, 0, join(runRoot, "chunk-blocked-page")).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect((error as Error | null)?.message).toContain(
+        "The composition's script kept the page busy for 5000ms",
+      );
+      expect(Date.now() - started).toBeLessThan(60_000);
+    } finally {
+      if (before === undefined) delete process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+      else process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = before;
+    }
+  }, 120_000);
+});
+
 describe("renderChunk() — a video the chunk does not show", () => {
   it("renders the same without the video's file, with no media warning", async () => {
     if (!hasChrome) {
@@ -787,6 +844,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
 
     const warnings: unknown[] = [];
     const skipped: (readonly string[] | undefined)[] = [];
+    const hinted: (readonly string[] | undefined)[] = [];
     const originalWarn = defaultLogger.warn;
     const originalCreate = distributedCaptureSessionDependencies.createCaptureSession;
     defaultLogger.warn = (message, meta) => {
@@ -795,6 +853,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
     };
     distributedCaptureSessionDependencies.createCaptureSession = ((...args) => {
       skipped.push(args[2].skipReadinessVideoIds);
+      hinted.push(args[2].videoMetadataHints?.map((hint) => hint.id));
       return originalCreate(...args);
     }) as typeof originalCreate;
     let a, b;
@@ -815,8 +874,13 @@ describe("renderChunk() — a video the chunk does not show", () => {
     }
 
     expect(JSON.stringify(warnings)).not.toContain("media_load_failed");
-    // Only the unshown video is skipped; the shown one keeps today's readiness wait.
-    expect(new Set(skipped.map(String))).toEqual(new Set(["short"]));
+    // Both are drawn from extracted frames, so neither loads its media; the shown one is sized from the plan.
+    expect(new Set(skipped.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
+    expect(new Set(hinted.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
     expect(a.sha256).toBe(b.sha256);
 
     // The shown video read by URL instead of from the plan renders the same chunk.
@@ -833,6 +897,78 @@ describe("renderChunk() — a video the chunk does not show", () => {
     } finally {
       server.close();
     }
+  }, 120_000);
+});
+
+describe("renderChunk() — project media linked into the plan", () => {
+  // Guards the user's files: the plan and the chunk share their bytes, so one write in place would change the project.
+  it("leaves every project file's bytes as they were after a full plan and chunk render", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping linked-media test — chrome-headless-shell not available on this host",
+      );
+      return;
+    }
+    const mediaDir = join(runRoot, "project-linked-media");
+    mkdirSync(mediaDir, { recursive: true });
+    const ffmpeg = (...args: string[]) => {
+      const run = spawnSync("ffmpeg", ["-nostdin", "-v", "error", "-y", "-f", "lavfi", ...args]);
+      if (run.status !== 0) throw new Error(run.stderr.toString());
+    };
+    const video = join(mediaDir, "clip.mp4");
+    ffmpeg("-i", "testsrc2=s=64x36:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", video);
+    ffmpeg("-i", "color=red:s=16x16", "-frames:v", "1", join(mediaDir, "still.png"));
+    ffmpeg("-i", "anullsrc=r=44100:cl=mono", "-t", "2", join(mediaDir, "voice.wav"));
+    writeFileSync(
+      join(mediaDir, "index.html"),
+      FIXTURE_HTML.replace('data-duration="0.16667"', 'data-duration="1.5"').replace(
+        "</div>",
+        '<video id="clip" src="clip.mp4" muted data-start="0" data-duration="1.5" style="width:64px"></video>' +
+          '<img src="still.png"><audio id="voice" src="voice.wav" data-start="0" data-duration="1.5"></audio></div>',
+      ),
+      "utf-8",
+    );
+    const media = ["clip.mp4", "still.png", "voice.wav"];
+    const hashes = () =>
+      [...media, "index.html"].map((name) =>
+        createHash("sha256")
+          .update(readFileSync(join(mediaDir, name)))
+          .digest("hex"),
+      );
+    const before = hashes();
+
+    const v2Dir = join(runRoot, "plan-linked-media");
+    await planV2(mediaDir, { fps: 30, width: 160, height: 120, format: "png-sequence" }, v2Dir);
+    const chunkDir = join(runRoot, "chunk-linked-media");
+    materializePlanV2Target(v2Dir, { role: "chunk", chunkIndex: 0 }, chunkDir);
+    for (const name of media) {
+      expect(statSync(join(chunkDir, "compiled", name)).ino).toBe(
+        statSync(join(mediaDir, name)).ino,
+      );
+    }
+    try {
+      await renderChunk(chunkDir, 0, join(runRoot, "chunk-linked-media-out"));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] linked-media test — host Chrome stack can't render. Diagnostic:",
+        message.slice(0, 240),
+      );
+    }
+
+    expect(hashes()).toEqual(before);
+
+    // Guards against a mixed video. fails without the check: the chunk succeeded. The same bytes are written back, so
+    // nothing but the check can notice. The plan is validated before the first await, so this lands mid-render.
+    const rendering = renderChunk(chunkDir, 0, join(runRoot, "chunk-linked-media-edited"));
+    writeFileSync(video, readFileSync(video));
+    utimesSync(video, new Date(), new Date(Date.now() + 5000));
+    // Not `expect().rejects`: Bun polls inside it, which makes this render 50 times slower.
+    expect(await rendering.catch((error: unknown) => error)).toMatchObject({
+      code: "SOURCE_FILE_CHANGED",
+      message: "source file changed during the render: clip.mp4",
+    });
   }, 120_000);
 });
 
@@ -1264,19 +1400,30 @@ describe("resolvePresetForLockedEncoder", () => {
   // exists so a refactor that moves the override (e.g. into
   // `getEncoderPreset` itself) gets caught here before the heavyweight
   // Docker fixture is even run.
-  it("flips codec from h264 to h265 when encoder is libx265-software", () => {
-    const base = { preset: "medium", quality: 18, codec: "h264" as const, pixelFormat: "yuv420p" };
-    const out = resolvePresetForLockedEncoder(base, "libx265-software");
+  it("flips codec from h264 to h265 and keeps standard x265 on medium when encoder is libx265-software", () => {
+    const base = getEncoderPreset("standard", "mp4");
+    expect(base.preset).toBe("faster");
+    const out = resolvePresetForLockedEncoder(base, "libx265-software", "standard");
     expect(out.codec).toBe("h265");
     expect(out.preset).toBe("medium");
     expect(out.quality).toBe(18);
     expect(out.pixelFormat).toBe("yuv420p");
+
+    expect(
+      resolvePresetForLockedEncoder(getEncoderPreset("draft", "mp4"), "libx265-software", "draft")
+        .preset,
+    ).toBe("fast");
+    expect(
+      resolvePresetForLockedEncoder(getEncoderPreset("high", "mp4"), "libx265-software", "high")
+        .preset,
+    ).toBe("fast");
   });
 
   it("leaves the preset unchanged for libx264-software", () => {
-    const base = { preset: "medium", quality: 18, codec: "h264" as const, pixelFormat: "yuv420p" };
-    const out = resolvePresetForLockedEncoder(base, "libx264-software");
+    const base = getEncoderPreset("standard", "mp4");
+    const out = resolvePresetForLockedEncoder(base, "libx264-software", "standard");
     expect(out).toBe(base);
+    expect(out.preset).toBe("faster");
   });
 
   it("leaves the preset unchanged for prores-software", () => {

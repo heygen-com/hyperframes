@@ -1,6 +1,5 @@
 import { computeOverlayRootScale, type OverlayRootScale } from "./domEditOverlayBasis";
 import type { OverlayRect } from "./domEditOverlayGeometry";
-export type GestureReadoutSide = "below" | "right" | "left" | "above";
 
 export interface GestureReadoutState {
   basis: OverlayRootScale;
@@ -9,7 +8,6 @@ export interface GestureReadoutState {
   text: string;
   rect: OverlayRect;
   baseRect: OverlayRect;
-  side?: GestureReadoutSide;
 }
 
 export function createGestureReadout(

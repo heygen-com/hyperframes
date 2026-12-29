@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw, Settings } from "../../icons/SystemIcons";
 import { LABEL } from "./propertyPanelHelpers";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import { useDelayedStudioEdit } from "../../hooks/useDelayedStudioEdit";
 
 const SLIDER_THUMB_SIZE = 10;
 const SLIDER_THUMB_RADIUS = SLIDER_THUMB_SIZE / 2;
@@ -25,6 +26,18 @@ function parseNumericInput(value: string, scale: number): number | null {
 function tickPercent(value: number, min: number, max: number): number {
   if (max <= min) return 0;
   return ((value - min) / (max - min)) * 100;
+}
+
+function useSliderDraft(value: number) {
+  const [source, setSource] = useState(value);
+  const [draft, setDraft] = useState(value);
+  const [inputDraft, setInputDraft] = useState<string | null>(null);
+  if (source !== value) {
+    setSource(value);
+    setDraft(value);
+    setInputDraft(null);
+  }
+  return { draft, setDraft, inputDraft, setInputDraft };
 }
 
 export function ColorGradingSliderControl({
@@ -61,19 +74,13 @@ export function ColorGradingSliderControl({
   };
 }) {
   const track = useTrackDesignInput();
-  const [draftState, setDraftState] = useState<{ value: number; source: number } | null>(null);
-  const [inputDraft, setInputDraft] = useState<{ value: string; source: number } | null>(null);
-  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { draft, setDraft, inputDraft, setInputDraft } = useSliderDraft(value);
+  const delayedCommit = useDelayedStudioEdit("drop");
   const interactionChangedRef = useRef(false);
   const valueRef = useRef(value);
   valueRef.current = value;
-
-  useEffect(
-    () => () => {
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    },
-    [],
-  );
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
 
   const clampDraft = useCallback(
     (nextValue: number) => clampNumber(nextValue, min, max),
@@ -83,41 +90,37 @@ export function ColorGradingSliderControl({
   const setLocalDraft = useCallback(
     (nextValue: number) => {
       const clamped = clampDraft(nextValue);
-      const source = valueRef.current;
-      setDraftState({ value: clamped, source });
-      setInputDraft({ value: formatNumericInput(clamped, scale), source });
+      setDraft(clamped);
+      setInputDraft(formatNumericInput(clamped, scale));
       return clamped;
     },
-    [clampDraft, scale],
+    [clampDraft, scale, setDraft, setInputDraft],
   );
 
   const commitDraft = useCallback(
     (nextValue: number) => {
       const clamped = setLocalDraft(nextValue);
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
       if (interactionChangedRef.current) {
         interactionChangedRef.current = false;
         track("slider", label);
       }
-      if (clamped !== valueRef.current) onCommit(clamped);
+      delayedCommit.commit(() => (clamped !== valueRef.current ? onCommit(clamped) : undefined));
     },
-    [label, onCommit, setLocalDraft, track],
+    [delayedCommit, label, onCommit, setLocalDraft, track],
   );
 
   const scheduleCommit = useCallback(
     (nextValue: number) => {
       const clamped = setLocalDraft(nextValue);
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = setTimeout(() => {
-        if (clamped !== valueRef.current) onCommit(clamped);
-      }, 40);
+      delayedCommit.schedule(
+        () => (clamped !== valueRef.current ? onCommitRef.current(clamped) : undefined),
+        40,
+      );
     },
-    [onCommit, setLocalDraft],
+    [delayedCommit, setLocalDraft],
   );
 
-  const draft = draftState?.source === value ? draftState.value : value;
-  const inputValue =
-    inputDraft?.source === value ? inputDraft.value : formatNumericInput(draft, scale);
+  const inputValue = inputDraft ?? formatNumericInput(draft, scale);
 
   const commitInputDraft = useCallback(() => {
     const parsed = parseNumericInput(inputValue, scale);
@@ -127,7 +130,7 @@ export function ColorGradingSliderControl({
       return;
     }
     commitDraft(parsed);
-  }, [commitDraft, inputValue, scale]);
+  }, [commitDraft, inputValue, scale, setInputDraft]);
 
   const nudge = useCallback(
     (direction: -1 | 1) => {
@@ -238,7 +241,7 @@ export function ColorGradingSliderControl({
             disabled={disabled}
             onChange={(event) => {
               interactionChangedRef.current = true;
-              setInputDraft({ value: event.currentTarget.value, source: valueRef.current });
+              setInputDraft(event.currentTarget.value);
             }}
             onBlur={commitInputDraft}
             onKeyDown={(event) => {

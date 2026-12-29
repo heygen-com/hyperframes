@@ -68,6 +68,7 @@ describe("createEditingPortClient", () => {
           "authored-styles",
           "font-faces",
           "elements-at-point",
+          "hit-test",
           "pointer-targets",
           "describe",
           "ancestors",
@@ -115,7 +116,7 @@ describe("createEditingPortClient", () => {
           "stage-measure",
           "stage-act",
         ],
-        accepts: ["draft-chrome"],
+        accepts: ["draft-chrome", "off-screen-copies", "due-copies"],
       });
       document.body.innerHTML = `<div id="hero" data-hf-id="hf-hero">Hi</div>`;
       const measured = await client.request("stage-measure", { maxItems: 10 });

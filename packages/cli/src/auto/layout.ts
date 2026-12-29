@@ -2,7 +2,7 @@
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
@@ -17,6 +17,7 @@ import {
   bandOf,
   captionGroups,
   captionPage,
+  captionTemplate,
   captionPlace,
   captionY,
   facesIn,
@@ -38,6 +39,7 @@ import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
+import { fontIn, fontUrls } from "./fontFile.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
 import { type Effect, OWN_STILLS } from "./library.js";
@@ -47,6 +49,8 @@ import { MATTE, told } from "./placements.js";
 import { matteFilled } from "./matteTrack.js";
 import { faceIn } from "./said.js";
 import { escapeHtml } from "./tags.js";
+import { withPagePolicy } from "./pagePolicy.js";
+import { addressesKnown } from "./sameOrigin.js";
 import {
   declared,
   fill,
@@ -249,7 +253,7 @@ async function styleFacesIn(at: string, work: Work): Promise<string> {
   const { css, files } = styleFaces(style, await work.styles(), brand);
   const from = join(work.state.library, "styles", "captions", "fonts");
   for (const file of files)
-    await copyOver(join(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
+    await copyOver(fontIn(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
   return css;
 }
 
@@ -361,36 +365,33 @@ async function laidPlanned(
   );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");
-  const fonts = new Map(
-    await Promise.all(
-      style.faces.map(
-        async ([, , , name]) =>
-          [
-            name,
-            `data:font/woff2;base64,${(await readFile(resolve(from, "fonts", name))).toString("base64")}`,
-          ] as const,
-      ),
-    ),
+  const brandFiles = new Set(work.brand?.fonts.map((face) => face.file));
+  const fonts = await fontUrls(
+    style.faces.map(([, , , name]) => name),
+    (name) =>
+      brandFiles.has(name)
+        ? fontIn(dirname(name), basename(name))
+        : fontIn(join(from, "fonts"), name),
   );
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
-  const src = "compositions/auto-captions.html";
-  await writeProjectFile(
-    work.state.project,
-    join(work.state.project, src),
-    captionPage(
-      template,
-      "auto-captions",
-      { groups, looks: looksOf(style) },
-      clip,
-      (name) => fonts.get(name) ?? "",
-    ),
+  const content = captionTemplate(
+    template,
+    "auto-captions",
+    { groups, looks: looksOf(style) },
+    clip,
+    (name) => fonts.get(name) ?? "",
   );
-  return {
-    count: groups.length,
-    rows: [
-      `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
-    ],
-  };
+  return writeCaptions(work, clip, content, groups.length);
+}
+
+async function writeCaptions(work: Work, clip: Clip, content: string, count: number) {
+  const src = "compositions/auto-captions.html";
+  await writeProjectFile(work.state.project, join(work.state.project, src), captionPage(content));
+  return { count, rows: [captionHost(src, clip)] };
+}
+
+export function captionHost(src: string, clip: Pick<Clip, "seconds" | "width" | "height">): string {
+  return `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-track-kind="captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`;
 }
 
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
@@ -436,32 +437,30 @@ async function laidCaptions(
     const names = [
       ...new Set([...page.matchAll(/url\("fonts\/([^"]+)"\)/g)].map((m) => m[1] ?? "")),
     ];
-    const fonts = new Map(
-      await Promise.all(
-        names.map(
-          async (name) =>
-            [
-              name,
-              `data:font/woff2;base64,${(await readFile(join(template, "fonts", name))).toString("base64")}`,
-            ] as const,
-        ),
-      ),
-    );
-    const src = `compositions/auto-${id}.html`;
-    await writeProjectFile(
-      work.state.project,
-      join(work.state.project, src),
-      captionPage(page, id, { words: said, ...place }, clip, (name) => fonts.get(name) ?? ""),
+    const fonts = await fontUrls(names, (name) => fontIn(join(template, "fonts"), name));
+    const content = captionTemplate(
+      page,
+      id,
+      { words: said, ...place },
+      clip,
+      (name) => fonts.get(name) ?? "",
     );
     const label = String(
       objectOf(await readJson(join(preset.folder, id, "effect.json"))).name ?? id,
     );
     rows.push(
-      `      <div id="auto-${id}" data-label="${escapeHtml(label)}" data-composition-id="${id}" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="${2 + rows.length}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
+      `      <div id="auto-${id}" data-label="${escapeHtml(label)}" data-composition-id="${id}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="${rows.length}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>
+      <template id="${id}-template">
+${content}
+      </template>`,
     );
     count += new Set(said.map((w) => String(w.cue ?? w.start))).size;
   }
-  return { rows, count };
+  if (!rows.length) return { rows: [], count: 0 };
+  const content = `      <div id="auto-captions-root" data-composition-id="auto-captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0">
+${rows.join("\n")}
+      </div>`;
+  return writeCaptions(work, clip, content, count);
 }
 
 const wrapped = (p: Placed, inside: string) =>
@@ -544,7 +543,7 @@ export function onCanvas(
 }
 
 /** Rows over the clip in index.html, and the fade each effect leaves with, in the place of what was there. */
-async function laidRows(
+export async function laidRows(
   rows: string[],
   made: Placed[],
   clip: Clip,
@@ -563,6 +562,7 @@ async function laidRows(
     )
     .join("");
   page = page.replace(/^.*window\.__timelines\["main"\] = tl;/m, (line) => fades + line);
+  page = await withPagePolicy(page, await addressesKnown(project));
   await writeProjectFile(project, join(project, "index.html"), page);
 }
 

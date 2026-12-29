@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure, classifyCaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
+import type { MissingFrame } from "./missingFrame.js";
 
 export type RenderObservationStatus = "start" | "end" | "error" | "checkpoint";
 export type RenderObservationValue = string | number | boolean | null;
@@ -191,6 +191,8 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  missingFrame?: MissingFrame;
+  missingFrameEncoder?: string;
   screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**
@@ -286,8 +288,9 @@ export interface RenderObservabilitySummary {
 }
 
 const MAX_EVENTS = 160;
-/** Allow-list of non-sensitive string fields accepted into structured render trace data. */
+/** String fields accepted into render trace data: fixed words, ids or hashes, never free text or a file's name. */
 const ALLOWED_STRING_DATA_KEYS = new Set([
+  "largeRasterTiles",
   "browserGpuMode",
   "captureMode",
   "captureOperation",
@@ -632,6 +635,7 @@ export class RenderStageStalledError extends CaptureFailure {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
+  readonly stallMs: number;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -639,6 +643,7 @@ export class RenderStageStalledError extends CaptureFailure {
       message: `[Render] ${phase} stalled: no progress for ${silentMs}ms (stuck at ${progress}).${detail ? ` ${detail}` : ""}`,
     });
     this.name = "RenderStageStalledError";
+    this.stallMs = silentMs;
   }
 }
 

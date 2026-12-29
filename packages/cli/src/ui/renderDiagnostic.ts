@@ -3,7 +3,13 @@ import {
   extractSafeRenderErrorCode,
   type RenderJob,
 } from "@hyperframes/producer";
-import { CaptureFailure, audioFailureDiagnostics } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  audioFailureDiagnostics,
+  isCompositionScriptStartupError,
+  isPageBusyOnly,
+} from "@hyperframes/engine";
+import { DockerRenderExitError } from "../utils/dockerStderrTail.js";
 
 const FILE_ERRORS = [
   "ENOENT",
@@ -44,6 +50,7 @@ function captureCodeOf(error: unknown, message: string): string | undefined {
   if (/Composition setup did not finish/.test(message)) return "COMPOSITION_SETUP_TIMEOUT";
   if (/so the render stopped rather than make a video missing it/.test(message))
     return "IMAGE_MISSING_FROM_FRAME";
+  if (isCompositionScriptStartupError(message)) return "COMPOSITION_SCRIPT_FAILED";
   if (!(error instanceof CaptureFailure)) return undefined;
   return error.pageErrorLines.length > 0 ? "PAGE_ERROR" : `CAPTURE_${error.kind.toUpperCase()}`;
 }
@@ -78,12 +85,17 @@ const encoderMessageOf = (error: unknown) =>
     .map((seen) => ENCODER_MESSAGES.find(([words]) => words.test(seen.message))?.[1])
     .find(Boolean);
 
+function verdictCodeOf(error: unknown): string | undefined {
+  if (error instanceof RenderQualityError && error.warnings[0])
+    return error.warnings[0].code.toUpperCase();
+  return isPageBusyOnly(error) ? "CAPTURE_PAGE_BUSY" : undefined;
+}
+
 /** A failed render's code: never its words, which can name the person's files and folders. */
 function renderFailureCode(error: unknown, fallback = "RENDER_FAILED"): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof RenderQualityError && error.warnings[0])
-    return error.warnings[0].code.toUpperCase();
   return (
+    verdictCodeOf(error) ??
     producerCodeOf(error) ??
     encoderClassOf(error) ??
     fileErrorOf(error, message) ??
@@ -110,6 +122,8 @@ export function renderMachineDiagnostic(values: readonly unknown[], code?: strin
   if (code) codeWritten = true;
 }
 
+export const isDiagnosticCodeLine = (line: string) => /^@hf-diagnostic \{.*"code":"/.test(line);
+
 export function renderExitDiagnostic(error: unknown, fallback: string): void {
   if (!codeWritten) renderMachineDiagnostic([], renderFailureCode(error, fallback));
 }
@@ -120,6 +134,10 @@ export function renderFailureDiagnostic(
   quiet: boolean,
 ): void {
   if (quiet) return;
+  if (error instanceof DockerRenderExitError && error.containerDiagnosed) {
+    codeWritten = true;
+    return;
+  }
   const interruptedFailures =
     error !== null &&
     typeof error === "object" &&

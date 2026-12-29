@@ -158,7 +158,7 @@ function detectGsap(doc: Document): boolean {
  * rather than risk OOMing linkedom on a hostile file.
  */
 export function buildCompositionCensus(html: string): CompositionCensus {
-  if (html.length > MAX_HTML_BYTES) return emptyCensus();
+  if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) return emptyCensus();
   const doc = parseHTML(html).document as unknown as Document;
 
   const count = (selector: string): number => doc.querySelectorAll(selector).length;
@@ -189,11 +189,15 @@ export function buildCompositionCensus(html: string): CompositionCensus {
     },
     structuralAttributes: {
       clipPath: anyStyle("clip-path", /clip-path\s*:/i),
-      filter: anyStyle("filter", /(^|\s|\{)filter\s*:/i),
+      filter: anyStyle("filter", /(^|[\s{;])filter\s*:/i),
       mixBlendMode: anyStyle("mix-blend-mode", /mix-blend-mode\s*:/i),
-      transform: anyStyle("transform", /(^|\s|\{)transform\s*:/i),
-      mask: anyStyle("mask", /(^|\s|\{)mask\s*:/i),
-      positionFixed: anyStyleValue("position", /^fixed$/i, /position\s*:\s*fixed/i),
+      transform: anyStyle("transform", /(^|[\s{;])transform\s*:/i),
+      mask: anyStyle("mask", /(^|[\s{;])mask\s*:/i),
+      positionFixed: anyStyleValue(
+        "position",
+        /^fixed(?:\s*!\s*important)?$/i,
+        /position\s*:\s*fixed/i,
+      ),
       overflowHidden: anyStyleValue(
         "overflow",
         /(^|\b)hidden(\b|$)/i,

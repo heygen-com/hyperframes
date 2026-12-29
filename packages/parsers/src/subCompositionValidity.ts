@@ -37,8 +37,10 @@
  */
 
 import {
+  readAuthoredCompositionId,
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
@@ -47,8 +49,10 @@ import {
 } from "./compositionGraph.js";
 
 export {
+  readAuthoredCompositionId,
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
@@ -57,6 +61,7 @@ export {
 };
 
 export type SubCompositionValidityReason =
+  | "ambiguous"
   | "empty"
   | "unparsable"
   | "no-content"
@@ -89,12 +94,80 @@ export function firstTemplateContent(root: ParentNode): DocumentFragment | null 
   return template ? templateContent(template) : null;
 }
 
+const ROOT_SELECTOR = "[data-composition-id]";
+
 export function findSceneTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
 ): T | undefined {
-  return Array.from(templates).find(
-    (template) => templateContent(template)?.querySelector("[data-composition-id]") != null,
+  return Array.from(templates).find((template) =>
+    templateContent(template)?.querySelector(ROOT_SELECTOR),
   );
+}
+
+export function outerCompositionRoots(content: ParentNode): Element[] {
+  return Array.from(content.querySelectorAll(ROOT_SELECTOR)).filter(
+    (root) => !root.parentElement?.closest(ROOT_SELECTOR),
+  );
+}
+
+function sceneCandidates<T extends SceneTemplateLike>(templates: ArrayLike<T>) {
+  return Array.from(templates)
+    .filter(isHtmlTemplate)
+    .map((template) => {
+      const content = templateContent(template);
+      const roots = content
+        ? outerCompositionRoots(content).map(
+            (root) => root.getAttribute("data-composition-id")?.trim() ?? "",
+          )
+        : [];
+      return { template, name: template.id ?? "", roots };
+    });
+}
+
+function describeCandidates(candidates: { name: string; roots: string[] }[]): string {
+  return candidates
+    .map(
+      ({ name, roots }, i) =>
+        `${name || `template #${i + 1}`} (${roots.length ? roots.join(", ") : "no root"})`,
+    )
+    .join(", ");
+}
+
+function sceneConflict(hostId: string, matchingRoots: number, namedTemplates: number): string {
+  if (matchingRoots > 1) return `${matchingRoots} scenes are rooted at ${hostId}`;
+  if (namedTemplates > 1) return `${namedTemplates} templates are named ${hostId}-template`;
+  return `no scene matches ${hostId}`;
+}
+
+export function selectMountedTemplate<T extends SceneTemplateLike>(
+  templates: ArrayLike<T>,
+  hostId?: string | null,
+): { template: T | undefined; ambiguity?: never } | { ambiguity: string; template?: never } {
+  const candidates = sceneCandidates(templates);
+  const scenes = candidates.flatMap(({ template, roots }) => roots.map((id) => ({ template, id })));
+  const id = `${hostId}-template`;
+  const named = candidates.filter((candidate) => candidate.name === id);
+  // A live scene owns its inert helpers, but an explicitly named slot still needs validation.
+  if (
+    !named.length &&
+    !scenes.length &&
+    candidates.every(({ template }) => template.parentElement?.closest(ROOT_SELECTOR))
+  ) {
+    return { template: undefined };
+  }
+  if (!hostId) return { template: scenes[0]?.template ?? candidates[0]?.template };
+
+  const matches = scenes.filter((scene) => scene.id === hostId);
+  if (matches.length === 1) return { template: matches[0]!.template };
+  if (!matches.length && named.length <= 1) {
+    if (named[0] && !named[0].roots.length) return { template: named[0].template };
+    // A single scene can have a different id at each mount.
+    if (scenes.length === 1) return { template: scenes[0]!.template };
+    if (candidates.length === 1 && !scenes.length) return { template: candidates[0]!.template };
+  }
+
+  const reason = sceneConflict(hostId, matches.length, named.length);
+  return { ambiguity: `${reason}. Candidates: ${describeCandidates(candidates)}` };
 }
 
 function isInsideTemplate(template: Element, node: Element): boolean {
@@ -330,9 +403,16 @@ export function holdsCompositionRoot(
 }
 
 /** Resolve authored content without invoking linkedom's synthetic body getter. */
-export function resolveSubCompositionContent(html: string, document: ParsableDocumentLike) {
+export function resolveSubCompositionContent(
+  html: string,
+  document: ParsableDocumentLike,
+  hostId?: string | null,
+) {
   const templates = Array.from(document.querySelectorAll("template"));
-  const template = findSceneTemplate(templates) ?? firstHtmlTemplate(templates);
+  const selection = selectMountedTemplate(templates, hostId);
+  if (selection.ambiguity)
+    return { contentHtml: "", hasTemplate: true, ambiguity: selection.ambiguity };
+  const template = selection.template;
   if (template) return { contentHtml: template.innerHTML ?? "", hasTemplate: true };
 
   const body = document.querySelector("body");
@@ -366,24 +446,46 @@ export function checkSubCompositionUsability(
   html: string | null | undefined,
   parseHtml: (html: string) => ParsableDocumentLike,
 ): SubCompositionValidity {
+  return createSubCompositionCheck(html, parseHtml)();
+}
+
+export function createSubCompositionCheck(
+  html: string | null | undefined,
+  parseHtml: (html: string) => ParsableDocumentLike,
+): (hostId?: string | null) => SubCompositionValidity {
   if (html == null || !html.trim()) {
-    return {
+    return () => ({
       ok: false,
       reason: "empty",
       detail: "the file is empty (0 bytes or whitespace-only)",
-    };
+    });
   }
 
   const compDoc = parseHtml(html);
   if (!compDoc.documentElement) {
-    return {
+    return () => ({
       ok: false,
       reason: "unparsable",
       detail: "the file's contents could not be parsed as HTML",
-    };
+    });
   }
 
-  const { contentHtml } = resolveSubCompositionContent(html, compDoc);
+  const results = new Map<string, SubCompositionValidity>();
+  return (hostId) => {
+    const { contentHtml, ambiguity } = resolveSubCompositionContent(html, compDoc, hostId);
+    if (ambiguity) return { ok: false, reason: "ambiguous", detail: ambiguity };
+    const cached = results.get(contentHtml);
+    if (cached) return cached;
+    const result = checkContent(contentHtml, parseHtml);
+    results.set(contentHtml, result);
+    return result;
+  };
+}
+
+function checkContent(
+  contentHtml: string,
+  parseHtml: (html: string) => ParsableDocumentLike,
+): SubCompositionValidity {
   if (!contentHtml.trim()) {
     return {
       ok: false,

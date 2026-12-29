@@ -1,3 +1,4 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { TimelineElement } from "../store/playerStore";
 import { usePlayerStore } from "../store/playerStore";
@@ -5,6 +6,7 @@ import type { TimelineFocusRequest } from "../store/timelineFocusState";
 import type { TimelineRowGeometry } from "./timelineLayout";
 import { CLIP_Y, RULER_H } from "./timelineLayout";
 import {
+  isTimelineNavigationKey,
   locateTimelineLogicalTarget,
   resolveTimelineFocusFallback,
   type TimelineLogicalRow,
@@ -49,7 +51,44 @@ function isCurrentRequest(
   );
 }
 
-function focusElement(container: HTMLDivElement, targetId: string): boolean {
+const TIMELINE_BUTTON = "[data-timeline-controls] button";
+
+/** Whether the last thing focused was the timeline's own, decided as it is focused: it may be gone later. */
+let timelineHadFocus = true;
+let following = false;
+
+/** Goes on while no timeline is mounted: one that opens again must know what was focused since. */
+function followFocus(): void {
+  if (following) return;
+  following = true;
+  document.addEventListener("focusin", ({ target }) => {
+    const own = `[data-timeline-scroll-viewport], ${TIMELINE_BUTTON}`;
+    timelineHadFocus =
+      target instanceof Element && target.closest(own) !== null && !isTypingTarget(target);
+  });
+}
+
+function focusIsElsewhere(): boolean {
+  const { activeElement, body } = document;
+  if (activeElement === null || activeElement === body) return !timelineHadFocus;
+  return activeElement.closest(TIMELINE_BUTTON) === null;
+}
+
+function hideRingUntilUsed(row: HTMLElement): void {
+  row.style.outlineStyle = "none";
+  const used = new AbortController();
+  const show = () => {
+    row.style.outlineStyle = "";
+    used.abort();
+  };
+  const onKeyDown = ({ key }: KeyboardEvent) => {
+    if (isTimelineNavigationKey(key) || key === "Enter") show();
+  };
+  row.addEventListener("keydown", onKeyDown, { signal: used.signal });
+  row.addEventListener("blur", show, { signal: used.signal });
+}
+
+function focusElement(container: HTMLDivElement, targetId: string, quietly: boolean): boolean {
   // data-timeline-focus-id is the reserved DOM bridge between logical IDs and this actor.
   const target = container.querySelector<HTMLElement>(
     `[data-timeline-focus-id=${CSS.escape(targetId)}]`,
@@ -66,6 +105,7 @@ function focusElement(container: HTMLDivElement, targetId: string): boolean {
   target.addEventListener("blur", () => target.removeAttribute("data-reveal-highlight"), {
     once: true,
   });
+  if (quietly) hideRingUntilUsed(target);
   return true;
 }
 
@@ -155,6 +195,12 @@ export function useTimelineFocusCoordinator({
   const request = usePlayerStore((state) => state.timelineFocus);
   const previousRowsRef = useRef(logicalRows);
   const resolvedRef = useRef<{ nonce: number; id: string } | null>(null);
+  useEffect(followFocus, []);
+  // A request older than this mount only gives the timeline back a focus nobody has moved since.
+  const mountNonceRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    mountNonceRef.current = usePlayerStore.getState().timelineFocus?.nonce;
+  }, []);
   const appliedRef = useRef<{ nonce: number; id: string } | null>(null);
   const unresolvedFocusAttemptsRef = useRef<RetryBudgetState<number>>({ id: -1, count: 0 });
   const resolution = useMemo<ResolvedFocus | null>(() => {
@@ -223,6 +269,13 @@ export function useTimelineFocusCoordinator({
     }
     const container = scrollRef.current;
     if (!container) return;
+    // Also a stand-in: an applied request that lands on its own target again, brought back by undo.
+    const standIn =
+      appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
+    const restored = appliedRef.current === null && request.nonce === mountNonceRef.current;
+    const yields = (standIn || restored) && focusIsElsewhere();
+    if (yields) appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
+    if (yields && !restored) return;
     if (
       scrollToTarget(
         container,
@@ -237,7 +290,9 @@ export function useTimelineFocusCoordinator({
     ) {
       syncScrollViewport(container);
     }
-    if (!focusElement(container, resolution.target.id)) return;
+    if (yields) return;
+    const quietly = (standIn || restored) && resolution.target.kind === "row";
+    if (!focusElement(container, resolution.target.id, quietly)) return;
     appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
   }, [
     allowHorizontal,

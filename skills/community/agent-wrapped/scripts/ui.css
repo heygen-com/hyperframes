@@ -1,0 +1,100 @@
+@font-face{font-family:OpenAI;src:local('OpenAI Sans'),url(assets/fonts/sans.woff2);font-weight:100 900;font-display:block}
+@font-face{font-family:Neutral;src:url(assets/fonts/sans.woff2);font-weight:100 1000;font-display:block}
+@font-face{font-family:Book;src:url(assets/fonts/source-serif-4.woff2);font-weight:400 700;font-display:block}
+@font-face{font-family:Mono;src:local('SF Mono'),local('Menlo'),url(assets/fonts/ibm-plex-mono.woff2)}
+*{box-sizing:border-box}
+#room{position:absolute;inset:0 auto auto 0;width:450px;height:800px;transform-origin:0 0;transform:scale(2.4);overflow:hidden;line-height:1.36;background:var(--bg);color:var(--ink);font:400 18px/1.38 var(--ui);letter-spacing:-.015em}
+.codex{--ink:#dfdfdf;--fg:#f3f3f3;--weak:#aaa;--bg:#181818;--paper:#212121;--rule:#393939;--bubble:#2e2e2e;--ui:-apple-system,BlinkMacSystemFont,Neutral,sans-serif;--copy:var(--ui);--strong:540;--accent:#79b8ff;--tint:#253141;--info:#73d49b}
+.chatgpt{--ink:#0d0d0d;--fg:black;--weak:#626262;--bg:white;--paper:white;--rule:#dedede;--bubble:#f3f3f3;--ui:OpenAI,Neutral,sans-serif;--copy:var(--ui);--strong:600;--accent:#0d0d0d;--tint:#f3f3f3;--info:#13795b}
+#room svg{width:22px;height:22px;flex-shrink:0;display:block}
+#room .sm{width:15px;height:15px}
+#room .row{display:flex;align-items:center;gap:8px}
+#room .grow{flex:1}
+#room .muted{color:var(--weak)}
+#room .top{z-index:3;position:absolute;top:0;left:0;right:0;height:68px;padding:0 22px;display:flex;align-items:center;gap:17px;background:var(--bg);font-size:16px;font-weight:510}
+#room.codex .top{border-bottom:1px solid #ffffff12;font-size:15px;gap:14px}
+#room.chatgpt .top{font-size:19px;font-weight:600}
+#room .demo{position:absolute;left:0;top:66px;right:0;font:600 12px/21px var(--ui);text-align:center;letter-spacing:.09em;background:#f1f1f1;color:#4a4a4a;z-index:5}
+#room .hello{position:absolute;top:174px;width:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center}
+#room .greeting{font:var(--strong) 29px/1.14 var(--copy);letter-spacing:-.044em;color:var(--fg)}
+#room .introicon{width:66px;height:66px;margin-bottom:12px}
+#room .spark{width:32px;height:32px;vertical-align:-2px;margin-right:7px}
+#room .workplace{font-size:19px;color:var(--weak)}
+#room .chips{position:absolute;top:498px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:92%;left:4%}
+#room .chip{font:450 14px/1.23 var(--ui);display:flex;align-items:center;gap:7px;border:1px solid var(--rule);padding:9px 13px;border-radius:22px}
+#room .main{position:absolute;top:71px;left:0;right:0;bottom:159px;overflow:hidden}
+#room.chatgpt .main{top:96px;bottom:113px}
+#room .turn{position:absolute;inset:0 24px auto;min-height:515px}
+#room .ask{position:relative;width:fit-content;max-width:97%;margin-left:auto;padding:12px 18px;background:var(--bubble);border-radius:22px;font:440 17px/1.32 var(--ui);letter-spacing:-.016em;color:var(--fg);transform-origin:right bottom}
+#room.codex .ask{border-radius:16px;padding:12px 15px}
+#room .process{height:61px;gap:7px;font:430 14px/1.23 var(--ui);color:var(--weak)}
+#room .process svg{width:17px;height:17px}
+#room .process img{height:23px;width:23px}
+#room .body{color:var(--ink);font:400 21px/1.35 var(--copy);letter-spacing:-.023em;text-wrap:pretty;overflow-wrap:anywhere}
+#room .line{margin-bottom:14px}
+#room .big{font:var(--strong) 47px/1.07 var(--copy);letter-spacing:-.027em;color:var(--fg);margin:7px 0 16px;text-wrap:balance}
+#room .huge{font-size:68px;font-variant-numeric:tabular-nums;letter-spacing:-.033em}
+#room .name{font:var(--strong) 34px/1.09 var(--copy);letter-spacing:-.039em}
+#room .sub{color:var(--weak);font:430 15px/1.4 var(--ui);margin:12px 0 9px;letter-spacing:-.014em}
+#room .box{position:relative;margin:11px 0 15px;border:1px solid var(--rule);border-radius:15px;overflow:hidden;font:420 16px/1.36 var(--ui);letter-spacing:-.013em}
+#room .boxhead{padding:12px 15px;display:flex;align-items:center;gap:9px;font-weight:520;background:var(--paper)}
+#room .gridrow{display:flex;align-items:center;gap:10px;padding:10px 15px;border-top:1px solid var(--rule)}
+#room .num{color:var(--weak);font-variant-numeric:tabular-nums}
+#room .code{font:400 15px/1.39 Mono,monospace;letter-spacing:-.04em}
+#room .terminal{padding:12px 15px;background:#121212;border-top:1px solid var(--rule);color:#ddd}
+#room .terminal b{color:var(--info);font-weight:450}
+#room .quote{margin:15px 0 18px;border-left:3px solid var(--rule);padding:0 0 0 16px;font:450 26px/1.24 var(--copy);text-wrap:balance;letter-spacing:-.03em}
+#room .codequote{font:450 19px/1.38 Mono,monospace;color:#b6e5c7;letter-spacing:-.03em}
+#room .tools{display:flex;gap:17px;align-items:center;color:var(--weak);height:41px;margin-top:11px}
+#room .tools svg{width:18px;height:18px}
+#room .tools .spark{height:23px;width:23px;margin-right:4px}
+#room .plot{display:flex;gap:4px;height:108px;align-items:flex-end;margin:0 0 10px}
+#room .bar{flex:1;border-radius:4px 4px 2px 2px;transform-origin:50% 100%;background:var(--rule)}
+#room .peak{background:var(--accent)}
+#room.codex .bar:not(.peak){background:#405677}
+#room .axis{font:450 13px/1 var(--ui);display:flex;justify-content:space-between;color:var(--weak);padding-bottom:5px}
+#room .plotWrap{padding:10px 15px 12px}
+#room .foot{position:absolute;bottom:0;height:157px;width:100%;background:var(--bg);z-index:4}
+#room.chatgpt .foot{height:104px}
+#room .dock{position:absolute;left:17px;right:17px;bottom:45px;padding:15px 16px 12px;border-radius:23px;border:1px solid var(--rule);background:var(--paper);box-shadow:0 3px 11px #1615130c,0 1px 2px #17131305;z-index:6}
+#room.codex .dock{border-color:#ffffff2c;border-radius:20px;background:#232323;box-shadow:0 3px 14px #0002}
+#room .draft{min-height:38px;font:430 17px/1.25 var(--ui);letter-spacing:-.014em}
+#room .placeholder{color:var(--weak);font-size:16px}
+#room .actions{display:flex;align-items:center;gap:15px;color:var(--weak);font:450 14px/1.2 var(--ui)}
+#room .submit{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;flex-shrink:0;color:var(--bg);background:var(--fg)}
+#room.codex .submit{background:#efefef;color:#191919}
+#room.chatgpt .dock{border-radius:33px;bottom:28px;padding:11px 11px 11px 18px;display:flex;align-items:center;gap:13px;box-shadow:0 2px 13px #00000012}
+#room.chatgpt .draft{flex:1;font-size:16px;min-height:0}
+#room.chatgpt .submit{width:39px;height:39px}
+#room .below{color:var(--weak);position:absolute;bottom:12px;left:27px;right:27px;font-size:13px}
+#room .caret{display:inline-block;background:currentColor;height:18px;width:1.6px;vertical-align:-3px;margin-left:1px}
+#room .cursor{position:absolute;top:0;left:0;width:165px;height:165px;transform-origin:0 0;z-index:8;filter:drop-shadow(1px 7px 7px #0002);pointer-events:none}
+#room .pose{position:absolute;inset:0;background-size:800% 500%;background-repeat:no-repeat}
+#room .marker{color:var(--accent);font:500 15px/1.3 var(--ui)}
+#room .summary{padding:18px;background:var(--paper);border:1px solid var(--rule);border-radius:15px;font-family:var(--ui)}
+#room .summary .name{margin:10px 0 21px}
+#room .datum{display:flex;align-items:center;justify-content:space-between;gap:8px;font:430 16px/1.22 var(--ui);border-top:1px solid var(--rule);padding:11px 0}
+#room .datum strong{font-weight:550;color:var(--fg);text-align:right}
+#room .datum:last-child{padding-bottom:2px}
+#room .headline{margin-bottom:15px;font-weight:var(--strong)}
+#room .source{font:430 14px/1.35 var(--ui);color:var(--weak)}
+#room .flash{position:absolute;bottom:40px;right:32px;width:40px;height:40px;z-index:7;border-radius:50%;border:2px solid var(--accent)}
+#room .badge{font:500 13px/1.4 var(--ui);display:inline-block;border:1px solid var(--rule);border-radius:6px;padding:3px 7px;margin-left:4px}
+
+#room.chatgpt .hello{top:139px}
+#room .body .name{margin-bottom:13px}
+#room .summary{margin-bottom:10px}
+#room .body{padding-right:4px}
+#room .line strong{font-weight:600}
+#room .turn{will-change:transform}
+#room .summary .name{font-size:29px}
+#room .summary .marker .spark{height:24px;width:24px}
+#room .summary .marker{font-size:14px}
+#room .datum{padding:10px 0}
+#room .datum strong{max-width:62%;font-size:15px}
+#room.chatgpt .top .row{gap:5px}
+#room .body .headline{margin-bottom:9px}
+#room .draft{letter-spacing:0}
+#room .dock .actions{font-size:14px}
+#room .summary .datum:first-of-type{padding-top:11px}
+#room .introicon{width:76px;height:76px}

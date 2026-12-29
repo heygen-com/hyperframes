@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "puppeteer-core";
 import { resolveHeadlessShellPath } from "./browserManager.js";
+import { HF_HELD_POSTER_ATTR } from "@hyperframes/core";
 import { applyVideoMetadataHints } from "./frameCapture.js";
 import { closeTestChrome, launchTestChrome } from "./__fixtures__/loopback.js";
 
@@ -51,6 +52,39 @@ describe.skipIf(!hasBrowser)("applyVideoMetadataHints in Chrome", () => {
     }, ids);
     expect(boxes).toEqual(
       Object.fromEntries(Object.entries(cases).map(([id, { box }]) => [id, box])),
+    );
+    await page.close();
+  });
+
+  it("lays out a video with an authored poster at the hinted size and keeps that poster aside", async () => {
+    const page = await browser.newPage();
+    const poster = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>')}`;
+    const videos = Object.entries(cases).map(
+      ([id, { style }]) =>
+        `<div style="display:flex;align-items:center;width:400px"><video id="${id}" poster="${poster}" style="${style}"></video></div>`,
+    );
+    await page.setContent(`<body style="margin:0">${videos.join("")}</body>`);
+
+    await applyVideoMetadataHints(
+      page,
+      ids.map((id) => ({ id, width: 640, height: 360 })),
+    );
+
+    const seen = await page.evaluate(
+      (videoIds, attr) => {
+        return Object.fromEntries(
+          videoIds.map((id) => {
+            const video = document.getElementById(id)!;
+            const rect = video.getBoundingClientRect();
+            return [id, [`${rect.width}x${rect.height}`, video.getAttribute(attr)]];
+          }),
+        );
+      },
+      ids,
+      HF_HELD_POSTER_ATTR,
+    );
+    expect(seen).toEqual(
+      Object.fromEntries(Object.entries(cases).map(([id, { box }]) => [id, [box, poster]])),
     );
     await page.close();
   });

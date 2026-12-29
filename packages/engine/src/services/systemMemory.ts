@@ -297,9 +297,11 @@ export function usableCpuCount(): number {
 }
 
 /** Whole CPUs of time this process gets: the usable CPUs, lowered by a CPU quota. */
-export function cpuBudget(): number {
-  const quota = getCgroupCpuLimit();
-  return Math.max(1, Math.min(usableCpuCount(), quota === null ? Infinity : Math.floor(quota)));
+export function cpuBudget(
+  cpuCount: number = usableCpuCount(),
+  quota: number | null = getCgroupCpuLimit(),
+): number {
+  return Math.max(1, Math.min(cpuCount, quota === null ? Infinity : Math.floor(quota)));
 }
 
 function countCpuList(status: string | null): number | null {

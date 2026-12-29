@@ -9,6 +9,8 @@ const MAX_CLIP_LABEL = 200;
 
 const ID_FIELDS = [
   "id",
+  "domId",
+  "hfId",
   "kind",
   "tagName",
   "compositionId",

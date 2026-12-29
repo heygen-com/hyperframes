@@ -5,10 +5,11 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
@@ -496,18 +497,64 @@ function worstIndexes(worstCell: number[], ks: number[], fps: number, count: num
   return out.sort((a, b) => ks[a]! - ks[b]!);
 }
 
-/** One frame of a clip (its i-th after the clip's own filters) at `w`x`h` RGB. */
-function frameOf(clip: Clip, i: number, w: number, h: number): Uint8Array {
-  const { frames } = decode(
-    clip.input,
-    [...clip.filters, `select=eq(n\\,${i})`, `scale=${w}:${h}`],
-    w,
-    h,
-    false,
-    1,
-  );
-  if (!frames[0]) throw new Fix(`could not read frame ${i}`, "check both videos play to their end");
-  return frames[0];
+/** Cap each `--hide` layer decode batch well below runFfmpeg's 1 GiB maxBuffer (about 10 1080p RGB frames per clip). */
+const LAYER_BATCH_BYTES = 64 * 1024 * 1024;
+
+/** Selected frames of a clip (its `indices`-th after its filters) at `w`x`h` RGB, decoded in one ffmpeg pass. */
+function framesOf(
+  clip: Clip,
+  indices: number[],
+  w: number,
+  h: number,
+  fpsText: string,
+): Uint8Array[] {
+  if (!indices.length) return [];
+  const unique = [...new Set(indices)].sort((a, b) => a - b);
+  const select = `select=${sumOf(unique.map((i) => `eq(n\\,${i})`))}`;
+  const filters = [...clip.filters, select, `setpts=N/(${fpsText})/TB`, `scale=${w}:${h}`];
+  const { frames } = decode(clip.input, filters, w, h, false, unique.length);
+  if (frames.length < unique.length)
+    throw new Fix(
+      `could not read frame ${unique[frames.length]}`,
+      "check both videos play to their end",
+    );
+  const byIndex = new Map(unique.map((i, k) => [i, frames[k]!]));
+  return indices.map((i) => byIndex.get(i)!);
+}
+
+/** Scores `--hide` layer frames in bounded RGB byte batches to stay below ffmpeg's buffer cap. */
+export function scoreLayerBatches(
+  refClip: Clip,
+  yours: Clip,
+  withoutClip: Clip,
+  ks: number[],
+  frameCount: number,
+  ref: { width: number; height: number; fps: number; fpsText: string },
+  maxBatchBytes = LAYER_BATCH_BYTES,
+) {
+  const perBatch = Math.max(1, Math.floor(maxBatchBytes / (ref.width * ref.height * 3)));
+  const scored: ReturnType<typeof scoreLayerFrame>[] = [];
+  for (let start = 0; start < frameCount; start += perBatch) {
+    const batch = Array.from(
+      { length: Math.min(perBatch, frameCount - start) },
+      (_, k) => start + k,
+    );
+    const [refFrames, yoursFrames, withoutFrames] = [refClip, yours, withoutClip].map((clip) =>
+      framesOf(clip, batch, ref.width, ref.height, ref.fpsText),
+    ) as [Uint8Array[], Uint8Array[], Uint8Array[]];
+    for (let k = 0; k < batch.length; k++)
+      scored.push(
+        scoreLayerFrame(
+          round(ks[start + k]! / ref.fps, 3),
+          refFrames[k]!,
+          yoursFrames[k]!,
+          withoutFrames[k]!,
+          ref.width,
+          ref.height,
+        ),
+      );
+  }
+  return scored;
 }
 
 /** A red rectangle drawn into RGB bytes, clipped to the picture (a scaled box can round a pixel past its edge). */
@@ -1100,6 +1147,24 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
   });
 }
 
+function prepareDiffPictures(dir: string) {
+  const cells = join(dir, "worst-cells");
+  const existing = lstatSync(cells, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory())
+    throw new Error("The worst-cells output must be a regular directory.");
+  if (!existing) mkdirSync(cells);
+  for (const entry of readdirSync(cells, { withFileTypes: true })) {
+    if (
+      entry.isFile() &&
+      /^worst-(?:0[1-9]|[1-9]\d+)-(?:cell|original|yours)\.png$/.test(entry.name)
+    )
+      rmSync(join(cells, entry.name), { force: true });
+  }
+  const sheet = join(dir, "worst.jpg");
+  rmSync(sheet, { force: true });
+  return { cells, sheet };
+}
+
 async function worstMoments(
   picks: number[],
   ctx: {
@@ -1112,10 +1177,21 @@ async function worstMoments(
     offset: number;
   },
 ): Promise<{ worst: Moment[]; sheet?: string }> {
+  const { cells: outDir, sheet: sheetPath } = prepareDiffPictures(ctx.outDir);
+  if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
   const sw = Math.min(SHEET_W, ref.width);
   const sh = Math.max(2, Math.round((ref.height * sw) / ref.width / 2) * 2);
   const [cw, ch] = cellSize(ref.width, ref.height);
+  const refFull = framesOf(ctx.refClip, picks, ref.width, ref.height, ref.fpsText);
+  const yoursFull = framesOf(ctx.yours, picks, ref.width, ref.height, ref.fpsText);
+  const sameSize = sw === ref.width && sh === ref.height;
+  const refSheet = sameSize
+    ? refFull.map((f) => new Uint8Array(f))
+    : framesOf(ctx.refClip, picks, sw, sh, ref.fpsText);
+  const yoursSheet = sameSize
+    ? yoursFull.map((f) => new Uint8Array(f))
+    : framesOf(ctx.yours, picks, sw, sh, ref.fpsText);
   const worst: Moment[] = [];
   const images: string[] = [];
   const labels: string[] = [];
@@ -1129,10 +1205,7 @@ async function worstMoments(
     const t = round(ctx.ks[i]! / ref.fps, 3);
     const tag = `worst-${String(n + 1).padStart(2, "0")}`;
     // The failing cell at full size, original | yours, to read text and edges.
-    const [fa, fb] = [
-      frameOf(ctx.refClip, i, ref.width, ref.height),
-      frameOf(ctx.yours, i, ref.width, ref.height),
-    ];
+    const [fa, fb] = [refFull[n]!, yoursFull[n]!];
     const pair = new Uint8Array((2 * cw + 4) * ch * 3).fill(255);
     for (let y = 0; y < ch; y++)
       [fa, fb].forEach((f, side) =>
@@ -1144,12 +1217,12 @@ async function worstMoments(
           (y * (2 * cw + 4) + side * (cw + 4)) * 3,
         ),
       );
-    const cellPicture = writeImage(join(ctx.outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
-    const [a, b] = [frameOf(ctx.refClip, i, sw, sh), frameOf(ctx.yours, i, sw, sh)];
+    const cellPicture = writeImage(join(outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
+    const [a, b] = [refSheet[n]!, yoursSheet[n]!];
     outline(a, sw, scaled);
     outline(b, sw, scaled);
-    images.push(writeImage(join(ctx.outDir, `${tag}-original.png`), a, sw, sh));
-    images.push(writeImage(join(ctx.outDir, `${tag}-yours.png`), b, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-original.png`), a, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-yours.png`), b, sw, sh));
     labels.push(
       `original ${t}s`,
       `yours ${round(t + ctx.offset, 3)}s · ssim ${round(series.frame[i]!, 3)} · cell ${round(cells[c]!, 2)}`,
@@ -1163,7 +1236,7 @@ async function worstMoments(
   }
   if (!images.length) return { worst };
   const { createContactSheet } = await import("../capture/contactSheet.js");
-  const sheet = await createContactSheet(images, join(ctx.outDir, "worst.jpg"), {
+  const sheet = await createContactSheet(images, sheetPath, {
     cols: 2,
     maxImages: images.length,
     cellWidth: 640,
@@ -1356,8 +1429,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
 
   try {
     mkdirSync(opts.outDir, { recursive: true });
-    for (const f of readdirSync(opts.outDir))
-      if (/^worst-/.test(f)) rmSync(join(opts.outDir, f), { force: true });
     const logPath = join(opts.outDir, "ssim.log");
     const series = ssimSeries(refClip, yours, logPath);
     if (!series.frame.length)
@@ -1505,16 +1576,7 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       without &&
       layerVerdict(
         opts.hide!,
-        series.frame.map((_, i) =>
-          scoreLayerFrame(
-            round(ks[i]! / ref.fps, 3),
-            ...([refClip, yours, without.clip].map((clip) =>
-              frameOf(clip, i, ref.width, ref.height),
-            ) as [Uint8Array, Uint8Array, Uint8Array]),
-            ref.width,
-            ref.height,
-          ),
-        ),
+        scoreLayerBatches(refClip, yours, without.clip, ks, series.frame.length, ref),
       );
     if (layer?.worse.length)
       warnings.push(

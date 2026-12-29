@@ -21,6 +21,7 @@ import {
   readFileContent,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
+import { openingStudioEdit, type StudioEditIds } from "../utils/studioPendingEdits";
 
 export interface MutableRef<T> {
   current: T;
@@ -168,17 +169,20 @@ export function groupElementsByTargetPath(
 }
 
 // fallow-ignore-next-line complexity
-async function setElementsHidden({
-  projectId,
-  activeCompPath,
-  elements,
-  hidden,
-  label,
-  previewIframe,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-}: SetElementsHiddenInput): Promise<string[]> {
+async function setElementsHiddenInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    activeCompPath,
+    elements,
+    hidden,
+    label,
+    previewIframe,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+  }: SetElementsHiddenInput,
+): Promise<string[]> {
   if (elements.length === 0) return [];
 
   const undoLive = patchLiveHiddenState(previewIframe, elements, hidden, activeCompPath);
@@ -209,6 +213,7 @@ async function setElementsHidden({
       readFile: (path) => readFileContent(projectId, path),
       writeFile: writeProjectFile,
       recordEdit,
+      editIds,
     });
     for (const element of elements) {
       usePlayerStore.getState().updateElement(element.key ?? element.id, { hidden });
@@ -222,6 +227,8 @@ async function setElementsHidden({
     throw error;
   }
 }
+
+const setElementsHidden = openingStudioEdit(setElementsHiddenInEdit);
 
 export async function toggleTimelineTrackHidden({
   projectId,

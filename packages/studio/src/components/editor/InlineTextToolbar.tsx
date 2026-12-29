@@ -63,6 +63,7 @@ export function InlineTextToolbar({
       return;
     }
     doc.addEventListener("selectionchange", refresh);
+    refresh();
     return () => doc.removeEventListener("selectionchange", refresh);
   }, [session, refresh]);
 

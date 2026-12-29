@@ -1,7 +1,7 @@
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 
-export function envFlagEnabled(name: string): boolean {
-  const value = process.env[name]?.trim().toLowerCase();
+export function envFlagEnabled(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[name]?.trim().toLowerCase();
   return Boolean(value && value !== "0" && value !== "false" && value !== "no");
 }
 
@@ -24,6 +24,13 @@ export function isUnattended(): boolean {
   return agentDetected;
 }
 
+export function isManagedCloudSandbox(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    Boolean(env["CODEX_EXEC_SERVER_REMOTE_BASE_URL"]) ||
+    envFlagEnabled("SITES_MANAGED_LINUX_CONTAINER", env)
+  );
+}
+
 /** No browser opens for a sign-in here: SSH, a cloud container, BROWSER=none, or no terminal outside an agent on this machine. */
 export function isRemoteOrHeadless(): boolean {
   const remoteEnvironment = [
@@ -32,7 +39,7 @@ export function isRemoteOrHeadless(): boolean {
     "REMOTE_CONTAINERS",
     "GITPOD_WORKSPACE_ID",
     "container",
-  ].some(envFlagEnabled);
+  ].some((name) => envFlagEnabled(name));
   return Boolean(
     process.env["SSH_CONNECTION"] ||
     process.env["SSH_CLIENT"] ||
@@ -40,6 +47,7 @@ export function isRemoteOrHeadless(): boolean {
     process.env["BROWSER"] === "none" ||
     process.env["HF_NO_BROWSER"] === "1" ||
     remoteEnvironment ||
+    isManagedCloudSandbox() ||
     (process.stdout.isTTY !== true && !agentShellOnThisMachine()),
   );
 }

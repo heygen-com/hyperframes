@@ -357,7 +357,8 @@ describe("processCompositionAudio", () => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);
     writeFileSync(join(baseDir, "voice.wav"), "stub");
-    extractAudioMetadataMock.mockRejectedValueOnce(new Error(expected.message));
+    const thrown = new Error(expected.message);
+    extractAudioMetadataMock.mockRejectedValueOnce(thrown);
 
     const result = await processCompositionAudio(
       [
@@ -384,6 +385,7 @@ describe("processCompositionAudio", () => {
         reason: expected.reason,
         owner: expected.owner,
         retryable: expected.retryable,
+        cause: thrown,
       }),
     ]);
   });
@@ -748,6 +750,97 @@ describe("processCompositionAudio", () => {
     },
   );
 
+  it.each(["clip", "group"])(
+    "keeps a %s fade out of effect parameter automation",
+    async (scope) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+      tempDirs.push(baseDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const fade = {
+        target: "volume",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: 1 },
+        ],
+      };
+      const gain = {
+        target: "fx.g.gain",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: -6 },
+        ],
+      };
+      const rate = {
+        target: "rate",
+        points: [
+          { t: 0, v: 1 },
+          { t: 2, v: 2 },
+        ],
+      };
+      const preset = { ...fade, target: "fx.preset.voice" };
+      const fxChain = JSON.stringify({
+        version: 1,
+        nodes: [{ type: "gain", id: "g", fromPreset: "voice", params: { gain: -3 } }],
+      });
+      const group = scope === "group";
+      for (const { lanes, effects } of [
+        { lanes: [fade], effects: [] },
+        { lanes: [fade, rate], effects: [] },
+        { lanes: [gain], effects: [gain] },
+        { lanes: [fade, rate, gain, preset], effects: [gain, preset] },
+        { lanes: [{ ...gain, target: "fx.removed.gain" }], effects: [] },
+      ]) {
+        const automation = JSON.stringify({ version: 1, lanes });
+        const result = await processCompositionAudio(
+          [
+            {
+              id: "bed",
+              src: "bed.wav",
+              start: 1,
+              end: 3,
+              mediaStart: 0,
+              layer: 0,
+              volume: 1,
+              type: "audio",
+              ...(group
+                ? { groupId: "bus", groupFxChain: fxChain, groupAutomation: automation }
+                : { fxChain, automation }),
+            },
+          ],
+          baseDir,
+          join(baseDir, "work"),
+          join(baseDir, "out.m4a"),
+          3,
+        );
+
+        expect(result.success).toBe(true);
+        expect(applyAudioFxChainMock).toHaveBeenCalledTimes(1);
+        const options = applyAudioFxChainMock.mock.calls[0]?.[3];
+        if (effects.length) {
+          expect(options).toHaveProperty("automation", { version: 1, lanes: effects });
+        } else {
+          expect(options).not.toHaveProperty("automation");
+        }
+        if (lanes.includes(fade)) {
+          const start = group ? 0 : 1;
+          expect(options).toMatchObject({
+            envelope: {
+              trackStart: start,
+              keyframes: [
+                { time: start, volume: 0 },
+                { time: start + 2, volume: 1 },
+                ...(group ? [{ time: 3, volume: 1 }] : []),
+              ],
+            },
+          });
+        } else {
+          expect(options).not.toHaveProperty("envelope");
+        }
+        applyAudioFxChainMock.mockClear();
+      }
+    },
+  );
+
   it("reports how long each phase of the mix took", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
@@ -820,6 +913,58 @@ describe("processCompositionAudio", () => {
     ).rejects.toThrow(AudioFxRenderError);
     expect(existsSync(workDir)).toBe(false);
   });
+
+  it.each([
+    ["clip chain", (oversized: string) => ({ fxChain: oversized }), (_oversized: string) => ({})],
+    [
+      "group chain",
+      (oversized: string) => ({ groupId: "bus", groupFxChain: oversized }),
+      (_oversized: string) => ({}),
+    ],
+    [
+      "master chain",
+      (_oversized: string) => ({}),
+      (oversized: string) => ({ masterFxChain: oversized }),
+    ],
+  ])(
+    "refuses an oversized %s as a non-retryable user error",
+    async (_label, extraFor, configFor) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-base-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-work-"));
+      tempDirs.push(baseDir, workDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const oversized = JSON.stringify({
+        version: 1,
+        nodes: Array.from({ length: 65 }, () => ({ type: "gain", params: { gain: 0 } })),
+      });
+
+      const result = await processCompositionAudio(
+        [
+          {
+            id: "bed",
+            src: "bed.wav",
+            start: 0,
+            end: 2,
+            mediaStart: 0,
+            layer: 0,
+            volume: 1,
+            type: "audio",
+            ...extraFor(oversized),
+          },
+        ],
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        2,
+        undefined,
+        configFor(oversized),
+      );
+      expect(result.success).toBe(false);
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures?.[0]).toMatchObject({ owner: "user", retryable: false });
+      expect(result.failures?.[0]?.detail).toMatch(/64/);
+    },
+  );
 
   const groupedEffects = (baseDir: string) => {
     const track = (id: string, start: number) => ({
@@ -935,10 +1080,7 @@ describe("processCompositionAudio", () => {
   });
 
   it("hands the volume envelope to the FX pass instead of ducking the file after it", async () => {
-    // The FX pass writes 16-bit PCM, so a chain that overshoots full scale is
-    // clipped there. Ducking afterwards bakes that distortion in even though
-    // the lane pulls the track well down; the envelope has to travel into the
-    // FX pass and land on its float output.
+    // Apply the lane in the FX pass and mix its baked output at unity.
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);

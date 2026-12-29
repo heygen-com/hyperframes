@@ -1,8 +1,13 @@
 import { createDecipheriv, createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open as openFile, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import { open as openFile, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import {
+  isPrivateFileUnder,
+  isStudioPrivatePath,
+  realPathWithin,
+  realpathOff,
+} from "@hyperframes/core/safe-path";
 
 export const NOT_MEDIA_PAYLOAD = "NOT_MEDIA_PAYLOAD" as const;
 
@@ -473,12 +478,15 @@ function percentDecoded(value: string): string {
 /** Paths are walked as latin1 strings, one character per byte, and opened by those bytes. */
 const asBytes = (path: string): string => Buffer.from(path).toString("latin1");
 
+const fromBytes = (path: string): string => Buffer.from(path, "latin1").toString();
+
 /** A nested name that is not there: ffmpeg opens nothing by it. An entry naming nothing that is there is refused. */
 const MISSING = Symbol("missing");
 type Verdict = boolean | typeof MISSING;
 
 interface Walk {
   folder: string;
+  realFolder?: string;
   seen: Set<string>;
   verdicts: Map<string, Verdict>;
   bytes: number;
@@ -661,7 +669,10 @@ async function entryLeaves(
   let found = local.length === 0;
   for (const nested of new Set(local.flatMap((name) => [name, percentDecoded(name)]))) {
     const path = resolve(base, nested);
-    if (isPrivateFileUnder(walk.folder, path, isStudioPrivatePath)) return true;
+    const [folderPath, realPath] = [fromBytes(walk.folder), fromBytes(path)];
+    if (asBytes(folderPath) !== walk.folder || asBytes(realPath) !== path) return true;
+    if (isPrivateFileUnder(folderPath, realPath, isStudioPrivatePath)) return true;
+    if (await opensAnotherFile(`${base}/${nested}`, path)) return true;
     const verdict = await nestedVerdict(path, walk, depth);
     if (verdict === true) return true;
     found ||= verdict === false;
@@ -669,10 +680,45 @@ async function entryLeaves(
   return !found;
 }
 
+/** The latin1 path with links followed, as latin1; Windows RAM disks answer EISDIR to the native call. */
+async function realBytes(path: string): Promise<string> {
+  try {
+    return (await realpath(Buffer.from(path, "latin1"), "buffer")).toString("latin1");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EISDIR") throw error;
+    return asBytes(await realpathOff(Buffer.from(path, "latin1").toString()));
+  }
+}
+
+/** True when a name that is there really is outside the list's folder, or cannot be resolved. */
+async function linksOut(path: string, walk: Walk): Promise<boolean> {
+  try {
+    const real = await realBytes(path);
+    walk.realFolder ??= await realBytes(walk.folder);
+    // A filesystem root already ends in the separator the comparison adds.
+    const folder = walk.realFolder.endsWith(sep) ? walk.realFolder.slice(0, -1) : walk.realFolder;
+    return !realPathWithin(folder, real);
+  } catch (error) {
+    return !isMissing(error);
+  }
+}
+
+/** ffmpeg opens the name as written, so off Windows a ".." after a linked folder climbs from where the link goes. */
+async function opensAnotherFile(written: string, path: string): Promise<boolean> {
+  if (process.platform === "win32" || !written.includes("..")) return false;
+  let opened: string;
+  try {
+    opened = await realBytes(written);
+  } catch (error) {
+    return !isMissing(error);
+  }
+  return opened !== (await realBytes(path).catch(() => null));
+}
+
 async function nestedVerdict(path: string, walk: Walk, depth: number): Promise<Verdict> {
   let verdict = walk.verdicts.get(path);
   if (verdict === undefined) {
-    verdict = await listLeaves(path, path, walk, depth + 1);
+    verdict = (await linksOut(path, walk)) || (await listLeaves(path, path, walk, depth + 1));
     walk.verdicts.set(path, verdict);
   }
   return verdict;

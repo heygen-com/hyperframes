@@ -49,12 +49,14 @@ import {
   isMemoryExhaustionError,
   isTransientBrowserError,
   PageNotReadyError,
+  pageText,
   probeBeginFrameLiveness,
   resolveProjectRelativeSrc,
   videoAudioId,
 } from "@hyperframes/engine";
 import {
   MEDIA_RENDER_ID_ATTR,
+  durationToFrameCount,
   fpsToNumber,
   normalizeRateSpec,
   readMediaStart,
@@ -76,21 +78,24 @@ import {
 import {
   closeFileServerSafely,
   createFileServer,
+  type FileServerOptions,
   type FileServerHandle,
   VIRTUAL_TIME_SHIM,
 } from "../../fileServer.js";
 import { hasClosedMediaTag } from "../../htmlTagScans.js";
+import { audioElementId } from "../../renderMediaCollector.js";
 import { servedPath } from "../../servedPath.js";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   BROWSER_MEDIA_EPSILON,
   noteCaptureActivity,
   projectBrowserEndToCompositionTimeline,
+  reportFilmWalkProgress,
   resolveBrowserMediaEnd,
   writeCompiledArtifacts,
   type CompositionMetadata,
 } from "../shared.js";
-import type { RenderConfig, RenderJob } from "../../renderOrchestrator.js";
+import type { ProgressCallback, RenderConfig, RenderJob } from "../../renderOrchestrator.js";
 import { isActionableProbeFailure } from "./probeFailures.js";
 import {
   dropMediaOutsideProject,
@@ -98,13 +103,19 @@ import {
 } from "../../assetMediaType.js";
 import { resolveCaptureSurface } from "../captureImageFormat.js";
 import { computeCompositionObservabilityHash } from "../observability.js";
-import { materializeBlobAudioSources, materializeDataAudioSources } from "./runtimeAudio.js";
+import {
+  dataAudioSource,
+  materializeBlobAudioSources,
+  materializeDataAudioSources,
+} from "./runtimeAudio.js";
 
 export interface ProbeStageInput {
   projectDir: string;
   workDir: string;
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
+  onSetupPassed?: CaptureOptions["onSetupPassed"];
+  onMissingFile?: FileServerOptions["onMissingFile"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -118,6 +129,7 @@ export interface ProbeStageInput {
   abortSignal?: AbortSignal;
   /** From compileStage. May be replaced via `recompileWithResolutions`. */
   compiled: CompiledComposition;
+  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
   /** From compileStage. Mutated in place (videos/audios pushed, duration set). */
   composition: CompositionMetadata;
   width: number;
@@ -126,16 +138,7 @@ export interface ProbeStageInput {
   deviceScaleFactor: number;
   subTimelineWaitMemo: SubTimelineWaitMemo;
   staticDedupMemo?: StaticDedupMemo;
-}
-
-const FRAME_BOUNDARY_EPSILON = 1e-3;
-
-function durationToFrameCount(duration: number, fps: number): number {
-  const rawFrameCount = duration * fps;
-  const nearestFrame = Math.round(rawFrameCount);
-  return Math.abs(rawFrameCount - nearestFrame) <= FRAME_BOUNDARY_EPSILON
-    ? nearestFrame
-    : Math.ceil(rawFrameCount);
+  onProgress?: ProgressCallback;
 }
 
 export interface ProbeStageResult {
@@ -175,7 +178,12 @@ export function hasScriptedAudioVolumeAutomation(html: string, audioCount: numbe
   if (!scriptBodies) return false;
 
   return (
-    /\.\s*volume\s*=/i.test(scriptBodies) ||
+    /\.\s*(?:volume|muted|defaultMuted)\s*=(?!=)/i.test(scriptBodies) ||
+    /\[\s*["'\x60](?:muted|defaultMuted)["'\x60]\s*\]\s*=(?!=)/i.test(scriptBodies) ||
+    /\bObject\s*\.\s*assign\s*\([\s\S]{0,2000}\b(?:muted|defaultMuted)["']?\s*:/i.test(
+      scriptBodies,
+    ) ||
+    /\b(?:set|toggle)Attribute\s*\(\s*["'\x60]muted["'\x60]/i.test(scriptBodies) ||
     /\b(?:gsap|tl|timeline|tween)\s*\.\s*(?:to|fromTo|set)\s*\([\s\S]{0,2000}\bvolume\s*:/i.test(
       scriptBodies,
     )
@@ -281,6 +289,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
+  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
   const { document } = parseHTML(html);
   const bound = new Set<string>();
@@ -291,10 +300,10 @@ export async function probeVideoHold(
   }
   const hints = await Promise.all(
     videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
-      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      if (signal?.aborted || bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
@@ -325,7 +334,7 @@ function authoredMediaStarts(html: string): Map<string, number> {
   return starts;
 }
 
-function isVideoAudio(audio: CompositionMetadata["audios"][number], videoId: string): boolean {
+function isVideoAudio(audio: { id: string; type?: string }, videoId: string): boolean {
   return audio.type === "video" && audio.id === videoAudioId(videoId);
 }
 
@@ -359,6 +368,13 @@ function adoptRuntimeMediaTiming(
     }
     if (el.mediaStart > 0 && Math.abs(shift) > BROWSER_MEDIA_EPSILON) entry.mediaStart += shift;
   }
+}
+
+function audioSourceChanged(authored: string, runtime: string): boolean {
+  const previous = dataAudioSource(authored);
+  const current = dataAudioSource(runtime);
+  if (previous !== null || current !== null) return previous !== current;
+  return servedPath(authored) !== servedPath(runtime);
 }
 
 function reconcileBrowserMediaEnd(
@@ -635,8 +651,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
         captureOverrides: cfg.captureOverrides,
+        fileNamesInErrors: cfg.fileNamesInErrors,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
+        onMissingFile: input.onMissingFile,
       });
       assertNotAborted();
 
@@ -645,14 +663,18 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // reads the result rather than re-deriving it, so the two cannot disagree about what
       // is on disk.
       const motionBlur = job.config.motionBlur;
+      const videoHold = await probeVideoHold(
+        composition.videos,
+        compiled.html,
+        projectDir,
+        join(workDir, "compiled"),
+        abortSignal,
+      );
+      if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
-        ...(await probeVideoHold(
-          composition.videos,
-          compiled.html,
-          projectDir,
-          join(workDir, "compiled"),
-        )),
+        ...videoHold,
         recordReferenceBackground: input.recordReferenceBackground,
+        onSetupPassed: input.onSetupPassed,
         width,
         height,
         fps: job.config.fps,
@@ -856,13 +878,16 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         discoverMediaFromBrowser(session.page),
       );
       assertNotAborted();
+      let mutedVideoIds: string[] = [];
       if (browserMedia.length > 0) {
         const existingVideoIds = new Set(composition.videos.map((v) => v.id));
-        const existingAudioIds = new Set(composition.audios.map((a) => a.id));
+        const existingAudioIds = new Set(
+          composition.audios.filter((a) => a.type !== "video").map((a) => a.id),
+        );
         const existingImageIds = new Set(composition.images.map((image) => image.id));
         const authoredStarts = authoredMediaStarts(compiled.html);
 
-        pruneMutedBrowserMedia(composition, browserMedia, existingAudioIds);
+        mutedVideoIds = pruneMutedBrowserMedia(composition, browserMedia, existingAudioIds);
 
         for (const el of browserMedia) {
           if (!el.src || el.src === "about:blank") continue;
@@ -922,15 +947,16 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
                 playbackRate: el.playbackRate,
                 loop: el.loop,
                 hasAudio: el.hasAudio && !el.muted,
+                volume: el.volume,
               });
               existingVideoIds.add(el.id);
             }
           } else if (el.tagName === "audio") {
             // fallow-ignore-next-line code-duplication
             if (existingAudioIds.has(el.id)) {
-              const existing = composition.audios.find((a) => a.id === el.id);
+              const existing = composition.audios.find((a) => a.type !== "video" && a.id === el.id);
               if (existing) {
-                const sourceChanged = servedPath(existing.src) !== servedPath(src);
+                const sourceChanged = audioSourceChanged(existing.src, src);
                 if (sourceChanged) {
                   existing.src = src;
                 }
@@ -1026,16 +1052,25 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         const automation = await probeStep("reading the audio's volume changes", () =>
           discoverAudioVolumeAutomationFromTimeline(
             session.page,
-            composition.audios.map((audio) => audio.id),
+            composition.audios.map((track) => ({
+              id: audioElementId(track),
+              start: track.start,
+              end: track.end,
+            })),
             composition.duration,
             fpsToNumber(job.config.fps),
+            (done, total) => {
+              assertNotAborted();
+              reportFilmWalkProgress(job, "volume", done, total, input.onProgress);
+            },
+            mutedVideoIds,
           ),
         );
         assertNotAborted();
         if (automation.length > 0) {
           const byId = new Map(automation.map((entry) => [entry.id, entry.keyframes]));
           for (const audio of composition.audios) {
-            const keyframes = byId.get(audio.id);
+            const keyframes = byId.get(audioElementId(audio));
             if (!keyframes || keyframes.length === 0) continue;
             audio.volumeKeyframes = keyframes;
             log.info(`[Probe] Runtime audio volume automation: ${audio.id}`, {
@@ -1052,7 +1087,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           videoCount: composition.videos.length,
         });
         const visibilityWindows = await probeStep("finding when each video is on screen", () =>
-          discoverVideoVisibilityFromTimeline(session.page, composition.duration),
+          discoverVideoVisibilityFromTimeline(session.page, composition.duration, (done, total) => {
+            assertNotAborted();
+            reportFilmWalkProgress(job, "videos", done, total, input.onProgress);
+          }),
         );
         assertNotAborted();
 
@@ -1087,6 +1125,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       projectDir,
       compiledDir: join(workDir, "compiled"),
       composition,
+      urlByAbsentLocalPath: input.urlByAbsentLocalPath,
+      scriptsHaveRun: { log },
       signal: abortSignal,
     });
     // Keep the final cancellation check inside the ownership guard: an abort
@@ -1116,7 +1156,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
   const browserProbeMs = Date.now() - probeStart;
 
   const duration = composition.duration;
-  const totalFrames = durationToFrameCount(duration, fpsToNumber(job.config.fps));
+  const totalFrames = durationToFrameCount(duration, job.config.fps);
 
   if (duration <= 0) {
     // Gather diagnostics to help users understand why the render would produce a black video.
@@ -1148,7 +1188,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
         for (const line of probeSession.browserConsoleBuffer) {
           if (/\[Browser:ERROR\]|\[Browser:PAGEERROR\]|404|net::ERR_/i.test(line)) {
-            diagnostics.push(`Browser: ${line}`);
+            diagnostics.push(`Browser: ${pageText(cfg, line)}`);
           }
         }
       }
@@ -1204,20 +1244,27 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
 export function pruneMutedBrowserMedia(
   composition: {
     videos: { id: string; hasAudio?: boolean }[];
-    audios: { id: string }[];
+    audios: { id: string; type?: string }[];
   },
   browserMedia: { id: string; tagName: string; muted?: boolean }[],
   existingAudioIds?: Set<string>,
-): void {
+): string[] {
+  const removed: string[] = [];
   for (const el of browserMedia) {
     if (!el.muted) continue;
     if (el.tagName === "video") {
       const existing = composition.videos.find((v) => v.id === el.id);
       if (existing) existing.hasAudio = false;
-    } else {
-      const idx = composition.audios.findIndex((a) => a.id === el.id);
+      const idx = composition.audios.findIndex((audio) => isVideoAudio(audio, el.id));
+      if (idx >= 0) {
+        composition.audios.splice(idx, 1);
+        removed.push(el.id);
+      }
+    } else if (el.tagName === "audio") {
+      const idx = composition.audios.findIndex((a) => a.type !== "video" && a.id === el.id);
       if (idx >= 0) composition.audios.splice(idx, 1);
       existingAudioIds?.delete(el.id);
     }
   }
+  return removed;
 }

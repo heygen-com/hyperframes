@@ -1,14 +1,3 @@
-/**
- * captureHdrFrameShared — shared helpers and types for the HDR
- * layered-composite frame loop (sequential + hybrid).
- *
- * Extracted from `captureHdrStage.ts` so the per-frame logic can live
- * under the project's 500-line file ceiling. The hybrid parallel path
- * (hf#732) adds a multi-DOM-worker dispatcher on top of the same per-
- * frame primitives the sequential loop uses, so the primitives are
- * centralized here.
- */
-
 import type { Fps } from "@hyperframes/core";
 import {
   type AlphaPlane,
@@ -16,14 +5,9 @@ import {
   type CaptureSession,
   type ElementStackingInfo,
   alphaPlaneToGrey,
-  applyDomLayerMask,
-  blitRgba8OverRgb48le,
-  captureAlphaPng,
-  decodePng,
   greyToAlphaPlane,
   premultipliedToRgba64le,
   queryElementStacking,
-  removeDomLayerMask,
 } from "@hyperframes/engine";
 import type { StreamingEncoder } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../../logger.js";
@@ -31,11 +15,10 @@ import {
   type HdrCompositeContext,
   type HdrVideoFrameSource,
   type TransitionRange,
-  blitHdrImageLayer,
-  blitHdrVideoLayer,
   compositeHdrFrame,
   drawPrecapturedFrame,
-  selectDomLayerShowIds,
+  layerCaptureFailure,
+  seekAndInject,
 } from "../../hdrCompositor.js";
 import { cleanupHdrVideoFrameSource } from "./captureHdrResources.js";
 import {
@@ -44,7 +27,11 @@ import {
   timeHdrPhase,
   timeHdrPhaseAsync,
 } from "../hdrPerf.js";
-import { encoderFailureError } from "../encoderInterruption.js";
+import {
+  EncoderFailure,
+  EncoderInterruptedError,
+  encoderFailureError,
+} from "../encoderInterruption.js";
 
 // ─── Hybrid path gating + partitioning ─────────────────────────────────────
 
@@ -141,15 +128,21 @@ export function clearLayeredScenes(buffers: LayeredTransitionBuffers): void {
   buffers.alpha?.sceneB.fill(0);
 }
 
-/** Each scene's colour buffer, alpha plane and element ids, in capture order. */
+/** Keep each scene's identity with its buffers, including when the scene has no elements. */
 export function layeredScenes(
   buffers: LayeredTransitionBuffers,
-  sceneAIds: Set<string>,
-  sceneBIds: Set<string>,
-): [Buffer, AlphaPlane | undefined, Set<string>][] {
+  transition: TransitionRange,
+  sceneElements: Record<string, string[]>,
+) {
+  const scene = (sceneId: string, sceneBuf: Buffer, sceneAlpha?: AlphaPlane) => ({
+    sceneId,
+    sceneBuf,
+    sceneAlpha,
+    sceneIds: new Set(sceneElements[sceneId] ?? []),
+  });
   return [
-    [buffers.bufferA, buffers.alpha?.sceneA, sceneAIds],
-    [buffers.bufferB, buffers.alpha?.sceneB, sceneBIds],
+    scene(transition.fromScene, buffers.bufferA, buffers.alpha?.sceneA),
+    scene(transition.toScene, buffers.bufferB, buffers.alpha?.sceneB),
   ];
 }
 
@@ -239,30 +232,6 @@ export function writeLayeredFrame(
 // ─── Seek + inject + stacking query (shared across all three loop paths) ──
 
 /**
- * Seek the page to `time` and run the optional before-capture hook.
- * Used by `captureSceneIntoBuffer` which receives stacking info from
- * its caller, and by `seekInjectAndQueryStacking` which appends a
- * stacking query.
- */
-async function seekAndInject(
-  page: CaptureSession["page"],
-  time: number,
-  beforeCaptureHook: BeforeCaptureHook | null,
-  hdrPerf: HdrPerfCollector | undefined,
-  seekKey: HdrPerfTimingKey,
-  injectKey: HdrPerfTimingKey,
-): Promise<void> {
-  await timeHdrPhaseAsync(hdrPerf, seekKey, () =>
-    page.evaluate((t: number) => {
-      if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
-    }, time),
-  );
-  if (beforeCaptureHook) {
-    await timeHdrPhaseAsync(hdrPerf, injectKey, () => beforeCaptureHook(page, time));
-  }
-}
-
-/**
  * Seek the page to `time`, run the optional before-capture hook, then
  * query element stacking order. Each phase is individually timed via the
  * caller-provided perf keys so the sequential loop, hybrid worker, and
@@ -278,9 +247,13 @@ export async function seekInjectAndQueryStacking(
   seekKey: HdrPerfTimingKey,
   injectKey: HdrPerfTimingKey,
   stackingKey: HdrPerfTimingKey,
+  transition?: Pick<TransitionRange, "fromScene" | "toScene">,
 ): Promise<ElementStackingInfo[]> {
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, seekKey, injectKey);
-  return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
+  const sceneIds = transition ? [transition.fromScene, transition.toScene] : [];
+  return timeHdrPhaseAsync(hdrPerf, stackingKey, () =>
+    queryElementStacking(page, nativeHdrIds, sceneIds),
+  );
 }
 
 export async function drawNormalFrame(
@@ -302,112 +275,32 @@ export async function drawNormalFrame(
 
 export interface CaptureSceneArgs {
   session: CaptureSession;
+  sceneId: string;
   sceneBuf: Buffer;
   sceneAlpha?: AlphaPlane;
   sceneIds: Set<string>;
   stackingInfo: ElementStackingInfo[];
   time: number;
-  width: number;
-  height: number;
-  nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
-  beforeCaptureHook: CaptureSession["onBeforeCapture"];
   hdrCompositeCtx: HdrCompositeContext;
-  compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
-  hdrPerf: HdrPerfCollector | undefined;
-  log: ProducerLogger;
   frameIdx: number;
 }
 
 export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void> {
-  const {
-    session,
-    sceneBuf,
-    sceneAlpha,
-    sceneIds,
-    stackingInfo,
-    time,
-    width,
-    height,
-    nativeHdrIds,
-    nativeHdrImageIds,
-    beforeCaptureHook,
-    hdrCompositeCtx,
-    compositeTransfer,
-    hdrTargetTransfer,
-    hdrPerf,
-    log,
-    frameIdx,
-  } = a;
-  await seekAndInject(
-    session.page,
-    time,
-    beforeCaptureHook,
-    hdrPerf,
-    "domLayerSeekMs",
-    "domLayerInjectMs",
-  );
-  for (const el of stackingInfo) {
-    if (!el.isHdr || !sceneIds.has(el.id)) continue;
-    if (nativeHdrImageIds.has(el.id)) {
-      blitHdrImageLayer(
-        sceneBuf,
-        el,
-        hdrCompositeCtx.hdrImageBuffers,
-        hdrCompositeCtx.hdrImageTransferCache,
-        width,
-        height,
-        log,
-        hdrCompositeCtx.imageTransfers.get(el.id),
-        hdrTargetTransfer,
-        hdrPerf,
-        sceneAlpha,
-      );
-    } else {
-      await blitHdrVideoLayer(
-        sceneBuf,
-        el,
-        time,
-        hdrCompositeCtx.fps,
-        hdrCompositeCtx.hdrVideoFrameSources,
-        hdrCompositeCtx.hdrVideoStartTimes,
-        width,
-        height,
-        log,
-        hdrCompositeCtx.videoTransfers.get(el.id),
-        hdrTargetTransfer,
-        hdrPerf,
-        sceneAlpha,
-      );
-    }
-  }
-  const showIds = selectDomLayerShowIds(Array.from(sceneIds), stackingInfo);
-  const hideIds = stackingInfo
-    .map((e) => e.id)
-    .filter((id) => !sceneIds.has(id) || nativeHdrIds.has(id));
-  if (showIds.length === 0) return;
-  if (hdrPerf) hdrPerf.domLayerCaptures += 1;
-  await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
-    applyDomLayerMask(session.page, showIds, hideIds),
-  );
-  const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-    captureAlphaPng(session.page, width, height, session.options?.onScreenshotRetry),
-  );
-  await timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () =>
-    removeDomLayerMask(session.page, hideIds),
-  );
+  const { session, sceneBuf, sceneAlpha, sceneIds, stackingInfo, time, hdrCompositeCtx } = a;
   try {
-    const { data: domRgba } = timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodePng(domPng));
-    timeHdrPhase(hdrPerf, "domBlitMs", () =>
-      blitRgba8OverRgb48le(domRgba, sceneBuf, width, height, compositeTransfer, sceneAlpha),
+    await compositeHdrFrame(
+      { ...hdrCompositeCtx, domSession: session, beforeCaptureHook: session.onBeforeCapture },
+      sceneBuf,
+      time,
+      stackingInfo,
+      sceneIds,
+      -1,
+      sceneAlpha,
     );
-  } catch (err) {
-    log.warn("DOM layer decode/blit failed; skipping overlay for transition scene", {
-      frameIndex: frameIdx,
-      sceneIds: Array.from(sceneIds),
-      error: err instanceof Error ? err.message : String(err),
-    });
+  } catch (cause) {
+    // The render retry policy needs the original encoder error from a newly leased HDR window.
+    if (cause instanceof EncoderInterruptedError || cause instanceof EncoderFailure) throw cause;
+    throw layerCaptureFailure(`Could not render frame ${a.frameIdx}, scene "${a.sceneId}"`, cause);
   }
 }
 
@@ -420,15 +313,9 @@ export interface CaptureTransitionOnWorkerArgs {
   transition: TransitionRange;
   buffers: LayeredTransitionBuffers;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   sceneElements: Record<string, string[]>;
   hdrCompositeCtx: HdrCompositeContext;
-  width: number;
-  height: number;
-  compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   hdrPerf: HdrPerfCollector | undefined;
-  log: ProducerLogger;
 }
 
 export async function captureTransitionFrameOnWorker(
@@ -441,15 +328,9 @@ export async function captureTransitionFrameOnWorker(
     transition,
     buffers,
     nativeHdrIds,
-    nativeHdrImageIds,
     sceneElements,
     hdrCompositeCtx,
-    width,
-    height,
-    compositeTransfer,
-    hdrTargetTransfer,
     hdrPerf,
-    log,
   } = a;
   const beforeCaptureHook = session.onBeforeCapture;
   if (hdrPerf) {
@@ -465,28 +346,16 @@ export async function captureTransitionFrameOnWorker(
     "frameSeekMs",
     "frameInjectMs",
     "stackingQueryMs",
+    transition,
   );
-  const sceneAIds = new Set(sceneElements[transition.fromScene] ?? []);
-  const sceneBIds = new Set(sceneElements[transition.toScene] ?? []);
   clearLayeredScenes(buffers);
-  for (const [sceneBuf, sceneAlpha, sceneIds] of layeredScenes(buffers, sceneAIds, sceneBIds)) {
+  for (const scene of layeredScenes(buffers, transition, sceneElements)) {
     await captureSceneIntoBuffer({
+      ...scene,
       session,
-      sceneBuf,
-      sceneAlpha,
-      sceneIds,
       stackingInfo,
       time,
-      width,
-      height,
-      nativeHdrIds,
-      nativeHdrImageIds,
-      beforeCaptureHook,
       hdrCompositeCtx,
-      compositeTransfer,
-      hdrTargetTransfer,
-      hdrPerf,
-      log,
       frameIdx,
     });
   }
