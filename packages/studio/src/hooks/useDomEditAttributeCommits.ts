@@ -17,7 +17,8 @@ import { syncStoredAutomationFromFrame } from "../player/lib/automationStoreSync
 import { HF_AUDIO_GROUP_ATTR, HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { invalidateGroupInfoCache } from "../player/lib/timelineGroupInfo";
 import { editSealedSelection } from "../components/editor/previewSelection";
-import { afterSealedDraw, type PreviewElementEdit } from "../player/lib/previewElements";
+import { trackAttributeDraw, type DrawOrder } from "../player/lib/previewAttributeHistory";
+import { afterSealedDraw } from "../player/lib/previewElements";
 
 // ── Types ──
 
@@ -102,58 +103,32 @@ function findPreviewAttributeElement(
   return findElementForSelection(doc, selection, activeCompPath);
 }
 
-type AttributeDraw = { value: string | null; order: number };
-type AttributeHistory = { saved: string | null; pending: AttributeDraw[] };
-
-// A single save and a batch can overlap on one attribute. Keep only outstanding
-// draws, so two failures restore the last saved value, never another failed draw.
 let nextDrawOrder = 0;
-const liveDraws = new WeakMap<HTMLElement, Map<string, AttributeHistory>>();
 
-function drawLiveAttribute(
-  element: HTMLElement,
-  name: string,
-  value: string | null,
-  order: number,
-) {
-  const attributes = liveDraws.get(element) ?? new Map<string, AttributeHistory>();
-  liveDraws.set(element, attributes);
-  const current = element.getAttribute(name);
-  const prior = attributes.get(name);
-  const history: AttributeHistory =
-    prior && prior.pending.at(-1)?.value === current ? prior : { saved: current, pending: [] };
-  attributes.set(name, history);
-  const draw = { value, order };
-  history.pending.push(draw);
-  // A coupled save draws after reading the file. A later edit may already be visible.
-  history.pending.sort((a, b) => a.order - b.order);
-  if (history.pending.at(-1) === draw) setOrRemovePreviewAttribute(element, name, value);
-  return (saved: boolean) => {
-    if (attributes.get(name) !== history) return;
-    const index = history.pending.indexOf(draw);
-    if (index < 0) return;
-    const latest = index === history.pending.length - 1;
-    if (saved) {
-      history.saved = value;
-      history.pending.splice(0, index + 1);
-    } else {
-      history.pending.splice(index, 1);
-      if (latest && element.getAttribute(name) === value) {
-        const previous = history.pending.at(-1);
-        setOrRemovePreviewAttribute(element, name, previous ? previous.value : history.saved);
-      }
-    }
-    if (!history.pending.length) attributes.delete(name);
-  };
-}
-
-function drawLiveAttributes(
-  element: HTMLElement,
+function drawAttributes(
+  iframe: HTMLIFrameElement | null,
+  selection: DomEditSelection,
+  activeCompPath: string | null,
   attributes: [string, string | null][],
-  order = ++nextDrawOrder,
+  draw: DrawOrder,
 ) {
-  const draws = attributes.map(([name, value]) => drawLiveAttribute(element, name, value, order));
-  return (saved: boolean) => draws.forEach((settle) => settle(saved));
+  const element = findPreviewAttributeElement(iframe?.contentDocument, selection, activeCompPath);
+  if (!element) {
+    const sealed = editSealedSelection(iframe, selection, { attributes, draw });
+    return { sealed, settle: (ok: boolean) => sealed?.settleAttributes?.(ok) };
+  }
+  const draws = attributes.map(([name, value]) => {
+    const current = element.getAttribute(name);
+    const history = trackAttributeDraw(element, name, current, value, draw);
+    if (history.latest) setOrRemovePreviewAttribute(element, name, value);
+    return (saved: boolean) => {
+      const previous = history.settle(saved);
+      if (previous !== undefined && element.getAttribute(name) === value) {
+        setOrRemovePreviewAttribute(element, name, previous);
+      }
+    };
+  });
+  return { sealed: null, settle: (ok: boolean) => draws.forEach((settle) => settle(ok)) };
 }
 
 // ── Hook ──
@@ -183,35 +158,29 @@ export function useDomEditAttributeCommits({
         commitKey,
       );
       const op: PatchOperation = { type: "attribute", property: attr, value };
-      let settleLive: ((saved: boolean) => void) | undefined;
-      let sealedEdit: PreviewElementEdit | null = null;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
       await runDomEditCommit({
         capture: () => {},
         apply: () => {
-          const element = findPreviewAttributeElement(
-            iframe?.contentDocument,
-            domEditSelection,
-            activeCompPath,
-          );
           const attributes: [string, string | null][] = [[fullAttr, previewAttributeValue(op)]];
-          if (element) settleLive = drawLiveAttributes(element, attributes);
-          else sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
+          preview = drawAttributes(iframe, domEditSelection, activeCompPath, attributes, {
+            order: ++nextDrawOrder,
+            previewOnly: options.previewOnly,
+          });
         },
         persist: options.previewOnly
           ? async () => {}
           : () =>
-              afterSealedDraw(sealedEdit, (drawn) =>
+              afterSealedDraw(preview?.sealed ?? null, (drawn) =>
                 persist(domEditSelection, [op], {
                   label: options.label,
                   coalesceKey: commitKey,
                   skipRefresh: options.skipRefresh && drawn,
                 }),
               ),
-        shouldRevert: () => isLatestCommit(),
-        revert: () => {
-          sealedEdit?.restore();
-        },
+        shouldRevert: () => true,
+        revert: () => preview?.settle(false),
         onError: (error) => reportDomEditPersistFailure(domEditSelection, [op], error, showToast),
         shouldResync: () => isLatestCommit() && !!options.refreshAfter,
         resync: () => {
@@ -220,7 +189,7 @@ export function useDomEditAttributeCommits({
           syncStoredAutomationFromFrame(previewIframeRef.current);
         },
         onSettled: (ok) => {
-          settleLive?.(ok);
+          if (ok) preview?.settle(true);
           options.onSettled?.(ok);
         },
         onFinally: isLatestCommit.release,
@@ -267,8 +236,7 @@ export function useDomEditAttributeCommits({
         domAttributeCommitVersionRef.current,
         commitKey,
       );
-      let settleLive: ((saved: boolean) => void) | undefined;
-      let sealedEdit: PreviewElementEdit | null = null;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
       const order = ++nextDrawOrder;
       let landed = false;
@@ -278,13 +246,7 @@ export function useDomEditAttributeCommits({
           previewAttributeName(op),
           previewAttributeValue(op),
         ]);
-        const element = findPreviewAttributeElement(
-          iframe?.contentDocument,
-          selection,
-          activeCompPath,
-        );
-        if (element) settleLive = drawLiveAttributes(element, attributes, order);
-        else sealedEdit = editSealedSelection(iframe, selection, { attributes });
+        preview = drawAttributes(iframe, selection, activeCompPath, attributes, { order });
       };
       await runDomEditCommit({
         capture: () => {},
@@ -292,7 +254,7 @@ export function useDomEditAttributeCommits({
           if (!edit) draw(ops);
         },
         persist: () =>
-          afterSealedDraw(sealedEdit, (drawn) =>
+          afterSealedDraw(preview?.sealed ?? null, (drawn) =>
             persist(selection, ops, {
               label: options.label,
               coalesceKey: commitKey,
@@ -303,17 +265,14 @@ export function useDomEditAttributeCommits({
                     edit: edit.value,
                     draw: (resolved) => {
                       draw(resolved);
-                      return afterSealedDraw(sealedEdit, (ok) => ok);
+                      return afterSealedDraw(preview?.sealed ?? null, (ok) => ok);
                     },
                   }
                 : undefined,
             }),
           ),
-        shouldRevert: (error) =>
-          isLatestCommit() && !(error instanceof DomEditPersistPreparedWriteError),
-        revert: () => {
-          sealedEdit?.restore();
-        },
+        shouldRevert: (error) => !(error instanceof DomEditPersistPreparedWriteError),
+        revert: () => preview?.settle(false),
         onError: (error) => {
           patchApplied = error instanceof DomEditPersistPreparedWriteError;
           reportDomEditPersistFailure(selection, ops, error, showToast);
@@ -326,7 +285,7 @@ export function useDomEditAttributeCommits({
           }
         },
         onSettled: (ok) => {
-          settleLive?.(ok || patchApplied);
+          if (ok || patchApplied) preview?.settle(true);
           landed = ok;
           options.onSettled?.(ok);
         },
@@ -447,22 +406,17 @@ export function useDomEditAttributeCommits({
         commitKey,
       );
       const op: PatchOperation = { type: "html-attribute", property: attr, value };
-      let settleLive: ((saved: boolean) => void) | undefined;
-      let sealedEdit: PreviewElementEdit | null = null;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
       await runDomEditCommit({
         capture: () => {},
         apply: () => {
-          const element = findPreviewAttributeElement(
-            iframe?.contentDocument,
-            domEditSelection,
-            activeCompPath,
-          );
           const attributes: [string, string | null][] = [
             [attr, resolveOptimisticAttributeValue(attr, value)],
           ];
-          if (element) settleLive = drawLiveAttributes(element, attributes);
-          else sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
+          preview = drawAttributes(iframe, domEditSelection, activeCompPath, attributes, {
+            order: ++nextDrawOrder,
+          });
         },
         persist: () =>
           persist(domEditSelection, [op], {
@@ -470,10 +424,8 @@ export function useDomEditAttributeCommits({
             coalesceKey: commitKey,
             skipRefresh: false,
           }),
-        shouldRevert: () => isLatestCommit(),
-        revert: () => {
-          sealedEdit?.restore();
-        },
+        shouldRevert: () => true,
+        revert: () => preview?.settle(false),
         onError: (error) => reportDomEditPersistFailure(domEditSelection, [op], error, showToast),
         shouldResync: () => isLatestCommit(),
         resync: () => {
@@ -481,7 +433,9 @@ export function useDomEditAttributeCommits({
           // Timeline lanes read from the player store, independently of panel selection.
           syncStoredAutomationFromFrame(previewIframeRef.current);
         },
-        onSettled: (ok) => settleLive?.(ok),
+        onSettled: (ok) => {
+          if (ok) preview?.settle(true);
+        },
         onFinally: isLatestCommit.release,
       });
     },
