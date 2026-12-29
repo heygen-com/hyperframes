@@ -21,7 +21,7 @@ export function useActiveComposition({
   compositions: string[];
   fileTreeLoaded: boolean;
   masterCompPath: string | null;
-  setEditingFile: (file: EditingFile) => void;
+  setEditingFile: Dispatch<SetStateAction<EditingFile | null>>;
   showToast: (message: string, tone?: AppToast["tone"]) => void;
 }): {
   activeCompPath: string | null;
