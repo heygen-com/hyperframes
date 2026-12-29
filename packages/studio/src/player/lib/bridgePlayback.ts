@@ -344,7 +344,11 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     seek: (time, options) => {
       const seekMode =
         options?.settled === false ? "drag" : options?.settled === true ? "commit" : undefined;
-      send("seek", seekMode ? { timeSeconds: time, seekMode } : { timeSeconds: time });
+      send("seek", {
+        timeSeconds: time,
+        ...(seekMode ? { seekMode } : {}),
+        ...(options?.keepPlaying === true ? { keepPlaying: true } : {}),
+      });
       const seekUntil = performance.now() + SEEK_CONFIRM_MS;
       Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },
