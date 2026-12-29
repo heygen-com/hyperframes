@@ -1350,6 +1350,54 @@ function parallelKnownBrowserRssMb(
   return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
+function poolFailure(
+  results: WorkerResult[],
+  errors: WorkerResult[],
+  workerSignal: AbortSignal,
+  failureHandler: ReturnType<typeof createPoolFailureHandler>,
+  mustVerify: boolean,
+): CaptureFailure {
+  const causes = ownFailures(errors, workerSignal);
+  const errorMessages = formatPoolFailure(errors, causes);
+  const representative =
+    failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
+  const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
+  // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
+  const poolReason =
+    representative && !errors.some((result) => result.failure === representative)
+      ? `${representative.message}; `
+      : "";
+  return new CaptureFailure({
+    kind: representative?.kind ?? "io",
+    message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
+    cause: failureHandler.rejectionCause(representative),
+    pageBusy:
+      !poolReason && causes.length > 0 && causes.every((result) => isPageBusyOnly(result.failure)),
+    workerDiagnostics,
+    pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
+    ...poolModesAfterFailure(results, errors, mustVerify),
+  });
+}
+
+function poolModesAfterFailure(
+  results: WorkerResult[],
+  errors: WorkerResult[],
+  mustVerify: boolean,
+) {
+  const completed = results.filter((result) => !errors.includes(result));
+  const kept = mustVerify ? completed : results;
+  return {
+    sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+    completedWorkerIds: completed.map((result) => result.workerId),
+    frameModes: kept.flatMap((result) =>
+      result.frameCaptureMode ? [result.frameCaptureMode] : [],
+    ),
+    launchModes: kept.flatMap((result) =>
+      result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
+    ),
+  };
+}
+
 export async function executeParallelCapture(
   serverUrl: string,
   workDir: string,
@@ -1496,34 +1544,13 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const causes = ownFailures(errors, workerSignal);
-    const errorMessages = formatPoolFailure(errors, causes);
-    const representative =
-      failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
-    const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
-    // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
-    const poolReason =
-      representative && !errors.some((result) => result.failure === representative)
-        ? `${representative.message}; `
-        : "";
-    throw new CaptureFailure({
-      kind: representative?.kind ?? "io",
-      message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
-      cause: failureHandler.rejectionCause(representative),
-      pageBusy:
-        !poolReason &&
-        causes.length > 0 &&
-        causes.every((result) => isPageBusyOnly(result.failure)),
-      workerDiagnostics,
-      pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
-      sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
-      frameModes: results.flatMap((result) =>
-        result.frameCaptureMode ? [result.frameCaptureMode] : [],
-      ),
-      launchModes: results.flatMap((result) =>
-        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
-      ),
-    });
+    throw poolFailure(
+      results,
+      errors,
+      workerSignal,
+      failureHandler,
+      !onFrameBuffer && !!config?.useDrawElement,
+    );
   }
 
   return results;

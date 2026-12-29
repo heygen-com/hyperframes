@@ -1489,6 +1489,27 @@ function stoppedWorkerFrames(error: unknown): FrameRange | undefined {
   return cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
 }
 
+function retainVerifiedTasks(
+  error: unknown,
+  tasks: WorkerTask[],
+  useDrawElement: boolean,
+  log: ProducerLogger,
+) {
+  const rejected = hasUntrustedFrames(error);
+  if (!useDrawElement) return rejected ? [] : tasks;
+  if (!(error instanceof CaptureFailure)) return [];
+  // Only the settled pool reports worker outcomes. A raw rejection can leave peers writing.
+  const settled = new Set([
+    ...error.completedWorkerIds,
+    ...error.workerDiagnostics.map(({ workerId }) => workerId),
+  ]);
+  return tasks.filter((task) => {
+    if (!rejected && error.completedWorkerIds.includes(task.workerId)) return true;
+    if (settled.has(task.workerId)) removeIntermediate(task.outputDir, log);
+    return false;
+  });
+}
+
 /** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
 let nextCaptureAttemptDir = 0;
 
@@ -1503,7 +1524,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   captureOptions: CaptureOptions;
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
-  onProgress?: (progress: ParallelProgress) => void;
+  onProgress?: (progress: ParallelProgress, tasks: readonly WorkerTask[]) => void;
   onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
@@ -1583,6 +1604,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     let attemptSignal = options.abortSignal;
     // The engine shortens this when it runs fewer browsers than asked for.
     let poolTasks: WorkerTask[] = [];
+    let drewBeforeFailure = false;
     try {
       for (const tasks of batches) {
         poolTasks = tasks;
@@ -1595,7 +1617,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         const recorded = new Set<string>();
         const moves: Promise<boolean>[] = [];
         let capturing = true;
-        let mergeable = true;
+        let mergeable = tasks;
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1617,14 +1639,17 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
                     ),
                   );
               }
-              options.onProgress?.({
-                ...progress,
-                totalFrames: options.totalFrames,
-                capturedFrames: Math.min(
-                  options.totalFrames,
-                  capturedBeforeBatch + progress.capturedFrames,
-                ),
-              });
+              options.onProgress?.(
+                {
+                  ...progress,
+                  totalFrames: options.totalFrames,
+                  capturedFrames: Math.min(
+                    options.totalFrames,
+                    capturedBeforeBatch + progress.capturedFrames,
+                  ),
+                },
+                tasks,
+              );
             },
             undefined,
             options.cfg,
@@ -1641,7 +1666,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
           options.observedModes?.addPool(workerResults);
         } catch (error) {
-          mergeable = !hasUntrustedFrames(error);
+          drewBeforeFailure = recorded.size > 0;
+          mergeable = retainVerifiedTasks(error, tasks, options.cfg.useDrawElement, options.log);
           options.observedModes?.addPool(error);
           throw error;
         } finally {
@@ -1654,8 +1680,14 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
-          if (mergeable) {
-            await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
+          if (mergeable.length > 0) {
+            await mergeWorkerFrames(
+              attemptWorkDir,
+              mergeable,
+              options.framesDir,
+              recorded,
+              countMoved,
+            );
           }
         }
       }
@@ -1724,7 +1756,10 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         return attempts;
       }
       const remainingCount = countFrameRanges(remaining);
-      const madeProgress = captureAttemptMadeProgress(frameCount, remainingCount);
+      // Unchecked frames cannot be reused, but landing one still counts toward a bounded retry.
+      const madeProgress =
+        captureAttemptMadeProgress(frameCount, remainingCount) ||
+        (options.cfg.useDrawElement && drewBeforeFailure);
 
       // A browser that times out starting up or loading its page before any frame exists had too many pages
       // opening at once: retry with half the workers, down to one. Other zero-progress errors fail below.
