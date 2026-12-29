@@ -1426,6 +1426,7 @@ export function frameStallRule(
   job: { framesRendered?: number },
   totalFrames: number,
   probeStartupMs: number | undefined,
+  drewFrames: () => boolean = () => false,
 ): StageStallRule {
   const noProgressMs = resolveCaptureStallTimeoutMs();
   return {
@@ -1434,7 +1435,13 @@ export function frameStallRule(
     firstProgressMs: Math.max(firstFrameWindowMs(probeStartupMs), noProgressMs),
     complete: () => (job.framesRendered ?? 0) >= totalFrames,
     tailMs: Math.max(TAIL_STALL_MS, noProgressMs),
-    detail: () => describeWorkerPhases(job),
+    detail: () =>
+      [
+        !job.framesRendered && drewFrames() && "Frames had been drawn earlier in this try.",
+        describeWorkerPhases(job),
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
     attemptOpened: () => forgetWorkerPhases(job),
     activity: () => captureActivity(job),
   };

@@ -1,6 +1,7 @@
+import type { ParallelProgress } from "@hyperframes/engine";
 import { afterEach, expect, it, vi } from "vitest";
 import { observeRenderStage, RenderObservabilityRecorder } from "./render/observability.js";
-import { frameMoveCallbacks } from "./render/shared.js";
+import { frameMoveCallbacks, reportWorkerStartup } from "./render/shared.js";
 import { createRenderJob, frameStallRule } from "./renderOrchestrator.js";
 
 afterEach(() => {
@@ -69,4 +70,19 @@ it("still stops when the last move never finishes", async () => {
   expect(signal.aborted).toBe(true);
   vi.advanceTimersByTime(60_000);
   expect(await outcome).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+// fails without the fix: a rerun that hung while opening its pages read as a page that never got ready.
+it("says that a rerun stuck at 0 follows frames already drawn", () => {
+  const job = createRenderJob({ fps: 30, quality: "draft", format: "mp4" });
+  job.framesRendered = 0;
+  const said = (drew: boolean) => frameStallRule(job, 100, undefined, () => drew).detail?.();
+  expect(said(false)).toBeUndefined();
+  const opening = { activeWorkers: 1, latestWorkerPhase: { workerId: 0, phase: "session_init" } };
+  reportWorkerStartup(job, opening as unknown as ParallelProgress, undefined);
+  const phases = "Last phase per worker: worker 0 session_init.";
+  expect(said(false)).toBe(phases);
+  expect(said(true)).toBe(`Frames had been drawn earlier in this try. ${phases}`);
+  job.framesRendered = 5;
+  expect(said(true)).toBe(phases);
 });
