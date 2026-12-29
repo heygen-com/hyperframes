@@ -47,11 +47,11 @@ function buildTable(lane: HfAutomationLane): RateTable {
   const first = Math.max(0, pts[0]!.t);
   push(first);
   for (let i = 1; i < pts.length; i += 1) {
-    const a = pts[i - 1]!.t;
+    const start = Math.max(pts[i - 1]!.t, 0);
     const b = pts[i]!.t;
-    if (b <= 0) continue;
+    if (b <= start) continue;
     for (let k = 1; k <= CELLS_PER_SEGMENT; k += 1)
-      push(Math.max(a, 0) + ((b - a) * k) / CELLS_PER_SEGMENT);
+      push(start + ((b - start) * k) / CELLS_PER_SEGMENT);
   }
   return { ts: Float64Array.from(ts), ss: Float64Array.from(ss), firstRate, lastRate };
 }

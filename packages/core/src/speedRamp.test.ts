@@ -45,6 +45,25 @@ describe("sourceTimeAt", () => {
     ).toBeCloseTo(3.641 + 2 * 3, 3);
   });
 
+  it("clamps a segment that starts before t=0 without overshooting its endpoint", () => {
+    const lane = ramp([
+      [-1, 1],
+      [1, 10],
+      [1.05, 0.1],
+      [3, 10],
+    ]);
+    let expected = 0;
+    const steps = 10_000;
+    const tEnd = 1.05;
+    for (let i = 0; i < steps; i += 1) {
+      const t0 = (tEnd * i) / steps;
+      const t1 = (tEnd * (i + 1)) / steps;
+      expected += 0.5 * (rateAt(lane, t0) + rateAt(lane, t1)) * (t1 - t0);
+    }
+    expect(sourceTimeAt(lane, tEnd)).toBeCloseTo(expected, 2);
+    expect(timeAtSourceTime(lane, sourceTimeAt(lane, tEnd))).toBeCloseTo(tEnd, 3);
+  });
+
   it("round-trips through timeAtSourceTime", () => {
     const lane = ramp([
       [0, 0.5],
