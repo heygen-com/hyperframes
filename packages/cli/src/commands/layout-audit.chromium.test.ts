@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import puppeteer, { type Browser } from "puppeteer-core";
-import { collapseStaticLayoutIssues, type LayoutIssue } from "../utils/layoutAudit.js";
+import { parseLayoutIssue } from "../utils/checkBrowser.js";
+import { collapseStaticLayoutIssues } from "../utils/layoutAudit.js";
 import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 
 declare global {
   interface Window {
-    __hyperframesLayoutAudit(options: { time: number; tolerance: number }): LayoutIssue[];
-    __hyperframesOverlapAudit(options: { time: number }): LayoutIssue[];
+    __hyperframesLayoutAudit(options: { time: number; tolerance: number }): { code: string }[];
+    __hyperframesOverlapAudit(options: { time: number }): { code: string }[];
     __hyperframesCraftSample(options?: { withCover?: boolean }): Omit<CraftFrame, "time">;
     __hyperframesCraftFilm(): CraftFilm;
   }
@@ -886,7 +887,7 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     },
   );
 
-  it.each(["crossfade", "flicker", "held"])(
+  it.each(["crossfade", "color fade", "flicker", "held"])(
     "grades a caption %s across both passes",
     async (mode) => {
       const page = await browser.newPage({ type: "window" });
@@ -898,12 +899,16 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       </div>`),
         );
         await page.addScriptTag({ content: script });
-        const times = Array.from({ length: 9 }, (_, i) => i / 8);
+        const times = Array.from({ length: mode === "color fade" ? 17 : 9 }, (_, i) => i / 8);
         const passes = await page.evaluate(
           (mode, times) => {
             const [outgoing, incoming] =
               document.querySelectorAll<HTMLElement>("[data-track-kind] > div");
             return times.map((time, i) => {
+              if (mode === "color fade") {
+                outgoing!.style.color = `rgba(255,255,255,${1 - time / 2})`;
+                incoming!.style.color = `rgba(255,255,255,${time / 2})`;
+              }
               outgoing!.style.opacity = String(mode === "crossfade" ? 1 - time : 1);
               incoming!.style.opacity = String(
                 mode === "crossfade" ? time : mode === "flicker" ? i % 2 : 1,
@@ -920,9 +925,10 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
         for (const pass of [0, 1]) {
           const hits = passes
             .flatMap((sample) => sample[pass]!)
+            .flatMap(parseLayoutIssue)
             .filter((issue) => issue.code === "content_overlap");
           const graded = collapseStaticLayoutIssues(hits, times.length, times);
-          if (mode === "crossfade") expect(graded).toEqual([]);
+          if (mode === "crossfade" || mode === "color fade") expect(graded).toEqual([]);
           else
             expect(graded).toMatchObject([
               mode === "held"

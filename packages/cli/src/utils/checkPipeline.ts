@@ -1883,11 +1883,11 @@ async function probeSettledFinalFrameIssues(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
-  layoutIssues: readonly AnchoredLayoutIssue[],
+  collected: GridSamples,
 ): Promise<string[] | undefined> {
   if (grid.finalFrameTime === undefined) return undefined;
   const finalTime = grid.finalFrameTime;
-  const candidates = layoutIssues.filter(
+  const candidates = collected.layoutIssues.filter(
     (issue) => Math.abs(issue.time - finalTime) < 1e-3 && isPersistenceTieredCode(issue.code),
   );
   if (candidates.length === 0) return [];
@@ -1895,6 +1895,9 @@ async function probeSettledFinalFrameIssues(
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
   const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
+  // This additional look can also break a caption hold between two dense samples.
+  collected.overlapSamples.push(settleTime);
+  collected.layoutIssues.push(...earlier.filter((issue) => issue.captionOverlap));
   return [
     ...new Set(
       candidates
@@ -2011,6 +2014,12 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  const finalFrameSettledKeys = await probeSettledFinalFrameIssues(
+    analysing,
+    options,
+    grid,
+    collected,
+  );
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -2040,12 +2049,6 @@ export async function runAuditGrid(
       ],
     );
   }
-  const finalFrameSettledKeys = await probeSettledFinalFrameIssues(
-    analysing,
-    options,
-    grid,
-    collected.layoutIssues,
-  );
   craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,

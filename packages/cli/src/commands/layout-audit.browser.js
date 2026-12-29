@@ -1212,7 +1212,9 @@
   // Only opaque captions can establish a held collision. Rotated boxes cannot prove one.
   function isSolidCaption(element) {
     return (
-      isCaptionsText(element) && opacityChain(element) >= 0.999 && paintFlips(element) !== null
+      isCaptionsText(element) &&
+      colorAlpha(getComputedStyle(element).color) * opacityChain(element) >= 0.999 &&
+      paintFlips(element) !== null
     );
   }
 

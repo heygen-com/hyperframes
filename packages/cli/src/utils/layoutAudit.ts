@@ -351,14 +351,16 @@ export function collapseStaticLayoutIssues(
   // A clear frame between two flashes breaks a caption hold, even on an irregular grid.
   const nextSample =
     overlapSamples && new Map(overlapSamples.slice(1).map((time, i) => [overlapSamples[i]!, time]));
-  return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) =>
-    tierIssue(
+  return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) => {
+    const run = longestContiguousRun(times, issue.captionOverlap ? nextSample : undefined);
+    return tierIssue(
       {
         ...issue,
         firstSeen,
         lastSeen,
         occurrences,
-        heldMs: longestContiguousRunMs(times, issue.captionOverlap ? nextSample : undefined),
+        heldMs: runDurationMs(run),
+        ...(issue.captionOverlap ? { time: run[Math.floor((run.length - 1) / 2)]! } : {}),
         times: [...new Set(times)].sort((a, b) => a - b),
       },
       multiSampleRun,
@@ -366,8 +368,8 @@ export function collapseStaticLayoutIssues(
       sampleTimes,
       finalFrame,
       finalFrameCovered,
-    ),
-  );
+    );
+  });
 }
 
 function hasTransientCoverAtFinalFrame(
@@ -384,11 +386,11 @@ function hasTransientCoverAtFinalFrame(
   return false;
 }
 
-export function longestContiguousRunMs(
-  times: number[],
-  nextSample?: ReadonlyMap<number, number>,
-): number {
-  const run = longestContiguousRun(times, nextSample);
+export function longestContiguousRunMs(times: number[]): number {
+  return runDurationMs(longestContiguousRun(times));
+}
+
+function runDurationMs(run: number[]): number {
   return ((run.at(-1) ?? 0) - (run[0] ?? 0)) * 1000;
 }
 

@@ -47,7 +47,11 @@ export function selectFindingFrames(
   const findings: FramedFinding[] = [];
   let skipped = 0;
   for (const { section, index, finding } of candidates) {
-    const time = middleOfLongestRun(finding.times ?? [finding.time]);
+    // Caption holds already chose their middle before grouping with other flashes.
+    const time =
+      "captionOverlap" in finding && finding.captionOverlap
+        ? finding.time
+        : middleOfLongestRun(finding.times ?? [finding.time]);
     if (time === undefined) continue;
     if (section === "layout" && layoutTimes.size < MAX_FINDING_FRAME_TIMES) layoutTimes.add(time);
     if (!(section === "layout" ? layoutTimes : contrastTimes).has(time)) {

@@ -2626,6 +2626,9 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
 }
 
 function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, unknown>): void {
+  if (issue.code === "content_overlap" && booleanValue(value, "captionOverlap") === true) {
+    issue.captionOverlap = true;
+  }
   assignOptionalString(issue, value, "containerSelector");
   assignOptionalString(issue, value, "text");
   assignOptionalString(issue, value, "fixHint");
@@ -2636,8 +2639,9 @@ function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, un
   const coveredFraction = numberValue(value, "coveredFraction");
   if (coveredFraction !== null) issue.coveredFraction = coveredFraction;
   const lifetime = recordField(value, "lifetime");
-  const start = lifetime ? numberValue(lifetime, "start") : null;
-  const end = lifetime ? numberValue(lifetime, "end") : null;
+  if (!lifetime) return;
+  const start = numberValue(lifetime, "start");
+  const end = numberValue(lifetime, "end");
   if (start !== null && end !== null) issue.lifetime = { start, end };
 }
 
