@@ -111,6 +111,29 @@ const BARE_RELATIVE_PATH = new RegExp(
   "g",
 );
 
+// One or two plain letters ("a", "to") sit inside ordinary words; in any other script they do not.
+const TOO_SHORT_TO_REDACT = /^[\x20-\x7e]{0,2}$/;
+
+/** Lower case, one letter at a time so every letter keeps its position (`İ` alone would grow, so it stays). */
+function foldCase(value: string): string {
+  return value.replace(/\p{Lu}/gu, (letter) => {
+    const lower = letter.toLowerCase();
+    return lower.length === letter.length ? lower : letter;
+  });
+}
+
+function replaceIgnoringCase(value: string, literal: string, replacement: string): string {
+  const folded = foldCase(value);
+  const needle = foldCase(literal);
+  const kept: string[] = [];
+  let from = 0;
+  for (let at = folded.indexOf(needle); at !== -1; at = folded.indexOf(needle, from)) {
+    kept.push(value.slice(from, at));
+    from = at + needle.length;
+  }
+  return [...kept, value.slice(from)].join(replacement);
+}
+
 /**
  * Redact literal strings — the exact paths a caller KNOWS it passed — before
  * any shape-based rule runs.
@@ -125,15 +148,19 @@ export function redactKnownPaths(value: string, paths: readonly string[]): strin
   // converts a reported failure into an unhandled rejection — which is exactly
   // what happened when a caller passed a non-Error rejection's `.message`.
   if (typeof value !== "string") return "";
-  let out = value;
+  const literals = new Set<string>();
   for (const path of paths) {
-    if (typeof path !== "string" || path.length === 0) continue;
-    // Longest first: replacing the basename before the full path would leave
-    // the directory prefix stranded.
-    const basename = path.split(/[\\/]/).pop() ?? "";
-    for (const literal of [path, basename].filter((v) => v.length > 2)) {
-      out = out.split(literal).join("[path]");
-    }
+    if (typeof path !== "string") continue;
+    literals.add(path);
+    literals.add(path.split(/[\\/]/).pop() ?? "");
+  }
+  // Longest first across every path given: a short one replaced early strands the rest of a longer one.
+  const longestFirst = [...literals]
+    .filter((literal) => !TOO_SHORT_TO_REDACT.test(literal))
+    .sort((a, b) => b.length - a.length);
+  let out = value;
+  for (const literal of longestFirst) {
+    out = replaceIgnoringCase(out, literal, "[path]");
   }
   return out;
 }
