@@ -1115,13 +1115,18 @@
     return parts.length === 4 && /^(rgb|hsl)a?$/i.test(name) ? alphaValue(parts[3]) : 1;
   }
 
+  function textFillAlpha(style) {
+    return colorAlpha(style.webkitTextFillColor || style.color);
+  }
+
   // A text block competes for space only when it is solid: watermark-style text
   // (low colour alpha) is decorative and exempt, as are elements opted out with
   // data-layout-allow-overlap.
   function isSolidTextBlock(element) {
     if (!isVisibleElement(element) || !hasOwnTextCandidate(element, true)) return false;
     if (hasAllowOverlapFlag(element)) return false;
-    return colorAlpha(getComputedStyle(element).color) >= 0.35;
+    const style = getComputedStyle(element);
+    return (isCaptionsText(element) ? textFillAlpha(style) : colorAlpha(style.color)) >= 0.35;
   }
 
   const RUNTIME_HIDDEN_CLIP = "[data-hf-clip-hidden]";
@@ -1203,33 +1208,192 @@
     return null;
   }
 
-  // Two in-flow text blocks governed by the same flex/grid container are placed
-  // by the layout engine, which reserves space for each — they cannot visually
-  // collide. Any measured text-rect overlap between them is line-box / leading
-  // slop (tight stacks, number lockups, super/subscript units), not a collision.
-  // A real overlap bug needs free positioning (absolute/fixed), which keeps a
-  // different formatting context and is still flagged.
-  function isManagedFlowOverlap(a, b) {
+  function sharesManagedFlow(a, b) {
     if (!isInFlow(a) || !isInFlow(b)) return false;
     const container = nearestFlexGridAncestor(a);
     return !!container && container === nearestFlexGridAncestor(b);
   }
 
-  // Two solid text blocks whose boxes overlap by more than a fifth of the
-  // smaller block read as a collision — unreadable, and invisible to the
-  // overflow checks, which only compare an element against its container.
-  function overlapIssue(a, b, time) {
-    if (isNested(a.element, b.element)) return null;
-    if (isManagedFlowOverlap(a.element, b.element)) return null;
-    if (!overlapsByAFifth(a.rects, b.rects)) return null;
-    if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
+  // Nearly opaque captions can establish a held collision. Rotated boxes cannot prove one.
+  function isSolidCaption(element) {
+    return (
+      isCaptionsText(element) &&
+      textFillAlpha(getComputedStyle(element)) * opacityChain(element) >= 0.9 &&
+      paintFlips(element) !== null
+    );
+  }
+
+  function isCopyStackedOnSameText(a, b) {
+    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
+    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
+    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+  }
+
+  function separatedPieces(a, b) {
+    return (
+      a && a.bottom > b.top && b.bottom > a.top && (a.right + 1 < b.left || b.right + 1 < a.left)
+    );
+  }
+
+  const captionGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+  // Segment the rendered text once across inline spans. A mark may be in the next text node.
+  function addCaptionLetters(run, letters, used, node, part, paint) {
+    const end = used + part.word.length;
+    for (let offset = used; offset < end; ) {
+      const { segment, index } = letters.containing(offset);
+      const from = part.start + offset - used;
+      offset = Math.min(end, index + segment.length);
+      const box = unionRects(textRangeRects(node, from, part.start + offset - used));
+      if (!box) continue;
+      const painted = paint.map((area) => cropRect(box, area)).filter(Boolean);
+      if (!painted.length) continue;
+      const last = run.at(-1);
+      if (last?.index === index) {
+        last.box = unionRects([last.box, box]);
+        last.painted.push(...painted);
+      } else run.push({ text: segment, index, box, painted });
+    }
+  }
+
+  // Keep the source offsets for Range, but compare the letters as rendered (including casing).
+  function measureCaptionRuns(root) {
+    const rendered = textContentFor(root).split(" ");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const byOwner = new Map();
+    let index = 0;
+    let used = 0;
+    let run;
+    let letters;
+    let previous;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const owner = node.parentElement;
+      const style = getComputedStyle(owner);
+      if (style.visibility !== "visible") continue;
+      const parts = wordClientRects(owner, [node]);
+      if (!parts.length) continue;
+      const metrics = horizontalTextMetrics(owner, style);
+      if (!metrics) return null;
+      const solid = isSolidCaption(owner);
+      const runs = byOwner.get(owner) ?? [];
+      byOwner.set(owner, runs);
+      for (const part of parts) {
+        const { word, rects } = part;
+        if (!rendered[index] || used + word.length > rendered[index].length) return null;
+        if (!used) letters = captionGraphemes.segment(rendered[index]);
+        if (!used || separatedPieces(previous, rects[0])) run = [];
+        previous = rects.at(-1);
+        if (solid) {
+          const paint = cropToPainted(
+            owner,
+            rects.map((box) => inkRect(toRect(box), metrics)),
+          );
+          if (paint.length) {
+            addCaptionLetters(run, letters, used, node, part, paint);
+            if (run.length && runs.at(-1) !== run) runs.push(run);
+          }
+        }
+        used += word.length;
+        if (used === rendered[index].length) {
+          index++;
+          used = 0;
+        }
+      }
+    }
+    return index === rendered.length && !used ? byOwner : null;
+  }
+
+  function captionRuns(element, cache) {
+    const root = readingBlock(element, document.body);
+    if (!cache.has(root)) cache.set(root, measureCaptionRuns(root));
+    return cache.get(root)?.get(element);
+  }
+
+  const edges = ["left", "right", "top", "bottom"];
+
+  function alignedLetter(a, b) {
+    const tolerance = 0.1 * Math.min(a.height, b.height);
+    return edges.every((edge) => Math.abs(a[edge] - b[edge]) <= tolerance);
+  }
+
+  // A pulse enlarges the whole run, including its spaces between letters. Compare in its original coordinates.
+  function alignedPulse(a, b) {
+    const first = unionRects(a.map((letter) => letter.box));
+    const second = unionRects(b.map((letter) => letter.box));
+    if (rectArea(first) > rectArea(second)) return alignedPulse(b, a);
+    if (
+      (second.width <= first.width + 1 && second.height <= first.height + 1) ||
+      second.width > first.width * 1.15 + 1 ||
+      second.height > first.height * 1.15 + 1 ||
+      second.left > first.left + 2 ||
+      second.right < first.right - 2 ||
+      second.top > first.top + 2 ||
+      second.bottom < first.bottom - 2
+    )
+      return false;
+    const sx = first.width / second.width;
+    const sy = first.height / second.height;
+    return b.every(({ box }, i) =>
+      alignedLetter(
+        a[i].box,
+        rectFromOrigin(
+          first.left + (box.left - second.left) * sx,
+          first.top + (box.top - second.top) * sy,
+          box.width * sx,
+          box.height * sy,
+        ),
+      ),
+    );
+  }
+
+  function touchesLetter(run, letter) {
+    return run.some((other) => overlapsByAFifth(other.painted, letter.painted));
+  }
+
+  function sameCaptionRun(a, b) {
+    const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+    for (let start = 0; start <= long.length - short.length; start++) {
+      if (!short.every((letter, i) => letter.text === long[start + i].text)) continue;
+      if (short.every((letter, i) => alignedLetter(letter.box, long[start + i].box))) return true;
+      const end = start + short.length;
+      if (!alignedPulse(short, long.slice(start, end))) continue;
+      // A pulse must leave adjacent letters readable, even without a space between them.
+      if (!long.some((letter, i) => (i < start || i >= end) && touchesLetter(short, letter)))
+        return true;
+    }
+    return false;
+  }
+
+  function captionCollision(a, b, cache) {
+    if (!isSolidCaption(a) || !isSolidCaption(b)) return null;
+    const left = captionRuns(a, cache);
+    const right = captionRuns(b, cache);
+    if (!left || !right) return null;
+    let matched = false;
+    for (const run of left) {
+      for (const other of right) {
+        if (!run.some((letter) => touchesLetter(other, letter))) continue;
+        if (!sameCaptionRun(run, other)) return true;
+        matched = true;
+      }
+    }
+    return matched ? false : null;
+  }
+
+  function overlapIssue(a, b, time, cache) {
+    if (intersectionArea(a.rect, b.rect) === 0 || isNested(a.element, b.element)) return null;
+    const captionOverlap = sharesManagedFlow(a.element, b.element);
+    if (captionOverlap) {
+      if (!captionCollision(a.element, b.element, cache)) return null;
+    } else {
+      if (!overlapsByAFifth(a.rects, b.rects)) return null;
+      const collision = captionCollision(a.element, b.element, cache);
+      if (collision === false || (collision === null && isCopyStackedOnSameText(a, b))) return null;
+      if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
+    }
     return {
-      // Warning at the per-sample level: a single-sample overlap is usually an
-      // entrance/exit transient (two blocks crossing mid-animation), not a real
-      // collision. `collapseStaticLayoutIssues` (utils/layoutAudit.ts) re-promotes
-      // this to error once the SAME overlap is held across >= 2 adjacent samples
-      // (or ~500ms of timeline) — a persistence-tiered replacement for the old
-      // "re-promote once data-layout-allow-overlap is widely adopted" plan (#U10).
+      // A single collision can be a transition. Only held collisions become errors.
+      ...(captionOverlap ? { captionOverlap } : {}),
       code: "content_overlap",
       severity: "warning",
       time,
@@ -1279,10 +1443,11 @@
       participating.push(block);
     }
     const overlaps = [];
+    const captionCache = new Map();
     for (let i = 0; i < participating.length; i++) {
       for (let j = i + 1; j < participating.length; j++) {
         const [a, b] = [participating[i], participating[j]];
-        const issue = overlapIssue(a, b, time);
+        const issue = overlapIssue(a, b, time, captionCache);
         if (issue) overlaps.push({ a, b, issue });
       }
     }
@@ -1350,13 +1515,15 @@
     return coverAt !== -1 && (textAt === -1 || coverAt < textAt);
   }
 
-  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
-  // cover counts: a label's own pill over a headline is a collision.
+  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a cover as wide
+  // or as tall as the frame, such as one half of a split screen, or one that holds the whole text counts: a
+  // label's own pill over part of a headline is a collision.
   function isSolidScene(element, covered, frame) {
     // An SVG shape paints its fill, never its CSS background.
     if (element.ownerSVGElement) return false;
     const box = element.getBoundingClientRect();
-    if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
+    const spansFrame = box.width >= frame.width - 2 || box.height >= frame.height - 2;
+    if (!spansFrame && !holdsWholeText(box, covered)) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
     if (!paintsItsWholeRect(element)) return false;
@@ -1368,6 +1535,13 @@
       if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
     }
     return true;
+  }
+
+  function holdsWholeText(box, element) {
+    return visibleTextClientRects(element, true).every(
+      ({ left, top, right, bottom }) =>
+        left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom,
+    );
   }
 
   // Whether the background fills the bounding rect: not on a hidden box, at a rounded corner, or once turned.
@@ -2124,18 +2298,23 @@
   const MATTE_PAIR_LOST_COVERAGE = 0.5;
   const MATTE_MAX_SAMPLES_PER_AXIS = 48;
 
-  function wordClientRects(element) {
+  function textRangeRects(node, start, end) {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const rects = Array.from(range.getClientRects()).filter(
+      (rect) => rect.width > 0.5 && rect.height > 0.5,
+    );
+    range.detach();
+    return rects;
+  }
+
+  function wordClientRects(element, nodes = directTextNodes(element)) {
     const words = [];
-    for (const node of directTextNodes(element)) {
+    for (const node of nodes) {
       for (const match of (node.textContent || "").matchAll(/\S+/g)) {
-        const range = document.createRange();
-        range.setStart(node, match.index);
-        range.setEnd(node, match.index + match[0].length);
-        const rects = Array.from(range.getClientRects()).filter(
-          (rect) => rect.width > 0.5 && rect.height > 0.5,
-        );
-        range.detach();
-        if (rects.length > 0) words.push({ word: match[0], rects });
+        const rects = textRangeRects(node, match.index, match.index + match[0].length);
+        if (rects.length > 0) words.push({ word: match[0], start: match.index, rects });
       }
     }
     return words;
@@ -2965,8 +3144,7 @@
     // Vendor computed-style props are read by property (camelCase), matching
     // the rest of this script; `webkitTextFillColor` computes to `color` when
     // unset, so it is the effective fill directly.
-    const fill = cs.webkitTextFillColor || cs.color;
-    if (colorAlpha(fill) > 0.05) return null;
+    if (textFillAlpha(cs) > 0.05) return null;
     if (
       Number.parseFloat(cs.webkitTextStrokeWidth) > 0 &&
       colorAlpha(cs.webkitTextStrokeColor) > 0.05

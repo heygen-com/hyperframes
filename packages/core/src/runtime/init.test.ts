@@ -4562,6 +4562,90 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("tracks a corrected audio duration in both directions on an empty root", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const raf = createManualRaf();
+    window.requestAnimationFrame = raf.requestAnimationFrame;
+    window.cancelAnimationFrame = raf.cancelAnimationFrame;
+    document.body.innerHTML =
+      '<div data-composition-id="main" data-root="true" data-start="0">' +
+      '<audio data-start="10.8"></audio></div>';
+    const audio = document.querySelector("audio")!;
+    const root = gsap.timeline({ paused: true });
+    window.gsap = gsap;
+    window.__timelines = { main: root };
+    const timelines = vi.spyOn(gsap, "timeline");
+    try {
+      initSandboxRuntimeModular();
+      vi.advanceTimersByTime(0);
+      const report = (duration: number, event: string) => {
+        Object.defineProperty(audio, "duration", { value: duration, configurable: true });
+        audio.dispatchEvent(new Event(event));
+        vi.advanceTimersByTime(100);
+        raf.step(0);
+        return window.__player!.getDuration();
+      };
+      expect(report(6, "loadedmetadata")).toBeCloseTo(16.8);
+      expect(report(9, "durationchange")).toBeCloseTo(19.8);
+      expect(report(2, "durationchange")).toBeCloseTo(12.8);
+    } finally {
+      window.__hfRuntimeTeardown?.();
+      for (const result of timelines.mock.results) {
+        if (result.type === "return") result.value.kill();
+      }
+      root.kill();
+    }
+  });
+
+  it("keeps a sought standalone scene at its local time after a later media length report", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const raf = createManualRaf();
+    window.requestAnimationFrame = raf.requestAnimationFrame;
+    window.cancelAnimationFrame = raf.cancelAnimationFrame;
+    document.body.innerHTML =
+      '<div data-composition-id="main" data-root="true" data-start="0">' +
+      '<audio data-start="0"></audio></div>';
+    const audio = document.querySelector("audio")!;
+    const root = gsap.timeline({ paused: true });
+    window.gsap = gsap;
+    window.__timelines = { main: root };
+    const timelines = vi.spyOn(gsap, "timeline");
+    try {
+      initSandboxRuntimeModular();
+      vi.advanceTimersByTime(0);
+      Object.defineProperty(audio, "duration", { value: 9, configurable: true });
+      audio.dispatchEvent(new Event("loadedmetadata"));
+      vi.advanceTimersByTime(100);
+      const host = document.createElement("div");
+      host.setAttribute("data-composition-id", "scene");
+      host.setAttribute("data-start", "3");
+      host.setAttribute("data-duration", "3");
+      document.querySelector('[data-composition-id="main"]')!.append(host);
+      const value = { x: 0 };
+      const scene = gsap.timeline({ paused: true }).to(value, { x: 90, duration: 3, ease: "none" });
+      window.__timelines.scene = scene;
+      window.__player?.seek(4.5);
+      expect(scene.time()).toBeCloseTo(1.5);
+      expect(value.x).toBeCloseTo(45);
+      const parent = scene.parent;
+      Object.defineProperty(audio, "duration", { value: 10, configurable: true });
+      audio.dispatchEvent(new Event("durationchange"));
+      vi.advanceTimersByTime(100);
+      expect(scene.time()).toBeCloseTo(1.5);
+      expect(value.x).toBeCloseTo(45);
+      expect(scene.parent).toBe(parent);
+      expect(window.__player?.getTime()).toBeCloseTo(4.5);
+      raf.step(0);
+      expect(window.__player?.getDuration()).toBe(10);
+    } finally {
+      window.__hfRuntimeTeardown?.();
+      for (const result of timelines.mock.results) {
+        if (result.type === "return") result.value.kill();
+      }
+      root.kill();
+    }
+  });
+
   it("keeps a root rebound during playback paused on GSAP's ticker", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     let nowMs = 1000;
@@ -6398,9 +6482,37 @@ describe("initSandboxRuntimeModular", () => {
       initSandboxRuntimeModular();
 
       expect(title.style.display).toBe("none");
+      expect(title.getAttribute("data-hf-clip-hidden")).toBe("display:");
       expect(title.style.position).toBe("absolute");
       expect(title.style.top).toBe("");
       expect(title.style.left).toBe("");
+    });
+
+    it("notes the display of a hidden scene's clips only where the scene's copy shows them", () => {
+      const root = makeRoot();
+      const clip = (id: string, start: number, duration: number, inner = "") =>
+        `<div id="${id}" style="position: ${inner ? "absolute" : "relative"}" data-start="${start}" data-duration="${duration}">${inner}</div>`;
+      root.innerHTML =
+        clip("out", 0, 4, clip("a", 0, 2) + clip("b", 2, 2)) +
+        clip(
+          "in",
+          4,
+          6,
+          clip("title", 4, 6) +
+            clip("sub", 4, 6, clip("first", 4, 2) + clip("late", 8, 2)) +
+            clip("later-sub", 6, 4, clip("nested", 6, 2)),
+        );
+      window.__timelines = { main: createMockTimeline(10) };
+      initSandboxRuntimeModular();
+      const noted = (time: number, scene: string) => {
+        window.__player?.renderSeek(time);
+        const clips = document.querySelectorAll(`#${scene} [data-hf-clip-hidden^="display:"]`);
+        return Array.from(clips, (el) => el.id);
+      };
+
+      expect(noted(3, "in")).toEqual(["title", "first"]);
+      expect(noted(1, "in")).toEqual(["title", "first"]);
+      expect(noted(5, "out")).toEqual(["b"]);
     });
 
     it("sizes an empty clip that starts later like one showing at load", () => {

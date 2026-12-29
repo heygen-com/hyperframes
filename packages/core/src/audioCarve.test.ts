@@ -589,14 +589,9 @@ describe("clipsOverlap", () => {
     expect(clipsOverlap({ start: 0, duration: 5 }, { start: 3, duration: 5 })).toBe(true);
   });
 
-  it("does not overlap when one span ends before the other starts", () => {
+  it("treats touching and separated spans as non-overlapping", () => {
     expect(clipsOverlap({ start: 0, duration: 5 }, { start: 5, duration: 5 })).toBe(false);
     expect(clipsOverlap({ start: 10, duration: 5 }, { start: 0, duration: 5 })).toBe(false);
-  });
-
-  it("does not overlap two clips that only touch at an edge", () => {
-    // Half-open: an end exactly at the other's start shares no time to carve.
-    expect(clipsOverlap({ start: 0, duration: 5 }, { start: 5, duration: 5 })).toBe(false);
   });
 
   it("treats a null or undefined duration as unbounded", () => {

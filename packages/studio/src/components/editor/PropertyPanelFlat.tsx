@@ -436,6 +436,7 @@ export function PropertyPanelFlat({
           grading={colorGradingController.grading}
           assets={assets}
           onImportAssets={onImportAssets}
+          lutChoiceVersion={colorGradingController.lutChoiceVersion}
           onCommitColorGrading={colorGradingController.commitColorGrading}
           onPreviewColorGrading={colorGradingController.previewColorGrading}
           applyScope={colorGradingController.applyScope}

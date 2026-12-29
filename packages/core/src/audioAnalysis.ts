@@ -137,15 +137,25 @@ export function* energyMixSteps(signal: AudioSignal): Steps<Float32Array> {
   if (!first) return new Float32Array(0);
   if (!rest.length) return first;
   const mixed = new Float32Array(first.length);
-  const scale = 1 / signal.channels.length;
   for (let start = 0; start < mixed.length; start += MIX_SAMPLES_PER_STEP) {
     const end = Math.min(mixed.length, start + MIX_SAMPLES_PER_STEP);
-    for (const channel of signal.channels)
-      for (let i = start; i < end; i++) mixed[i]! += channel[i]! * channel[i]!;
-    for (let i = start; i < end; i++) mixed[i] = Math.sqrt(mixed[i]! * scale);
+    energyMixInto(signal.channels, start, end, mixed.subarray(start, end));
     yield;
   }
   return mixed;
+}
+
+function energyMixInto(
+  channels: Float32Array[],
+  from: number,
+  to: number,
+  into: Float32Array,
+): void {
+  const scale = 1 / channels.length;
+  into.fill(0, 0, to - from);
+  for (const channel of channels)
+    for (let i = from; i < to; i++) into[i - from]! += channel[i]! * channel[i]!;
+  for (let i = 0; i < to - from; i++) into[i] = Math.sqrt(into[i]! * scale);
 }
 
 const toDb = (amplitude: number) =>
@@ -154,20 +164,30 @@ const hopSamples = (sampleRate: number, hopMs: number) =>
   Math.max(1, Math.round((sampleRate * hopMs) / 1000));
 const round = (t: number) => Math.round(t * 1e4) / 1e4;
 
-function rmsFrames(
-  samples: Float32Array,
-  sampleRate: number,
-  hopMs: number,
-  windowMs: number,
-): number[] {
-  const hop = hopSamples(sampleRate, hopMs);
-  const half = Math.max(1, Math.round((sampleRate * windowMs) / 2000));
+function rmsFrames(signal: AudioSignal, hopMs: number, windowMs: number): number[] {
+  const [first, ...rest] = signal.channels;
+  if (!first) return [];
+  const hop = hopSamples(signal.sampleRate, hopMs);
+  const half = Math.max(1, Math.round((signal.sampleRate * windowMs) / 2000));
+  const block = rest.length
+    ? new Float32Array(Math.min(first.length, MIX_SAMPLES_PER_STEP + 2 * half))
+    : first;
+  let blockStart = 0;
+  let blockEnd = rest.length ? 0 : first.length;
   const frames: number[] = [];
-  for (let center = 0; center < samples.length; center += hop) {
+  for (let center = 0; center < first.length; center += hop) {
     const from = Math.max(0, center - half);
-    const to = Math.min(samples.length, center + half);
+    const to = Math.min(first.length, center + half);
+    if (to > blockEnd) {
+      const kept = Math.max(0, blockEnd - from);
+      block.copyWithin(0, from - blockStart, blockEnd - blockStart);
+      blockStart = from;
+      const end = Math.min(first.length, from + block.length);
+      energyMixInto(signal.channels, from + kept, end, block.subarray(kept));
+      blockEnd = end;
+    }
     let sum = 0;
-    for (let i = from; i < to; i++) sum += samples[i]! * samples[i]!;
+    for (let i = from - blockStart; i < to - blockStart; i++) sum += block[i]! * block[i]!;
     frames.push(to > from ? Math.sqrt(sum / (to - from)) : 0);
   }
   return frames;
@@ -268,7 +288,7 @@ export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): En
       amplitudes.push(Math.sqrt((2 * sum) / (size * size * 0.375)));
     });
   } else {
-    amplitudes = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, windowMs);
+    amplitudes = rmsFrames(signal, hopMs, windowMs);
   }
   return { hopMs, scale, values: amplitudes.map((a) => (scale === "db" ? toDb(a) : a)) };
 }
@@ -281,7 +301,7 @@ function noveltyCurve(
   band?: [number, number],
 ): number[] {
   if (method === "energy") {
-    const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2);
+    const rms = rmsFrames(signal, hopMs, hopMs * 2);
     return rms.map((value, i) => Math.max(0, value - (rms[i - 1] ?? 0)));
   }
   const sampleCount = signal.channels[0]?.length ?? 0;
@@ -363,7 +383,7 @@ export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets 
 
 export function moments(signal: AudioSignal, options: MomentOptions = {}): Moments | null {
   const { onsetRatio = 0.2, tailDb = -40, hopMs = 1 } = options;
-  const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, Math.max(4, hopMs * 4));
+  const rms = rmsFrames(signal, hopMs, Math.max(4, hopMs * 4));
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   let peakIndex = 0;
   for (let i = 1; i < rms.length; i++) if (rms[i]! > rms[peakIndex]!) peakIndex = i;
@@ -415,54 +435,62 @@ function kWeighting(sampleRate: number): [Biquad, Biquad] {
   return [shelf, highPass];
 }
 
-function filtered(
-  samples: Float32Array | Float64Array,
-  [b0, b1, b2, a1, a2]: Biquad,
-): Float64Array {
-  const out = new Float64Array(samples.length);
-  let x1 = 0,
-    x2 = 0,
-    y1 = 0,
-    y2 = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const x = samples[i]!;
-    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-    x2 = x1;
-    x1 = x;
-    y2 = y1;
-    y1 = y;
-    out[i] = y;
-  }
-  return out;
-}
-
 const blockLoudness = (meanSquare: number) =>
   meanSquare > 0 ? -0.691 + 10 * Math.log10(meanSquare) : -Infinity;
 
-/** Running sum of squares, so any block's power is one subtraction. */
-function squareSums(channel: Float64Array): Float64Array {
-  const sums = new Float64Array(channel.length + 1);
-  for (let i = 0; i < channel.length; i++) sums[i + 1] = sums[i]! + channel[i]! * channel[i]!;
+/** The running sum of squares of K-weighted `samples` at each of the ascending `positions`, in one pass. */
+function kWeightedSumsAt(
+  samples: Float32Array,
+  [[b0, b1, b2, a1, a2], [d0, d1, d2, c1, c2]]: [Biquad, Biquad],
+  positions: number[],
+): Map<number, number> {
+  const sums = new Map<number, number>();
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  let z1 = 0;
+  let z2 = 0;
+  let sum = 0;
+  let i = 0;
+  for (const position of positions) {
+    for (; i < position; i++) {
+      const x = samples[i]!;
+      const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      const z = d0 * y + d1 * y1 + d2 * y2 - c1 * z1 - c2 * z2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      z2 = z1;
+      z1 = z;
+      sum += z * z;
+    }
+    sums.set(position, sum);
+  }
   return sums;
 }
 
-/** Summed channel power of each block of `blockSeconds`, stepped by `stepSeconds`. */
-function blockPowers(
-  sums: Float64Array[],
-  sampleRate: number,
-  blockSeconds: number,
-  stepSeconds: number,
-): number[] {
-  const length = (sums[0]?.length ?? 1) - 1;
-  if (!length) return [];
-  const block = Math.min(length, Math.round(blockSeconds * sampleRate));
-  const step = Math.round(stepSeconds * sampleRate);
-  const powers: number[] = [];
-  for (let start = 0; start + block <= length; start += step)
-    powers.push(
-      sums.reduce((power, sum) => power + (sum[start + block]! - sum[start]!) / block, 0),
+/** Summed K-weighted channel power of each 400 ms momentary and 3 s short-term block, stepped by 100 ms. */
+function blockPowers(signal: AudioSignal): { momentary: number[]; shortTerm: number[] } {
+  const length = signal.channels[0]?.length ?? 0;
+  if (!length) return { momentary: [], shortTerm: [] };
+  const momentary = Math.min(length, Math.round(0.4 * signal.sampleRate));
+  const shortTerm = Math.min(length, Math.round(3 * signal.sampleRate));
+  const step = Math.round(0.1 * signal.sampleRate);
+  const startsOf = (block: number) =>
+    Array.from({ length: Math.floor((length - block) / step) + 1 }, (_, k) => k * step);
+  const positions = [momentary, shortTerm]
+    .flatMap((block) => startsOf(block).flatMap((start) => [start, start + block]))
+    .sort((a, b) => a - b);
+  const filters = kWeighting(signal.sampleRate);
+  const sums = signal.channels.map((channel) => kWeightedSumsAt(channel, filters, positions));
+  const played = sums.length === 1 ? [sums[0]!, sums[0]!] : sums;
+  const powers = (block: number) =>
+    startsOf(block).map((start) =>
+      played.reduce((power, sum) => power + (sum.get(start + block)! - sum.get(start)!) / block, 0),
     );
-  return powers;
+  return { momentary: powers(momentary), shortTerm: powers(shortTerm) };
 }
 
 const TRUE_PEAK_OVERSAMPLE = 4;
@@ -481,9 +509,7 @@ const TRUE_PEAK_KERNELS = Array.from({ length: TRUE_PEAK_OVERSAMPLE - 1 }, (_, p
  * The 4× oversampled peak, interpolated only between samples at least half the sample peak: overshooting both
  * neighbours by 6 dB takes energy near Nyquist that real program material does not carry.
  */
-function truePeak(channel: Float32Array): number {
-  let samplePeak = 0;
-  for (let i = 0; i < channel.length; i++) samplePeak = Math.max(samplePeak, Math.abs(channel[i]!));
+function truePeak(channel: Float32Array, samplePeak: number): number {
   const floor = samplePeak / 2;
   const taps = 2 * TRUE_PEAK_TAPS;
   let peak = samplePeak;
@@ -503,15 +529,8 @@ function truePeak(channel: Float32Array): number {
   return peak;
 }
 
-const playedChannels = ({ channels }: AudioSignal): Float32Array[] =>
-  channels.length === 1 ? [channels[0]!, channels[0]!] : channels;
-
 export function loudness(signal: AudioSignal): Loudness {
-  const [shelf, highPass] = kWeighting(signal.sampleRate);
-  const sums = playedChannels(signal).map((channel) =>
-    squareSums(filtered(filtered(channel, shelf), highPass)),
-  );
-  const momentary = blockPowers(sums, signal.sampleRate, 0.4, 0.1);
+  const { momentary, shortTerm: shortTermPowers } = blockPowers(signal);
   const audible = momentary.filter((power) => blockLoudness(power) > -70);
   let lufsIntegrated: number | null = null;
   if (audible.length) {
@@ -521,36 +540,39 @@ export function loudness(signal: AudioSignal): Loudness {
       lufsIntegrated =
         Math.round(blockLoudness(gated.reduce((a, b) => a + b, 0) / gated.length) * 10) / 10;
   }
-  const shortTerm = blockPowers(sums, signal.sampleRate, 3, 0.1)
-    .map(blockLoudness)
-    .filter(Number.isFinite);
+  const shortTerm = shortTermPowers.map(blockLoudness).filter(Number.isFinite);
   let samplePeak = 0;
+  let maxTruePeak = 0;
   let count = 0;
   let firstAt: number | null = null;
-  for (const channel of signal.channels)
+  for (const channel of signal.channels) {
+    let channelPeak = 0;
     for (let i = 0; i < channel.length; i++) {
       const magnitude = Math.abs(channel[i]!);
-      samplePeak = Math.max(samplePeak, magnitude);
+      channelPeak = Math.max(channelPeak, magnitude);
       if (magnitude >= 0.999) {
         count++;
         const t = i / signal.sampleRate;
         if (firstAt === null || t < firstAt) firstAt = round(t);
       }
     }
+    samplePeak = Math.max(samplePeak, channelPeak);
+    maxTruePeak = Math.max(maxTruePeak, truePeak(channel, channelPeak));
+  }
   return {
     lufsIntegrated,
     lufsShortTermMax: shortTerm.length
       ? Math.round(maxInArray(shortTerm, Number.NEGATIVE_INFINITY) * 10) / 10
       : null,
     samplePeakDb: Math.round(toDb(samplePeak) * 10) / 10,
-    truePeakDb: Math.round(toDb(Math.max(0, ...signal.channels.map(truePeak))) * 10) / 10,
+    truePeakDb: Math.round(toDb(maxTruePeak) * 10) / 10,
     clipping: { count, firstAt },
   };
 }
 
 export function silence(signal: AudioSignal, options: SilenceOptions = {}): Span[] {
   const { thresholdDb = -50, minMs = 200, hopMs = 5 } = options;
-  const db = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2).map(toDb);
+  const db = rmsFrames(signal, hopMs, hopMs * 2).map(toDb);
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   const spans: Span[] = [];
   let from: number | null = null;
@@ -591,9 +613,9 @@ function periodicity(curve: number[], hopMs: number): number {
 const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
 
 /** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
-function syllableModulation(samples: Float32Array, sampleRate: number): number {
+function syllableModulation(signal: AudioSignal): number {
   const hopMs = 10;
-  const rms = rmsFrames(samples, sampleRate, hopMs, 25);
+  const rms = rmsFrames(signal, hopMs, 25);
   const size = 2 ** Math.floor(Math.log2(Math.min(rms.length, 1024)));
   if (size < 64) return 0;
   const re = Float64Array.from(rms.slice(0, size));
@@ -615,20 +637,19 @@ function syllableModulation(samples: Float32Array, sampleRate: number): number {
   return total ? inBand / total : 0;
 }
 
-function sustainShare(samples: Float32Array, sampleRate: number): number {
-  const levels = rmsFrames(samples, sampleRate, 50, 100).map(toDb);
+function sustainShare(signal: AudioSignal): number {
+  const levels = rmsFrames(signal, 50, 100).map(toDb);
   if (!levels.length) return 0;
   const loud = [...levels].sort((a, b) => a - b)[Math.floor((levels.length - 1) * 0.95)]!;
   return levels.filter((level) => level > loud - 20).length / levels.length;
 }
 
 export function kindFeatures(signal: AudioSignal): KindFeatures {
-  const mixed = energyMix(signal);
   return {
     duration: round(signalDuration(signal)),
     regularity: round(periodicity(noveltyCurve(signal, "spectral-flux", 10), 10)),
-    syllables: round(syllableModulation(mixed, signal.sampleRate)),
-    sustain: round(sustainShare(mixed, signal.sampleRate)),
+    syllables: round(syllableModulation(signal)),
+    sustain: round(sustainShare(signal)),
   };
 }
 

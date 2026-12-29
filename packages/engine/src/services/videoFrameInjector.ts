@@ -11,7 +11,11 @@ import { type Page } from "puppeteer-core";
 import { promises as fs } from "fs";
 import { type FrameLookupTable } from "./videoFrameExtractor.js";
 import { touchCacheDir } from "./extractionCache.js";
-import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
+import {
+  type InjectedVideo,
+  injectVideoFramesBatch,
+  syncVideoFrameVisibility,
+} from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
@@ -642,6 +646,8 @@ export interface ElementStackingInfo {
    */
   renderFrameVisible: boolean;
   isHdr: boolean;
+  /** Native media can paint even when the injector hides its video element. */
+  hdrPaintable?: boolean;
   transform: string; // CSS transform matrix string, e.g. "matrix(1,0,0,1,0,0)" or "none"
   borderRadius: [number, number, number, number]; // [tl, tr, br, bl] in CSS px from nearest clipping ancestor
   /**
@@ -939,6 +945,15 @@ export async function queryElementStacking(
         );
       }
 
+      function canHoldNativeFrame(el: Element, rect: DOMRect): boolean {
+        if (!(el instanceof HTMLVideoElement) || rect.width <= 0 || rect.height <= 0) return false;
+        return (
+          (el as InjectedVideo).__hfHostVisible === true &&
+          !!el.parentElement &&
+          window.getComputedStyle(el.parentElement).visibility === "visible"
+        );
+      }
+
       function isClippedOrMasked(node: Element): boolean {
         for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
           const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
@@ -984,7 +999,10 @@ export async function queryElementStacking(
           opacity,
           visible,
           renderFrameVisible,
-          isHdr: hdrSet.has(id),
+          isHdr: isHdrEl,
+          ...(isHdrEl && {
+            hdrPaintable: visible || renderFrameVisible || canHoldNativeFrame(el, rect),
+          }),
           clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM

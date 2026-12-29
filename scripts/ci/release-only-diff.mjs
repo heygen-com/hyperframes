@@ -124,7 +124,7 @@ export function verifyRelease(
   { versions, previous = new Set() },
   after,
   commits = [],
-  { queue = false } = {},
+  { queue = false, publishedFrom = undefined } = {},
 ) {
   const distinct = new Set(versions.values());
   if (distinct.size !== 1)
@@ -134,7 +134,7 @@ export function verifyRelease(
   const [version] = distinct;
   const [from] = previous;
   return [
-    ...breakingBumpProblems(from, version, commits),
+    ...breakingBumpProblems(publishedFrom ?? from, version, commits),
     ...notesProblems(version, after(`releases/v${version}.md`), queue ? [] : commits),
     ...changelogProblems(version, after(CHANGELOG)),
   ];
@@ -149,13 +149,56 @@ const show = (ref) => (path) => {
   }
 };
 
-/** The commits between the last release commit and `base`, newest first; empty when `base` holds no earlier release. */
-export function commitsSinceLastRelease(base) {
-  const last = git("log", "--format=%H%x09%s", base)
-    .split("\n")
-    .find((line) => releaseVersionOf(line.split("\t").slice(1).join("\t")) !== null)
-    ?.split("\t")[0];
-  if (!last) return [];
+/** Use the public package's history, not just latest: backfills run after newer releases ship. */
+export function publishedVersions() {
+  const versions = JSON.parse(
+    execFileSync(
+      "npm",
+      [
+        "view",
+        "hyperframes",
+        "versions",
+        "--json",
+        "--registry=https://registry.npmjs.org",
+        "--prefer-online",
+        "--fetch-retries=1",
+        "--fetch-timeout=15000",
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+  if (!Array.isArray(versions)) throw new Error("Invalid npm version history for hyperframes");
+  const stable = new Set(
+    versions.filter((version) => typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)),
+  );
+  if (!stable.size) throw new Error("No published stable versions of hyperframes on npm");
+  return stable;
+}
+
+/** A release can be merged and tagged before publish fails. Only count versions on npm.
+ * Prefer the release subject so a missing or stale local tag doesn't hide a squash merge. */
+export function lastPublishedRelease(base, published = publishedVersions()) {
+  const log = git(
+    "log",
+    "--first-parent",
+    "--decorate=full",
+    "--decorate-refs=refs/tags/v*",
+    "--format=%H%x09%D%x09%s",
+    base,
+  );
+  for (const line of log.trimEnd().split("\n")) {
+    const [ref = "", tags = "", ...subject] = line.split("\t");
+    const version = releaseVersionOf(subject.join("\t"));
+    if (version && published.has(version)) return { ref, version };
+    for (const [, tag] of tags.matchAll(/(?:^|, )tag: refs\/tags\/v(\d+\.\d+\.\d+)(?=, |$)/g)) {
+      if (published.has(tag)) return { ref, version: tag };
+    }
+  }
+  throw new Error("No published stable release found in " + base + ". Fetch full release history.");
+}
+
+export function commitsSinceLastRelease(base, release = lastPublishedRelease(base)) {
+  const last = release.ref;
   return git("log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", `${last}..${base}`)
     .split("\x1e")
     .filter((record) => record.trim())
@@ -186,7 +229,9 @@ function main(argv) {
     );
     return 1;
   }
-  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base), {
+  const release = lastPublishedRelease(base);
+  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base, release), {
+    publishedFrom: release.version,
     queue: argv.includes("--queue"),
   });
   for (const problem of problems) console.error(`::error::${problem}`);

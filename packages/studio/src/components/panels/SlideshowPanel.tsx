@@ -1,3 +1,4 @@
+import type { DeckBaseline } from "../../hooks/useSlideshowPersist";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
 import type { SlideshowManifest, SlideHotspot } from "@hyperframes/core/slideshow";
@@ -8,7 +9,6 @@ import {
   inStudioEdit,
 } from "../../utils/studioPendingEdits";
 import { useDomEditSelectionContext } from "../../contexts/DomEditContext";
-import { useFileManagerContext } from "../../contexts/FileManagerContext";
 import { generateId } from "../../utils/generateId";
 import { formatModifiers } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
@@ -163,6 +163,8 @@ export function isPanelUndoKey(
 // ── Component ─────────────────────────────────────────────────────────────
 
 export interface SlideshowPanelProps {
+  compHtml?: string;
+  baseline?: DeckBaseline;
   /** Scenes from the live clip manifest (passed from StudioRightPanels). */
   scenes: import("./slideshowPanelHelpers").SceneInfo[];
   /** Called with the updated manifest after every discrete edit; notes use onPersistNotes. */
@@ -173,11 +175,15 @@ export interface SlideshowPanelProps {
 
 type SectionKey = "slides" | "inspector" | "branches" | "hotspot";
 
-export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowPanelProps) {
-  const { editingFile } = useFileManagerContext();
-  const compHtml = editingFile?.content ?? null;
-
+export function SlideshowPanel({
+  compHtml,
+  baseline,
+  scenes,
+  onPersist,
+  onPersistNotes,
+}: SlideshowPanelProps) {
   const [manifest, setManifest] = useState<SlideshowManifest>(() => {
+    if (baseline?.draft) return baseline.draft.manifest;
     if (!compHtml) return { slides: [] };
     return safeParseManifest(compHtml);
   });
@@ -207,6 +213,19 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   const notesCtrlRef = useRef<NotesController>(makeSlideshowNotesController());
 
   useEffect(() => {
+    if (!baseline) return;
+    baseline.report = setPersistError;
+    setPersistError(baseline.draft?.failed ?? false);
+    return () => {
+      delete baseline.report;
+    };
+  }, [baseline]);
+
+  const previousBaseline = useRef(baseline);
+  useEffect(() => {
+    const acknowledged = previousBaseline.current?.html;
+    previousBaseline.current = baseline;
+    if (baseline?.draft || (compHtml && acknowledged === compHtml)) return;
     if (!compHtml) {
       // Flush any pending notes for the OLD composition before clearing state.
       notesCtrlRef.current.flush();
@@ -224,7 +243,13 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     undoStackRef.current = [];
     setUndoDepth(0);
     setPersistError(false);
-  }, [compHtml]);
+  }, [compHtml, baseline]);
+
+  const rememberSlides = useCallback(() => {
+    undoStackRef.current.push(manifestRef.current);
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+    setUndoDepth(undoStackRef.current.length);
+  }, []);
 
   /** Discrete actions (toggle, reorder, add/delete, hotspot): persist immediately. */
   const applyManifest = useCallback(
@@ -232,11 +257,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
       // Fold any in-flight typed notes into the discrete manifest so they are
       // not silently dropped when the debounce timer would have fired later.
       const merged = notesCtrlRef.current.mergeIntoDiscrete(next);
-      if (!opts?.skipUndo) {
-        undoStackRef.current.push(manifestRef.current);
-        if (undoStackRef.current.length > 50) undoStackRef.current.shift();
-        setUndoDepth(undoStackRef.current.length);
-      }
+      if (!opts?.skipUndo) rememberSlides();
       setManifest(merged);
       manifestRef.current = merged;
       // Surface persist failures instead of swallowing them at each call site.
@@ -248,7 +269,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
         setPersistError(true);
       }
     },
-    [onPersist],
+    [onPersist, rememberSlides],
   );
 
   const handleUndo = useCallback(() => {
@@ -330,11 +351,29 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   const handleSetNotes = useCallback(
     (notes: string) => {
       if (!selectedSceneId) return;
+      const sequence = selectedSequenceId ?? undefined;
+      const includesSlide = (snapshot: SlideshowManifest) => {
+        const slides =
+          sequence === undefined
+            ? snapshot.slides
+            : snapshot.slideSequences?.find((s) => s.id === sequence)?.slides;
+        return slides?.some((s) => s.sceneId === selectedSceneId);
+      };
+      const history = undoStackRef.current;
+      if (includesSlide(manifestRef.current)) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          const snapshot = history[i]!;
+          if (!includesSlide(snapshot)) break;
+          history[i] = setSlideNotes(snapshot, selectedSceneId, notes, sequence);
+        }
+      } else if (sequence === undefined) {
+        rememberSlides();
+      }
       applyNotesManifest(
         setSlideNotes(manifestRef.current, selectedSceneId, notes, selectedSequenceId ?? undefined),
       );
     },
-    [selectedSceneId, selectedSequenceId, applyNotesManifest],
+    [selectedSceneId, selectedSequenceId, rememberSlides, applyNotesManifest],
   );
 
   const handleMarkFragment = useCallback(() => {
@@ -479,7 +518,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
       </SectionHeader>
       {expandedSections.has("inspector") && (
         <>
-          {selectedSceneId ? (
+          {selectedSceneId && (selectedSequenceId === null || selectedSlide) ? (
             <SlideInspector
               sceneId={selectedSceneId}
               slide={selectedSlide}

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -87,4 +88,48 @@ server.listen(0, "127.0.0.1", () =>
       }
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("stopping the bench's Studio process group", () => {
+  it("does not wait for a second exit after the server died by signal", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 123,
+      exitCode: null,
+      signalCode: "SIGTERM",
+    });
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      const stopping = stopServer(child);
+      expect(kill).not.toHaveBeenCalled();
+      await stopping;
+    } finally {
+      child.emit("exit");
+      kill.mockRestore();
+    }
+  });
+
+  it.each([false, true])("cleans up the shutdown timer (stuck server: %s)", async (stuck) => {
+    const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null });
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      const stopped = vi.fn();
+      const stopping = stopServer(child).then(stopped);
+      expect(kill).toHaveBeenCalledWith(-child.pid, "SIGTERM");
+      if (stuck) {
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(kill).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(kill).toHaveBeenLastCalledWith(-child.pid, "SIGKILL");
+      }
+      expect(stopped).not.toHaveBeenCalled();
+      child.emit("exit");
+      await stopping;
+      expect(kill).toHaveBeenCalledTimes(stuck ? 2 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      kill.mockRestore();
+    }
+  });
 });

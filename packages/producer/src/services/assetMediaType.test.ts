@@ -13,7 +13,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
-import { NOT_MEDIA_PAYLOAD, NotMediaPayloadError } from "@hyperframes/engine";
+import {
+  NOT_MEDIA_PAYLOAD,
+  NotMediaPayloadError,
+  ownerFilesOf,
+  StreamingPlaylistError,
+} from "@hyperframes/engine";
 import {
   ASSET_MEDIA_TYPE_MISMATCH,
   AssetMediaTypeMismatchError,
@@ -339,6 +344,8 @@ describe("preflightCompositionAssetMediaTypes", () => {
       const message = (caught as Error).message;
       expect(message).not.toContain("streamed-preview.html");
       expect(message).not.toContain(fixtureDir);
+      expect(ownerFilesOf(caught)).toEqual(["streamed-preview.html"]);
+      expect(inspect(caught)).not.toContain("streamed-preview.html");
     });
 
     it("reports the document verdict ahead of the type mismatch the same file also produces", async () => {
@@ -367,6 +374,18 @@ describe("preflightCompositionAssetMediaTypes", () => {
         await expect(run(input)).rejects.toBeInstanceOf(NotMediaPayloadError);
       },
     );
+
+    it("refuses a streaming playlist under a video, and leaves one under audio to the mixer", async () => {
+      writeFileSync(
+        join(projectDir, "stream.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8?sig=x\n",
+      );
+      const refused = await run({ videoSrc: "stream.m3u8" }).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(StreamingPlaylistError);
+      expect(ownerFilesOf(refused)).toEqual(["stream.m3u8"]);
+      expect((refused as Error).message).not.toMatch(/stream\.m3u8|example/);
+      await expect(run({ audioSrc: "stream.m3u8" })).resolves.toBeUndefined();
+    });
 
     it.each([
       ["an option line", "ffconcat version 1.0\nfile clip.mp4\noption safe 0\n"],

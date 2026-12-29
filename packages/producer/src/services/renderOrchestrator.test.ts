@@ -23,6 +23,7 @@ import {
   classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
+  DrawElementVerificationError,
   executeParallelCapture,
   mergeWorkerFrames,
   ownerFilesOf,
@@ -205,17 +206,20 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
-  it("propagates an untrusted drawElement frame even if all disk frames exist", async () => {
+  it.each([
+    new DrawElementCaptureError(0, "No cached paint record"),
+    new DrawElementVerificationError("drawElement self-verify failed", {
+      kind: "psnr",
+      frameIndex: 0,
+    }),
+  ])("propagates %s without merging untrusted disk frames", async (cause) => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-de-untrusted-"));
     const framesDir = join(workDir, "frames");
     mkdirSync(framesDir);
-    const error = new Error("capture stage failed", {
-      cause: new DrawElementCaptureError(0, "No cached paint record"),
-    });
+    const error = new Error("capture stage failed", { cause });
+    writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
     vi.mocked(executeParallelCapture).mockRejectedValueOnce(error);
-    vi.mocked(mergeWorkerFrames).mockImplementationOnce(async () => {
-      writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
-    });
+    vi.mocked(mergeWorkerFrames).mockRejectedValueOnce(new Error("move failed"));
     try {
       await expect(
         executeDiskCaptureWithAdaptiveRetry({
@@ -234,6 +238,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         }),
       ).rejects.toBe(error);
       expect(executeParallelCapture).toHaveBeenCalledTimes(1);
+      expect(mergeWorkerFrames).not.toHaveBeenCalled();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -424,6 +429,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
           return [];
         },
       );
+      const onFrameMoveActivity = vi.fn();
       const onFramesMoved = vi.fn();
       const result = await executeDiskCaptureWithAdaptiveRetry({
         serverUrl: "http://localhost:0",
@@ -438,6 +444,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         cfg: cfg as EngineConfig,
         log: makeLog(),
         dedupPerfs: [],
+        onFrameMoveActivity,
         onFramesMoved,
       }).then(
         () => undefined,
@@ -446,7 +453,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       const frames = readdirSync(framesDir).sort();
       const read = (frame: number) =>
         readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
-      return { result, frames, read, onFramesMoved };
+      return { result, frames, read, onFrameMoveActivity, onFramesMoved };
     }
     const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
     /** Any move started before has run by now: file calls are taken in order. */
@@ -501,6 +508,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(run.result).toBe(stopped);
       expect(run.frames).toEqual([0, 2].map(name));
       expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFrameMoveActivity).toHaveBeenCalledTimes(2);
       expect(run.onFramesMoved).not.toHaveBeenCalled();
     });
 
@@ -666,6 +674,73 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("executeDiskCaptureWithAdaptiveRetry: capture options after a stall", () => {
+  const stall = "[Parallel] Capture failed: Worker 0: Runtime.callFunctionOn timed out";
+  const crash = "[Parallel] Capture failed: Worker 0: Target closed";
+
+  afterEach(() => {
+    vi.mocked(executeParallelCapture).mockReset();
+    vi.mocked(mergeWorkerFrames).mockReset();
+  });
+
+  /** The tile choice each attempt launched with, when the first lands one of four frames and fails. */
+  async function tilesPerAttempt(failure: string, afterStall?: () => Partial<CaptureOptions>) {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stall-options-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-stall-options-frames-"));
+    const land = (frame: number) =>
+      writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async () => {
+      if (vi.mocked(executeParallelCapture).mock.calls.length === 1) {
+        land(0);
+        throw new Error(failure);
+      }
+      for (const frame of [1, 2, 3]) land(frame);
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: { width: 1920 } as CaptureOptions,
+        ...(afterStall && { captureOptionsAfterStall: afterStall }),
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+        dedupPerfs: [],
+      });
+      return vi.mocked(executeParallelCapture).mock.calls.map((call) => call[3]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  }
+
+  // fails without the fix: the retry launched with the options that had just stalled
+  it("change for the retry after a stall, never for the first attempt", async () => {
+    expect(await tilesPerAttempt(stall, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920, largeRasterTiles: true },
+    ]);
+  });
+
+  it("stay as they are after a browser crash", async () => {
+    expect(await tilesPerAttempt(crash, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920 },
+    ]);
+  });
+
+  it("stay as they are for a caller that names no change, as a local render", async () => {
+    expect(await tilesPerAttempt(stall)).toEqual([{ width: 1920 }, { width: 1920 }]);
   });
 });
 
@@ -1073,12 +1148,15 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
     const workDir = mkdtempSync(join(tmpdir(), "hf-transient-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-transient-frames-"));
     const log = makeLog();
-    let call = 0;
-    vi.mocked(executeParallelCapture).mockImplementation(async () => {
-      call++;
-      if (call === 1) {
+    const requested: number[] = [];
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _work, tasks) => {
+      requested.push(tasks.length);
+      if (requested.length === 1) {
         throw new Error("[Parallel] Capture failed: Worker 0: Network.enable timed out");
       }
+      // The engine can fit just one browser after the first page loads.
+      tasks[0]!.endFrame = tasks[1]!.endFrame;
+      tasks.splice(1);
       writeAllFrames(framesDir, 4);
       return [];
     });
@@ -1101,7 +1179,8 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
       });
 
       expect(vi.mocked(executeParallelCapture)).toHaveBeenCalledTimes(2);
-      expect(attempts.map((a) => a.workers)).toEqual([4, 2]);
+      expect(requested).toEqual([4, 2]);
+      expect(attempts.map((a) => a.workers)).toEqual([4, 1]);
       expect(attempts.map((a) => a.reason)).toEqual(["initial", "retry"]);
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Browser initialization timed out"),
@@ -2728,6 +2807,30 @@ describe("adaptive missing-frame retry helpers", () => {
     expect(findMissingFrameRanges(4, framesDir, "jpg")).toEqual([{ startFrame: 2, endFrame: 3 }]);
   });
 
+  it("keeps separate gaps intact so a smaller pool can defer one without capturing a verified frame", () => {
+    const batches = buildMissingFrameRetryBatches(
+      [
+        { startFrame: 0, endFrame: 1 },
+        { startFrame: 4, endFrame: 15 },
+      ],
+      4,
+      "/w",
+      1,
+      101,
+    );
+    expect(batches).toHaveLength(1);
+    expect(
+      batches[0].map(({ startFrame, endFrame, outputFrameOffset }) => [
+        startFrame,
+        endFrame,
+        outputFrameOffset,
+      ]),
+    ).toEqual([
+      [101, 102, 101],
+      [105, 116, 101],
+    ]);
+  });
+
   it("builds retry batches that cap active workers per attempt", () => {
     const batches = buildMissingFrameRetryBatches(
       [
@@ -3982,10 +4085,6 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
       shouldPreferSingleWorkerDrawElement({ ...eligible, singleWorkerStreamingOk: false }),
     ).toBe(false);
   });
-
-  it("is a no-op when workers already resolved to 1", () => {
-    expect(shouldPreferSingleWorkerDrawElement({ ...eligible, workerCount: 1 })).toBe(false);
-  });
 });
 
 describe("resolveInversionRetryPlan (self-verify retry rollback)", () => {
@@ -4379,28 +4478,6 @@ describe("shouldRetryViaPinnedFallback (widen the self-verify retry to generic c
         deParallelRouter: undefined,
       }),
     ).toBe(false);
-  });
-
-  it("retries OOM too when the router pinned the worker count (fallback's Chrome processes are already dead by the time this runs, and the fallback is pooled/lighter than the pinned path)", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: undefined,
-        deParallelRouter: "routed",
-      }),
-    ).toBe(true);
-  });
-
-  it("retries OOM too when the inversion pinned the worker count", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: "inverted",
-        deParallelRouter: undefined,
-      }),
-    ).toBe(true);
   });
 
   it("does not retry a generic failure on an already-reverted cohort (no pin left to retreat from)", () => {

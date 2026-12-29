@@ -14,7 +14,6 @@ type FakeProc = EventEmitter & {
   stderr: EventEmitter;
   stdout: EventEmitter;
   kill: () => void;
-  pid: number;
 };
 
 /** Each ffmpeg the module starts writes its output (its last argument, a path in the project) and exits 0. */
@@ -24,7 +23,6 @@ function ffmpegThatWrites(projectDir: string) {
       stderr: new EventEmitter(),
       stdout: new EventEmitter(),
       kill: () => {},
-      pid: 4242,
     }) as FakeProc;
     setTimeout(() => {
       const out = args.at(-1) ?? "";

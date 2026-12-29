@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIP_HIDDEN_ATTR } from "@hyperframes/core/runtime/clip-reveal";
 import {
+  cornersOnScreen,
   installPageSideCompositor,
   isPageSideCompositingSupported,
   PAGE_COMPOSITOR_BUILD_CANARY,
@@ -20,6 +21,7 @@ function stubBrowser(win: Record<string, unknown>, doc: Record<string, unknown>)
   win.document = doc;
   vi.stubGlobal("window", win);
   vi.stubGlobal("document", doc);
+  vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible", overflowX: "visible" }));
 }
 
 describe("isPageSideCompositingSupported", () => {
@@ -216,6 +218,13 @@ describe("page-side compositor scene copies", () => {
     getAttribute() {
       return null;
     }
+    closest() {
+      return this.hasAttribute("data-composition-id") ? this : null;
+    }
+    getBoundingClientRect() {
+      const left = this.id === "right" ? 320 : 0;
+      return { left, top: 0, right: left + 320, bottom: 360 };
+    }
     hasAttribute(name: string) {
       return this.attributes.has(name);
     }
@@ -264,13 +273,24 @@ describe("page-side compositor scene copies", () => {
   }
 
   function installTransparentInsetFilm(
-    opts: { failDraw?: boolean; underBody?: boolean; markIncoming?: boolean; form?: Form } = {},
+    opts: {
+      failDraw?: boolean;
+      underBody?: boolean;
+      markIncoming?: boolean;
+      form?: Form;
+      /** Seconds into the film at which the part that holds the scenes starts. */
+      startsAt?: number;
+      /** Where the part's own timeline ends, as GSAP rounds it. */
+      endsAt?: number;
+      /** A second part with the same transition, starting here. */
+      laterPartAt?: number;
+    } = {},
   ) {
     const calls: Array<{ canvas: number; op: string; args: unknown[] }> = [];
     const gl = new Proxy(fakeWebGl(), {
       get: (target, key) => {
-        if (key === "texImage2D") {
-          return (...args: unknown[]) => calls.push({ canvas: -1, op: "texImage2D", args });
+        if (key === "texImage2D" || key === "uniform1f") {
+          return (...args: unknown[]) => calls.push({ canvas: -1, op: key, args });
         }
         return Reflect.get(target, key);
       },
@@ -294,6 +314,7 @@ describe("page-side compositor scene copies", () => {
         fillRect: record("fillRect"),
         clearRect: record("clearRect"),
         drawElementImage: record("drawElementImage"),
+        drawImage: record("drawImage"),
       };
       const attrs: Record<string, string> = {};
       const canvas: {
@@ -343,7 +364,8 @@ describe("page-side compositor scene copies", () => {
       }
     }
     let startPolling: (() => void) | undefined;
-    const hf = { seek: vi.fn() };
+    let filmTime = 0;
+    const hf = { seek: vi.fn((time: number) => void (filmTime = time)) };
     const win: Record<string, unknown> = {
       __hf: hf,
       setInterval: (poll: () => void) => {
@@ -359,23 +381,34 @@ describe("page-side compositor scene copies", () => {
       body,
       documentElement: null,
     });
-    installPageSideCompositor({
-      scenes: ["scene-a", "scene-b"],
-      transitions: [{ time: 0.75, duration: 0.85, shader: "glitch" }],
-      bgColor: "transparent",
-      accentColors: { accent: [1, 1, 1], dark: [0, 0, 0], bright: [1, 1, 1] },
-      width: 640,
-      height: 360,
-      defaultDuration: 0.85,
-    });
-    startPolling?.();
+    const install = (partScenes: string[], startsAt: number) => {
+      installPageSideCompositor({
+        scenes: partScenes,
+        transitions: [{ time: 0.75, duration: 0.85, shader: "glitch" }],
+        bgColor: "transparent",
+        accentColors: { accent: [1, 1, 1], dark: [0, 0, 0], bright: [1, 1, 1] },
+        width: 640,
+        height: 360,
+        defaultDuration: 0.85,
+        ownTime: () => Math.min(opts.endsAt ?? Infinity, filmTime - startsAt),
+      });
+      startPolling?.();
+    };
+    install(["scene-a", "scene-b"], opts.startsAt ?? 0);
+    if (opts.laterPartAt !== undefined) {
+      const row = parent.parentElement!;
+      const right = row.appendChild(new FakeEl("right"));
+      for (const el of [row, parent, right]) el.setAttribute("data-composition-id");
+      for (const id of ["scene-c", "scene-d"]) scenes.set(id, right.appendChild(new FakeEl(id)));
+      install(["scene-c", "scene-d"], opts.laterPartAt);
+    }
     const composite = async (time: number) => {
       hf.seek(time);
       await (win.__hf_page_composite_prepare as () => Promise<boolean>)();
       return (win.__hf_page_composite_resolve as () => boolean)();
     };
     const overlay = () => canvases.find((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)!;
-    return { calls, canvases, composite, overlay, scenes };
+    return { calls, canvases, composite, overlay, scenes, install };
   }
 
   it.each([
@@ -445,6 +478,66 @@ describe("page-side compositor scene copies", () => {
     expect(stage.children[0]!.animations[0]).toMatchObject({ state: "paused", currentTime: 900 });
   });
 
+  it("draws a sub-composition's transition at the sub-composition's own time", async () => {
+    const { composite } = installTransparentInsetFilm({ startsAt: 2 });
+    expect(await composite(1.2)).toBe(false);
+    expect(await composite(3.2)).toBe(true);
+  });
+
+  it("ends the last transition although the timeline's length is rounded below its end", async () => {
+    const { composite, overlay } = installTransparentInsetFilm({ endsAt: 1.5999999 });
+    expect(await composite(1.2)).toBe(true);
+    expect(await composite(4)).toBe(false);
+    expect(overlay().style.display).toBe("none");
+  });
+
+  it("starts a transition although the timeline's time is rounded below its start", async () => {
+    const { composite } = installTransparentInsetFilm({ startsAt: 2.00000004 });
+    expect(await composite(2.75)).toBe(true);
+  });
+
+  it("draws the transitions of every part with one WebGL canvas", async () => {
+    const { canvases, composite, overlay } = installTransparentInsetFilm({ laterPartAt: 5 });
+    expect(await composite(1.2)).toBe(true);
+    expect(await composite(3)).toBe(false);
+    expect(await composite(6.2)).toBe(true);
+    expect(overlay().style.display).toBe("block");
+    expect(canvases.filter((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)).toHaveLength(1);
+  });
+
+  it("uses the replacement timeline when a part is installed again", async () => {
+    const { install, composite } = installTransparentInsetFilm({ laterPartAt: 2 });
+    install(["scene-c", "scene-d"], 3);
+    expect(await composite(1)).toBe(true);
+    expect(await composite(3)).toBe(false);
+    expect(await composite(4)).toBe(true);
+  });
+
+  it("draws both parts through an overlap, including after a backward seek", async () => {
+    const { calls, composite, canvases } = installTransparentInsetFilm({ laterPartAt: 0.5 });
+    for (const time of [1.42, 1.76, 1.42]) {
+      calls.length = 0;
+      expect(await composite(time)).toBe(true);
+      const progress = calls.filter((c) => c.op === "uniform1f").map((c) => c.args[1]);
+      const starts = time < 1.6 ? [0.75, 1.25] : [1.25];
+      expect(progress).toHaveLength(starts.length);
+      starts.forEach((start, i) => expect(progress[i]).toBeCloseTo((time - start) / 0.85));
+      const draws = calls.filter((c) => c.op === "drawElementImage");
+      expect(draws.map((draw) => draw.args[1])).toEqual(time < 1.6 ? [0, 0, 320, 320] : [320, 320]);
+      const visible = canvases.filter((c) => c.style.display === "block");
+      expect(visible).toHaveLength(starts.length);
+      expect(visible.map((c) => c.style.clipPath)).toContain("inset(0px 0px 0px 320px round 0px)");
+    }
+  });
+
+  it("does not draw a finished transition again when another effect asks for a composite", async () => {
+    const { calls, composite } = installTransparentInsetFilm();
+    await composite(1.2);
+    calls.length = 0;
+    expect(await composite(4)).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
   it("stages a scene directly under body in the full-frame box", async () => {
     const { calls, composite } = installTransparentInsetFilm({ underBody: true });
     expect(await composite(1.2)).toBe(true);
@@ -481,6 +574,41 @@ describe("page-side compositor scene copies", () => {
     const drawn = calls.find((c) => c.op === "drawElementImage")?.canvas;
     expect(calls.some((c) => c.canvas === drawn && c.op === "clearRect")).toBe(true);
     expect(overlay().style.display).toBe("none");
+  });
+});
+
+describe("cornersOnScreen", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // 320x180, shown at half its size.
+  const el = {
+    offsetWidth: 320,
+    offsetHeight: 180,
+    getBoundingClientRect: () => ({ width: 160, height: 90 }),
+  } as unknown as HTMLElement;
+  const corners = (radius: string, overflowX = "hidden") => {
+    vi.stubGlobal("getComputedStyle", () => ({
+      overflowX,
+      borderTopLeftRadius: radius,
+      borderTopRightRadius: "0px",
+      borderBottomRightRadius: radius,
+      borderBottomLeftRadius: "0px",
+    }));
+    return cornersOnScreen(el);
+  };
+
+  it("scales pixel radii with the element", () => {
+    expect(corners("60px 20px")).toBe("30px 0px 30px 0px / 10px 0px 10px 0px");
+  });
+
+  it("counts percentages from the element", () => {
+    expect(corners("10%")).toBe("16px 0px 16px 0px / 9px 0px 9px 0px");
+  });
+
+  it("stays square where the element does not cut its content", () => {
+    expect(corners("60px", "visible")).toBe("0px");
   });
 });
 

@@ -1,7 +1,6 @@
 import { setRuntimeVolume } from "./runtimeVolume";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import { clampAudioGain, withUnclampedVolume } from "../audioGain.js";
-import { parseStrictFiniteTimingNumber } from "./playbackRate";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { isMediaElement } from "./domRealm";
 import { showHiddenClips } from "./timedClipHide";
@@ -116,24 +115,16 @@ function resolveVolumeProbeWindow(
   el: HTMLAudioElement | HTMLVideoElement,
   compositionDuration: number,
 ): ProbeWindow {
-  // Probe samples are stamped with ROOT-timeline seek times, and
-  // `normaliseEnvelope` rebases them by this start — so it has to be the same
-  // absolute start the transport plays the clip at. Reading `data-start`
-  // directly gave a composition-local value, which put a nested clip's whole
-  // envelope at the wrong origin.
-  const start = createRuntimeStartTimeResolver({
+  // Samples use root time. A nested clip's authored end can be scene-local.
+  const timing = createRuntimeStartTimeResolver({
     timelineRegistry: (window as Window & { __timelines?: Record<string, RuntimeTimelineLike> })
       .__timelines,
     includeAuthoredTimingAttrs: true,
-  }).resolveMediaStartForElement(el);
-  const endAttr = parseStrictFiniteTimingNumber(el.dataset.end) ?? undefined;
-  const durAttr = parseStrictFiniteTimingNumber(el.dataset.duration) ?? undefined;
-  let end = compositionDuration;
-  if (durAttr !== undefined && durAttr > 0) {
-    end = start + durAttr;
-  } else if (endAttr !== undefined && endAttr > start) {
-    end = endAttr;
-  }
+    documentRef: el.ownerDocument,
+  });
+  const start = timing.resolveMediaStartForElement(el);
+  const duration = timing.resolveAuthoredDuration(el);
+  const end = duration == null ? compositionDuration : start + duration;
   const staticAttr = parseVolumeNumber(el.dataset.volume) ?? 1;
   return { start, end, staticVolume: clampAudioGain(staticAttr) };
 }

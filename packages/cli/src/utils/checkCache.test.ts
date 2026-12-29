@@ -95,3 +95,12 @@ describe("the check cache", () => {
     expect(readdirSync(outside, { recursive: true }).sort()).toEqual(before);
   });
 });
+
+it("does not replay the default page's pass for a different entry in the same project", () => {
+  const project = temp("hf-check-entry-");
+  writeFileSync(join(project, "index.html"), "<html></html>");
+  writeFileSync(join(project, "portrait.html"), "<html></html>");
+  const key = checkCacheKey(project, BASE_OPTIONS, "1", "chrome");
+  expect(key).toBeDefined();
+  expect(checkCacheKey(project, BASE_OPTIONS, "1", "chrome", "portrait.html")).not.toBe(key);
+});

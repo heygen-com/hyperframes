@@ -8,7 +8,9 @@ import {
   isNotMediaPayload,
   isPrivateUnderAssetRoots,
   isStructurallyIncompletePngError,
+  isStreamingPlaylist,
   playlistLeavesItsFolder,
+  StreamingPlaylistError,
   NotMediaPayloadError,
   probeMediaProfile,
   resolveProjectRelativeSrc,
@@ -17,6 +19,7 @@ import {
   type MediaProbeProfile,
   type VideoElement,
   shownFile,
+  withOwnerPaths,
 } from "@hyperframes/engine";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import { isPathInside, leftOutOfRender, outsideAssetRefusal } from "../utils/paths.js";
@@ -261,6 +264,8 @@ export async function preflightCompositionAssetMediaTypes(input: {
     if (path !== null) files.push({ path, expected, detected });
   };
   const notMediaFingerprints: string[] = [];
+  const notMediaFiles: string[] = [];
+  const streamingPlaylists: boolean[] = [];
   const profiles = new Map<string, MediaProbeProfile>();
   const entries = [...byPath];
   await Promise.all(
@@ -270,6 +275,9 @@ export async function preflightCompositionAssetMediaTypes(input: {
         const refused = url ? [] : await notMediaReferences(resolvedPath, pathReferences);
         if (refused.length > 0) {
           notMediaFingerprints.push(...refused.map((ref) => fingerprintElementId(ref.id)));
+          streamingPlaylists.push(await isStreamingPlaylist(resolvedPath));
+          const path = projectPathOf(resolvedPath, [input.compiledDir, input.projectDir]);
+          if (path !== null) notMediaFiles.push(path);
           return;
         }
 
@@ -289,7 +297,12 @@ export async function preflightCompositionAssetMediaTypes(input: {
 
   // Thrown ahead of the mismatch aggregate: "this file is an HTML page" is the
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
-  if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
+  if (notMediaFingerprints.length > 0) {
+    const Refusal = streamingPlaylists.every(Boolean)
+      ? StreamingPlaylistError
+      : NotMediaPayloadError;
+    throw withOwnerPaths(new Refusal(notMediaFingerprints), notMediaFiles);
+  }
   if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches, files);
   const { composition, projectDir, compiledDir } = input;
   const keepUnless =

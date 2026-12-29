@@ -9,6 +9,7 @@ export type LintContext = {
   locate: (block: ExtractedBlock, offset: number | undefined) => SourceLocation;
   source: string;
   rawSource: string;
+  unwrappedTemplate?: boolean;
   tags: OpenTag[];
   styles: ExtractedBlock[];
   scripts: ExtractedBlock[];
@@ -70,6 +71,7 @@ export function buildLintContext(html: string, options: HyperframeLinterOptions 
     ...structure.scripts,
     ...(options.externalScripts ?? []).map((script) => ({
       attrs: script.attrs,
+      inactive: script.inactive,
       content: script.content,
       raw: script.content,
       index: -1,
@@ -100,6 +102,7 @@ export function buildLintContext(html: string, options: HyperframeLinterOptions 
     locate,
     source,
     rawSource,
+    unwrappedTemplate: sourceStart > 0,
     tags,
     styles,
     scripts,

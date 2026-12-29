@@ -4,7 +4,12 @@ import { DEFAULT_CONFIG, fileNamesInErrorsFromEnv, type EngineConfig } from "../
 const URL_IN_TEXT = /\b(?:https?|file):\/\/[^\s"<>`]+/gi;
 const SITE = /^[a-z]+:\/\/[^/?#]*\//i;
 /** A site icon keeps its name: every site has one, and a reader of these lines ignores a missing one by it. */
-const SHOWN_END = /(?:\/favicon)?\.[a-z0-9]{1,5}$/i;
+const SHOWN_END = /(?:\/favicon)?\.([a-z0-9]{1,5})$/i;
+
+export function shownExtension(fileName: string): string {
+  const match = SHOWN_END.exec(fileName);
+  return match && match.index > 0 ? match[1]!.toLowerCase() : "";
+}
 
 /** Where the URL ends: before the sentence's punctuation and a script's `:line:column`. */
 function endOfUrl(match: string): number {

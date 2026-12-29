@@ -96,6 +96,7 @@ import {
   defersMedia,
   skipsHiddenImages,
 } from "./timedClipHide";
+import { markHiddenByDisplay } from "./clipReveal";
 import {
   capturePageIn,
   inPlayerFrame,
@@ -139,6 +140,7 @@ import {
 import {
   forceDispatchSeekEvent,
   dropPendingSeeks,
+  pendingSeekHolds,
   registerSeekCompletion,
   waitForSeekCompletion,
 } from "./adapters/seek-dispatch";
@@ -965,7 +967,7 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const TIMELINE_FLOOR_COVERAGE_RATIO = 0.75;
-  const METADATA_REBIND_MIN_DURATION_GAIN_SECONDS = 0.05;
+  const METADATA_REBIND_MIN_DURATION_CHANGE_SECONDS = 0.05;
   const METADATA_REBIND_DEBOUNCE_MS = 100;
   const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 240;
 
@@ -1833,6 +1835,80 @@ export function initSandboxRuntimeModular(): void {
       swallow("runtime.init.restAgain", err);
     }
   };
+
+  const durationFloorRoots = new WeakMap<RuntimeTimelineLike, RuntimeTimelineLike | null>();
+  const createDurationFloorTimeline = (
+    durationSeconds: number,
+    existingRootTimeline: RuntimeTimelineLike | null,
+  ): RuntimeTimelineLike | null => {
+    if (!isUsableTimelineDuration(durationSeconds)) return null;
+    const gsapApi = window.gsap;
+    if (!gsapApi || typeof gsapApi.timeline !== "function") return null;
+    const fallbackTimeline = gsapApi.timeline({ paused: true }) as RuntimeTimelineLike;
+    builtRoots.add(fallbackTimeline);
+    const withTween = fallbackTimeline as RuntimeTimelineLike & {
+      to?: (target: object, vars: { duration?: number; data?: string }) => unknown;
+    };
+    if (typeof withTween.to === "function") {
+      try {
+        withTween.to({}, { duration: durationSeconds, data: RUNTIME_FILLER });
+      } catch (err) {
+        // no-op; if tween creation fails, caller will discard by unusable duration
+        swallow("runtime.init.site3", err);
+      }
+    }
+    if (!isUsableTimelineDuration(getTimelineDurationSeconds(fallbackTimeline))) {
+      builtRoots.delete(fallbackTimeline);
+      (fallbackTimeline as { kill?: () => void }).kill?.();
+      return null;
+    }
+    if (existingRootTimeline) {
+      try {
+        fallbackTimeline.add(existingRootTimeline, 0);
+      } catch (err) {
+        swallow("runtime.init.site2", err);
+      }
+      // A paused child never renders under its parent's seek; the wrapper drives it now.
+      ensureChildCandidatesActive(
+        nestedCandidates(fallbackTimeline, [{ timeline: existingRootTimeline }]),
+      );
+    }
+    durationFloorRoots.set(fallbackTimeline, existingRootTimeline);
+    return fallbackTimeline;
+  };
+  // Read back from the parent rather than trusting add(): a child the parent
+  // does not hold stays on GSAP's global ticker, where unpaused means free-running.
+  const nestedCandidates = <C extends { timeline: RuntimeTimelineLike }>(
+    parent: RuntimeTimelineLike | null,
+    candidates: C[],
+  ): C[] => {
+    if (!parent || typeof parent.getChildren !== "function") return [];
+    try {
+      const held = parent.getChildren(true, true, true);
+      return Array.isArray(held)
+        ? candidates.filter((c) => held.includes(gsapTimelineOf(c.timeline)))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+  const ensureChildCandidatesActive = (
+    candidates: Array<{ timeline: RuntimeTimelineLike }>,
+  ): void => {
+    for (const candidate of candidates) {
+      const timelineWithPaused = candidate.timeline as RuntimeTimelineLike & {
+        paused?: (value?: boolean) => unknown;
+      };
+      if (typeof timelineWithPaused.paused !== "function") continue;
+      try {
+        timelineWithPaused.paused(false);
+      } catch (err) {
+        // keep runtime resilient against timeline API quirks
+        swallow("runtime.init.site5", err);
+      }
+    }
+  };
+
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
     for (const timeline of Object.values(timelines)) {
@@ -1932,59 +2008,13 @@ export function initSandboxRuntimeModular(): void {
       if (!gsapApi || typeof gsapApi.timeline !== "function") return null;
       const compositeTimeline = gsapApi.timeline({ paused: true }) as RuntimeTimelineLike;
       builtRoots.add(compositeTimeline);
+      const resting = candidates.flatMap(({ timeline }) => restingWhereTransportPutIt(timeline));
       for (const candidate of candidates) nestAtHostStart(compositeTimeline, candidate);
-      // Before any duration read: GSAP leaves paused children out of the duration it caches.
+      // GSAP leaves paused children out of the duration it caches, so it is read while they are active.
       ensureChildCandidatesActive(nestedCandidates(compositeTimeline, candidates));
+      getTimelineDurationSeconds(compositeTimeline);
+      resting.forEach(restAgain);
       return compositeTimeline;
-    };
-    const createDurationFloorTimeline = (
-      durationSeconds: number,
-      existingRootTimeline: RuntimeTimelineLike | null,
-    ): RuntimeTimelineLike | null => {
-      if (!isUsableTimelineDuration(durationSeconds)) return null;
-      const gsapApi = window.gsap;
-      if (!gsapApi || typeof gsapApi.timeline !== "function") return null;
-      const fallbackTimeline = gsapApi.timeline({ paused: true }) as RuntimeTimelineLike;
-      builtRoots.add(fallbackTimeline);
-      if (existingRootTimeline) {
-        try {
-          fallbackTimeline.add(existingRootTimeline, 0);
-        } catch (err) {
-          swallow("runtime.init.site2", err);
-        }
-        // A paused child never renders under its parent's seek; the wrapper drives it now.
-        ensureChildCandidatesActive(
-          nestedCandidates(fallbackTimeline, [{ timeline: existingRootTimeline }]),
-        );
-      }
-      const withTween = fallbackTimeline as RuntimeTimelineLike & {
-        to?: (target: object, vars: { duration?: number; data?: string }) => unknown;
-      };
-      if (typeof withTween.to === "function") {
-        try {
-          withTween.to({}, { duration: durationSeconds, data: RUNTIME_FILLER });
-        } catch (err) {
-          // no-op; if tween creation fails, caller will discard by unusable duration
-          swallow("runtime.init.site3", err);
-        }
-      }
-      return fallbackTimeline;
-    };
-    // Read back from the parent rather than trusting add(): a child the parent
-    // does not hold stays on GSAP's global ticker, where unpaused means free-running.
-    const nestedCandidates = <C extends { timeline: RuntimeTimelineLike }>(
-      parent: RuntimeTimelineLike | null,
-      candidates: C[],
-    ): C[] => {
-      if (!parent || typeof parent.getChildren !== "function") return [];
-      try {
-        const held = parent.getChildren(true, true, true);
-        return Array.isArray(held)
-          ? candidates.filter((c) => held.includes(gsapTimelineOf(c.timeline)))
-          : [];
-      } catch {
-        return [];
-      }
     };
     const addMissingChildCandidatesToRootTimeline = (
       rootTimeline: RuntimeTimelineLike,
@@ -2019,7 +2049,7 @@ export function initSandboxRuntimeModular(): void {
         }
         const nested = nestedCandidates(rootTimeline, candidates);
         const resting = nested
-          .filter(({ compositionId }) => ![...addedIds, ...movedIds].includes(compositionId))
+          .filter(({ compositionId }) => !movedIds.includes(compositionId))
           .flatMap(({ timeline }) => restingWhereTransportPutIt(timeline));
         return { addedIds, nested, resting };
       } catch {
@@ -2068,22 +2098,6 @@ export function initSandboxRuntimeModular(): void {
       return candidates;
     };
     const rootChildCandidates = collectRootChildCandidates();
-    const ensureChildCandidatesActive = (
-      candidates: Array<{ timeline: RuntimeTimelineLike }>,
-    ): void => {
-      for (const candidate of candidates) {
-        const timelineWithPaused = candidate.timeline as RuntimeTimelineLike & {
-          paused?: (value?: boolean) => unknown;
-        };
-        if (typeof timelineWithPaused.paused !== "function") continue;
-        try {
-          timelineWithPaused.paused(false);
-        } catch (err) {
-          // keep runtime resilient against timeline API quirks
-          swallow("runtime.init.site5", err);
-        }
-      }
-    };
     if (rootTimeline) {
       // Only a child the root actually holds may run unpaused: the paused root
       // drives it. A standalone registry child is re-seeked by the transport and
@@ -2806,7 +2820,6 @@ export function initSandboxRuntimeModular(): void {
   };
 
   let metadataRebindDebounceTimerId: ReturnType<typeof wallSetTimeout> | null = null;
-  let metadataRebindApplied = false;
   const metadataBoundMedia = new Set<HTMLMediaElement>();
   const volumeKeyframeCache = new WeakMap<HTMLMediaElement, VolumeKeyframe[]>();
   const passMovers = (): (() => VolumeMovers) => {
@@ -2841,31 +2854,47 @@ export function initSandboxRuntimeModular(): void {
       // the flag alone would silently disable this self-correction for a live
       // Studio scrub too, where duration hasn't been pre-resolved by a probe
       // stage and still needs it. See isExportRenderDrivingFrames.
-      if (isExportRenderDrivingFrames() || isStillCaptureDrivingFrames()) return;
-      const resolution = resolveRootTimelineFromDocument();
-      if (!resolution.timeline) return;
-      const hasResolvedMediaFloor = isUsableTimelineDuration(
-        resolution.mediaDurationFloorSeconds ?? null,
-      );
-      if (!hasResolvedMediaFloor) return;
-      if (!state.capturedTimeline) {
+      if (
+        isExportRenderDrivingFrames() ||
+        isStillCaptureDrivingFrames() ||
+        !externalCompositionsReady
+      )
+        return;
+      const { media: mediaDurationFloorSeconds, authoredComposition } = resolveDurationFloors();
+      if (!isUsableTimelineDuration(mediaDurationFloorSeconds)) return;
+      const currentTimeline = state.capturedTimeline;
+      if (!currentTimeline) {
         if (bindRootTimelineIfAvailable()) {
           postTimeline();
           postState(true);
         }
         return;
       }
-      if (metadataRebindApplied) return;
-      const currentDuration = getTimelineDurationSeconds(state.capturedTimeline);
-      const nextDuration =
-        resolution.selectedDurationSeconds ?? getTimelineDurationSeconds(resolution.timeline);
-      const isBetterCandidate =
-        isUsableTimelineDuration(nextDuration) &&
-        (!isUsableTimelineDuration(currentDuration) ||
-          nextDuration >= currentDuration + METADATA_REBIND_MIN_DURATION_GAIN_SECONDS);
-      if (!isBetterCandidate) return;
+      const currentDuration = getTimelineDurationSeconds(currentTimeline);
+      const nextDuration = Math.max(mediaDurationFloorSeconds, authoredComposition ?? 0);
+      const floorRoot = durationFloorRoots.get(currentTimeline);
+      if (isUsableTimelineDuration(currentDuration)) {
+        if (
+          floorRoot === undefined ||
+          Math.abs(nextDuration - currentDuration) < METADATA_REBIND_MIN_DURATION_CHANGE_SECONDS
+        )
+          return;
+      } else if (builtRoots.has(currentTimeline) && floorRoot === undefined) {
+        return;
+      }
+      // Metadata can supply a duration for an empty root, but must not run
+      // the scene-nesting resolver against the film the transport is seeking.
+      const timeline = createDurationFloorTimeline(
+        nextDuration,
+        floorRoot === undefined ? currentTimeline : floorRoot,
+      );
+      if (!timeline) return;
+      const resolution: TimelineResolution = {
+        timeline,
+        selectedDurationSeconds: nextDuration,
+        mediaDurationFloorSeconds,
+      };
       if (rebindTimelineFromResolution(resolution, "manual")) {
-        metadataRebindApplied = true;
         postRuntimeMessage({
           source: "hf-preview",
           type: "diagnostic",
@@ -3237,6 +3266,29 @@ export function initSandboxRuntimeModular(): void {
       )
         return false;
     return true;
+  };
+
+  /** Whether a clip hidden inside a hidden clip is due on that clip's frame nearest to `time`, the one a copy shows. */
+  const dueInHiddenAncestor = (
+    el: Element,
+    time: number,
+    visibleAt: ReturnType<typeof timedVisibilityAt>,
+    rootComp: HTMLElement | null,
+  ): boolean => {
+    let hidden: Element | null = null;
+    for (let up = el.parentElement; up && up !== rootComp; up = up.parentElement)
+      if (up.hasAttribute("data-start") && !isDiscoveryStamped(up) && !visibleAt(up, time))
+        hidden = up;
+    const span =
+      hidden &&
+      runtimeElementWindow(hidden, {
+        timelineRegistry: window.__timelines ?? {},
+        resolver: timingResolverFor(true),
+      });
+    if (!span) return true;
+    const lastFrame = Math.max(span.start, span.end - 1 / state.canonicalFps);
+    const nearest = time < span.start ? span.start : lastFrame;
+    return clipChainVisibleAt(el, nearest, visibleAt, rootComp);
   };
 
   // A parked scene's clips stay on the timeline, read from its markup.
@@ -4042,6 +4094,9 @@ export function initSandboxRuntimeModular(): void {
         restoreDisplay(rawNode);
       } else if (isTimedClipInFlow(rawNode) && isTimedClipLeaf(rawNode)) {
         hideByDisplay(rawNode, true);
+        const due = dueInHiddenAncestor(rawNode, currentTime, visibleAt, rootComp);
+        if (!isRuntimeStamped)
+          markHiddenByDisplay(rawNode, due ? displayBeforeHide.get(rawNode)! : null);
       }
     }
     for (const decide of decideAfterThoseOnScreen) decide();
@@ -6292,11 +6347,25 @@ export function initSandboxRuntimeModular(): void {
       offScreen === "due" ? needsCopySoon : offScreen === false ? needsCopy : undefined,
     );
   };
+  if ((window as Window & { __HF_RENDER_CAPTURE_MODE?: boolean }).__HF_RENDER_CAPTURE_MODE) {
+    const measureAudio = (time: number) => {
+      seekRootChildrenAndAdapters(state.capturedTimeline, time, {
+        suppressEvents: true,
+        measuringDomPosesOnly: true,
+      });
+    };
+    window.__hfSeekAudioProbe = measureAudio;
+    runtimeCleanupCallbacks.push(() => {
+      if (window.__hfSeekAudioProbe === measureAudio) delete window.__hfSeekAudioProbe;
+    });
+  }
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
+  window.__hfPendingSeekHolds = pendingSeekHolds;
   runtimeCleanupCallbacks.push(() => {
     deferredGpuSeekTime = null;
     if (window.__hfWaitForSeekCompletion === waitForFinalFrame) {
       delete window.__hfWaitForSeekCompletion;
+      delete window.__hfPendingSeekHolds;
     }
   });
   installRuntimeErrorDiagnostics();
