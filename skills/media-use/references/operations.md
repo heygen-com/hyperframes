@@ -169,14 +169,29 @@ node <SKILL_DIR>/scripts/transcript-cut.mjs \
 resolve --from talk.cut.mp4 --type video
 ```
 
-Use `--plan` first when you want to inspect the kept segment JSON before encoding.
+Use `--plan` with the source file in `--input` to inspect the kept segments before encoding.
+Without an available recording, the plan uses the requested `--keep` times as written
+and estimates the end of removal edits from the last word.
+The cut uses the audio and video tracks selected for playback. A longer alternate
+track or a late subtitle does not extend the cut. Use the same `--out` extension for
+planning and export so an audio-only cut stops at the end of the audio.
+Audio-only cuts skip video decoding.
+
+If the recording cannot be measured reliably, the command warns on stderr and
+makes the original transcript-based cut. The last word then limits both kept
+and removed ranges. Check the plan if you need material beyond that word.
+A readable part of a recording can look complete. Use a finished copy as input.
 
 ## Ducking (declare in-composition / bake for export)
 
-B1, declare ducking in the composition. `audio-duck.mjs` emits a volume lane
-as a `data-automation` attribute. Add it to the background `<audio>` element;
-the source file stays untouched. Lane times are clip-local, so pass
-`--composition` to let the script subtract the element's `data-start`.
+B1, declare ducking in the composition. Use this example for a background
+`<audio>` clip with a fixed `data-volume`, no `data-automation` attribute and
+no GSAP volume tween. Replacing an existing attribute discards its lanes,
+and a volume lane takes precedence over a volume tween.
+
+`audio-duck.mjs` prints a `data-automation` attribute to add to the clip.
+Pass `--composition` to subtract the clip's `data-start` from the lane times.
+With `data-volume="0.6"`, a lane value of 0.25 plays at 0.15.
 
 ```bash
 node <SKILL_DIR>/scripts/audio-duck.mjs \
@@ -187,7 +202,7 @@ node <SKILL_DIR>/scripts/audio-duck.mjs \
 
 ```html
 <!-- auto-duck: #bgm under narration; add to its <audio> element -->
-data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0.6},{"t":3.42,"v":0.6},{"t":3.57,"v":0.15},{"t":9.87,"v":0.15},{"t":10.27,"v":0.6}]}]}'
+data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1},{"t":3.42,"v":1},{"t":3.57,"v":0.25},{"t":9.87,"v":0.25},{"t":10.27,"v":1}]}]}'
 ```
 
 B2, bake ducking only for exported or standalone files.

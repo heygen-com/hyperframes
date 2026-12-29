@@ -258,6 +258,35 @@ describe("CLI lifecycle", () => {
     expect(flushSync).toHaveBeenCalled();
   });
 
+  it.each([
+    ["stderr", 0],
+    ["stdout", 1],
+  ] as const)(
+    "while a command says its steps, a closed %s ends it %d times",
+    async (name, ends) => {
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const stream = process[name];
+      const fromOtherTests = stream.listeners("error") as (() => void)[];
+      stream.removeAllListeners("error");
+      let endedAtOnce: number | undefined;
+      try {
+        mockInitCommand(async () => {
+          const { workOutlivesClosedStderr } = await import("./utils/stepLines.js");
+          workOutlivesClosedStderr();
+          stream.emit("error", Object.assign(new Error("closed"), { code: "EPIPE" }));
+          endedAtOnce = exitSpy.mock.calls.length;
+        });
+        mockTelemetry({ trackCommandResult: vi.fn() });
+        process.argv = ["node", "cli.ts", "init", "--json"];
+        await import("./cli.js");
+        expect(endedAtOnce).toBe(ends);
+      } finally {
+        for (const listener of fromOtherTests) stream.on("error", listener);
+        exitSpy.mockRestore();
+      }
+    },
+  );
+
   it("keeps an EPIPE after a validated render scored as success", async () => {
     const trackCommandResult = vi.fn();
     const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);

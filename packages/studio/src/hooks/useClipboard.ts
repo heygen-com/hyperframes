@@ -1,4 +1,5 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
+import { duplicateAfterHistory } from "../utils/pendingHistory";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
@@ -437,19 +438,29 @@ export function useClipboard({
     [activeCompPath, recordEdit, reloadPreview, showToast, writeProjectFile],
   );
 
+  const duplicateView = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const view = new AbortController();
+    duplicateView.current = view;
+    return () => view.abort();
+  }, [projectId, activeCompPath]);
+
   // Leaves the clipboard alone, so a pending copy survives a Cmd+D.
   const handleDuplicate = useCallback(
-    (options?: InPlace): Promise<boolean> =>
-      openTrackedStudioEdit(async (editIds) => {
+    async (options?: InPlace): Promise<boolean> => {
+      const pid = projectIdRef.current;
+      const signal = duplicateView.current?.signal;
+      if (!pid || !signal || signal.aborted) return false;
+      return duplicateAfterHistory(writeProjectFile, signal, async (editIds) => {
         const selected = getSelectedElements();
-        const pid = projectIdRef.current;
+        if (!selected.length) return false;
         const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
         const read = inCapturedStudioEdit(readClips);
         const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
           findSelectedClips(selected, doc),
         );
         const targets = foundOrToast(found, showToast);
-        if (!targets || !pid || projectIdRef.current !== pid) return false;
+        if (!targets || signal.aborted) return false;
 
         const { elements } = targets;
         const pathOf = (el: TimelineElement) => knownCompositionFile(el.sourceFile, activeCompPath);
@@ -504,7 +515,8 @@ export function useClipboard({
           showToast(message);
           return false;
         }
-      }),
+      });
+    },
     [
       activeCompPath,
       findSelectedClips,

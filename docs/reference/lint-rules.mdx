@@ -374,6 +374,12 @@ For a state of your own, toggle a class or data attribute from your script and s
 
 **Fix:** Precompute the value once at build time and pass a constant, or seed and freeze it.
 
+### `duplicate_script_id`
+
+**Warning.** Several elements share an ID that a script looks up with `document.getElementById("id")` or `document.querySelector("#id")`. Only the first matching element receives the edit or animation. Page scripts search the page and its mounted scenes together. Scene scripts search their own scene.
+
+**Fix.** Give each element a unique ID and update the script to target the intended element.
+
 ### `repeated_id_descendant_selector`
 
 **Error.** A selector requires an id to be nested inside another element with the same id. Ids must be unique, so the selector can never match.
@@ -675,7 +681,7 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, or a node whose `type` is missing or unknown. The audio mix fails on it, locally and in the cloud. **Warning** where the file shows that the mix never reads it (a muted video, a hidden or zero-length clip): the render leaves the whole attribute out there, a speed curve on a video included.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, a `version` other than 1 (`data-fx-chain` must have one, `data-automation` without one is read as 1), no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, or a node whose `type` is missing or unknown. The audio mix fails on it, locally and in the cloud. **Warning** where the file shows that the mix never reads it (a muted video, a hidden or zero-length clip): the render leaves the whole attribute out there, a speed curve on a video included.
 
 **Fix:** Correct what the message names and keep the form `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute. A lane's `target` is `volume`, `rate`, `fx.<node id>.<parameter>` or `fx.preset.<preset id>`; it is never the id of a clip.
 
@@ -846,7 +852,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `video_audio_double_source`
 
-**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes. An overlap of about 2 ms or less is treated as rounding and not reported.
+**Error.** An audio clip and an audible video play overlapping parts of the same file at the same time. A timeline overlap of about 2 ms or less counts as rounding. Different passages can play together when their offsets, durations and playback rates show they are separate. For loops, variable speeds or unknown durations, the check uses timeline overlap alone.
 
 **Fix:** Let the video carry its own sound (recommended), or mute the video and keep the separate `<audio>` when picture and sound must be cut independently.
 
@@ -940,7 +946,7 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 
 ### `joined_script_split_by_letter`
 
-**Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
+**Warning.** Text in a script whose letters join or combine is split into one element per letter, in the markup or by a script. This covers joining scripts such as Arabic, Persian and Urdu, and Indic scripts such as Bengali and Devanagari. A browser joins and shapes letters only within one run of text. Arabic-script words come out as separate, unjoined letters. In Indic scripts, conjuncts and vowel signs fall apart.
 
 **Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
 

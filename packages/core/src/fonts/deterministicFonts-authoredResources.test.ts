@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +30,7 @@ beforeEach(() => {
         src: url(https://fonts.gstatic.com/fraunces-${weight}.woff2) format('woff2');
       }`);
     }
-    return new Response(url.pathname);
+    return new Response(woff2Fixture(url.pathname));
   });
   restoreFetch = () => mock.mockRestore();
 });
@@ -66,8 +67,8 @@ it("embeds every separate weight resource once in document order", async () => {
     ),
   );
   expect(requestedFamilies()).toEqual(["Fraunces:wght@700", "Fraunces:wght@400"]);
-  expect(result).toContain(Buffer.from("/fraunces-400.woff2").toString("base64"));
-  expect(result).toContain(Buffer.from("/fraunces-700.woff2").toString("base64"));
+  expect(result).toContain(Buffer.from(woff2Fixture("/fraunces-400.woff2")).toString("base64"));
+  expect(result).toContain(Buffer.from(woff2Fixture("/fraunces-700.woff2")).toString("base64"));
 });
 
 it.each([

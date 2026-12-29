@@ -28,6 +28,7 @@ import {
 import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
 import { previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
+import { previewVideoStarts } from "./timelineSyncHydration";
 import {
   onFrameRefused,
   previewErrorOrigin,
@@ -37,10 +38,12 @@ import {
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
-import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioPendingEdits";
+import { saveHold } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { copyWaitNow, nextCopyWait, startCopyWait, waitForCopyPaint } from "./shadowCopyWait";
+import type { CopyWait } from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
@@ -72,9 +75,6 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
     requestAnimationFrame(() => requestAnimationFrame(go)),
   );
 }
-
-const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
-type CopyWait = { gen: number; settled: boolean; all: boolean; time: number };
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
   if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
@@ -152,6 +152,7 @@ export function useShadowPreviewReload({
   const shadowUrlRef = useRef("");
   const savesAtRequestRef = useRef(0);
   const revisionAtRequestRef = useRef(0);
+  const saveHoldSpentRef = useRef<number | null>(null);
   const beginShadowReloadRef = useRef<(url: string) => void>(() => {});
   const retry = useShadowReloadRetry(shadowGenRef, shadowUrlRef, beginShadowReloadRef);
   const promoteWhenReadyRef = useRef<(gen: number) => void>(() => {});
@@ -196,6 +197,8 @@ export function useShadowPreviewReload({
 
   const stopPendingShadow = useCallback(() => {
     stopReadyTimerRef.current();
+    copyWaitRef.current?.stop?.();
+    copyWaitRef.current = null;
     budgetGenRef.current = null;
     shadowFrameLeftPageRef.current = false;
     cancelPendingLoadRef.current();
@@ -262,8 +265,8 @@ export function useShadowPreviewReload({
     [],
   );
 
-  // Nothing replaces the preview under a gesture, and a shadow requested before a write
-  // shows the file before it: once that write has landed, a fresh one loads instead.
+  // Nothing replaces the preview under a gesture or while an edit saves, and a shadow requested
+  // before a write shows the file before it: once that write has landed, a fresh one loads instead.
   const heldOrStale = useCallback(
     (gen: number) => {
       const liveDoc = gestureDocumentOf(iframeRef.current);
@@ -274,8 +277,10 @@ export function useShadowPreviewReload({
       // Behind a still the live page is gone, so it has no saves to count; only the file revision tells.
       const savesSame =
         heldRef.current !== null || gestureSavesOnScreen() === savesAtRequestRef.current;
-      if (savesSame && studioFileRevision() === revisionAtRequestRef.current) return false;
-      if (isStudioEditSaving()) return waitThenRetry(gen, "save", afterStudioPendingEdits);
+      const written = !savesSame || studioFileRevision() !== revisionAtRequestRef.current;
+      const saves = saveHold(saveHoldSpentRef, gen, written);
+      if (saves) return waitThenRetry(gen, "save", saves);
+      if (!written) return false;
       logReload("shadow-reloaded-after-gesture-save", { gen });
       const url = new URL(shadowUrlRef.current, window.location.origin);
       url.searchParams.set("_t", String(Date.now()));
@@ -317,25 +322,20 @@ export function useShadowPreviewReload({
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
-      const isAwayFrom = (t = 0) => Math.abs((liveTime ?? 0) - t) > MORE_THAN_ONE_FRAME_SECONDS;
-      const moved = isAwayFrom(getAdapter(shadow)?.getTime());
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      const waited = copies && (copies.all || (!playing && !isAwayFrom(copies.time)));
-      if (liveTime != null && moved && !playing && !waited) getAdapter(shadow)?.seek(liveTime);
-      const all = playing || copies !== null;
+      const now = copyWaitNow(playing, liveTime ?? 0, getAdapter(shadow)?.getTime() ?? 0);
+      const waitFor = nextCopyWait(copies, now);
+      if (liveTime != null && now.moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
       const painted =
-        (playing || moved) && !waited
-          ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, all)
-          : undefined;
+        waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
       if (painted) {
-        const waiting = { gen, settled: false, all, time: liveTime ?? 0 };
+        const waiting = startCopyWait(gen, copies, waitFor, now);
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
-        void painted.then(() => {
-          waiting.settled = true;
-          promoteWhenReadyRef.current(gen);
-        });
+        waitForCopyPaint(waiting, painted, previewVideoStarts(shadow), () =>
+          promoteWhenReadyRef.current(gen),
+        );
         return;
       }
       stopPendingShadow();

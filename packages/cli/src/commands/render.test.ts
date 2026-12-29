@@ -319,9 +319,9 @@ describe("renderLocal browser GPU config", () => {
     __resetDeParallelRouterTrialStateForTests: resetTrialState,
   } = renderModule;
 
-  it("points strict warning-only renders to --strict-all", () => {
-    expect(renderLintContinuationHint(true)).toContain("--strict-all");
-    expect(renderLintContinuationHint(true)).not.toContain("Use --strict to block");
+  it("points warning-only renders to --strict-all", () => {
+    expect(renderLintContinuationHint(0)).toContain("--strict-all");
+    expect(renderLintContinuationHint(0)).not.toContain("Use --strict to block");
   });
 
   // fails without the fix: a failure reported as progress was written as it arrived, over several lines.
@@ -403,8 +403,45 @@ describe("renderLocal browser GPU config", () => {
     expect(said).not.toContain(esc);
   });
 
-  it("points non-strict renders to --strict for lint errors", () => {
-    expect(renderLintContinuationHint(false)).toContain("Use --strict to block errors");
+  it("points renders that continue past lint errors to --strict", () => {
+    expect(renderLintContinuationHint(2)).toContain("Use --strict to block errors");
+  });
+
+  // fails without the fix: a render with warnings and no error was told --strict blocks errors
+  it("names --strict-all after a preflight that found warnings and no error", async () => {
+    const warning = { code: "duplicate_audio_track", severity: "warning" as const, message: "x" };
+    const lintResult = {
+      results: [
+        {
+          file: "index.html",
+          contentHash: "abc",
+          result: { ok: true, errorCount: 0, warningCount: 1, infoCount: 0, findings: [warning] },
+        },
+      ],
+      totalErrors: 0,
+      totalWarnings: 1,
+      totalInfos: 0,
+    };
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runRenderLint(
+        {
+          project: { dir: PROJECT_DIR },
+          entryFile: undefined,
+          renderTarget: join(PROJECT_DIR, "index.html"),
+          strictErrors: false,
+          strictAll: false,
+          effectiveQuiet: false,
+        } as never,
+        async () => lintResult,
+      );
+      const said = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(said).toContain("0 error(s), 1 warning(s)");
+      expect(said).toContain("Use --strict-all to block warnings");
+      expect(said).not.toContain("Use --strict to block errors");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("aborts the real render lint preflight on a default-entry mismatch without --strict", async () => {
@@ -2708,6 +2745,9 @@ describe("render command explicit composition", () => {
 
 describe("render --background", () => {
   const launch = vi.fn();
+  beforeEach(() => {
+    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
+  });
   async function run(args = {}, rows?: string) {
     const launcher = { startBackgroundRender: launch, stopRenderCommand: vi.fn() };
     vi.doMock("../utils/backgroundRender.js", () => launcher);
@@ -2745,28 +2785,49 @@ describe("render --background", () => {
   });
 
   it("reports where the render writes, from the start time that both share", async () => {
-    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
     vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", "1");
     vi.stubEnv("HYPERFRAMES_RENDER_STARTED_AT", "1700000000000");
     const { out } = await run({ json: true });
     expect(process.env.HYPERFRAMES_RENDER_STARTED_AT).toBeUndefined();
     vi.unstubAllEnvs();
     expect(JSON.parse(out).outputPath).toMatch(/renders.hf-render-.*_2023-11-1\d_.*\.mp4$/);
+    expect(launch.mock.lastCall?.[0].slice(-2)).toEqual(["--output", JSON.parse(out).outputPath]);
     expect(launch.mock.lastCall?.[2]).toEqual(new Date(1700000000000));
     const given = await run({ json: true, output: "a.mp4" });
     expect(JSON.parse(given.out).outputPath).toBe(resolve("a.mp4"));
     expect(launch.mock.lastCall?.[0]).toEqual([...process.execArgv, ...process.argv.slice(1)]);
   });
 
+  it("passes the chosen output before the end of options", async () => {
+    const original = process.argv;
+    try {
+      process.argv = [process.execPath, "cli", "render", "--background", "--", "."];
+      const { out } = await run({ json: true });
+      expect(launch.mock.lastCall?.[0].slice(-4)).toEqual([
+        "--output",
+        JSON.parse(out).outputPath,
+        "--",
+        ".",
+      ]);
+    } finally {
+      process.argv = original;
+    }
+  });
+
   it("reports a batch's manifest, and the variable that --strict-variables rejects", async () => {
     const { dir, out } = await run({ json: true }, "[{}, {}]");
     expect(JSON.parse(out).manifestPath).toBe(join(dir, "renders", "manifest.json"));
+    expect(launch.mock.lastCall?.[0].slice(-2)).toEqual([
+      "--output",
+      expect.stringContaining("_{index}.mp4"),
+    ]);
     expect((await run({ "strict-variables": true }, '[{ "titel": "" }]')).out).toContain("titel");
   });
 });
 
 describe("render command batch options", () => {
   it("forwards gif loop and video frame format to batch row renders", async () => {
+    producerState.executeImpl = async () => undefined;
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-batch-options-"));
     const rowsPath = join(projectDir, "rows.json");
     writeFileSync(

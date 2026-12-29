@@ -1,5 +1,6 @@
 // fallow-ignore-file complexity
 import { useCallback, useMemo } from "react";
+import { trackHistoryStep } from "../utils/pendingHistory";
 import { STUDIO_MOTION_PATH } from "../components/editor/studioMotion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import type { RestoreFiles } from "../utils/gsapUndoRestore";
@@ -179,15 +180,18 @@ export function useEditHistoryActions({
 
   const step = useCallback(
     (direction: "undo" | "redo") =>
-      whileScriptWrites(async () => {
-        frameFactsChanged("history");
-        try {
-          return await apply(direction);
-        } finally {
+      trackHistoryStep(
+        writeProjectFile,
+        whileScriptWrites(async () => {
           frameFactsChanged("history");
-        }
-      }),
-    [apply],
+          try {
+            return await apply(direction);
+          } finally {
+            frameFactsChanged("history");
+          }
+        }),
+      ),
+    [apply, writeProjectFile],
   );
   const undo = useCallback(() => step("undo"), [step]);
   const redo = useCallback(() => step("redo"), [step]);

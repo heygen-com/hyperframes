@@ -886,12 +886,13 @@ async function executeWorkerTask(
   };
 
   try {
+    signal?.throwIfAborted();
     const launch = createCaptureSession(
       serverUrl,
       task.outputDir,
       { ...captureOptions, staticDedupFrameRange: { start: task.startFrame, end: task.endFrame } },
       createBeforeCaptureHook(),
-      workerConfig,
+      { ...workerConfig, signal },
     );
     session = await runPhase("browser_launch", () => launch).catch(async (error: unknown) => {
       // Close a launch that lost to cancel or its deadline before settling: Puppeteer's exit hook skips browsers.

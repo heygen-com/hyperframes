@@ -35,7 +35,6 @@ const entry = (id: string) => ({
 it.each([
   { took: "nothing", room: 0, unread: [] },
   { took: "half the line", room: 20, unread: [3] },
-  { took: "the whole line, and still failed", room: 1e6, unread: [] },
 ])(
   "a full disk took $took: the refused entry and the next are each read once",
   async ({ room, unread }) => {
@@ -58,6 +57,27 @@ it.each([
     ]);
   },
 );
+
+// fails without the fix: the entry was refused although its line stood in the log, and was there at the next open.
+it.each([
+  { landed: "the whole line", short: 0 },
+  { landed: "all but its newline", short: 1 },
+])("an append that fails after $landed landed has saved the entry", async ({ short }) => {
+  const file = join(dir, "log.jsonl");
+  const log = { baseline: new Map(), entries: [], pins: new Set() } as unknown as HistoryLog;
+  writeLog(file, log);
+  const record = { type: "entry" as const, entry: entry("landed") };
+  disk.room = JSON.stringify(record).length + 1 - short;
+  try {
+    saveRecord(file, log, record);
+  } finally {
+    disk.room = Infinity;
+  }
+  saveRecord(file, log, { type: "entry", entry: entry("next") });
+  const skipped: number[] = [];
+  const read = await readLog(file, (line) => skipped.push(line));
+  expect([read?.entries.map(({ id }) => id), skipped]).toEqual([["landed", "next"], []]);
+});
 
 it("a log deleted just before the append is written whole, with its start", async () => {
   const file = join(dir, "log.jsonl");

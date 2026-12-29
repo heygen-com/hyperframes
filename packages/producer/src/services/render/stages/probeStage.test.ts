@@ -80,6 +80,8 @@ const beginFrameProbeCalls: Array<{
   intervalMs: number;
 }> = [];
 type OnWalked = (done: number, total: number) => void;
+let shadowed: string[] = [];
+let sampledVideo: string | undefined;
 let walkVolumes: (onWalked: OnWalked) => void = () => {};
 const createdSessions: MockSession[] = [];
 const closedSessions: MockSession[] = [];
@@ -95,6 +97,8 @@ function resetRetryMocks() {
   closeCaptureSessionCallCount = 0;
   probeBeginFrameAlive = true;
   beginFrameProbeCalls.length = 0;
+  sampledVideo = undefined;
+  shadowed = [];
   walkVolumes = () => {};
   createdSessions.length = 0;
   closedSessions.length = 0;
@@ -241,13 +245,19 @@ mock.module("../../htmlCompiler.js", () => ({
   },
   discoverAudioVolumeAutomationFromTimeline: async (
     _page: unknown,
-    _ids: unknown,
+    targets: { id: string }[],
     _duration: unknown,
     _fps: unknown,
     onWalked: OnWalked,
+    mutedIds: string[],
   ) => {
+    shadowed = mutedIds;
     walkVolumes(onWalked);
-    return [];
+    return sampledVideo
+      ? targets
+          .filter((t) => t.id === sampledVideo)
+          .map(({ id }) => ({ id, keyframes: [{ time: 1, volume: 0 }] }))
+      : [];
   },
   discoverVideoVisibilityFromTimeline: async () => [],
   recompileWithResolutions: async (c: unknown) => c,
@@ -816,6 +826,77 @@ describe("runProbeStage — forceScreenshot threading", () => {
     expect(input.composition.images[0]?.start).toBe(4);
     expect(input.composition.images[0]?.end).toBe(6);
     expect(mediaPreflightComposition).toBe(input.composition);
+  });
+
+  it.each([
+    'clip.setAttribute("muted", "")',
+    "clip.muted = true",
+    "Object.assign(clip, { muted: true })",
+    'clip["muted"] = true',
+    'clip.toggleAttribute("muted", true)',
+  ])("takes the compiled video track out of a timed film after %s", async (script) => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = `<video id="clip" src="clip.mp4" data-start="0" data-duration="5" data-has-audio="true"></video>
+      <audio id="clip-audio" src="bed.wav" data-start="0" data-duration="5"></audio>
+      <script>const clip = document.getElementById("clip"); ${script};</script>`;
+    const media = collectRenderMedia(input.compiled.html);
+    Object.assign(input.composition, media, { duration: 5 });
+    expect(input.composition.audios).toHaveLength(2);
+    browserMediaResults = [
+      { ...media.videos[0], tagName: "video", duration: 5, muted: true },
+      { id: "alwaysSilent", tagName: "video", muted: true },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    await runProbeStage(input);
+    expect(input.composition.audios.map((track) => track.src)).toEqual(["bed.wav"]);
+    expect(input.composition.videos[0]?.hasAudio).toBe(false);
+    expect(shadowed).toEqual(["clip"]);
+  });
+
+  it("keeps the video's fade off a separate audio with the same track name", async () => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = `<video id="clip" src="clip.mp4" data-start="0" data-duration="5" data-has-audio="true"></video>
+      <audio id="clip-audio" src="bed.wav" data-start="0" data-duration="5"></audio>
+      <script>clip.volume=0</script>`;
+    Object.assign(input.composition, collectRenderMedia(input.compiled.html), { duration: 5 });
+    sampledVideo = "clip";
+    const { runProbeStage } = await import("./probeStage.js");
+    await runProbeStage(input);
+    expect(input.composition.audios.map((track) => [track.src, track.volumeKeyframes])).toEqual([
+      ["bed.wav", undefined],
+      ["clip.mp4", [{ time: 1, volume: 0 }]],
+    ]);
+  });
+
+  it.each([0, 0.25, 1])("keeps volume %s on an inserted video after extraction", async (volume) => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = '<script>document.createElement("video")</script>';
+    input.composition.duration = 5;
+    browserMediaResults = [
+      {
+        id: "clip",
+        src: "clip.mp4",
+        tagName: "video",
+        hasAudio: true,
+        start: 0,
+        end: 5,
+        mediaStart: 0,
+        duration: 5,
+        loop: false,
+        muted: false,
+        volume,
+      },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    const { appendAutoDetectedVideoAudio } = await import("./extractVideosStage.js");
+    await runProbeStage(input);
+    appendAutoDetectedVideoAudio(input.composition, [
+      { videoId: "clip", metadata: { hasAudio: true } },
+    ]);
+    expect(input.composition.audios.map((track) => track.volume)).toEqual([volume]);
   });
 
   it("preserves browser-discovered loops on audio and audible video tracks", async () => {
@@ -1717,6 +1798,7 @@ describe("runProbeStage — forceScreenshot threading", () => {
 
 describe("runProbeStage — render variable threading", () => {
   it("passes render variables to the duration-discovery capture session", async () => {
+    resetRetryMocks();
     capturedOptions.length = 0;
     const { runProbeStage } = await import("./probeStage.js");
     const input = makeProbeInput({ stageForceScreenshot: false });
@@ -2183,6 +2265,46 @@ describe("runProbeStage — runtime blob and inline data audio", () => {
     } finally {
       rmSync(stageDir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps wrapped base64 audio when the browser reports escaped newlines", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav;base64,Uk\nlG\nRg==";
+    const browserSrc = "data:audio/wav;base64,Uk%0AlG%0ARg==";
+    input.compiled.html = `<audio id="wrapped" data-start="0" data-duration="1" src="${src}"></audio>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe(src);
+    browserMediaResults = [
+      { ...audios[0], tagName: "audio", src: browserSrc, duration: 1, muted: false },
+    ];
+
+    const composition = { ...input.composition, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF");
+  });
+
+  it("uses the browser's audio bytes when a script replaces a fragment with an escaped hash", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav,RIFF%23samples";
+    input.compiled.html = `<audio id="pulse" data-start="0" data-duration="1" src="data:audio/wav,RIFF#samples"></audio>
+      <script>document.getElementById("pulse").src = "${src}"</script>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe("data:audio/wav,RIFF#samples");
+    browserMediaResults = [{ ...audios[0], tagName: "audio", src, duration: 1, muted: false }];
+
+    const composition = { ...input.composition, duration: 5, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF#samples");
   });
 
   // fails without the fix: static data:audio/... URIs stayed raw in composition.audios and failed audioMixer.

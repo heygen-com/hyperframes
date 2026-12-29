@@ -180,6 +180,20 @@ export function forgetBeginFrameCapture(page: Page): void {
 
 const PENDING_FRAME_RETRIES = 5;
 
+function isPendingFrame(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Another frame is pending");
+}
+
+export function beginFrameRetryDelayMs(
+  error: unknown,
+  attempt: number,
+  otherDelayMs?: number,
+): number | undefined {
+  if (attempt >= PENDING_FRAME_RETRIES) return undefined;
+  return isPendingFrame(error) ? 50 * 2 ** attempt : otherDelayMs;
+}
+
 async function sendBeginFrame(
   client: import("puppeteer-core").CDPSession,
   params: Parameters<typeof client.send<"HeadlessExperimental.beginFrame">>[1],
@@ -188,13 +202,12 @@ async function sendBeginFrame(
     try {
       return await client.send("HeadlessExperimental.beginFrame", params);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isPending = msg.includes("Another frame is pending");
-      if (isPending && attempt < PENDING_FRAME_RETRIES) {
-        await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
+      const delayMs = beginFrameRetryDelayMs(err, attempt);
+      if (delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
-      if (isPending) {
+      if (isPendingFrame(err)) {
         throw new Error(
           `[BeginFrame] Frame still pending after ${PENDING_FRAME_RETRIES} retries: CPU overloaded by parallel renders. ` +
             `Reduce concurrent renders or use --docker for isolation.`,
@@ -829,6 +842,10 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+export interface InjectedVideo extends HTMLVideoElement {
+  __hfHostVisible?: boolean;
+}
+
 export interface InjectVideoFramesOptions {
   /** When set, syncs `video[data-start]` visibility in the same page.evaluate before injecting. */
   activeVideoIds?: readonly string[];
@@ -955,14 +972,13 @@ async function injectResolvedVideoFramesBatch(
       if (activeVideoIds !== null) {
         const active = new Set(activeVideoIds);
         const setColorGradingVisibility = hf?.colorGrading?.setSourceVisibility;
-        const videos = Array.from(
-          document.querySelectorAll("video[data-start]"),
-        ) as HTMLVideoElement[];
+        const videos = Array.from(document.querySelectorAll<InjectedVideo>("video[data-start]"));
         for (const video of videos) {
           const img = video.nextElementSibling as HTMLElement | null;
           const hasImg = img && img.classList.contains("__render_frame__");
+          video.__hfHostVisible = !isVisualAncestorHidden(video);
           const visible =
-            active.has(window.__hfMediaId?.(video) || video.id) && !isVisualAncestorHidden(video);
+            active.has(window.__hfMediaId?.(video) || video.id) && video.__hfHostVisible;
           video.style.setProperty("visibility", "hidden", "important");
           video.style.setProperty("pointer-events", "none", "important");
           if (hasImg) {
