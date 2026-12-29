@@ -2627,6 +2627,8 @@ it("backs a newly revealed opaque Chromium video with its decoded frame until co
 });
 
 it("keeps a revealed Chromium video backing across immediate Play handoff until a frame presents", async () => {
+  // The decoder stays at frame zero until the test presents its first frame.
+  vi.spyOn(performance, "now").mockReturnValue(performance.now());
   const { clips, decoded, stepRaf } = chromiumPlayerLoopFilm();
   void window.__player!.seek(7.4);
   decoded.add(clips[2]!.video);
