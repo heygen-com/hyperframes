@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { scanHtmlOpeningTags } from "@hyperframes/parsers";
 import { useMountEffect } from "./useMountEffect";
 import {
   applyPatchByTarget,
@@ -17,6 +18,10 @@ import {
   previewedPath,
   writePicked,
   type PickedSource,
+  type PendingWrite,
+  recordPendingWrite,
+  settlePendingWrites,
+  withPendingWrites,
   type PickedWrite,
 } from "./elementPickerWrites";
 import { PICKED_STYLE_PROPERTIES, readComputedStyles } from "./elementPickerStyles";
@@ -27,6 +32,7 @@ import {
 } from "./elementPickerHoverLabel";
 
 const pickedSource = Symbol("pickedSource");
+type PickedFile = { html: string | undefined };
 
 export interface PickedElement {
   id: string | null;
@@ -34,7 +40,7 @@ export interface PickedElement {
   selector: string;
   sourceFile?: string | null;
   sourceIndex?: number;
-  [pickedSource]?: { path: string; preview: string; html: string | undefined };
+  [pickedSource]?: { path: string; preview: string; file: PickedFile };
   label: string;
   boundingBox: { x: number; y: number; width: number; height: number };
   textContent: string | null;
@@ -295,6 +301,7 @@ export function useElementPicker(
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const pendingWritesRef = useRef(new Map<string, PendingWrite>());
+  const pickedFiles = useRef(new Map<string, PickedFile>());
   settlePendingWrites(pendingWritesRef.current, options?.workspaceFiles);
 
   const currentSource = useCallback(
@@ -312,7 +319,12 @@ export function useElementPicker(
       return;
     const preview = previewedPath(iframe);
     const path = workspacePath(files, picked.sourceFile || preview);
-    picked[pickedSource] = { path, preview, html: currentSource(path) };
+    // Picks of the same file version share edits, even if a sealed preview replies after the next pick.
+    const html = currentSource(path);
+    const known = pickedFiles.current.get(path);
+    const file = known && known.html === html ? known : { html };
+    pickedFiles.current.set(path, file);
+    picked[pickedSource] = { path, preview, file };
   };
 
   const {
@@ -336,8 +348,7 @@ export function useElementPicker(
       const patch = patchPicked(files, picked, source, op);
       if (!patch || patch.after === patch.before) return;
       recordPendingWrite(pending, patch.path, opts.workspaceFiles[patch.path], patch.after);
-      const snapshot = picked[pickedSource];
-      if (snapshot) snapshot.html = patch.after;
+      advancePicks(pickedFiles.current, picked, patch, op);
       opts.onSyncFiles({ [patch.path]: patch.after });
     },
     [],
@@ -353,7 +364,7 @@ export function useElementPicker(
         if (!snapshot) return false;
         if (previewedPath(activeIframe) !== snapshot.preview) return true;
         const html = currentSource(snapshot.path);
-        if (html === snapshot.html) return false;
+        if (html === snapshot.file.html) return false;
         return (
           picked.sourceIndex !== undefined ||
           !html ||
@@ -406,7 +417,7 @@ export function useElementPicker(
           sealed: { html: escapeHtmlText(text) },
         },
         (prev) => ({ ...prev, textContent: text }),
-        { type: "text-content", property: "textContent", value: text },
+        { type: "text-content", property: "textContent", value: escapeHtmlText(text) },
       ),
     [writePickedElement],
   );
@@ -480,49 +491,6 @@ function toHoverInfo(value: unknown): ElementPickerHoverInfo | null {
 
 type PickedElementInfo = Partial<Omit<PickedElement, "computedStyles">>;
 
-// workspaceFiles lags this hook's own writes until the host rerenders.
-interface PendingWrite {
-  hostSource: string | undefined;
-  writes: string[];
-}
-
-function settlePendingWrites(
-  pending: Map<string, PendingWrite>,
-  files: Record<string, string> | undefined,
-): void {
-  for (const [path, write] of pending) {
-    const hostSource = files?.[path];
-    if (hostSource === write.hostSource) continue;
-    const caughtUpTo = hostSource === undefined ? -1 : write.writes.indexOf(hostSource);
-    if (caughtUpTo < 0 || caughtUpTo === write.writes.length - 1) {
-      pending.delete(path);
-    } else {
-      write.hostSource = hostSource;
-      write.writes = write.writes.slice(caughtUpTo + 1);
-    }
-  }
-}
-
-function withPendingWrites(
-  files: Record<string, string>,
-  pending: Map<string, PendingWrite>,
-): Record<string, string> {
-  const merged = { ...files };
-  for (const [path, write] of pending) merged[path] = write.writes.at(-1) ?? merged[path];
-  return merged;
-}
-
-function recordPendingWrite(
-  pending: Map<string, PendingWrite>,
-  path: string,
-  hostSource: string | undefined,
-  after: string,
-): void {
-  const write = pending.get(path) ?? { hostSource, writes: [] };
-  write.writes.push(after);
-  pending.set(path, write);
-}
-
 // A default per field of the runtime's element info.
 // fallow-ignore-next-line complexity
 function toPickedElement(el: PickedElementInfo, iframe: HTMLIFrameElement): PickedElement {
@@ -551,6 +519,32 @@ interface SourcePatch {
   path: string;
   before: string;
   after: string;
+}
+
+function advancePicks(
+  files: Map<string, PickedFile>,
+  picked: PickedElement,
+  { path, before, after }: SourcePatch,
+  op: PatchOperation,
+) {
+  const file = files.get(path);
+  if (file?.html !== before) return;
+  if (op.type === "attribute" && op.property.toLowerCase() === "hf-id") {
+    files.delete(path);
+    return;
+  }
+  // Replacing a parent's contents can remove an earlier copy and shift the next pick's index.
+  if (
+    op.type !== "text-content" ||
+    scanHtmlOpeningTags(before).length === scanHtmlOpeningTags(after).length
+  ) {
+    file.html = after;
+    return;
+  }
+  const next = { html: after };
+  files.set(path, next);
+  const snapshot = picked[pickedSource];
+  if (snapshot?.path === path) snapshot.file = next;
 }
 
 function pickedTarget(picked: PickedElement, source: PickedSource) {

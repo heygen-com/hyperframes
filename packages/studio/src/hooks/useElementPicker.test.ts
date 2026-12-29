@@ -367,6 +367,103 @@ describe("an edit to a picked element without an id", () => {
     expect(synced).toEqual([{ "index.html": updated.replace(">Two<", ">Edited<") }]);
   });
 
+  it.each([true, false])(
+    "keeps the next pick editable across a previous pick's late reply (host echoes immediately: %s)",
+    async (echo) => {
+      const html = ["One", "Two", "Three"]
+        .map((word) => '<p data-hf-id="copy">' + word + "</p>")
+        .join("");
+      const { iframe, picker, synced, setHostFiles } = mountPicker(
+        { "index.html": html },
+        "p",
+        html,
+        echo,
+      );
+      const pick = (sourceIndex: number) =>
+        pickerMessage(iframe.contentWindow, {
+          type: "element-picked",
+          elementInfo: {
+            tagName: "p",
+            selector: "p:nth-of-type(" + (sourceIndex + 1) + ")",
+            sourceIndex,
+            dataAttributes: { "data-hf-id": "copy" },
+          },
+        });
+      const reply = Promise.resolve({ hfId: "copy", ownFile: "index.html" });
+      const writes = vi.spyOn(pickerWrites, "writePicked").mockReturnValueOnce(reply);
+      pick(0);
+      act(() => picker().setTextContent("First"));
+      pick(1);
+      await act(async () => {
+        await reply;
+      });
+      act(() => picker().setTextContent("Second"));
+      act(() => picker().setStyle("color", "red"));
+      expect(writes).toHaveBeenCalledTimes(3);
+      const first = html.replace("One", "First");
+      const both = first.replace("Two", "Second");
+      expect(synced[0]?.["index.html"]).toBe(first);
+      expect(synced[1]?.["index.html"]).toBe(both);
+      expect(synced[2]?.["index.html"]).toMatch(/>First<.*color: ?red[^>]*>Second<.*>Three</);
+      setHostFiles({ "index.html": html.replace("One", "Outside") });
+      act(() => picker().setTextContent("Discarded"));
+      expect(writes).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each([
+    ["First", "First"],
+    ["<strong>First</strong>", "&lt;strong&gt;First&lt;/strong&gt;"],
+  ])(
+    "invalidates a later pick if a late edit removed an earlier copy with %s",
+    async (text, escaped) => {
+      const box = '<div id="box"><p data-hf-id="copy">One</p></div>';
+      const rest = '<p data-hf-id="copy">Two</p><p data-hf-id="copy">Three</p>';
+      const html = box + rest;
+      const { iframe, picker, synced } = mountPicker({ "index.html": html }, "#box", html);
+      pickerMessage(iframe.contentWindow, {
+        type: "element-picked",
+        elementInfo: { tagName: "div", selector: "#box", id: "box" },
+      });
+      const reply = Promise.resolve({ hfId: null, ownFile: "index.html" });
+      const writes = vi.spyOn(pickerWrites, "writePicked").mockReturnValueOnce(reply);
+      act(() => picker().setTextContent(text));
+      pickerMessage(iframe.contentWindow, {
+        type: "element-picked",
+        elementInfo: {
+          tagName: "p",
+          selector: "body > p:first-of-type",
+          sourceIndex: 1,
+          dataAttributes: { "data-hf-id": "copy" },
+        },
+      });
+      await act(async () => {
+        await reply;
+      });
+      act(() => picker().setTextContent("Second"));
+      expect(synced).toEqual([{ "index.html": '<div id="box">' + escaped + "</div>" + rest }]);
+      expect(writes).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("never styles a different paragraph after the selected copy changes its hf-id", () => {
+    const html =
+      '<p data-hf-id="copy">One</p><p data-hf-id="copy">Two</p><p data-hf-id="copy">Three</p>';
+    const { iframe, picker, synced } = mountPicker({ "index.html": html }, "p", html);
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: {
+        tagName: "p",
+        selector: "p:nth-of-type(2)",
+        sourceIndex: 1,
+        dataAttributes: { "data-hf-id": "copy" },
+      },
+    });
+    act(() => picker().setDataAttr("hf-id", "fresh"));
+    act(() => picker().setStyle("color", "red"));
+    expect(synced).toEqual([{ "index.html": html.replace('copy">Two', 'fresh">Two') }]);
+  });
+
   it("drops a preview reply when the file changed while the edit was in flight", async () => {
     const pair = '<p data-hf-id="copy">One</p><p data-hf-id="copy">Two</p>';
     const { iframe, picker, setHostFiles, synced } = mountPicker({ "index.html": pair }, "p", pair);
