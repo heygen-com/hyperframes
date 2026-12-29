@@ -709,7 +709,7 @@ it("on Safari a looping clip keeps its place until its whole file is there", asy
   expect(loading(1.5)).toEqual([true, false]);
 });
 
-async function pauseWithThreeDownloads() {
+async function pauseWithThreeDownloads(fail = false) {
   const onTracks = (start: number) =>
     [7, 8, 9]
       .map(
@@ -727,6 +727,12 @@ async function pauseWithThreeDownloads() {
   paint(0);
   paint(2);
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true, true]));
+  if (fail) {
+    for (const { video } of at(4)) {
+      setOn(video, { error: { code: 4 } as MediaError, networkState: 3 });
+      video.dispatchEvent(new Event("error"));
+    }
+  }
   window.__player!.pause();
   void window.__player!.seek(2.5);
   for (const start of [0, 2]) for (const clip of at(start)) clip.land();
@@ -734,7 +740,7 @@ async function pauseWithThreeDownloads() {
   paint(0);
   paint(2);
   await Promise.resolve();
-  expect(loading(4.3)).toEqual([false, false]);
+  if (!fail) expect(loading(4.3)).toEqual([false, false]);
   return { at, loading, paint };
 }
 
@@ -758,5 +764,10 @@ it("on Safari a resumed track gives its download places back to the next clips",
     clip.land();
     clip.video.dispatchEvent(new Event("canplay"));
   }
+  await vi.waitFor(() => expect(loading(4.3)).toEqual([true, true]));
+});
+
+it("on Safari a failed track download takes no place on pause", async () => {
+  const { loading } = await pauseWithThreeDownloads(true);
   await vi.waitFor(() => expect(loading(4.3)).toEqual([true, true]));
 });

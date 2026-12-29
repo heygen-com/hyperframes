@@ -3809,7 +3809,7 @@ export function initSandboxRuntimeModular(): void {
     else takePlace(el);
   };
   const takePlace = (el: HTMLMediaElement) => {
-    if (prefetching.has(el) || isPrefetched(el)) return;
+    if (prefetching.has(el) || failedToLoad(el) || isPrefetched(el)) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
