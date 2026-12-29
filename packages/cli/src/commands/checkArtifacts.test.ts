@@ -141,3 +141,23 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+it("identifies the selected page in the saved report and history", async () => {
+  const project = mkdtempSync(join(tmpdir(), "hf-check-page-"));
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    writeFileSync(join(project, "index.html"), "<html><body>Default</body></html>");
+    const page = join(project, "portrait.html");
+    writeFileSync(page, "<html><body>Portrait</body></html>");
+    await runCommand(check, { rawArgs: [page, "--json"] });
+    const state = JSON.parse(readFileSync(join(project, ".hyperframes/video-state.json"), "utf8"));
+    const [checkRecord] = state.checks.unversioned;
+    expect(checkRecord.metadata.entryFile).toBe("portrait.html");
+    expect(checkRecord.scope).toBe("scoped");
+    expect(JSON.parse(readFileSync(checkRecord.report, "utf8")).entryFile).toBe("portrait.html");
+  } finally {
+    log.mockRestore();
+    consumeCommandResult();
+    rmSync(project, { recursive: true, force: true });
+  }
+});

@@ -144,11 +144,16 @@ export const MotionPathOverlay = memo(function MotionPathOverlay({
     selectedGsapAnimations ?? [],
     geometry?.kind ?? "linear",
     selection,
+    geometry?.sourceTiming,
   );
-  // Clear the debounced park timer on unmount AND whenever the active animation id
-  // changes — not unmount-only, or a queued seek from the previous selection still
-  // fires against the new one.
-  useEffect(() => () => clearTimeout(parkTimerRef.current), [animId]);
+  // A menu, drag or pending seek belongs to the path it started on.
+  useEffect(() => {
+    setKfMenu(null);
+    dragRef.current = null;
+    setDraft(null);
+    setGhost(null);
+    return () => clearTimeout(parkTimerRef.current);
+  }, [animId]);
 
   // Create mode: a selected element with no positional motion can be given a new
   // motionPath. Gated on `geometryResolved` so a fresh selection never counts as

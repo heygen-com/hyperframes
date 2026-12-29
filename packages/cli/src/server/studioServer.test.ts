@@ -3,7 +3,7 @@ import {
   cancelAndVerifyArtifacts,
 } from "../../../../test-utils/renderCancellation";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -567,19 +567,23 @@ describe("createStudioServer shutdown", () => {
     expect(events).toEqual(["render-settled", "drain-and-shutdown-returned"]);
   });
 
-  it("refuses a render started after shutdown has begun instead of launching a fresh browser", async () => {
-    let releaseFirstRender: () => void = () => {};
+  function holdRender() {
     let started!: () => void;
     const startedPromise = new Promise<void>((resolve) => {
       started = resolve;
     });
+    let finishRender!: () => void;
+    const held = new Promise<void>((resolve) => (finishRender = resolve));
+    onTestFinished(() => finishRender());
     producerState.executeRenderJob = () => {
       started();
-      return new Promise<void>((resolve) => {
-        releaseFirstRender = resolve;
-      });
+      return held;
     };
+    return { startedPromise, finishRender };
+  }
 
+  it("refuses a render started after shutdown has begun instead of launching a fresh browser", async () => {
+    const { startedPromise, finishRender } = holdRender();
     server = createStudioServer({ projectDir: tmpProject() });
     const first = server.adapter.startRender(startRenderOpts("job-1", join(tmpdir(), "a.mp4")));
     await untilStarted(startedPromise, first);
@@ -593,7 +597,7 @@ describe("createStudioServer shutdown", () => {
     expect(late.status).toBe("failed");
     expect(late.error).toMatch(/shutting down/i);
 
-    releaseFirstRender();
+    finishRender();
     await shutdownPromise;
   });
 
@@ -634,67 +638,57 @@ describe("createStudioServer shutdown", () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it("releases a thumbnail browser that finished launching after shutdown began", async () => {
+  function holdBrowserLaunch(studio: StudioServer, finishRender?: () => void) {
     const release = vi.fn(async () => {});
-    let launched!: () => void;
-    const launchedPromise = new Promise<void>((resolve) => (launched = resolve));
-    let finishLaunch: () => void = () => {};
+    const launched = vi.fn();
+    let finishLaunch!: () => void;
+    const held = new Promise<void>((resolve) => (finishLaunch = resolve));
+    let closing: Promise<void> | undefined;
+    const shutdown = () => (closing ??= studio.shutdown());
+    onTestFinished(() => {
+      finishLaunch();
+      finishRender?.();
+      return shutdown();
+    });
     engineState.acquireBrowser = async () => {
       launched();
-      await new Promise<void>((resolve) => (finishLaunch = resolve));
+      await held;
       return { browser: new EventEmitter(), release };
     };
-    let reachedBrowserClose!: () => void;
-    const reachedBrowserClosePromise = new Promise<void>(
-      (resolve) => (reachedBrowserClose = resolve),
-    );
-    engineState.closeBrowserPool = async () => reachedBrowserClose();
-    server = createStudioServer({ projectDir: tmpProject() });
-    const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
-    await launchedPromise;
+    return { launched, finishLaunch, release, shutdown };
+  }
 
-    const shutdown = server.shutdown();
+  it("releases a thumbnail browser that finished launching after shutdown began", async () => {
+    const reachedBrowserClose = vi.fn(async () => {});
+    engineState.closeBrowserPool = reachedBrowserClose;
+    server = createStudioServer({ projectDir: tmpProject() });
+    const { launched, finishLaunch, release, shutdown } = holdBrowserLaunch(server);
+    const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
+    await vi.waitFor(() => expect(launched).toHaveBeenCalledOnce(), { timeout: 5_000 });
+
+    const closing = shutdown();
     // shutdown() starts the pool close alongside the thumbnail-browser close,
     // before it waits on renders: closing is the signal the close has begun
     // while the launch is still pending, without racing a fixed sleep.
-    await reachedBrowserClosePromise;
+    await vi.waitFor(() => expect(reachedBrowserClose).toHaveBeenCalledOnce());
     finishLaunch();
-    await shutdown;
+    await closing;
 
     await expect(thumbnail).resolves.toBeNull();
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("closes browsers within a bounded timeout even when a render's done promise never settles", async () => {
+  it("closes browsers within a bounded timeout while a render ignores cancellation", async () => {
     const closeBrowserPool = vi.fn(async () => {});
     engineState.closeBrowserPool = closeBrowserPool;
-    const release = vi.fn(async () => {});
-    let launched!: () => void;
-    const launchedPromise = new Promise<void>((resolve) => (launched = resolve));
-    let finishLaunch: () => void = () => {};
-    engineState.acquireBrowser = async () => {
-      launched();
-      await new Promise<void>((resolve) => (finishLaunch = resolve));
-      return { browser: new EventEmitter(), release };
-    };
-
-    let started!: () => void;
-    const startedPromise = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    producerState.executeRenderJob = () => {
-      started();
-      // Never settles, even once aborted -- the pathological case the CLI's
-      // 3s exit watchdog exists to survive.
-      return new Promise<void>(() => {});
-    };
-
+    const { startedPromise, finishRender } = holdRender();
     server = createStudioServer({ projectDir: tmpProject() });
+    const { launched, finishLaunch, release, shutdown } = holdBrowserLaunch(server, finishRender);
     const state = server.adapter.startRender(startRenderOpts("job-1", join(tmpdir(), "hang.mp4")));
     await untilStarted(startedPromise, state);
 
     const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
-    await launchedPromise;
+    await vi.waitFor(() => expect(launched).toHaveBeenCalledOnce(), { timeout: 5_000 });
     finishLaunch();
 
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -705,14 +699,16 @@ describe("createStudioServer shutdown", () => {
       );
     });
     try {
-      await Promise.race([server.shutdown(), never]);
+      await Promise.race([shutdown(), never]);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeBrowserPool).toHaveBeenCalledTimes(1);
+      await expect(thumbnail).resolves.toBeNull();
     } finally {
       clearTimeout(timer);
+      // Hold the render through shutdown, then let the server release the account's render slot.
+      finishRender();
     }
-
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(closeBrowserPool).toHaveBeenCalledTimes(1);
-    await expect(thumbnail).resolves.toBeNull();
+    await vi.waitFor(() => expect(state.status).toBe("cancelled"));
   });
 
   it("does not hand an already-leased browser to a new caller once shutdown has begun", async () => {

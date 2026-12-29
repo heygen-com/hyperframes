@@ -111,6 +111,7 @@ import {
   removeElementFromHtml,
   removeElementsFromHtml,
   patchElementInHtml,
+  patchLayerOrderInHtml,
   probeElementInSource,
   probeElementsInSource,
   splitElementInHtml,
@@ -429,6 +430,8 @@ function foldElementPatches(
   originalContent: string,
   patches: ElementPatchRequest[],
 ): { content: string; matched: boolean[] } {
+  const reordered = patchLayerOrderInHtml(originalContent, patches);
+  if (reordered) return reordered;
   let content = originalContent;
   const matched: boolean[] = [];
   for (const patch of patches) {

@@ -184,6 +184,10 @@ export function collectedInPackage(pkg, rels) {
     cwd: pkg,
     encoding: "utf8",
   });
+  if (list.error || list.status !== 0) {
+    const reason = list.error?.message ?? list.signal ?? `exit ${list.status}`;
+    throw new Error(`vitest list failed in ${pkg} (${reason})\n${list.stderr ?? ""}`);
+  }
   const listed = new Set(
     list.stdout
       .split("\n")

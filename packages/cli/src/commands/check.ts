@@ -26,7 +26,8 @@ import { normalizeErrorMessage, splitStepsWrittenByCli } from "../utils/errorMes
 import { CliUsageError, failUsage, setCommandExitCode } from "../utils/commandResult.js";
 import { swallowedFlagUsageError } from "../utils/reject-unknown-flags.js";
 import { formatLayoutIssue } from "../utils/layoutAudit.js";
-import { resolveProject, type ProjectDir } from "../utils/project.js";
+import { resolveSnapshotTarget } from "./snapshotEntry.js";
+import { selectedEntry, type ProjectDir } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
 import {
   DEFAULT_CHECK_OPTIONS,
@@ -79,8 +80,13 @@ export interface CheckCommandDependencies {
   browserIdentity?(): Promise<string | undefined>;
 }
 
+export function resolveCheckProject(arg: string | undefined): ProjectDir {
+  const { project, singleFile } = resolveSnapshotTarget(arg);
+  return singleFile ? { ...project, indexPath: singleFile, fileSelected: true } : project;
+}
+
 const DEFAULT_COMMAND_DEPENDENCIES: CheckCommandDependencies = {
-  resolveProject,
+  resolveProject: resolveCheckProject,
   async runPipeline(project, options) {
     const capturing = captureArtifactRevision(project.dir).catch(warnNotRecorded);
     const id = randomUUID();
@@ -105,7 +111,9 @@ const DEFAULT_COMMAND_DEPENDENCIES: CheckCommandDependencies = {
   async prepareMedia(project, options) {
     const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
     await readersRestWhileThisRuns(project.dir, historyDeps.historyRoot).catch(() => undefined);
-    const html = await bundleWithLocalizedFonts(project.dir);
+    const html = await bundleWithLocalizedFonts(project.dir, undefined, {
+      entryFile: selectedEntry(project),
+    });
     return (await preResolveHostileMediaProxies(project.dir, html, options.autoProxy)).files;
   },
   withMeta,
@@ -129,6 +137,12 @@ function makeReportFolder(path: string, projectDir: string): void {
     );
 }
 
+function savedReportScope(report: CheckReport) {
+  return "scope" in report && typeof report.scope === "object" && report.scope !== null
+    ? report.scope
+    : undefined;
+}
+
 async function saveCheckReport(
   project: ProjectDir,
   options: CheckOptions,
@@ -139,17 +153,16 @@ async function saveCheckReport(
   const path = checkReportFile(project.dir, id);
   makeReportFolder(path, project.dir);
   writeFileSync(path, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
-  const reportScope =
-    "scope" in report && typeof report.scope === "object" && report.scope !== null
-      ? report.scope
-      : undefined;
+  const reportScope = savedReportScope(report);
+  const entry = report.entryFile ? { entryFile: report.entryFile } : {};
   const artifacts: ArtifactInput[] = [
     {
       kind: "check",
       id,
-      scope: reportScope ? "scoped" : "project",
+      scope: reportScope || report.entryFile ? "scoped" : "project",
       report: resolve(path),
       metadata: {
+        ...entry,
         ok: report.ok,
         browserSkipped: report.browserSkipped,
         scope: reportScope,
@@ -165,6 +178,7 @@ async function saveCheckReport(
       image: resolve(project.dir, image),
       time: report.snapshots.times[index],
       metadata: {
+        ...entry,
         checkId: id,
         ...pngDimensions(resolve(project.dir, image)),
       },
@@ -180,6 +194,7 @@ async function saveCheckReport(
       image: resolve(project.dir, image),
       time: crop?.time,
       metadata: {
+        ...entry,
         checkId: id,
         finding: crop,
         ...pngDimensions(resolve(project.dir, image)),
@@ -198,7 +213,7 @@ async function saveCheckReport(
 }
 
 const CHECK_COMMAND_ARGS = {
-  dir: { type: "positional", description: "Project directory", required: false },
+  dir: { type: "positional", description: "Project directory or HTML file", required: false },
   json: { type: "boolean", description: "Output agent-readable JSON", default: false },
   "lint-verbose": {
     type: "boolean",
@@ -411,7 +426,7 @@ async function checkOrReplay(
   return withProjectLock(project.dir, "check", async () => {
     const keyNow = async () =>
       checkCacheable(options)
-        ? checkCacheKey(project.dir, options, VERSION, await identify())
+        ? checkCacheKey(project.dir, options, VERSION, await identify(), selectedEntry(project))
         : undefined;
     const key = await keyNow();
     const cached = key ? readCachedPass(project.dir, key) : undefined;
@@ -548,7 +563,7 @@ function parseCheckOptions(args: Record<string, unknown>): CheckOptions {
 
 export function prelaunchBrowserForCheck(rawArgs: string[]) {
   const args = parseArgs(rawArgs, CHECK_COMMAND_ARGS);
-  return prelaunchBrowserForNextCheck(resolveProject(args.dir), parseCheckOptions(args));
+  return prelaunchBrowserForNextCheck(resolveCheckProject(args.dir), parseCheckOptions(args));
 }
 
 export function parseCheckRange(value: unknown): [number, number] | undefined {

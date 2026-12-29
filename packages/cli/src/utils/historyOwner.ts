@@ -17,6 +17,7 @@ import {
   type UndoMode,
   isHistoryId,
   recordedHistoryDir,
+  takeHistoryOwnership,
   READ_BEFORE_ANSWER_BYTES,
   liveHolder,
   namesLiveOwner,
@@ -66,6 +67,7 @@ export interface Owner {
     exclusive?: boolean,
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
+  claimPage(label: string, path: string, version: string): Promise<void>;
   window(label: string): Promise<() => Promise<void>>;
   checkpoint(): Promise<string[]>;
   takeRead(path: string, stat: string, hash: string): Promise<void>;
@@ -285,7 +287,22 @@ export async function endTurn(
   return { entry, parts };
 }
 
-function previewOwner(route: (path: string) => string): Owner {
+export async function withPreviewCommit<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
+  const home = await turnHome(projectDir);
+  if (!home) return work();
+  // A read-only CLI can still post to the preview, which owns the history.
+  const release = await takeHistoryOwnership(
+    join(home, "cli-write"),
+    historyDeps.ownerWaitMs ?? 5_000,
+  ).catch(() => null);
+  try {
+    return await work();
+  } finally {
+    await release?.();
+  }
+}
+
+function previewOwner(projectDir: string, route: (path: string) => string): Owner {
   const call = async (path: string, body?: object, signal?: AbortSignal) => {
     const init = {
       headers: { ...studioKeyHeaders(), ...(body && { "content-type": "application/json" }) },
@@ -297,8 +314,10 @@ function previewOwner(route: (path: string) => string): Owner {
     const error = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Refusal(error?.error ?? `The preview answered ${response.status}.`);
   };
-  const json = async (path: string, body?: object, signal?: AbortSignal) =>
-    (await call(path, body, signal)).json();
+  const json = (path: string, body?: object, signal?: AbortSignal) => {
+    const request = async () => (await call(path, body, signal)).json();
+    return body && path !== "/claim" ? withPreviewCommit(projectDir, request) : request();
+  };
   const list = async () => (await json("")).entries as HistoryListItem[];
   return {
     via: "preview",
@@ -323,6 +342,9 @@ function previewOwner(route: (path: string) => string): Owner {
       json(`/window/${encodeURIComponent(id)}/close`, {})
         .then((closed) => closed.entry as HistoryEntry | null)
         .catch(async () => (await list()).find((entry) => entry.id === id) ?? null),
+    claimPage: async (label, path, version) => {
+      await json("/claim", { label, paths: [path], overwrote: { [path]: version } });
+    },
     window: async (label) => {
       const { windowId } = await json("/window", { who: CLI_WRITER, label });
       return async () => void (await json(`/window/${encodeURIComponent(windowId)}/close`, {}));
@@ -441,6 +463,9 @@ async function directOwner(
       // Opening filed every earlier write; the turn's own writes are filed to it when the next open passes it.
       begin: async () => ({ id: randomUUID(), startedAt: historyDeps.now() }),
       end: async (id) => history.list().find((entry) => entry.id === id) ?? null,
+      claimPage: async (label, path, version) => {
+        await history.claim(CLI_WRITER, label, [path], { overwrote: { [path]: version } });
+      },
       window: async (label) => {
         const open = await history.beginWindow(CLI_WRITER, label);
         return async () => void (await open.close());
@@ -479,7 +504,7 @@ async function connect(
       () => 404,
     );
     if (status !== 404 && status !== 401)
-      return { owner: previewOwner(route), turn: await readTurn(projectDir) };
+      return { owner: previewOwner(projectDir, route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, opening);
 }

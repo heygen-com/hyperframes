@@ -5,6 +5,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -71,6 +73,21 @@ describe("createRenderWorkDir", () => {
 
     expect(readdirSync(parent)).toContain(staging);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the relative output link after an interrupted swap",
+    () => {
+      const staging = plant(".out.hf-transaction-Gg0000", dead);
+      const output = join(parent, "out");
+      const backup = join(parent, staging, TRANSACTION_BACKUP);
+      mkdirSync(join(parent, "original"));
+      symlinkSync("original", output, "dir");
+      renameSync(output, backup);
+      createRenderWorkDir(join(parent, `work-${JOB}-`), parent);
+      expect(readlinkSync(backup)).toBe("original");
+      expect(listAbandonedRenderDirs(parent)).not.toContain(join(parent, staging));
+    },
+  );
 
   it("creates a missing temp parent before reserving the render work dir", () => {
     const missingTemp = join(parent, "absent-temp", "nested");

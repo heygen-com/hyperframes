@@ -705,7 +705,11 @@ const MAX_FETCH_REDIRECTS = 5;
  * isPrivateUrl on each Location. Returns null when blocked, on too many hops,
  * or on network error.
  */
-export async function safeFetch(url: string, init?: RequestInit): Promise<Response | null> {
+export async function safeFetch(
+  url: string,
+  init?: RequestInit,
+  onFinalUrl?: (url: string) => void,
+): Promise<Response | null> {
   const local = fetchLocalPageUrl(url, init);
   if (local) return local;
   let current = url;
@@ -723,6 +727,7 @@ export async function safeFetch(url: string, init?: RequestInit): Promise<Respon
       }
       continue;
     }
+    onFinalUrl?.(current);
     return res;
   }
   return null; // too many redirects

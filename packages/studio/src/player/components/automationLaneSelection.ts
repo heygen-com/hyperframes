@@ -3,9 +3,9 @@
  *
  * `replaceRange` is the only mutator every range feature (delete, shapes,
  * paste) composes, and it carries the invariant that makes them safe:
- * the envelope OUTSIDE the selection never moves. It samples the lane at both
- * edges first and pins anchor points there, so cutting the middle out of a
- * ramp cannot reshape the rest of the clip.
+ * outside points stay put. When space allows, sampled boundary points also
+ * keep the adjoining ramps unchanged. A stretch keeps its moved points
+ * ahead of those extra samples at the point limit.
  *
  * Exact for linear segments. A curved segment straddling an edge keeps its
  * edge VALUE but reshapes slightly between its own start and the anchor — the
@@ -71,9 +71,10 @@ export function replaceRange(input: {
     lane.points.length === 0
       ? []
       : [...anchor(lane, range, t0, inner), ...anchor(lane, range, t1, inner)];
-  const budget = Math.max(0, MAX_AUTOMATION_POINTS - outside.length - edges.length);
-  const cappedInner = inner.length <= budget ? inner : decimateEvenly(inner, budget);
-  return [...outside, ...edges, ...cappedInner].sort((a, b) => a.t - b.t);
+  const room = MAX_AUTOMATION_POINTS - outside.length;
+  const anchors = edges.slice(0, inner.length <= room ? room - inner.length : room);
+  const kept = decimateEvenly(inner, room - anchors.length);
+  return [...outside, ...anchors, ...kept].sort((a, b) => a.t - b.t);
 }
 
 /**
@@ -95,19 +96,9 @@ export function pointInSelection(
   return point.t >= box.t0 && point.t <= box.t1 && point.v >= box.v0 && point.v <= box.v1;
 }
 /**
- * Retime a selection: interior points scale proportionally into the new span,
- * then replaceRange runs over the UNION of old and new spans — growing eats
- * whatever it covers, shrinking pins anchors where the envelope re-enters.
- *
- * Interior is `pointsIn`, so a breakpoint sitting exactly ON an edge travels
- * with the stretch. Deliberate: every range operation leaves a breakpoint on the
- * edge it created, so treating that point as a fixed anchor would make the
- * commonest stretch of all — grabbing the edge to drag that point outward —
- * delete it instead. The price is that such a point lands on the union's own
- * boundary, where `anchor` then stands down (one time cannot hold two values),
- * so the segment leaving the union reshapes. That is the ONE place
- * `replaceRange`'s outside-never-moves invariant bends, and it is pinned by name
- * in automationLaneSelection.test.ts.
+ * Stretch over the union of the old and new spans, replacing anything covered.
+ * Edge points travel with the stretch. They take the place of a sampled anchor
+ * at the same time, so the adjoining segment may change slope.
  */
 export function retimeRange(input: {
   lane: HfAutomationLane;

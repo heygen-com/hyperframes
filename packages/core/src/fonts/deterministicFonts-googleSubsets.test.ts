@@ -20,6 +20,7 @@
  * so they are hermetic.
  */
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,7 +67,7 @@ const LATIN_URL = "https://fonts.gstatic.com/s/testfam/v1/LATIN-subset.woff2";
 // distinct, identifiable "woff2" bodies (content need not be a real font here)
 const VIET_BYTES = "VIET_SUBSET_BYTES";
 const LATIN_BYTES = "LATIN_SUBSET_BYTES";
-const b64 = (s: string) => Buffer.from(s).toString("base64");
+const b64 = (s: string) => Buffer.from(woff2Fixture(s)).toString("base64");
 
 // Two subsets for the SAME weight, vietnamese FIRST (as Google orders it for
 // display families) then latin — exactly the shape that triggered the bug.
@@ -93,8 +94,8 @@ function makeGoogleFetch(): typeof fetch {
   return (async (input: unknown) => {
     const url = String(input);
     if (url.includes("css2")) return new Response(CSS, { status: 200 });
-    if (url === VIET_URL) return new Response(VIET_BYTES, { status: 200 });
-    if (url === LATIN_URL) return new Response(LATIN_BYTES, { status: 200 });
+    if (url === VIET_URL) return new Response(woff2Fixture(VIET_BYTES), { status: 200 });
+    if (url === LATIN_URL) return new Response(woff2Fixture(LATIN_BYTES), { status: 200 });
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
 }
@@ -178,10 +179,11 @@ function authoredFetch(cssStatus: number): { fetchImpl: typeof fetch; urls: stri
         { status: 200 },
       );
     }
-    if (url === FRAUNCES_FILE) return new Response("FRAUNCES_LINKED", { status: 200 });
-    if (url === NUNITO_FILE) return new Response("NUNITO_LINKED", { status: 200 });
-    if (url === WIDE_FILE) return new Response("FRAUNCES_WIDE", { status: 200 });
-    if (url === INTER_FILE) return new Response("INTER_BYTES", { status: 200 });
+    if (url === FRAUNCES_FILE)
+      return new Response(woff2Fixture("FRAUNCES_LINKED"), { status: 200 });
+    if (url === NUNITO_FILE) return new Response(woff2Fixture("NUNITO_LINKED"), { status: 200 });
+    if (url === WIDE_FILE) return new Response(woff2Fixture("FRAUNCES_WIDE"), { status: 200 });
+    if (url === INTER_FILE) return new Response(woff2Fixture("INTER_BYTES"), { status: 200 });
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
   return { fetchImpl, urls };
@@ -334,7 +336,7 @@ describe("authored Google font stylesheet", () => {
           `@font-face { font-family: 'Bricolage Grotesque'; font-style: normal; font-weight: 200 800; src: url(${file}) format('woff2'); }`,
         );
       }
-      if (url === file) return new Response("BRICOLAGE_DEFAULT");
+      if (url === file) return new Response(woff2Fixture("BRICOLAGE_DEFAULT"));
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -366,8 +368,8 @@ describe("authored Google font stylesheet", () => {
           `@font-face { font-family: 'Bricolage Grotesque'; font-style: normal; font-weight: 200 800; src: url(${bricolage}) format('woff2'); }`,
         );
       }
-      if (url === hanken) return new Response("HANKEN_LINKED");
-      if (url === bricolage) return new Response("BRICOLAGE_DEFAULT");
+      if (url === hanken) return new Response(woff2Fixture("HANKEN_LINKED"));
+      if (url === bricolage) return new Response(woff2Fixture("BRICOLAGE_DEFAULT"));
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -410,8 +412,8 @@ describe("authored Google font stylesheet", () => {
           { status: 200 },
         );
       }
-      if (url === latin) return new Response("BODONI_LATIN", { status: 200 });
-      if (url === latinExt) return new Response("BODONI_LATIN_EXT", { status: 200 });
+      if (url === latin) return new Response(woff2Fixture("BODONI_LATIN"), { status: 200 });
+      if (url === latinExt) return new Response(woff2Fixture("BODONI_LATIN_EXT"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -482,7 +484,7 @@ describe("authored Google font stylesheet", () => {
           { status: 200 },
         );
       }
-      if (url === file) return new Response("BODONI_RANGE", { status: 200 });
+      if (url === file) return new Response(woff2Fixture("BODONI_RANGE"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -518,7 +520,7 @@ describe("authored Google font stylesheet", () => {
           { status: 200 },
         );
       }
-      if (url === file) return new Response("BODONI_RANGE");
+      if (url === file) return new Response(woff2Fixture("BODONI_RANGE"));
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -549,7 +551,8 @@ describe("authored Google font stylesheet", () => {
           { status: 200 },
         );
       }
-      if (url === FRAUNCES_FILE) return new Response("FRAUNCES_LINKED", { status: 200 });
+      if (url === FRAUNCES_FILE)
+        return new Response(woff2Fixture("FRAUNCES_LINKED"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -577,7 +580,7 @@ describe("authored Google font stylesheet", () => {
           { status: 200 },
         );
       }
-      if (url === file) return new Response("NOTO_SUBSET", { status: 200 });
+      if (url === file) return new Response(woff2Fixture("NOTO_SUBSET"), { status: 200 });
       return new Response("", { status: 404 });
     }) as unknown as typeof fetch;
 
@@ -610,7 +613,7 @@ describe("authored Google font stylesheet", () => {
     );
 
     expect(urls.some((url) => url.includes("ital,wght@"))).toBe(true);
-    expect(result).not.toContain(b64(LOCAL_FONT_BYTES));
+    expect(result).not.toContain(Buffer.from(LOCAL_FONT_BYTES).toString("base64"));
     expect(systemFontLocator.locateSystemFontVariants).not.toHaveBeenCalled();
   });
 
@@ -621,7 +624,7 @@ describe("authored Google font stylesheet", () => {
       { fetchImpl, allowSystemFontCapture: true },
     );
 
-    expect(result).toContain(b64(LOCAL_FONT_BYTES));
+    expect(result).toContain(Buffer.from(LOCAL_FONT_BYTES).toString("base64"));
     expect(systemFontLocator.locateSystemFontVariants).toHaveBeenCalledWith(
       "Hf Authored Fail Test",
       { byInnerName: false },
