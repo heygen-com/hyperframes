@@ -4119,7 +4119,8 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
   });
 
-  it("drops an <audio> streaming playlist and says it is one", async () => {
+  // fails without the fix: the warning says the element is dropped, but the audio mix stops the render
+  it("says an <audio> streaming playlist is one, and that a render using it stops", async () => {
     const projectDir = writeProject(
       '<audio id="a1" src="assets/clip.m3u8" data-start="0"></audio>',
     );
@@ -4130,14 +4131,15 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     const warnings: string[] = [];
     const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
     await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, { log });
-    expect(warnings.join("\n")).toContain("is a streaming playlist, not a media file");
+    expect(warnings.join("\n")).toContain(
+      "is a streaming playlist, not a media file, so a render that uses it stops.",
+    );
   });
 
-  it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
+  it("drops an <audio> document payload to duration 0 and warns instead of failing the compile", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
-    // failure. A hard abort here would take down renders that used to succeed
-    // without the offending audio.
+    // failure. A render that uses the audio still stops later, at the audio mix.
     const projectDir = writeProject(
       '<audio id="a1" src="assets/nested.html" data-start="0"></audio>',
     );

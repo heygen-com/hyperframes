@@ -2049,6 +2049,40 @@ describe("processCompositionAudio", () => {
     expect(prepareArgs).toContain(join(baseDir, "assets", filename));
   });
 
+  it("passes the requested sidecar bitrate to the AAC encoder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-mix-rate-"));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, "tone.wav"), "stub");
+    const output = join(dir, "out.m4a");
+    const result = await processCompositionAudio(
+      [
+        {
+          id: "tone",
+          src: "tone.wav",
+          type: "audio",
+          start: 0,
+          end: 2,
+          mediaStart: 0,
+          volume: 1,
+          layer: 0,
+        },
+      ],
+      dir,
+      join(dir, "work"),
+      output,
+      2,
+      undefined,
+      { audioBitrate: "96k" },
+    );
+    expect(result.success).toBe(true);
+    expect(encodeAac).toHaveBeenCalledWith(
+      expect.any(String),
+      output,
+      2,
+      expect.objectContaining({ audioBitrate: "96k" }),
+    );
+  });
+
   it("keeps the float mix the AAC was encoded from when asked to", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));

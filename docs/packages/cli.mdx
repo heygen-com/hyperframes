@@ -596,7 +596,9 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
+in `transcript.json`. With whisper.cpp, `--output-json` gives you one entry per
+timed segment. Use `--output-json-full` for word-level timing.
+SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
 and text style such as `{\an8}`. It keeps an override when removing it would turn literal text into markup, and it keeps
 comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
 example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
@@ -2245,6 +2247,9 @@ graphics (3)
 | -------- | ------------------------------------------------------------- |
 | `[dir]`  | Project directory (default: current)                          |
 | `--json` | Every track and clip with its start, duration, file and track |
+
+For a scene mounted at `/scenes/take%201.html?v=2#cut`, `timeline --json`
+lists its clips under `scenes/take 1.html`. Edits to those clips go to that file.
 
 The edit commands take a clip ref, such as `#outro`, and write the change to the
 file that holds the clip:

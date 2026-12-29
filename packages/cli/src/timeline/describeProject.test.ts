@@ -132,6 +132,19 @@ describe("describeProject", () => {
     ]);
   });
 
+  it("reports the owning file and absolute time of a clip mounted by URL", async () => {
+    const { rows } = await rowsOf(
+      INDEX.replace("compositions/title.html", "/compositions/take%201.html?v=2#cut"),
+      false,
+      (root) => writeFileSync(join(root, "compositions", "take 1.html"), TITLE),
+    );
+    expect(rows.find((row) => row.id === "t1")).toMatchObject({
+      file: "compositions/take 1.html",
+      absStart: 5,
+      absEnd: 7,
+    });
+  });
+
   it("lists clips nested in a timed wrapper at their playback time and says when one never shows", async () => {
     const { rows, text } = await rowsOf(`<html><body>
 <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="10">
