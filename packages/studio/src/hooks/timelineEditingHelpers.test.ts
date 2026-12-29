@@ -837,3 +837,17 @@ it.each(["audio", "video"])(
     expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
   },
 );
+
+it.each(["audio", "video"])("keeps the declared end while the last %s awaits metadata", (tag) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    <${tag} src="last.mp4" data-start="intro + 1"></${tag}>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+  const extended = source.replace(
+    "</div>",
+    '</div><div id="last" data-start="8" data-duration="2"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+});

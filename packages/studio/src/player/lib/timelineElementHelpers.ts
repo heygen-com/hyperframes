@@ -135,25 +135,37 @@ function authoredClipEnd(
   return played.end > played.start ? played.end : 0;
 }
 
-/** Use authored durations. Reading the live clips would feed the player's root clamp back into each save. */
-export function furthestClipEndFromDocument(doc: Document | null | undefined): number {
-  if (!doc) return 0;
+function localClipEnd(node: Element): number {
+  const start = parseStartExpression(node.getAttribute("data-start"));
+  if (start?.kind !== "absolute" || start.value < 0) return 0;
+  const duration = readDurationAttribute(node);
+  return duration > 0 ? start.value + duration : 0;
+}
+
+function measureClipEnd(doc: Document, preview: boolean): number {
   const root = doc.querySelector("[data-composition-id]");
   let pendingMedia = false;
   const resolver = createRuntimeStartTimeResolver({
     documentRef: doc,
     durationRoot: root,
     includeAuthoredTimingAttrs: true,
-    onPendingMediaReference: () => {
+    onPendingMedia: () => {
       pendingMedia = true;
     },
   });
   let maxEnd = 0;
-  for (const node of Array.from(doc.querySelectorAll("[data-start]"))) {
-    if (node === root || isTimelineIgnoredElement(node)) continue;
-    maxEnd = Math.max(maxEnd, authoredClipEnd(node, resolver));
+  for (const node of getTimelineDomNodes(doc)) {
+    // In a preview with no declared end, an unplayed nested scene cannot extend its own window.
+    const nested = preview && node.parentElement?.closest("[data-composition-id]") !== root;
+    maxEnd = Math.max(maxEnd, nested ? localClipEnd(node) : authoredClipEnd(node, resolver));
   }
   return pendingMedia ? Math.max(maxEnd, readDurationAttribute(root)) : maxEnd;
+}
+
+/** Use authored durations. Reading the live clips would feed the player's root clamp back into each save. */
+export function furthestClipEndFromDocument(doc: Document | null | undefined): number {
+  if (!doc) return 0;
+  return measureClipEnd(doc, false);
 }
 
 export function readRootDeclaredDuration(doc: Document | null | undefined): number {
@@ -165,16 +177,7 @@ export function readTimelineDurationFromDocument(doc: Document | null | undefine
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));
   if (rootDuration > 0) return rootDuration;
 
-  // The preview fallback uses the file's local times. Applying host offsets here would
-  // expand the window before parseTimelineFromDOM can filter out unplayed clips.
-  let maxEnd = 0;
-  for (const node of getTimelineDomNodes(doc)) {
-    const start = parseStartExpression(node.getAttribute("data-start"));
-    if (start?.kind !== "absolute" || start.value < 0) continue;
-    const duration = readDurationAttribute(node);
-    if (duration > 0) maxEnd = Math.max(maxEnd, start.value + duration);
-  }
-  return maxEnd;
+  return measureClipEnd(doc, true);
 }
 
 // ---------------------------------------------------------------------------
