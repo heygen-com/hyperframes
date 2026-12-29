@@ -47,6 +47,15 @@ describe("render target composition", () => {
     expect(body["composition"]).toBe("parts/part-4.html");
   });
 
+  it("keeps an explicit root selection even when another composition is now open", async () => {
+    const body = await renderBody("parts/b.html", {
+      composition: null,
+      variables: { title: "First" },
+    });
+    expect(body.composition).toBeUndefined();
+    expect(body.variables).toEqual({ title: "First" });
+  });
+
   it("omits the composition when nothing is selected", async () => {
     // Master view. The server's index.html fallback is the right answer here.
     const body = await renderBody(null, { format: "mp4" });
