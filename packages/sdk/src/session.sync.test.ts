@@ -54,6 +54,26 @@ describe("sync origin on the SDK", () => {
     expect(comp.syncOffset("hf-talk-audio")).toBe(0);
   });
 
+  it.each([7, 7.1])("checks the played speed up to an authored end at %s", async (end) => {
+    const speed = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":4,"v":1},{"t":6,"v":2}]}]}'`;
+    const source = DRIFTED.replace(
+      'data-start="2.5" data-duration="6"',
+      `data-start="3" data-end="${end}" ${speed}`,
+    );
+    const comp = await openComposition(source);
+    if (end > 7) {
+      expect(comp.syncOffset("hf-talk-audio")).toBeNull();
+      expect(() => comp.slipIntoSync("hf-talk-audio")).toThrow(/no single sync/);
+      return;
+    }
+    expect(comp.syncOffset("hf-talk-audio")).toBe(30);
+    comp.slipIntoSync("hf-talk-audio");
+    expect(attr(comp.serialize(), "hf-talk-audio", "data-media-start")).toBe("1");
+    comp.undo();
+    comp.moveIntoSync("hf-talk-audio");
+    expect(comp.syncOffset("hf-talk-audio")).toBe(0);
+  });
+
   it("rejects a fixed adjustment when one clip changes speed", async () => {
     const ramp = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":4,"v":2}]}]}'`;
     const comp = await openComposition(DRIFTED.replace("<video ", `<video ${ramp} `));

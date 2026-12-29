@@ -1,4 +1,7 @@
-import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
+import {
+  readAuthoredDurationSeconds,
+  readMediaOffsetSeconds,
+} from "@hyperframes/parsers/media-duration";
 import { isConstantLane } from "./audioAutomation.js";
 import { readElementRateSpec } from "./runtime/playbackRate.js";
 import { rateAt, type RateSpec } from "./speedRamp.js";
@@ -142,7 +145,9 @@ export function resolveSyncTiming(
 }
 
 export function readSyncTiming(el: AttributeReader): SyncTiming | null {
-  return resolveSyncTiming(readLinkTiming(el), readElementRateSpec(el));
+  const timing = readLinkTiming(el);
+  const duration = readAuthoredDurationSeconds((name) => el.getAttribute(name), timing.start);
+  return resolveSyncTiming({ ...timing, duration: duration ?? 0 }, readElementRateSpec(el));
 }
 
 const rateOf = (timing: SyncTiming) => (timing.playbackRate > 0 ? timing.playbackRate : 1);
