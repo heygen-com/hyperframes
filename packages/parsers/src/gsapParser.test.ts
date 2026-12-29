@@ -885,6 +885,94 @@ describe("keyframesToGsapAnimations", () => {
   });
 });
 
+/** Runs a script against a recording `gsap` and lists the calls it makes and the timelines it registers. */
+function runTimelineScript(script: string): string[] {
+  const log: string[] = [];
+  const record =
+    (owner: string, method: string, result: unknown) =>
+    (target: unknown): unknown => {
+      log.push(`${owner}.${method}(${String(target)})`);
+      return result;
+    };
+  const timeline: Record<string, unknown> = {};
+  for (const method of ["to", "addLabel"]) timeline[method] = record("tl", method, timeline);
+  const gsap = { timeline: () => timeline, set: record("gsap", "set", undefined) };
+  const register = (_target: object, id: string | symbol) => {
+    log.push(`registered ${String(id)}`);
+    return true;
+  };
+  const window = { __timelines: new Proxy({}, { set: register }) };
+  new Function("gsap", "window", script)(gsap, window);
+  return log;
+}
+
+describe.each([
+  ["recast", parseGsapScript],
+  ["acorn", parseGsapScriptAcorn],
+])("timeline registration without a later tl. call (%s)", (_name, parse) => {
+  const declaration = "const tl = gsap.timeline({ paused: true })";
+
+  const registration = 'window.__timelines["root"] = tl;';
+  const roundTrip = (script: string): string => {
+    const { animations, timelineVar, preamble, postamble } = parse(script);
+    return serializeGsapAnimations(animations, timelineVar, { preamble, postamble });
+  };
+
+  it.each([
+    ["no tween", `${declaration};`],
+    ["a chained tween", `${declaration}.to("#a", { x: 1, duration: 1 }, 0);`],
+  ])("keeps only what follows the whole declaration: %s", (_case, source) => {
+    expect(parse(`${source}\n${registration}`).postamble).toBe(registration);
+  });
+
+  it.each([
+    ["no tween", `${declaration};`],
+    ["a chained tween", `${declaration}.to("#a", { x: 1, duration: 1 }, 0);`],
+    [
+      "a tab-indented chain without a semicolon",
+      `${declaration}\n\t\t.to("#a", { x: 1 }, 0)\n\t\t.to("#b", { x: 1 }, 1)`,
+    ],
+    ["a chained call that is not a tween", `${declaration}.addLabel("start");`],
+    ["a label ahead of a chained tween", `${declaration}.addLabel("in").to("#a", { x: 1 }, 0);`],
+    ["a tween called on the next line", `${declaration};\ntl\n\t.to("#a", { x: 1 }, 0);`],
+    ["a tween in a second declarator", 'const tl = gsap.timeline(), t = tl.to("#a", { x: 1 }, 0);'],
+    ["a global set", `${declaration};\nconst id = "a";\ngsap.set("#a", { x: 1 });\nid.trim();`],
+    [
+      "a callback in the timeline options",
+      "const tl = gsap.timeline({ onUpdate: function () { tl.time(); } });",
+    ],
+    ["a second declarator", 'const tl = gsap.timeline(), label = "gsap.timeline";\nlabel.trim();'],
+    ["a comment that names the declaration", `// ${declaration} isn't built yet\n${declaration};`],
+    [
+      "a set between statements that need a semicolon",
+      `${declaration};\nconst x = 1\ngsap.set("#a", { x: 1 });\n/1/.test(x);`,
+    ],
+  ])("writes back a script that makes the same calls: %s", (_case, source) => {
+    const script = `${source}\n${registration}`;
+
+    expect(runTimelineScript(script)).toContain("registered root");
+    expect(runTimelineScript(roundTrip(script))).toEqual(runTimelineScript(script));
+  });
+
+  it("does not repeat the calls of a helper defined above the timeline", () => {
+    const script = `function hide() { gsap.set("#a", { x: 1 }); }\n${declaration};\nhide();`;
+
+    expect(runTimelineScript(roundTrip(script))).toEqual(runTimelineScript(script));
+  });
+
+  it("does not move a chained tween past a declarator that uses it", () => {
+    const script = `const tl = gsap.timeline().to("#a", { x: 1 }, 0), first = tl.recent();\n${registration}`;
+
+    expect(parse(script).preamble).not.toMatch(/timeline\(\), first/);
+  });
+
+  it("still reads the tweens of a timeline created inside an expression", () => {
+    const script = `let tl;\nfunction init() { return (tl = gsap.timeline()); }\ninit();\ntl.to("#a", { x: 1 }, 0);`;
+
+    expect(parse(script).animations).toHaveLength(1);
+  });
+});
+
 describe("serializeGsapAnimations", () => {
   it.each([undefined, { includeMediaSync: true, mediaElementLeadSeconds: 0.05 }])(
     "writes the same script through serializeTimelineScript (media sync: %o)",
