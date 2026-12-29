@@ -851,3 +851,17 @@ it.each(["audio", "video"])("keeps the declared end while the last %s awaits met
   );
   expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
 });
+
+it("can shorten the movie to a scene that bounds a video awaiting metadata", () => {
+  const source = `<div data-composition-id="main" data-duration="10">
+    <div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="clip" data-start="1" src="scene.mp4"></video>
+    </div>
+  </div>`;
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(4);
+  const dependent = source.replace(
+    "</div>",
+    '</div><div id="after" data-start="clip + 1" data-duration="3"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(dependent).contentEnd).toBe(10);
+});

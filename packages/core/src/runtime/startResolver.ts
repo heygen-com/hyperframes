@@ -29,8 +29,8 @@ export function createRuntimeStartTimeResolver(params: {
   includeAuthoredTimingAttrs?: boolean;
   /** While measuring this root, starts tied to its own end resolve to NaN, even through a chain. */
   durationRoot?: Element | null;
-  /** A detached document cannot measure media awaiting its source length. */
-  onPendingMedia?: () => void;
+  /** A detached document cannot measure a reference to media awaiting its source length. */
+  onPendingMediaReference?: () => void;
   /** Pass the iframe's document so references like `intro + 2` resolve there instead of on the host page. */
   documentRef?: Document;
 }): {
@@ -136,7 +136,6 @@ export function createRuntimeStartTimeResolver(params: {
       ) ??
       positive(resolveTimedImageDurationSeconds(element)) ??
       resolveRegisteredTimelineDuration(element);
-    if (resolved == null && isMediaElement(element)) params.onPendingMedia?.();
     durationCache.set(element, resolved);
     return resolved;
   };
@@ -172,6 +171,7 @@ export function createRuntimeStartTimeResolver(params: {
     const targetStart = resolveEffectiveTargetStart(target);
     const targetDuration = resolveDurationForElement(target);
     if (params.durationRoot && targetDuration == null && isMediaElement(target)) {
+      params.onPendingMediaReference?.();
       return Number.NaN;
     }
     // Clamped at local 0, as a numeric start is, once an in-point puts local 0 before 0.

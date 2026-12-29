@@ -115,18 +115,23 @@ export function isTimelineIgnoredElement(el: Element): boolean {
   );
 }
 
+function absoluteClipEnd(start: number, duration: number): number {
+  return start < 0 || duration <= 0 ? 0 : start + duration;
+}
+
 function authoredClipEnd(
   node: Element,
   resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
 ): number {
   const expression = parseStartExpression(node.getAttribute("data-start"));
   if (!expression) return 0;
-  const duration = resolver.resolveDurationForElement(node);
-  if (duration == null) return 0;
+  const duration =
+    resolver.resolveDurationForElement(node) ?? (isMediaElement(node) ? Infinity : 0);
+  if (duration <= 0) return 0;
 
   const slots = resolver.resolveHostSlotsForElement(node);
   if (expression.kind === "absolute" && slots.length === 0) {
-    return expression.value < 0 ? 0 : expression.value + duration;
+    return absoluteClipEnd(expression.value, duration);
   }
 
   const start = resolver.resolvePlaybackStartForElement(node);
@@ -137,9 +142,7 @@ function authoredClipEnd(
 
 function localClipEnd(node: Element): number {
   const start = parseStartExpression(node.getAttribute("data-start"));
-  if (start?.kind !== "absolute" || start.value < 0) return 0;
-  const duration = readDurationAttribute(node);
-  return duration > 0 ? start.value + duration : 0;
+  return start?.kind === "absolute" ? absoluteClipEnd(start.value, readDurationAttribute(node)) : 0;
 }
 
 function measureClipEnd(doc: Document, preview: boolean): number {
@@ -149,7 +152,7 @@ function measureClipEnd(doc: Document, preview: boolean): number {
     documentRef: doc,
     durationRoot: root,
     includeAuthoredTimingAttrs: true,
-    onPendingMedia: () => {
+    onPendingMediaReference: () => {
       pendingMedia = true;
     },
   });
@@ -157,7 +160,9 @@ function measureClipEnd(doc: Document, preview: boolean): number {
   for (const node of getTimelineDomNodes(doc)) {
     // In a preview with no declared end, an unplayed nested scene cannot extend its own window.
     const nested = preview && node.parentElement?.closest("[data-composition-id]") !== root;
-    maxEnd = Math.max(maxEnd, nested ? localClipEnd(node) : authoredClipEnd(node, resolver));
+    const end = nested ? localClipEnd(node) : authoredClipEnd(node, resolver);
+    if (end === Infinity) pendingMedia = true;
+    else maxEnd = Math.max(maxEnd, end);
   }
   return pendingMedia ? Math.max(maxEnd, readDurationAttribute(root)) : maxEnd;
 }
