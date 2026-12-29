@@ -147,10 +147,13 @@ function localClipEnd(node: Element): number {
 
 function measureClipEnd(doc: Document, preview: boolean): number {
   const root = doc.querySelector("[data-composition-id]");
+  // The saved file owns the host. Both clips and references must stay in that file.
+  const inSource = (node: Element) => preview || !getTimelineElementSourceFile(node);
   let pendingMedia = false;
   const resolver = createRuntimeStartTimeResolver({
     documentRef: doc,
     durationRoot: root,
+    includeReferenceTarget: inSource,
     includeAuthoredTimingAttrs: true,
     onPendingMediaReference: () => {
       pendingMedia = true;
@@ -158,6 +161,7 @@ function measureClipEnd(doc: Document, preview: boolean): number {
   });
   let maxEnd = 0;
   for (const node of getTimelineDomNodes(doc)) {
+    if (!inSource(node)) continue;
     // In a preview with no declared end, an unplayed nested scene cannot extend its own window.
     const nested = preview && node.parentElement?.closest("[data-composition-id]") !== root;
     const end = nested ? localClipEnd(node) : authoredClipEnd(node, resolver);

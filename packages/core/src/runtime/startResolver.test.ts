@@ -71,6 +71,26 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(measuring.resolveStartForElement(title)).toBeNaN();
     });
 
+    it.each(["id", "data-composition-id"])(
+      "keeps mounted %s references available only to playback",
+      (attr) => {
+        document.body.innerHTML = `<div data-composition-id="main">
+        <div data-composition-file="scene.html">
+          <div ${attr}="intro" data-start="0" data-duration="8"></div>
+        </div>
+        <div id="title" data-start="intro + 1" data-duration="2"></div>
+      </div>`;
+        const title = document.getElementById("title")!;
+        const playback = createRuntimeStartTimeResolver({});
+        const measuring = createRuntimeStartTimeResolver({
+          durationRoot: document.body.firstElementChild,
+          includeReferenceTarget: (node) => !node.closest("[data-composition-file]"),
+        });
+        expect(playback.resolveStartForElement(title)).toBe(9);
+        expect(measuring.resolveStartForElement(title, 0)).toBe(0);
+      },
+    );
+
     it("uses loaded video length for playback only when a title follows the video", () => {
       document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
         <video id="v" data-start="0"></video>

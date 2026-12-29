@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleToSingleHtml } from "@hyperframes/core/compiler";
 import { parseAutomation } from "@hyperframes/core/audio-automation";
 import { parseRateLane, sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -767,6 +771,48 @@ describe("requirePatchTarget", () => {
       selectorIndex: undefined,
     });
   });
+});
+
+it.each([
+  ["audio", '<audio src="bed.mp3" data-start="0"></audio>'],
+  [
+    "a followed video",
+    '<video src="v.mp4" id="v" data-start="0"></video><div data-start="v + 1" data-duration="2"></div>',
+  ],
+  ["a long clip", '<div data-start="0" data-duration="40"></div>'],
+])("keeps the saved end when a mounted scene contains %s", async (_, clips) => {
+  const source = `<div data-composition-id="main" data-duration="30">
+    <div data-start="0" data-duration="25"></div>
+    <div data-composition-src="scene.html" data-start="0"></div>
+    <div data-start="v + 1" data-duration="2"></div>
+  </div>`;
+  const dir = mkdtempSync(join(tmpdir(), "mounted-scene-"));
+  try {
+    writeFileSync(join(dir, "index.html"), source);
+    writeFileSync(
+      join(dir, "scene.html"),
+      `<div data-composition-id="scene" data-duration="40">${clips}</div>`,
+    );
+    const html = await bundleToSingleHtml(dir, {
+      runtime: "placeholder",
+      inlineAssets: false,
+      staticGuard: false,
+      sceneParts: true,
+    });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("[data-composition-file] [data-start]")).not.toBeNull();
+    const first = syncCompositionDurationWithEnd(source);
+    expect(first.contentEnd).toBe(25);
+    expect(syncCompositionDurationWithEnd(first.source)).toEqual(first);
+    expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    const media = doc.querySelector("audio,video");
+    if (media) {
+      Object.defineProperty(media, "duration", { value: 60 });
+      expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("does not grow the movie on each save when a clip follows the movie's own end", () => {

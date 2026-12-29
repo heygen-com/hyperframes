@@ -29,6 +29,8 @@ export function createRuntimeStartTimeResolver(params: {
   includeAuthoredTimingAttrs?: boolean;
   /** While measuring this root, starts tied to its own end resolve to NaN, even through a chain. */
   durationRoot?: Element | null;
+  /** Limit a relative start to targets present in the document being saved. */
+  includeReferenceTarget?: (target: Element) => boolean;
   /** A detached document cannot measure a reference to media awaiting its source length. */
   onPendingMediaReference?: () => void;
   /** Pass the iframe's document so references like `intro + 2` resolve there instead of on the host page. */
@@ -55,18 +57,25 @@ export function createRuntimeStartTimeResolver(params: {
       "[data-composition-id]",
     ) ?? null;
 
+  const includeTarget = params.includeReferenceTarget ?? (() => true);
+
   const findReferenceTarget = (refId: string, from: Element): Element | null => {
     const scope = compositionScopeOf(from);
     if (scope) {
       for (const candidate of scope.querySelectorAll(`[id="${refId}"]`)) {
-        if (compositionScopeOf(candidate) === scope) return candidate;
+        if (compositionScopeOf(candidate) === scope && includeTarget(candidate)) return candidate;
       }
     }
     const byId = doc.getElementById(refId);
-    if (byId) return byId;
+    if (byId) {
+      if (includeTarget(byId)) return byId;
+      const local = Array.from(doc.querySelectorAll(`[id="${refId}"]`)).find(includeTarget);
+      if (local) return local;
+    }
     return (
       Array.from(doc.querySelectorAll("[data-composition-id]")).find(
-        (element) => element.getAttribute("data-composition-id") === refId,
+        (element) =>
+          element.getAttribute("data-composition-id") === refId && includeTarget(element),
       ) ?? null
     );
   };
