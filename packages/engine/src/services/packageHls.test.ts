@@ -345,7 +345,7 @@ describe.skipIf(!HAS_FFMPEG)("packageHls against real ffmpeg", { timeout: 30_000
     videoOnly = join(dir, "video-only");
     expect((await packageHls(video, aacSidecar(), withAudio, options)).success).toBe(true);
     expect((await packageHls(video, null, videoOnly, options)).success).toBe(true);
-  });
+  }, 30_000);
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
