@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isLottieAnimationLoaded, previewAssetsUnloaded } from "./lottieReadiness.js";
 
 function docWithMedia(media: Partial<HTMLMediaElement> & { preloadAttr?: string | null }) {
@@ -33,6 +33,27 @@ describe("isLottieAnimationLoaded", () => {
 });
 
 describe("previewAssetsUnloaded", () => {
+  it.each([
+    ["iPhone", 1],
+    ["Macintosh", 5],
+  ] as const)("stops waiting at idle metadata on %s until Play", (userAgent, maxTouchPoints) => {
+    vi.stubGlobal("navigator", { userAgent, maxTouchPoints });
+    try {
+      const stopped = { preloadAttr: "auto", paused: true, networkState: 1, readyState: 1 };
+      const waits = (overrides = {}) =>
+        previewAssetsUnloaded(docWithMedia({ ...stopped, ...overrides }), undefined);
+      expect(waits()).toBe(false);
+      expect(waits({ readyState: 0 })).toBe(true);
+      expect(waits({ networkState: 2 })).toBe(true);
+      expect(waits({ paused: false })).toBe(true);
+      expect(previewAssetsUnloaded(docWithMedia(stopped), [{ isLoaded: false }])).toBe(true);
+      vi.stubGlobal("navigator", { userAgent: "Macintosh", maxTouchPoints: 0 });
+      expect(waits()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("waits for active media that is still buffering", () => {
     expect(
       previewAssetsUnloaded(docWithMedia({ preloadAttr: "auto", readyState: 1 }), undefined),
