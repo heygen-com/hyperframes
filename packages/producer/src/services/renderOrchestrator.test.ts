@@ -1148,12 +1148,15 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
     const workDir = mkdtempSync(join(tmpdir(), "hf-transient-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-transient-frames-"));
     const log = makeLog();
-    let call = 0;
-    vi.mocked(executeParallelCapture).mockImplementation(async () => {
-      call++;
-      if (call === 1) {
+    const requested: number[] = [];
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _work, tasks) => {
+      requested.push(tasks.length);
+      if (requested.length === 1) {
         throw new Error("[Parallel] Capture failed: Worker 0: Network.enable timed out");
       }
+      // The engine can fit just one browser after the first page loads.
+      tasks[0]!.endFrame = tasks[1]!.endFrame;
+      tasks.splice(1);
       writeAllFrames(framesDir, 4);
       return [];
     });
@@ -1176,7 +1179,8 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
       });
 
       expect(vi.mocked(executeParallelCapture)).toHaveBeenCalledTimes(2);
-      expect(attempts.map((a) => a.workers)).toEqual([4, 2]);
+      expect(requested).toEqual([4, 2]);
+      expect(attempts.map((a) => a.workers)).toEqual([4, 1]);
       expect(attempts.map((a) => a.reason)).toEqual(["initial", "retry"]);
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Browser initialization timed out"),
@@ -2801,6 +2805,32 @@ describe("adaptive missing-frame retry helpers", () => {
     }
 
     expect(findMissingFrameRanges(4, framesDir, "jpg")).toEqual([{ startFrame: 2, endFrame: 3 }]);
+  });
+
+  it("shares idle retry workers across gaps without capturing a verified frame", () => {
+    const batches = buildMissingFrameRetryBatches(
+      [
+        { startFrame: 0, endFrame: 1 },
+        { startFrame: 4, endFrame: 15 },
+      ],
+      4,
+      "/w",
+      1,
+      101,
+    );
+    expect(batches).toHaveLength(1);
+    expect(
+      batches[0].map(({ startFrame, endFrame, outputFrameOffset }) => [
+        startFrame,
+        endFrame,
+        outputFrameOffset,
+      ]),
+    ).toEqual([
+      [101, 102, 101],
+      [105, 108, 101],
+      [108, 112, 101],
+      [112, 116, 101],
+    ]);
   });
 
   it("builds retry batches that cap active workers per attempt", () => {

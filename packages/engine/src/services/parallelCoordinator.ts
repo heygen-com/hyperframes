@@ -1384,11 +1384,17 @@ function poolModesAfterFailure(
   errors: WorkerResult[],
   mustVerify: boolean,
 ) {
-  const completed = results.filter((result) => !errors.includes(result));
-  const kept = mustVerify ? completed : results;
+  // Only recorded screenshot and BeginFrame output can survive an unfinished worker without a check.
+  const kept = results.filter(
+    (result) =>
+      !mustVerify ||
+      !errors.includes(result) ||
+      result.frameCaptureMode === "screenshot" ||
+      result.frameCaptureMode === "beginframe",
+  );
   return {
     sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
-    completedWorkerIds: completed.map((result) => result.workerId),
+    reusableWorkerIds: kept.map((result) => result.workerId),
     frameModes: kept.flatMap((result) =>
       result.frameCaptureMode ? [result.frameCaptureMode] : [],
     ),

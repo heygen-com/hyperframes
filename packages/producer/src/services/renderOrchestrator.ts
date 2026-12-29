@@ -1183,6 +1183,25 @@ function framesFirst(ranges: FrameRange[], frames: FrameRange, rangeStart: numbe
   return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
 }
 
+// A stopped pool can leave one long gap. Share idle workers across gaps without adding another batch.
+function shareRetryRanges(ranges: FrameRange[], workers: number): FrameRange[] {
+  if (ranges.length >= workers) return ranges;
+  let remaining = countFrameRanges(ranges);
+  let slots = Math.min(remaining, workers);
+  return ranges.flatMap(({ startFrame, endFrame }, index) => {
+    const length = endFrame - startFrame;
+    const available = slots - (ranges.length - index - 1);
+    const parts = Math.min(available, Math.max(1, Math.round((length * slots) / remaining)));
+    remaining -= length;
+    slots -= parts;
+    const boundary = (part: number) => startFrame + Math.floor((length * part) / parts);
+    return Array.from({ length: parts }, (_, i) => ({
+      startFrame: boundary(i),
+      endFrame: boundary(i + 1),
+    }));
+  });
+}
+
 /** Batches of at most `maxWorkers` tasks that capture `ranges`; the frames of `startWith` come first. */
 export function buildMissingFrameRetryBatches(
   ranges: FrameRange[],
@@ -1233,7 +1252,10 @@ export function buildMissingFrameRetryBatches(
   // `WorkerTask`'s per-frame time math lands on the page's actual virtual
   // clock, and propagate `outputFrameOffset` so the retry captures back at
   // the same local file name `findMissingFrameRanges` was looking for.
-  const ordered = startWith ? framesFirst(ranges, startWith, rangeStart) : ranges;
+  const ordered = shareRetryRanges(
+    startWith ? framesFirst(ranges, startWith, rangeStart) : ranges,
+    workersPerBatch,
+  );
   for (let i = 0; i < ordered.length; i += workersPerBatch) {
     const batchIndex = batches.length;
     const batch = ordered.slice(i, i + workersPerBatch).map((range, workerId) => ({
@@ -1500,11 +1522,11 @@ function retainVerifiedTasks(
   if (!(error instanceof CaptureFailure)) return [];
   // Only the settled pool reports worker outcomes. A raw rejection can leave peers writing.
   const settled = new Set([
-    ...error.completedWorkerIds,
+    ...error.reusableWorkerIds,
     ...error.workerDiagnostics.map(({ workerId }) => workerId),
   ]);
   return tasks.filter((task) => {
-    if (!rejected && error.completedWorkerIds.includes(task.workerId)) return true;
+    if (!rejected && error.reusableWorkerIds.includes(task.workerId)) return true;
     if (settled.has(task.workerId)) removeIntermediate(task.outputDir, log);
     return false;
   });
@@ -1568,14 +1590,6 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
 
   while (true) {
     const frameCount = missingRanges ? countFrameRanges(missingRanges) : options.totalFrames;
-    attempts.push({
-      attempt,
-      workers: currentWorkers,
-      frameCount,
-      reason: attempt === 0 ? "initial" : pendingTransientRetry ? "transient-retry" : "retry",
-    });
-    pendingTransientRetry = false;
-
     const attemptWorkDir = join(options.workDir, `capture-attempt-${nextCaptureAttemptDir++}`);
     const batches = missingRanges
       ? buildMissingFrameRetryBatches(
@@ -1595,6 +1609,15 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             rangeStart,
           ),
         ];
+
+    const summary: CaptureAttemptSummary = {
+      attempt,
+      workers: 0,
+      frameCount,
+      reason: attempt === 0 ? "initial" : pendingTransientRetry ? "transient-retry" : "retry",
+    };
+    attempts.push(summary);
+    pendingTransientRetry = false;
 
     // Reset before each attempt so a retry REPLACES (not accumulates) worker perf —
     // otherwise a frame captured in attempt 0 AND re-captured on retry would be counted
@@ -1672,6 +1695,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           throw error;
         } finally {
           capturing = false;
+          summary.workers = Math.max(summary.workers, tasks.length);
           let inPlace = capturedBeforeBatch;
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {

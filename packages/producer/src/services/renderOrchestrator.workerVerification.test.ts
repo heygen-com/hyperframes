@@ -31,13 +31,19 @@ vi.mock("../../../engine/src/utils/psnr.js", async (original) => ({
   psnrDb: vi.fn(),
 }));
 
-function capturePool(workDir: string, framesDir: string, openAttempt: () => AbortSignal) {
+function capturePool(
+  workDir: string,
+  framesDir: string,
+  openAttempt: () => AbortSignal,
+  totalFrames = 4,
+  initialWorkerCount = 2,
+) {
   return executeDiskCaptureWithAdaptiveRetry({
     serverUrl: "http://localhost:0",
     workDir,
     framesDir,
-    totalFrames: 4,
-    initialWorkerCount: 2,
+    totalFrames,
+    initialWorkerCount,
     allowRetry: true,
     frameExt: "jpg",
     captureOptions: { width: 320, height: 180, fps: { num: 30, den: 1 } },
@@ -100,6 +106,55 @@ it.each([
       expect(checked).toEqual(
         [0, 1, 2, 3].map((frame) => `attempt-${failThrough + 1}-frame-${frame}`),
       );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["drawelement", "screenshot"] as const)(
+  "retries a stopped %s pool in parallel and keeps only frames that need no further check",
+  async (mode) => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-pool-retry-"));
+    const framesDir = join(workDir, "frames");
+    let attempt = 0;
+    const retries = new Map<string, number[]>();
+    vi.mocked(psnrDb).mockResolvedValue(Infinity);
+    vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
+      if (attempt === 1 && frameIndex % 10 === 5)
+        throw new Error("Runtime.callFunctionOn timed out");
+      session.captureMode = mode;
+      if (attempt > 1) {
+        const frames = retries.get(session.outputDir) ?? [];
+        frames.push(frameIndex);
+        retries.set(session.outputDir, frames);
+      }
+      const path = join(session.outputDir, `frame_${String(frameIndex).padStart(6, "0")}.jpg`);
+      if (mode === "drawelement") session.deVerifyFrames?.set(frameIndex, Buffer.from("truth"));
+      writeFileSync(path, `attempt-${attempt}-frame-${frameIndex}`);
+      return { frameIndex, path, time, captureTimeMs: 1 };
+    });
+    try {
+      const result = await capturePool(
+        workDir,
+        framesDir,
+        () => {
+          attempt++;
+          return new AbortController().signal;
+        },
+        40,
+        4,
+      );
+      expect(result[1]?.workers).toBe(2);
+      const retried = [...retries.values()].flat().sort((a, b) => a - b);
+      const all = Array.from({ length: 40 }, (_, i) => i);
+      if (mode === "drawelement") {
+        expect(retried).toEqual(all);
+        expect([...retries.values()].map((frames) => frames.length)).toEqual([20, 20]);
+      } else {
+        expect(retried).not.toContain(0);
+        expect(readFileSync(join(framesDir, "frame_000000.jpg"), "utf8")).toBe("attempt-1-frame-0");
+      }
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

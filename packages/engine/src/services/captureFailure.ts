@@ -30,7 +30,7 @@ export class CaptureFailure extends Error {
   readonly pageErrorLines: readonly string[];
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
-  readonly completedWorkerIds: readonly number[];
+  readonly reusableWorkerIds: readonly number[];
   readonly launchModes: readonly string[];
   readonly pageBusy: boolean;
 
@@ -42,7 +42,7 @@ export class CaptureFailure extends Error {
     pageErrorLines?: readonly string[];
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
-    completedWorkerIds?: readonly number[];
+    reusableWorkerIds?: readonly number[];
     launchModes?: readonly string[];
     pageBusy?: boolean;
   }) {
@@ -58,7 +58,7 @@ export class CaptureFailure extends Error {
     this.pageErrorLines = frozenCopy(input.pageErrorLines);
     this.sessionModes = frozenCopy(input.sessionModes);
     this.frameModes = frozenCopy(input.frameModes);
-    this.completedWorkerIds = frozenCopy(input.completedWorkerIds);
+    this.reusableWorkerIds = frozenCopy(input.reusableWorkerIds);
     this.launchModes = frozenCopy(input.launchModes);
     this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
