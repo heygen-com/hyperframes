@@ -3809,7 +3809,7 @@ export function initSandboxRuntimeModular(): void {
     else takePlace(el);
   };
   const takePlace = (el: HTMLMediaElement) => {
-    if (prefetching.has(el) || failedToLoad(el) || isPrefetched(el)) return;
+    if (prefetching.has(el) || isPrefetched(el)) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
@@ -3952,7 +3952,8 @@ export function initSandboxRuntimeModular(): void {
     const slotIsFree = (visible || !near) && endPrefetch(el);
     const lineIsFree = !near && giveUpTheLine(el);
     if (slotIsFree || lineIsFree) queueMicrotask(fillPrefetchSlots);
-    if (!armed && loadsWithoutAPlace.delete(el) && near && !visible) takePlace(el);
+    if (!armed && loadsWithoutAPlace.delete(el) && near && !visible && !failedToLoad(el))
+      takePlace(el);
     const approaching = near && !visible && preloadStart(el) > clock.now();
     const wasApproaching = approachingMedia.has(el);
     if (approaching) approachingMedia.add(el);
