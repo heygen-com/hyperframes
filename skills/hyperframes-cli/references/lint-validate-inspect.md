@@ -93,7 +93,7 @@ npx hyperframes check --frame-check     # media (img/svg/video/canvas) out-of-fr
 
 `check` verifies **motion intent** against the same seeked timeline the renderer uses — the closest automated proxy for "render the MP4 and watch it". It catches render-vs-preview bugs layout sampling can't: an entrance reveal the seek lands past, a broken stagger order, an element drifting off-frame mid-tween, a frozen shot.
 
-Drop a `*.motion.json` sidecar next to the composition (matching the html basename when several compositions share a dir). `check` discovers it automatically — no flag, no authoring-framework changes. With no sidecar, `check` behaves exactly as before.
+Drop a `*.motion.json` sidecar next to the entry composition (`index.html`). When several compositions share the project root, the basename picks the matching composition. `check` discovers it automatically — no flag, no authoring-framework changes. Sidecars next to sub-compositions are currently reported as ignored warnings rather than evaluated, because selectors and assertion times are root-timeline relative; keep those assertions in the entry composition's sidecar. With no sidecar, `check` behaves exactly as before.
 
 ```json
 {
@@ -107,12 +107,13 @@ Drop a `*.motion.json` sidecar next to the composition (matching the html basena
 }
 ```
 
-| Assertion                      | Fails (code) when                                                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `appearsBy(selector, bySec)`   | not visible (opacity ≥ 0.5) by `bySec` — `motion_appears_late`                                                              |
-| `before(a, b)`                 | `a` does not first appear strictly before `b` — `motion_out_of_order`                                                       |
-| `staysInFrame(selector)`       | once visible, its box leaves the canvas — `motion_off_frame`                                                                |
-| `keepsMoving(withinSelector?)` | a fully-static window exceeds `maxStaticSec` (default 2s); the film's final 3 s (an end card) never count — `motion_frozen` |
+| Assertion                                 | Fails (code) when                                                                                                           |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `appearsBy(selector, bySec)`              | not visible (opacity ≥ 0.5) by `bySec` — `motion_appears_late`                                                              |
+| `before(a, b)`                            | `a` does not first appear strictly before `b` — `motion_out_of_order`                                                       |
+| `staysInFrame(selector)`                  | once visible, its box leaves the canvas — `motion_off_frame`                                                                |
+| `keepsMoving(withinSelector?)`            | a fully-static window exceeds `maxStaticSec` (default 2s); the film's final 3 s (an end card) never count — `motion_frozen` |
+| `visibleDuring(selector, fromSec, toSec)` | element disappears or drops below appear threshold in window — `motion_hidden_in_window`                                    |
 
 `duration`, `withinSelector`, and `maxStaticSec` are optional. Findings are **errors by default** and appear in the same human and `--json` output as layout findings. A selector that matches nothing is reported as `motion_selector_missing` rather than silently passing — a typo'd selector fails loudly. Use this in the feedback loop instead of eyeballing the render: assert what the motion is supposed to do, and let `check` tell you when the seek diverges from intent.
 

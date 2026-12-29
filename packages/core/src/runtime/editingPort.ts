@@ -26,6 +26,7 @@ import {
   EDITING_ELEMENT_HANDLE,
   MAX_DESCRIBE_HANDLES,
   MAX_DRAFT_PX,
+  MAX_SELECTOR_LENGTH,
   type EditingElementDescription,
   type EditingElementHandle,
   type EditingElementHit,
@@ -559,7 +560,6 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_STYLE_PROPERTIES = 64;
 const MAX_STYLE_PROPERTY_LENGTH = 256;
 const STYLE_PROPERTY = /^(?:[a-z][a-z0-9-]*|--[\w\u0080-\uffff-]+)$/;

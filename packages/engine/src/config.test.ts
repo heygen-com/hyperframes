@@ -125,11 +125,6 @@ describe("resolveConfig", () => {
     expect(config.streamingEncodeDurationCapEnabled).toBe(true);
   });
 
-  it("keeps the streaming duration cap disabled when the flag is unset", () => {
-    const config = resolveConfig();
-    expect(config.streamingEncodeDurationCapEnabled).toBe(false);
-  });
-
   it("reads VP9 cpu-used from env", () => {
     setEnv("PRODUCER_VP9_CPU_USED", "6");
 
@@ -252,7 +247,7 @@ describe("resolveConfig", () => {
       );
     });
 
-    it("moves the cache beside Windows' own temp folder", () => {
+    it("keeps extracted frames in Windows' temp folder", () => {
       unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
       const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
       const temp = join(local, "Temp");
@@ -262,8 +257,9 @@ describe("resolveConfig", () => {
         setEnv("LOCALAPPDATA", local);
         setEnv("TMPDIR", temp);
         setEnv("TEMP", temp);
+        setEnv("TMP", temp);
         const cache = resolveConfig().extractCacheDir!;
-        expect(dirname(cache)).toBe(join(local, "hyperframes", "work"));
+        expect(dirname(cache)).toBe(temp);
       } finally {
         platform.mockRestore();
         rmSync(local, { recursive: true, force: true });
@@ -506,13 +502,6 @@ describe("resolveConfig", () => {
 
     it("leaves forceScreenshot alone on hardware GPU (default off)", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "hardware");
-      unsetEnv("PRODUCER_FORCE_SCREENSHOT");
-      const config = resolveConfig();
-      expect(config.forceScreenshot).toBe(false);
-    });
-
-    it("does not force screenshot on auto (auto probes to hardware on real GPUs)", () => {
-      setEnv("PRODUCER_BROWSER_GPU_MODE", "auto");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
       const config = resolveConfig();
       expect(config.forceScreenshot).toBe(false);

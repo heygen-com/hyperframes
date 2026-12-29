@@ -47,4 +47,18 @@ describe("a capture session's launch", () => {
       expect(vi.mocked(buildChromeArgs).mock.calls[0]?.[0]).toMatchObject({ injectsVideoFrames });
     },
   );
+
+  it("hands the render's tile choice and scale to the launch flags", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-large-tiles-"));
+    dirs.push(dir);
+    const scaled = { width: 1920, height: 1080, deviceScaleFactor: 2, largeRasterTiles: true };
+    await createCaptureSession(
+      "http://localhost:0",
+      dir,
+      { ...scaled, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
+      null,
+      { forceScreenshot: true },
+    ).catch(() => undefined);
+    expect(vi.mocked(buildChromeArgs).mock.calls[0]?.[0]).toMatchObject(scaled);
+  });
 });

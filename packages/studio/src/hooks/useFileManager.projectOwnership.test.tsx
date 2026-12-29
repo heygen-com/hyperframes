@@ -42,15 +42,20 @@ function useTestFileManager(projectId: string, showToast = vi.fn()) {
 
 async function mountTestFileManager(projectId = "project-a", showToast = vi.fn()) {
   const captured: { manager: ReturnType<typeof useFileManager> | null } = { manager: null };
-  function Probe() {
-    captured.manager = useTestFileManager(projectId, showToast);
+  function Probe({ id = projectId }: { id?: string }) {
+    captured.manager = useTestFileManager(id, showToast);
     return null;
   }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
   const manager = captured.manager;
   if (!manager) throw new Error("file manager did not render");
-  return { manager, root };
+  return {
+    manager,
+    root,
+    current: () => captured.manager!,
+    switchProject: (id: string) => act(() => root.render(<Probe id={id} />)),
+  };
 }
 
 async function mountOverwriteRequest(response: Response) {
@@ -79,6 +84,88 @@ describe("useFileManager project ownership", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+
+  it.each(["write", "published", "other"])(
+    "keeps a newer %s update when a file selection returns late",
+    async (kind) => {
+      let release!: (r: Response) => void;
+      const read = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init?: RequestInit) =>
+          init?.method === "PUT" ? new Response(JSON.stringify({ version: "next" })) : read,
+        ),
+      );
+      const { manager, root, current } = await mountTestFileManager();
+      const path = "index.html";
+      const other = kind === "other";
+      await act(async () => manager.setEditingFile({ path, content: "initial" }));
+      act(() => manager.handleFileSelect(other ? "other.html" : path));
+      if (kind === "write")
+        await act(async () => manager.writeProjectFile(path, "edited", "initial"));
+      else act(() => manager.updateEditingFileContent(path, "edited"));
+      await act(async () =>
+        release(new Response(JSON.stringify({ version: "earlier", content: "earlier" }))),
+      );
+      expect(current().editingFile).toEqual(
+        other ? { path: "other.html", content: "earlier" } : { path, content: "edited" },
+      );
+      await act(async () => root.unmount());
+    },
+  );
+
+  it("reveals the saved tag when a click-to-source read finishes late", async () => {
+    let release!: (r: Response) => void;
+    const read = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => read),
+    );
+    const { manager, root, current } = await mountTestFileManager();
+    const path = "index.html";
+    const content = '<main><img id="sun"></main>';
+    act(() => manager.openSourceForSelection(path, { id: "sun" }));
+    act(() => manager.updateEditingFileContent(path, content));
+    await act(async () => release(new Response(JSON.stringify({ content: "old" }))));
+    expect(current().editingFile).toEqual({ path, content });
+    expect(current().revealSourceOffset).toBe(6);
+    await act(async () => root.unmount());
+  });
+
+  it.each(["selection", "composition"])(
+    "does not publish a previous project’s late write into a %s",
+    async (mode) => {
+      const path = "index.html";
+      let release!: (r: Response) => void;
+      const read = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+        init?.method === "PUT" ? new Response(JSON.stringify({ version: "a2" })) : read,
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const { manager, root, current, switchProject } = await mountTestFileManager();
+      switchProject("project-b");
+      const loading = { path, content: null };
+      if (mode === "selection") act(() => current().handleFileSelect(path));
+      else act(() => current().setEditingFile(loading));
+      await act(async () => manager.writeProjectFile(path, "A saved", "A original"));
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/projects/project-a/files/index.html",
+        expect.objectContaining({ method: "PUT" }),
+      );
+      const loaded = { path, content: "B loaded" };
+      if (mode === "selection")
+        await act(async () => release(new Response(JSON.stringify(loaded))));
+      else act(() => current().setEditingFile((file) => (file === loading ? loaded : file)));
+      expect(current().editingFile).toEqual(loaded);
+      await act(async () => root.unmount());
+    },
+  );
 
   it("keeps delayed callbacks bound to the project that created them", async () => {
     let resolveProjectARead: ((value: Response) => void) | undefined;

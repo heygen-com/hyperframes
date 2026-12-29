@@ -58,6 +58,7 @@ import {
   askShownGestureStarts,
   previewSettled,
   shownFromRead,
+  type Shown,
   UNANSWERED,
   unansweredMoveReason,
 } from "./previewGestureStartRead";
@@ -158,6 +159,15 @@ function restoreDrawnAhead({ found, drawn, step }: HeldStart): void {
     noteFrameDrawnDraft(element, {}, handle ? step?.drafts[handle] : undefined);
     endPreviewDraft(element, "restore");
   }
+}
+
+function targetsOnFrame(found: NudgeTargets, shown: Shown[]): NudgeTargets {
+  const targets = shown.map((item, i) => ({
+    ...item,
+    key: found.targets[i]!.key,
+    element: item.selection.element,
+  }));
+  return { ...found, targets };
 }
 
 function recordRuntimeDrafts(
@@ -289,7 +299,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   const nudgeTargets = (): NudgeTargets | null => {
     const p = paramsRef.current;
     const groupItems = p.groupOverlayItemsRef.current;
-    const isGroup = groupItems.length > 1 || p.groupSelections.length > 1;
+    const isGroup = p.groupSelections.length > 1;
     const targets = isGroup
       ? resolveGroupNudgeTargets(groupItems, p.groupSelections)
       : resolveSingleNudgeTarget(p.selectionRef.current, p.overlayRectRef.current);
@@ -343,8 +353,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const shown = read && shownFromRead(read, iframe, overlay, selections);
     if (!read || typeof shown !== "object" || !shown) return null;
     checkReadAheadWithFrame(iframe, read);
-    const targets = found.targets.map((target, i) => ({ ...target, ...shown.shown[i] }));
-    return beginSession({ targets, isGroup: found.isGroup }, repeat, baseGsap);
+    return beginSession(targetsOnFrame(found, shown.shown), repeat, baseGsap);
   };
 
   const startHeldBurst = (found: NudgeTargets, held: HeldStart) => {
@@ -403,8 +412,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   ): Promise<NudgeTargets | null | typeof UNANSWERED> => {
     const answer = await askStarts(iframe, found.targets);
     if (!answer || answer === UNANSWERED) return answer;
-    const targets = found.targets.map((target, i) => ({ ...target, ...answer.shown[i] }));
-    return { ...found, targets };
+    return targetsOnFrame(found, answer.shown);
   };
 
   const sayUnanswered = ({ targets: [first] }: NudgeTargets) => {

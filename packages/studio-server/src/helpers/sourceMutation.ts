@@ -279,6 +279,10 @@ export function isHTMLElement(el: Node): el is HTMLElement {
   return HTMLEl ? el instanceof HTMLEl : el.nodeType === 1 && "style" in el;
 }
 
+export function isHTMLElementOrSvgClip(el: Element): el is HTMLElement {
+  return isHTMLElement(el) || (el.hasAttribute("data-start") && el.closest("svg") !== null);
+}
+
 export function dedupeClonedCompositionId(document: Document, clone: Element): void {
   const compositionId = clone.getAttribute("data-composition-id");
   if (!compositionId || mountsComposition(document, clone, compositionId)) return;
@@ -372,6 +376,70 @@ function isNotALayerToRestructure(
   );
 }
 
+function findPatchTarget(document: Document, target: SourceMutationTarget): HTMLElement | null {
+  const el = findTargetElement(document, target);
+  return el && isHTMLElementOrSvgClip(el) && !isNonContentElement(el) ? el : null;
+}
+
+// Write the attribute directly so custom properties and individual transforms survive linkedom.
+function applyInlineStyle(el: HTMLElement, op: PatchOperation): void {
+  const raw = el.getAttribute("style") ?? "";
+  el.setAttribute("style", patchStyleAttrString(raw, op.property, op.value));
+}
+
+function directStyleValue(op: PatchOperation | undefined, property: string) {
+  if (op?.type === "inline-style" && op.childSelector === undefined && op.property === property) {
+    return op.value;
+  }
+  return undefined;
+}
+
+function isLayerOrderEdit(operations: PatchOperation[]): boolean {
+  const z = directStyleValue(operations[0], "z-index");
+  return (
+    typeof z === "string" &&
+    Number.isSafeInteger(Number(z)) &&
+    String(Number(z)) === z &&
+    (operations.length === 1 ||
+      (operations.length === 2 && directStyleValue(operations[1], "position") === "relative"))
+  );
+}
+
+function needsLayerReparse(el: HTMLElement): boolean {
+  // Styling an empty nested head or body can make it eligible for an id.
+  if (PAGE_SHELL_TAGS.has(el.tagName.toLowerCase())) return true;
+  // A style can itself contain markup or id markers read by parseSourceDocument.
+  return /[<&]|data-hf-id/i.test(el.getAttribute("style") ?? "");
+}
+
+export function patchLayerOrderInHtml(
+  source: string,
+  patches: readonly { target: SourceMutationTarget; operations: PatchOperation[] }[],
+): { content: string; matched: boolean[] } | null {
+  if (patches.length < 3 || !patches.every((p) => isLayerOrderEdit(p.operations))) return null;
+  // Until an edit changes the file, new ids are not pinned for later lookups.
+  const matched: boolean[] = [];
+  let content = source;
+  for (const { target, operations } of patches) {
+    const result = patchElementInHtml(source, target, operations);
+    matched.push(result.matched);
+    content = result.html;
+    if (content !== source) break;
+  }
+  if (matched.length === patches.length) return { content, matched };
+
+  const page = parseSourceDocument(content);
+  if (serializeSourceDocument(page) !== content) return null;
+  for (const { target, operations } of patches.slice(matched.length)) {
+    const el = findPatchTarget(page.document, target);
+    matched.push(el !== null);
+    if (!el) continue;
+    if (needsLayerReparse(el)) return null;
+    for (const op of operations) applyInlineStyle(el, op);
+  }
+  return { content: serializeSourceDocument(page), matched };
+}
+
 // fallow-ignore-next-line complexity
 export function patchElementInHtml(
   source: string,
@@ -380,10 +448,8 @@ export function patchElementInHtml(
   takenIds?: ReadonlySet<string>,
 ): { html: string; matched: boolean; elementId?: string | null } {
   const { document, wrappedFragment } = parseSourceDocument(source);
-  const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el)) return { html: source, matched: false };
-  if (isNonContentElement(el)) return { html: source, matched: false };
-  const htmlEl = el;
+  const htmlEl = findPatchTarget(document, target);
+  if (!htmlEl) return { html: source, matched: false };
   const originalHtml = wrappedFragment ? document.body.innerHTML || "" : document.toString();
 
   const resolved: ResolvedPatchOperation[] = [];
@@ -396,15 +462,7 @@ export function patchElementInHtml(
   for (const { op, target: opTarget } of resolved) {
     switch (op.type) {
       case "inline-style":
-        // linkedom's CSSStyleDeclaration does not support CSS custom properties
-        // (--foo) or newer individual transform properties (translate, rotate,
-        // scale) via style.setProperty(). Manipulate the style attribute string
-        // directly so all property names survive the round-trip.
-        {
-          const raw = opTarget.getAttribute("style") ?? "";
-          const patched = patchStyleAttrString(raw, op.property, op.value);
-          opTarget.setAttribute("style", patched);
-        }
+        applyInlineStyle(opTarget, op);
         break;
       case "attribute":
         {
@@ -524,7 +582,7 @@ export function splitElementInDocument(
 ): Omit<SplitElementResult, "html"> {
   const refused = (refusal: SplitRefusal) => ({ matched: false, newId: null, refusal });
   const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el) || isNotALayerToRestructure(document, el))
+  if (!el || !isHTMLElementOrSvgClip(el) || isNotALayerToRestructure(document, el))
     return refused("target-not-found");
   const plan = planSplit(el, splitTime, fallbackTiming);
   if ("refusal" in plan) return refused(plan.refusal);
@@ -551,7 +609,7 @@ export function trimElementInHtml(
 ): { html: string; refusal?: TrimRefusal } {
   const page = parseSourceDocument(source);
   const el = findTargetElement(page.document, target);
-  if (!el || !isHTMLElement(el) || isNonContentElement(el))
+  if (!el || !isHTMLElementOrSvgClip(el) || isNonContentElement(el))
     return { html: source, refusal: "target-not-found" };
   if (!holdContentAtStartTrim(el, to.start - from.start))
     return { html: source, refusal: "before-media-start" };

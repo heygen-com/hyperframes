@@ -245,6 +245,81 @@ function mountCanvasFixture(inner = ""): void {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
 }
 
+it.each(["available", "unavailable", "page crash"] as const)(
+  "finishes reading the sampled page before hold verification (%s)",
+  async (outcome) => {
+    mountCanvasFixture();
+    const available = outcome === "available";
+    const crash = new Error("Attempted to use detached Frame");
+    const order: string[] = [];
+    const page = fakePage();
+    const samples: number[] = [];
+    const replay = await import("./restoredFrame.js");
+    vi.spyOn(replay, "replaySampler").mockReturnValue(async (time) => {
+      if (!samples.length) order.push("replay");
+      samples.push(time);
+      return available ? WHITE_PNG : undefined;
+    });
+    page.close.mockImplementation(async () => {
+      await Promise.resolve();
+      order.push("closed");
+      for (const [name, listener] of page.on.mock.calls) if (name === "close") listener();
+    });
+    installSessionMock(page);
+    let reads = 0;
+    Reflect.set(window, "__hfRuntimeGifs", async () => {
+      order.push("gifs");
+      if (++reads === 2 && outcome === "page crash") throw crash;
+      return [];
+    });
+    try {
+      const check = runBrowserCheck(
+        PROJECT,
+        {
+          ...DEFAULT_CHECK_OPTIONS,
+          samples: 1,
+          contrast: false,
+          components: ['[data-composition-id="main"]'],
+        },
+        { kind: "none" },
+        async (driver, ...rest) => {
+          driver.hasNoTimelineDeclaration = async () => false;
+          delete driver.collectLeadingCraftFrames;
+          driver.collectCraftFrame = async (time) => ({
+            time,
+            parts: [],
+            held: false,
+            painted: true,
+            presence: 1,
+            signature: "same",
+          });
+          driver.matchComponents = async (components, findings) => {
+            order.push("components");
+            return matchComponentFindings({ components, findings });
+          };
+          const grid = await runAuditGrid(driver, ...rest);
+          order.push("audited");
+          return grid;
+        },
+      );
+      if (outcome === "page crash") {
+        await expect(check).rejects.toBe(crash);
+        expect(order).toEqual(["gifs", "components", "gifs"]);
+        expect(page.close).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await check;
+      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay", "audited"]);
+      if (available) expect(samples.slice(0, 3)).toEqual([0, 0, 0.5]);
+      expect(result.craft.findings).toContainEqual(
+        expect.objectContaining({ code: available ? "dead_stretch" : "hold_unverified" }),
+      );
+    } finally {
+      Reflect.deleteProperty(window, "__hfRuntimeGifs");
+    }
+  },
+);
+
 it("carries raw browser geometry through the page driver and pipeline", async () => {
   // Vitest's console reads Date.now, which would spend a mocked reading below.
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -301,6 +376,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
     const pages: ReturnType<typeof fakePage>[] = [];
+    const decisions: OpenSettledCompositionPageOptions["gpuDecision"][] = [];
     const helperPages = new Set<unknown>();
     const handlers = new Map<unknown, ((message: Message) => void)[]>();
     const errorHandlers = new Map<unknown, ((error: Error) => void)[]>();
@@ -312,6 +388,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     });
     vi.mocked(openSettledCompositionPage).mockImplementation(
       async (_html: string, _url: string, options: OpenSettledCompositionPageOptions) => {
+        decisions.push(options.gpuDecision);
         const page = fakePage();
         page.on = vi.fn((event: string, handler: (message: Message) => void) => {
           if (event === "console") handlers.set(page, [...(handlers.get(page) ?? []), handler]);
@@ -358,6 +435,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(seekCompositionTimeline).mockClear();
     return {
       pages,
+      decisions,
       seekingPages: new Set(seeks.map(([page]) => page)).size,
       messages: result.runtimeFindings.map((finding) => `${finding.time} ${finding.message}`),
     };
@@ -367,6 +445,9 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   const split = await run(4);
   expect(serial.pages).toHaveLength(1);
   expect(split.pages).toHaveLength(2);
+  expect(split.decisions[0]).toBeDefined();
+  expect(split.decisions[1]).toBe(split.decisions[0]);
+  expect(split.decisions[0]).not.toBe(serial.decisions[0]);
   expect(split.seekingPages).toBe(2);
   const loads = (messages: string[]) => messages.filter((line) => line.includes("at load"));
   const sampled = (messages: string[]) => messages.filter((line) => !line.includes("at load"));
@@ -2509,6 +2590,7 @@ const CONTENT_FRAME =
 
 function fakePage() {
   return Object.assign(Object.create(null), {
+    close: vi.fn(async () => undefined),
     on: vi.fn(),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),

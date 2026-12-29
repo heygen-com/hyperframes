@@ -144,6 +144,15 @@ describe("normalisation", () => {
 
   it("refuses malformed input instead of silently losing an envelope", () => {
     expect(() => parseAutomation("{")).toThrow(/not valid JSON/);
+    const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
+    expect(parseAutomation(JSON.stringify({ lanes }))).toEqual(
+      parseAutomation(JSON.stringify({ version: 1, lanes })),
+    );
+    for (const version of [null, "1", 0, 2])
+      expect(() => parseAutomation(JSON.stringify({ version, lanes }))).toThrow(
+        /Unsupported automation version/,
+      );
+    expect(() => parseAutomation("{}")).toThrow(/lanes/);
     expect(() => parseAutomation(JSON.stringify({ version: 9, lanes: [] }))).toThrow(
       /Unsupported automation version/,
     );
@@ -545,6 +554,17 @@ describe("sampling", () => {
     expect(curve[0]).toBe(0);
     expect(curve[4]).toBe(1);
     expect(curve[2]).toBeCloseTo(0.5, 6);
+  });
+
+  it("checks segments that cross the clip end, even if the next point is outside it", () => {
+    const speed = lane([
+      { t: 0, v: 2 },
+      { t: 5, v: 2 },
+      { t: 7, v: 3 },
+    ]);
+    expect(isConstantLane(speed, 5)).toBe(true);
+    expect(isConstantLane(speed, 6)).toBe(false);
+    expect(isConstantLane(speed)).toBe(false);
   });
 
   it("spots a lane not worth scheduling", () => {

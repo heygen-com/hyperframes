@@ -1176,6 +1176,66 @@ describe("detectRenderModeHints", () => {
 </body></html>`;
   }
 
+  it.each([
+    [
+      '<div data-composition-id="intro"><b data-composition-id="credits">Nested</b></div>',
+      "credits",
+    ],
+    ['<div data-composition-id="intro">Intro</div>', " credits "],
+  ])("renders only the selected outer scene after %s", async (prefix, id) => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-outer-scenes-", [{ id: "credits", src }], {
+      "scenes.html": `<template>${prefix}<div data-composition-id="${id}">Actual</div></template>`,
+    });
+    const result = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    const host = parseHTML(result.html).document.querySelector('[data-composition-id="credits"]');
+    expect(host?.textContent?.trim()).toBe("Actual");
+  });
+
+  it("retains a differently named scene following a sibling in a template", async () => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-alias-scene-", [{ id: "captions-comp", src }], {
+      "scenes.html":
+        '<template><b>Prefix</b><div data-composition-id="captions">Captions</div></template>',
+    });
+    const result = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    expect(result.html).toContain(">Captions</div>");
+  });
+
+  it.each(["</template><template>", ""])(
+    "rejects two credits scenes separated by %s",
+    async (separator) => {
+      const src = "compositions/scenes.html";
+      const projectDir = makeSubCompProject("hf-duplicate-scenes-", [{ id: "credits", src }], {
+        "scenes.html": `<template id="credits-template"><div data-composition-id="credits">One</div>${separator}<div data-composition-id="credits">Two</div></template>`,
+      });
+      await expect(
+        compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+      ).rejects.toThrow(/scenes\.html.*2 scenes are rooted at credits/);
+    },
+  );
+
+  it.each(["credits", " credits "])(
+    "rejects empty credits after a valid intro in the same file: %s",
+    async (id) => {
+      const src = "compositions/scenes.html";
+      const projectDir = makeSubCompProject(
+        "hf-shared-scenes-",
+        [
+          { id: "intro", src },
+          { id, src },
+        ],
+        {
+          "scenes.html":
+            '<template id="intro-template"><div data-composition-id="intro">Intro</div></template><template id="credits-template"></template>',
+        },
+      );
+      await expect(
+        compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+      ).rejects.toThrow(/scenes\.html/);
+    },
+  );
+
   it("compileForRender aborts with EmptyCompositionError when a sub-composition file is empty", async () => {
     // The shared inliner (inlineSubCompositions.ts, packages/core) stays
     // tolerant of empty/unparsable sub-compositions — it skips the scene and
@@ -1299,6 +1359,35 @@ describe("detectRenderModeHints", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it.each(["index.html", "compositions/intro.html"])(
+    "keeps a scene picture in stylesheets and inline styles from %s",
+    async (entry) => {
+      const css = "background-image:url(he\\9 ro😀\\ \\(1\\).png\\ )";
+      const projectDir = makeSubCompProject(
+        "hf-scene-picture-",
+        [{ id: "intro", src: "compositions/intro.html" }],
+        {
+          "hero😀 (1).png": "scene",
+          "intro.html": `<!doctype html><html><head><style>.photo{${css}}</style></head>
+          <body><div class="backdrop" data-composition-id="intro" data-width="100" data-height="100" style="${css}">
+          <div id="photo" class="photo" style="${css}"></div></div></body></html>`,
+        },
+      );
+      try {
+        writeFileSync(join(projectDir, "hero😀 (1).png"), "root");
+        const { html } = await compileForRender(projectDir, join(projectDir, entry), projectDir);
+        const { document } = parseHTML(html);
+        const expected = "url(compositions/hero%F0%9F%98%80%20%281%29.png)";
+        const styles = [...document.querySelectorAll("style")];
+        expect(styles.some((style) => style.textContent?.includes(expected))).toBe(true);
+        expect(document.getElementById("photo")?.getAttribute("style")).toContain(expected);
+        expect(document.querySelector(".backdrop")?.getAttribute("style")).toContain(expected);
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("compileForRender re-points a sibling asset of a sub-composition whose folder is %20-encoded", async () => {
     const projectDir = makeSubCompProject(
@@ -4012,11 +4101,45 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect((caught as NotMediaPayloadError).message).not.toContain("clip.m3u8");
   });
 
-  it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
+  it("refuses a <video> streaming playlist before ffprobe, as the author's to fix", async () => {
+    const projectDir = writeProject(
+      '<video id="v1" src="assets/clip.m3u8" data-start="0" muted></video>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code: "NOT_MEDIA_PAYLOAD", owner: "user", retryable: false });
+    expect((caught as Error).message).toContain("streaming playlists");
+    expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
+  });
+
+  // fails without the fix: the warning says the element is dropped, but the audio mix stops the render
+  it("says an <audio> streaming playlist is one, and that a render using it stops", async () => {
+    const projectDir = writeProject(
+      '<audio id="a1" src="assets/clip.m3u8" data-start="0"></audio>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+    await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, { log });
+    expect(warnings.join("\n")).toContain(
+      "is a streaming playlist, not a media file, so a render that uses it stops.",
+    );
+  });
+
+  it("drops an <audio> document payload to duration 0 and warns instead of failing the compile", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
-    // failure. A hard abort here would take down renders that used to succeed
-    // without the offending audio.
+    // failure. A render that uses the audio still stops later, at the audio mix.
     const projectDir = writeProject(
       '<audio id="a1" src="assets/nested.html" data-start="0"></audio>',
     );
@@ -4342,6 +4465,38 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
+    // The message stays redacted; the CLI names the file from these instead.
+    expect(thrown).toMatchObject({ mediaInputRejected: true });
+    expect(ownerFilesOf(thrown)).toEqual(["assets/clip.mp4"]);
+  });
+
+  it.each([
+    ["../assets/take.mp4", "assets/take.mp4"],
+    ["../assets/my%20clip.mp4", "assets/my clip.mp4"],
+  ])("names a sub-composition's corrupt %s from the project folder", async (src, file) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-corrupt-sub-video-"));
+    try {
+      mkdirSync(join(projectDir, "assets"));
+      mkdirSync(join(projectDir, "compositions"));
+      writeFileSync(join(projectDir, file), "");
+      writeFileSync(
+        join(projectDir, "index.html"),
+        `<html><body><div data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div></div></body></html>`,
+      );
+      writeFileSync(
+        join(projectDir, "compositions", "scene.html"),
+        `<html><body><div data-composition-id="scene" data-width="320" data-height="180" data-duration="1"><video id="take" src="${src}" data-start="0" data-duration="1"></video></div></body></html>`,
+      );
+      const thrown = await compileForRender(
+        projectDir,
+        join(projectDir, "index.html"),
+        projectDir,
+      ).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(ownerFilesOf(thrown)).toEqual([file]);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   // The STUDIO-5433 case is a remote src, and that is the shape whose

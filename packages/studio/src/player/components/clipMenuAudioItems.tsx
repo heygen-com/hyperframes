@@ -103,6 +103,7 @@ export function ClipMenuAudioItems({
       },
       projectId,
       onGroupClips && voiceGrouper(onGroupClips, sealedCopy),
+      element.sourceFile ?? undefined,
     );
   };
 

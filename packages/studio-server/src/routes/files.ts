@@ -111,6 +111,7 @@ import {
   removeElementFromHtml,
   removeElementsFromHtml,
   patchElementInHtml,
+  patchLayerOrderInHtml,
   probeElementInSource,
   probeElementsInSource,
   splitElementInHtml,
@@ -429,6 +430,8 @@ function foldElementPatches(
   originalContent: string,
   patches: ElementPatchRequest[],
 ): { content: string; matched: boolean[] } {
+  const reordered = patchLayerOrderInHtml(originalContent, patches);
+  if (reordered) return reordered;
   let content = originalContent;
   const matched: boolean[] = [];
   for (const patch of patches) {
@@ -1286,6 +1289,7 @@ export type GsapMutationRequest =
   | { type: "remove-arc-path"; animationId: string }
   | {
       type: "add-with-keyframes";
+      gestureId?: string;
       targetSelector: string;
       position: number;
       duration: number;
@@ -1300,6 +1304,7 @@ export type GsapMutationRequest =
     }
   | {
       type: "replace-with-keyframes";
+      gestureId?: string;
       animationId: string;
       targetSelector: string;
       position: number;
@@ -1483,16 +1488,15 @@ function containsRawGsapExpression(value: unknown): boolean {
 async function prepareGsapMutationScript(
   c: RouteContext,
   res: ResolvedGsapFile,
+  beforeHtml: string,
   firstMutation: GsapMutationRequest,
 ): Promise<
   | Response
   | {
       html: string;
-      beforeHtml: string;
       block: GsapScriptBlock;
     }
 > {
-  const beforeHtml = readFileSync(res.absPath, "utf-8");
   let html = beforeHtml;
   let block = extractGsapScriptBlock(html);
   if (!block && (firstMutation.type === "add" || firstMutation.type === "add-with-keyframes")) {
@@ -1534,7 +1538,7 @@ async function prepareGsapMutationScript(
     });
   }
   if (!block) return c.json({ error: "no GSAP script found in file" }, 400);
-  return { html, beforeHtml, block };
+  return { html, block };
 }
 
 type RetimeSlot = ClipTweenRetime | "no-op";
@@ -1587,16 +1591,75 @@ function retimeBlocks(
   return changed;
 }
 
+function gestureReceipts() {
+  const versions = new Map<string, string>();
+  const originals = new Map<string, string>();
+  let characters = 0;
+  return {
+    lookup(key: string) {
+      return versions.get(key);
+    },
+    original(key: string) {
+      return originals.get(key);
+    },
+    save(key: string, version: string, before: string) {
+      versions.set(key, version);
+      if (versions.size > 4096) versions.delete(versions.keys().next().value!);
+      originals.set(key, before);
+      characters += before.length;
+      while (characters > MAX_TEXT_READ_BYTES || originals.size > 4096) {
+        const oldest = originals.keys().next().value!;
+        characters -= originals.get(oldest)!.length;
+        originals.delete(oldest);
+      }
+    },
+  };
+}
+
 async function applyGsapMutations(
   c: RouteContext,
   res: ResolvedGsapFile,
   mutations: GsapMutationRequest[],
+  gestures?: ReturnType<typeof gestureReceipts>,
 ): Promise<Response> {
   const firstMutation = mutations[0];
   if (!firstMutation) return c.json({ error: "mutations array required" }, 400);
-  const prepared = await prepareGsapMutationScript(c, res, firstMutation);
+  const beforeHtml = readFileSync(res.absPath, "utf-8");
+  const key =
+    gestures &&
+    "gestureId" in firstMutation &&
+    typeof firstMutation.gestureId === "string" &&
+    firstMutation.gestureId
+      ? fileContentVersion(JSON.stringify([res.absPath, firstMutation]))
+      : null;
+  const saved = key && gestures?.lookup(key);
+  if (saved && key) {
+    const version = fileContentVersion(beforeHtml);
+    c.header("ETag", version);
+    const original = gestures?.original(key);
+    if (saved !== version)
+      return c.json({ ok: true, changed: false, gestureSaved: true, version: saved });
+    const scriptText = extractGsapScriptBlock(beforeHtml)?.scriptText ?? "";
+    return c.json({
+      ok: true,
+      changed: true,
+      version,
+      before: original,
+      after: beforeHtml,
+      scriptText,
+      parsed: parseGsapScriptAcorn(scriptText),
+    });
+  }
+  if (
+    key &&
+    "gestureVersion" in firstMutation &&
+    firstMutation.gestureVersion !== fileContentVersion(beforeHtml)
+  ) {
+    return c.json({ error: "File changed since recording stopped" }, 412);
+  }
+  const prepared = await prepareGsapMutationScript(c, res, beforeHtml, firstMutation);
   if (prepared instanceof Response) return prepared;
-  const { html, beforeHtml, block: firstBlock } = prepared;
+  const { html, block: firstBlock } = prepared;
   let lengthIsAuthored: boolean | undefined;
 
   const blocks = mutations.some(isRetime) ? timelineBlocks(firstBlock) : [firstBlock];
@@ -1672,6 +1735,7 @@ async function applyGsapMutations(
     );
     if (mutationResult instanceof Response) return mutationResult;
     backupPath = mutationResult.backupPath;
+    if (key) gestures?.save(key, mutationResult.version, beforeHtml);
   }
 
   const responsePayload: Record<string, unknown> = {
@@ -3736,6 +3800,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return c.json({ atomicOwnershipPairs: true });
   });
 
+  const gestures = gestureReceipts();
   api.post("/projects/:id/gsap-mutations/*", async (c) => {
     const res = await resolveProjectPath(c, adapter, "gsap-mutations", {
       mustExist: true,
@@ -3749,7 +3814,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if (!body) return c.json({ error: "mutation type required" }, 400);
     const error = validateGsapMutationRequest(c, body);
     if (error) return error;
-    return applyGsapMutations(c, res, [body]);
+    return applyGsapMutations(c, res, [body], gestures);
   });
 
   api.post("/projects/:id/gsap-mutations-batch/*", async (c) => {

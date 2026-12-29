@@ -97,8 +97,9 @@ import {
   isRuntimeFileUrl,
 } from "@hyperframes/core/compiler";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   type ParsableDocumentLike,
+  readAuthoredCompositionId,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
   isUnresolvedAssetPlaceholder,
@@ -138,12 +139,14 @@ import {
   analyzeKeyframeIntervals,
   assertMediaPayload,
   createConcurrencyLimit,
+  isMediaInputRejected,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
   FfprobeInterruptedError,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  StreamingPlaylistError,
   RENDER_FOLDERS,
   shownFile,
   shownText,
@@ -347,11 +350,16 @@ const isPrivateCompositionFile = (projectDir: string, filePath: string): boolean
 
 type CompositionProblem = { srcPath: string; detail: string };
 
+type CompositionMount = { srcPath: string; hostId: string | null };
+
 /** `templated` holds mounts inside templates. Reading `template.content` per level would clone each subtree again. */
-function compositionSrcsIn(html: string): { mounts: string[]; templated: string[] } {
+function compositionSrcsIn(html: string): {
+  mounts: CompositionMount[];
+  templated: CompositionMount[];
+} {
   const { document } = parseHTML(html);
-  const mounts: string[] = [];
-  const templated: string[] = [];
+  const mounts: CompositionMount[] = [];
+  const templated: CompositionMount[] = [];
   const stack: Array<[Element, boolean]> = [...document.children]
     .reverse()
     .map((el) => [el, false]);
@@ -359,7 +367,10 @@ function compositionSrcsIn(html: string): { mounts: string[]; templated: string[
     const [el, inTemplate] = next;
     const srcPath = el.getAttribute("data-composition-src");
     if (srcPath && loadsCompositionFile(el) && !isUnresolvedAssetPlaceholder(srcPath)) {
-      (inTemplate ? templated : mounts).push(srcPath);
+      (inTemplate ? templated : mounts).push({
+        srcPath,
+        hostId: readAuthoredCompositionId((name) => el.getAttribute(name)),
+      });
     }
     const childrenInTemplate = inTemplate || el.localName === "template";
     const children = [...el.children];
@@ -390,15 +401,20 @@ function compositionPathProblem(
 function readSubCompositionFile(
   filePath: string,
   srcPath: string,
-): { detail: string } | { bytes: number; mounts: string[]; templated: string[] } {
+):
+  | { detail: string }
+  | {
+      bytes: number;
+      check: ReturnType<typeof createSubCompositionCheck>;
+      mounts: CompositionMount[];
+      templated: CompositionMount[];
+    } {
   assertCompositionFileSize(filePath, srcPath);
   const read = readProjectFile(filePath);
   if (read.kind === "missing") return { detail: "the file does not exist" };
   if (read.kind === "folder") return { detail: "it is a folder, not an HTML file" };
-  const validity = checkSubCompositionUsability(read.text, parseSubCompHtmlForValidity);
-  if (!validity.ok)
-    return { detail: validity.detail ?? "the file is empty or could not be parsed" };
-  return { bytes: Buffer.byteLength(read.text), ...compositionSrcsIn(read.text) };
+  const check = createSubCompositionCheck(read.text, parseSubCompHtmlForValidity);
+  return { check, bytes: Buffer.byteLength(read.text), ...compositionSrcsIn(read.text) };
 }
 
 /**
@@ -439,8 +455,8 @@ function assertSubCompositionsUsable(
   // data-composition-src resolves root-relative at every level, as parseSubCompositions and the inliner
   // resolve it, so `projectDir` stays unchanged. Each path is checked, and each file read, once.
   // A mount inside a template is charged to the budget but not reported: the inliner skips it with a warning.
-  const walk = (srcPaths: readonly string[], quiet: boolean): void => {
-    for (const srcPath of srcPaths) {
+  const walk = (srcPaths: readonly CompositionMount[], quiet: boolean): void => {
+    for (const { srcPath, hostId } of srcPaths) {
       let resolved = paths.get(srcPath);
       if (!resolved) {
         resolved = resolveMount(srcPath);
@@ -460,6 +476,11 @@ function assertSubCompositionsUsable(
       }
       if ("detail" in file) {
         if (!quiet) report(srcPath, file.detail);
+        continue;
+      }
+      const validity = file.check(hostId);
+      if (!validity.ok) {
+        if (!quiet) report(srcPath, validity.detail ?? "the file is empty or could not be parsed");
         continue;
       }
       budget.charge(srcPath, file.bytes);
@@ -897,7 +918,9 @@ async function resolveMediaDuration(
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return wrapped;
+    return isMediaInputRejected(error)
+      ? Object.assign(wrapped, { mediaInputRejected: true })
+      : wrapped;
   };
 
   const probe = () =>
@@ -939,9 +962,10 @@ async function resolveMediaDuration(
     // audio sources resolve to zero duration and are excluded by the compiler.
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
+        const streaming = outcome.error instanceof StreamingPlaylistError;
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a text document, not a media ` +
-            "file, so the element is dropped from the render. Point it at a rendered media file.",
+          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a ${streaming ? "streaming playlist" : "text document"}, not a media ` +
+            "file, so a render that uses it stops. Point it at a rendered media file.",
         );
       }
       return { duration: null, resolvedPath: filePath };
@@ -1293,12 +1317,7 @@ class ProducerHostIdentityMap extends Map<Element, BundledHostCompositionIdentit
     // The shared inliner discovers nested hosts after the producer's initial
     // DOM scan. Assign those late hosts on first use so their scope and
     // variables key are fixed before any content is processed.
-    const authoredCompositionId =
-      (
-        host.getAttribute("data-hf-original-composition-id") ||
-        host.getAttribute("data-composition-id") ||
-        ""
-      ).trim() || null;
+    const authoredCompositionId = readAuthoredCompositionId((name) => host.getAttribute(name));
     if (!authoredCompositionId) {
       const identity = { authoredCompositionId: null, runtimeCompositionId: null };
       this.set(host, identity);
@@ -1513,6 +1532,7 @@ function inlineSubCompositions(
       // Mirrors the preview bundler: a sub-composition's SIBLING assets resolve
       // against its own directory, project-root refs stay as authored.
       assetExists: projectAssetExists(projectDir),
+      rewriteInlineStyles: true,
       // Preserve the authored root wrapper as a child of the host, matching
       // the preview bundler's shape (htmlBundler.ts's prepareFlattenedInnerRoot,
       // which the runtime compositionLoader mirrors with its own copy for the

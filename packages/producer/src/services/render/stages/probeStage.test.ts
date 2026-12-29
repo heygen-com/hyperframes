@@ -1798,6 +1798,7 @@ describe("runProbeStage — forceScreenshot threading", () => {
 
 describe("runProbeStage — render variable threading", () => {
   it("passes render variables to the duration-discovery capture session", async () => {
+    resetRetryMocks();
     capturedOptions.length = 0;
     const { runProbeStage } = await import("./probeStage.js");
     const input = makeProbeInput({ stageForceScreenshot: false });
@@ -2264,6 +2265,46 @@ describe("runProbeStage — runtime blob and inline data audio", () => {
     } finally {
       rmSync(stageDir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps wrapped base64 audio when the browser reports escaped newlines", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav;base64,Uk\nlG\nRg==";
+    const browserSrc = "data:audio/wav;base64,Uk%0AlG%0ARg==";
+    input.compiled.html = `<audio id="wrapped" data-start="0" data-duration="1" src="${src}"></audio>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe(src);
+    browserMediaResults = [
+      { ...audios[0], tagName: "audio", src: browserSrc, duration: 1, muted: false },
+    ];
+
+    const composition = { ...input.composition, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF");
+  });
+
+  it("uses the browser's audio bytes when a script replaces a fragment with an escaped hash", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav,RIFF%23samples";
+    input.compiled.html = `<audio id="pulse" data-start="0" data-duration="1" src="data:audio/wav,RIFF#samples"></audio>
+      <script>document.getElementById("pulse").src = "${src}"</script>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe("data:audio/wav,RIFF#samples");
+    browserMediaResults = [{ ...audios[0], tagName: "audio", src, duration: 1, muted: false }];
+
+    const composition = { ...input.composition, duration: 5, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF#samples");
   });
 
   // fails without the fix: static data:audio/... URIs stayed raw in composition.audios and failed audioMixer.

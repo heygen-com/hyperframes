@@ -10,6 +10,7 @@ import {
   crossfade,
   flashThroughWhite,
   gravitationalLens,
+  domainWarp,
   hdrToLinear,
   linearToHdr,
   convertTransfer,
@@ -546,6 +547,47 @@ describe("gravitationalLens", () => {
     // one pixel left of center: dist = 1/8, inside the horizon's soft edge
     const horizon = smoothstep(0, 0.3, 0.125 / (1 - 0.3 * 0.85 + 0.001));
     expect(out.readUInt16LE(center - 6)).toBe(Math.round(40000 * horizon));
+  });
+});
+
+// ── domainWarp ────────────────────────────────────────────────────────────────
+
+describe("domainWarp", () => {
+  const w = 8;
+  const h = 8;
+  const px = 5;
+  const py = 3;
+
+  /** The shader's warped noise at the test pixel; the seam runs where it equals progress. */
+  const seamProgress = (): number => {
+    const u = (px / w) * 3;
+    const v = (py / h) * 3;
+    const qx = fbm(u, v) * 4;
+    const qy = fbm(u + 5.2, v + 1.3) * 4;
+    const rx = fbm(u + qx + 1.7, v + qy + 9.2);
+    const ry = fbm(u + qx + 8.3, v + qy + 2.8);
+    return fbm(u + rx * 2, v + ry * 2);
+  };
+
+  /** The glow alone: both scenes are black. */
+  const glowAt = (progress: number): number[] => {
+    const out = runTransition(domainWarp, w, h, 0, 0, 0, 0, 0, 0, progress);
+    const o = (py * w + px) * 6;
+    return [out.readUInt16LE(o), out.readUInt16LE(o + 2), out.readUInt16LE(o + 4)];
+  };
+
+  it("glows in the dark accent on the seam", () => {
+    // ed = 0 → ec = u_accent_dark, em = 1 → the pixel is ec * 2
+    expect(glowAt(seamProgress())).toEqual([50000, 16000, 4000]);
+  });
+
+  it("shifts toward the bright accent away from the seam", () => {
+    // ed = 0.025 → ec = mix(dark, bright, k), em = 1 - k → the pixel is ec * em * 2
+    const k = smoothstep(0, 0.1, 0.025);
+    const [r, g, b] = glowAt(seamProgress() + 0.025);
+    expect(r).toBeCloseTo((25000 + (65535 - 25000) * k) * (1 - k) * 2, -1);
+    expect(g).toBeCloseTo((8000 + (55000 - 8000) * k) * (1 - k) * 2, -1);
+    expect(b).toBeCloseTo((2000 + (35000 - 2000) * k) * (1 - k) * 2, -1);
   });
 });
 

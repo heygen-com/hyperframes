@@ -2,12 +2,14 @@ import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "puppeteer-core";
 import { resolveHeadlessShellPath } from "./browserManager.js";
+import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
 import { queryElementStacking } from "./videoFrameInjector.js";
 import { closeTestChrome, launchTestChrome } from "./__fixtures__/loopback.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
 
+const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 const scenesPage = `<body style="margin:0">
   <div id="root" data-start="0" style="position:relative;width:320px;height:180px">
     <section id="untimed" class="scene" style="position:absolute;inset:0;opacity:0.5">
@@ -54,5 +56,67 @@ describe.skipIf(!hasBrowser)("queryElementStacking in Chrome", () => {
   it("skips named ids that are not in the page", async () => {
     const stacking = await queryElementStacking(page, new Set(), ["missing"]);
     expect(stacking.map((el) => el.id)).toEqual(["root", "timed"]);
+  });
+
+  it("distinguishes injector hiding from authored visibility and hidden ancestors", async () => {
+    const probe = await browser.newPage();
+    try {
+      await probe.setContent(`
+        <video id="authored" style="visibility:hidden!important"></video>
+        <video id="held" data-start="0"></video>
+        <div style="visibility:hidden"><video id="hidden" data-start="0"></video></div>
+        <div style="display:none"><video id="absent" data-start="0"></video></div>`);
+      await injectVideoFramesBatch(probe, [{ videoId: "held", dataUri: pixel }], [], {
+        activeVideoIds: ["held"],
+      });
+      await syncVideoFrameVisibility(probe, []);
+      const stack = await queryElementStacking(
+        probe,
+        new Set(["authored", "held", "hidden", "absent"]),
+        ["authored"],
+      );
+      expect(stack.find((el) => el.id === "held")?.renderFrameVisible).toBe(false);
+      expect(Object.fromEntries(stack.map((el) => [el.id, el.hdrPaintable]))).toEqual({
+        authored: false,
+        held: true,
+        hidden: false,
+        absent: false,
+      });
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it.each([
+    ["a visible replacement inside an ordinary hidden wrapper", "", "visibility:hidden", true],
+    [
+      "a hidden composition with a visible inner wrapper",
+      'data-composition-src="other.html" style="visibility:hidden"',
+      "visibility:visible",
+      false,
+    ],
+  ] as const)("honors %s", async (_reason, host, wrapper, paintable) => {
+    const probe = await browser.newPage();
+    try {
+      await probe.setContent(
+        `<div ${host}><div style="${wrapper}"><video data-start="0" width="32" height="32" id="hdr"></video></div></div>`,
+      );
+      await injectVideoFramesBatch(
+        probe,
+        [
+          {
+            videoId: "hdr",
+            dataUri: pixel,
+          },
+        ],
+        [],
+        { activeVideoIds: ["hdr"] },
+      );
+      const [hdr] = await queryElementStacking(probe, new Set(["hdr"]));
+      expect(hdr?.renderFrameVisible).toBe(paintable);
+      expect(hdr?.hdrPaintable).toBe(paintable);
+    } finally {
+      await probe.close();
+    }
   });
 });

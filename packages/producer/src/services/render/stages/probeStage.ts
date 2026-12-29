@@ -103,7 +103,11 @@ import {
 } from "../../assetMediaType.js";
 import { resolveCaptureSurface } from "../captureImageFormat.js";
 import { computeCompositionObservabilityHash } from "../observability.js";
-import { materializeBlobAudioSources, materializeDataAudioSources } from "./runtimeAudio.js";
+import {
+  dataAudioSource,
+  materializeBlobAudioSources,
+  materializeDataAudioSources,
+} from "./runtimeAudio.js";
 
 export interface ProbeStageInput {
   projectDir: string;
@@ -364,6 +368,13 @@ function adoptRuntimeMediaTiming(
     }
     if (el.mediaStart > 0 && Math.abs(shift) > BROWSER_MEDIA_EPSILON) entry.mediaStart += shift;
   }
+}
+
+function audioSourceChanged(authored: string, runtime: string): boolean {
+  const previous = dataAudioSource(authored);
+  const current = dataAudioSource(runtime);
+  if (previous !== null || current !== null) return previous !== current;
+  return servedPath(authored) !== servedPath(runtime);
 }
 
 function reconcileBrowserMediaEnd(
@@ -662,6 +673,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
         ...videoHold,
+        solidFineDashes: true,
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
         width,
@@ -945,7 +957,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             if (existingAudioIds.has(el.id)) {
               const existing = composition.audios.find((a) => a.type !== "video" && a.id === el.id);
               if (existing) {
-                const sourceChanged = servedPath(existing.src) !== servedPath(src);
+                const sourceChanged = audioSourceChanged(existing.src, src);
                 if (sourceChanged) {
                   existing.src = src;
                 }

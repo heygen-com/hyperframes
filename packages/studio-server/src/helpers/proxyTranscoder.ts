@@ -343,8 +343,6 @@ export async function proxyWindowSeconds(
 }
 
 // --- global concurrency limiter -------------------------------------------
-// ponytail: counters + one wait queue are the whole semaphore. Priority copies (the one a viewer waits on) queue
-// ahead and are never refused; while none runs, one starts past the cap, so other copies cannot starve it.
 
 /** One copy per cache key, shared by every caller asking for it. */
 interface ProxyJob {
@@ -358,7 +356,6 @@ interface ProxyJob {
   callers: number;
   /** Set while the job waits for a slot. */
   queued?: { start: () => void; drop: () => void };
-  holdsPrioritySlot?: boolean;
   abandoned: AbortController;
   progress: Set<(progress: ProxyProgress) => void>;
   lastProgress?: ProxyProgress;
@@ -390,8 +387,8 @@ async function sameVersion(sourcePath: string, expected?: string): Promise<strin
   return version;
 }
 
-let activeTranscodes = 0;
-let activePriority = 0;
+// A clip can reach the playhead after its background copy has already started.
+const activeJobs = new Set<ProxyJob>();
 let playbackActiveUntil = 0;
 let playbackResumeTimer: NodeJS.Timeout | undefined;
 const waitQueue: ProxyJob[] = [];
@@ -415,14 +412,8 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  activeTranscodes < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
-  (job.priority && activePriority === 0);
-
-function takeSlot(job: ProxyJob): void {
-  activeTranscodes++;
-  job.holdsPrioritySlot = job.priority;
-  if (job.priority) activePriority++;
-}
+  activeJobs.size < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
+  (job.priority && ![...activeJobs].some((active) => active.priority));
 
 function startWaiting(): void {
   while (waitQueue[0] && hasRoom(waitQueue[0])) waitQueue.shift()?.queued?.start();
@@ -440,14 +431,14 @@ function dequeue(job: ProxyJob): void {
 
 function acquireSlot(job: ProxyJob): Promise<void> {
   if (hasRoom(job)) {
-    takeSlot(job);
+    activeJobs.add(job);
     return Promise.resolve();
   }
   return new Promise((resolveSlot, reject) => {
     job.queued = {
       start: () => {
         job.queued = undefined;
-        takeSlot(job);
+        activeJobs.add(job);
         resolveSlot();
       },
       drop: () => {
@@ -462,12 +453,11 @@ function acquireSlot(job: ProxyJob): Promise<void> {
 }
 
 function queueIsFull(): boolean {
-  return activeTranscodes >= MAX_CONCURRENT_TRANSCODES && waitQueue.length >= MAX_QUEUED_TRANSCODES;
+  return activeJobs.size >= MAX_CONCURRENT_TRANSCODES && waitQueue.length >= MAX_QUEUED_TRANSCODES;
 }
 
 function releaseSlot(job: ProxyJob): void {
-  activeTranscodes--;
-  if (job.holdsPrioritySlot) activePriority--;
+  activeJobs.delete(job);
   startWaiting();
 }
 

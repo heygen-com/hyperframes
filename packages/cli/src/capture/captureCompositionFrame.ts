@@ -1,6 +1,10 @@
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import { killWithThisProcess } from "../utils/childReaper.js";
-import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import {
+  oneProcessOverPipe,
+  openHardwareWebGlPage,
+  resolveRestrictPageNetwork,
+} from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
 import {
@@ -19,8 +23,10 @@ import {
   resolveLocalBrowserGpuMode,
   resolveLocalWebGpu,
   type BrowserGpuMode,
+  type ResolvedBrowserGpuMode,
 } from "../browser/gpuPolicy.js";
 import { launchWithPageNetwork } from "../browser/pageNetwork.js";
+import type { BrowserResult } from "../browser/manager.js";
 import { windowsChromeCrashRemediation } from "../browser/windowsCrash.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
@@ -118,6 +124,15 @@ export interface SettledCompositionPage {
   renderReadyTimedOut: boolean;
 }
 
+/** One automatic choice for a check or snapshot, including any retry. */
+export interface CaptureGpuDecision {
+  mode?: ResolvedBrowserGpuMode;
+}
+
+function rememberGpuMode(decision: CaptureGpuDecision | undefined, mode?: ResolvedBrowserGpuMode) {
+  if (decision && mode) decision.mode ??= mode;
+}
+
 export interface OpenSettledCompositionPageOptions {
   // Separate from the post-navigation render-ready budget; can only lengthen render's page-load budget.
   navigationTimeoutMs?: number;
@@ -125,9 +140,11 @@ export interface OpenSettledCompositionPageOptions {
   renderReadyWarningSuffix: string;
   lateSubresourceTimeoutMs?: number;
   browserGpuMode?: BrowserGpuMode;
+  probeOnCapturePage?: boolean;
+  gpuDecision?: CaptureGpuDecision;
   signal?: AbortSignal;
   onBrowser?: (browser: Browser) => void;
-  // Connected composition browser, before page creation or authored scripts.
+  // The final browser is ready, before navigation or authored scripts.
   onBrowserReady?: () => void;
   // Runs after the page exists but before page.goto, so console/pageerror/
   // request listeners can attach without missing load-time events.
@@ -142,23 +159,37 @@ export interface OpenSettledCompositionPageOptions {
 interface LaunchedBrowser {
   browser: Browser;
   softwareWebGpu: boolean;
+  autoGpuMode?: "probe" | ResolvedBrowserGpuMode;
   chromeBeforeLaunch?: { path: string; identity?: string };
 }
 
 export interface PrelaunchedBrowser {
   launched: Promise<LaunchedBrowser | undefined>;
-  take(key: string): Promise<LaunchedBrowser | undefined>;
+  take(
+    key: string,
+    signal?: AbortSignal,
+    gpuDecision?: CaptureGpuDecision,
+  ): Promise<LaunchedBrowser | undefined>;
   discard(): Promise<void>;
 }
 
 type LaunchOptions = Pick<
   OpenSettledCompositionPageOptions,
-  "browserGpuMode" | "signal" | "onBrowser"
+  "browserGpuMode" | "probeOnCapturePage" | "gpuDecision" | "signal" | "onBrowser"
 >;
+
+function launchGpuMode(noListen: boolean, options: LaunchOptions): BrowserGpuMode | "probe" {
+  const mode = options.browserGpuMode ?? resolveCliChromeGpuMode();
+  if (mode !== "auto" || !options.probeOnCapturePage || noListen || process.platform !== "win32")
+    return mode;
+  // A failed connection can leave Chrome holding the restricted profile's lock.
+  return resolveRestrictPageNetwork() ? mode : "probe";
+}
 
 function launchKey(html: string, noListen: boolean, options: LaunchOptions): string {
   const viewport = resolveCompositionViewportFromHtml(html);
-  const gpuMode = options.browserGpuMode ?? resolveCliChromeGpuMode();
+  const requested = launchGpuMode(noListen, options);
+  const gpuMode = requested === "probe" ? (options.gpuDecision?.mode ?? requested) : requested;
   return JSON.stringify([viewport, compositionRequiresWebGpu(html), noListen, gpuMode]);
 }
 
@@ -167,7 +198,8 @@ export function prelaunchCompositionBrowser(
   browserGpuMode?: BrowserGpuMode,
 ): PrelaunchedBrowser {
   const abort = new AbortController();
-  const options = { browserGpuMode, signal: abort.signal };
+  const gpuDecision: CaptureGpuDecision = {};
+  const options = { browserGpuMode, signal: abort.signal, probeOnCapturePage: true, gpuDecision };
   const key = launchKey(html, false, options);
   const launchNeedsPageUrl = resolveRestrictPageNetwork();
   const launched = launchNeedsPageUrl
@@ -182,13 +214,24 @@ export function prelaunchCompositionBrowser(
   };
   return {
     launched,
-    take: async (wanted) => {
+    take: async (wanted, signal, retry) => {
+      if (taken) return undefined;
       if (wanted !== key) return discard().then(() => undefined);
       taken = true;
-      const result = await launched;
-      if (result?.browser.connected) return result;
-      await result?.browser.close().catch(() => undefined);
-      return undefined;
+      const cancel = () => abort.abort(signal?.reason);
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const result = await launched;
+        if (signal?.aborted) return rethrowAfterBrowserCleanup(result?.browser, signal.reason);
+        if (result?.browser.connected) return result;
+        await result?.browser.close().catch(() => undefined);
+        signal?.throwIfAborted();
+        rememberGpuMode(retry, gpuDecision.mode);
+        return undefined;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
     },
     discard,
   };
@@ -390,24 +433,46 @@ export async function openSettledCompositionPage(
   // Nothing may listen (a sandbox refused it): DevTools over a pipe, one process, pages answered in-process.
   const answer = (await import("../utils/staticProjectServer.js")).inProcessAnswer(url);
   const noListen = answer !== undefined;
-  let chromeBrowser: Browser | undefined;
+  const gpuDecision: CaptureGpuDecision = options.gpuDecision ?? {};
+  let launched: LaunchedBrowser | undefined;
   try {
-    const launched =
-      (await options.prelaunched?.take(launchKey(html, noListen, options))) ??
-      (await launchCompositionBrowser(html, noListen, options, url));
-    chromeBrowser = launched.browser;
-    const softwareWebGpu = launched.softwareWebGpu;
-    options.onBrowser?.(chromeBrowser);
+    launched =
+      (await options.prelaunched?.take(
+        launchKey(html, noListen, options),
+        options.signal,
+        gpuDecision,
+      )) ?? (await launchCompositionBrowser(html, noListen, { ...options, gpuDecision }, url));
+    options.onBrowser?.(launched.browser);
+    let page: Page | undefined;
+    let selected = launched.autoGpuMode;
+    if (selected === "probe") {
+      page = await openHardwareWebGlPage(launched.browser, options.signal);
+      selected = page ? "hardware" : "software";
+      if (!page) {
+        const rejected = launched.browser;
+        launched = undefined;
+        await rejected.close();
+        options.signal?.throwIfAborted();
+        launched = await launchCompositionBrowser(
+          html,
+          noListen,
+          { ...options, browserGpuMode: "software" },
+          url,
+        );
+        options.onBrowser?.(launched.browser);
+      }
+    }
+    rememberGpuMode(gpuDecision, selected);
     options.onBrowserReady?.();
-    const page = await chromeBrowser.newPage();
+    page ??= await launched.browser.newPage();
     await prepareCompositionPage(page, url, viewport, answer, options);
     await gotoWhenSent(page, url, pageNavigationTimeoutMs(options.navigationTimeoutMs));
-    await assertWebGpuAdapterAvailable(page, requiresWebGpu, softwareWebGpu);
+    await assertWebGpuAdapterAvailable(page, requiresWebGpu, launched.softwareWebGpu);
     await options.onLoaded?.(page);
     const renderReadyTimedOut = !(await waitForCompositionSettle(page, options));
-    return { browser: chromeBrowser, page, renderReadyTimedOut };
+    return { browser: launched.browser, page, renderReadyTimedOut };
   } catch (err) {
-    return rethrowAfterBrowserCleanup(chromeBrowser, err);
+    return rethrowAfterBrowserCleanup(launched?.browser, err);
   }
 }
 
@@ -424,40 +489,74 @@ async function launchCompositionBrowser(
   await assertFontsInstalled(options.signal);
   const puppeteer = await import("puppeteer-core");
   const { buildChromeArgs } = await import("@hyperframes/engine");
-  const requestedGpuMode = options.browserGpuMode ?? resolveCliChromeGpuMode();
+  const requestedGpuMode = launchGpuMode(noListen, options);
+  const gpuDecision: CaptureGpuDecision = options.gpuDecision ?? {};
   const requiresWebGpu = compositionRequiresWebGpu(html);
   let softwareWebGpu = false;
   let chromeBeforeLaunch: LaunchedBrowser["chromeBeforeLaunch"];
   const launch = async (executablePath: string): Promise<Browser> => {
     options.signal?.throwIfAborted();
     chromeBeforeLaunch = { path: executablePath, identity: executableIdentity(executablePath) };
-    const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath, {
-      signal: options.signal,
-      onBrowser: options.onBrowser,
-      noListen,
-    });
+    const mode =
+      requestedGpuMode === "probe"
+        ? (gpuDecision.mode ?? "hardware")
+        : await resolveManagedGpuMode(requestedGpuMode, executablePath, {
+            signal: options.signal,
+            onBrowser: options.onBrowser,
+            noListen,
+          });
     options.signal?.throwIfAborted();
-    const webGpu = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
-    softwareWebGpu = webGpu.softwareWebGpu;
-    const args = buildChromeArgs(
-      { ...viewport, captureMode: "screenshot", requiresWebGpu },
-      webGpu.gpuConfig,
-    );
     return launchWithPageNetwork(pageUrl, (network) => {
-      const allArgs = [...args, ...network.args];
-      return launchManagedBrowser(puppeteer.default, {
-        headless: true,
-        signal: options.signal,
-        executablePath,
-        userDataDir: network.userDataDir,
-        ...(noListen ? oneProcessOverPipe({ args: allArgs }) : { args: allArgs }),
+      const probing = requestedGpuMode === "probe" && gpuDecision.mode === undefined;
+      const start = (resolvedGpuMode: ResolvedBrowserGpuMode) => {
+        const webGpu = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
+        softwareWebGpu = webGpu.softwareWebGpu;
+        const args = buildChromeArgs(
+          { ...viewport, captureMode: "screenshot", requiresWebGpu },
+          webGpu.gpuConfig,
+        );
+        const allArgs = [...args, ...network.args];
+        return launchManagedBrowser(
+          puppeteer.default,
+          {
+            headless: true,
+            signal: options.signal,
+            executablePath,
+            userDataDir: network.userDataDir,
+            ...(noListen ? oneProcessOverPipe({ args: allArgs }) : { args: allArgs }),
+          },
+          { diagnose: !probing || resolvedGpuMode === "software" },
+        );
+      };
+      const launched = start(mode);
+      if (!probing) return launched;
+      return launched.catch((error: unknown) => {
+        options.signal?.throwIfAborted();
+        console.warn(
+          `[hyperframes] GPU startup failed, retrying in software: ${terminalText(normalizeErrorMessage(error))}`,
+        );
+        gpuDecision.mode = "software";
+        return start(gpuDecision.mode);
       });
     });
   };
 
-  let chromeBrowser: Browser;
+  const chromeBrowser = await launchWithWindowsCrashFallback(browser, launch, findSystemBrowser);
+  return {
+    browser: chromeBrowser,
+    softwareWebGpu,
+    chromeBeforeLaunch,
+    autoGpuMode: requestedGpuMode === "probe" ? (gpuDecision.mode ?? "probe") : undefined,
+  };
+}
+
+async function launchWithWindowsCrashFallback(
+  browser: BrowserResult,
+  launch: (executablePath: string) => Promise<Browser>,
+  findSystemBrowser: () => BrowserResult | undefined,
+): Promise<Browser> {
   try {
-    chromeBrowser = await launch(browser.executablePath);
+    return await launch(browser.executablePath);
   } catch (launchError) {
     const message = normalizeErrorMessage(launchError);
     const remediation = windowsChromeCrashRemediation(message);
@@ -473,7 +572,7 @@ async function launchCompositionBrowser(
       `[hyperframes] Managed chrome-headless-shell crashed at launch; retrying once with system Chrome at ${terminalText(systemBrowser.executablePath)}.`,
     );
     try {
-      chromeBrowser = await launch(systemBrowser.executablePath);
+      return await launch(systemBrowser.executablePath);
     } catch (fallbackError) {
       throw new Error(
         `System Chrome fallback also failed: ${normalizeErrorMessage(fallbackError)}\n\n${remediation}`,
@@ -481,7 +580,6 @@ async function launchCompositionBrowser(
       );
     }
   }
-  return { browser: chromeBrowser, softwareWebGpu, chromeBeforeLaunch };
 }
 
 // Serialized into the page; the seek-target cascade must stay one function.

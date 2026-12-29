@@ -126,6 +126,12 @@ Paths passed to `encodeFramesChunkedConcat()` and `concatVideoFiles()` may be
 relative or absolute. Relative paths resolve from the calling process's working
 directory.
 
+For a smaller AAC track, pass `audioBitrate: "128k"` in the config argument to
+`processCompositionAudio()` or the options argument to `encodeAac()`. The target
+defaults to `"192k"`. The actual rate depends on the encoder and the audio.
+Set it when creating the AAC file because MP4 and MOV can copy that track
+without encoding it again. This option leaves the WebM Opus bitrate unchanged.
+
 `muxVideoWithAudio()` recognizes output filename extensions regardless of case.
 WebM output, including `.WEBM` and `.WeBm`, converts audio to Opus while copying
 the video stream.
