@@ -143,6 +143,52 @@ describe("MailboxAsker", () => {
   });
 });
 
+describe("MailboxAsker with the service in reach", () => {
+  const said = {
+    text: "{}",
+    model: "m",
+    attempt: 0,
+    last: false,
+    usage: { input_tokens: 1, output_tokens: 2 },
+    credits: null,
+    asked_twice: false,
+    stop_reason: "end_turn",
+  };
+
+  it("asks the service itself, writes no need, and the next round reads the answer back without asking again", async () => {
+    const { project, dir } = fresh();
+    const direct = { ask: vi.fn(async () => said) };
+    const one = new Mailbox(dir, project);
+    const got = await new MailboxAsker(one, direct).ask(request("plan"), undefined, {
+      label: "plan",
+    });
+    expect(got).toMatchObject({ text: "{}", model: "m" });
+    expect(one.waiting.size).toBe(0);
+    expect(existsSync(join(dir, "needs"))).toBe(false);
+    const again = await new MailboxAsker(new Mailbox(dir, project), direct).ask(
+      request("plan"),
+      undefined,
+      {
+        label: "plan",
+      },
+    );
+    expect(again).toMatchObject({ text: "{}" });
+    expect(direct.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps no answer for a call the service refused, so a later round asks it again", async () => {
+    const { project, dir } = fresh();
+    const direct = {
+      ask: vi.fn(async () => Promise.reject(new AskError("insufficient_credits", "no credits"))),
+    };
+    const asker = new MailboxAsker(new Mailbox(dir, project), direct);
+    await expect(asker.ask(request("plan"), undefined, { label: "plan" })).rejects.toBeInstanceOf(
+      AskError,
+    );
+    expect(existsSync(join(dir, "answers", "ask-plan-a0.json"))).toBe(false);
+  });
+});
+
 describe("failureIn", () => {
   it("is null for an answer without an error", () => {
     expect(failureIn({ ok: true })).toBeNull();
