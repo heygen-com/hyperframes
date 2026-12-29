@@ -45,7 +45,6 @@ export const browserReadyState = (el: Pick<HTMLMediaElement, "readyState">): num
 const HAVE_METADATA = 1;
 const NETWORK_IDLE = 1;
 
-/** iOS can stop at metadata until the first play. Waiting for more data then only ends at the timeout. */
 export function waitingForIOSPlay(el: HTMLMediaElement): boolean {
   return (
     el.paused &&
