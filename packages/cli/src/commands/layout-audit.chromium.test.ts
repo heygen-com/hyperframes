@@ -1028,6 +1028,171 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     },
   );
 
+  const caption = "Light up the room";
+  const pieces = "<span>Light</span> <span>up</span> <span>the</span> <span>room</span>";
+  const phrases = "<span>Light up</span> <span>the room</span>";
+  const pulse = "display:inline-block;transform:scale(1.15)";
+  const shift = "transform:translateY(18px)";
+  it.each([
+    ["invisible suffix", "Light", '<span>Light</span><span style="opacity:0">X</span>', false],
+    [
+      "transparent suffix",
+      "Light",
+      '<span>Light</span><span style="color:transparent">X</span>',
+      false,
+    ],
+    [
+      "clipped suffix",
+      "Light",
+      '<span>Light</span><span style="display:inline-block;clip-path:inset(100%)">X</span>',
+      false,
+    ],
+    [
+      "visual space",
+      "Light up",
+      '<span style="margin-right:1ch">Light</span><span>up</span>',
+      false,
+      "",
+      "font-family:monospace",
+    ],
+    [
+      "swapped fragments",
+      "ABCD",
+      '<span style="position:relative;left:2ch">AB</span><span style="position:relative;right:2ch">CD</span>',
+      true,
+      "",
+      "font-family:monospace",
+    ],
+    [
+      "split pulse",
+      "Light",
+      '<span style="' + pulse + '"><span>Li</span><span>ght</span></span>',
+      false,
+    ],
+    [
+      "split across wrap",
+      "ABCD",
+      "<span>AB</span><span>CD</span>",
+      false,
+      "",
+      "font-family:monospace;width:2.1ch;word-break:break-all;line-height:1.5",
+    ],
+    [
+      "hidden pieces move",
+      '<span>Light</span><span style="opacity:0">X</span>',
+      '<span>Light</span><span style="opacity:0;position:relative;right:1ch">X</span>',
+      false,
+      "",
+      "font-family:monospace",
+    ],
+    ["transparent fill", "Light", "Wrong", false, "-webkit-text-fill-color:transparent"],
+    ["visible fill", "Light", "Wrong", true, "color:transparent;-webkit-text-fill-color:yellow"],
+    [
+      "wipe across pieces",
+      "ABCD",
+      "<span>AB</span><span>CD</span>",
+      false,
+      "clip-path:inset(0 55% 0 0)",
+      "font-family:monospace",
+    ],
+    ["whole line", caption, caption, false],
+    [
+      "two lines",
+      "Light up the<br>room tonight",
+      "<span>Light up the</span><br><span>room tonight</span>",
+      false,
+    ],
+    ["phrase", caption, phrases, false],
+    ["one word", caption, "Light", false],
+    ["emphasis", "Light <em>up</em> the room", pieces, false],
+    ["inline spans", "Light <span>up</span> the room", phrases, false],
+    ["nested markup", caption, "<span>Light <span><b>up</b></span></span> the room", false],
+    ["split word", caption, "<span>Li</span><span>ght</span> up the room", false],
+    ["repeated phrase", "I am I am", "<span>I am</span> <span>I am</span>", false],
+    ["wrapped phrase", caption, phrases, false, "", "width:300px"],
+    [
+      "wrapper pulse",
+      "Light",
+      '<span style="' + pulse + '"><span><span>Light</span></span></span>',
+      false,
+    ],
+    [
+      "bottom pulse",
+      "Light",
+      '<span style="' + pulse + ';transform-origin:50% 100%">Light</span>',
+      false,
+    ],
+    [
+      "RTL phrase",
+      "שלום לכל העולם",
+      "<span>שלום לכל</span> <span>העולם</span>",
+      false,
+      "",
+      "direction:rtl",
+    ],
+    [
+      "RTL pulse",
+      "مرحبا",
+      '<span style="' + pulse + '"><span>مرحبا</span></span>',
+      false,
+      "",
+      "direction:rtl",
+    ],
+    ["partial wipe", pieces, caption, false, "clip-path:inset(0 40% 0 0)"],
+    ["unpainted mismatch", caption, "Light up the wall", false, "clip-path:inset(0 55% 0 0)"],
+    ["shifted phrase", caption, phrases, true, shift],
+    [
+      "shifted wrapper pulse",
+      "Light",
+      '<span style="' + pulse + '"><span>Light</span></span>',
+      true,
+      shift,
+    ],
+    ["wrong word", caption, "room", true],
+    ["wrong RTL word", "שלום לכל העולם", "העולם", true, "", "direction:rtl"],
+    [
+      "covers neighbor",
+      "counterrevolutionary I",
+      '<span style="' + pulse + '">counterrevolutionary</span>',
+      true,
+      "",
+      "font-family:monospace",
+    ],
+    ["large pulse", "Light", "Light", true, "transform:scale(1.5)"],
+    ["uncertain rotation", caption, "Wrong", false, "transform:rotate(14deg)"],
+  ] as const)(
+    "caption paint: %s",
+    async (_, base, copy, overlap, effect = "", style: string = "") => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setContent(
+          stage(
+            '<div data-track-kind="captions" style="display:inline-grid;font:700 64px/1.2 Arial;' +
+              style +
+              '">' +
+              '<div style="grid-area:1/1">' +
+              base +
+              "</div>" +
+              '<div style="grid-area:1/1;color:yellow;' +
+              effect +
+              '">' +
+              copy +
+              "</div></div>",
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.some((issue) => issue.code === "content_overlap")),
+        );
+        expect(hits).toEqual([overlap, overlap]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
   it.each([
     { mode: "crossfade", samples: 9, expected: [] },
     { mode: "color fade", samples: 17, expected: [] },
