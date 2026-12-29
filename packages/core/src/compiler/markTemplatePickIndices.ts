@@ -29,6 +29,7 @@ export function markTemplatePickIndices(document: Document): void {
   }
   visit(document);
   for (const { marker, peers, inTemplate } of groups.values()) {
-    if (inTemplate) peers.forEach((el, index) => el.setAttribute(marker, String(index)));
+    if (inTemplate && peers.length > 1)
+      peers.forEach((el, index) => el.setAttribute(marker, String(index)));
   }
 }
