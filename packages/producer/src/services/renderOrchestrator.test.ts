@@ -2807,7 +2807,7 @@ describe("adaptive missing-frame retry helpers", () => {
     expect(findMissingFrameRanges(4, framesDir, "jpg")).toEqual([{ startFrame: 2, endFrame: 3 }]);
   });
 
-  it("shares idle retry workers across gaps without capturing a verified frame", () => {
+  it("keeps separate gaps intact so a smaller pool can defer one without capturing a verified frame", () => {
     const batches = buildMissingFrameRetryBatches(
       [
         { startFrame: 0, endFrame: 1 },
@@ -2827,9 +2827,7 @@ describe("adaptive missing-frame retry helpers", () => {
       ]),
     ).toEqual([
       [101, 102, 101],
-      [105, 108, 101],
-      [108, 112, 101],
-      [112, 116, 101],
+      [105, 116, 101],
     ]);
   });
 

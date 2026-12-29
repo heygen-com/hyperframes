@@ -357,9 +357,13 @@ export function distributeFramesInterleaved(
 
 /**
  * Re-split a contiguous or interleaved pool for its first `keep` workers, in place. Worker 0 keeps its task (its
- * page is loaded); the others keep their output folders. Returns false, unchanged, for any other shape of split.
+ * page is loaded); the others keep their output folders. Separate gaps can only shrink if the caller can queue the rest.
  */
-export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
+export function shrinkTasks(
+  tasks: WorkerTask[],
+  keep: number,
+  defer?: (tasks: WorkerTask[]) => void,
+): boolean {
   const first = tasks[0];
   if (!first || keep < 1 || keep >= tasks.length) return false;
   const stride = first.frameStride ?? 1;
@@ -379,7 +383,11 @@ export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
         task.startFrame === first.startFrame + i * blockSize &&
         task.endFrame === first.endFrame,
     );
-  if (!contiguous && !interleaved) return false;
+  if (!contiguous && !interleaved) {
+    if (!defer) return false;
+    defer(tasks.splice(keep));
+    return true;
+  }
   const end = contiguous ? tasks[tasks.length - 1]!.endFrame : first.endFrame;
   const split = contiguous
     ? distributeFrames(end - first.startFrame, keep, "", first.startFrame)
@@ -1090,6 +1098,8 @@ export interface ParallelCaptureHooks {
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
   knownSoftwareGpuVerified?: boolean;
+  /** A disk retry can schedule the gaps that did not fit this pool in another batch. */
+  deferTasks?: (tasks: WorkerTask[]) => void;
 }
 
 interface SessionPreparation {
@@ -1255,13 +1265,14 @@ async function launchWithinMemory(
   ) => Promise<WorkerResult>,
   drawnRssMb: () => Promise<number | undefined>,
   knownBrowserRssMb?: number,
+  defer?: ParallelCaptureHooks["deferTasks"],
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
   const requested = tasks.length;
   if (knownBrowserRssMb !== undefined && knownBrowserRssMb > 0) {
     const keep = workersWithinMemory(requested, knownBrowserRssMb);
-    if (shrinkTasks(tasks, keep)) {
+    if (shrinkTasks(tasks, keep, defer)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
@@ -1279,7 +1290,7 @@ async function launchWithinMemory(
     // One worker is the floor: a probe could not lower it, and its browser would sit beside worker 0's.
     const drawn = keep > MIN_WORKERS && keep < requested ? await drawnRssMb() : undefined;
     keep = workersWithinMemory(keep, drawn);
-    if (shrinkTasks(tasks, keep)) {
+    if (shrinkTasks(tasks, keep, defer)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
@@ -1514,7 +1525,7 @@ export async function executeParallelCapture(
       preparation,
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
-      () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      () => tasks.length === 1 || shrinkTasks(tasks, 1, hooks?.deferTasks),
       hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
@@ -1544,6 +1555,7 @@ export async function executeParallelCapture(
         probeLimitMs,
       ),
     parallelKnownBrowserRssMb(hooks, config),
+    hooks?.deferTasks,
   );
 
   flagSilentWorkerExits(results);

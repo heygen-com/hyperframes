@@ -1183,23 +1183,11 @@ function framesFirst(ranges: FrameRange[], frames: FrameRange, rangeStart: numbe
   return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
 }
 
-// A stopped pool can leave one long gap. Share idle workers across gaps without adding another batch.
+// Only split a single gap. Separate gaps need independent tasks so a smaller pool can defer them intact.
 function shareRetryRanges(ranges: FrameRange[], workers: number): FrameRange[] {
-  if (ranges.length >= workers) return ranges;
-  let remaining = countFrameRanges(ranges);
-  let slots = Math.min(remaining, workers);
-  return ranges.flatMap(({ startFrame, endFrame }, index) => {
-    const length = endFrame - startFrame;
-    const available = slots - (ranges.length - index - 1);
-    const parts = Math.min(available, Math.max(1, Math.round((length * slots) / remaining)));
-    remaining -= length;
-    slots -= parts;
-    const boundary = (part: number) => startFrame + Math.floor((length * part) / parts);
-    return Array.from({ length: parts }, (_, i) => ({
-      startFrame: boundary(i),
-      endFrame: boundary(i + 1),
-    }));
-  });
+  const [gap] = ranges;
+  if (!gap || ranges.length !== 1 || workers === 1) return ranges;
+  return distributeFrames(gap.endFrame - gap.startFrame, workers, "", gap.startFrame);
 }
 
 /** Batches of at most `maxWorkers` tasks that capture `ranges`; the frames of `startWith` come first. */
@@ -1629,7 +1617,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     let poolTasks: WorkerTask[] = [];
     let drewBeforeFailure = false;
     try {
-      for (const tasks of batches) {
+      for (const [batchIndex, tasks] of batches.entries()) {
         poolTasks = tasks;
         attemptSignal = options.openAttempt?.(options.abortSignal) ?? options.abortSignal;
         const capturedBeforeBatch = countCapturedFrames(
@@ -1681,6 +1669,10 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
               knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              deferTasks: (deferred) => {
+                const next = deferred.map((task, workerId) => ({ ...task, workerId }));
+                batches.splice(batchIndex + 1, 0, next);
+              },
               knownSoftwareGpuVerified:
                 attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },

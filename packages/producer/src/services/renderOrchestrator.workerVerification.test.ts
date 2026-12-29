@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_CONFIG, type CaptureOptions } from "@hyperframes/engine";
 import { expect, it, vi } from "vitest";
-import { captureFrame } from "../../../engine/src/services/frameCapture.js";
+import {
+  captureFrame,
+  initializeSession,
+  closeCaptureSession,
+} from "../../../engine/src/services/frameCapture.js";
 import { psnrDb } from "../../../engine/src/utils/psnr.js";
 import { measureCaptureFrameBytes } from "./render/stages/captureStage.js";
 import { executeDiskCaptureWithAdaptiveRetry } from "./renderOrchestrator.js";
@@ -22,7 +26,7 @@ vi.mock("../../../engine/src/services/frameCapture.js", async (original) => ({
     browserConsoleBuffer: [],
   }),
   initializeSession: vi.fn(),
-  closeCaptureSession: async () => {},
+  closeCaptureSession: vi.fn(async () => {}),
   captureFrame: vi.fn(),
   getCapturePerfSummary: () => undefined,
 }));
@@ -254,3 +258,59 @@ it.each(["memory", "timeout", "browser"])(
     }
   },
 );
+
+it.each([2, 1])("limits retries for two separated gaps to a pool of %i", async (fit) => {
+  const workDir = mkdtempSync(join(tmpdir(), "hf-gap-retry-"));
+  const framesDir = join(workDir, "frames");
+  const retries = new Map<string, number[]>();
+  let batch = 0;
+  let finished = 0;
+  let release!: () => void;
+  const verified = new Promise<void>((resolve) => (release = resolve));
+  vi.mocked(psnrDb).mockResolvedValue(Infinity);
+  vi.mocked(initializeSession).mockImplementation(async (session) => {
+    if (batch > 1)
+      Object.assign(session, {
+        chromeMemory: { sampleOnce: async () => {}, stats: () => ({ rssLastMb: 12_000 / fit }) },
+      });
+  });
+  vi.mocked(closeCaptureSession).mockImplementation(async () => {
+    if (batch === 1 && ++finished === 6) release();
+  });
+  vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
+    if (batch === 1 && (frameIndex === 25 || frameIndex === 65)) {
+      await verified;
+      throw new Error("Runtime.callFunctionOn timed out");
+    }
+    if (batch > 1) {
+      const frames = retries.get(session.outputDir) ?? [];
+      frames.push(frameIndex);
+      retries.set(session.outputDir, frames);
+    }
+    const path = join(session.outputDir, `frame_${String(frameIndex).padStart(6, "0")}.jpg`);
+    session.deVerifyFrames?.set(frameIndex, Buffer.from("truth"));
+    writeFileSync(path, `batch-${batch}-frame-${frameIndex}`);
+    return { frameIndex, path, time, captureTimeMs: 1 };
+  });
+  try {
+    const attempts = await capturePool(
+      workDir,
+      framesDir,
+      () => {
+        batch++;
+        return new AbortController().signal;
+      },
+      80,
+      8,
+    );
+    expect(attempts.map((a) => a.frameCount)).toEqual([80, 20]);
+    expect(attempts.map((a) => a.workers)).toEqual([8, fit]);
+    expect([...retries.values()]).toEqual(
+      [20, 60].map((start) => Array.from({ length: 10 }, (_, i) => start + i)),
+    );
+  } finally {
+    vi.mocked(initializeSession).mockReset();
+    vi.mocked(closeCaptureSession).mockResolvedValue(undefined);
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
