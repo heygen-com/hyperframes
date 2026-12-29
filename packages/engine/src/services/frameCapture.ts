@@ -52,6 +52,7 @@ import {
   sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
+import { countByKind, unanswered } from "./openRequests.js";
 import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { installFineDashGuard } from "./fineDashes.js";
@@ -3383,17 +3384,6 @@ const LOAD_BLOCKING_KINDS: Record<string, string> = {
   font: "font",
   document: "embedded page",
 };
-
-const unanswered = (request: HTTPRequest) => request.response() === null;
-
-function countByKind(requests: readonly HTTPRequest[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const request of requests) {
-    const kind = request.resourceType();
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  }
-  return counts;
-}
 
 /** A media request can stay open once its element has enough data, so an answered one is not late. */
 const isLate = (request: HTTPRequest) => unanswered(request) || request.resourceType() !== "media";

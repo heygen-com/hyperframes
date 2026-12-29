@@ -167,6 +167,9 @@ function cutAtWhitespace(value: string): string {
   return `${value.slice(0, end + 1)}…`;
 }
 
+export const withoutStalledPageCounts = (message: string): string =>
+  message.replace(/ ?Page at the stall: .*/g, "");
+
 export function redactTelemetryString(
   value: string,
   maxLength = MAX_TELEMETRY_STRING_LENGTH,

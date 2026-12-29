@@ -140,6 +140,7 @@ import {
 import {
   forceDispatchSeekEvent,
   dropPendingSeeks,
+  pendingSeekHolds,
   registerSeekCompletion,
   waitForSeekCompletion,
 } from "./adapters/seek-dispatch";
@@ -6359,10 +6360,12 @@ export function initSandboxRuntimeModular(): void {
     });
   }
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
+  window.__hfPendingSeekHolds = pendingSeekHolds;
   runtimeCleanupCallbacks.push(() => {
     deferredGpuSeekTime = null;
     if (window.__hfWaitForSeekCompletion === waitForFinalFrame) {
       delete window.__hfWaitForSeekCompletion;
+      delete window.__hfPendingSeekHolds;
     }
   });
   installRuntimeErrorDiagnostics();
