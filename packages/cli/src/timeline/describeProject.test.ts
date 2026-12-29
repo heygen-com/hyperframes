@@ -184,6 +184,17 @@ describe("describeProject", () => {
     expect(text).toContain("out-of-sync=+12f");
   });
 
+  it("reports the remaining drift after a partial slip at a flat 2x speed", async () => {
+    const speed = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":2}]}]}'`;
+    const { rows, text } = await rowsOf(`<html><body>
+<div data-composition-id="main" data-duration="10" data-fps="30">
+  <video id="v" src="t.mp4" muted data-sync-origin="lk" data-start="0" data-duration="4" data-track-index="0" ${speed}></video>
+  <audio id="a" src="t.mp4" data-sync-origin="lk" data-start="1" data-duration="4" data-track-index="1" data-media-start="1" ${speed}></audio>
+</div></body></html>`);
+    expect(rows.find((row) => row.id === "a")?.syncOffsetFrames).toBe(15);
+    expect(text).toContain("out-of-sync=+15f");
+  });
+
   it("reports unreadable automation instead of showing no lanes", async () => {
     const bad = (await describeProject(project())).tracks
       .flatMap((t) => t.rows)

@@ -1,3 +1,4 @@
+import { FxSelectionContext } from "./propertyPanelFxControls";
 import type { WriteCarve } from "./carveEdit";
 /**
  * The audio FX panel's bridge to the element/attribute world.
@@ -310,7 +311,7 @@ export function AudioFxGroup({
       setAnalysing,
     );
 
-  return (
+  const rack = (
     <FxSection
       // A lane's reveal request, but only when it names THIS element: the rack
       // shows one element, and a request aimed at another must not reopen
@@ -390,4 +391,5 @@ export function AudioFxGroup({
       analysing={analysing}
     />
   );
+  return <FxSelectionContext.Provider value={element}>{rack}</FxSelectionContext.Provider>;
 }

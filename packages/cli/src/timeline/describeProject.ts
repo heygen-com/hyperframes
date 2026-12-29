@@ -10,7 +10,7 @@ import { HF_AUDIO_FX_ATTR, parseAudioFxChain } from "@hyperframes/core/audio-fx"
 import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { byStart, type ClipFact, type ClipLane } from "@hyperframes/core/clip-facts";
 import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
-import { findSyncPartner, readLinkTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
+import { findSyncPartner, readSyncTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
 import {
   namesAnotherNetworkRoot,
   resolveAuthoredAssetFile,
@@ -349,7 +349,7 @@ function describeRowFields(scope: DocScope, node: DomNode, timing: RowTiming): C
 
 function syncOffsetOf(el: Element, fps: number): number | null {
   const partner = findSyncPartner(el);
-  return partner ? syncOffsetFrames(readLinkTiming(el), readLinkTiming(partner), fps) : null;
+  return partner ? syncOffsetFrames(readSyncTiming(el), readSyncTiming(partner), fps) : null;
 }
 
 async function describeRow(scope: DocScope, node: DomNode, depth: number): Promise<ClipDraft> {
