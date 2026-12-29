@@ -3011,6 +3011,7 @@ export function initSandboxRuntimeModular(): void {
     mediaEl.removeEventListener("error", onMediaErrorForProxy);
     metadataBoundMedia.delete(mediaEl);
     if (isVideoElement(mediaEl)) pictures.get(mediaEl)?.stop();
+    if (endPrefetch(mediaEl)) queueMicrotask(fillPrefetchSlots);
   };
   const unbindMediaMetadataListeners = () => {
     for (const mediaEl of metadataBoundMedia) unbindMedia(mediaEl);
@@ -3732,7 +3733,21 @@ export function initSandboxRuntimeModular(): void {
     wallClearTimeout(pictureTimer);
     for (const { stop } of pictures.values()) stop();
   });
-  const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
+  const PREFETCH_SETTLED_EVENTS = isWebKit()
+    ? ["canplay", "suspend", "error", "progress", "stalled"]
+    : ["canplay", "suspend", "error"];
+  const safariStillDownloads = (el: HTMLMediaElement) => isWebKit() && el.networkState === 2;
+  const hasItsOwnSeconds = (el: HTMLMediaElement) => {
+    const clip = buildRuntimeMediaCache([el]).mediaClips[0];
+    if (!clip || clip.loop) return false;
+    const from = mediaSourceTimeAt(clip, clip.start);
+    const to = mediaSourceTimeAt(clip, clip.end);
+    for (let i = 0; i < el.buffered.length; i++)
+      if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= to - 0.1) return to > from;
+    return false;
+  };
+  const isPrefetched = (el: HTMLMediaElement) =>
+    browserReadyState(el) >= 3 && (!safariStillDownloads(el) || hasItsOwnSeconds(el));
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
     return prefetching.delete(el);
@@ -3740,7 +3755,10 @@ export function initSandboxRuntimeModular(): void {
   const onPrefetchSettled = (event: Event) => {
     const el = event.currentTarget as HTMLMediaElement;
     // A load() queues a suspend of the stopped fetch before the new one starts; only a playable clip is done.
-    if (event.type !== "error" && browserReadyState(el) < 3) return;
+    const settled =
+      event.type === "error" ||
+      (event.type === "stalled" ? browserReadyState(el) >= 3 : isPrefetched(el));
+    if (!settled) return;
     endPrefetch(el);
     fillPrefetchSlots();
   };
@@ -3781,11 +3799,17 @@ export function initSandboxRuntimeModular(): void {
     const armer = armedBy.get(el);
     return armer !== undefined && armedFrom.has(armer);
   };
+  const loadsWithoutAPlace = new WeakSet<HTMLMediaElement>();
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
     takeTheLine(el);
     prepareInWindow(el);
-    if (prefetching.has(el) || browserReadyState(el) >= 3) return;
+    const mayBeFarOffAndHoldAPlaceForLong = isWebKit() && isArmed(el);
+    if (mayBeFarOffAndHoldAPlaceForLong) loadsWithoutAPlace.add(el);
+    else takePlace(el);
+  };
+  const takePlace = (el: HTMLMediaElement) => {
+    if (prefetching.has(el) || isPrefetched(el)) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
@@ -3808,6 +3832,10 @@ export function initSandboxRuntimeModular(): void {
         next = clip;
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
+    if (isWebKit() && endPrefetch(next.el)) {
+      loadsWithoutAPlace.add(next.el);
+      fillSlotsAfterThisPass();
+    }
     if (mediaNearPlayhead.get(next.el) !== true) {
       if (picturesGoFirst()) {
         addWaitingForSlot(next.el);
@@ -3924,6 +3952,8 @@ export function initSandboxRuntimeModular(): void {
     const slotIsFree = (visible || !near) && endPrefetch(el);
     const lineIsFree = !near && giveUpTheLine(el);
     if (slotIsFree || lineIsFree) queueMicrotask(fillPrefetchSlots);
+    if (!armed && loadsWithoutAPlace.delete(el) && near && !visible && !failedToLoad(el))
+      takePlace(el);
     const approaching = near && !visible && preloadStart(el) > clock.now();
     const wasApproaching = approachingMedia.has(el);
     if (approaching) approachingMedia.add(el);
