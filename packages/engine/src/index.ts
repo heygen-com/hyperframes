@@ -484,6 +484,7 @@ export {
   isMediaInputRejected,
   isStructurallyIncompletePngError,
   runFfprobe,
+  runFfprobeOnOwnFile,
   analyzeKeyframeIntervals,
   type VideoMetadata,
   type AudioMetadata,

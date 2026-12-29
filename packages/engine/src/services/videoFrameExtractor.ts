@@ -3134,7 +3134,7 @@ export async function extractAllVideoFrames(
     const firstTailFrame = expectedFrames - tailFrames;
     const storedFinalFrame = work.metadata.isVFR
       ? undefined
-      : await readStoredFinalFrame(work.videoPath, work.metadata);
+      : await readStoredFinalFrame(work.videoPath, work.metadata, signal);
     const storedTailFrames =
       storedFinalFrame === undefined
         ? null

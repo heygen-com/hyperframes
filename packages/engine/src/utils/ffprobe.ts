@@ -50,6 +50,7 @@ import {
 } from "./ffprobeInterruption.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
+import { leaveOnAbort } from "./abortable.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
@@ -133,17 +134,42 @@ export function runFfprobe(
     argsWithoutInput,
     stdoutOptions ?? null,
   ]);
-  return shareProbe(
+  return shareStart(
     key,
-    (probeSignal) =>
-      retrySpawnWhileLocked(getFfprobeBinary(), () =>
-        runFfprobeWhileDropped(filePath, argsWithoutInput, probeSignal, stdoutOptions),
-      ).catch((error: unknown) => {
-        throw asInterruption(error);
-      }),
+    (probeSignal) => runFfprobeWhileDropped(filePath, argsWithoutInput, probeSignal, stdoutOptions),
     signal,
   );
 }
+
+/**
+ * For a file the render wrote: `args` run as given, without the limits `runFfprobe` puts on
+ * composition media, and end in `--` and the file. Slots, sharing and cancellation are the same.
+ */
+export async function runFfprobeOnOwnFile(args: string[], signal?: AbortSignal): Promise<string> {
+  const filePath = args.at(-1);
+  if (filePath === undefined || args.at(-2) !== "--") {
+    throw new Error('[FFmpeg] ffprobe args must end in "--" and the input.');
+  }
+  refuseStdin(filePath);
+  const key = JSON.stringify(["as given", mediaFileIdentity(filePath), args]);
+  return shareStart(key, (probeSignal) => spawnInSlot(args, filePath, probeSignal), signal);
+}
+
+const shareStart = (
+  key: string,
+  start: (signal: AbortSignal) => Promise<string>,
+  signal?: AbortSignal,
+): Promise<string> =>
+  shareProbe(
+    key,
+    (probeSignal) =>
+      retrySpawnWhileLocked(getFfprobeBinary(), () => start(probeSignal), probeSignal).catch(
+        (error: unknown) => {
+          throw asInterruption(error);
+        },
+      ),
+    signal,
+  );
 
 async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>): Promise<string> {
   const [source, , signal] = args;
@@ -167,12 +193,7 @@ async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>
   throw outcome;
 }
 
-async function runFfprobeOnce(
-  filePath: string,
-  argsWithoutInput: string[],
-  signal: AbortSignal,
-  stdoutOptions?: { retainTail?: boolean; maxChars?: number },
-): Promise<string> {
+function refuseStdin(filePath: string): void {
   // `--` stops option parsing so a path like "-intro.mp4" is a filename, but
   // it does NOT cover a path of exactly "-": ffprobe rewrites that to `fd:`
   // AFTER option parsing and then reads stdin. Since stdin here is a pipe the
@@ -182,15 +203,21 @@ async function runFfprobeOnce(
   if (filePath === "-") {
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
+}
 
+async function runFfprobeOnce(
+  filePath: string,
+  argsWithoutInput: string[],
+  signal: AbortSignal,
+  stdoutOptions?: { retainTail?: boolean; maxChars?: number },
+): Promise<string> {
+  refuseStdin(filePath);
   signal.throwIfAborted();
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
-  // TODO(#10252): the playlist walk and proxy start take no signal, so an abort only drops their result.
-  if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
+  if (!/^https?:\/\//i.test(filePath) && (await leavesItsFolder(filePath, signal)))
     throw new PlaylistLeavesFolderError();
   signal.throwIfAborted();
 
-  const command = getFfprobeBinary();
   const ifMatch = ifMatchArgs(filePath);
   const args = [
     "-v",
@@ -201,15 +228,29 @@ async function runFfprobeOnce(
     "--",
     filePath,
   ];
+  return spawnInSlot(args, filePath, signal, stdoutOptions);
+}
+
+const leavesItsFolder = (filePath: string, signal: AbortSignal): Promise<boolean> => {
+  const path = localPathOf(filePath);
+  return playlistLeavesItsFolder(path, path, signal);
+};
+
+async function spawnInSlot(
+  args: string[],
+  filePath: string,
+  signal: AbortSignal,
+  stdoutOptions?: { retainTail?: boolean; maxChars?: number },
+): Promise<string> {
   // With a restricted page network, a URL input not declared by the render reaches only public hosts.
-  const proxying = withPublicOnlyProxy(args, [args.length - 1]);
+  const proxying = withPublicOnlyProxy(args, [args.length - 1], signal);
   const routed = proxying && (await proxying);
   try {
     signal.throwIfAborted();
     const releaseSlot = await ffprobeSlots.acquire(signal);
     try {
       return await spawnFfprobe(
-        command,
+        getFfprobeBinary(),
         routed?.args ?? args,
         routed?.env,
         filePath,
@@ -699,7 +740,7 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
 export function readProbeJson(filePath: string, signal?: AbortSignal): Promise<string> {
   const pending = readStoredFacts(filePath);
   if (!pending) return runFfprobe(filePath, [...PROBE_JSON_ARGS, "-show_error"], signal);
-  return pending.then((stored) =>
+  return leaveOnAbort(pending, signal).then((stored) =>
     stored ? JSON.stringify(stored.ffprobe) : runFfprobe(filePath, PROBE_JSON_ARGS, signal),
   );
 }
@@ -1502,12 +1543,15 @@ function resolveStreamWindow(
 export function readStoredFinalFrame(
   filePath: string,
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
+  signal?: AbortSignal,
 ): Promise<{ seconds: number; lastPacketSeconds?: number } | undefined> | undefined {
   const { videoStreamStartSeconds, videoStreamDurationSeconds } = resolveStreamWindow(
     filePath,
     metadata,
   );
-  return readStoredFacts(filePath)?.then(async (facts) => {
+  const pending = readStoredFacts(filePath);
+  if (!pending) return undefined;
+  return leaveOnAbort(pending, signal).then(async (facts) => {
     const stored = facts?.finalFrame;
     // Another major version may place the final frame or stream start differently: probe instead.
     const storedMajor = facts?.ffprobeRelease?.split(".", 1)[0];
@@ -1669,7 +1713,7 @@ export async function extractFinalVideoFrameTimestamp(
   if (cached) return cached;
 
   const probePromise = (async () => {
-    const pendingStored = readStoredFinalFrame(filePath, metadata);
+    const pendingStored = readStoredFinalFrame(filePath, metadata, signal);
     const stored = pendingStored && (await pendingStored);
     if (stored) return stored.seconds;
     if (!(videoDurationSeconds > 0) || !Number.isFinite(videoDurationSeconds)) {

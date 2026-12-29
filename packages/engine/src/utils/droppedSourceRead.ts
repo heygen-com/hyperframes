@@ -1,3 +1,5 @@
+import { waitUnlessAborted } from "./abortable.js";
+
 const LIMIT_MS = 15_000;
 const FIRST_WAIT_MS = 500;
 const LONGEST_WAIT_MS = 4_000;
@@ -107,17 +109,6 @@ export class DroppedReadWatcher {
     return this.timedOut ? ranMs : 0;
   }
 }
-
-const waitUnlessAborted = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done, { once: true });
-  });
 
 /** Runs `read` again, after growing waits, while it reports a dropped read (by how long it stalled) and the budget lasts. */
 export async function retryDroppedReads<T>(

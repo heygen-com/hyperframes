@@ -90,9 +90,9 @@ const INPUT_SITES: Record<string, Site[]> = {
 /** `runFfprobe` adds the shared arguments itself; these are the files that start ffprobe some other way. */
 const FILES_THAT_START_FFPROBE_THEMSELVES: Record<string, string> = {
   "engine/src/utils/ffmpegBinaries.ts": "resolves the binary",
-  "engine/src/utils/ffprobe.ts": "runFfprobe, which adds the shared arguments, and a version read",
+  "engine/src/utils/ffprobe.ts":
+    "runFfprobe, which adds the shared arguments, runFfprobeOnOwnFile, and a version read",
   "engine/src/utils/urlInput.ts": "builds the shared arguments",
-  "producer/src/services/render/audioPadTrim.ts": "runFfprobeJson, for files the render wrote",
   "producer/src/utils/audioRegression.ts": "a rendered file under comparison",
 };
 
@@ -214,5 +214,8 @@ describe("where ffmpeg and ffprobe are given an input", () => {
       Object.keys(FILES_THAT_START_FFPROBE_THEMSELVES),
     );
     expect(countsIn(/(?<!function )runFfprobeJson[<(]/g)).toEqual(listed(FFPROBE_JSON_CALLS));
+    expect(countsIn(/(?<!function )runFfprobeOnOwnFile\(/g)).toEqual({
+      "producer/src/services/render/audioPadTrim.ts": 1,
+    });
   });
 });
