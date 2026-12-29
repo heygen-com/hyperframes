@@ -11,6 +11,23 @@ describe("mediaUsedWindows", () => {
     expect(mediaUsedWindows(html).get("/assets/a.mov")).toEqual({ fromSeconds: 10, toSeconds: 15 });
   });
 
+  it.each([
+    ["20", "90", 20],
+    ["0", "90", 0],
+    ["-1", "90", 90],
+    ["", "90", 90],
+    ["invalid", "90", 90],
+    ["invalid", "-1", 0],
+  ] as const)("resolves playback start %j and media start %j to %i", (playback, media, from) => {
+    const html = page(
+      `<video src="a.mov" data-duration="5" data-playback-start="${playback}" data-media-start="${media}"></video>`,
+    );
+    expect(mediaUsedWindows(html).get("/a.mov")).toEqual({
+      fromSeconds: from,
+      toSeconds: from + 5,
+    });
+  });
+
   it("spans every clip of one file, whatever the src spelling", () => {
     const html = page(
       '<video src="./a.mov?x=1" data-duration="4" data-media-start="30"></video><video src="/a.mov" data-duration="9" data-media-start="12"></video>',
