@@ -16,6 +16,7 @@ import {
   resolveAuthoredAssetFile,
 } from "@hyperframes/parsers/asset-resolution";
 import { readCompositionFps } from "../utils/compositionFps.js";
+import { childMediaSrc, mediaSrc } from "../utils/mediaElementSrc.js";
 import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import {
   readMediaOffsetSeconds,
@@ -186,10 +187,15 @@ export function createProbeGate(max: number) {
 
 type ProbeResult = { ok: true; seconds: number } | { ok: false; reason: string };
 
+function rowSrc(el: Element): string | null {
+  if (!/^(audio|video)$/i.test(el.tagName)) return el.getAttribute("src");
+  return mediaSrc(el) || childMediaSrc(el);
+}
+
 /** ffprobe length of a media source. `extractMediaMetadata` and `extractAudioMetadata` already
  * memoize per resolved file path for the process lifetime. */
 async function probeSource(scope: DocScope, el: Element, tag: MediaTag): Promise<ProbeResult> {
-  const src = el.getAttribute("src");
+  const src = rowSrc(el);
   if (!src) return { ok: false, reason: "no src attribute" };
   if (/^https?:\/\//i.test(src)) return { ok: false, reason: "remote source not probed" };
   const found = resolveAuthoredAssetFile(scope.projectDir, scope.file, src);
@@ -324,7 +330,7 @@ function describeRowFields(scope: DocScope, node: DomNode, timing: RowTiming): C
     absEnd: roundMs(timing.absStart + timing.duration.duration),
     file: scope.file,
     trackIndex: parseNumeric(el.getAttribute("data-track-index")) ?? 0,
-    src: el.getAttribute("src") ?? host,
+    src: rowSrc(el) ?? host,
     sourceFile: host,
     volume: parseNumeric(el.getAttribute("data-volume")),
     ...readLanes(el),

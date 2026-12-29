@@ -20,6 +20,7 @@ import type { AudioSignal } from "@hyperframes/core/audio-analysis";
 import { decodeAudio } from "../audio/analysis/decode.js";
 import { c } from "../ui/colors.js";
 import { pathArg } from "../utils/shellArg.js";
+import { childMediaSrc, mediaSrc } from "../utils/mediaElementSrc.js";
 
 export const examples: Example[] = [
   ["Generate the beat file for the current project", "hyperframes beats"],
@@ -32,22 +33,12 @@ function fail(message: string): never {
   failCommand();
 }
 
-function mediaSrc(element: Element): string | null {
-  return (
-    Array.from(element.attributes).find((attribute) => attribute.name.toLowerCase() === "src")
-      ?.value ?? null
-  );
-}
-
 function findMusicSrc(html: string): string | null {
   const document = parseHTMLContent(html);
   walkCompositionDescendants(document, (element) => {
     const tag = element.tagName.toLowerCase();
     if ((tag !== "audio" && tag !== "video") || mediaSrc(element)) return;
-    const sources = Array.from(element.querySelectorAll("source"))
-      .map(mediaSrc)
-      .filter((src): src is string => Boolean(src));
-    const src = sources.find((value) => !/^https?:\/\//i.test(value)) ?? sources[0];
+    const src = childMediaSrc(element);
     if (src) element.setAttribute("src", src);
   });
   return findMusicAudioSrc(document.toString());

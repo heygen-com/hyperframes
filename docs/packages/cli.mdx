@@ -2227,6 +2227,10 @@ result's `layer` reports the moments; it does not change `pass`.
 
 Print the project's tracks and clips, or edit one clip.
 
+For audio and video, `timeline` uses the element's `src` first. If it has none,
+the command reads its `<source>` children, preferring a local file over an HTTP URL.
+It uses that file to measure clips without an authored duration.
+
 ```bash
 npx hyperframes timeline [dir]
 npx hyperframes timeline --json

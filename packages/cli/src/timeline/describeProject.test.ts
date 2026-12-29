@@ -371,6 +371,22 @@ describe("describeProject", () => {
     expect(rows.find((r) => r.id === "bed")).toMatchObject({ durationSource: "media" });
   });
 
+  it("reports and probes the same media source the renderer selects", async () => {
+    const { rows } = await rowsOf(
+      `<div data-composition-id="m">
+        <audio id="voice" data-start="2"><source src="https://example.org/other.mp3"><source src="sting.mp3"></audio>
+        <video id="take" data-start="0" data-media-start="1"><source src="take%201.mp4"></video>
+        <video id="direct" data-start="4" src="parent.mp4" data-duration="1"><source src="other.mp4"></video>
+      </div>`,
+      true,
+      (root) => writeFileSync(join(root, "take 1.mp4"), ""),
+      async (file) => (basename(file) === "sting.mp3" ? 3 : 4),
+    );
+    expect(rows.find((row) => row.id === "voice")).toMatchObject({ src: "sting.mp3", end: 5 });
+    expect(rows.find((row) => row.id === "take")).toMatchObject({ src: "take%201.mp4", end: 3 });
+    expect(rows.find((row) => row.id === "direct")).toMatchObject({ src: "parent.mp4" });
+  });
+
   it("takes a media leaf's duration from the probe when none is authored", async () => {
     const probed: string[] = [];
     const {
