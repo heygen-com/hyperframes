@@ -771,20 +771,27 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual([]);
     });
 
-    it("refuses an older sign-in after the same account signs in again with identical tokens", async () => {
-      const tokens = { access_token: "same", refresh_token: "again" };
-      await persistVerifiedOAuthSession(tokens, BOB);
-      const answer = signInAs(BOB);
-      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
-        if (String(url).endsWith("/v3/users/me")) await persistVerifiedOAuthSession(tokens, BOB);
-        return answer(url, init);
-      }) as typeof fetch;
-      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
-        code: "LOGIN_CHANGED",
-      });
-      expect((await readStore()).credentials.oauth?.access_token).toBe("same");
-      expect(revoked).toEqual(["new_at", "new_rt"]);
-    });
+    it.each([
+      { access_token: "won", refresh_token: "again", revoke: ["new_at", "new_rt"] },
+      { access_token: "won", refresh_token: "new_rt", revoke: ["new_at"] },
+      { access_token: "new_at", refresh_token: "new_rt", revoke: [] },
+    ])(
+      "protects the newer login when the same account signs in twice ($access_token, $refresh_token)",
+      async ({ access_token, refresh_token, revoke }) => {
+        const tokens = { access_token, refresh_token };
+        await persistVerifiedOAuthSession(tokens, BOB);
+        const answer = signInAs(BOB);
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (String(url).endsWith("/v3/users/me")) await persistVerifiedOAuthSession(tokens, BOB);
+          return answer(url, init);
+        }) as typeof fetch;
+        await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
+          code: "LOGIN_CHANGED",
+        });
+        expect((await readStore()).credentials.oauth?.access_token).toBe(access_token);
+        expect(revoked).toEqual(revoke);
+      },
+    );
 
     it.each(["logout", "switch"])(
       "stops billing sign-in after %s during the initial account lookup",

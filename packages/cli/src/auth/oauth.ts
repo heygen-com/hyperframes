@@ -573,6 +573,10 @@ export interface RevokeOptions extends RefreshOptions {
   timeoutMs?: number;
 }
 
+function grantIncludes(grant: OAuthTokens | undefined, token: string): boolean {
+  return grant?.access_token === token || grant?.refresh_token === token;
+}
+
 /**
  * RFC 7009 revoke. Best-effort: never throws. A hung IdP or unset
  * client_id MUST NOT block local logout — both are caught here so the
@@ -582,10 +586,10 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
   let clientId: string;
   try {
     clientId = resolveClientId();
+    // A discarded grant can share a token with the login that won the race.
+    if (opts.grant && grantIncludes((await readBeforeSignIn()).oauth, token)) return;
     const oauth = opts.grant ?? (await readStore()).credentials.oauth;
-    if (oauth && (oauth.access_token === token || oauth.refresh_token === token)) {
-      assertOAuthIdentity(oauth);
-    }
+    if (oauth && grantIncludes(oauth, token)) assertOAuthIdentity(oauth);
   } catch {
     // OAuth not configured — nothing to revoke server-side.
     return;
