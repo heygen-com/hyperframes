@@ -333,15 +333,15 @@ function fractionalSeconds(digits: string): number {
   return Number("0." + digits);
 }
 
-/** Parse SRT timestamp: 00:01:23,456 → seconds */
+/** Parse SRT timestamp: 00:01:23,456 or 00:01:23 → seconds */
 function parseSrtTimestamp(ts: string): number {
-  const m = ts.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  const m = ts.match(/(\d+):(\d+):(\d+)(?:[,.](\d+))?/);
   if (!m) return 0;
   return (
     parseInt(m[1]!, 10) * 3600 +
     parseInt(m[2]!, 10) * 60 +
     parseInt(m[3]!, 10) +
-    fractionalSeconds(m[4]!)
+    fractionalSeconds(m[4] ?? "0")
   );
 }
 
