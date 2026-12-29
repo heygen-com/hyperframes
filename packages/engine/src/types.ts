@@ -109,6 +109,11 @@ export interface CaptureOptions {
   injectsVideoFrames?: boolean;
   largeRasterTiles?: boolean;
   /**
+   * Draw SVG dash patterns far finer than a pixel as solid lines, on frames whose dash count would
+   * stall the browser. Absent means off; see `services/fineDashes.ts`.
+   */
+  solidFineDashes?: boolean;
+  /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
    * not throw. The producer forwards these to capture observability so a
