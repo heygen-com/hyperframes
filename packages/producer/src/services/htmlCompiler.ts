@@ -146,6 +146,7 @@ import {
   FfprobeInterruptedError,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  StreamingPlaylistError,
   RENDER_FOLDERS,
   shownFile,
   shownText,
@@ -961,8 +962,9 @@ async function resolveMediaDuration(
     // audio sources resolve to zero duration and are excluded by the compiler.
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
+        const streaming = outcome.error instanceof StreamingPlaylistError;
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a text document, not a media ` +
+          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a ${streaming ? "streaming playlist" : "text document"}, not a media ` +
             "file, so the element is dropped from the render. Point it at a rendered media file.",
         );
       }
