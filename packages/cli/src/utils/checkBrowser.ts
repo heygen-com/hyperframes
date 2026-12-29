@@ -1848,7 +1848,7 @@ async function seekGridInPage<T>(
   const channel = grid.runsQueuedTasks ? new MessageChannel() : undefined;
   const queuedTasks = (ports: MessageChannel) =>
     new Promise<void>((done) => {
-      ports.port1.onmessage = () => setTimeout(done, 1);
+      ports.port1.onmessage = () => setTimeout(() => done(), 1);
       ports.port2.postMessage(null);
     });
   const samples: T[] = [];
