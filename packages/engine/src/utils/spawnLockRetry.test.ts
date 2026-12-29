@@ -100,4 +100,22 @@ describe("retrySpawnWhileLocked", () => {
     await expect(retrySpawnWhileLocked("ffmpeg", run)).rejects.toBe(error);
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it("ends the wait with the signal's reason and does not run again", async () => {
+    const run = vi.fn(async (): Promise<string> => {
+      throw spawnError("EBUSY");
+    });
+    const stop = new AbortController();
+    const reason = new Error("render stopped");
+
+    const result = retrySpawnWhileLocked("ffprobe", run, stop.signal);
+    const settled = expect(result).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(vi.getTimerCount()).toBe(1);
+    stop.abort(reason);
+
+    await settled;
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

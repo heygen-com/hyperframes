@@ -857,4 +857,63 @@ describe("runFfprobe concurrency cap", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  const ownFile = (path: string) => ["-v", "error", "-show_format", "--", path];
+
+  // fails without the fix: a probe of the render's own file started its child outside the slots.
+  it("counts probes of the render's own files against the same slots", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { FFPROBE_SLOTS, runFfprobe, runFfprobeOnOwnFile } = await importWithSpawn(spawn, 4);
+    expect(FFPROBE_SLOTS).toBe(2);
+    const media = [0, 1].map((i) => runFfprobe(`/tmp/media-${i}.mp4`, ["-show_format"]));
+    await nextSpawn(2);
+
+    const stop = new AbortController();
+    const reason = new Error("render stopped");
+    const stopped = runFfprobeOnOwnFile(ownFile("/tmp/stopped.mp4"), stop.signal);
+    const kept = runFfprobeOnOwnFile(ownFile("/tmp/kept.mp4"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(children).toHaveLength(2);
+
+    stop.abort(reason);
+    await expect(stopped).rejects.toBe(reason);
+    children[0]!.finish("{}");
+    await nextSpawn(3);
+    expect(children[2]!.args).toEqual(ownFile("/tmp/kept.mp4"));
+    children[1]!.finish("{}");
+    children[2]!.finish('{"format":{}}');
+    await expect(kept).resolves.toBe('{"format":{}}');
+    await Promise.all(media);
+    expect(children).toHaveLength(3);
+  });
+
+  it("keeps a shared probe of an own file alive until its last render stops", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { runFfprobeOnOwnFile } = await importWithSpawn(spawn);
+    const [first, last] = [new AbortController(), new AbortController()];
+    const args = ownFile("/tmp/shared.mp4");
+    const probes = [first, last].map(({ signal }) => runFfprobeOnOwnFile(args, signal));
+    const settled = Promise.allSettled(probes);
+    await nextSpawn(1);
+
+    first.abort(new Error("first stopped"));
+    await expect(probes[0]).rejects.toBe(first.signal.reason);
+    expect(children[0]!.killed).toBe(false);
+    last.abort(new Error("last stopped"));
+    await settled;
+    await expect(probes[1]).rejects.toBe(last.signal.reason);
+    expect(children[0]!.killed).toBe(true);
+    expect(children).toHaveLength(1);
+  });
+
+  it("refuses own-file arguments that would let the path be read as an option or as stdin", async () => {
+    const { spawn, children } = createHeldSpawn();
+    const { runFfprobeOnOwnFile } = await importWithSpawn(spawn);
+    await expect(runFfprobeOnOwnFile(["-show_format", "/tmp/a.mp4"])).rejects.toThrow(
+      /end in "--"/,
+    );
+    await expect(runFfprobeOnOwnFile(["--", "/tmp/a.mp4", "-y"])).rejects.toThrow(/end in "--"/);
+    await expect(runFfprobeOnOwnFile(ownFile("-"))).rejects.toThrow(/stdin/);
+    expect(children).toHaveLength(0);
+  });
 });

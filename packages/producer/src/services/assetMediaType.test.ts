@@ -151,6 +151,22 @@ describe("preflightCompositionAssetMediaTypes", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("ends with the stop reason, not a verdict on the files still waiting for a slot", async () => {
+    const pages = Array.from({ length: 12 }, (_, i) => `page-${i}.mp4`);
+    for (const page of pages) writeFileSync(join(projectDir, page), "<!doctype html>");
+    const videos = pages.flatMap((page) => composition({ videoSrc: page }).videos);
+    const stop = new AbortController();
+    const reason = new Error("render stopped");
+
+    const preflight = preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, signal: stop.signal },
+      composition: { ...composition({}), videos },
+    });
+    stop.abort(reason);
+
+    await expect(preflight).rejects.toBe(reason);
+  });
+
   it("accepts a mixed audio/video container for an audio element", async () => {
     await expect(run({ audioSrc: "extensionless-mixed" })).resolves.toBeUndefined();
   });

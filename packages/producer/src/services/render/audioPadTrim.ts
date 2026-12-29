@@ -19,8 +19,7 @@
  * can stretch the terminal packet in the final MP4.
  */
 
-import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
-import { spawn } from "node:child_process";
+import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { dirname, join } from "node:path";
 import {
   FfprobeInterruptedError,
@@ -28,16 +27,12 @@ import {
   describeFfmpegFailure,
   encodeAac,
   extractAudioMetadata,
-  getFfprobeBinary,
-  ManagedChildProcess,
   removeScratch,
   renameWithRetry,
-  retrySpawnWhileLocked,
   runFfmpeg,
-  trackChildProcess,
+  runFfprobeOnOwnFile,
   type AudioMetadata,
   type RunFfmpegResult,
-  withPublicOnlyProxy,
 } from "@hyperframes/engine";
 import { redactKnownPaths, redactTelemetryString } from "@hyperframes/core";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
@@ -728,68 +723,9 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
-// TODO(#10252): spawns outside the engine ffprobe slots and shared probes, so a stop cannot share them.
-export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
-  return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
-}
-
-async function runFfprobeJsonOnce<T>(args: string[], signal?: AbortSignal): Promise<T> {
-  // Callers bake the input path into `args` (terminated with "--"), so this
-  // helper cannot add the terminator itself — assert they did rather than
-  // let a dash-prefixed path silently reach ffprobe as an option.
-  if (!args.includes("--")) {
-    throw new Error('[audioPadTrim] ffprobe args must terminate options with "--".');
-  }
-  signal?.throwIfAborted();
-  // With a restricted page network, a URL input not declared by the render reaches only public hosts.
-  const proxying = withPublicOnlyProxy(args, [args.indexOf("--") + 1]);
-  const routed = proxying && (await proxying);
-  try {
-    signal?.throwIfAborted();
-    return await spawnFfprobeJson<T>(routed?.args ?? args, routed?.env, signal);
-  } finally {
-    await routed?.close();
-  }
-}
-
-async function spawnFfprobeJson<T>(
-  args: string[],
-  env: NodeJS.ProcessEnv | undefined,
-  signal?: AbortSignal,
-): Promise<T> {
-  const proc = spawn(getFfprobeBinary(), args, {
-    ...(env && { env }),
-    stdio: ["ignore", "pipe", "pipe"],
-    cwd: ffmpegCwd(),
-    windowsHide: true,
-  });
-  trackChildProcess(proc);
-  let stdout = "";
-  proc.stdout.on("data", (data: Buffer) => {
-    stdout += data.toString();
-  });
-  const managed = new ManagedChildProcess(proc, {
-    signal,
-    deadlineAtMs: Date.now() + 30_000,
-  });
-  const outcome = await managed.wait();
-  signal?.throwIfAborted();
-  if (outcome.reason === "spawn_error") {
-    if ((outcome.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-      throw new Error("[audioPadTrim] ffprobe not found. Please install FFmpeg.");
-    }
-    throw outcome.error ?? new Error(outcome.stderr);
-  }
-  if (outcome.reason !== "exit" || outcome.exitCode !== 0) {
-    // Redacted twice, deliberately. The shape-based scrub is a net with
-    // holes — it cannot know that `customer/acme-secret/video.mp4` is a path
-    // and `48000/1001` is not — but THIS caller knows the exact path it put
-    // in the argv, so it names it literally first. The message reaches logs,
-    // telemetry, and `PadTrimAudioResult.error`.
-    const probed = args[args.length - 1];
-    const scrubbed = redactKnownPaths(outcome.stderr, probed === undefined ? [] : [probed]);
-    throw new Error(`ffprobe ${outcome.reason}: ${redactTelemetryString(scrubbed, 2000)}`);
-  }
+/** For a file the render wrote: `args` run as given and end in "--" and the file. */
+export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+  const stdout = await runFfprobeOnOwnFile(args, signal);
   try {
     return JSON.parse(stdout) as T;
   } catch (err) {

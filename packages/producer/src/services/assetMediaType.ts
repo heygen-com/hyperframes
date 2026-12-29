@@ -179,12 +179,13 @@ export function dropMediaOutsideProject(input: {
 async function notMediaReferences(
   path: string,
   references: MediaReference[],
+  signal?: AbortSignal,
 ): Promise<MediaReference[]> {
   const videos = references.filter((ref) => ref.expected === "video");
-  if (videos.length > 0 && (await isNotMediaPayload(path))) return videos;
+  if (videos.length > 0 && (await isNotMediaPayload(path, signal))) return videos;
   const images = references.filter((ref) => ref.expected === "image");
   if (images.length > 0 && (await isNotImagePayload(path))) return images;
-  return (await playlistLeavesItsFolder(path)) ? references : [];
+  return (await playlistLeavesItsFolder(path, path, signal)) ? references : [];
 }
 
 function referencesCutShortPngFails(error: unknown, references: MediaReference[]) {
@@ -268,8 +269,11 @@ export async function preflightCompositionAssetMediaTypes(input: {
   await Promise.all(
     entries.map(([resolvedPath, pathReferences]) =>
       withMediaProbeSlot(async () => {
+        input.signal?.throwIfAborted();
         const url = input.urlByAbsentLocalPath?.get(resolvedPath);
-        const refused = url ? [] : await notMediaReferences(resolvedPath, pathReferences);
+        const refused = url
+          ? []
+          : await notMediaReferences(resolvedPath, pathReferences, input.signal);
         if (refused.length > 0) {
           notMediaFingerprints.push(...refused.map((ref) => fingerprintElementId(ref.id)));
           const path = projectPathOf(resolvedPath, [input.compiledDir, input.projectDir]);

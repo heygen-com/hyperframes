@@ -117,20 +117,30 @@ const PROXY_THAT_REACHES_NOTHING = ["-http_proxy", "http://127.0.0.1:9"];
 
 type Routed = { args: string[]; env: NodeJS.ProcessEnv; close(): Promise<void> };
 
-/** Undefined, with nothing awaited, unless an input at `inputAt` must be read through the public-only proxy. */
+/** Undefined, with nothing awaited, unless an input at `inputAt` must be read through the public-only proxy. An abort leaves no proxy open. */
 export function withPublicOnlyProxy(
   args: readonly string[],
   inputAt: readonly number[],
+  signal?: AbortSignal,
 ): Promise<Routed> | undefined {
   if (!resolveRestrictPageNetwork()) return undefined;
   const proxied = inputAt.filter((at) => restrictedRoute(args[at]!) === "proxy");
-  return proxied.length === 0 ? undefined : startProxyFor(args, proxied);
+  return proxied.length === 0 ? undefined : startProxyFor(args, proxied, signal);
 }
 
-async function startProxyFor(args: readonly string[], proxied: readonly number[]): Promise<Routed> {
+async function startProxyFor(
+  args: readonly string[],
+  proxied: readonly number[],
+  signal?: AbortSignal,
+): Promise<Routed> {
   const { logRefusal, startCaptureProxy } =
     await import("../services/publicNetwork/captureProxy.js");
+  signal?.throwIfAborted();
   const proxy = await startCaptureProxy(null, logRefusal);
+  if (signal?.aborted) {
+    await proxy.close();
+    throw signal.reason;
+  }
   const out = [...args];
   for (const at of [...proxied].sort((a, b) => b - a)) {
     const flagAt = out[at - 1] === "-i" || out[at - 1] === "--" ? at - 1 : at;

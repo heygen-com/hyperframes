@@ -1,3 +1,5 @@
+import { waitUnlessAborted } from "./abortable.js";
+
 // Windows throws EBUSY (POSIX: ETXTBSY) from spawn() itself while another process holds the
 // executable open, e.g. antivirus; nothing has started, so running the caller again is safe.
 const LOCKED_EXECUTABLE_CODES = new Set(["EBUSY", "ETXTBSY"]);
@@ -23,13 +25,18 @@ function isLockedExecutableSpawn(error: unknown): error is NodeJS.ErrnoException
   );
 }
 
-/** Runs `run`, again after a short wait each time it fails because `binary` was locked. */
-export async function retrySpawnWhileLocked<T>(binary: string, run: () => Promise<T>): Promise<T> {
+/** Runs `run`, again after a short wait each time it fails because `binary` was locked. An abort ends the wait. */
+export async function retrySpawnWhileLocked<T>(
+  binary: string,
+  run: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (error) {
       if (!isLockedExecutableSpawn(error)) throw error;
+      signal?.throwIfAborted();
       const delayMs = RETRY_DELAYS_MS[attempt];
       if (delayMs === undefined) {
         const exhausted = Object.assign(
@@ -46,7 +53,8 @@ export async function retrySpawnWhileLocked<T>(binary: string, run: () => Promis
       console.warn(
         `[FFmpeg] "${binary}" is locked (${error.code}); retrying in ${delayMs} ms (attempt ${attempt + 2}).`,
       );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await waitUnlessAborted(delayMs, signal);
+      signal?.throwIfAborted();
     }
   }
 }
