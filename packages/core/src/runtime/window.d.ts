@@ -77,11 +77,6 @@ declare global {
       owner?: string;
     };
     __HF_PARITY_MODE?: boolean;
-    /**
-     * Set by a BeginFrame capture page: sound is mixed outside it, and no seek event of an `<audio>` reaches its
-     * scripts. Chrome decodes a file's picture on every seek, even when an `<audio>` plays it.
-     */
-    __HF_AUDIO_SEEKS_UNSEEN?: boolean;
     /** Set by still-capture pages: seeks replay skipped frames at the composition fps, as a render does. */
     __HF_REPLAY_SKIPPED_FRAMES?: boolean;
 

@@ -313,6 +313,7 @@ import {
   resolveVideoCoverageThreshold,
   type VideoFrameCoverageReport,
 } from "./render/videoFrameCoverage.js";
+import { makeSoundCopies } from "./render/soundCopies.js";
 import { runCompileStage } from "./render/stages/compileStage.js";
 import { probeHoldFitsCapture, runProbeStage } from "./render/stages/probeStage.js";
 import { validateRenderDuration } from "./render/planValidation.js";
@@ -3936,6 +3937,16 @@ async function executeRenderPipeline(input: {
       executionSignal,
     );
     if (executionSignal.aborted) assertNotAborted();
+    const soundCopyStart = Date.now();
+    const soundCopies = await makeSoundCopies({
+      audios: input.audioOnly ? [] : composition.audios,
+      projectDir,
+      workDir,
+      signal: executionSignal,
+      log,
+    });
+    assertNotAborted();
+    if (soundCopies.size > 0) perfStages.soundCopyMs = Date.now() - soundCopyStart;
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3961,6 +3972,7 @@ async function executeRenderPipeline(input: {
           staticDedupMemo,
           recordReferenceBackground,
           onSetupPassed,
+          soundCopies,
           onProgress,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
@@ -4369,6 +4381,7 @@ async function executeRenderPipeline(input: {
           fileNamesInErrors: cfg.fileNamesInErrors,
           allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
           includeOutsideScripts: job.config.includeOutsideScripts,
+          soundCopies,
         });
         assertNotAborted();
         observability.stageEnd("file_server", fileServerStart);

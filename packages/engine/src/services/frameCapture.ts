@@ -1890,12 +1890,6 @@ async function constructCaptureSession(
     }
   });
   await installMediaPageHooks(page, options);
-  // A screenshot page's scripts can get an audio seek's events, so there the seeks stay.
-  if (captureMode === "beginframe") {
-    await page.evaluateOnNewDocument(() => {
-      (window as { __HF_AUDIO_SEEKS_UNSEEN?: boolean }).__HF_AUDIO_SEEKS_UNSEEN = true;
-    });
-  }
   await page.evaluateOnNewDocument(recordRefusedGpuContexts);
   // Fast capture: record accelerated canvases (webgl/webgl2/webgpu) and force
   // preserveDrawingBuffer before any page script can create a context — their

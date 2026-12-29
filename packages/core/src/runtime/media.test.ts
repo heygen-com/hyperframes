@@ -618,27 +618,6 @@ describe("syncRuntimeMedia", () => {
       expect(at(11.9)).toBeCloseTo(0.08, 5); // almost at the clip's end
     });
 
-    it.each([
-      ["a paused sound in a page whose audio seeks go unseen", "audio", true, true, []],
-      ["a sound that plays", "audio", false, true, [2.5]],
-      ["a video", "video", true, true, [2.5]],
-      ["a sound in any other page", "audio", true, false, [2.5]],
-    ] as const)("places %s", (_, tag, paused, unseen, sought) => {
-      vi.stubGlobal("__HF_AUDIO_SEEKS_UNSEEN", unseen);
-      onTestFinished(() => vi.unstubAllGlobals());
-      const clip = createMockClip({ start: 1, end: 9 }, tag);
-      Object.defineProperty(clip.el, "paused", { value: paused });
-      const seeks: number[] = [];
-      Object.defineProperty(clip.el, "currentTime", {
-        configurable: true,
-        get: () => seeks.at(-1) ?? 0,
-        set: (seconds: number) => seeks.push(seconds),
-      });
-      syncRuntimeMedia({ clips: [clip], timeSeconds: 3.5, playing: false, playbackRate: 1 });
-      expect(seeks.map((seconds) => Number(seconds.toFixed(3)))).toEqual(sought);
-      expect(clip.el.currentTime).toBeCloseTo(2.5, 4);
-    });
-
     it.each([1, 0.4, 0])(
       "leaves gain %s intact for the export timeline probe during a fade",
       (volume) => {

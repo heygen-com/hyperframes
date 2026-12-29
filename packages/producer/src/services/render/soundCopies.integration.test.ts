@@ -1,0 +1,171 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createFileServer } from "../fileServer.js";
+import { makeSoundCopies, SOUND_COPY_MAX_SOURCE_BYTES } from "./soundCopies.js";
+
+const disk = vi.hoisted(() => ({ full: false }));
+vi.mock("node:fs", async (load) => {
+  const fs = await load<typeof import("node:fs")>();
+  const statfsSync = (path: string) => ({
+    ...fs.statfsSync(path),
+    ...(disk.full && { bavail: 100_000, bsize: 1024 }),
+  });
+  return { ...fs, statfsSync };
+});
+
+const PICTURE = ["-f", "lavfi", "-i", "testsrc2=s=64x64:r=30:d=1"];
+const TONE = ["-f", "lavfi", "-i", "sine=f=440:d=1"];
+let projectDir = "";
+let runs = 0;
+
+const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
+const file = (name: string) => join(projectDir, name);
+const kinds = (path: string) =>
+  execFileSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
+    { encoding: "utf8" },
+  )
+    .trim()
+    .split(/\s+/);
+const samples = (path: string) =>
+  execFileSync("ffmpeg", ["-v", "error", "-i", path, "-map", "0:a", "-f", "md5", "-"]).toString();
+
+async function copiesOf(...sources: ({ src: string; type: "audio" | "video" } | string)[]) {
+  const info = vi.fn();
+  const workDir = file(`work-${runs++}`);
+  mkdirSync(workDir);
+  const audios = sources.map((s) =>
+    typeof s === "string" ? { src: s, type: "audio" as const } : s,
+  );
+  return {
+    workDir,
+    info,
+    copies: await makeSoundCopies({ audios, projectDir, workDir, log: { info } }),
+  };
+}
+
+beforeAll(() => {
+  projectDir = mkdtempSync(join(tmpdir(), "hf-sound-copies-"));
+  ffmpeg(...PICTURE, ...TONE, "-c:a", "aac", file("talk.mp4"));
+  ffmpeg(...TONE, file("tone.mp3"));
+  ffmpeg(...PICTURE, file("silent.mp4"));
+  ffmpeg(...PICTURE, "-itsoffset", "0.4", ...TONE, "-c:a", "aac", file("late.mp4"));
+  ffmpeg(
+    ...TONE,
+    ...PICTURE,
+    "-frames:v",
+    "1",
+    "-c:v",
+    "mjpeg",
+    "-pix_fmt",
+    "yuvj420p",
+    "-c:a",
+    "aac",
+    "-disposition:v",
+    "attached_pic",
+    file("cover.m4a"),
+  );
+  writeFileSync(file("broken.mp4"), "not a video");
+});
+afterEach(() => vi.unstubAllEnvs());
+afterAll(() => rmSync(projectDir, { recursive: true, force: true }));
+
+describe("makeSoundCopies", () => {
+  it("copies the sound of a video file once, sample for sample, into the work folder", async () => {
+    const { workDir, copies, info } = await copiesOf("talk.mp4", "./talk.mp4", "talk.mp4?v=2");
+    const copy = copies.get(file("talk.mp4")) ?? "";
+    expect([...copies.keys()]).toEqual([file("talk.mp4")]);
+    expect(copy.startsWith(workDir)).toBe(true);
+    expect(kinds(copy)).toEqual(["audio"]);
+    expect(samples(copy)).toBe(samples(file("talk.mp4")));
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original of a file with nothing to leave out, without a word", async () => {
+    const { copies, info } = await copiesOf("tone.mp3", "cover.m4a", "silent.mp4", "gone.mp4", {
+      src: "talk.mp4",
+      type: "video",
+    });
+    expect(copies.size).toBe(0);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original above the size limit and opens nothing", async () => {
+    ffmpeg("-i", file("talk.mp4"), "-c", "copy", file("huge.mp4"));
+    truncateSync(file("huge.mp4"), SOUND_COPY_MAX_SOURCE_BYTES + 1);
+    const { workDir, copies } = await copiesOf("huge.mp4");
+    expect(copies.size).toBe(0);
+    expect(existsSync(join(workDir, "sound-copies"))).toBe(false);
+    truncateSync(file("huge.mp4"), SOUND_COPY_MAX_SOURCE_BYTES);
+    expect((await copiesOf("huge.mp4")).copies.size).toBe(1);
+  });
+
+  it("keeps the original and says why in one line when a copy fails, and still makes the others", async () => {
+    const { copies, info } = await copiesOf("broken.mp4", "talk.mp4");
+    expect([...copies.keys()]).toEqual([file("talk.mp4")]);
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the original when the copy would start or end at another time", async () => {
+    const { copies, info } = await copiesOf("late.mp4");
+    expect(copies.size).toBe(0);
+    expect(info.mock.calls).toEqual([[expect.stringContaining("its copy has other times")]]);
+  });
+
+  it("keeps the original on a disk that is nearly full", async () => {
+    disk.full = true;
+    const { copies, info } = await copiesOf("talk.mp4").finally(() => (disk.full = false));
+    expect(copies.size).toBe(0);
+    expect(info.mock.calls).toEqual([[expect.stringContaining("disk is short")]]);
+  });
+
+  it("reads its time limit per render: too short names the limit, 0 makes none", async () => {
+    vi.stubEnv("HF_SOUND_COPY_TIMEOUT_MS", "1");
+    const slow = await copiesOf("talk.mp4");
+    expect(slow.copies.size).toBe(0);
+    expect(slow.info.mock.calls).toEqual([[expect.stringContaining("it took over 1 ms")]]);
+    vi.stubEnv("HF_SOUND_COPY_TIMEOUT_MS", "0");
+    const off = await copiesOf("talk.mp4");
+    expect(off.copies.size).toBe(0);
+    expect(off.info).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file server with sound copies", () => {
+  async function kindsServed(destination: string, soundCopies?: ReadonlyMap<string, string>) {
+    const server = await createFileServer({ projectDir, soundCopies });
+    try {
+      const response = await fetch(`${server.url}/talk.mp4?v=2`, {
+        headers: { "Sec-Fetch-Dest": destination },
+      });
+      writeFileSync(file("served.mp4"), new Uint8Array(await response.arrayBuffer()));
+      return { kinds: kinds(file("served.mp4")), at: response.url.slice(server.url.length) };
+    } finally {
+      server.close();
+    }
+  }
+
+  it("sends an <audio> to the copy at its own address, and everything else to the file", async () => {
+    const { copies } = await copiesOf("talk.mp4");
+    expect(await kindsServed("audio", copies)).toEqual({
+      kinds: ["audio"],
+      at: "/talk.mp4?v=2&hf-sound-copy=1",
+    });
+    for (const destination of ["video", "empty"]) {
+      expect(await kindsServed(destination, copies)).toEqual({
+        kinds: ["video", "audio"],
+        at: "/talk.mp4?v=2",
+      });
+    }
+    expect(await kindsServed("audio")).toEqual({ kinds: ["video", "audio"], at: "/talk.mp4?v=2" });
+  });
+
+  it("serves the file itself when its copy is gone", async () => {
+    const gone = new Map([[file("talk.mp4"), file("no-such-copy.mp4")]]);
+    expect((await kindsServed("audio", gone)).kinds).toEqual(["video", "audio"]);
+  });
+});

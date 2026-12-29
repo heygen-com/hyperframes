@@ -1,12 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  mediaElementTime,
-  placeWithoutSeeking,
-  seekMediaElement,
-  seekOnceSoSafariKeepsThePicture,
-} from "./mediaClock";
+import { mediaElementTime, seekMediaElement, seekOnceSoSafariKeepsThePicture } from "./mediaClock";
 
 // Chrome stores currentTime as whole microseconds, truncated (WebMediaPlayerImpl::Seek -> base::Seconds), and its frame
 // timestamps are off by up to 2 us (Chrome 152, every frame of 600 at 30 and 29.97 fps), so a seek to an exact frame
@@ -44,38 +39,6 @@ describe("mediaElementTime", () => {
     expect(storedMicroseconds(mediaElementTime(2 / 30))).toBeGreaterThan(
       66667 + CHROME_FRAME_TIMESTAMP_ROUNDING_US,
     );
-  });
-});
-
-describe("placeWithoutSeeking", () => {
-  function sound(duration: number) {
-    const el = document.createElement("audio");
-    const seeks: number[] = [];
-    const browsers = vi
-      .spyOn(HTMLMediaElement.prototype, "currentTime", "set")
-      .mockImplementation((seconds) => void seeks.push(seconds));
-    onTestFinished(() => browsers.mockRestore());
-    Object.defineProperty(el, "duration", { value: duration });
-    return { el, seeks };
-  }
-
-  it.each([
-    ["inside the file", 10, 2 / 30, storedMicroseconds(mediaElementTime(2 / 30)) / 1e6],
-    ["past the file's end", 4, 7, 4],
-    ["before the length is known", NaN, 7, storedMicroseconds(mediaElementTime(7)) / 1e6],
-  ])("reads as Chrome would after a seek %s, and makes none", (_, duration, to, reads) => {
-    const { el, seeks } = sound(duration);
-    placeWithoutSeeking(el, to);
-    expect(el.currentTime).toBe(reads);
-    expect(seeks).toEqual([]);
-  });
-
-  it("gives the clock back to the browser when the page sets it", () => {
-    const { el, seeks } = sound(10);
-    placeWithoutSeeking(el, 3);
-    el.currentTime = 5;
-    expect(seeks).toEqual([5]);
-    expect(Object.hasOwn(el, "currentTime")).toBe(false);
   });
 });
 
@@ -272,14 +235,13 @@ describe("media currentTime writers", () => {
           .split("\n")
           .map((line, i) => ({ line: line.trim(), at: `${relative(packages, file)}:${i + 1}` })),
       )
-      // Runtime state and Web Animations (milliseconds) also have a currentTime; a seek to 0 cannot land early,
-      // and one the page's own script makes goes where the page says.
+      // Runtime state and Web Animations (milliseconds) also have a currentTime; a seek to 0 cannot land early.
       .filter(({ line }) => /\.currentTime\s*=(?!=)/.test(line))
       .filter(({ line }) => !/^(state|animation)\.currentTime\b/.test(line))
       // Generated inline scripts add the lead as text: core's constant, or the one core hands the parsers serializer.
       .filter(
         ({ line }) =>
-          !/\.currentTime\s*=\s*(0;|pagesOwnSeconds;|mediaElementTime\(|mediaTime \+ \$\{(MEDIA_ELEMENT_LEAD_SECONDS|Number\(options\.mediaElementLeadSeconds \?\? 0\))\})/.test(
+          !/\.currentTime\s*=\s*(0;|mediaElementTime\(|mediaTime \+ \$\{(MEDIA_ELEMENT_LEAD_SECONDS|Number\(options\.mediaElementLeadSeconds \?\? 0\))\})/.test(
             line,
           ),
       )

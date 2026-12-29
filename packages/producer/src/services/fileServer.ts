@@ -639,6 +639,8 @@ export interface FileServerOptions {
   includeOutsideScripts?: boolean;
   onMissingFile?: (projectPath: string, destination: string | undefined) => void;
   fileNamesInErrors?: boolean;
+  /** Files an `<audio>` gets in place of the served one, by the served file's path. */
+  soundCopies?: ReadonlyMap<string, string>;
 }
 
 export interface FileServerHandle {
@@ -679,6 +681,9 @@ export function closeFileServerSafely(
     });
   }
 }
+
+/** Marks the address that serves an `<audio>` its sound copy. */
+const SOUND_COPY_QUERY = "hf-sound-copy";
 
 const NO_FILE_AT_NAME = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG"]);
 
@@ -793,7 +798,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const found = existingInAnyUnicodeForm(root, exact);
       return found === exact ? null : found;
     };
-    const file = openUnder((_root, exact) => exact) ?? openUnder(otherForm);
+    let file = openUnder((_root, exact) => exact) ?? openUnder(otherForm);
 
     if (!file) {
       const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
@@ -804,6 +809,24 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
         console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(shown))}`);
       }
       return c.text("Not found", 404);
+    }
+
+    const soundCopy =
+      c.req.header("sec-fetch-dest") === "audio" && options.soundCopies?.get(file.filePath);
+    if (soundCopy) {
+      const url = new URL(c.req.url);
+      if (!url.searchParams.has(SOUND_COPY_QUERY)) {
+        // Its own address: Chrome keeps one download per address, and a <video> of this file would get the copy.
+        closeSync(file.fd);
+        url.searchParams.set(SOUND_COPY_QUERY, "1");
+        c.header("Cache-Control", "no-store");
+        return c.redirect(url.pathname + url.search, 307);
+      }
+      const opened = openRegularFile(soundCopy);
+      if (opened) {
+        closeSync(file.fd);
+        file = opened;
+      }
     }
 
     const { fd, stat, filePath } = file;
