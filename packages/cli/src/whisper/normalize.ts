@@ -678,7 +678,8 @@ function findCaptionArray(
   try {
     const array = parseExpressionAt(source, start + prefix.length, { ecmaVersion: "latest" });
     if (array.type !== "ArrayExpression") return undefined;
-    if (keyword === "var" && !isTimedWordList(array)) return undefined;
+    const emptyPlaceholder = keyword === "const" && array.elements.length === 0;
+    if (!emptyPlaceholder && !isTimedWordList(array)) return undefined;
     const terminator = tokenizer(source.slice(array.end), { ecmaVersion: "latest" }).getToken();
     if (terminator.type.label !== ";") return undefined;
     return { start: offset + array.start, end: offset + array.end };
@@ -687,7 +688,7 @@ function findCaptionArray(
   }
 }
 
-/** caption-camera-follow's `var WORDS` is untimed lines: a transcript would not fit it. */
+/** Keep untimed lists such as `const script = ["Intro", "Outro"]` intact on caption import. */
 function isTimedWordList(array: { elements: Array<unknown> }): boolean {
   const first = array.elements[0] as
     | { type: string; properties?: Array<{ key?: { name?: string; value?: unknown } }> }
