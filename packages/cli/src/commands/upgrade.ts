@@ -299,12 +299,12 @@ export async function upgradeProjectPins(
   if (!existsSync(pkgPath)) {
     return { changed: false, from: [], to: "", path: pkgPath };
   }
+  const { latest } = await checkForUpdate(true);
+  if (!isSafeVersion(latest)) return { changed: false, from: [], to: latest, path: pkgPath };
   const raw = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
     scripts?: Record<string, string>;
   };
   const scripts = raw.scripts ?? {};
-  const { latest } = await checkForUpdate(true);
-  if (!isSafeVersion(latest)) return { changed: false, from: [], to: latest, path: pkgPath };
   const rewrite = rewriteProjectPinnedScripts(scripts, latest);
   const wrapperRewrites = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".sh"))
