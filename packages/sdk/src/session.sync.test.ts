@@ -40,6 +40,30 @@ describe("sync origin on the SDK", () => {
     expect(comp.syncOffset("hf-talk-audio")).toBe(0);
   });
 
+  it("slips one late second by two source seconds at a flat 2x speed", async () => {
+    const speed = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":2}]}]}'`;
+    const comp = await openComposition(
+      DRIFTED.replace('data-start="2.5"', 'data-start="3"').replaceAll(
+        "data-sync-origin=",
+        `${speed} data-sync-origin=`,
+      ),
+    );
+    expect(comp.syncOffset("hf-talk-audio")).toBe(30);
+    comp.slipIntoSync("hf-talk-audio");
+    expect(attr(comp.serialize(), "hf-talk-audio", "data-media-start")).toBe("2");
+    expect(comp.syncOffset("hf-talk-audio")).toBe(0);
+  });
+
+  it("rejects a fixed adjustment when one clip changes speed", async () => {
+    const ramp = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":4,"v":2}]}]}'`;
+    const comp = await openComposition(DRIFTED.replace("<video ", `<video ${ramp} `));
+    const before = comp.serialize();
+    expect(comp.syncOffset("hf-talk-audio")).toBeNull();
+    expect(() => comp.slipIntoSync("hf-talk-audio")).toThrow(/no single sync/);
+    expect(() => comp.moveIntoSync("hf-talk")).toThrow(/no single sync/);
+    expect(comp.serialize()).toBe(before);
+  });
+
   it("slips the attribute playback reads when both in-point attributes are authored", async () => {
     const both = DRIFTED.replace(
       'data-media-start="0"',

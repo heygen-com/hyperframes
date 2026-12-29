@@ -1,11 +1,10 @@
-import { isConstantLane } from "@hyperframes/core/audio-automation";
 import {
   moveIntoSyncStart,
+  resolveSyncTiming,
   slipIntoSyncMediaStart,
   syncOffsetFrames,
   type SyncTiming,
 } from "@hyperframes/core/media-link";
-import { rateAt } from "@hyperframes/core/speed-ramp";
 import { sameCompositionScope, type TimelineElement } from "../store/timelineElement";
 import { clipRateSpec } from "./timelineGroupEditing";
 
@@ -19,9 +18,10 @@ const keyOf = (el: Pick<TimelineElement, "id" | "key">) => el.key ?? el.id;
 const kindOf = (el: Pick<TimelineElement, "tag">) => el.tag.trim().toLowerCase();
 
 function syncTimingOf(el: SyncElement): SyncTiming | null {
-  const rate = clipRateSpec(el);
-  if (typeof rate !== "number" && !isConstantLane(rate)) return null;
-  return { start: el.start, mediaStart: el.playbackStart ?? 0, playbackRate: rateAt(rate, 0) };
+  return resolveSyncTiming(
+    { start: el.start, mediaStart: el.playbackStart ?? 0, duration: el.duration },
+    clipRateSpec(el),
+  );
 }
 
 function overlap(a: SyncElement, b: SyncElement): number {

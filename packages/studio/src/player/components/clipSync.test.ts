@@ -95,6 +95,12 @@ describe("clipSyncState", () => {
     expect(clipSyncState(v, [v, a], 30)).toBeNull();
   });
 
+  it("offers a slip when a ramp starts after a trimmed clip ends", () => {
+    const v = clip("v", "video", 0, { playbackRate: 2 });
+    const a = clip("a", "audio", 1, { automation: rate(2, 2, 2, 2, 2, 2, 3) });
+    expect(clipSyncState(a, [v, a], 30)?.slipMediaStart).toBe(2);
+  });
+
   it("uses the base speed for a clip with only volume automation", () => {
     const automation = JSON.stringify({
       version: 1,
