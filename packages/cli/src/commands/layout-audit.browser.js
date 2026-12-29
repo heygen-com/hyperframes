@@ -1203,13 +1203,17 @@
     return null;
   }
 
-  function isManagedFlowOverlap(a, b) {
+  function sharesManagedFlow(a, b) {
     if (!isInFlow(a) || !isInFlow(b)) return false;
     const container = nearestFlexGridAncestor(a);
-    if (!container || container !== nearestFlexGridAncestor(b)) return false;
-    if (!isCaptionsText(a) || !isCaptionsText(b)) return true;
-    // Captions can move into each other after layout. Rotated boxes alone cannot prove a collision.
-    return paintFlips(a) === null || paintFlips(b) === null;
+    return !!container && container === nearestFlexGridAncestor(b);
+  }
+
+  // Only opaque captions can establish a held collision. Rotated boxes cannot prove one.
+  function isSolidCaption(element) {
+    return (
+      isCaptionsText(element) && opacityChain(element) >= 0.999 && paintFlips(element) !== null
+    );
   }
 
   // Two solid text blocks whose boxes overlap by more than a fifth of the
@@ -1223,20 +1227,17 @@
 
   function overlapIssue(a, b, time) {
     // Cheapest test first: this runs for every pair of on-screen text blocks, while
-    // `isNested` walks `contains` and `isManagedFlowOverlap` reads computed styles.
+    // `isNested` walks `contains` and `sharesManagedFlow` reads computed styles.
     // The rects are already measured, so a pair that cannot collide skips the rest.
     if (!overlapsByAFifth(a.rects, b.rects)) return null;
     if (isNested(a.element, b.element)) return null;
     if (isCopyStackedOnSameText(a, b)) return null;
-    if (isManagedFlowOverlap(a.element, b.element)) return null;
+    const captionOverlap = sharesManagedFlow(a.element, b.element);
+    if (captionOverlap && (!isSolidCaption(a.element) || !isSolidCaption(b.element))) return null;
     if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
     return {
-      // Warning at the per-sample level: a single-sample overlap is usually an
-      // entrance/exit transient (two blocks crossing mid-animation), not a real
-      // collision. `collapseStaticLayoutIssues` (utils/layoutAudit.ts) re-promotes
-      // this to error once the SAME overlap is held across >= 2 adjacent samples
-      // (or ~500ms of timeline) — a persistence-tiered replacement for the old
-      // "re-promote once data-layout-allow-overlap is widely adopted" plan (#U10).
+      // A single collision can be a transition. Only held collisions become errors.
+      ...(captionOverlap ? { captionOverlap } : {}),
       code: "content_overlap",
       severity: "warning",
       time,

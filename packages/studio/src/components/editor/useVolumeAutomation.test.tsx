@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { MAX_AUTOMATION_POINTS } from "@hyperframes/core/audio-automation";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
@@ -144,6 +145,21 @@ describe("useVolumeAutomation speed lane", () => {
     const { binding } = bind({ automation: rateLane, start: "0", duration: "4" }, 2);
     expect(binding.rate.automated).toBe(true);
     expect(binding.rate.automatedValue).toBeCloseTo(2, 5);
+  });
+
+  it("skips the save for a full rate lane and still replaces a nearby point", () => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({ t: i, v: 1 }));
+    const automation = JSON.stringify({ version: 1, lanes: [{ target: "rate", points }] });
+    const attrs = { automation, start: "0", duration: "512" };
+    const gap = bind(attrs, 0.5);
+    gap.binding.rate.onCommitAt(3);
+    expect(gap.onSetAttributeQuiet).not.toHaveBeenCalled();
+    const near = bind(attrs, 1.01);
+    near.binding.rate.onCommitAt(3);
+    expect(writtenAutomation(near.onSetAttributeQuiet).lanes[0].points[1]).toEqual({
+      t: 1.01,
+      v: 3,
+    });
   });
 
   it("writes a keyframe on the rate lane and leaves the volume lane alone", () => {

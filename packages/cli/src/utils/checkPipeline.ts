@@ -35,7 +35,7 @@ import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
-import type { ProjectDir } from "./project.js";
+import { selectedEntry, isUnderCompositions, type ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
 import {
   buildLayoutSampleTimes,
@@ -66,7 +66,8 @@ import {
 } from "./motionAudit.js";
 import {
   findMotionSpec,
-  findNestedMotionSpecs,
+  findIgnoredMotionSpecs,
+  motionSpecForEntry,
   readMotionSpec,
   type MotionAssertion,
 } from "./motionSpec.js";
@@ -337,6 +338,7 @@ function noteSkippedAssertions(issues: AnchoredLayoutIssue[], assertions: Motion
 }
 
 interface GridSamples {
+  overlapSamples: number[];
   layoutIssues: AnchoredLayoutIssue[];
   motionFrames: MotionFrame[];
   contrastEntries: ContrastAuditEntry[];
@@ -533,6 +535,7 @@ async function collectGeometryAt(
 
 function emptyGridSamples(): GridSamples {
   return {
+    overlapSamples: [],
     layoutIssues: [],
     motionFrames: [],
     contrastEntries: [],
@@ -836,6 +839,7 @@ function holdProber(driver: CheckAuditDriver, collected: GridSamples, end: numbe
     probes += 1;
     await driver.seekGeometry(probe);
     const later = await driver.collectOverlap(probe);
+    collected.overlapSamples.push(probe);
     collected.layoutIssues.push(...later);
     for (const key of later.map(keyOf)) if (unproven.has(key)) held.add(key);
   };
@@ -895,6 +899,7 @@ async function collectMotionOverlapSamples(
   const probeHold = holdProber(driver, collected, range ? range[1] : grid.duration);
   const gridTimes = shiftedTimes.filter((t) => !baseTimes.has(t));
   const gridIssues = await collectOverlapGridInBatches(driver, gridTimes, progress, report);
+  collected.overlapSamples.push(...gridTimes);
   let sample = 0;
   for (const [index, time] of shiftedTimes.entries()) {
     if (baseTimes.has(time)) continue;
@@ -2045,6 +2050,7 @@ export async function runAuditGrid(
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
+    overlapSamples: mergeSampleTimes(grid.layoutSamples, collected.overlapSamples),
     ...(grid.finalFrameTime !== undefined
       ? { finalFrameTime: grid.finalFrameTime, finalFrameSettledKeys }
       : {}),
@@ -2092,30 +2098,138 @@ export async function runCheckPipeline(
   options: CheckOptions,
   dependencies: CheckDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<CheckReport> {
+  const report = await checkProject(project, options, dependencies);
+  const entry = selectedEntry(project);
+  if (entry) {
+    report.entryFile = entry;
+    // Browser probes use index.html for the root. Keep explicit nested scene paths.
+    for (const section of [
+      report.runtime,
+      report.layout,
+      report.motion,
+      report.contrast,
+      report.craft,
+      report.audio,
+    ]) {
+      for (const finding of section.findings) {
+        if (finding.sourceFile === "index.html") finding.sourceFile = entry;
+      }
+    }
+  }
+  return report;
+}
+
+interface PageLint extends ProjectLintResult {
+  unmountedEntry?: { file: string; template: boolean };
+}
+
+async function checkPageLint(
+  project: ProjectDir,
+  options: CheckOptions,
+  dependencies: CheckDependencies,
+): Promise<PageLint | CheckReport> {
+  let lintResult: PageLint;
+  const lintStartedAt = Date.now();
+  try {
+    const entry = selectedEntry(project);
+    lintResult = await dependencies.lintProject(
+      project.dir,
+      {
+        includeUnmounted: options.includeUnmounted === true,
+        includeMounted: Boolean(entry),
+      },
+      entry ? project.indexPath : undefined,
+    );
+    if (entry && isUnderCompositions(project.dir, project.indexPath)) {
+      const { resolveSceneEntry } = await import("@hyperframes/core/compiler");
+      const { shell, template } = resolveSceneEntry(project.dir, entry);
+      if (!shell) lintResult = { ...lintResult, unmountedEntry: { file: entry, template } };
+    }
+  } catch (error) {
+    // The linter itself crashed (unreadable file, internal error) — distinct
+    // from lint findings; a runtime-failure code would send the agent hunting
+    // for a script problem that doesn't exist.
+    return failureReport(options, runtimeFailure(error, "check_lint_failure"));
+  }
+  trackLintRun(project.dir, lintResult, {
+    command: "check",
+    durationMs: Date.now() - lintStartedAt,
+    ...(getRunId() !== undefined ? { runId: getRunId() } : {}),
+  });
+
+  return lintResult;
+}
+
+function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
+  const missingEntry = motion.kind === "none" ? selectedEntry(project) : undefined;
+  const ignoredMotionSpecs = findIgnoredMotionSpecs(project.dir, {
+    selected: motion.kind === "none" ? undefined : motion.path,
+    includeRoot: !!missingEntry,
+  });
+  return [
+    ...(motion.kind === "invalid"
+      ? [
+          findingAtRoot(
+            "motion_spec_invalid",
+            "error",
+            motion.message,
+            relative(project.dir, motion.path) || "index.motion.json",
+          ),
+        ]
+      : []),
+    ...ignoredMotionSpecs.map((path) => {
+      const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
+      return findingAtRoot(
+        "motion_spec_ignored",
+        "warning",
+        missingEntry && !file.includes("/")
+          ? `Skipped ${file}. ${missingEntry} expects ${motionSpecForEntry(missingEntry)}.`
+          : `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. To evaluate this file, check its HTML page directly.`,
+        file,
+      );
+    }),
+  ];
+}
+
+type CheckOutcome = { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
+
+async function finishCheck(deadline: CheckDeadline, outcome: CheckOutcome): Promise<CheckReport> {
+  try {
+    await deadline.close();
+  } catch (error) {
+    if (outcome.kind === "failed") {
+      throw new BrowserCleanupError(
+        [outcome.error, error],
+        `${normalizeErrorMessage(outcome.error)}; ${normalizeErrorMessage(error)}`,
+      );
+    }
+    const report = outcome.report;
+    return {
+      ...report,
+      ok: false,
+      runtime: section([
+        ...report.runtime.findings,
+        runtimeFailure(error, "check_cleanup_failure"),
+      ]),
+    };
+  }
+  if (outcome.kind === "failed") throw outcome.error;
+  return outcome.report;
+}
+
+async function checkProject(
+  project: ProjectDir,
+  options: CheckOptions,
+  dependencies: CheckDependencies,
+): Promise<CheckReport> {
   beginCheckSnapshots(project.dir);
   const prelaunched = dependencies.prelaunchBrowser?.(project, options).catch(() => undefined);
   try {
-    let lintResult: ProjectLintResult;
-    const lintStartedAt = Date.now();
-    try {
-      lintResult = await dependencies.lintProject(project.dir, {
-        includeUnmounted: options.includeUnmounted === true,
-      });
-    } catch (error) {
-      // The linter itself crashed (unreadable file, internal error) — distinct
-      // from lint findings; a runtime-failure code would send the agent hunting
-      // for a script problem that doesn't exist.
-      return failureReport(options, runtimeFailure(error, "check_lint_failure"));
-    }
-    trackLintRun(project.dir, lintResult, {
-      command: "check",
-      durationMs: Date.now() - lintStartedAt,
-      ...(getRunId() !== undefined ? { runId: getRunId() } : {}),
-    });
-
+    const lintResult = await checkPageLint(project, options, dependencies);
+    if (!("results" in lintResult)) return lintResult;
     const lint = buildLintSection(lintResult);
     const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
-    if (compositionCannotLoad(lintResult)) {
+    if (lintResult.unmountedEntry?.template || compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
         lint,
@@ -2129,33 +2243,11 @@ export async function runCheckPipeline(
       );
     }
 
-    const motion = dependencies.resolveMotionSpec(project.dir);
-    const ignoredMotionSpecs = findNestedMotionSpecs(project.dir);
-    const specFindings = [
-      ...(motion.kind === "invalid"
-        ? [
-            findingAtRoot(
-              "motion_spec_invalid",
-              "error",
-              motion.message,
-              relative(project.dir, motion.path) || "index.motion.json",
-            ),
-          ]
-        : []),
-      ...ignoredMotionSpecs.map((path) => {
-        const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
-        return findingAtRoot(
-          "motion_spec_ignored",
-          "warning",
-          `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. Move its assertions into index.motion.json, or apply them to the root timeline.`,
-          file,
-        );
-      }),
-    ];
-
+    const motion = dependencies.resolveMotionSpec(project);
+    const specFindings = motionSpecFindings(project, motion);
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
-    let outcome: { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
+    let outcome: CheckOutcome;
     try {
       let browser: CheckBrowserResult;
       try {
@@ -2208,27 +2300,7 @@ export async function runCheckPipeline(
       outcome = { kind: "failed", error };
     }
     forgetStop();
-    try {
-      await deadline.close();
-    } catch (error) {
-      if (outcome.kind === "failed") {
-        throw new BrowserCleanupError(
-          [outcome.error, error],
-          `${normalizeErrorMessage(outcome.error)}; ${normalizeErrorMessage(error)}`,
-        );
-      }
-      const report = outcome.report;
-      return {
-        ...report,
-        ok: false,
-        runtime: section([
-          ...report.runtime.findings,
-          runtimeFailure(error, "check_cleanup_failure"),
-        ]),
-      };
-    }
-    if (outcome.kind === "failed") throw outcome.error;
-    return outcome.report;
+    return await finishCheck(deadline, outcome);
   } finally {
     await (await prelaunched)?.discard();
     await finishCheckSnapshots(project.dir).catch(() => undefined);
@@ -2429,7 +2501,7 @@ function suggestedColor(fg: string, bg: string, requiredRatio: number): string {
   return `rgb(${suggested[0]},${suggested[1]},${suggested[2]})`;
 }
 
-function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
+function buildLintSection(result: PageLint): CheckReport["lint"] {
   const findings = result.results.flatMap(({ file, result: fileResult }) =>
     fileResult.findings.map((finding) => ({
       code: finding.code,
@@ -2444,19 +2516,27 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
       fixHint: finding.fixHint,
     })),
   );
-  const unmounted = (result.unmountedCompositions ?? []).map(unmountedCompositionFinding);
+  const unmounted = (result.unmountedCompositions ?? []).map((file) =>
+    unmountedCompositionFinding(file, result.results[0]?.file ?? "index.html"),
+  );
+  if (result.unmountedEntry) {
+    unmounted.push(unmountedCompositionFinding(result.unmountedEntry.file, "any page"));
+  }
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
-function unmountedCompositionFinding(file: string): CheckFinding {
+function unmountedCompositionFinding(file: string, entry: string): CheckFinding {
   return {
     ...findingAtRoot(
       COMPOSITION_UNMOUNTED,
       "warning",
-      `${file} is not mounted from index.html, so it is not in the video.`,
+      `${file} is not mounted from ${entry}, so it is not in the video.`,
       file,
     ),
-    fixHint: "Mount it with data-composition-src, or delete it if unused.",
+    fixHint:
+      entry === "index.html"
+        ? "Mount it with data-composition-src, or delete it if unused."
+        : undefined,
   };
 }
 
@@ -2616,7 +2696,13 @@ function shapeLayoutSection(
     browser.finalFrameTime !== undefined
       ? { time: browser.finalFrameTime, settledKeys: new Set(browser.finalFrameSettledKeys ?? []) }
       : undefined;
-  const shaped = shapeLayoutFindings(issues, options, browser.layoutSamples, finalFrame);
+  const shaped = shapeLayoutFindings(
+    issues,
+    options,
+    browser.layoutSamples,
+    finalFrame,
+    browser.overlapSamples,
+  );
   return {
     ...section(shaped.findings),
     duration: browser.duration,
@@ -2635,10 +2721,17 @@ function shapeLayoutFindings(
   options: CheckOptions,
   sampleTimes?: readonly number[],
   finalFrame?: FinalFrameAuditContext,
+  overlapSamples?: readonly number[],
 ): { findings: AnchoredLayoutIssue[]; totalIssueCount: number; truncated: boolean } {
   const deduped = dedupeLayoutIssues(issues);
   const all = options.collapseStatic
-    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes, finalFrame)
+    ? collapseStaticLayoutIssues(
+        deduped,
+        sampleTimes?.length,
+        sampleTimes,
+        finalFrame,
+        overlapSamples,
+      )
     : deduped;
   const anchored = all.map(ensureAnchoredLayoutIssue);
   let grouped = anchored;
@@ -2648,7 +2741,8 @@ function shapeLayoutFindings(
       firstSeen: finding.times[0] ?? finding.time,
       lastSeen: finding.times.at(-1) ?? finding.time,
       occurrences: finding.times.length,
-      heldMs: longestContiguousRunMs(finding.times),
+      // Grouping can combine different collision partners. Keep the graded caption pair's span.
+      heldMs: finding.captionOverlap ? finding.heldMs : longestContiguousRunMs(finding.times),
     }));
   }
   const sorted = limitLayoutIssues(grouped, Number.POSITIVE_INFINITY).issues;
@@ -2764,8 +2858,8 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return Object.keys(value).every((key) => typeof Reflect.get(value, key) === "string");
 }
 
-function resolveMotionSpec(projectDir: string): MotionSpecResolution {
-  const path = findMotionSpec(projectDir);
+function resolveMotionSpec(project: ProjectDir): MotionSpecResolution {
+  const path = findMotionSpec(project.dir, selectedEntry(project));
   if (!path) return { kind: "none" };
   const result = readMotionSpec(path);
   return result.ok
@@ -2902,7 +2996,7 @@ async function inspectProjectMediaIn(
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
-  return collectProjectMedia(project.dir);
+  return collectProjectMedia(project.dir, selectedEntry(project));
 }
 
 async function inspectAudio(project: ProjectDir, media: ProjectMedia): Promise<CheckFinding[]> {
@@ -2922,7 +3016,15 @@ function audioCheckFailure(project: ProjectDir, error: unknown): CheckFinding[] 
 }
 
 const DEFAULT_DEPENDENCIES: CheckDependencies = {
-  lintProject: (projectDir, options) => lintProject(projectDir, undefined, {}, options),
+  lintProject: (projectDir, options, entryFile) =>
+    lintProject(
+      projectDir,
+      entryFile,
+      entryFile && isUnderCompositions(projectDir, entryFile)
+        ? { isSubComposition: true }
+        : undefined,
+      options,
+    ),
   resolveMotionSpec,
   runBrowserCheck,
   prelaunchBrowser,

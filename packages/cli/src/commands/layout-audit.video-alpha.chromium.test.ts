@@ -6,14 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
-
-interface AuditIssue {
-  code: string;
-  severity: string;
-  selector: string;
-  message: string;
-  coveredFraction?: number;
-}
+import type { LayoutIssue } from "../utils/layoutAudit.js";
 
 interface Box {
   x: number;
@@ -32,7 +25,6 @@ interface TextOverVideo {
 
 declare global {
   interface Window {
-    __hyperframesLayoutAudit(options: { time: number; tolerance: number }): AuditIssue[];
     __hyperframesTextOverVideo(options: { time: number }): TextOverVideo[];
     __hyperframesOverVideoNow(): TextOverVideo[];
     __hyperframesGraphicsInFront(): Array<{ selector: string; middle: number }>;
@@ -205,7 +197,7 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
     }
   }
 
-  const audit = (html: string, seekTo: number | null = 0.25): Promise<AuditIssue[]> =>
+  const audit = (html: string, seekTo: number | null = 0.25): Promise<LayoutIssue[]> =>
     audited(html, seekTo, () => window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }));
 
   const textOverVideo = (html: string): Promise<TextOverVideo[]> =>
@@ -214,7 +206,7 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
       return window.__hyperframesTextOverVideo({ time: 1 });
     });
 
-  const occlusionOf = (issues: AuditIssue[], id: string) =>
+  const occlusionOf = (issues: LayoutIssue[], id: string) =>
     issues.find((issue) => issue.code === "text_occluded" && issue.selector === `#${id}`);
 
   it("keeps an opaque video occluding its whole box", async () => {

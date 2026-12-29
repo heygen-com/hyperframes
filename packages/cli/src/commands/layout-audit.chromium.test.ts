@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import puppeteer, { type Browser } from "puppeteer-core";
+import { collapseStaticLayoutIssues, type LayoutIssue } from "../utils/layoutAudit.js";
 import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 
 declare global {
   interface Window {
-    __hyperframesLayoutAudit(options: { time: number; tolerance: number }): { code: string }[];
-    __hyperframesOverlapAudit(options: { time: number }): { code: string }[];
+    __hyperframesLayoutAudit(options: { time: number; tolerance: number }): LayoutIssue[];
+    __hyperframesOverlapAudit(options: { time: number }): LayoutIssue[];
     __hyperframesCraftSample(options?: { withCover?: boolean }): Omit<CraftFrame, "time">;
     __hyperframesCraftFilm(): CraftFilm;
   }
@@ -879,6 +880,56 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
           ].map((issues) => issues.some((issue) => issue.code === "content_overlap")),
         );
         expect(hits).toEqual([overlap, overlap]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it.each(["crossfade", "flicker", "held"])(
+    "grades a caption %s across both passes",
+    async (mode) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setContent(
+          stage(`<div data-track-kind="captions" style="display:flex;flex-direction:column;font:700 48px/1 Arial">
+        <div><span>First line</span></div>
+        <div style="transform:translateY(-48px)"><span>Next line</span></div>
+      </div>`),
+        );
+        await page.addScriptTag({ content: script });
+        const times = Array.from({ length: 9 }, (_, i) => i / 8);
+        const passes = await page.evaluate(
+          (mode, times) => {
+            const [outgoing, incoming] =
+              document.querySelectorAll<HTMLElement>("[data-track-kind] > div");
+            return times.map((time, i) => {
+              outgoing!.style.opacity = String(mode === "crossfade" ? 1 - time : 1);
+              incoming!.style.opacity = String(
+                mode === "crossfade" ? time : mode === "flicker" ? i % 2 : 1,
+              );
+              return [
+                window.__hyperframesLayoutAudit({ time, tolerance: 2 }),
+                window.__hyperframesOverlapAudit({ time }),
+              ];
+            });
+          },
+          mode,
+          times,
+        );
+        for (const pass of [0, 1]) {
+          const hits = passes
+            .flatMap((sample) => sample[pass]!)
+            .filter((issue) => issue.code === "content_overlap");
+          const graded = collapseStaticLayoutIssues(hits, times.length, times);
+          if (mode === "crossfade") expect(graded).toEqual([]);
+          else
+            expect(graded).toMatchObject([
+              mode === "held"
+                ? { severity: "error", heldMs: 1000 }
+                : { severity: "warning", occurrences: 4, heldMs: 0 },
+            ]);
+        }
       } finally {
         await page.close();
       }

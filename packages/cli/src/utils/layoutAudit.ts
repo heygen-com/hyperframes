@@ -63,6 +63,7 @@ export interface LayoutIssue {
   lastSeen?: number;
   occurrences?: number;
   heldMs?: number;
+  captionOverlap?: boolean;
   selector: string;
   containerSelector?: string;
   text?: string;
@@ -302,6 +303,7 @@ export function collapseStaticLayoutIssues(
   totalSampleCount?: number,
   sampleTimes?: readonly number[],
   finalFrame?: FinalFrameAuditContext,
+  overlapSamples = sampleTimes,
 ): LayoutIssue[] {
   const groups = new Map<
     string,
@@ -346,6 +348,9 @@ export function collapseStaticLayoutIssues(
     finalFrame?.time,
   );
 
+  // A clear frame between two flashes breaks a caption hold, even on an irregular grid.
+  const nextSample =
+    overlapSamples && new Map(overlapSamples.slice(1).map((time, i) => [overlapSamples[i]!, time]));
   return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) =>
     tierIssue(
       {
@@ -353,7 +358,7 @@ export function collapseStaticLayoutIssues(
         firstSeen,
         lastSeen,
         occurrences,
-        heldMs: longestContiguousRunMs(times),
+        heldMs: longestContiguousRunMs(times, issue.captionOverlap ? nextSample : undefined),
         times: [...new Set(times)].sort((a, b) => a - b),
       },
       multiSampleRun,
@@ -379,19 +384,29 @@ function hasTransientCoverAtFinalFrame(
   return false;
 }
 
-export function longestContiguousRunMs(times: number[]): number {
-  const run = longestContiguousRun(times);
+export function longestContiguousRunMs(
+  times: number[],
+  nextSample?: ReadonlyMap<number, number>,
+): number {
+  const run = longestContiguousRun(times, nextSample);
   return ((run.at(-1) ?? 0) - (run[0] ?? 0)) * 1000;
 }
 
-export function longestContiguousRun(times: number[]): number[] {
+export function longestContiguousRun(
+  times: number[],
+  nextSample?: ReadonlyMap<number, number>,
+): number[] {
   const sorted = [...new Set(times)].sort((a, b) => a - b);
   let longest: number[] = [];
   let run: number[] = [];
   const span = (values: number[]) => (values.at(-1) ?? 0) - (values[0] ?? 0);
   for (const current of sorted) {
     const previous = run.at(-1);
-    if (previous !== undefined && (current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS) {
+    if (
+      previous !== undefined &&
+      ((current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS ||
+        (nextSample && nextSample.get(previous) !== current))
+    ) {
       if (longest.length === 0 || span(run) > span(longest)) longest = run;
       run = [];
     }

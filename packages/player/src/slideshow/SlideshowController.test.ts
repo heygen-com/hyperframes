@@ -104,14 +104,6 @@ describe("SlideshowController linear nav", () => {
     expect(p.seek).toHaveBeenLastCalledWith(7.5);
   });
 
-  it("next stops at the first fragment, not the next slide", () => {
-    const p = fakePlayer();
-    const c = new SlideshowController(p, SHOW);
-    // Construction already lands on fragment 0 of slide a.
-    expect(c.position.slideIndex).toBe(0);
-    expect(c.position.fragmentIndex).toBe(0);
-  });
-
   it("next past the last fragment advances to the next slide immediately", () => {
     const p = fakePlayer();
     const c = new SlideshowController(p, SHOW);
@@ -254,14 +246,6 @@ describe("SlideshowController — fragmentIndex advances synchronously on next()
     c.next();
     expect(c.position.fragmentIndex).toBe(1); // synchronous, no played tick
     expect(p.seek).toHaveBeenLastCalledWith(4); // fragments[1]
-  });
-
-  it("next() targets the FOLLOWING fragment (not slide end) while fragments remain", () => {
-    const p = fakePlayer();
-    const c = new SlideshowController(p, SHOW);
-    c.next(); // fragment 0 → 1 (fragments[1]=4, NOT slide.end=5)
-    expect(c.position.fragmentIndex).toBe(1);
-    expect(p.seek).toHaveBeenLastCalledWith(4);
   });
 });
 

@@ -48,16 +48,6 @@ function sameTagChildIndex(el: HTMLElement): number {
   return index;
 }
 
-function getTextFieldLabel(
-  _tagName: string,
-  index: number,
-  total: number,
-  source: "self" | "child",
-): string {
-  if (source === "self" || total === 1) return "Content";
-  return `Text ${index + 1}`;
-}
-
 const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
 
 const wholeInlineStyle = (el: HTMLElement) => ({
@@ -78,7 +68,7 @@ function buildTextField(
   const key = el.getAttribute("data-hf-text-key") ?? `${source}:${index}:${tagName}`;
   return {
     key,
-    label: getTextFieldLabel(tagName, index, total, source),
+    label: total === 1 ? "Content" : `Text ${index + 1}`,
     value: el.textContent ?? "",
     tagName,
     attributes: Array.from(el.attributes)
@@ -97,8 +87,26 @@ function buildTextField(
   };
 }
 
-// fallow-ignore-next-line complexity
 export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
+  const fields = readTextFields(el);
+  const reserved = new Set(fields.map((field) => field.key));
+  if (reserved.size === fields.length) return fields;
+
+  const copies = new Map<string, number>();
+  for (const field of fields) {
+    const { key } = field;
+    let copy = copies.get(key) ?? 0;
+    if (copy) {
+      while (reserved.has(`${key}:copy:${copy}`)) copy++;
+      field.key = `${key}:copy:${copy}`;
+    }
+    copies.set(key, copy + 1);
+  }
+  return fields;
+}
+
+// fallow-ignore-next-line complexity
+function readTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
@@ -109,14 +117,13 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
 
     if (hasMixedContent) {
       const fields: DomEditTextField[] = [];
-      let childIdx = 0;
       for (const node of el.childNodes) {
         if (node.nodeType === 3) {
           const text = node.textContent ?? "";
           if (!text.trim()) continue;
           fields.push({
-            key: `text-node:${childIdx}`,
-            label: `Text ${childIdx + 1}`,
+            key: `text-node:${fields.length}`,
+            label: `Text ${fields.length + 1}`,
             value: text,
             tagName: "#text",
             attributes: [],
@@ -125,13 +132,11 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             source: "text-node",
             ...around(node, names),
           });
-          childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
           fields.push({
-            ...buildTextField(node, childIdx, childElements.length, "child", names.get(node)),
+            ...buildTextField(node, fields.length, childElements.length, "child", names.get(node)),
             ...around(node, names),
           });
-          childIdx++;
         }
       }
       return fields;
@@ -143,11 +148,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
     }));
   }
 
-  if (isEditableTextLeaf(el)) {
-    return [buildTextField(el, 0, 1, "self")];
-  }
-
-  return [];
+  return isEditableTextLeaf(el) ? [buildTextField(el, 0, 1, "self")] : [];
 }
 
 export function escapeHtmlText(value: string): string {

@@ -48,8 +48,12 @@ beforeEach(() => {
   consumeCommandResult();
   mocks.run.mockReset();
   mocks.status.mockReset();
+  mocks.list.mockReset();
+  mocks.select.mockReset();
+  mocks.reconnect.mockReset();
   mocks.confirm.mockReset();
   mocks.hiddenAssets.mockReset().mockResolvedValue([]);
+  mocks.progress = undefined;
   mocks.received = null;
   mocks.unattended = true;
   mocks.run.mockResolvedValue({
