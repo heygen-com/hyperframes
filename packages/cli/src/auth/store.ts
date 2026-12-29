@@ -8,11 +8,12 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
 import { withStoreLock } from "./storeLock.js";
-import { ErrInvalidStore, isAuthError } from "./errors.js";
+import { ErrInvalidStore, ErrLoginChanged, isAuthError } from "./errors.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -90,8 +91,24 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
   return readRecord(path, false);
 }
 
-export async function readBeforeSignIn(): Promise<Credentials> {
-  return (await readRecord(credentialPath(), true)).credentials;
+export interface SignInSnapshot extends Credentials {
+  logoutGeneration: string | undefined;
+}
+
+async function readLogoutGeneration(path: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(path + ".logout", "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return undefined;
+  }
+}
+
+export async function readBeforeSignIn(): Promise<SignInSnapshot> {
+  const path = credentialPath();
+  const logoutGeneration = await readLogoutGeneration(path);
+  const { credentials } = await readRecord(path, true);
+  return { ...credentials, logoutGeneration };
 }
 
 async function readRecord(path: string, replaceInvalid: boolean): Promise<ReadResult> {
@@ -133,21 +150,39 @@ export async function writeStore(credentials: Credentials, path = credentialPath
   return updateStore(() => credentials, path);
 }
 
-type StoreReader = (options?: { replaceInvalid: true }) => Promise<Credentials>;
+type StoreReader = (options?: {
+  replaceInvalid: true;
+  signIn?: SignInSnapshot;
+}) => Promise<Credentials>;
 
 // The read belongs inside the same lock as the rename. A null result removes the file.
 export async function updateStore(
   change: (read: StoreReader) => Promise<Credentials | null | undefined> | Credentials | null,
   path = credentialPath(),
+  afterLogout?: () => Promise<void>,
 ): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
-  await withStoreLock(path, async (record) => {
-    const next = await change(
-      async (options) => (await readRecord(path, !!options?.replaceInvalid)).credentials,
-    );
-    if (next === null) await removeRecord(path, record);
-    else if (next !== undefined) await writeRecord(next, path, record);
+  const cleanupFailure = await withStoreLock(path, async (record) => {
+    const next = await change(async (options) => {
+      if (
+        options?.signIn &&
+        options.signIn.logoutGeneration !== (await readLogoutGeneration(path))
+      ) {
+        throw ErrLoginChanged();
+      }
+      return (await readRecord(path, !!options?.replaceInvalid)).credentials;
+    });
+    // An empty store can mean a newer login came and went. Fence pending sign-ins before removal.
+    if (afterLogout && next !== undefined) {
+      await fs.writeFile(record, randomUUID(), { flag: "wx", mode: FILE_MODE });
+      await fs.rename(record, path + ".logout");
+    }
+    if (next === null) return removeRecord(path, record);
+    if (next !== undefined) await writeRecord(next, path, record);
+    return undefined;
   });
+  await afterLogout?.();
+  if (cleanupFailure) throw cleanupFailure.error;
 }
 
 async function writeRecord(credentials: Credentials, path: string, tmp: string): Promise<void> {
@@ -167,7 +202,7 @@ export async function deleteStore(path = credentialPath()): Promise<void> {
   return updateStore(() => null, path);
 }
 
-async function removeRecord(path: string, record: string): Promise<void> {
+async function removeRecord(path: string, record: string): Promise<{ error: unknown } | undefined> {
   try {
     if ((await fs.lstat(path)).isDirectory()) throw ErrInvalidStore("expected a file");
   } catch (err) {
@@ -175,7 +210,13 @@ async function removeRecord(path: string, record: string): Promise<void> {
     throw err;
   }
   await fs.rename(path, record);
-  await fs.rm(record, { force: true });
+  // The login is already gone. Report cleanup failure after revoking the removed grant.
+  try {
+    await fs.rm(record, { force: true });
+  } catch (error) {
+    return { error };
+  }
+  return undefined;
 }
 
 /**
@@ -212,9 +253,10 @@ export async function clearOAuth(path = credentialPath()): Promise<void> {
 export async function removeLogin(
   keepApiKey: boolean,
   path = credentialPath(),
+  revoke?: (grant: OAuthTokens) => Promise<void>,
 ): Promise<OAuthTokens | undefined> {
   let removed: OAuthTokens | undefined;
-  await updateStore(async (read) => {
+  const change = async (read: StoreReader) => {
     if (!keepApiKey) {
       // Full logout can still remove an unreadable file. Only remote sign-out needs the old record.
       removed = await read().then(
@@ -229,7 +271,10 @@ export async function removeLogin(
     delete next.oauth;
     if (next.user) next.user = { [UNKNOWN]: next.user[UNKNOWN] };
     return next.api_key || hasPreservedUnknownData(next) ? next : null;
-  }, path);
+  };
+  await updateStore(change, path, async () => {
+    if (removed) await revoke?.(removed);
+  });
   return removed;
 }
 

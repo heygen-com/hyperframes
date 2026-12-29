@@ -49,7 +49,7 @@ import { userDisplayName, withUserInfo } from "./user.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
-  type Credentials,
+  type SignInSnapshot,
   readBeforeSignIn,
   readStore,
   updateStore,
@@ -89,6 +89,8 @@ export interface AuthorizeFlowOptions {
   /** Override timeout in ms (default 60 minutes). */
   timeoutMs?: number;
   workspaceHint?: string;
+  expectedUsername?: string;
+  expectedAccessToken?: string;
   /** Ends the wait for the browser; once it fires nothing is stored. */
   signal?: AbortSignal;
   /** Set false to return the verified login without saving it. */
@@ -158,6 +160,12 @@ export async function startAuthorizationCodeFlow(
 
   opts.signal?.throwIfAborted();
   const previous = await readBeforeSignIn();
+  if (
+    opts.expectedAccessToken !== undefined &&
+    previous.oauth?.access_token !== opts.expectedAccessToken
+  ) {
+    throw ErrLoginChanged();
+  }
   const loopback = await startLoopback({ state, timeoutMs: opts.timeoutMs });
   let codeResult;
   try {
@@ -247,7 +255,9 @@ async function accountToStore(
   stored?: StoredUserInfo,
 ): Promise<UserInfo> {
   const user = await readSignInAccount(tokens.access_token, opts.fetchImpl);
-  if (!stored || (!stored.username && !stored.email) || sameAccount(stored, user)) return user;
+  if (opts.expectedUsername !== undefined && user.username !== opts.expectedUsername)
+    throw ErrLoginChanged();
+  if (!stored || !requiresAccountSwitch(stored, user)) return user;
   const from = userDisplayName(stored) ?? "(unknown user)";
   const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   if (await opts.confirmAccountSwitch?.(from, to)) return user;
@@ -256,10 +266,10 @@ async function accountToStore(
   );
 }
 
-function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {
-  if (stored.username && fresh.username) return stored.username === fresh.username;
-  if (stored.email && fresh.email) return stored.email.toLowerCase() === fresh.email.toLowerCase();
-  return false;
+function requiresAccountSwitch(stored: StoredUserInfo, fresh: UserInfo): boolean {
+  if (stored.username && fresh.username) return stored.username !== fresh.username;
+  if (stored.email && fresh.email) return stored.email.toLowerCase() !== fresh.email.toLowerCase();
+  return Boolean(stored.username || stored.email);
 }
 
 /** Project the API `/v3/users/me` view onto the on-disk identity block. */
@@ -775,14 +785,15 @@ export async function persistFreshOAuth(tokens: OAuthTokens): Promise<void> {
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
-  previous?: Credentials,
+  previous?: SignInSnapshot,
   beforePersist?: () => void,
 ): Promise<void> {
   await updateStore(async (read) => {
-    const credentials = await read({ replaceInvalid: true });
+    const credentials = await read({ replaceInvalid: true, signIn: previous });
     if (
       previous &&
-      (!isDeepStrictEqual(credentials.oauth, previous.oauth) ||
+      ((!previous.oauth && credentials.api_key !== previous.api_key) ||
+        !isDeepStrictEqual(credentials.oauth, previous.oauth) ||
         !isDeepStrictEqual(credentials.user, previous.user))
     )
       throw ErrLoginChanged();

@@ -102,6 +102,8 @@ export async function signInToOwnSpace(
   if (!username) return false;
   await startAuthorizationCodeFlow({
     workspaceHint: username,
+    expectedUsername: username,
+    expectedAccessToken: credential.access_token,
     timeoutMs,
     signal: stop,
     beforePersist: switching,

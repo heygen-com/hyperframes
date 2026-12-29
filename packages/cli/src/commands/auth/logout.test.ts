@@ -1,3 +1,4 @@
+import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { oauthIdentity } from "../../auth/config.js";
@@ -28,6 +29,42 @@ it("keeps a login made while the previous session is being signed out", async ()
   });
   expect(request).toHaveBeenCalledOnce();
   expect((await readStore()).credentials.oauth?.access_token).toBe("later");
+});
+
+it("revokes the removed grant even if cleanup fails after the rename", async () => {
+  await writeStore({
+    oauth: { ...oauthIdentity(), access_token: "previous", refresh_token: "refresh" },
+  });
+  const revoked: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+    return new Response(null, { status: 200 });
+  });
+  vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("cleanup failed"));
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow("cleanup failed");
+
+  expect((await readStore()).source).toBe("absent");
+  expect(revoked).toEqual(["refresh", "previous"]);
+});
+
+it("keeps the grant live if the removal itself fails", async () => {
+  await writeStore({ oauth: { ...oauthIdentity(), access_token: "previous" } });
+  const revoke = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  const rename = fs.rename;
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (from === join(envFixture.dir, "credentials")) throw new Error("rename failed");
+    return rename(from, to);
+  });
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow("rename failed");
+
+  expect((await readStore()).credentials.oauth?.access_token).toBe("previous");
+  expect(revoke).not.toHaveBeenCalled();
 });
 
 it("warns that a host access token still signs commands after logout", async () => {

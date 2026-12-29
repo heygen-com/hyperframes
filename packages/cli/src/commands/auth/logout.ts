@@ -41,8 +41,7 @@ export default defineCommand({
       failCommand();
     }
 
-    const removed = await removeLogin(keepApiKey);
-    if (removed) await bestEffortRevoke(removed);
+    await removeLogin(keepApiKey, credentialPath(), bestEffortRevoke);
 
     if (keepApiKey) {
       console.log(c.success("✓ OAuth session removed. API key retained."));

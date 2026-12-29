@@ -14,6 +14,7 @@ const signIn = vi.hoisted(() => ({
   stored: [] as unknown[],
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  expectedUsername: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
@@ -27,11 +28,13 @@ vi.mock("../auth/client.js", () => ({
 vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: {
     workspaceHint?: string;
+    expectedUsername?: string;
     signal: AbortSignal;
     beforePersist: () => void;
   }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.expectedUsername = opts.expectedUsername;
     signIn.whileWaiting?.();
     opts.signal.throwIfAborted();
     opts.beforePersist();
@@ -307,6 +310,7 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     await signInToOwnSpace(60_000, stop, vi.fn());
     expect(signIn.options).not.toContain("confirmAccountSwitch");
+    expect(signIn.expectedUsername).toBe("me0123");
   });
 
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {

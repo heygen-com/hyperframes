@@ -345,7 +345,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
   const previous = await readBeforeSignIn();
   const save = async (user?: UserInfo) => {
     await updateStore(async (read) => {
-      const current = await read({ replaceInvalid: true });
+      const current = await read({ replaceInvalid: true, signIn: previous });
       if (current.api_key !== previous.api_key || (previous.oauth && !current.oauth)) {
         throw ErrLoginChanged();
       }

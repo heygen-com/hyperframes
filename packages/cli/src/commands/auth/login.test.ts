@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteStore, readStore, writeStore } from "../../auth/store.js";
+import { deleteStore, readStore, removeLogin, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { heygenUserId } from "../../auth/telemetryIdentity.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
@@ -225,6 +225,23 @@ describe("auth login", () => {
     await expect(runLogin("hg_new_good_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
     expect((await readStore()).source).toBe("absent");
   });
+
+  it.each([true, false])(
+    "cannot restore a key after another login and logout leave the file absent (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ api_key: "hg_newer_key" });
+        await removeLogin(false);
+        if (offline) throw new Error("offline");
+      };
+      await expect(runLogin("hg_pending_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).source).toBe("absent");
+
+      delete verifyState.duringVerification;
+      await runLogin("hg_later_key");
+      expect((await readStore()).credentials.api_key).toBe("hg_later_key");
+    },
+  );
 
   it("preserves a newer profile after an offline retry with the same key", async () => {
     const key = { api_key: "hg_previous_good" };

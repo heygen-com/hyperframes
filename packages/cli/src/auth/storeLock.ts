@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { AuthError } from "./errors.js";
 
 const STALE_MS = 30_000;
@@ -47,8 +48,8 @@ export async function withStoreLock<T>(
   task: (record: string) => Promise<T>,
 ): Promise<T> {
   const lock = `${path}.lock`;
-  let root = await fs.mkdtemp(lock + "-");
-  const owner = basename(await fs.mkdtemp(join(root, "writer-")));
+  let root = createStagingDir(dirname(lock), basename(lock) + "-");
+  const owner = basename(createStagingDir(root, "writer-"));
   const start = performance.now();
   try {
     for (;;) {
