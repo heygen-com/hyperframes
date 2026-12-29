@@ -120,7 +120,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  const previous = await readBeforeSignIn();
+  const previous = await readBeforeSignIn({ oauth: true });
   const issuer = oauthIdentity();
   let tokens: OAuthTokens | null;
   try {

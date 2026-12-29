@@ -12,7 +12,7 @@
  */
 
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { isHeaderSafe, oauthLoginId, readStore } from "./store.js";
+import { isHeaderSafe, readGrantStore, readStore } from "./store.js";
 import {
   ErrGatewayNeedsKey,
   ErrInvalidStore,
@@ -61,6 +61,7 @@ const EXPIRY_SKEW_MS = 60 * 1000;
 
 export interface ResolveOptions {
   now?: () => Date;
+  forSignIn?: boolean;
 }
 
 export async function resolveCredential(opts: ResolveOptions = {}): Promise<ResolvedCredential> {
@@ -82,18 +83,27 @@ async function resolveFromSources(opts: ResolveOptions): Promise<ResolvedCredent
   }
   if (shellKey && loginRefreshFailed) return shellKey;
   if (gateway && projectKey) return await gatewayProjectKey(projectKey);
-  return await fromStore(now, shellKey, projectKey);
+  return await fromStore(now, shellKey, projectKey, opts.forSignIn);
+}
+
+async function readCredentialStore(
+  forSignIn: boolean | undefined,
+  shellKey: ApiKeyCredential | undefined,
+) {
+  const store = forSignIn ? readGrantStore(boundToThisClient) : readStore();
+  return store.catch((err: unknown) => {
+    if (shellKey) return null;
+    throw err;
+  });
 }
 
 async function fromStore(
   now: Date,
   shellKey: ApiKeyCredential | undefined,
   projectKey: ApiKeyCredential | undefined,
+  forSignIn?: boolean,
 ): Promise<ResolvedCredential> {
-  const store = await readStore().catch((err: unknown) => {
-    if (shellKey) return null;
-    throw err;
-  });
+  const store = await readCredentialStore(forSignIn, shellKey);
   if (!store || store.source === "absent") {
     const key = shellKey ?? projectKey;
     if (key) return key;
@@ -243,7 +253,7 @@ function pickOAuth(
   const out: OAuthCredential = {
     type: "oauth",
     access_token: tokens.access_token,
-    loginId: oauthLoginId(tokens),
+    loginId: tokens.login_id,
     source,
     refreshable: expired && tokens.refresh_token !== undefined,
   };

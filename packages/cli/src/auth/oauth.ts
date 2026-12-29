@@ -51,7 +51,7 @@ import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   type SignInSnapshot,
-  oauthLoginId,
+  readGrantStore,
   readBeforeSignIn,
   readStore,
   updateStore,
@@ -161,11 +161,8 @@ export async function startAuthorizationCodeFlow(
   const state = generateState();
 
   opts.signal?.throwIfAborted();
-  const previous = await readBeforeSignIn();
-  if (
-    opts.expectedLoginId !== undefined &&
-    (!previous.oauth || oauthLoginId(previous.oauth) !== opts.expectedLoginId)
-  ) {
+  const previous = await readBeforeSignIn({ oauth: true });
+  if (opts.expectedLoginId !== undefined && previous.oauth?.login_id !== opts.expectedLoginId) {
     throw ErrLoginChanged();
   }
   const loopback = await startLoopback({ state, timeoutMs: opts.timeoutMs });
@@ -538,9 +535,12 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
 }
 
 async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<OAuthTokens> {
-  const { credentials } = await readStore();
-  if (credentials.oauth?.refresh_token !== refresh_token) throw ErrLoginChanged();
-  assertOAuthIdentity(credentials.oauth);
+  const { credentials } = await readGrantStore((login) => {
+    if (login.refresh_token !== refresh_token) throw ErrLoginChanged();
+    assertOAuthIdentity(login);
+    return true;
+  });
+  if (!credentials.oauth) throw ErrLoginChanged();
   const clientId = resolveClientId();
   const fetchImpl = opts.fetchImpl ?? fetch;
   const body = new URLSearchParams({
@@ -783,7 +783,7 @@ async function persistOAuth(
 
 function sameLogin(current?: OAuthTokens, previous?: OAuthTokens): boolean {
   if (!current || !previous) return current === previous;
-  return oauthLoginId(current) === oauthLoginId(previous);
+  return !!current.login_id && current.login_id === previous.login_id;
 }
 
 function storedGrant(tokens: OAuthTokens, prior?: OAuthTokens): OAuthTokens {
@@ -791,7 +791,7 @@ function storedGrant(tokens: OAuthTokens, prior?: OAuthTokens): OAuthTokens {
     ...prior,
     ...tokens,
     ...oauthIdentity(),
-    login_id: prior ? oauthLoginId(prior) : randomUUID(),
+    login_id: prior?.login_id ?? randomUUID(),
   };
 }
 

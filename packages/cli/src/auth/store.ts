@@ -8,7 +8,7 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
@@ -93,14 +93,26 @@ export async function readStore(path = credentialPath()): Promise<ReadResult> {
   return readRecord(path, false);
 }
 
-// Older files have no login id. The first refresh keeps this same identity without saving old tokens.
-export function oauthLoginId(tokens: OAuthTokens): string {
-  return (
-    tokens.login_id ??
-    createHash("sha256")
-      .update(JSON.stringify([tokens.access_token, tokens.refresh_token]))
-      .digest("hex")
-  );
+async function withLockedRecord<T>(path: string, task: (record: string) => Promise<T>): Promise<T> {
+  await fs.mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
+  return withStoreLock(path, task);
+}
+
+// Sign-in and refresh must see the same id even when both open an older login at once.
+export async function readGrantStore(
+  select: (login: OAuthTokens) => boolean,
+  path = credentialPath(),
+  replaceInvalid = false,
+): Promise<ReadResult> {
+  return withLockedRecord(path, async (record) => {
+    const result = await readRecord(path, replaceInvalid);
+    const login = result.credentials.oauth;
+    if (login && select(login) && !login.login_id) {
+      login.login_id = randomUUID();
+      await writeRecord(result.credentials, path, record);
+    }
+    return result;
+  });
 }
 
 export interface SignInSnapshot extends Credentials {
@@ -116,10 +128,12 @@ async function readLogoutGeneration(path: string): Promise<string | undefined> {
   }
 }
 
-export async function readBeforeSignIn(): Promise<SignInSnapshot> {
+export async function readBeforeSignIn(options?: { oauth: true }): Promise<SignInSnapshot> {
   const path = credentialPath();
   const logoutGeneration = await readLogoutGeneration(path);
-  const { credentials } = await readRecord(path, true);
+  const { credentials } = options?.oauth
+    ? await readGrantStore(() => true, path, true)
+    : await readRecord(path, true);
   return { ...credentials, logoutGeneration };
 }
 
@@ -173,8 +187,7 @@ export async function updateStore(
   path = credentialPath(),
   afterLogout?: () => Promise<void>,
 ): Promise<void> {
-  await fs.mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
-  const cleanupFailure = await withStoreLock(path, async (record) => {
+  const cleanupFailure = await withLockedRecord(path, async (record) => {
     const next = await change(async (options) => {
       if (
         options?.signIn &&
@@ -312,7 +325,8 @@ function parseJsonStore(text: string): Credentials {
     out.oauth = parseOAuth(obj["oauth"]);
   }
   if (obj["user"] !== undefined && obj["user"] !== null) {
-    out.user = parseUser(obj["user"]);
+    const user = parseUser(obj["user"]);
+    if (Reflect.ownKeys(user).length) out.user = user;
   }
   // Capture any top-level keys this CLI version doesn't model so the
   // next write round-trips them instead of dropping another CLI's data.

@@ -1,5 +1,6 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
+import { ErrLoginChanged } from "../auth/errors.js";
 import { AuthClient } from "../auth/client.js";
 import { startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
@@ -96,14 +97,17 @@ export async function signInToOwnSpace(
   stop: AbortSignal,
   switching: () => void,
 ): Promise<boolean> {
-  const credential = await refreshIfNeeded(await resolveCredential());
+  const selected = await resolveCredential({ forSignIn: true });
+  if (selected.type !== "oauth" || envCredentialVar(selected.source)) return false;
+  const credential = await refreshIfNeeded(selected);
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
+  if (credential.loginId !== selected.loginId) throw ErrLoginChanged();
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
   await startAuthorizationCodeFlow({
     workspaceHint: username,
     expectedUsername: username,
-    expectedLoginId: credential.loginId,
+    expectedLoginId: selected.loginId,
     timeoutMs,
     signal: stop,
     beforePersist: switching,
