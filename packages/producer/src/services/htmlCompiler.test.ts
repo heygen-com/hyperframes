@@ -4119,6 +4119,20 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
   });
 
+  it("drops an <audio> streaming playlist and says it is one", async () => {
+    const projectDir = writeProject(
+      '<audio id="a1" src="assets/clip.m3u8" data-start="0"></audio>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+    await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, { log });
+    expect(warnings.join("\n")).toContain("is a streaming playlist, not a media file");
+  });
+
   it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
