@@ -247,7 +247,11 @@ export function linkedSources(
   compSrcPath?: string,
 ): Pick<
   HyperframeLinterOptions,
-  "externalStyles" | "externalScripts" | "scriptsOutsideProjectUnread" | "linkedFilesOverLimit"
+  | "externalStyles"
+  | "externalScripts"
+  | "scriptsOutsideProjectUnread"
+  | "missingScripts"
+  | "linkedFilesOverLimit"
 > {
   return readLinkedSources(projectDir, html, compSrcPath, parseLintHtml(html).document);
 }
@@ -324,9 +328,13 @@ function collectExternalScripts(
   document: LintDocument,
   compSrcPath: string | undefined,
   reader: LinkedFileReader,
-): Pick<HyperframeLinterOptions, "externalScripts" | "scriptsOutsideProjectUnread"> {
+): Pick<
+  HyperframeLinterOptions,
+  "externalScripts" | "scriptsOutsideProjectUnread" | "missingScripts"
+> {
   const scripts: NonNullable<HyperframeLinterOptions["externalScripts"]> = [];
   const scriptsOutsideProjectUnread: string[] = [];
+  const missingScripts: string[] = [];
   const visited = new Map<string, (typeof scripts)[number]>();
   const moduleQueue: Array<{ content: string; fromPath: string | undefined; inactive: boolean }> =
     [];
@@ -351,7 +359,7 @@ function collectExternalScripts(
       allowRootFallback,
     );
     if (!resolved) {
-      if (escapes) scriptsOutsideProjectUnread.push(src);
+      (escapes ? scriptsOutsideProjectUnread : missingScripts).push(src);
       return;
     }
     if (!hasExtension(resolved.resolved, kinds)) return;
@@ -416,7 +424,7 @@ function collectExternalScripts(
       );
     }
   }
-  return { externalScripts: scripts, scriptsOutsideProjectUnread };
+  return { externalScripts: scripts, scriptsOutsideProjectUnread, missingScripts };
 }
 
 function collectCssSources(

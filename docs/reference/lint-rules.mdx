@@ -623,9 +623,9 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 ### `missing_gsap_script`
 
-**Error.** The composition uses GSAP but no GSAP script is loaded, so the animation will not run.
+**Error.** The composition uses GSAP but no GSAP script is loaded, so the animation will not run. A module that imports `gsap` itself, from a file, a URL or a name in the page's import map, needs no script tag. GSAP's ES module build sets no global, so that import does not cover the page's other scripts.
 
-**Fix:** Add the GSAP `<script>` tag before the animation script.
+**Fix:** Add the GSAP `<script>` tag before the animation script, or import `gsap` in the module that uses it.
 
 ### `overlapping_gsap_tweens`
 

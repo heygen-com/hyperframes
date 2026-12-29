@@ -57,7 +57,7 @@ async function loadGsapScriptMotionPathFirstUseIndex(): Promise<(script: string)
 }
 import type { LintContext } from "../context";
 import type { HyperframeLintFinding, LintRule } from "../types";
-import type { OpenTag } from "../utils";
+import type { ExtractedBlock, OpenTag } from "../utils";
 import {
   readAttr,
   readTagAttr,
@@ -65,6 +65,7 @@ import {
   truncateSnippet,
   stripJsComments,
   hasCaptionStyles,
+  parseScript,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
 } from "../utils";
@@ -1328,6 +1329,45 @@ function tweenOvershootFinding(
   };
 }
 
+function scriptType(script: ExtractedBlock): string {
+  return (readDecodedAttr(`<script ${script.attrs}>`, "type") ?? "").trim().toLowerCase();
+}
+
+function importMapNames(scripts: ExtractedBlock[]): string[] {
+  return scripts.flatMap((script) => {
+    if (scriptType(script) !== "importmap") return [];
+    try {
+      const map: { imports?: Record<string, unknown> } | null = JSON.parse(script.content);
+      return Object.keys(map?.imports ?? {});
+    } catch {
+      return [];
+    }
+  });
+}
+
+// GSAP's ES module build sets no global, so an import serves only the module that binds `gsap` with it.
+function importsGsap(
+  script: ExtractedBlock,
+  mappedNames: string[],
+  missingScripts: string[],
+): boolean {
+  if (scriptType(script) !== "module" || !script.content.includes("import")) return false;
+  const resolves = (specifier: string) =>
+    (/^(?:\.{0,2}\/|[a-z][a-z\d+.-]*:)/i.test(specifier) && !missingScripts.includes(specifier)) ||
+    mappedNames.some(
+      (name) => name === specifier || (name.endsWith("/") && specifier.startsWith(name)),
+    );
+  return (parseScript(script.content)?.body ?? []).some(
+    (node) =>
+      node.type === "ImportDeclaration" &&
+      typeof node.source.value === "string" &&
+      resolves(node.source.value) &&
+      node.specifiers.some(
+        ({ type, local }) => type !== "ImportNamespaceSpecifier" && local.name === "gsap",
+      ),
+  );
+}
+
 // ── GSAP rules ─────────────────────────────────────────────────────────────
 
 // fallow-ignore-next-line complexity
@@ -1731,19 +1771,26 @@ export const gsapRules: LintRule<LintContext>[] = [
 
   // missing_gsap_script
   ({ scripts, rawSource, options }) => {
-    const allScriptTexts = scripts.filter((s) => !/\bsrc\s*=/.test(s.attrs)).map((s) => s.content);
+    const inlineScripts = scripts.filter((s) => !/\bsrc\s*=/.test(s.attrs));
+    const allScriptTexts = inlineScripts.map((s) => s.content);
     const allScriptSrcs = scripts
       .map((s) => readAttr(`<script ${s.attrs}>`, "src") || "")
       .filter(Boolean);
     const canInheritGsapFromHost =
       options.isSubComposition || rawSource.trimStart().toLowerCase().startsWith("<template");
+    const mappedNames = importMapNames(inlineScripts);
+    const bindsGsap = (s: ExtractedBlock) =>
+      importsGsap(s, mappedNames, options.missingScripts ?? []);
 
-    const usesGsap = allScriptTexts.some((t) =>
-      /gsap\.(to|from|fromTo|timeline|set|registerPlugin)\b/.test(t),
+    const usesGsap = inlineScripts.some(
+      (s) =>
+        /gsap\.(to|from|fromTo|timeline|set|registerPlugin)\b/.test(s.content) && !bindsGsap(s),
     );
     const isGsapCoreSrc = (src: string) =>
       /(^|\/)gsap(-\d+(\.\d+)*)?(\.min)?\.js$/i.test(src.split(/[?#]/)[0] ?? "");
-    const hasGsapScript = allScriptSrcs.some(isGsapCoreSrc);
+    const hasGsapScript =
+      allScriptSrcs.some(isGsapCoreSrc) ||
+      scripts.some((s) => /\b(?:window|globalThis)\.gsap\s*=[^=]/.test(s.content) && bindsGsap(s));
     // Inline core is its inlining marker, license banner or library body, never usage like gsap.defaults().
     const hasInlineGsap = allScriptTexts.some(
       (t) =>

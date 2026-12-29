@@ -694,6 +694,23 @@ describe("local script files", () => {
     expect(await registryFindings(projectWithScript("console.log('no timeline')"))).toHaveLength(1);
   });
 
+  it("reports GSAP as missing when the local module it is imported from does not exist", async () => {
+    const project = makeProject(
+      validHtml().replace(
+        /<script src="[^"]*gsap[^"]*"><\/script>\s*<script>/,
+        '<script type="module">import gsap from "./gsap/index.js";',
+      ),
+    );
+    const codes = async () =>
+      (await lintProject(project)).results
+        .flatMap((entry) => entry.result.findings)
+        .map((finding) => finding.code);
+    expect(await codes()).toContain("missing_gsap_script");
+    mkdirSync(join(project, "gsap"));
+    writeFileSync(join(project, "gsap", "index.js"), "export default {};");
+    expect(await codes()).not.toContain("missing_gsap_script");
+  });
+
   it("does not flag a helper file whose timeline the page nests into its registered one", async () => {
     const project = makeProject(
       `<html><body>
