@@ -83,13 +83,11 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function firstVisibleFill(node: FigmaNodeDocument): Record<string, unknown> | null {
-  const fills = node.fills;
-  if (!Array.isArray(fills)) return null;
-  for (const fill of fills) {
-    if (isRecord(fill) && fill.visible !== false) return fill;
-  }
-  return null;
+function visibleFills(node: FigmaNodeDocument): Record<string, unknown>[] {
+  if (!Array.isArray(node.fills)) return [];
+  return node.fills.filter(
+    (fill): fill is Record<string, unknown> => isRecord(fill) && fill.visible !== false,
+  );
 }
 
 function paintOpacity(fill: Record<string, unknown>): number {
@@ -113,18 +111,19 @@ function gradientCss(fill: Record<string, unknown>): string | null {
 }
 
 function fillCss(node: FigmaNodeDocument): string | null {
-  const fill = firstVisibleFill(node);
-  if (fill === null) return null;
+  const [fill] = visibleFills(node);
+  if (!fill) return null;
   if (fill.type === "SOLID") return figmaColorToCss(fill.color, paintOpacity(fill));
   if (fill.type === "GRADIENT_LINEAR") return gradientCss(fill);
   return null;
 }
 
-/** IMAGE fills (photos, icons pasted as bitmaps) have no CSS equivalent —
- * route to rasterize like vectors, regardless of node.type (a plain
- * RECTANGLE/FRAME carries the fill just as often as a dedicated image node). */
+// Export image-led stacks intact on any node. Behind a CSS fill, only a
+// nontransparent photo needs the layer to be exported as an image.
 function hasImageFill(node: FigmaNodeDocument): boolean {
-  return firstVisibleFill(node)?.type === "IMAGE";
+  return visibleFills(node).some(
+    (fill, index) => fill.type === "IMAGE" && (index === 0 || paintOpacity(fill) > 0),
+  );
 }
 
 function dropShadowCss(effect: Record<string, unknown>): string | null {
@@ -209,8 +208,8 @@ function uniqueSlug(ctx: RenderContext, name: string): string {
 
 /** The fill's variable holds only the colour, so a var() would drop the opacity of a translucent paint. */
 function bakesBoundFill(node: FigmaNodeDocument): boolean {
-  const fill = firstVisibleFill(node);
-  return fill !== null && paintOpacity(fill) < 1;
+  const [fill] = visibleFills(node);
+  return !!fill && paintOpacity(fill) < 1;
 }
 
 function backgroundValue(node: FigmaNodeDocument, ctx: RenderContext): string | null {

@@ -5,10 +5,11 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
@@ -1146,6 +1147,24 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
   });
 }
 
+function prepareDiffPictures(dir: string) {
+  const cells = join(dir, "worst-cells");
+  const existing = lstatSync(cells, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory())
+    throw new Error("The worst-cells output must be a regular directory.");
+  if (!existing) mkdirSync(cells);
+  for (const entry of readdirSync(cells, { withFileTypes: true })) {
+    if (
+      entry.isFile() &&
+      /^worst-(?:0[1-9]|[1-9]\d+)-(?:cell|original|yours)\.png$/.test(entry.name)
+    )
+      rmSync(join(cells, entry.name), { force: true });
+  }
+  const sheet = join(dir, "worst.jpg");
+  rmSync(sheet, { force: true });
+  return { cells, sheet };
+}
+
 async function worstMoments(
   picks: number[],
   ctx: {
@@ -1158,6 +1177,7 @@ async function worstMoments(
     offset: number;
   },
 ): Promise<{ worst: Moment[]; sheet?: string }> {
+  const { cells: outDir, sheet: sheetPath } = prepareDiffPictures(ctx.outDir);
   if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
   const sw = Math.min(SHEET_W, ref.width);
@@ -1197,12 +1217,12 @@ async function worstMoments(
           (y * (2 * cw + 4) + side * (cw + 4)) * 3,
         ),
       );
-    const cellPicture = writeImage(join(ctx.outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
+    const cellPicture = writeImage(join(outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
     const [a, b] = [refSheet[n]!, yoursSheet[n]!];
     outline(a, sw, scaled);
     outline(b, sw, scaled);
-    images.push(writeImage(join(ctx.outDir, `${tag}-original.png`), a, sw, sh));
-    images.push(writeImage(join(ctx.outDir, `${tag}-yours.png`), b, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-original.png`), a, sw, sh));
+    images.push(writeImage(join(outDir, `${tag}-yours.png`), b, sw, sh));
     labels.push(
       `original ${t}s`,
       `yours ${round(t + ctx.offset, 3)}s · ssim ${round(series.frame[i]!, 3)} · cell ${round(cells[c]!, 2)}`,
@@ -1216,7 +1236,7 @@ async function worstMoments(
   }
   if (!images.length) return { worst };
   const { createContactSheet } = await import("../capture/contactSheet.js");
-  const sheet = await createContactSheet(images, join(ctx.outDir, "worst.jpg"), {
+  const sheet = await createContactSheet(images, sheetPath, {
     cols: 2,
     maxImages: images.length,
     cellWidth: 640,
@@ -1409,8 +1429,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
 
   try {
     mkdirSync(opts.outDir, { recursive: true });
-    for (const f of readdirSync(opts.outDir))
-      if (/^worst-/.test(f)) rmSync(join(opts.outDir, f), { force: true });
     const logPath = join(opts.outDir, "ssim.log");
     const series = ssimSeries(refClip, yours, logPath);
     if (!series.frame.length)

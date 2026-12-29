@@ -49,6 +49,15 @@ export type TimelineLinkEdit =
   | { kind: "move-into-sync"; element: TimelineElement; start: number }
   | { kind: "slip-into-sync"; element: TimelineElement; mediaStart: number };
 
+/** A coupled edit reads the same saved file for all its attributes and writes them together. */
+export type TimelineAttributeValue =
+  | string
+  | null
+  | {
+      also: readonly string[];
+      resolve: (read: (name: string) => string | null) => Record<string, string | null>;
+    };
+
 export interface TimelineEditCallbacks {
   onMoveElement?: (
     element: TimelineElement,
@@ -118,7 +127,7 @@ export interface TimelineEditCallbacks {
   onSetElementAttributeQuiet?: (
     element: TimelineElement,
     attr: string,
-    value: string | null,
+    value: TimelineAttributeValue,
     label: string,
   ) => Promise<TimelineEditOutcome | void>;
   /** One attribute on several clips, saved as one undo step. */

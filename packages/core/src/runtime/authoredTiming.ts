@@ -5,6 +5,7 @@ export const AUTHORED_END_ATTR = "data-hf-authored-end";
 
 export interface RawAuthoredTiming {
   start?: AuthoredTimingValue;
+  allowNegativeStart?: boolean;
   duration?: AuthoredTimingValue;
   authoredDuration?: AuthoredTimingValue;
   end?: AuthoredTimingValue;
@@ -29,7 +30,7 @@ export function resolveAuthoredTimingWindow(
 ): AuthoredTimingWindow | null {
   const parsedStart = finiteNumber(values.start);
   if (parsedStart == null) return null;
-  const start = Math.max(0, parsedStart);
+  const start = values.allowNegativeStart ? parsedStart : Math.max(0, parsedStart);
 
   const publicDuration = finiteNumber(values.duration);
   const preservedDuration = finiteNumber(values.authoredDuration);

@@ -12,6 +12,7 @@
  * `HYPERFRAMES_FONT_CACHE_DIR` so they are hermetic.
  */
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,8 +62,9 @@ const googleFetch = (async (input: unknown) => {
   if (url.startsWith("https://fonts.googleapis.com/")) {
     return new Response(GOOGLE_CSS, { status: 200 });
   }
-  if (url === JAPANESE_URL) return new Response("JAPANESE_SUBSET_BYTES", { status: 200 });
-  if (url === LATIN_URL) return new Response("LATIN_SUBSET_BYTES", { status: 200 });
+  if (url === JAPANESE_URL)
+    return new Response(woff2Fixture("JAPANESE_SUBSET_BYTES"), { status: 200 });
+  if (url === LATIN_URL) return new Response(woff2Fixture("LATIN_SUBSET_BYTES"), { status: 200 });
   return new Response("", { status: 404 });
 }) as unknown as typeof fetch;
 
@@ -70,7 +72,7 @@ const HTML = `<!doctype html><html><head><style>
   h1 { font-family: "Noto Sans JP"; }
 </style></head><body><h1>日本語</h1></body></html>`;
 
-const b64 = (s: string) => Buffer.from(s).toString("base64");
+const b64 = (s: string) => Buffer.from(woff2Fixture(s)).toString("base64");
 
 describe("bundled subset coverage", () => {
   it("declares the bundle's subset and keeps the subsets it omits", async () => {
@@ -111,7 +113,7 @@ describe("bundled Latin precedence", () => {
           src: url(https://fonts.gstatic.com/s/inter/text-subset.woff2) format('woff2');
         }`);
       }
-      return new Response("TEXT_SUBSET_CYRILLIC");
+      return new Response(woff2Fixture("TEXT_SUBSET_CYRILLIC"));
     }) as unknown as typeof fetch;
     const html = HTML.replaceAll("Noto Sans JP", "Helvetica").replace("日本語", "Hello Привет");
     const result = await injectDeterministicFontFaces(html, {
@@ -142,7 +144,7 @@ describe("variable supplement at bundled weights", () => {
           unicode-range: ${EXT};
         }`);
       }
-      return new Response("OUTFIT_LATIN_EXT_BYTES");
+      return new Response(woff2Fixture("OUTFIT_LATIN_EXT_BYTES"));
     }) as unknown as typeof fetch;
     const html = `<!doctype html><html><head><style>p{font-family:"Outfit";font-weight:700}</style></head><body><p>čšćžđ ąęłńśźż řěůď ğışİ őű ășț ạảấ</p></body></html>`;
     const result = await injectDeterministicFontFaces(html, {

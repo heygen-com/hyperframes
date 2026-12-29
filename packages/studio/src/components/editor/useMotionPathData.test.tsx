@@ -400,3 +400,27 @@ it("updates the home when the layer's size or anchoring changes but its centre d
     act(() => root.unmount());
   }
 });
+
+it("switches edit targets even when two movements draw the same path", () => {
+  const keyframes = [
+    { percentage: 0, properties: { x: 0 } },
+    { percentage: 100, properties: { x: 120 } },
+  ];
+  runtime.read = { keyframes, sourceTiming: { start: 0, duration: 4 } };
+  let start: number | null | undefined;
+  function Probe() {
+    const ref = useRef(document.createElement("iframe"));
+    start = useMotionPathData(ref, "#box").geometry?.sourceTiming?.start;
+    return null;
+  }
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    act(() => root.render(<Probe />));
+    expect(start).toBe(0);
+    runtime.read = { keyframes, sourceTiming: { start: 5, duration: 4 } };
+    act(() => vi.advanceTimersByTime(250));
+    expect(start).toBe(5);
+  } finally {
+    act(() => root.unmount());
+  }
+});
