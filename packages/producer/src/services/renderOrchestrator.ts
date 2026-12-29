@@ -3572,7 +3572,7 @@ async function executeRenderPipeline(input: {
   });
   const artifactTransaction = new ArtifactTransaction(
     outputPath,
-    isPngSequence || isHls ? "directory" : "file",
+    isPngSequence || isHls ? outputFormat : "file",
     undefined,
     input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,

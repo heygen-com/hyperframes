@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { MAX_AUTOMATION_POINTS } from "@hyperframes/core/audio-automation";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createHappyDomRootHarness } from "../../player/components/testRootHarness";
@@ -7,7 +8,7 @@ import type { CommitDomAttributeBatch } from "../../hooks/domEditCommitTypes";
 import type { DomEditSelection } from "./domEditingTypes";
 import {
   fanOutAttributeInSource,
-  linkedPartnerTargets,
+  linkedPartners,
   useLinkedSpeedCommit,
   withLinkedPlaybackRate,
   type LinkedSpeedCommit,
@@ -68,16 +69,18 @@ function selection(id: string, dataAttributes: Record<string, string> = {}): Dom
   };
 }
 
-describe("linkedPartnerTargets", () => {
+describe("linkedPartners", () => {
   it("returns the other data-link members and nothing for an unlinked clip", () => {
-    expect(linkedPartnerTargets({ id: "talk" }, elements)).toEqual([{ id: "talk-audio" }]);
-    expect(linkedPartnerTargets({ id: "music" }, elements)).toEqual([]);
+    expect(linkedPartners({ id: "talk" }, elements)).toEqual([
+      { target: { id: "talk-audio" }, automation: undefined },
+    ]);
+    expect(linkedPartners({ id: "music" }, elements)).toEqual([]);
   });
 
   it("reaches no partner with Linked Selection off", () => {
     useLinkedClipPreferences.getState().setLinkedSelection(false);
     try {
-      expect(linkedPartnerTargets({ id: "talk" }, elements)).toEqual([]);
+      expect(linkedPartners({ id: "talk" }, elements)).toEqual([]);
     } finally {
       useLinkedClipPreferences.getState().setLinkedSelection(true);
     }
@@ -121,6 +124,25 @@ function renderLinked(sel: DomEditSelection, commit: CommitDomAttributeBatch) {
 }
 
 describe("linked speed edits", () => {
+  it.each([0, 1])(
+    "checks a full partner lane before editing linked speed (first time %s)",
+    (start) => {
+      const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+        t: start + i,
+        v: 1,
+      }));
+      const automation = JSON.stringify({ version: 1, lanes: [{ target: "rate", points }] });
+      usePlayerStore
+        .getState()
+        .setElements(elements.map((el) => (el.id === "talk-audio" ? { ...el, automation } : el)));
+      const commit = vi.fn<CommitDomAttributeBatch>(async () => true);
+      const probe = renderLinked(selection("talk"), commit);
+      const accepted = probe.rate()?.onCommitAt(2);
+      expect(commit).toHaveBeenCalledTimes(start === 0 ? 1 : 0);
+      expect(accepted).toBe(start === 0);
+    },
+  );
+
   it("fans a playback-rate edit out to the partner in one batch commit", async () => {
     usePlayerStore.getState().setElements(elements);
     const commit = vi.fn<CommitDomAttributeBatch>(async () => true);
