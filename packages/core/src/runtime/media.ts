@@ -580,26 +580,35 @@ const heldAhead = new WeakSet<HTMLMediaElement>();
 // Where a browser reports presented frames, a video is paused on the last one before its out-point, so a cut shows
 // none past it. Told by the picture: iOS can leave currentTime seconds behind what it shows.
 const OUT_POINT_WATCH_SECONDS = 0.5;
-const outPointWatch = new WeakMap<HTMLMediaElement, number>();
+const outPointWatch = new WeakMap<HTMLMediaElement, { outPoint: number }>();
 const heldAtOutPoint = new WeakMap<HTMLMediaElement, number>();
 const lastFrameBefore = new WeakMap<HTMLMediaElement, { outPoint: number; at: number }>();
 const reportsFrames = (el: HTMLMediaElement): el is HTMLVideoElement =>
   typeof (el as HTMLVideoElement).requestVideoFrameCallback === "function";
 
 function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
-  if (outPointWatch.get(el) === outPoint) return;
-  outPointWatch.set(el, outPoint);
+  if (outPointWatch.get(el)?.outPoint === outPoint) return;
+  // An outstanding callback can arrive after seeking back into this same clip.
+  const watch = { outPoint };
+  outPointWatch.set(el, watch);
   let previous: number | null = null;
   let shortestStep = Number.POSITIVE_INFINITY;
   let longestStep = 0;
   const onFrame = (_now: number, frame: VideoFrameCallbackMetadata) => {
-    if (outPointWatch.get(el) !== outPoint) return;
+    if (outPointWatch.get(el) !== watch) return;
     if (el.paused) {
       outPointWatch.delete(el);
       return;
     }
-    if (el.seeking || outPoint - frame.mediaTime > OUT_POINT_WATCH_SECONDS * el.playbackRate) {
-      previous = null;
+    // Slow playback still needs several source frames to measure their spacing.
+    const windowSeconds = OUT_POINT_WATCH_SECONDS * Math.max(1, el.playbackRate);
+    if (el.seeking || outPoint - frame.mediaTime > windowSeconds) {
+      if (previous !== null) {
+        previous = null;
+        shortestStep = Number.POSITIVE_INFINITY;
+        longestStep = 0;
+        lastFrameBefore.delete(el);
+      }
       el.requestVideoFrameCallback(onFrame);
       return;
     }
