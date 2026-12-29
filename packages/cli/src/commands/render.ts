@@ -533,7 +533,7 @@ export default defineCommand({
         `during long renders). Pass ${EXTRACT_CACHE_DIR_DISABLED_ALIASES.map((a) => `"${a}"`).join(" / ")} to ` +
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
-        "<tmpdir>/hyperframes-extract-cache-<uid>, on Windows in %LOCALAPPDATA%\\hyperframes\\work. " +
+        "<tmpdir>/hyperframes-extract-cache-<uid>. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },
