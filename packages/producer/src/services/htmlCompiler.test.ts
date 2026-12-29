@@ -4101,6 +4101,24 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect((caught as NotMediaPayloadError).message).not.toContain("clip.m3u8");
   });
 
+  it("refuses a <video> streaming playlist before ffprobe, as the author's to fix", async () => {
+    const projectDir = writeProject(
+      '<video id="v1" src="assets/clip.m3u8" data-start="0" muted></video>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code: "NOT_MEDIA_PAYLOAD", owner: "user", retryable: false });
+    expect((caught as Error).message).toContain("streaming playlists");
+    expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
+  });
+
   it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
