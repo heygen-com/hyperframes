@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseAutomation, type HfAutomation } from "@hyperframes/core/audio-automation";
+import {
+  MAX_AUTOMATION_POINTS,
+  parseAutomation,
+  type HfAutomation,
+} from "@hyperframes/core/audio-automation";
 import {
   automationAttrValue,
   withLane,
@@ -164,5 +168,40 @@ describe("withoutLane", () => {
   it("empties the attribute when the last lane goes", () => {
     const one: HfAutomation = { version: 1, lanes: [{ target: "fx.n1.gain", points: [] }] };
     expect(automationAttrValue(withoutLane(one, "fx.n1.gain"))).toBe("");
+  });
+});
+
+describe("automation point capacity", () => {
+  const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+    t: i,
+    v: i % 2,
+  }));
+  const saved = (at: number, lane = points) => {
+    const next = withPointAt(
+      { version: 1, lanes: [{ target: "volume", points: lane }] },
+      "volume",
+      at,
+      0.25,
+    );
+    return parseAutomation(automationAttrValue(next)).lanes[0]!.points;
+  };
+
+  it("keeps the last authored point when an insertion would exceed the limit", () => {
+    const result = saved(0.5);
+    expect(result.at(-1)).toEqual(points.at(-1));
+    expect(result).toEqual(points);
+  });
+
+  it("still replaces an existing point at capacity", () => {
+    const result = saved(1);
+    expect(result).toEqual(points.map((p) => (p.t === 1 ? { ...p, v: 0.25 } : p)));
+  });
+
+  it("can use the last available slot without dropping the tail", () => {
+    const shorter = points.slice(0, -1);
+    const result = saved(0.5, shorter);
+    expect(result).toHaveLength(MAX_AUTOMATION_POINTS);
+    expect(result[1]).toEqual({ t: 0.5, v: 0.25 });
+    expect(result.at(-1)).toEqual(shorter.at(-1));
   });
 });

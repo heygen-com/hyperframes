@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically, resolveWritePath } from "@hyperframes/core/atomic-file";
+import { fileContentVersion } from "@hyperframes/studio-server";
 import { relative, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
@@ -791,8 +792,14 @@ function saveTreatmentPage(
       );
   }
   checkPage();
-  return withCliWrites(root, "media-treatment", () =>
-    replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
+  return withCliWrites(
+    root,
+    "media-treatment",
+    () => replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
+    {
+      path: relative(root, target).split("\\").join("/"),
+      version: fileContentVersion(before.bytes),
+    },
   );
 }
 

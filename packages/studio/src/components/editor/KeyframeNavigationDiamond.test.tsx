@@ -24,11 +24,15 @@ const MERGED_ROW = [
   },
 ];
 
-function clickDiamond(currentPercentage: number, onRemoveKeyframe: (...args: never[]) => void) {
+function clickDiamond(
+  currentPercentage: number,
+  onRemoveKeyframe: (...args: never[]) => void,
+  keyframes = MERGED_ROW,
+) {
   const root = mountReactHarness(
     <KeyframeNavigation
       property="x"
-      keyframes={MERGED_ROW}
+      keyframes={keyframes}
       currentPercentage={currentPercentage}
       onSeek={vi.fn()}
       onAddKeyframe={vi.fn()}
@@ -48,6 +52,15 @@ describe("KeyframeNavigation diamond", () => {
   it("reports the clicked keyframe's own animation on a merged row", () => {
     const onRemoveKeyframe = vi.fn();
     clickDiamond(50, onRemoveKeyframe);
+    expect(onRemoveKeyframe).toHaveBeenCalledWith(25, "delta-to-4000-position");
+  });
+
+  it("removes the nearer diamond at its own tween time", () => {
+    const onRemoveKeyframe = vi.fn();
+    clickDiamond(30.4, onRemoveKeyframe, [
+      { ...MERGED_ROW[0]!, percentage: 30 },
+      { ...MERGED_ROW[1]!, percentage: 30.4 },
+    ]);
     expect(onRemoveKeyframe).toHaveBeenCalledWith(25, "delta-to-4000-position");
   });
 

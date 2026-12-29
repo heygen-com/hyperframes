@@ -277,15 +277,25 @@ describe("keyframes shot output", () => {
     expect(readFileSync(page, "utf8")).toBe("Keep this page");
   });
 
+  it.each(["new.html", "preview.HTM", "page.HtMl.", "page.htm . "])(
+    "refuses a new screenshot named %s before creating its folder",
+    (name) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-shot-name-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const output = join(dir, "missing", name);
+      expect(() => ensureShotOutputDir(output)).toThrow(/Choose a separate .png path/);
+      expect(existsSync(join(dir, "missing"))).toBe(false);
+    },
+  );
+
   it("keeps a page saved during capture but still replaces a previous picture", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-shot-late-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const page = join(dir, "late.html");
     const picture = join(dir, "shot.png");
     const png = Buffer.from("89504e470d0a1a0a", "hex");
-    ensureShotOutputDir(page);
     writeFileSync(page, "Saved during capture");
-    expect(() => saveShot(page, png)).toThrow(/EEXIST/);
+    expect(() => saveShot(page, png)).toThrow(/Choose a separate .png path/);
     expect(readFileSync(page, "utf8")).toBe("Saved during capture");
 
     writeFileSync(picture, "Old picture");

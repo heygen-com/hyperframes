@@ -94,7 +94,7 @@ export interface MirrorResult {
   >;
 }
 
-type MirrorSkipReason = "aliases_install_owned_store" | "unresolvable_target";
+type MirrorSkipReason = "busy" | "aliases_install_owned_store" | "unresolvable_target";
 
 /** Resolve a path through existing ancestors without creating its missing tail. */
 function canonicalCandidate(input: string): string | null {
@@ -252,10 +252,16 @@ function copyRecord(target: string) {
   const owned = value !== undefined && /^[a-f0-9]{0,64}$/.test(value);
   return {
     digest: owned && value.length === 64 ? value : undefined,
-    save(next: string) {
+    save(next: string, local?: string) {
       if (!record && !lstatSync(path, { throwIfNoEntry: false }))
         createFileAtomically(path, prefix + next);
-      else if (owned) replaceFileAtomically(path, prefix + next);
+      else if (owned || (record?.whole && record.text === ""))
+        replaceFileAtomically(path, prefix + next);
+      else return;
+      if (local && !local.startsWith("link:"))
+        return () => {
+          if (copyRecord(target).digest === next) replaceFileAtomically(path, prefix + local);
+        };
     },
   };
 }
@@ -327,6 +333,7 @@ function replaceMirror(
   const next = join(stage, "next");
   const backup = join(stage, "previous");
   let restore = false;
+  let restoreRecord: (() => void) | undefined;
   try {
     const copied = stageCopy(sourceSkill, next, platform);
     const beforeSwap = safety();
@@ -337,18 +344,24 @@ function replaceMirror(
       // A save during staging belongs to the editor, even if we started with a clean copy.
       if (mirrorState(backup) !== local) return "local_copy";
     }
+    if (copied) restoreRecord = copyRecord(targetSkill).save(copied, local);
     if (platform === "win32") renameSync(next, targetSkill);
     else symlinkSync(relative(realpathSync(dir), sourceSkill), targetSkill, "dir");
     restore = false;
-    if (copied) copyRecord(targetSkill).save(copied);
     return null;
   } finally {
-    // If another writer took the name, leave the backup intact.
-    if (restore && !lstatSync(targetSkill, { throwIfNoEntry: false })) {
-      renameSync(backup, targetSkill);
-      restore = false;
-    }
-    if (!restore) rmSync(stage, { recursive: true, force: true });
+    finishMirror(stage, targetSkill, restore ? backup : undefined, restoreRecord);
+  }
+}
+
+function finishMirror(stage: string, target: string, backup?: string, restoreRecord?: () => void) {
+  // If another writer took the name, leave the backup intact.
+  if (backup && lstatSync(target, { throwIfNoEntry: false })) return;
+  try {
+    if (backup) restoreRecord?.();
+  } finally {
+    if (backup) renameSync(backup, target);
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -357,13 +370,12 @@ function replaceMirror(
  * per-skill failures don't abort the others. Unsafe target identity stops the
  * agent before the next destructive operation and returns a reportable reason.
  */
-function mirrorInto(
+async function mirrorInto(
   targetDir: string,
   stores: MirrorStores,
   kept: (skill: string) => void,
   safety: () => MirrorSkipReason | null,
-): { mirrored: boolean; skipReason?: MirrorSkipReason } {
-  const { source, skills, platform, previous } = stores;
+): Promise<{ mirrored: boolean; skipReason?: MirrorSkipReason }> {
   const beforeCreate = safety();
   if (beforeCreate) return { mirrored: false, skipReason: beforeCreate };
   try {
@@ -373,6 +385,53 @@ function mirrorInto(
   }
   const afterCreate = safety();
   if (afterCreate) return { mirrored: false, skipReason: afterCreate };
+  if (stores.platform !== "win32") return publishSkills(targetDir, stores, kept, safety);
+  try {
+    const folder = realpathSync(targetDir);
+    const release = await lockEditor(folder);
+    if (!release) return { mirrored: false, skipReason: "busy" };
+    try {
+      if (realpathSync(targetDir) !== folder)
+        return { mirrored: false, skipReason: "unresolvable_target" };
+      return publishSkills(folder, stores, kept, safety);
+    } finally {
+      await release();
+    }
+  } catch {
+    return { mirrored: false, skipReason: "unresolvable_target" };
+  }
+}
+
+async function lockEditor(folder: string) {
+  const { takeHistoryOwnership, HistoryBusyError } =
+    await import("@hyperframes/studio-server/history");
+  const lock = join(folder, ".hyperframes-skill-mirror");
+  mkdirSync(lock, { recursive: true });
+  if (!lstatSync(lock).isDirectory()) throw new Error("Expected a skill lock folder");
+  const marker = join(lock, "mirror");
+  const value = "hyperframes-skill-mirror-v1";
+  if (!readdirSync(lock).length) {
+    try {
+      createFileAtomically(marker, value);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  const record = plainTailSync(marker, value.length);
+  if (!record?.whole || record.text !== value) throw new Error("Unrecognized skill lock folder");
+  return takeHistoryOwnership(lock, 1_000).catch((error: unknown) => {
+    if (error instanceof HistoryBusyError) return null;
+    throw error;
+  });
+}
+
+function publishSkills(
+  targetDir: string,
+  stores: MirrorStores,
+  kept: (skill: string) => void,
+  safety: () => MirrorSkipReason | null,
+) {
+  const { source, skills, platform, previous } = stores;
   let mirrored = false;
   for (const skill of skills) {
     try {
@@ -459,19 +518,17 @@ export function skillInstallFolders(
   return folders;
 }
 
-/**
- * Mirror the global Claude store (the shared store when Claude Code is not installed) into every
- * installed agent's global skills dir. Best-effort and idempotent: a no-op when the store is absent, and per
- * skill failures (permissions, races) don't abort the rest.
- */
-export function mirrorGlobalSkills(opts: {
+interface MirrorOptions {
   skills: readonly string[];
   cleanupSkills?: readonly string[];
   previous?: ReadonlyMap<string, string>;
   home?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-}): MirrorResult {
+}
+
+/** Mirroring is best effort. A busy editor leaves other editors free to update. */
+export async function mirrorGlobalSkills(opts: MirrorOptions): Promise<MirrorResult> {
   const platform = opts.platform ?? process.platform;
   // The mirror reads from one of the install's two stores and never links or copies onto either.
   const { bases, claudeStore, universalStore, source } = skillStores(opts);
@@ -511,7 +568,7 @@ export function mirrorGlobalSkills(opts: {
     skipped,
   };
   for (const { agent, targetDir } of agentSkillDirs(bases)) {
-    const outcome = mirrorAgent(agent, targetDir, stores, () =>
+    const outcome = await mirrorAgent(agent, targetDir, stores, () =>
       targetSafety(targetDir, resolvedProtectedPaths),
     );
     if (outcome === "mirrored") mirrored.push({ agent, dir: targetDir });
@@ -531,12 +588,12 @@ interface MirrorStores {
   skipped: MirrorResult["skipped"];
 }
 
-function mirrorAgent(
+async function mirrorAgent(
   agent: string,
   targetDir: string,
   stores: MirrorStores,
   safety: () => MirrorSkipReason | null,
-): "mirrored" | MirrorSkipReason | null {
+): Promise<"mirrored" | MirrorSkipReason | null> {
   const { source, universalStore, cleanupSkills } = stores;
   if (targetDir === stores.claudeStore || targetDir === universalStore) return null; // install-owned
   if (UNIVERSAL_STORE_READERS.has(agent)) {
@@ -544,7 +601,7 @@ function mirrorAgent(
     return removeMirrorLinks(targetDir, source, universalStore, cleanupSkills, safety);
   }
   if (!existsSync(dirname(targetDir))) return null; // agent not installed (no marker)
-  const attempt = mirrorInto(
+  const attempt = await mirrorInto(
     targetDir,
     stores,
     (skill) => {
