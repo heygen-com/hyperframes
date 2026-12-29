@@ -12,7 +12,7 @@ import {
   formatFfmpegSeconds,
   type AudioMetadata,
 } from "../utils/ffprobe.js";
-import { isNotMediaPayload } from "../utils/notMediaPayload.js";
+import { isNotMediaPayload, isStreamingPlaylist } from "../utils/notMediaPayload.js";
 import { assetRootsRefusal } from "../utils/assetRoots.js";
 import { urlInputArgs } from "../utils/urlInput.js";
 import { clampAudioGain, clipGain } from "@hyperframes/core/audio-gain";
@@ -1811,15 +1811,16 @@ export async function processCompositionAudio(
 
           // A src that resolved to a text document is an authoring error, not an ffmpeg failure.
           if (await isNotMediaPayload(srcPath)) {
+            const found = (await isStreamingPlaylist(srcPath))
+              ? "streaming playlist"
+              : "text document (HTML/XML/JSON)";
             failures.push({
               stage: "source",
               reason: "invalid_media",
               owner: "user",
               retryable: false,
               elementId: element.id,
-              detail: boundedDetail(
-                `Audio element ${element.id} source is a text document (HTML/XML/JSON), not media`,
-              ),
+              detail: boundedDetail(`Audio element ${element.id} source is a ${found}, not media`),
             });
             return;
           }

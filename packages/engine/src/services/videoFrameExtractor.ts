@@ -75,7 +75,11 @@ import {
   selfContainedFormatArgs,
   urlInputArgs,
 } from "../utils/urlInput.js";
-import { assertMediaPayload, NotMediaPayloadError } from "../utils/notMediaPayload.js";
+import {
+  assertMediaPayload,
+  NotMediaPayloadError,
+  StreamingPlaylistError,
+} from "../utils/notMediaPayload.js";
 import {
   analyzeCompositionHdr,
   isHdrColorSpace as isHdrColorSpaceUtil,
@@ -729,7 +733,9 @@ export function classifyVideoExtractionError(error: unknown): VideoSourceExtract
     return new VideoSourceExtractionError(
       "invalid_media",
       false,
-      "Video source is a text document, not media",
+      error instanceof StreamingPlaylistError
+        ? "Video source is a streaming playlist, not a video file"
+        : "Video source is a text document, not media",
       diagnostic,
     );
   }

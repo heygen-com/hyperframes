@@ -3,7 +3,7 @@ import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { pinProjectRecord } from "../helpers/safePath.js";
+import { pinProjectRecord, readProjectCacheFileAsync } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
 import { readId, recordedHistoryDir } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
@@ -269,13 +269,22 @@ async function rewriteState(dir: string, update: (state: VideoState) => void): P
   const bak = backupPath(dir);
   const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
+  const text = JSON.stringify(state, null, 2) + "\n";
+  if (previousGoodText === text) {
+    const bytes = Buffer.from(text);
+    const backup = await readProjectCacheFileAsync(dir, bak, bytes.length);
+    if (backup?.equals(bytes)) {
+      const current = await readProjectCacheFileAsync(dir, path, bytes.length);
+      if (current?.equals(bytes)) return;
+    }
+  }
   if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
   const damagedPath = damagedRaw !== null ? `${path}.invalid-${randomUUID()}` : null;
   const keptDamaged =
     damagedPath !== null && damagedRaw !== null
       ? await writeDamagedCopy(damagedPath, damagedRaw)
       : false;
-  await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
+  await replaceFileAtomicallyAsync(path, text, 0o644);
   logRecoveryWarning(damagedPath, keptDamaged, recovery);
 }
 
