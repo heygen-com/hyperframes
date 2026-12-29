@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import postcss from "postcss";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,6 +13,80 @@ import {
   normalizeSystemFontPrimaryFamilies,
   resolveFontFamilyDeclarationFamilies,
 } from "./deterministicFonts.js";
+
+describe("font rules in page text", () => {
+  const interFace = "@font-face { font-family: Inter; src: local(Inter); }";
+  const invalidFace = "@font-face { font-family: Inter !important; src: url(mine.woff2); }";
+  it.each([
+    ["a descriptor with priority", `<style>${invalidFace}</style>`],
+    [
+      "a nested descriptor with priority",
+      `<style>@layer base { @media all { ${invalidFace} } }</style>`,
+    ],
+    ["a recovered descriptor with priority", `<style>.bad { color red; } ${invalidFace}</style>`],
+    [
+      "an invalid descriptor before another family",
+      "<style>@font-face { font-family: Inter !IMPORTANT; font-family: Other; src: local(Other); }</style>",
+    ],
+    [
+      "a descriptor with priority inside a malformed rule",
+      "<style>@font-face { bad; font-family: Inter ! important; src: local(Inter); }</style>",
+    ],
+    ["a CSS comment", `<style>/* ${interFace} */</style>`],
+    ["a CSS string", `<style>p::after { content: "${interFace}"; }</style>`],
+    [
+      "an invalid header",
+      `<style>@font-face bogus { font-family: Inter; src: local(Inter); }</style>`,
+    ],
+    ["a custom property", `<style>:root { --example: ${interFace}; }</style>`],
+    [
+      "a value beside broken CSS",
+      `<style>.bad { color red; } :root { --x: ${interFace}; }</style>`,
+    ],
+    [
+      "a nested custom property beside broken CSS",
+      `<style>.bad { color red; } :root { --x: { ${interFace} }; }</style>`,
+    ],
+    [
+      "a string inside a malformed rule",
+      '<style>@font-face { bad; src: local("x; font-family: Inter;"); }</style>',
+    ],
+    [
+      "a malformed face with an invalid header",
+      "<style>@font-face bogus { bad; font-family: Inter; }</style>",
+    ],
+    [
+      "a later descriptor in a malformed rule",
+      "<style>@font-face { font-family: Other; bad; font-family: Inter; }</style>",
+    ],
+    ["a script", `<script>const example = "${interFace}";</script>`],
+  ])("embeds Inter when its only font rule is in %s", async (_, example) => {
+    const html = `<html><head>${example}<style>h1 { font-family: Inter; }</style></head><body><h1>Title</h1></body></html>`;
+    const result = await injectDeterministicFontFaces(html, { allowSystemFontCapture: false });
+    expect(result).toContain("data-hyperframes-deterministic-fonts");
+    expect(result).toContain("data:font/woff2;base64,");
+    expect(result).toContain(example);
+  });
+
+  it.each([
+    "@font-face { font-family: Other !important; font-family: Inter; src: url(mine.woff2); }",
+    "@font-face { font-family: Inter; src: url(mine.woff2); font-display swap; }",
+    "@font-face { font-family: Inter; src: url(mine.woff2); ! }",
+    "@font-face { font-display swap; font-family: Inter; src: url(mine.woff2); }",
+    `${interFace} .unfinished {`,
+    `@media all { .broken { color red; } ${interFace} }`,
+    `.broken { color red; } ${interFace}`,
+    `.broken { color red; } ${interFace} .other { color red; }`,
+  ])("keeps a complete authored face beside malformed CSS in %s", async (css) => {
+    const html = `<style>${css}</style><h1 style="font-family: Inter">Title</h1>`;
+    expect(await injectDeterministicFontFaces(html, { allowSystemFontCapture: false })).toBe(html);
+  });
+
+  it("keeps an active Inter rule even after a commented rule", async () => {
+    const html = `<style>/* ${interFace} */ ${interFace} h1 { font-family: Inter; }</style><h1>Title</h1>`;
+    expect(await injectDeterministicFontFaces(html, { allowSystemFontCapture: false })).toBe(html);
+  });
+});
 
 describe("existing font-face recognition", () => {
   it.each([
@@ -105,7 +180,7 @@ describe("Google Fonts CSS request caching", () => {
       // only the shared CSS lookup is under test here.
       const fetchImpl = Object.assign(
         async (url: string, init?: RequestInit) => {
-          if (!url.includes("css2")) return new Response(new Uint8Array([0, 1, 2, 3]));
+          if (!url.includes("css2")) return new Response(woff2Fixture());
           return new Promise<Response>((resolve, reject) => {
             resolveCss = () => resolve(new Response(cssBody, { status: 200 }));
             init?.signal?.addEventListener("abort", () =>

@@ -134,7 +134,7 @@ import type {
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
-import type { ProjectDir } from "./project.js";
+import { selectedEntry, type ProjectDir } from "./project.js";
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import {
   bufferLongFramesInPage,
@@ -468,9 +468,13 @@ function proxyFailedDraft(message: string): RuntimeDraft {
   return { code: "media_proxy_failed", severity: "warning", message, time: 0 };
 }
 
-async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
+async function loadCheckHtmlWithDeferredMedia(project: ProjectDir): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
+  const entryFile = selectedEntry(project);
+  const html = entryFile
+    ? await bundleWithLocalizedFonts(project.dir, undefined, { entryFile })
+    : await bundleWithLocalizedFonts(project.dir);
+  return withCapturePreviewMark(withNamedRuntime(html));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -520,7 +524,7 @@ export async function runBrowserCheck(
   deadline?: CheckDeadline,
   prelaunched?: PrelaunchedBrowser,
 ): Promise<CheckBrowserResult> {
-  const html = await loadCheckHtmlWithDeferredMedia(project.dir);
+  const html = await loadCheckHtmlWithDeferredMedia(project);
   const held = await heldVideosFor(project.dir, html, options, deadline);
   deadline?.enter("copies");
   let mediaCopies: MediaCopyFacts | undefined;
@@ -893,7 +897,10 @@ export async function captureFindingFrames(
     ? await prepareFindingInspector(project.dir, async (bundleOptions) => {
         const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
         return withCapturePreviewMark(
-          await bundleWithLocalizedFonts(project.dir, undefined, bundleOptions),
+          await bundleWithLocalizedFonts(project.dir, undefined, {
+            ...bundleOptions,
+            entryFile: selectedEntry(project),
+          }),
         );
       })
     : undefined;
@@ -963,7 +970,7 @@ async function withFindingCapturePage<T>(
   ) => Promise<T>,
   pageHtml?: string,
 ): Promise<T> {
-  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project.dir));
+  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project));
   const held = await heldVideosFor(project.dir, html, options, deadline);
   const server = await serveStaticProjectHtml(
     project.dir,

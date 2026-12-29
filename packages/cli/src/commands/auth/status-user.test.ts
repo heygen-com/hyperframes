@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { oauthIdentity } from "../../auth/config.js";
 import { writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { persistFreshOAuth } from "../../auth/oauth.js";
@@ -270,6 +271,30 @@ describe("auth status — persisted user block surface", () => {
     expect(text).toContain("API check failed");
     expect(text).toContain("cached@example.com");
     expect(text).toContain("cached");
+  });
+
+  it("forgets the signed-out account when checking a retained API key offline", async () => {
+    await writeStore({
+      api_key: "hg_keep",
+      oauth: { ...oauthIdentity(), access_token: "previous" },
+      user: { username: "previous-user", email: "previous@example.com" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 200 })),
+    );
+    const logout = (await import("./logout.js")).default;
+    await (logout.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, "keep-api-key": true },
+    });
+    probeState.offline = true;
+    expect(await runStatus(true)).toBe(1);
+    expect(lastJson()).toMatchObject({ type: "api_key", persisted_user: null });
+    stdout.length = 0;
+    expect(await runStatus(false)).toBe(1);
+    const text = stripVTControlCharacters(stdout.join("\n"));
+    expect(text).toMatch(/^\s*API check failed:/m);
+    expect(text).not.toMatch(/^\s*Account:/m);
   });
 
   it("reports an unreachable API as such, with the host and a next step, instead of a bare fetch failure", async () => {

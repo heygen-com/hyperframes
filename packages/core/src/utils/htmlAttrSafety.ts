@@ -5,6 +5,7 @@
  * used by sourceMutation (core), sdkCutover (studio), and mutate (sdk).
  */
 
+import { linkAsBrowsersReadIt } from "@hyperframes/parsers/url-path";
 import { SVG_ATTRIBUTES, SVG_ELEMENTS } from "./svgAllowlist";
 import {
   CODE_LOADING_ATTRS,
@@ -92,15 +93,6 @@ export function isAllowedHtmlAttribute(name: string): boolean {
   if (lower.startsWith("data-")) return true;
   if (lower.startsWith("aria-")) return true;
   return false;
-}
-
-// The URL spec's own clean-up before it reads a scheme: no C0 control or space at either end, no tab or newline at all.
-function linkAsBrowsersReadIt(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value.charCodeAt(start) <= 0x20) start++;
-  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
-  return value.slice(start, end).replace(/[\t\n\r]/g, "");
 }
 
 export function isSafeAttributeValue(name: string, value: string): boolean {

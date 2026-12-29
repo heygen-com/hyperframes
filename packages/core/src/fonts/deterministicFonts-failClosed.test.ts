@@ -15,6 +15,7 @@
  * The tests inject `fetchImpl` so no real network call happens.
  */
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,7 +100,7 @@ function makeGoogleFontFetch(cssRequests: string[]): typeof fetch {
         { status: 200 },
       );
     }
-    return new Response(new Uint8Array([0, 1, 2, 3]), { status: 200 });
+    return new Response(woff2Fixture(), { status: 200 });
   }) as unknown as typeof fetch;
 }
 

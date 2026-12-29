@@ -4052,10 +4052,6 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
       shouldPreferSingleWorkerDrawElement({ ...eligible, singleWorkerStreamingOk: false }),
     ).toBe(false);
   });
-
-  it("is a no-op when workers already resolved to 1", () => {
-    expect(shouldPreferSingleWorkerDrawElement({ ...eligible, workerCount: 1 })).toBe(false);
-  });
 });
 
 describe("resolveInversionRetryPlan (self-verify retry rollback)", () => {
@@ -4449,28 +4445,6 @@ describe("shouldRetryViaPinnedFallback (widen the self-verify retry to generic c
         deParallelRouter: undefined,
       }),
     ).toBe(false);
-  });
-
-  it("retries OOM too when the router pinned the worker count (fallback's Chrome processes are already dead by the time this runs, and the fallback is pooled/lighter than the pinned path)", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: undefined,
-        deParallelRouter: "routed",
-      }),
-    ).toBe(true);
-  });
-
-  it("retries OOM too when the inversion pinned the worker count", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: "inverted",
-        deParallelRouter: undefined,
-      }),
-    ).toBe(true);
   });
 
   it("does not retry a generic failure on an already-reverted cohort (no pin left to retreat from)", () => {

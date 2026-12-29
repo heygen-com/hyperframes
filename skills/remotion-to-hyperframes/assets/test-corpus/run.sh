@@ -19,7 +19,7 @@
 #
 # Output:
 #   <fixture>/diff/summary.json   per-fixture SSIM summary
-#   <fixture>/diff/worst.jpg      per-fixture sheet of the worst moments
+#   The sheet path is in the comparison result when worst moments were found.
 #   ./run-report.json             aggregate report
 
 set -euo pipefail
@@ -144,10 +144,9 @@ run_render_tier() {
     return 0
   fi
 
-  # Gate on the tier's mean threshold only, as the calibration runs did; the
-  # worst-moment sheet lands in diff/worst.jpg either way.
+  # Gate on the tier's mean threshold only, as the calibration runs did.
   mkdir -p "$fixture_dir/diff"
-  local mean
+  local mean sheet
   if node "$HF_CLI" diff \
       "$fixture_dir/remotion-src/out/baseline.mp4" \
       "$fixture_dir/hf.mp4" \
@@ -158,7 +157,8 @@ run_render_tier() {
     write_result "$fixture_name" "pass" mean_ssim "$mean" threshold "$threshold"
   else
     mean=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ssim', {}).get('mean', ''))" "$fixture_dir/diff/summary.json")
-    echo "    ✗ fail (mean SSIM $mean, threshold $threshold; sheet $fixture_dir/diff/worst.jpg)"
+    sheet=$(read_json_value "$fixture_dir/diff/summary.json" "sheet")
+    echo "    ✗ fail (mean SSIM $mean, threshold $threshold${sheet:+, sheet $sheet})"
     write_result "$fixture_name" "fail" stage "ssim" mean_ssim "$mean" threshold "$threshold"
   fi
 }

@@ -9,11 +9,12 @@ vi.mock("../telemetry/events.js", () => ({
   trackCommandFailure: vi.fn(),
 }));
 
+import { checkAuditDriver } from "./check.test-helpers.js";
 import { createCheckCommand } from "./check.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { runAuditGrid, runCheckPipeline } from "../utils/checkPipeline.js";
 import { lintProject } from "../utils/lintProject.js";
-import type { CheckAuditDriver, CheckDependencies, CheckFinding } from "../utils/checkTypes.js";
+import type { CheckDependencies, CheckFinding } from "../utils/checkTypes.js";
 import type { ProjectDir } from "../utils/project.js";
 
 const scene = (id: string, body = "") => `<html><body>
@@ -45,38 +46,10 @@ function project(files: Record<string, string>): ProjectDir {
   return { dir, name: "project", indexPath: join(dir, "index.html") };
 }
 
-function driver(): CheckAuditDriver {
-  let state = 0;
-  return {
-    initialize: async () => undefined,
-    getDuration: async () => 5,
-    hasNoTimelineDeclaration: async () => false,
-    getTransitionBoundaries: async () => [],
-    getClipEdges: async () => [],
-    getCanvas: async () => ({ width: 1920, height: 1080 }),
-    findAmbiguousSelectors: async () => [],
-    seek: async () => undefined,
-    seekGeometry: async () => undefined,
-    collectLayout: async () => [],
-    collectOverlap: async () => [],
-    collectOverlapGrid: async (times) => times.map(() => []),
-    collectLayoutGeometry: async () => `state-${state++}`,
-    captureFrame: async () => "frame",
-    framesDiffer: async () => true,
-    collectSeekClock: async () => [{ id: 1, time: 0, done: false }],
-    collectRotationSample: async () => [],
-    collectOffPivotRotationSample: async (time) => ({ time, samples: [] }),
-    collectGeometryCandidates: async () => [],
-    collectMotionFrame: async (time) => ({ time, data: {}, liveness: {} }),
-    anchorMotionIssues: async () => [],
-    collectContrast: async () => ({ entries: [] }),
-  };
-}
-
 const dependencies: CheckDependencies = {
   lintProject: (dir, options) => lintProject(dir, undefined, {}, options),
   resolveMotionSpec: () => ({ kind: "none" }),
-  runBrowserCheck: (_project, options, motion) => runAuditGrid(driver(), options, motion),
+  runBrowserCheck: (_project, options, motion) => runAuditGrid(checkAuditDriver(), options, motion),
   writeSnapshot: async () => "",
   captureFindingCrops: async () => [],
   captureFindingFrames: async () => ({ written: [], inspected: [] }),
