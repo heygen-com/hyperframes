@@ -3832,6 +3832,10 @@ export function initSandboxRuntimeModular(): void {
         next = clip;
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
+    if (isWebKit() && endPrefetch(next.el)) {
+      loadsWithoutAPlace.add(next.el);
+      fillSlotsAfterThisPass();
+    }
     if (mediaNearPlayhead.get(next.el) !== true) {
       if (picturesGoFirst()) {
         addWaitingForSlot(next.el);

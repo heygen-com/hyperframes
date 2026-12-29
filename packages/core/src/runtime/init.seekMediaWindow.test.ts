@@ -709,7 +709,7 @@ it("on Safari a looping clip keeps its place until its whole file is there", asy
   expect(loading(1.5)).toEqual([true, false]);
 });
 
-it("on Safari a track's next clip takes a place once the film no longer plays towards it", async () => {
+async function pauseWithThreeDownloads() {
   const onTracks = (start: number) =>
     [7, 8, 9]
       .map(
@@ -735,8 +735,28 @@ it("on Safari a track's next clip takes a place once the film no longer plays to
   paint(2);
   await Promise.resolve();
   expect(loading(4.3)).toEqual([false, false]);
+  return { at, loading, paint };
+}
+
+it("on Safari a track's next clip takes a place once the film no longer plays towards it", async () => {
+  const { at, loading } = await pauseWithThreeDownloads();
   at(4)[0]!.finishLoad();
   at(4)[0]!.land();
   at(4)[0]!.endDownload();
   await vi.waitFor(() => expect(loading(4.3)).toEqual([true, false]));
+});
+
+it("on Safari a resumed track gives its download places back to the next clips", async () => {
+  const { at, loading, paint } = await pauseWithThreeDownloads();
+  window.__player!.play();
+  void window.__player!.seek(2.4, { keepPlaying: true });
+  for (const start of [0, 2]) for (const clip of at(start)) clip.land();
+  paint(0);
+  paint(2);
+  for (const clip of at(4)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await vi.waitFor(() => expect(loading(4.3)).toEqual([true, true]));
 });
