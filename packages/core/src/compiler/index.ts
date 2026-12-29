@@ -32,6 +32,7 @@ export {
   assignBundledRuntimeCompositionIds,
   type BundledHostCompositionIdentity,
   bundleToSingleHtml,
+  resolveSceneEntry,
   type BundleOptions,
   type BundlePrivateFiles,
   type BundleScriptProvenance,

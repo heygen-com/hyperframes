@@ -9,6 +9,166 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.81"
+  description="Released - 2026-12-29"
+  tags={["Release", "Studio", "CLI", "Producer", "Fonts"]}
+>
+Studio keeps newly added pictures when you type in Code. PNG and HLS exports now keep files whose names fall outside the export’s naming patterns.
+
+## Studio
+
+- If you add a picture with Code open, your next keystroke no longer removes it. Retrying a failed save keeps the picture too. ([41622fbc24](https://github.com/heygen-com/hyperframes/commit/41622fbc241384e547c81f9386d8616115a32138), [#11057](https://github.com/heygen-com/hyperframes/pull/11057))
+- When you reopen a project after an interrupted Undo, Studio keeps any newer file saved under the same name. ([11a0859323](https://github.com/heygen-com/hyperframes/commit/11a0859323e875622f03af2b214cf1be46cd0fe4), [#11156](https://github.com/heygen-com/hyperframes/pull/11156))
+- If two copies of a text layer share a key, deleting one leaves the other in the preview and the saved page. ([e5b7454d8e](https://github.com/heygen-com/hyperframes/commit/e5b7454d8ee770dbbea7713f0cca3d83c0090578), [#11168](https://github.com/heygen-com/hyperframes/pull/11168))
+- Editing a point on a title's second motion path leaves the first path intact. ([2b3900b6a7](https://github.com/heygen-com/hyperframes/commit/2b3900b6a78bb5caf6d453f09dc86d61787a7a6c), [#11173](https://github.com/heygen-com/hyperframes/pull/11173))
+- When two movements overlap on the same row, Remove Position keyframe deletes the diamond at the playhead. ([7f33c0d5a4](https://github.com/heygen-com/hyperframes/commit/7f33c0d5a47eb9f2ed80a228219aa89d7cfda632), [#11169](https://github.com/heygen-com/hyperframes/pull/11169))
+- When two keyframes sit close together, Studio removes the nearer one. A tie goes to the earlier keyframe. ([e43d304b30](https://github.com/heygen-com/hyperframes/commit/e43d304b30015eb90f8b3044e0a782c8281de918), [#11172](https://github.com/heygen-com/hyperframes/pull/11172))
+- Duck under voice keeps volume edits you save while Studio measures the voice. ([5470ec2fec](https://github.com/heygen-com/hyperframes/commit/5470ec2fec2df8cef3a4765854aa8b3730b1d50e), [#11182](https://github.com/heygen-com/hyperframes/pull/11182))
+- Stretching a full volume lane keeps both the point you moved and the last point when you reopen the project. ([04ca710dd3](https://github.com/heygen-com/hyperframes/commit/04ca710dd333e2767d151a506c5d306e30af835e), [#11180](https://github.com/heygen-com/hyperframes/pull/11180))
+- At 512 points, you can still move volume points. Double-clicking an empty spot leaves the mix unchanged. ([2f62e8a672](https://github.com/heygen-com/hyperframes/commit/2f62e8a672dc9cd7ec2642c46ac50206862dc4d1), [#11183](https://github.com/heygen-com/hyperframes/pull/11183))
+- On Windows, you can reopen project history or update editor skills after an interrupted lock update. ([34f5b3683d](https://github.com/heygen-com/hyperframes/commit/34f5b3683dd846317ef1890d4017c371efd27dec), [#11171](https://github.com/heygen-com/hyperframes/pull/11171))
+
+## Exports and media
+
+- PNG sequence and HLS exports use filenames to decide what to replace or remove. Keep files with names like `frame_000001.png` or `video_00099.ts` in a separate folder. ([a98f376329](https://github.com/heygen-com/hyperframes/commit/a98f376329a761c68be94dba7e59e539e32604e6), [#11162](https://github.com/heygen-com/hyperframes/pull/11162))
+- If a folder export stops halfway through replacing a link, the backup keeps the original link. ([c20e0d2592](https://github.com/heygen-com/hyperframes/commit/c20e0d25928a620a4070e5eab049b2b44d90a2e0), [#11170](https://github.com/heygen-com/hyperframes/pull/11170))
+- Undoing a media treatment preserves edits you made before applying it, even if the preview had yet to record them. ([7d0958b25f](https://github.com/heygen-com/hyperframes/commit/7d0958b25f414795c92cdc7859825533b7530385), [#11163](https://github.com/heygen-com/hyperframes/pull/11163))
+- If an import fails, the error tells you where to find the finished recording, image or video. ([a8be74670a](https://github.com/heygen-com/hyperframes/commit/a8be74670aaf56964653259d788e91106fa58f8a), [#11186](https://github.com/heygen-com/hyperframes/pull/11186))
+- Finished downloads and color presets survive even if a temporary file is still in use. ([1534b242db](https://github.com/heygen-com/hyperframes/commit/1534b242dbb62075e0b7e5c0a03e8c6ecceb045c), [#11178](https://github.com/heygen-com/hyperframes/pull/11178))
+
+## Capture, fonts and command line
+
+- `hyperframes keyframes` now refuses `.html` and `.htm` screenshot names before capture, even for new files. Use `--shot out.png` instead. ([ed695d9a17](https://github.com/heygen-com/hyperframes/commit/ed695d9a17c10322b2d5ce8592150fd56d5c5ea7), [#11164](https://github.com/heygen-com/hyperframes/pull/11164))
+- Saved website captures keep styles the browser loaded even if a second download fails. ([152b2a0243](https://github.com/heygen-com/hyperframes/commit/152b2a024385f3eef92753f09e2b398dd3bb9ce8), [#11181](https://github.com/heygen-com/hyperframes/pull/11181))
+- Commenting out a font rule no longer stops HyperFrames from embedding the bundled font. ([e3234d152f](https://github.com/heygen-com/hyperframes/commit/e3234d152f73953a1b285dc2ac931201b53ca0e0), [#11187](https://github.com/heygen-com/hyperframes/pull/11187))
+- If a font server returns an HTML error page, HyperFrames leaves it out of the cache and the rendered page. ([15f1493310](https://github.com/heygen-com/hyperframes/commit/15f14933108dae49dc7bb3985a9189cd938aee26), [#11189](https://github.com/heygen-com/hyperframes/pull/11189))
+- `hyperframes lint` checks large pages faster by reading the same HTML fewer times. ([ece19e31e4](https://github.com/heygen-com/hyperframes/commit/ece19e31e454f217e14bdaf92db9787de39317f3), [#11177](https://github.com/heygen-com/hyperframes/pull/11177))
+- On Windows, you can update an unmodified skill copy even if the installer failed to record the last update. ([72aed91a55](https://github.com/heygen-com/hyperframes/commit/72aed91a5550e579b3e3945540b0b1067c7adc86), [#11161](https://github.com/heygen-com/hyperframes/pull/11161))
+
+## Documentation and tests
+
+- The weekly update for December 21 covers releases 0.10.60 through 0.10.80. ([f02db1338e](https://github.com/heygen-com/hyperframes/commit/f02db1338e9a4c9ead4dd6132cd2658b6555841c), [#11192](https://github.com/heygen-com/hyperframes/pull/11192))
+- The parser tests now check all 213 registry blocks for missing content. ([b5a0958a6f](https://github.com/heygen-com/hyperframes/commit/b5a0958a6f5a6fff0594f58a119b04ed3ff1d0e2), [#11049](https://github.com/heygen-com/hyperframes/pull/11049))
+- Two tests check that Undo catches edits even when a file’s timestamp stays the same. ([bc34fac80c](https://github.com/heygen-com/hyperframes/commit/bc34fac80cbb10a0ba00eadd008220af6259781e), [#11086](https://github.com/heygen-com/hyperframes/pull/11086))
+- The check for flaky tests now fails if Vitest cannot list the changed tests. ([9dffd39ebe](https://github.com/heygen-com/hyperframes/commit/9dffd39ebec373fdae072a4d35d2d2e0f387ead7), [#11089](https://github.com/heygen-com/hyperframes/pull/11089))
+- Capture, share and render tests now run independently of their order and the shell’s render settings. ([9dad161125](https://github.com/heygen-com/hyperframes/commit/9dad161125faf32e480022137375187ed2bfad42), [#11149](https://github.com/heygen-com/hyperframes/pull/11149))
+- The moving label test uses a shorter clip so it can finish on slower Windows runners. ([408b524f92](https://github.com/heygen-com/hyperframes/commit/408b524f927909a41027c9098afecc178d7b081d), [#11115](https://github.com/heygen-com/hyperframes/pull/11115))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.80...v0.10.81).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.80"
+  description="Released - 2026-12-28"
+  tags={["Release", "CLI", "Studio Server", "Engine", "Producer", "Core"]}
+>
+Two renders started in the same second now get separate default filenames. Studio and the CLI also preserve edits made while a save or media check is in progress.
+
+## Breaking change for scripts
+
+- Default render filenames now include a random suffix after the timestamp so simultaneous renders get separate files. If your script predicts the filename, pass `--output renders/final.mp4` instead. Give concurrent runs distinct paths. For a single background render, read `outputPath` from `--background --json`. ([d92ee43a66](https://github.com/heygen-com/hyperframes/commit/d92ee43a660fdd573ab11afe79436adedaadf991), [#11159](https://github.com/heygen-com/hyperframes/pull/11159))
+- `hyperframes diff` now writes each moment's cell, original and yours pictures to `worst-cells/` in the `--out` folder. The sheet stays at `worst.jpg`, and a run with no worst moments removes it. Read the paths from `worst[].cell.picture` and `sheet` in the `--json` result. Pictures left at the top level by earlier versions are not removed or updated. ([24d6e14a12](https://github.com/heygen-com/hyperframes/commit/24d6e14a12860d9c538c83027d4905c6eaa68d77), [#11153](https://github.com/heygen-com/hyperframes/pull/11153))
+
+## Keeping your work
+
+- Studio keeps a save made while it adds element IDs to a page. ([b5d1569e2d](https://github.com/heygen-com/hyperframes/commit/b5d1569e2dbf72382b40d146f2bea2321f92dad0), [#11152](https://github.com/heygen-com/hyperframes/pull/11152))
+- Applying a media treatment keeps edits made while the CLI checks the project. ([e5331e7dd6](https://github.com/heygen-com/hyperframes/commit/e5331e7dd6e87931594e82fdf85aa40c6de62c35), [#11157](https://github.com/heygen-com/hyperframes/pull/11157))
+- Keyframe screenshots no longer replace HTML files used by scenes in the project. ([6c8fd90b44](https://github.com/heygen-com/hyperframes/commit/6c8fd90b4477aeeb8d7e1124b2a9428b7141d051), [#11154](https://github.com/heygen-com/hyperframes/pull/11154))
+- Capturing a screenshot from a nested project also protects existing HTML pages outside that project. ([5f2d505c7a](https://github.com/heygen-com/hyperframes/commit/5f2d505c7a1337ea49d5453959334118c7a70fcf), [#11160](https://github.com/heygen-com/hyperframes/pull/11160))
+- Installing a skill no longer replaces other skills in your other editors. A copy you changed in another editor is kept, with a warning. ([a509e1c6c4](https://github.com/heygen-com/hyperframes/commit/a509e1c6c47487188515291a5e1fdf5b6f8a2d16), [#11150](https://github.com/heygen-com/hyperframes/pull/11150))
+- `hyperframes diff` no longer deletes other files in its output folder whose names start with `worst-`. ([24d6e14a12](https://github.com/heygen-com/hyperframes/commit/24d6e14a12860d9c538c83027d4905c6eaa68d77), [#11153](https://github.com/heygen-com/hyperframes/pull/11153))
+
+## Rendering
+
+- On macOS, `--gpu` renders at standard and high quality now use higher bitrates and can produce larger files. Draft quality and explicit bitrates are unchanged. ([12836880c3](https://github.com/heygen-com/hyperframes/commit/12836880c323f811f98f0c9d58121e44d2b3036d), [#9338](https://github.com/heygen-com/hyperframes/pull/9338))
+- Volume and speed curves without a version now use version 1. Previously a missing version could stop the entire export. A speed curve without a version on a muted video, which used to be ignored, now changes its speed. ([8698467e0d](https://github.com/heygen-com/hyperframes/commit/8698467e0d883161dbd1e083fbb3ffddb3ac4b9c), [#11139](https://github.com/heygen-com/hyperframes/pull/11139))
+- A scene's unquoted CSS `url()` with escaped spaces or parentheses now uses the scene's picture, not a root file with the same name. ([2dad599c03](https://github.com/heygen-com/hyperframes/commit/2dad599c033f1cd81ddc63b949c319dfb4dfb7b4), [#11093](https://github.com/heygen-com/hyperframes/pull/11093))
+- Timing logs for images that load late no longer include filenames. ([83a24aea47](https://github.com/heygen-com/hyperframes/commit/83a24aea475866f16f938505f8ffb8f4e4f829a3), [#11148](https://github.com/heygen-com/hyperframes/pull/11148))
+
+## Documentation and tests
+
+- The documentation explains when a curve defaults to version 1. ([afa289a529](https://github.com/heygen-com/hyperframes/commit/afa289a529646452fb9b69e71abe132c6bcf5f24), [#11141](https://github.com/heygen-com/hyperframes/pull/11141))
+- A new test checks that Studio keeps a save when Windows blocks the first attempt to rename the file. ([c235293662](https://github.com/heygen-com/hyperframes/commit/c23529366248399aa3afdb03d913b29ec8e9e538), [#11158](https://github.com/heygen-com/hyperframes/pull/11158))
+- The preload test now runs with 10 and 20 clips instead of 20 and 60. ([c4167f9769](https://github.com/heygen-com/hyperframes/commit/c4167f976934083b7245c5c01fce1df52d387021), [#11140](https://github.com/heygen-com/hyperframes/pull/11140))
+
+## Known issues
+
+- If a cut starts in a gap with no sound, the next sound can play early in the export. See [#11059](https://github.com/heygen-com/hyperframes/pull/11059).
+- Typing in the Code editor after adding an image to the open file can remove the image. See [#11057](https://github.com/heygen-com/hyperframes/pull/11057).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.79...v0.10.80).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.79"
+  description="Released - 2026-12-27"
+  tags={["Release", "CLI", "Studio", "Producer", "Core"]}
+>
+Exports keep sound that is embedded in the page, the US, world and Spain map blocks no longer miss their map in an export when a download fails, and quick edits to an animation in Studio no longer replace each other. Repeated `snapshot` and `check` calls are faster.
+
+## Known issues
+
+- **Render:** If a cut starts in a gap where the source file has no sound, the next sound can play early in the export. It was found in the review of [#11059](https://github.com/heygen-com/hyperframes/pull/11059).
+- **Editing:** When an image is added to a file that is open in the Code editor, typing there next can remove the image again. A fix is under review ([#11057](https://github.com/heygen-com/hyperframes/pull/11057)).
+
+## New
+
+- **Check:** A `*.motion.json` file can use `visibleDuring` to say that an element must stay visible from one second to another. `check` reports the element if it disappears or drops below half opacity in between ([4ec290f97f](https://github.com/heygen-com/hyperframes/commit/4ec290f97ff73009e79852b9e50b12b03b847404), [#8708](https://github.com/heygen-com/hyperframes/pull/8708)).
+- **Check:** `check` accepts one HTML page of a project, for example `hyperframes check index.9x16.html`. It uses only the motion file with the same name, here `index.9x16.motion.json`, and names the motion files it skipped. A scene under `compositions/` can be checked by its own file too, also when it is mounted through another scene. With `--strict`, a skipped motion file fails the check ([feeb64031f](https://github.com/heygen-com/hyperframes/commit/feeb64031fac95bbf9ef4c6e4060425fcaf8c62a), [#11008](https://github.com/heygen-com/hyperframes/pull/11008)).
+
+## Changes you may notice
+
+- **Render:** The export stops with an error when a visible layer cannot be captured or drawn. During a transition, the error names the frame and the scene. Before, that scene could turn black in the finished video ([16e819f122](https://github.com/heygen-com/hyperframes/commit/16e819f1225a4f52096fce48dd0b2bd9394d1d45), [#11079](https://github.com/heygen-com/hyperframes/pull/11079)).
+- **Render:** A boosted clip with a volume curve no longer distorts when its group turns it down again. Very loud sound, above full scale, is no longer cut off and can come out louder. For clips longer than about 93 minutes, a volume curve uses a simpler method, and an effect with a changing setting stops the export with an error. Before, this began at 186 minutes. Thanks to @AksharP5 ([f438e90df2](https://github.com/heygen-com/hyperframes/commit/f438e90df243e76b7c36bda185d05f29e914ca5a), [#6612](https://github.com/heygen-com/hyperframes/pull/6612)).
+- **Media tools:** `audio-duck` applies the volume of the clip only once, so background music is louder than before when its volume is below 1. With volume 0.6 and ducking 0.25, it now plays at 0.6 between the words and 0.15 under them. Before, it was 0.36 and 0.09 ([4446d43849](https://github.com/heygen-com/hyperframes/commit/4446d438493ee436df490c896637fcee50329922), [#11029](https://github.com/heygen-com/hyperframes/pull/11029)).
+- **Media tools:** With several voice lines of which only one has word timings, `audio-duck` stops and asks for `--sequential` or `--offsets`. Before, it lowered the music at the wrong moment, because it did not count the other lines. A single voice line works without them as before ([55959eea12](https://github.com/heygen-com/hyperframes/commit/55959eea129d9506489b5c655094ccc9daf52daa), [#11106](https://github.com/heygen-com/hyperframes/pull/11106)).
+- **CLI:** `measure extract` and `measure probe --normalize` stop with an error when the output file is the recording itself. Before, they replaced the original, for example with a short clip without sound ([08a19592a6](https://github.com/heygen-com/hyperframes/commit/08a19592a67c638be4cd7aea2319f5c6c9ce510c), [#11110](https://github.com/heygen-com/hyperframes/pull/11110)).
+- **CLI:** Installing a block or starting from an example always asks for the current list of files, so new files of a block are no longer left out. If that list cannot be loaded, the install stops. Before, it could use a list up to 24 hours old ([406cf0ef1f](https://github.com/heygen-com/hyperframes/commit/406cf0ef1fd0df3d2c63a1e943297da9a8d66978), [#11099](https://github.com/heygen-com/hyperframes/pull/11099)).
+
+## Fixes
+
+- **Render:** Sound embedded in the page as WAV, MP3 or M4A data is no longer lost in the export when it holds percent-encoded bytes or line breaks ([61f9027ed4](https://github.com/heygen-com/hyperframes/commit/61f9027ed4e9e532fb705a4d4f63aa36f8d291ba), [#11074](https://github.com/heygen-com/hyperframes/pull/11074)).
+- **Render:** A long sound with a volume fade and a fixed effect can be exported. Before, the export failed when the prepared sound was larger than 2 GiB ([fd2adfd0e0](https://github.com/heygen-com/hyperframes/commit/fd2adfd0e017fb4949a8ad18b2f33da1eb9e47ca), [#11109](https://github.com/heygen-com/hyperframes/pull/11109)).
+- **Render:** A scene keeps its own picture when the file name in its CSS contains parentheses, such as `hero (1).png`. Before, the export could show a different picture with the same name ([242275ed16](https://github.com/heygen-com/hyperframes/commit/242275ed16193d5f58789197111ee66144d01c19), [#11081](https://github.com/heygen-com/hyperframes/pull/11081)).
+- **Render:** A helper process such as ffmpeg no longer keeps running when it starts just as its compile worker shuts down, or when that worker crashes ([59332ea57d](https://github.com/heygen-com/hyperframes/commit/59332ea57db5d6b1087e0a3ad92ebb79b351a276), [#11075](https://github.com/heygen-com/hyperframes/pull/11075)).
+- **Render:** Text that needs the same characters in a different order reuses the saved font file. Before, it could download the font again ([b12543cf52](https://github.com/heygen-com/hyperframes/commit/b12543cf52545a9e76a4d082d6823445334383ac), [#11084](https://github.com/heygen-com/hyperframes/pull/11084)).
+- **Blocks:** US Flow, US Bubble, US Map, World Map and Spain Map carry their map data. Before, an export could show only the background when the download failed or came late ([200c15140b](https://github.com/heygen-com/hyperframes/commit/200c15140b408f7ba6925e41d9f2b5266ab79c04), [#11082](https://github.com/heygen-com/hyperframes/pull/11082), [142f4de599](https://github.com/heygen-com/hyperframes/commit/142f4de5994e0029a892e40132c81eb2fa7062fb), [#11085](https://github.com/heygen-com/hyperframes/pull/11085)).
+- **Blocks:** US Flow, US Bubble, US Map, World Map and Spain Map also draw without a network once they are installed. The code that draws them is now in the block, about 290 KB more for each map ([e841dc180c](https://github.com/heygen-com/hyperframes/commit/e841dc180cb97875f9544d60cc21709fc52114ba), [#11101](https://github.com/heygen-com/hyperframes/pull/11101)).
+- **Editing:** Adding a Touch Indicator, Chat Message or Chat Thread keeps its own fills. Before, the disc inside the Touch Indicator disappeared, and chat bubbles could show black patches on a light scene. One that is already in a project has to be added again ([af6d199d35](https://github.com/heygen-com/hyperframes/commit/af6d199d3572f5cdc9bfc54e7827dfb8f34c7329), [#11114](https://github.com/heygen-com/hyperframes/pull/11114)).
+- **Editing:** Changing two properties of the same animation quickly, such as X and then Y, keeps both ([45f3b4dced](https://github.com/heygen-com/hyperframes/commit/45f3b4dcedb922af1f70db5fcd20b74d391ca26f), [#11078](https://github.com/heygen-com/hyperframes/pull/11078)).
+- **Editing:** Editing a storyboard frame no longer changes the header when the header contains a line that looks like a frame heading ([29f5e2cf6e](https://github.com/heygen-com/hyperframes/commit/29f5e2cf6ee76241b4d354086e30d3b8badebef7), [#11125](https://github.com/heygen-com/hyperframes/pull/11125)).
+- **Editing:** A sound that fades out inside a nested scene reaches silence in the preview, as in the export ([c6dff923c0](https://github.com/heygen-com/hyperframes/commit/c6dff923c052289a6bccca572be2fd21e74f87cf), [#11121](https://github.com/heygen-com/hyperframes/pull/11121)).
+- **Editing:** Arrow keys move only the layers that are selected now. Before, pressing one right after changing the selection could move and save the layers selected before ([4f5309b41a](https://github.com/heygen-com/hyperframes/commit/4f5309b41a7342297c1600a63c8d05258d5a627a), [#11118](https://github.com/heygen-com/hyperframes/pull/11118)).
+- **Editing:** Changing the speed of a clip next to a speed point keeps that point and its curve ([287e3f019b](https://github.com/heygen-com/hyperframes/commit/287e3f019bd09f20a24687d14016cec8c6cbf715), [#11117](https://github.com/heygen-com/hyperframes/pull/11117)).
+- **Editing:** A color you change while a custom LUT uploads is kept, and so is another LUT chosen in the meantime. When a color edit cannot be saved, Studio shows the last saved look ([196aee15b8](https://github.com/heygen-com/hyperframes/commit/196aee15b8e70ace32130d276d169501514e505b), [#11080](https://github.com/heygen-com/hyperframes/pull/11080)).
+- **Editing:** After a color edit that could not be saved, the slider returns to the saved value when you release it, and you can try the same position again ([c54166b443](https://github.com/heygen-com/hyperframes/commit/c54166b4437dee29a9e6e793d86479d2cd646053), [#11098](https://github.com/heygen-com/hyperframes/pull/11098)).
+- **Editing:** Renaming a variable keeps options such as `16:9`. Before, saving cut them to `16` ([46c84fe3f0](https://github.com/heygen-com/hyperframes/commit/46c84fe3f0de87bafdb73c37c194ce69f7c6f16c), [#11097](https://github.com/heygen-com/hyperframes/pull/11097)).
+- **Editing:** A ratio typed in quotes as an option, such as `"21:9"`, is kept whole when it has no label or a space before the colon ([a0814315dc](https://github.com/heygen-com/hyperframes/commit/a0814315dc599708c0a0120cbd73af3e512bab2a), [#11104](https://github.com/heygen-com/hyperframes/pull/11104)).
+- **Editing:** Undo and redo bring back the right video when the file was replaced while it was being imported ([be9beef10b](https://github.com/heygen-com/hyperframes/commit/be9beef10b0783b0363ad36a9290c1f4cc3f8f56), [#10399](https://github.com/heygen-com/hyperframes/pull/10399)).
+- **Editing:** Scrubbing to a clip that Studio is already converting no longer starts an extra conversion ([98ef2268d3](https://github.com/heygen-com/hyperframes/commit/98ef2268d3dda895ca1cb8b91c9d63bd6c15a05e), [#11088](https://github.com/heygen-com/hyperframes/pull/11088)).
+- **CLI:** Signing out with `--keep-api-key` no longer leaves the name and email of the previous account on the saved key ([60443ca1ed](https://github.com/heygen-com/hyperframes/commit/60443ca1edb34b570e3b7cca2d1b56bbdaf84836), [#11113](https://github.com/heygen-com/hyperframes/pull/11113)).
+- **CLI:** Repeated `snapshot` and `check` calls reuse the open browser when each call writes its events to a different file. In our test project, a repeated snapshot took about half the time on Linux and less than half on a Windows laptop ([101250aad5](https://github.com/heygen-com/hyperframes/commit/101250aad569e41732b09d70aa68ee28dcb741d0), [#11031](https://github.com/heygen-com/hyperframes/pull/11031)).
+- **CLI:** On Windows, the first `snapshot` or `check` opens the browser only once when the graphics card can be used. On one laptop, a snapshot took 5.5 seconds instead of 8.9 ([7c8b9abf75](https://github.com/heygen-com/hyperframes/commit/7c8b9abf75c3706a5a2b230379d20935fce8888a), [#11063](https://github.com/heygen-com/hyperframes/pull/11063)).
+- **CLI:** Importing an image from Figma no longer replaces a picture that is already in the project under the same name ([3c10adcc2f](https://github.com/heygen-com/hyperframes/commit/3c10adcc2f8eaa3e2403d351cb2e8d8390ed8cba), [#11105](https://github.com/heygen-com/hyperframes/pull/11105)).
+- **CLI:** A photo placed over a color in Figma no longer comes in as only the color. The layer is imported as one image, so its colors cannot be edited one by one ([118d57be5d](https://github.com/heygen-com/hyperframes/commit/118d57be5d9faab17f4c855b79dbe369da0d4ca4), [#11111](https://github.com/heygen-com/hyperframes/pull/11111)).
+- **CLI:** `measure frames` keeps the pictures in the output folder when it makes a contact sheet. Before, a picture with the same name as one of its tiles was lost ([5746b1ee36](https://github.com/heygen-com/hyperframes/commit/5746b1ee366bd5f4d4452a32f911dc5ae93b39f2), [#11103](https://github.com/heygen-com/hyperframes/pull/11103)).
+- **Media tools:** Cutting a recording by its transcript keeps what comes after the last word when the edit asks for it. For that, the command reads the recording once more before it cuts ([d2706484d5](https://github.com/heygen-com/hyperframes/commit/d2706484d56ff99a343ebff900a63446e7a3b743), [#11026](https://github.com/heygen-com/hyperframes/pull/11026)).
+- **Media tools:** When the word timings of a voice line cannot be made, the summary names that line and keeps the recording. Before, its captions were missing without a word ([c139892845](https://github.com/heygen-com/hyperframes/commit/c139892845fd6ed1a806e155db05a715db2b9a91), [#11100](https://github.com/heygen-com/hyperframes/pull/11100)).
+- **Cloud:** A site with the same video under two names is uploaded to AWS Lambda without preparing that video twice at the same time ([b538b719ed](https://github.com/heygen-com/hyperframes/commit/b538b719ed71c80875832bcf215b7234de10bb8d), [#10967](https://github.com/heygen-com/hyperframes/pull/10967)).
+
+## Documentation
+
+- **Docs:** The page about lint rules says that splitting text letter by letter also breaks Bengali and Devanagari ([8d9041c75c](https://github.com/heygen-com/hyperframes/commit/8d9041c75cb42bb27ab52a0537b119e77404ddfd), [#10423](https://github.com/heygen-com/hyperframes/pull/10423)).
+
+## Internal
+
+- **Tests:** The Windows checks and the render comparison checks finish sooner ([dba46904d9](https://github.com/heygen-com/hyperframes/commit/dba46904d9d58f9c4dae3f381d657af704b95754), [#11021](https://github.com/heygen-com/hyperframes/pull/11021), [8144183c8a](https://github.com/heygen-com/hyperframes/commit/8144183c8af2ca2a3125d4255a9b062ab23f8e5a), [#11027](https://github.com/heygen-com/hyperframes/pull/11027), [dde5f67576](https://github.com/heygen-com/hyperframes/commit/dde5f675769d63f33fda6682841a552312914129), [#11042](https://github.com/heygen-com/hyperframes/pull/11042)).
+- **Tests:** More tests run on Windows, undo of an ignored `!important` value has a test, and the playback test for sound no longer fails at random ([434fcf95a1](https://github.com/heygen-com/hyperframes/commit/434fcf95a1eb71dbae419a0b0f4c66d8659e811a), [#9287](https://github.com/heygen-com/hyperframes/pull/9287), [fd13e8ede3](https://github.com/heygen-com/hyperframes/commit/fd13e8ede36c3569fd310c83b6282276501cd31e), [#10337](https://github.com/heygen-com/hyperframes/pull/10337), [a7899c5221](https://github.com/heygen-com/hyperframes/commit/a7899c52217bb40f9bd1389babc6e853d6ff2433), [#11018](https://github.com/heygen-com/hyperframes/pull/11018), [22c3715870](https://github.com/heygen-com/hyperframes/commit/22c371587069b8693ebdbcb8f691b8c00b81fc80), [#11087](https://github.com/heygen-com/hyperframes/pull/11087)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.78...v0.10.79).
+</Update>
+
+<Update
   label="HyperFrames v0.10.78"
   description="Released - 2026-12-27"
   tags={["Release", "Producer"]}

@@ -45,8 +45,10 @@ export function audioAttributeShapeError(attr: AudioAttribute, json: string): st
   const { list, noun, item } = AUDIO_ATTRIBUTES[attr];
   const parsed = parseEnvelope(json);
   if (typeof parsed === "string") return parsed;
-  if (parsed.version !== AUDIO_ATTRIBUTE_VERSION) {
-    return `unsupported ${noun} version: ${String(parsed.version)}`;
+  const versionWhenMissing = attr === "data-automation" ? AUDIO_ATTRIBUTE_VERSION : undefined;
+  const { version = versionWhenMissing } = parsed;
+  if (version !== AUDIO_ATTRIBUTE_VERSION) {
+    return `unsupported ${noun} version: ${String(version)}`;
   }
   const entries = parsed[list];
   if (!Array.isArray(entries)) return `it is missing a \`${list}\` array`;

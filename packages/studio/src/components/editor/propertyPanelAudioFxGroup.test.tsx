@@ -104,6 +104,24 @@ function byTextButton(host: HTMLElement, text: string): HTMLButtonElement | unde
 
 const SAMPLE_RATE = 48000;
 
+function recordAttributes(
+  initial: Record<string, string>,
+  record: (attr: string, value: string | null) => void,
+): import("./carveEdit").WriteCarve {
+  const current = { ...initial };
+  return (attr, edit) => {
+    const updates =
+      edit !== null && typeof edit === "object"
+        ? edit.resolve((name) => current[name.slice(5)] ?? null)
+        : { [attr]: edit };
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null) delete current[key.slice(5)];
+      else current[key.slice(5)] = value;
+      record(key, value);
+    }
+  };
+}
+
 function mount(dataAttributes: Record<string, string>, alone = false, voices = 2) {
   // Every write is quiet: persisted without the preview reload that would
   // restart every playing track, but with a selection resync so the panel sees
@@ -117,7 +135,7 @@ function mount(dataAttributes: Record<string, string>, alone = false, voices = 2
     trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
-        onSetAttributeQuiet={onSetAttributeQuiet}
+        onSetAttributeQuiet={recordAttributes(dataAttributes, onSetAttributeQuiet)}
         onSetAttributeLive={onSetAttributeLive}
       />,
     );
@@ -2299,7 +2317,10 @@ describe("AudioFxGroup carve against a deleted voice", () => {
               element: bed,
             } as unknown as DomEditSelection
           }
-          onSetAttributeQuiet={onSetAttributeQuiet}
+          onSetAttributeQuiet={recordAttributes(
+            { "fx-carve": carve, "fx-chain": CARVED_CHAIN, automation: CARVED_AUTOMATION },
+            onSetAttributeQuiet,
+          )}
           onSetAttributeLive={vi.fn()}
         />,
       );

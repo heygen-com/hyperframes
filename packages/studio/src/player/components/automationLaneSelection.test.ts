@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { pointsIn, replaceRange, retimeRange } from "./automationLaneSelection";
-import { sampleAutomationLane, VOLUME_RANGE } from "@hyperframes/core/audio-automation";
+import {
+  MAX_AUTOMATION_POINTS,
+  parseAutomation,
+  serializeAutomation,
+  sampleAutomationLane,
+  VOLUME_RANGE,
+} from "@hyperframes/core/audio-automation";
 import type { HfAutomationLane } from "@hyperframes/core/audio-automation";
 
 const ramp: HfAutomationLane = {
@@ -92,6 +98,30 @@ describe("replaceRange", () => {
     const innerTimes = pts.map((p) => p.t).filter((t) => t > 1.5 && t < 3.5);
     // Evenly spread across the range, not clustered at the start.
     expect(Math.max(...innerTimes)).toBeGreaterThan(3.0);
+  });
+});
+
+describe("stretching near the point limit", () => {
+  it.each([0, 1, 2])("keeps the moved point and all outside points with %i slots free", (free) => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS - free }, (_, t) => ({
+      t,
+      v: t === 2 ? 0.85 : 0.35,
+    }));
+    const lane: HfAutomationLane = { target: "volume", points };
+    const moved = retimeRange({
+      lane,
+      range: VOLUME_RANGE,
+      t0: 1.6,
+      t1: 2.4,
+      newT0: 1.6,
+      newT1: 2.6,
+    });
+    const saved = serializeAutomation({ version: 1, lanes: [{ ...lane, points: moved }] });
+    const read = parseAutomation(saved).lanes[0]!.points;
+    expect(moved).toHaveLength(MAX_AUTOMATION_POINTS);
+    expect(read).toEqual(moved);
+    expect(read).toContainEqual({ t: 2.1, v: 0.85 });
+    expect(read.filter((p) => p.t < 1.6 || p.t > 2.6)).toEqual(points.filter((p) => p.t !== 2));
   });
 });
 

@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPartialCaptureState } from "./partialCapture.js";
 import { CAPTURE_PHASE_SCHEMA } from "./types.js";
 import type { CaptureOptions, CaptureResult } from "./types.js";
@@ -18,6 +18,10 @@ vi.mock("./captureAttempt.js", () => ({
 }));
 
 describe("capture navigation retry launch", () => {
+  beforeEach(() => {
+    captureWebsiteAttemptMock.mockReset();
+  });
+
   it("uses the normal WebGL launch for the first attempt", () => {
     const args = captureBrowserArgs(false, 1920, 1080);
     expect(args).toContain("--enable-webgl");
@@ -87,7 +91,6 @@ describe("capture navigation retry launch", () => {
       url: "https://example.com",
       outputDir: "/nonexistent/hf-capture-test-no-webgl",
     };
-    captureWebsiteAttemptMock.mockReset();
     captureWebsiteAttemptMock.mockRejectedValueOnce(
       new NavigationDeadlineError(new Error("timeout"), false),
     );
@@ -106,7 +109,6 @@ describe("capture navigation retry launch", () => {
     const finished = {
       ...(await import("./partialCapture.js")).createPartialCaptureState(options),
     };
-    captureWebsiteAttemptMock.mockReset();
     captureWebsiteAttemptMock
       .mockImplementationOnce(async (_o, _p, _w, _wd, state: { webglStalled: boolean }) => {
         state.webglStalled = true;
@@ -150,7 +152,6 @@ describe("capture navigation retry launch", () => {
   });
 
   it("does not retry a failed capture whose page never stalled", async () => {
-    captureWebsiteAttemptMock.mockReset();
     captureWebsiteAttemptMock.mockRejectedValueOnce(closedBrowser());
 
     const { captureWebsite } = await import("./index.js");

@@ -1,9 +1,9 @@
 import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
-import { lstat, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { atomicTempPath } from "@hyperframes/core/atomic-file";
-import { unchangedFile } from "@hyperframes/core/file-id";
-import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { link, lstat, rename, rm } from "node:fs/promises";
+import { basename, dirname, join, posix } from "node:path";
+import { atomicTempPath, cannotHardLink } from "@hyperframes/core/atomic-file";
+import { compareFiles, fileId, unchangedFile } from "@hyperframes/core/file-id";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
 import { ChangedMeanwhileError, inTheWay } from "./historyRefused.js";
@@ -79,21 +79,79 @@ export function assertLandedIn(folder: string, file: string, path: string): void
 
 const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force: true }));
 
+export const asideName = (path: string, aside: string) =>
+  "./" + posix.join(dirname(path), basename(aside));
+
+async function publishAside(aside: string, at: string, before: BigIntStats, path: string) {
+  try {
+    await retryWindowsHold(() => link(aside, at));
+    return "linked";
+  } catch (error) {
+    if (!cannotHardLink(error)) throw error;
+  }
+
+  // Without hard links, another process can still take the name between the check and rename.
+  return retryWindowsHold<"restored" | "skip">(async () => {
+    const now = await lstat(aside, { bigint: true });
+    if (!now.isFile() || compareFiles(before, now) === "different")
+      throw new ChangedMeanwhileError(path);
+    if (await lstat(at).catch(missingAsUndefined)) return "skip";
+    await rename(aside, at);
+    return "restored";
+  });
+}
+
+export async function restoreAside(
+  aside: string,
+  at: string,
+  path: string,
+  retry?: string,
+): Promise<"restored" | "skip" | { retry: string }> {
+  const before = await lstat(aside, { bigint: true });
+  if (!before.isFile()) throw new ChangedMeanwhileError(path);
+  const version = [
+    path,
+    fileId(before) ?? `${before.dev}:0`,
+    before.size,
+    before.mtimeNs,
+    before.ctimeNs,
+  ].join(":");
+  const expected = retry ?? version;
+  const inspect = () => lstat(at, { bigint: true }).catch(missingAsUndefined);
+  try {
+    // An interrupted link changes ctime. Finish its cleanup before checking the retry stamp.
+    const standing = await inspect();
+    if (compareFiles(before, standing) !== "same") {
+      if (standing || expected !== version) return "skip";
+      const result = await publishAside(aside, at, before, path);
+      if (result !== "linked") return result;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return "skip";
+    if (await inspect().catch(() => undefined)) return "skip";
+    return { retry: expected };
+  }
+  const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
+  if (unchangedFile(before, now)) await removeAside(aside);
+  return "restored";
+}
+
 /** Renames the file aside in its own folder and removes it, unless `check` throws: then it goes back. */
 export async function removeWithin(
   folder: string,
   path: string,
   check: (aside: string, unchangedByRename: BigIntStats | undefined) => Promise<void>,
   displaced: (aside: string) => Promise<void>,
-  leaving?: (name: string) => void,
+  leaving?: (name: string, retry?: string) => void,
 ): Promise<void> {
   const at = join(folder, basename(path));
   const standing = lstatSync(at, { throwIfNoEntry: false, bigint: true });
   if (!standing) throw new ChangedMeanwhileError(path);
-  if (standing.isDirectory()) throw inTheWay(path);
+  if (!standing.isFile()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder, path);
-  leaving?.(basename(aside));
+  const name = asideName(path, aside);
+  leaving?.(name);
   try {
     renameSync(at, aside);
   } catch (error) {
@@ -106,10 +164,12 @@ export async function removeWithin(
     await check(aside, unchangedFile(standing, now) ? standing : undefined);
   } catch (error) {
     try {
-      if (await lstat(at).catch(missingAsUndefined)) {
+      const result = await restoreAside(aside, at, path);
+      if (typeof result === "object") leaving?.(name, result.retry);
+      if (result === "skip") {
         await displaced(aside);
         await removeAside(aside);
-      } else await renameWithRetryAsync(aside, at);
+      }
     } catch {
       // The error that brought it here says why.
     }
