@@ -28,7 +28,8 @@ const urlOf = (path) => new URL(path.split("/").map(encodeURIComponent).join("/"
 /** What every lookup shares. `missing` is there only for a host that selects files.
  * @typedef {{ files: ReadonlyMap<string, Found>, directories: Walk["directoryEntries"], budget: Budget,
  *   previewBase: URL, missing: Missing | undefined }} Graph
- * @typedef {Map<string, (Place | undefined)[]>} Missing A file that is not there, with each place it is named for */
+ * @typedef {{ missing: Set<string>, present: Set<string>, alternative: boolean }} Group
+ * @typedef {{ paths: Map<string, boolean>, groups: Set<Group> }} Missing */
 
 /** The project path a reference names, or null for anything outside the project.
  * @param {string} value @param {URL} base */
@@ -172,17 +173,25 @@ function spend(budget, characters = 0) {
     throw new GraphIncomplete("Project dependency graph exceeds the scan limit");
 }
 
-/** @param {string} path @param {Missing | undefined} missing @param {Place} [place] */
-function noteMissing(path, missing, place) {
-  const places = missing?.get(path);
-  if (places) places.push(place);
-  else missing?.set(path, [place]);
+/** @param {Place} [place] @returns {Group} */
+function localGroup(place) {
+  return { missing: new Set(), present: new Set(), alternative: !!place && place.size > 1 };
+}
+
+/** A required use anywhere rules out marking the path as an alternative.
+ * @param {string} path @param {Missing | undefined} missing @param {Group} [group] */
+function noteMissing(path, missing, group) {
+  if (!missing) return;
+  const use = group ?? localGroup();
+  use.missing.add(path);
+  missing.groups.add(use);
+  missing.paths.set(path, use.alternative && missing.paths.get(path) !== false);
 }
 
 /** Each renderer may resolve this input differently: the file is missing when none of them finds it.
  * @param {string} value @param {URL[]} bases @param {Graph} graph @param {boolean} fallback
- * @param {Missing} [missing] @param {Place} [place] */
-function* resolvedTargets(value, bases, graph, fallback, missing, place) {
+ * @param {Missing} [missing] @param {Group} [group] */
+function* resolvedTargets(value, bases, graph, fallback, missing, group) {
   /** @type {Set<string>} */
   const absent = new Set();
   const found = new Set();
@@ -193,8 +202,11 @@ function* resolvedTargets(value, bases, graph, fallback, missing, place) {
   }
   const [first] = absent;
   if (first && !found.size && bases.every((base) => base.origin === PROJECT))
-    noteMissing(first, missing, place);
-  yield* found;
+    noteMissing(first, missing, group);
+  for (const path of found) {
+    group?.present.add(path);
+    yield path;
+  }
 }
 
 /** Runtime hoists links from the fetched scene and imports other nodes into the host document.
@@ -223,8 +235,9 @@ function resourceBases(ref, context, { file, framed }, previewBase) {
  * @typedef {{ documentUrl: URL, mount?: Mount, pageBase?: URL, framed?: boolean }} Reached
  * @typedef {Reached & { file: Found }} Visit @typedef {Reached & { path: string }} Target */
 
-/** @param {AssetReference} ref @param {Visit} visit @param {Graph} graph @returns {Generator<Target>} */
-function* referenceTargets(ref, visit, graph) {
+/** @param {AssetReference} ref @param {Visit} visit @param {Graph} graph
+ * @param {Group} [group] @returns {Generator<Target>} */
+function* referenceTargets(ref, visit, graph, group) {
   const { file, documentUrl } = visit;
   const { missing, previewBase } = graph;
   const context = ref.base === importingDocument ? documentUrl : ref.base;
@@ -236,7 +249,7 @@ function* referenceTargets(ref, visit, graph) {
     graph,
     !missing || !(ref.mount || visit.framed),
     absent,
-    ref.place,
+    group,
   ))
     yield {
       path,
@@ -248,7 +261,17 @@ function* referenceTargets(ref, visit, graph) {
 
 /** @param {AssetReference[]} references @param {Visit} visit @param {Graph} graph */
 function* targets(references, visit, graph) {
-  for (const ref of references) yield* referenceTargets(ref, visit, graph);
+  // A mount and an iframe can share a cached scan, but only the mount can fall back to the root.
+  /** @type {Map<Place, Group> | undefined} */
+  const groups = graph.missing && new Map();
+  for (const ref of references) {
+    let group;
+    if (groups && ref.place) {
+      group = groups.get(ref.place) ?? localGroup(ref.place);
+      groups.set(ref.place, group);
+    }
+    yield* referenceTargets(ref, visit, graph, group);
+  }
 }
 
 /** @param {Scanned} scanned @param {Visit} visit @param {URL} base @param {Graph} graph */
@@ -320,21 +343,13 @@ function sourceQueue({ files, missing }, needed, options) {
   return { pending, enqueue };
 }
 
-/** `alternative`: wherever the file is named, others are named for the same place. Whether one of those will do is
- * for the host to judge. @param {Missing} missing */
-const namedButAbsent = (missing) =>
-  Array.from(missing, ([path, places]) => ({
-    path,
-    alternative: places.every((place) => !!place && place.size > 1),
-  }));
-
 /** @param {string} root @param {Pick<Walk, "files"|"directoryEntries">} walk
  * @param {typeof import("./capture.mjs").openListed} openListed @param {DiscoveryOptions} [options] */
 export async function compositionDependencies(root, walk, openListed, options) {
   /** @type {Map<string, string>} */
   const hashes = new Map();
   /** @type {Missing} */
-  const missing = new Map();
+  const missing = { paths: new Map(), groups: new Set() };
   /** @type {{path: string, problem: "changed"|"unreadable"}[]} */
   const problems = [];
   let opaque = false;
@@ -366,7 +381,17 @@ export async function compositionDependencies(root, walk, openListed, options) {
       break;
     }
   }
-  return { needed, hashes, missing: namedButAbsent(missing), problems, opaque };
+  return {
+    needed,
+    hashes,
+    missing: Array.from(missing.paths, ([path, alternative]) => ({ path, alternative })),
+    missingGroups: Array.from(missing.groups, (group) => ({
+      missing: [...group.missing],
+      present: [...group.present],
+    })),
+    problems,
+    opaque,
+  };
 }
 
 /** Keep reachable hidden dependencies and the hashes of the exact bytes used for discovery.
