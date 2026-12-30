@@ -41,13 +41,13 @@ import { snippetOwnsItsMotion, PREFER_AUTHORED_DEMO } from "./catalog/component-
 import {
   clearPinnedVariableValues,
   externalizeDataUris,
-  inlineMountedComposition,
   HOSTED_EXTENSIONS,
   hostItemDirectory,
   type HostItemDirectoryResult,
   localReferences,
   processAssets,
   withBaseHref,
+  withMountedCompositions,
 } from "./catalog-payload-assets.ts";
 import {
   inlineCatalogScripts,
@@ -212,11 +212,11 @@ function resolveBaseHref(
   return hostItemDirectory(projectDir, join(payloadRoot, "items", item.name), `${itemUrl}/`);
 }
 
-/** An interactive preview inlines the component and clears its pinned demo values,
+/** An interactive preview carries the component and clears its pinned demo values,
  * so the reader's own choices reach it instead. */
 function applyInteractiveMount(html: string, projectDir: string, interactive: boolean): string {
   if (!interactive) return html;
-  return clearPinnedVariableValues(inlineMountedComposition(html, projectDir));
+  return withMountedCompositions(clearPinnedVariableValues(html), projectDir);
 }
 
 const SCRIPT_REF = /\.(js|mjs|hdr)(?:[?#].*)?$/i;
