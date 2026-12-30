@@ -297,3 +297,137 @@ test("Linux CI jobs restore Bun cache before installing workspace dependencies",
     false,
   );
 });
+
+// fails without the fix: flake-gate ran OpenCV measure tests without restoring opencv-test-cache, failing 10/10 on CI.
+test("flake-gate restores opencv-test-cache before rerunning changed test files", () => {
+  const gate = load(join(workflowsDir, "ci.yml")).jobs["flake-gate"];
+  assert.ok(gate, "flake-gate job must exist");
+  const opencvIndex = gate.steps.findIndex(
+    (step) => step.uses === "./.github/actions/opencv-test-cache",
+  );
+  const runIndex = gate.steps.findIndex((step) =>
+    String(step.run).includes("flake-gate.mjs --base"),
+  );
+  assert.ok(opencvIndex >= 0, "flake-gate must invoke ./.github/actions/opencv-test-cache");
+  assert.ok(opencvIndex < runIndex, "opencv-test-cache must run before flake-gate.mjs");
+  assert.equal(gate.steps[opencvIndex].if, "steps.plan.outputs.any == 'true'");
+});
+
+// fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
+// serially after test:scripts and 7 other packages, behind a full-history checkout and Chrome setup.
+test("test-server runs server and cloud tests in parallel with test-support without Chrome or full history", () => {
+  const jobs = load(join(workflowsDir, "ci.yml")).jobs;
+  const support = jobs["test-support"];
+  const server = jobs["test-server"];
+  const rollup = jobs["test"];
+  assert.ok(support, "test-support job must exist");
+  assert.ok(server, "test-server sibling job must exist");
+  assert.equal(server.if, support.if, "test-server must share test-support's trigger condition");
+  const runsOf = (job) => job.steps.map((step) => String(step.run)).join("\n");
+  assert.equal(runsOf(support).includes("studio-server"), false);
+  assert.equal(
+    runsOf(server).includes("@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}"),
+    true,
+  );
+  const checkout = server.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(checkout.with["fetch-depth"], undefined, "test-server uses shallow checkout");
+  const setup = server.steps.find((step) => step.uses === "./.github/actions/setup-test-workspace");
+  assert.equal(setup.with, undefined, "test-server skips Chrome setup");
+  assert.equal(rollup.needs.includes("test-server"), true);
+  const shardGate = rollup.steps.find((step) => step.name === "Require package test shards");
+  assert.match(String(shardGate.if), /needs\.test-server\.result != 'success'/);
+});
+
+// fails without the fix: studio-timeline-viewport ran both arms serially and built /tmp/studio-base eagerly.
+test("studio-timeline-viewport runs default and disabled arms in parallel with lazy base preparation", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["studio-timeline-viewport"];
+  assert.ok(job, "studio-timeline-viewport job must exist");
+  const arms = job.strategy.matrix.include.map((entry) => entry.arm);
+  assert.deepEqual(arms, ["default", "disabled"]);
+  assert.equal(job.strategy["fail-fast"], false);
+  const stepNames = job.steps.map((step) => String(step.name));
+  assert.equal(stepNames.includes("Build the base the viewport gate compares against"), false);
+  const runs = job.steps.map((step) => String(step.run)).join("\n");
+  assert.equal(runs.includes("scripts/ci/prepare-studio-viewport-base.sh"), true);
+  assert.equal(runs.includes("--compare-base-from"), true);
+});
+
+// fails without the fix: all 12 Windows jobs rebuilt parsers, lint, studio-server, core, and inspector (~51 s each).
+test("windows-render builds shared test prerequisites once in preflight and reuses them on Windows", () => {
+  const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
+  const preflight = jobs.preflight;
+  const buildStep = preflight.steps.find((step) => step.name === "Build shared test prerequisites");
+  assert.ok(buildStep, "preflight must build shared test prerequisites");
+  assert.equal(buildStep.env.HF_SKIP_DTS, "1");
+  const uploadStep = preflight.steps.find((step) =>
+    String(step.uses).startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(uploadStep.with.name, "windows-test-prereqs");
+
+  for (const jobId of ["render-windows", "test-windows-lane"]) {
+    const job = jobs[jobId];
+    const dlStep = job.steps.find((step) =>
+      String(step.uses).startsWith("actions/download-artifact@"),
+    );
+    assert.ok(dlStep, `${jobId} must download windows-test-prereqs`);
+    assert.equal(dlStep.with.name, "windows-test-prereqs");
+    const runs = job.steps.map((step) => String(step.run)).join("\n");
+    assert.equal(runs.includes("packages/core build"), false);
+    assert.equal(runs.includes("@hyperframes/{parsers,lint,studio-server}"), false);
+    assert.equal(runs.includes("@hyperframes/inspector"), false);
+  }
+  const renderBuild = jobs["render-windows"].steps.find(
+    (step) => step.name === "Build render prerequisites",
+  );
+  assert.equal(renderBuild.env.HF_SKIP_DTS, "1");
+});
+
+// fails without the fix: test-studio checked out with fetch-depth: 0 and lfs: true (29-106 s setup overhead).
+test("test-studio checks out shallow without LFS", () => {
+  const studio = load(join(workflowsDir, "ci.yml")).jobs["test-studio"];
+  assert.ok(studio, "test-studio job must exist");
+  const checkout = studio.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.ok(checkout, "test-studio must have a checkout step");
+  assert.equal(checkout.with?.["fetch-depth"], undefined, "test-studio uses shallow checkout");
+  assert.equal(checkout.with?.lfs, undefined, "test-studio skips unused Git LFS fetch");
+});
+
+// fails without the fix: preflight restored old Bun caches on main pushes, bloating the saved tarball.
+test("preflight omits Bun restore-keys on main pushes so saved caches do not accumulate stale packages", () => {
+  const steps = load(join(root, ".github", "actions", "preflight", "action.yml")).runs.steps;
+  const restores = steps.filter(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  const isMainPush = /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/;
+  const mainRestore = restores.find(
+    (step) => isMainPush.test(String(step.if ?? "")) && !String(step.if ?? "").includes("!"),
+  );
+  assert.ok(mainRestore, "preflight must have a dedicated main-push Bun cache restore step");
+  assert.match(String(mainRestore.with?.key ?? ""), /^bun-v2-/);
+  assert.equal(
+    mainRestore.with?.["restore-keys"],
+    undefined,
+    "main-push restore step must omit restore-keys entirely",
+  );
+  for (const other of restores) {
+    if (other === mainRestore) continue;
+    assert.match(
+      String(other.if ?? ""),
+      /!\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)/,
+      "fallback restore step must be excluded on main pushes",
+    );
+  }
+  const save = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/save@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  assert.ok(save, "preflight must save Bun cache");
+  assert.equal(save.with?.key, `\${{ steps.${mainRestore.id}.outputs.cache-primary-key }}`);
+  assert.match(
+    String(save.if ?? ""),
+    new RegExp(`steps\\.${mainRestore.id}\\.outputs\\.cache-hit != 'true'`),
+  );
+});

@@ -622,10 +622,18 @@ export function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"):
  * the contract without a fast-test signal.
  */
 export function resolvePresetForLockedEncoder<
-  P extends { codec: "h264" | "h265" | "vp9" | "prores" },
->(basePreset: P, lockedEncoder: LockedRenderConfig["encoder"]): P {
+  P extends { codec: "h264" | "h265" | "vp9" | "prores"; preset: string },
+>(
+  basePreset: P,
+  lockedEncoder: LockedRenderConfig["encoder"],
+  quality: "draft" | "standard" | "high" = "standard",
+): P {
   if (lockedEncoder === "libx265-software") {
-    return { ...basePreset, codec: "h265" as const };
+    return {
+      ...basePreset,
+      codec: "h265" as const,
+      preset: getEncoderPreset(quality, "mp4", undefined, undefined, "420", "h265").preset,
+    };
   }
   return basePreset;
 }
@@ -1110,7 +1118,7 @@ export async function renderChunk(
         undefined,
         encoder.proresProfile,
       );
-      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder);
+      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder, job.config.quality);
       const effectiveQuality = encoder.crf ?? preset.quality;
       const effectiveBitrate = encoder.crf != null ? undefined : encoder.bitrate;
       // For non-pngseq, encodeStage writes to `outputPath` when `isPngSequence`

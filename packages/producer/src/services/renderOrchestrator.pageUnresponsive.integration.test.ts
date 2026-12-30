@@ -66,7 +66,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
 
   const warnings: string[] = [];
   async function renderWith(
-    workers: number,
+    workers: number | undefined,
     limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
   ): Promise<{ error: unknown; ms: number }> {
     warnings.length = 0;
@@ -87,7 +87,11 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
           debug() {},
         },
       });
-      const error = await executeRenderJob(job, root, join(root, `out-${workers}.mp4`)).then(
+      const error = await executeRenderJob(
+        job,
+        root,
+        join(root, `out-${workers ?? "auto"}.mp4`),
+      ).then(
         () => null,
         (err: unknown) => err,
       );
@@ -101,13 +105,17 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
     }
   }
 
-  for (const workers of [1, 2]) {
-    it(`fails once as the page's script with ${workers} capture worker(s)`, async () => {
+  for (const workers of [1, 2, undefined] as const) {
+    it(`fails once as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
       const { error, ms } = await renderWith(workers);
       expect(isPageScriptBusyError(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
       expect(ms).toBeLessThan(Number(STALL_MS));
-      expect(warnings.filter((message) => /re-rendering|retrying/.test(message))).toEqual([]);
+      expect(
+        warnings.filter((message) =>
+          /re-rendering|retrying|calibration failed|trying once more/.test(message),
+        ),
+      ).toEqual([]);
     }, 120_000);
   }
 

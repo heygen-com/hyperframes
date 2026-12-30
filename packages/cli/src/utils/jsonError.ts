@@ -1,5 +1,5 @@
 import { format, stripVTControlCharacters } from "node:util";
-import { terminalLines } from "@hyperframes/core";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import {
   CliRuntimeError,
   CliUsageError,

@@ -710,10 +710,39 @@ function isRelativeTweenValue(value: string | number | undefined): boolean {
 // live animated geometry, so their result depends on the worker's own seek
 // order. Transform-invariant layout reads (intrinsic size, path geometry) give
 // the same answer on every worker as long as layout itself is not animated.
-const TRANSFORM_SENSITIVE_READ =
-  /\.getBoundingClientRect\s*\(|\bgetComputedStyle\s*\(|\bgsap\.getProperty\s*\(/;
+const GEOMETRY_READ = /\.getBoundingClientRect\s*\(|\bgsap\.getProperty\s*\(/;
+const NON_GEOMETRY_COMPUTED_PROP =
+  /^\s*\.\s*(?:color|backgroundColor|borderColor|borderTopColor|borderRightColor|borderBottomColor|borderLeftColor|outlineColor|textDecorationColor|fill|stroke|fontFamily|fontWeight|fontStyle|textAlign|textTransform|whiteSpace)\b|^\s*\.\s*getPropertyValue\s*\(\s*["']--[^"']+["']\s*\)/;
 const TRANSFORM_INVARIANT_READ =
   /\.(?:getTotalLength|getBBox)\s*\(|\.(?:offsetWidth|offsetHeight|clientWidth|clientHeight)\b/;
+
+function findClosingParen(text: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    if (text[i] === "(") depth += 1;
+    else if (text[i] === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function classifyComputedStyleReads(body: string): "geometry" | "style" | null {
+  let sawStyle = false;
+  for (const match of body.matchAll(/\bgetComputedStyle\s*\(/g)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const close = findClosingParen(body, open);
+    if (close < 0 || !NON_GEOMETRY_COMPUTED_PROP.test(body.slice(close + 1))) return "geometry";
+    sawStyle = true;
+  }
+  return sawStyle ? "style" : null;
+}
+
+function classifyFunctionValueRead(body: string): "geometry" | "style" | "layout" | null {
+  if (GEOMETRY_READ.test(body)) return "geometry";
+  const computed = classifyComputedStyleReads(body);
+  if (computed === "geometry") return "geometry";
+  if (TRANSFORM_INVARIANT_READ.test(body)) return "layout";
+  return computed;
+}
 // Measurement set for CALLBACK analysis: gsap.getProperty is deliberately
 // excluded — callbacks that read animated values to drive derived output
 // (scramble text, typewriter cursors) are per-frame deterministic and
@@ -2416,16 +2445,18 @@ export const gsapRules: LintRule<LintContext>[] = [
           // Non-function raw values (gsap.utils.wrap(...), identifiers, arithmetic)
           // are statically opaque — conservatively skipped.
           if (!fn) continue;
-          const readsSensitive = TRANSFORM_SENSITIVE_READ.test(fn.body);
-          const readsInvariant = TRANSFORM_INVARIANT_READ.test(fn.body);
+          const readKind = classifyFunctionValueRead(fn.body);
+          const readsSensitive = readKind === "geometry";
           const badMember = firstParamMemberAccessHazard(fn);
-          if (!readsSensitive && !readsInvariant && !badMember) continue;
+          if (!readKind && !badMember) continue;
           const reason = readsSensitive
             ? "reads transform-sensitive geometry, so its result depends on the worker's own seek order"
             : badMember
               ? `accesses .${badMember} on its first parameter. GSAP function values receive (index, target, targets), ` +
                 "so the first parameter is a NUMBER and this throws at tween init"
-              : "measures layout at tween init, which is deterministic across cold render workers only while the measured layout never animates";
+              : readKind === "style"
+                ? "reads computed style at tween init, which is deterministic across cold render workers only while that property never animates"
+                : "measures layout at tween init, which is deterministic across cold render workers only while the measured layout never animates";
           findings.push({
             code: "gsap_function_value_hazard",
             severity: readsSensitive || badMember ? "error" : "warning",

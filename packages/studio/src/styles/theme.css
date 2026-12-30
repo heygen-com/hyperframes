@@ -446,6 +446,65 @@
   --color-framey: #3ce6ac;
   --color-framey-ink: #16121a;
 
+  /* Studio Console player scrubber tokens (dark cinema stage in both Studio themes). */
+  --hf-scrubber-deck-bg: rgba(20, 21, 24, 0.9);
+  --hf-scrubber-deck-border: rgba(255, 255, 255, 0.09);
+  --hf-scrubber-deck-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.36),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+  --hf-scrubber-seg-bg: #26272a;
+  --hf-scrubber-seg-hover: rgba(255, 255, 255, 0.17);
+  --hf-scrubber-seg-inset:
+    inset 0 1px 2px rgba(0, 0, 0, 0.72), inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
+  --hf-scrubber-tick: rgba(255, 255, 255, 0.12);
+  --hf-scrubber-fill: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.88) 100%
+  );
+  --hf-scrubber-knob-spec: radial-gradient(
+    circle at 34% 28%,
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(255, 255, 255, 0) 56%
+  );
+  --hf-scrubber-knob-c1: #f6f7f9;
+  --hf-scrubber-knob-c2: #a1a6b0;
+  --hf-scrubber-knob-c3: #ffffff;
+  --hf-scrubber-knob-c4: #7c828e;
+  --hf-scrubber-knob-c5: #e6e9ef;
+  --hf-scrubber-knob-c6: #969ca6;
+  --hf-scrubber-knob-border: rgba(20, 21, 24, 0.6);
+  --hf-scrubber-knob-cap: radial-gradient(circle at 35% 30%, #ffffff 0%, #c6cbd4 72%, #8e94a0 100%);
+  --hf-scrubber-knob-cap-inset: inset 0 0.5px 1px rgba(0, 0, 0, 0.32);
+  --hf-scrubber-knob-shadow:
+    inset 0 1px 0.75px rgba(255, 255, 255, 0.94), inset 0 -1px 1.25px rgba(0, 0, 0, 0.45),
+    0 0 0 0.5px rgba(255, 255, 255, 0.3), 0 2px 6px rgba(0, 0, 0, 0.52),
+    0 1px 2px rgba(0, 0, 0, 0.34);
+  --hf-scrubber-knob-focus:
+    inset 0 1px 0.75px rgba(255, 255, 255, 0.94), inset 0 -1px 1.25px rgba(0, 0, 0, 0.45),
+    0 0 0 2px #3ce6ac, 0 0 0 4px rgba(60, 230, 172, 0.28);
+  --hf-scrubber-dot-white: #f7f8fa;
+  --hf-scrubber-dot-iris: radial-gradient(
+    circle at 28% 28%,
+    #7af5d0 0%,
+    #57d6b4 36%,
+    #f0ca83 84%,
+    #d99b62 100%
+  );
+  --hf-scrubber-dot-ring: 0 0 0 1.5px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.5);
+  --hf-scrubber-tip-bg: rgba(18, 19, 22, 0.92);
+  --hf-scrubber-tip-border: rgba(255, 255, 255, 0.12);
+  --hf-scrubber-tip-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  --hf-scrubber-tip-fg: #f4f5f7;
+  --hf-scrubber-tip-muted: rgba(255, 255, 255, 0.56);
+  --hf-scrubber-play-bg: rgba(255, 255, 255, 0.08);
+  --hf-scrubber-play-hover: rgba(255, 255, 255, 0.15);
+  --hf-scrubber-play-border: rgba(255, 255, 255, 0.12);
+  --hf-scrubber-play-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --hf-scrubber-step-fg: rgba(255, 255, 255, 0.58);
+  --hf-scrubber-step-hover-fg: #ffffff;
+  --hf-scrubber-step-hover-bg: rgba(255, 255, 255, 0.08);
+
   /* Coding agent brand marks for the Desktop app card. */
   --color-brand-claude: #d97757;
   --color-brand-codex-from: #b1a7ff;

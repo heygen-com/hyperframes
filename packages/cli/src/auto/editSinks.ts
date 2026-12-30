@@ -92,8 +92,11 @@ const TWEEN_KEYS = words(
   "duration delay ease repeat repeatDelay repeatRefresh yoyo yoyoEase stagger overwrite immediateRender paused " +
     "reversed runBackwards lazy id callbackScope inherit onStart onComplete onUpdate onRepeat onReverseComplete " +
     "onInterrupt onStartParams onCompleteParams onUpdateParams onRepeatParams onReverseCompleteParams " +
-    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr",
+    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr easeEach data parent " +
+    "stringFilter autoRevert easeReverse",
 );
+
+export const gsapKey = (name: string): boolean => TWEEN_KEYS.has(name);
 
 const TWEEN_NESTED = words("css startAt defaults keyframes");
 
@@ -108,7 +111,7 @@ const QUIET_METHODS = words(
   "fillText strokeText measureText fillRect strokeRect clearRect rect roundRect beginPath closePath moveTo " +
     "lineTo arc arcTo ellipse bezierCurveTo quadraticCurveTo stroke clip save restore translate rotate scale " +
     "setTransform resetTransform setLineDash createLinearGradient createRadialGradient createConicGradient " +
-    "addColorStop getContext getAttribute hasAttribute removeAttribute addEventListener removeEventListener " +
+    "addColorStop getContext getImageData putImageData createImageData getAttribute hasAttribute removeAttribute addEventListener removeEventListener " +
     "toLocaleString toLocaleDateString toLocaleTimeString toPrecision localeCompare lookAt",
 );
 

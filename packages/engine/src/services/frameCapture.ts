@@ -48,6 +48,7 @@ import {
   sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
+import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -164,6 +165,7 @@ import type { CompositionLengthSource } from "@hyperframes/core/runtime/composit
 import { assertVariablesMatchPage } from "./variablesCheck.js";
 import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
+import { isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -195,6 +197,8 @@ export interface CaptureSession {
   browser: Browser;
   /** Exact ownership token for this browser acquisition. */
   browserLease?: BrowserLease;
+  /** Raw `browser.version()` string from session creation, e.g. `HeadlessChrome/...` or `Chrome/...`. */
+  browserVersion?: string;
   page: Page;
   options: CaptureOptions;
   serverUrl: string;
@@ -425,6 +429,7 @@ export interface CaptureSession {
   pageUnresponsive?: PageScriptBusyError;
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
+  settlePageResponsiveness?: () => Promise<void>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1889,6 +1894,7 @@ async function constructCaptureSession(
   const session: CaptureSession = {
     browser,
     browserLease,
+    browserVersion,
     page,
     options: sessionOptions,
     serverUrl,
@@ -1937,6 +1943,7 @@ async function constructCaptureSession(
   });
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
+  session.settlePageResponsiveness = watch.settle;
   return session;
 }
 
@@ -2135,17 +2142,25 @@ function buildReadyRejectionExpr(message: string): string {
   })()`;
 }
 
+function startupRuntimeError(message: string): Error {
+  const error = new Error(message);
+  if (isCompositionScriptStartupError(message)) {
+    Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
+  }
+  return error;
+}
+
 async function startupError(page: Page, message: string): Promise<Error> {
   try {
     const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
-    if (typeof pendingAtRejection !== "number") return new Error(message);
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
     const diag = await evaluateHfDiagnostic(page);
     return new CompositionSetupError(
       message,
       pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
     );
   } catch {
-    return new Error(message);
+    return startupRuntimeError(message);
   }
 }
 
@@ -3968,12 +3983,16 @@ async function captureFrameErrorDiagnostics(
     const diagnosticsDir = join(session.outputDir, "diagnostics");
     if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { recursive: true });
     const base = join(diagnosticsDir, `frame-error-${frameIndex}`);
-    const pageScreenshotCanResolve = session.launchCaptureMode !== "beginframe";
+    // Skip page IPC on an unresponsive or protocol-timed-out page so diagnostics never hang a second timeout.
+    const pageCanAnswer = !session.pageUnresponsive && !isProtocolTimeoutError(error);
+    const pageScreenshotCanResolve = pageCanAnswer && session.launchCaptureMode !== "beginframe";
     if (pageScreenshotCanResolve) {
       await session.page.screenshot({ path: `${base}.png`, type: "png", fullPage: true });
     }
-    const html = await session.page.content();
-    writeFileSync(`${base}.html`, html, "utf-8");
+    if (pageCanAnswer) {
+      const html = await session.page.content();
+      writeFileSync(`${base}.html`, html, "utf-8");
+    }
     writeFileSync(
       `${base}.json`,
       JSON.stringify(
@@ -5208,11 +5227,18 @@ async function verifyOrShareStaticFrames(
   }
 }
 
-/** Pages that verify static runs side by side; seeks and screenshots mostly wait on Chrome, not the CPU. */
-function staticVerificationPageCount(): number {
-  const forced = Number(process.env.HF_STATIC_DEDUP_VERIFY_PAGES);
-  if (Number.isInteger(forced) && forced >= 1) return forced;
-  return Math.min(STATIC_VERIFY_MAX_PAGES, Math.max(1, availableParallelism()));
+// Full Chrome throttles background tabs in a window, so extra verification tabs stall captureScreenshot.
+export function staticVerificationPageCount(
+  plannedRuns: number,
+  browserVersion?: string,
+  forcedRaw = process.env.HF_STATIC_DEDUP_VERIFY_PAGES,
+  parallelism = availableParallelism(),
+): number {
+  if (plannedRuns <= 0) return 0;
+  const forced = Number(forcedRaw);
+  if (Number.isInteger(forced) && forced >= 1) return Math.min(forced, plannedRuns);
+  if (browserVersion?.startsWith("Chrome/")) return 1;
+  return Math.min(STATIC_VERIFY_MAX_PAGES, plannedRuns, Math.max(1, parallelism));
 }
 
 async function verifyAndArmStaticDedup(
@@ -5226,20 +5252,26 @@ async function verifyAndArmStaticDedup(
   let verificationPages: Page[] = [];
   let verdict: StaticVerificationResult;
   try {
-    const opened = await Promise.allSettled(
-      Array.from({ length: staticVerificationPageCount() }, () =>
-        createStaticVerificationPage(session),
-      ),
-    );
-    verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
-    if (verificationPages.length === 0) throw new Error("no verification page opened");
-    verdict = await verifyStaticFramesSafe(
-      session,
-      verificationPages,
-      stats.staticFrameSet,
-      fps,
-      samples,
-    );
+    const plan = planStaticVerification(stats.staticFrameSet, samples);
+    if (plan.runs.length === 0) {
+      verdict = await verifyStaticFramesSafe(session, [], stats.staticFrameSet, fps, samples);
+    } else {
+      const browserVersion =
+        session.browserVersion ?? (await session.browser.version().catch(() => undefined));
+      const pageCount = staticVerificationPageCount(plan.runs.length, browserVersion);
+      const opened = await Promise.allSettled(
+        Array.from({ length: pageCount }, () => createStaticVerificationPage(session)),
+      );
+      verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
+      if (verificationPages.length === 0) throw new Error("no verification page opened");
+      verdict = await verifyStaticFramesSafe(
+        session,
+        verificationPages,
+        stats.staticFrameSet,
+        fps,
+        samples,
+      );
+    }
   } catch {
     session.staticDedupSkipReason = "verification_failed";
     logInitPhase("static-frame dedup: disabled (verification infrastructure failure)");
@@ -6043,15 +6075,16 @@ async function captureFrameCore(
 
     return { buffer, quantizedTime, captureTimeMs };
   } catch (captureError) {
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6237,14 +6270,16 @@ export async function captureFrameToBufferPipelined(
     // Bounded: a recoverable error aborts the whole attempt, so this fires at
     // most once per attempt. captureFrameErrorDiagnostics self-catches, so a
     // dead page cannot mask the structural error the producer retries on.
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
+    if (session.pageUnresponsive) throw failure;
     // The viewport can contain the last injected bitmap, not the sought frame.
     if (isRecoverableDrawElementError(captureError)) {
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
@@ -6253,7 +6288,7 @@ export async function captureFrameToBufferPipelined(
         : "No cached paint record";
       throw new DrawElementCaptureError(frameIndex, reason, captureError);
     }
-    throw captureError;
+    throw failure;
   }
 }
 

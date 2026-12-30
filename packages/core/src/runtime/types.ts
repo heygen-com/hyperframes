@@ -563,6 +563,7 @@ export type RuntimeDeterministicAdapter = {
   seek: (ctx: {
     time: number;
     suppressEvents?: boolean;
+    deferSeekEvent?: boolean;
     pageAnimations?: () => Animation[];
   }) => void;
   pause: (ctx?: { pageAnimations?: () => Animation[] }) => void;

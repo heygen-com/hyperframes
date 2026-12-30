@@ -14,7 +14,7 @@ type Page = Studio & { mountTimelinePlayer(iframe: HTMLIFrameElement): MountedTi
 type Host = { hfStudio: Page; timeline: MountedTimeline };
 const ORIGIN = "http://studio.test";
 const GSAP_URL = `${ORIGIN}/gsap.min.js`;
-const SEEKS = 20;
+const TARGET_COPIES = 5;
 let browser: Browser;
 let studioBundle: string;
 
@@ -78,16 +78,21 @@ it("seeking a sealed preview with videos leaves no parsed document behind", asyn
   };
   const before = await documents();
 
-  for (let i = 0; i < SEEKS; i += 1) {
+  // Keep seeking until enough sealed reads have actually run (the paused runtime posts every
+  // TIMELINE_POST_INTERVAL_FRAMES ticks, so a fixed seek count can land under 3 on a slow runner).
+  const deadline = Date.now() + 30_000;
+  let copies = 0;
+  for (let i = 0; copies < TARGET_COPIES && Date.now() < deadline; i += 1) {
     await page.evaluate(
       (t) => (window as unknown as Host).timeline.seek(t),
       0.25 + (i % 20) * 0.25,
     );
-    await new Promise((resolve) => setTimeout(resolve, 260));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    copies = await page.evaluate(() => (window as unknown as { copies: number }).copies);
   }
   await new Promise((resolve) => setTimeout(resolve, 500));
 
-  const copies = await page.evaluate(() => (window as unknown as { copies: number }).copies);
+  copies = await page.evaluate(() => (window as unknown as { copies: number }).copies);
   const grown = (await documents()) - before;
   expect(copies).toBeGreaterThanOrEqual(3);
   // fails without the fix: every timeline read parsed the film into a document its videos kept alive.

@@ -15,4 +15,8 @@ export { linkedSources, lintProject, shouldBlockRender, unmountedNotice } from "
 export type { ProjectLintOptions, ProjectLintResult } from "./project.js";
 export { projectIgnore } from "./projectIgnore.js";
 export { MAX_COMPOSITION_HTML_BYTES, MAX_EXPANDED_COMPOSITION_BYTES } from "./sizeLimits.js";
-export { audioAttributeShapeError, type AudioAttribute } from "./rules/audioAttributes.js";
+export {
+  audioAttributeShapeError,
+  MAX_AUDIO_FX_CHAIN_NODES,
+  type AudioAttribute,
+} from "./rules/audioAttributes.js";

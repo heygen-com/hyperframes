@@ -431,6 +431,7 @@ export interface CaptureStreamingStageInput {
   observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 /** Drain-side safety-net counters for the worker-encode loop (telemetry). */
@@ -1126,6 +1127,9 @@ export async function runCaptureStreamingStage(
                 parallelQueue.abort(failure);
               },
               knownBrowserRssMb: memoryRetryUsed ? undefined : input.knownBrowserRssMb,
+              knownSoftwareGpuVerified: memoryRetryUsed
+                ? undefined
+                : input.knownSoftwareGpuVerified,
             },
           );
           await parallelQueue.flush();

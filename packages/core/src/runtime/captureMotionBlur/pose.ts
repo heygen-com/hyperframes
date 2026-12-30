@@ -218,11 +218,11 @@ export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[
  * Reads poses relative to `scene`, memoised for one timeline time: movers share ancestors, so
  * each node's matrix is computed once from its parent's. Call `reset()` after every seek.
  *
- * `dynamic` names the nodes whose transform can change over time; everyone else's own
- * transform is read once and cached for the reader's lifetime.
+ * `dynamic` names the nodes whose transform changes between pose reads; everyone else's own
+ * transform is read once per frame (`newFrame()`): a callback blur does not run can move it there.
  */
 export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Element>) {
-  const staticOwn = new Map<Element, Affine | null>();
+  let staticOwn = new Map<Element, Affine | null>();
   let positions = new Map<Element, [number, number]>();
   let matrices = new Map<Element, Affine>();
 
@@ -278,6 +278,9 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
     reset(): void {
       positions = new Map();
       matrices = new Map();
+    },
+    newFrame(): void {
+      staticOwn = new Map();
     },
   };
 }

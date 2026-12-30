@@ -1,6 +1,11 @@
 import type { CDPSession, Page } from "puppeteer-core";
 import { createStallClock } from "../utils/stallClock.js";
 
+function isPingTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /\btimed out\b/i.test(message);
+}
+
 /** A page whose own script never returns stalls every session the same way, so it is not retried. */
 export class PageScriptBusyError extends Error {
   constructor(
@@ -62,6 +67,22 @@ export async function stalledSessionFailure(
     : error;
 }
 
+/** Wait for a silent page to answer or trip its watchdog when a shorter timeout fired first. */
+export async function settlePageResponsivenessFailure(
+  session:
+    | {
+        pageUnresponsive?: PageScriptBusyError;
+        settlePageResponsiveness?: () => Promise<void>;
+      }
+    | null
+    | undefined,
+  error: unknown,
+): Promise<unknown> {
+  if (session?.pageUnresponsive) return session.pageUnresponsive;
+  if (session?.settlePageResponsiveness) await session.settlePageResponsiveness();
+  return sessionFailure(session, error);
+}
+
 // Below the capture stall window (60 s), so the watchdog names a page that never answers first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
@@ -74,39 +95,64 @@ export const PING_EVERY_MS = 5_000;
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
   options: { timeoutMs: number; pingEveryMs?: number; onUnresponsive: () => void },
-): { stop: () => void; silence: () => Promise<number> } {
+): { stop: () => void; silence: () => Promise<number>; settle: () => Promise<void> } {
   const { timeoutMs, onUnresponsive } = options;
-  if (!(timeoutMs > 0)) return { stop: () => {}, silence: async () => 0 };
+  if (!(timeoutMs > 0)) {
+    return { stop: () => {}, silence: async () => 0, settle: async () => {} };
+  }
   const pingEveryMs = Math.min(options.pingEveryMs ?? PING_EVERY_MS, timeoutMs);
   let client: CDPSession | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let pinging: Promise<void> | null = null;
+  let pinging: Promise<boolean> | null = null;
   const clock = createStallClock();
   let stopped = false;
-  const stop = () => {
-    if (stopped) return;
+  const waiters: Array<() => void> = [];
+  const notify = () => {
+    while (waiters.length > 0) waiters.pop()!();
+  };
+  const detach = () => {
     stopped = true;
     clearInterval(timer);
     void client?.detach().catch(() => {});
   };
+  const stop = () => {
+    if (stopped) return;
+    detach();
+    notify();
+  };
   const check = (session: CDPSession) => {
     if (pinging) {
       if (clock.idle(pingEveryMs) < timeoutMs) return;
-      stop();
+      detach();
       onUnresponsive();
+      notify();
       return;
     }
     ping(session);
   };
-  const ping = (session: CDPSession) => {
-    clock.reset();
-    pinging = session
+  const ping = (session: CDPSession, resetClock = true) => {
+    if (resetClock) clock.reset();
+    let timedOut = false;
+    const current: Promise<boolean> = session
       .send("Runtime.evaluate", { expression: "0", returnByValue: true })
       .then(
-        () => {},
-        () => {},
+        () => true,
+        (error: unknown) => {
+          // A shorter CDP protocolTimeout means the page stayed silent, not that it answered.
+          timedOut = isPingTimeout(error);
+          return !timedOut;
+        },
       )
-      .finally(() => (pinging = null));
+      .finally(() => {
+        if (pinging !== current) return;
+        if (timedOut && !stopped) {
+          ping(session, false);
+          return;
+        }
+        pinging = null;
+        notify();
+      });
+    pinging = current;
   };
   const silence = async (): Promise<number> => {
     // A short real wait reads an answer already on the socket first, so Node's own lag never counts as the page's.
@@ -116,10 +162,16 @@ export function watchPageResponsive(
     const out = clock.idle(pingEveryMs);
     if (out >= pingEveryMs) return out;
     const answered = await Promise.race([
-      pinging!.then(() => true),
+      pinging!,
       new Promise<false>((resolve) => setTimeout(() => resolve(false), pingEveryMs - out)),
     ]);
     return answered ? 0 : clock.idle(pingEveryMs);
+  };
+  const settle = async (): Promise<void> => {
+    if ((await silence()) === 0) return;
+    while (pinging && !stopped) {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
   };
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.
   void Promise.resolve()
@@ -136,5 +188,5 @@ export function watchPageResponsive(
       },
       () => {},
     );
-  return { stop, silence };
+  return { stop, silence, settle };
 }

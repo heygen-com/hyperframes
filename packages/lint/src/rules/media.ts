@@ -166,7 +166,7 @@ function findNestedMediaStartBasisFindings(ctx: LintContext): HyperframeLintFind
       severity: "warning",
       message: `<${tag.name}${elementId ? ` id="${elementId}"` : ""}> has data-start="${rawStart}" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.`,
       elementId,
-      fixHint: `Keep data-start="${rawStart}" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis="global"; otherwise convert it to local time by subtracting the host start.`,
+      fixHint: `Add data-hf-media-start-basis="local" to mark data-start="${rawStart}" as composition-local and clear this warning, or add data-hf-media-start-basis="global" if it is a legacy root-global timestamp.`,
       snippet: truncateSnippet(tag.raw),
     });
   }

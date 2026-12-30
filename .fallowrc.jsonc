@@ -11,6 +11,7 @@
     "packages/studio/tests/e2e/**/*.test.mjs",
     // Mounted by browser tests through buildStudioBundle, which imports them by path in a string.
     "packages/studio/tests/*Mount.ts",
+    "packages/studio/tests/buildCoreRuntime.ts",
     "packages/aws-lambda/src/**/*.test.ts",
     "packages/gcp-cloud-run/src/**/*.test.ts",
     "packages/gcp-cloud-run/terraform/*.test.ts",

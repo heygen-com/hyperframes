@@ -21,7 +21,7 @@ The terminal output is a real run of the command. Afterwards the agent reads
 Prefer a [versioned plugin](/guides/plugins) when your agent supports one. This
 page covers standalone installs, including OpenCode. Plugin users should update
 through their agent's plugin manager instead of running the commands below. In
-[the HyperFrames Studio app](https://hyperframes.studio/studio) there is nothing to install: the skills come built in.
+[the HyperFrames Studio app](https://hyperframes.studio/download) there is nothing to install: the skills come built in.
 
 ## Install for a person
 
@@ -156,7 +156,7 @@ particular release, the agent passes `--cli-version latest` or `--cli-version <e
 the installed launcher before the CLI command. This also works for releases with a prerelease
 suffix. A project's `package.json` pin does not choose that release; the agent runs a pinned
 release only when you ask for it. The launcher refuses a release older than its floor, whether a
-plugin pins it or the agent selects it. The floor (currently 0.10.31) is the oldest release with
+plugin pins it or the agent selects it. The floor (currently 0.10.33) is the oldest release with
 the protections for projects you receive from others. Plugin installs keep their pin.
 The agent runs a project's own npm scripts only when you ask for one by name.
 

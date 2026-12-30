@@ -133,6 +133,7 @@ export interface CaptureStageInput {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 export interface CaptureStageResult {
@@ -418,6 +419,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       prepareSession: input.prepareSession,
       onSessionUnprepared: input.onSessionUnprepared,
       knownBrowserRssMb: input.knownBrowserRssMb,
+      knownSoftwareGpuVerified: input.knownSoftwareGpuVerified,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);

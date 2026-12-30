@@ -823,6 +823,58 @@ describe("processCompositionAudio", () => {
     expect(existsSync(workDir)).toBe(false);
   });
 
+  it.each([
+    ["clip chain", (oversized: string) => ({ fxChain: oversized }), (_oversized: string) => ({})],
+    [
+      "group chain",
+      (oversized: string) => ({ groupId: "bus", groupFxChain: oversized }),
+      (_oversized: string) => ({}),
+    ],
+    [
+      "master chain",
+      (_oversized: string) => ({}),
+      (oversized: string) => ({ masterFxChain: oversized }),
+    ],
+  ])(
+    "refuses an oversized %s as a non-retryable user error",
+    async (_label, extraFor, configFor) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-base-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-limit-work-"));
+      tempDirs.push(baseDir, workDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const oversized = JSON.stringify({
+        version: 1,
+        nodes: Array.from({ length: 65 }, () => ({ type: "gain", params: { gain: 0 } })),
+      });
+
+      const result = await processCompositionAudio(
+        [
+          {
+            id: "bed",
+            src: "bed.wav",
+            start: 0,
+            end: 2,
+            mediaStart: 0,
+            layer: 0,
+            volume: 1,
+            type: "audio",
+            ...extraFor(oversized),
+          },
+        ],
+        baseDir,
+        workDir,
+        join(baseDir, "out.m4a"),
+        2,
+        undefined,
+        configFor(oversized),
+      );
+      expect(result.success).toBe(false);
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures?.[0]).toMatchObject({ owner: "user", retryable: false });
+      expect(result.failures?.[0]?.detail).toMatch(/64/);
+    },
+  );
+
   const groupedEffects = (baseDir: string) => {
     const track = (id: string, start: number) => ({
       id,

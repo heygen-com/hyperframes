@@ -1,3 +1,5 @@
+import { hasFrameLocation } from "@hyperframes/core";
+
 export type CaptureFailureKind =
   | "cancelled"
   | "transient_browser"
@@ -115,6 +117,29 @@ const VERIFICATION_ERROR_PATTERNS = [
   /blank drawElement frame/i,
 ];
 
+const RUNTIME_STARTUP_PREFIX = "HyperFrames runtime failed:";
+const THROWN_AT_PREFIX = "[thrown at:";
+const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
+const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
+
+export function isCompositionScriptStartupError(message: string): boolean {
+  const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
+  if (startupAt < 0) return false;
+  const lineEnd = message.indexOf("\n", startupAt);
+  const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
+  const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
+  if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
+  const closeAt = startupLine.lastIndexOf("]");
+  if (closeAt <= thrownAt + THROWN_AT_PREFIX.length) return false;
+  const frames = startupLine
+    .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
+    .split(" <- ")
+    .map((frame) => frame.trim());
+  const firstLocatedFrame = frames.find(hasFrameLocation) ?? "";
+  if (!firstLocatedFrame || RUNTIME_FRAME_TOKEN.test(firstLocatedFrame)) return false;
+  return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
+}
+
 const AUTHORING_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: true/i,
   /data-duration/i,
@@ -183,7 +208,11 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ["verification", (message) => matchesAny(message, VERIFICATION_ERROR_PATTERNS)],
     ["protocol_timeout", (message) => matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)],
     ["transient_browser", (message) => matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)],
-    ["authoring", (message) => matchesAny(message, AUTHORING_ERROR_PATTERNS)],
+    [
+      "authoring",
+      (message) =>
+        matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
+    ],
   ];
 
 function classifyKind(

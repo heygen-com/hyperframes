@@ -389,6 +389,35 @@ describe("replaceFileAtomicallyAsync", () => {
     expect(readFileSync(file, "utf8")).toBe('{"kept":true}');
     expect(fs.readdirSync(dir)).toEqual(["video-state.json"]);
   });
+
+  it("skips fsync when durable is false", async () => {
+    const fsp = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "atomic-async-nondurable-"));
+    dirs.push(dir);
+    const file = join(dir, "owner.json");
+    let syncs = 0;
+    const operations = {
+      open: async (path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+        const handle = await fsp.open(path, flags, mode);
+        return {
+          writeFile: (data: string | Uint8Array, encoding?: BufferEncoding) =>
+            handle.writeFile(data, encoding),
+          sync: async () => {
+            syncs += 1;
+            await handle.sync();
+          },
+          close: () => handle.close(),
+        };
+      },
+      chmod: fsp.chmod,
+      rename: fsp.rename,
+      unlink: fsp.unlink,
+    };
+
+    await replaceFileAtomicallyAsync(file, '{"pid":1}', 0o644, operations, { durable: false });
+    expect(readFileSync(file, "utf8")).toBe('{"pid":1}');
+    expect(syncs).toBe(0);
+  });
 });
 
 describe("replaceFileAtomically on a read-only file", () => {
