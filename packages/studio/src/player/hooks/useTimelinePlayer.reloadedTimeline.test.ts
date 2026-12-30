@@ -263,4 +263,37 @@ describe("host-owned timeline", () => {
       act(() => root.unmount());
     }
   });
+
+  // fails without the fix: skipping the manifest's rows also skipped the only readiness request.
+  it.each([true, false])(
+    "makes a manifest-only preview ready to play with manifestSync %s",
+    async (manifestSync) => {
+      const { getApi, root } = renderTimelinePlayerHarness({ manifestSync });
+      try {
+        usePlayerStore.setState({ elements: rows, duration: 8 });
+        const live = makeFakeIframe(makeAdapterWindow({ duration: 0 }).win);
+        act(() => {
+          getApi().iframeRef.current = live;
+          getApi().onIframeLoad();
+        });
+        expect(usePlayerStore.getState().timelineReady).toBe(false);
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: live.contentWindow,
+              origin: window.location.origin,
+              data: RELOADED,
+            }),
+          );
+        });
+        await vi.waitFor(() => expect(usePlayerStore.getState().timelineReady).toBe(true));
+        if (!manifestSync) {
+          expect(usePlayerStore.getState().elements).toBe(rows);
+          expect(usePlayerStore.getState().duration).toBe(8);
+        }
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
 });

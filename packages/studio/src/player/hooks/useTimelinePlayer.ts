@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useLayoutEffect } from "react";
+import { useRef, useCallback, useEffect } from "react";
 import { usePlayerStore, liveTime, type TimelineElement } from "../store/playerStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePlaybackKeyboard } from "./usePlaybackKeyboard";
@@ -45,6 +45,7 @@ import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
 import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
 import { safeContentDocument } from "./timelineSyncHydration";
 import { gestureDocumentOf } from "../../components/editor/previewSelection";
+import { useLayoutEffect } from "react";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
 
 export interface UseTimelinePlayerOptions {
@@ -91,19 +92,20 @@ export function useTimelinePlayer({
     syncEnabled.current = manifestSync;
   }, [manifestSync]);
   const syncDuration = useCallback(
-    (seconds: number) => {
-      if (syncEnabled.current) setDuration(seconds);
-    },
+    (seconds: number) => void (syncEnabled.current && setDuration(seconds)),
     [setDuration],
   );
   const syncTimelineElements = useCallback(
     // fallow-ignore-next-line complexity
     (elements: TimelineElement[], nextDuration?: number) => {
-      if (!syncEnabled.current || hasTimelinePerformanceFixtureLease()) return;
+      if (hasTimelinePerformanceFixtureLease()) return;
       const state = usePlayerStore.getState();
+      // Manifest-only previews use the same Play readiness gate as initializeAdapter.
+      const requestReady = () =>
+        state.timelineReady || requestTimelineReady(safeContentDocument(iframeRef.current));
+      if (!syncEnabled.current) return void requestReady();
       const duration = nextDuration ?? state.duration;
-      // Restore probed lengths after clip moves so trimmed waveforms keep their window.
-      // Re-zone discoveries (overlay → main → audio) without drifting already-zoned rows.
+      // Restores probed lengths for trimmed waveforms; re-zoning leaves already-zoned rows in place.
       const mergedElements = normalizeToZones(
         applyCachedSourceDurations(
           mergeTimelineElementsPreservingDowngrades(
@@ -127,10 +129,7 @@ export function useTimelinePlayer({
       if (Number.isFinite(duration) && duration > 0 && duration !== state.duration) {
         setDuration(duration);
       }
-      if (!state.timelineReady) {
-        // Manifest-only previews use the same Play readiness gate as initializeAdapter.
-        requestTimelineReady(safeContentDocument(iframeRef.current));
-      }
+      requestReady();
 
       // Asynchronously enrich media elements still missing sourceDuration
       // (header-only probe, cheap), applying each resolved value to the store.
