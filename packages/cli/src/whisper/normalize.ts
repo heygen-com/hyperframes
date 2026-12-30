@@ -1,3 +1,4 @@
+import { outputConflict } from "@hyperframes/core/file-id";
 import { readFileSync, readdirSync } from "node:fs";
 import { isJavaScriptType } from "@hyperframes/core/compiler";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -795,8 +796,23 @@ function scriptBlocks(html: string): ScriptBlock[] {
   return blocks;
 }
 
+function captionFiles(dir: string, inputPath?: string): string[] {
+  let htmlFiles: string[];
+  try {
+    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".html"))
+      .map((e) => join(e.parentPath, e.name));
+  } catch {
+    return [];
+  }
+
+  return inputPath
+    ? htmlFiles.filter((file) => !outputConflict(file, [inputPath], "file"))
+    : htmlFiles;
+}
+
 /** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
-export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
+export function patchCaptionHtml(dir: string, words: Word[], inputPath?: string): CaptionPatch {
   const result: CaptionPatch = { filled: [], skipped: [] };
   if (words.length === 0) return result;
 
@@ -811,16 +827,7 @@ export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
     ),
   );
 
-  let htmlFiles: string[];
-  try {
-    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
-      .filter((e) => e.isFile() && e.name.endsWith(".html"))
-      .map((e) => join(e.parentPath, e.name));
-  } catch {
-    return result;
-  }
-
-  for (const file of htmlFiles) {
+  for (const file of captionFiles(dir, inputPath)) {
     const content = readFileSync(file, "utf-8");
     const found = firstCaptionArray(scriptBlocks(content));
     const shown = relative(dir, file).split(sep).join("/");

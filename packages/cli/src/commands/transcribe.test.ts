@@ -842,6 +842,43 @@ Render video. Built for agents.
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps caption patches off the imported transcript",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "source.json");
+      const page = join(dir, "page.html");
+      const original = JSON.stringify([
+        { text: "<script>const script = [];</script>", start: 0, end: 1 },
+      ]);
+      writeFileSync(page, original);
+      symlinkSync(page, input);
+      await transcribeCmd.run!({ args: { input, json: true } } as never);
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(existsSync(join(dir, "transcript.json"))).toBe(true);
+    },
+  );
+
+  it("preserves the original transcript.json when importing beside it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const original = JSON.stringify({
+      segments: [{ start: 0, end: 1, speaker: "Presenter", text: "Hello" }],
+      words: [{ start: 0, end: 1, word: "Hello", probability: 0.7 }],
+    });
+    writeFileSync(input, original);
+    await expect
+      .soft(transcribeCmd.run!({ args: { input, json: true } } as never))
+      .rejects.toThrow(CliRuntimeError);
+    expect.soft(lastJson()).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("--dir") },
+    });
+    expect(readFileSync(input, "utf8")).toBe(original);
+  });
+
   it("refuses an export whose default caption path is its own input", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
     dirs.push(dir);

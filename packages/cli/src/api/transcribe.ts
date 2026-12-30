@@ -1,4 +1,4 @@
-import { sameFile } from "../utils/sameFile.js";
+import { outputConflict, sameFile } from "@hyperframes/core/file-id";
 import { existsSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { dirname, extname, join, resolve } from "node:path";
@@ -201,6 +201,12 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   const sidecar = parseSidecar(options.captions, inputPath, dir);
 
   if (sidecar && isImport) return exportTranscript(inputPath, sidecar);
+  if (outputConflict(join(dir, TRANSCRIPT_FILE), [inputPath], "file")) {
+    throw new TranscribeError(
+      "invalid_option",
+      "The transcript would overwrite the input. Choose another folder with --dir.",
+    );
+  }
   if (isImport) return importTranscript(inputPath, dir);
 
   const { timeoutMs } = options;
@@ -280,7 +286,7 @@ function importTranscript(inputPath: string, dir: string): TranscribeResult {
 
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
   replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  const captionFiles = patchCaptionHtml(dir, words);
+  const captionFiles = patchCaptionHtml(dir, words, inputPath);
   return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
 }
 
@@ -381,6 +387,7 @@ interface EngineTranscript {
 /** Every engine's words end the same way: normalized, patched into caption scripts, and as a sidecar if asked. */
 function finishTranscript(
   result: EngineTranscript,
+  inputPath: string,
   engine: "parakeet" | "whisper" | "heygen",
   dir: string,
   sidecar: CaptionSidecar | undefined,
@@ -388,7 +395,7 @@ function finishTranscript(
   const { words } = loadTranscript(result.transcriptPath);
 
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
-  const captionFiles = patchCaptionHtml(dir, words);
+  const captionFiles = patchCaptionHtml(dir, words, inputPath);
   if (sidecar) {
     try {
       writeCaptionSidecar(words, sidecar, false);
@@ -426,7 +433,7 @@ async function transcribeOnHeygen(
       diarize: options.speakers,
       onStatus: options.onStatus,
     });
-    return finishTranscript(result, "heygen", dir, sidecar);
+    return finishTranscript(result, inputPath, "heygen", dir, sidecar);
   } catch (err) {
     if (err instanceof TranscribeError) throw err;
     const fix =
@@ -557,7 +564,7 @@ async function transcribeAudio(
       }
     }
 
-    return finishTranscript(result, engineOf(runner), dir, sidecar);
+    return finishTranscript(result, inputPath, engineOf(runner), dir, sidecar);
   } catch (err) {
     if (err instanceof TranscribeError) throw err;
     if (err instanceof DecodeCancelled || cancellation?.signal.aborted) {

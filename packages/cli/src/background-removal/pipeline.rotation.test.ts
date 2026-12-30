@@ -101,6 +101,25 @@ describe("background-removal decoded orientation", () => {
     },
   );
 
+  it.each(["same name", "hard link", "linked directory"])(
+    "preserves the cutout input when output refers to it (%s)",
+    async (alias) => {
+      const inputPath = join(dir, "photo.png");
+      writeFileSync(inputPath, "original");
+      let outputPath = inputPath;
+      if (alias === "hard link") {
+        outputPath = join(dir, "cutout.png");
+        fs.linkSync(inputPath, outputPath);
+      } else if (alias === "linked directory") {
+        symlinkSync(dir, join(dir, "alias"), "junction");
+        outputPath = join(dir, "alias", "photo.png");
+      }
+      await expect.soft(render({ inputPath, outputPath })).rejects.toThrow(/different.*input/);
+      expect.soft(processFrameMock).not.toHaveBeenCalled();
+      expect(readFileSync(inputPath, "utf8")).toBe("original");
+    },
+  );
+
   it.each(["photo.png", "cutout.png"])(
     "rejects a plate alias of %s before inference",
     async (name) => {

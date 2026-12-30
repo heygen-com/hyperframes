@@ -4,6 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { outputConflict } from "@hyperframes/core/file-id";
+import { indexPath, manifestPath, recordInPlace } from "../media-use/lib/manifest.mjs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -24,6 +26,7 @@ import type {
 import { findCuts, signatures } from "../measure/cuts.js";
 import {
   Fix,
+  assertSeparateOutput,
   ffmpegInput,
   ffmpegToFile,
   probeVideo,
@@ -879,19 +882,40 @@ export function checkOutInside(out: string, cwd = process.cwd()): string | undef
   return project;
 }
 
+function checkGenerationFiles(out: string, project: string | null, inputs: string[]): void {
+  assertSeparateOutput(out, inputs);
+  if (
+    project &&
+    [manifestPath(project), indexPath(project)].some((path) => outputConflict(path, inputs, "file"))
+  ) {
+    throw new Fix(
+      "A project record would overwrite an input file",
+      "keep the inputs separate from the project's manifest and index",
+    );
+  }
+}
+
 /** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
  *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
-export function checkRequest(r: GenerateRequest): void {
+export function checkRequest(r: GenerateRequest) {
   const route = routeOf(r.type);
   if (!route.ext.includes(extname(r.out).toLowerCase()))
     throw new Fix(`--out ${r.out} does not fit a ${r.type}`, `--out assets/name${route.ext[0]}`);
   if (r.masks?.length && !r.motion)
     throw new Fix("--mask blanks regions of the --motion clip", "pass --motion with --mask");
+  const inputs: string[] = [];
   route.body(r, (path) => {
     needFile(path);
+    inputs.push(path);
     return NO_FILE;
   });
+  if (r.motion && !inputs.includes(r.motion)) inputs.push(r.motion);
+  if (r.audio && !inputs.includes(r.audio)) inputs.push(r.audio);
+  const out = resolve(r.out);
+  const project = r.project ?? projectOf(dirname(out));
+  checkGenerationFiles(out, project, inputs);
   checkGuide(r);
+  return { inputs, out, project };
 }
 
 export interface Generated {
@@ -914,17 +938,10 @@ export async function generate(
   onWait?: (status: string) => void,
   credits?: number,
 ): Promise<Generated> {
-  checkRequest(r);
+  const { inputs, out, project } = checkRequest(r);
   const route = routeOf(r.type);
-  await refusePlaylistLeavingItsFolder([
-    ...assetsOf(r),
-    ...picturesOf(route, r),
-    r.motion,
-    r.audio,
-  ]);
-  const out = resolve(r.out);
+  await refusePlaylistLeavingItsFolder(inputs);
   makeOutputFolder(dirname(out));
-  const project = r.project ?? projectOf(dirname(out));
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
     const sources = assetsOf(r);
@@ -965,7 +982,9 @@ export async function generate(
         `could not download the result (${res.status})`,
         "run the same command again; it re-reads the job",
       );
-    replaceFileAtomically(out, Buffer.from(await res.arrayBuffer()));
+    const downloaded = Buffer.from(await res.arrayBuffer());
+    checkGenerationFiles(out, project, inputs);
+    replaceFileAtomically(out, downloaded);
     const ms = { upload: sentAt - began, heygen: doneAt - sentAt, download: Date.now() - doneAt };
     const charged = chargedCredits(job);
     const notes: string[] = [];
@@ -1004,7 +1023,6 @@ export async function generate(
       }
     let ledger: string | undefined;
     if (project) {
-      const { recordInPlace } = await import("../media-use/lib/manifest.mjs");
       const { regenerateIndex } = await import("../media-use/lib/index-gen.mjs");
       const describe = (p?: string) =>
         p ? relative(project, resolve(p)).split("\\").join("/") : undefined;
