@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
 
 const edited = "<html>Edited between rounds</html>";
@@ -20,8 +22,8 @@ beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "hf-next-lib-")));
   at = join(root, "project");
   elsewhere = join(root, "elsewhere-lib");
-  mkdirSync(join(elsewhere, "styles"), { recursive: true });
-  mkdirSync(join(at, ".hyperframes", "effects"), { recursive: true });
+  writeLibrary(elsewhere);
+  writeLibrary(join(at, ".hyperframes", "effects"));
   writeFileSync(join(at, "index.html"), edited);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -38,9 +40,19 @@ const later = (library: string, style?: string) => {
   writeFileSync(join(dir, "base-index.html"), "<html></html>");
   writeFileSync(join(dir, "plan.json"), "{}");
 };
+const simplePreset = () => {
+  const preset = join(elsewhere, "presets", "simple");
+  mkdirSync(preset, { recursive: true });
+  writeFileSync(join(preset, "preset.json"), '{"id":"simple"}');
+  return preset;
+};
 const expectUnchanged = () => {
   expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
   expect(readFileSync(join(at, ".hyperframes", "auto", "plan.json"), "utf8")).toBe("{}");
+};
+const expectReset = () => {
+  expect(readFileSync(join(at, "index.html"), "utf8")).toBe("<html></html>");
+  expect(existsSync(join(at, ".hyperframes", "auto", "plan.json"))).toBe(false);
 };
 const round = (library?: string) =>
   nextRound(
@@ -65,6 +77,46 @@ it("keeps the edited page and prior plan when --library names a missing folder",
   });
 });
 
+it("keeps the edited page and prior plan when the style list is missing", async () => {
+  later(elsewhere);
+  rmSync(join(elsewhere, "styles", "styles.json"));
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({
+    type: "error",
+    code: "runtime_error",
+    message: expect.stringContaining("styles.json"),
+  });
+});
+
+it("keeps the edited page and prior plan when the saved style has no instructions", async () => {
+  later(elsewhere, "simple");
+  simplePreset();
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({
+    type: "error",
+    code: "runtime_error",
+    message: expect.stringContaining("STYLE.md"),
+  });
+});
+
+it("keeps both files when the saved library has a malformed style list", async () => {
+  const library = join(at, ".hyperframes", "effects");
+  later(library);
+  writeFileSync(join(library, "styles", "styles.json"), "[");
+  const ended = await round();
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "error", code: "runtime_error" });
+});
+
+it("restores the starting page when the saved style and its instructions are present", async () => {
+  later(elsewhere, "simple");
+  writeFileSync(join(simplePreset(), "STYLE.md"), "Use the simple look.");
+  await round(elsewhere);
+  expectReset();
+});
+
 it("keeps both files and reports no_style when the library lost the saved preset", async () => {
   later(elsewhere, "simple");
   const ended = await round(elsewhere);
@@ -84,13 +136,12 @@ it.skipIf(process.platform === "win32")(
 
 it("takes a library from state.json that is a folder inside the project", async () => {
   later(join(at, ".hyperframes", "effects"));
-  const ended = await round().catch((err: unknown) => err);
-  expect(ended instanceof Error ? ended.message : "").not.toMatch(/--library|is a link/);
+  await round();
+  expectReset();
 });
 
 it("takes the library given with --library, wherever it is", async () => {
   later(elsewhere);
-  const ended = await round(elsewhere).catch((err: unknown) => err);
-  expect(ended instanceof Error ? ended.message : "").not.toMatch(/--library/);
-  expect(readFileSync(join(at, "index.html"), "utf8")).toBe("<html></html>");
+  await round(elsewhere);
+  expectReset();
 });

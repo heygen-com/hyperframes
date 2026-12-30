@@ -1,5 +1,5 @@
 // Step read: what the clip says and shows, and every effect with when to use it, as the plan call's input.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
@@ -110,7 +110,7 @@ export async function readStep(
   const stillsLine = `${at.length} stills across the clip, five to a row (at ${at.join(", ")} s): ${picture}.`;
   const preset = work.preset;
   if (preset) {
-    const text = styleText(preset, readFileSync(join(preset.folder, "STYLE.md"), "utf8"), {
+    const text = styleText(preset, work.presetText(preset), {
       clip,
       words,
       said: numbered(words, phrases(words)),

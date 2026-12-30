@@ -52,6 +52,7 @@ export class Work {
   private readerKept: BodyReader | null = null;
   private scanKept: Promise<Scanned> | null = null;
   private presetKept: Preset | null | undefined = undefined;
+  private presetTextKept: string | undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
   private brandKept: Brand | null = null;
@@ -232,6 +233,10 @@ export class Work {
         );
     }
     return this.presetKept;
+  }
+
+  presetText(preset: Preset): string {
+    return (this.presetTextKept ??= readFileSync(join(preset.folder, "STYLE.md"), "utf8"));
   }
 
   /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */

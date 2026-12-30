@@ -205,8 +205,11 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
   try {
-    const folder = await opendir(work.preset?.folder ?? work.state.library);
+    const preset = work.preset;
+    const folder = await opendir(preset?.folder ?? work.state.library);
     await folder.close();
+    if (preset) work.presetText(preset);
+    await work.styles();
   } catch (err) {
     return errorLine(err);
   }

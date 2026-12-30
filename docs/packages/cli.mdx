@@ -2465,10 +2465,10 @@ work folder that came with someone else's project could name any folder.
 
 When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
 `--library <dir>` on every round if the effects library is outside the project.
-If you omit it, the command asks for the flag. If the library cannot be
-opened or the saved style is missing, the round also stops. In each case,
-your current `index.html` and previous plan stay intact. A valid resume
-restores the starting page before replaying the round.
+If you omit it, the command asks for the flag. The round also stops if it
+cannot open the library or read its style list, saved preset or preset
+instructions. In each case, your current `index.html` and previous plan stay
+intact. A valid resume restores the starting page before replaying the round.
 
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for

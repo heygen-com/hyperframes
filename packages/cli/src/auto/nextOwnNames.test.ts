@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
 
 // The folder a mailbox run holds after its place and look rounds, with cut-outs under way.
@@ -90,6 +91,7 @@ async function roundIn(names: string[]): Promise<unknown> {
   const at = join(root, "project");
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(dir, { recursive: true });
+  writeLibrary(at);
   for (const name of names) writeFileSync(join(dir, name), "x");
   const state = { project: at, library: at, clip: "c.mp4", run_id: "r1" };
   writeFileSync(join(dir, "state.json"), JSON.stringify(state));

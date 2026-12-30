@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
 
 let root = "";
@@ -10,7 +11,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 it("removes an earlier run's folder on a new --run-id, its mailbox with it", async () => {
   root = mkdtempSync(join(tmpdir(), "hf-next-run-"));
   const at = join(root, "project");
-  mkdirSync(at);
+  writeLibrary(at);
   writeFileSync(join(at, "index.html"), "<html></html>");
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(join(dir, "mailbox", "answers"), { recursive: true });
@@ -40,7 +41,7 @@ it("removes an earlier run's folder on a new --run-id, its mailbox with it", asy
 it("keeps the folder and its mailbox when the round is of the same run", async () => {
   root = mkdtempSync(join(tmpdir(), "hf-next-run-"));
   const at = join(root, "project");
-  mkdirSync(at);
+  writeLibrary(at);
   writeFileSync(join(at, "index.html"), "<html></html>");
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(join(dir, "mailbox", "answers"), { recursive: true });

@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { writeLibrary } from "./__fixtures__/nextLibrary.js";
 import type { Asker, AskRequest } from "./ask.js";
 import { ANSWER_EVERY_MS } from "./mailbox.js";
 import { type Line, nextRound } from "./next.js";
@@ -47,7 +48,7 @@ afterEach(() => {
 const project = () => {
   root = mkdtempSync(join(tmpdir(), "hf-next-stay-"));
   const at = join(root, "project");
-  mkdirSync(at);
+  writeLibrary(at);
   writeFileSync(join(at, "index.html"), "<html></html>");
   return at;
 };
