@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const dockerRuns = vi.hoisted(() => [] as string[][]);
-const container = vi.hoisted(() => ({ exitCode: 0, stdout: [] as string[] }));
+const container = vi.hoisted(() => ({
+  exitCode: 0,
+  stdout: [] as string[],
+  stderr: [] as string[],
+}));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -21,6 +25,7 @@ vi.mock("node:child_process", async (importOriginal) => {
       });
       child.stdout.on("end", () => child.emit("close", container.exitCode));
       queueMicrotask(() => {
+        for (const chunk of container.stderr) child.stderr.emit("data", Buffer.from(chunk));
         for (const chunk of container.stdout) child.stdout.write(chunk);
         child.stdout.end();
       });
@@ -38,11 +43,14 @@ describe("renderDocker", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     dockerRuns.length = 0;
-    Object.assign(container, { exitCode: 0, stdout: [] });
+    Object.assign(container, { exitCode: 0, stdout: [], stderr: [] });
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  async function dockerRunFor(receivedFiles: string[] | undefined): Promise<string[]> {
+  async function dockerRunFor(
+    receivedFiles: string[] | undefined,
+    redirect = false,
+  ): Promise<string[]> {
     const root = mkdtempSync(join(tmpdir(), "hf-render-docker-"));
     roots.push(root);
     const projectDir = join(root, "scene");
@@ -59,7 +67,7 @@ describe("renderDocker", () => {
     }
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await renderDocker(projectDir, join(root, "output", "film.mp4"), {
+    const result = await renderDocker(projectDir, join(root, "output", "film.mp4"), {
       fps: { num: 30, den: 1 },
       quality: "standard",
       format: "mp4",
@@ -68,10 +76,16 @@ describe("renderDocker", () => {
       quiet: true,
       embedded: true,
     });
+    if (redirect) expect(result.outputPath).toBe(join(root, "output", "film (3).mp4"));
     const run = dockerRuns.find((args) => args[0] === "run");
     if (!run) throw new Error("renderDocker started no docker run");
     return run;
   }
+
+  it("maps a numbered render inside Docker to its sibling on the host", async () => {
+    container.stderr = ["@hf-output-", "index 3\n" + "warning ".repeat(400)];
+    await dockerRunFor(undefined, true);
+  });
 
   it("passes the refusal into the container for a project under a record listing received code", async () => {
     expect(await dockerRunFor(["scene/index.html"])).toContain("--refuse-outside-files");

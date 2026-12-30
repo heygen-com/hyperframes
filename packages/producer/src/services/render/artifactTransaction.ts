@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { checkRenderOutput, recordExport } from "@hyperframes/core/projects";
+import { checkRenderOutput, numberedOutput, recordExport } from "@hyperframes/core/projects";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { isWindowsHold } from "@hyperframes/core/rename-retry";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
@@ -18,6 +18,7 @@ import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
 import { removePreviousExport, type DirectoryFormat } from "./directoryOutput.js";
+import type { RenderInputs } from "./renderInputs.js";
 import { publishRefusedRename } from "./refusedRename.js";
 import {
   TRANSACTION_BACKUP,
@@ -329,7 +330,12 @@ function assertSizeMatches(
  * PNG frame files. The readable-non-empty check is a separate gate.
  */
 export class ArtifactTransaction {
-  readonly destinationPath: string;
+  private destination: string;
+  outputIndex?: number;
+
+  get destinationPath(): string {
+    return this.destination;
+  }
   readonly stagingPath: string;
   private readonly transactionDirectory: string;
   private readonly backupPath: string;
@@ -343,8 +349,9 @@ export class ArtifactTransaction {
     durationProbe: ArtifactDurationProbe = defaultArtifactDurationProbe,
     private readonly logger: Pick<ProducerLogger, "debug"> = defaultLogger,
     private readonly inputs: () => readonly string[] = () => [],
+    private readonly reads?: RenderInputs,
   ) {
-    this.destinationPath = resolve(destinationPath);
+    this.destination = resolve(destinationPath);
     checkRenderOutput(this.destinationPath, kind, this.inputs());
     this.transactionDirectory = createSiblingTransactionDirectory(this.destinationPath);
     this.stagingPath = join(
@@ -498,8 +505,13 @@ export class ArtifactTransaction {
       throw new Error(`Cannot commit an artifact transaction in state ${this.state}`);
     }
     await this.validate();
-    checkRenderOutput(this.destinationPath, this.kind, this.inputs());
     if (this.kind !== "file") recordExport(this.stagingPath, this.kind);
+    const inputs = this.inputs();
+    if (this.reads?.includesDestination(this.destinationPath)) {
+      await this.publishBeside(signal);
+      return;
+    }
+    checkRenderOutput(this.destinationPath, this.kind, inputs);
     const hadDestination = this.fileSystem.existsSync(this.destinationPath);
 
     // Both files and new directories publish with one rename. In particular,
@@ -507,19 +519,48 @@ export class ArtifactTransaction {
     // atomically, so readers see either the complete old file or the complete
     // new file and a failed rename leaves the old file untouched.
     if (this.kind === "file" || !hadDestination) {
-      try {
-        this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
-      } catch (error) {
-        if (this.kind !== "file" || hadDestination || !isWindowsHold(error)) throw error;
-        await this.publishAnotherWay(error, signal);
-      }
-      this.state = "committed";
-      this.cleanupTransactionDirectory();
+      await this.publishByRename(hadDestination, signal);
       return;
     }
 
     signal?.throwIfAborted();
     this.replaceDirectory(this.kind);
+  }
+
+  private async publishByRename(hadDestination: boolean, signal?: AbortSignal): Promise<void> {
+    try {
+      this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
+    } catch (error) {
+      if (this.kind !== "file" || hadDestination || !isWindowsHold(error)) throw error;
+      await this.publishAnotherWay(error, signal);
+    }
+    this.state = "committed";
+    this.cleanupTransactionDirectory();
+  }
+
+  private async publishBeside(signal?: AbortSignal): Promise<string> {
+    for (let index = 2; ; index++) {
+      signal?.throwIfAborted();
+      const next = numberedOutput(this.destination, this.kind, index);
+      if (lstatSync(next, { throwIfNoEntry: false })) continue;
+      try {
+        if (this.kind === "file") {
+          const publish = this.fileSystem.publishRefusedRename ?? publishRefusedRename;
+          await publish(this.stagingPath, next, { signal });
+        } else {
+          this.fileSystem.renameSync(this.stagingPath, next);
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST" || code === "ENOTEMPTY") continue;
+        throw error;
+      }
+      this.destination = next;
+      this.outputIndex = index;
+      this.state = "committed";
+      this.cleanupTransactionDirectory();
+      return next;
+    }
   }
 
   // Publishing over a non-empty directory still needs two renames. Recover the old

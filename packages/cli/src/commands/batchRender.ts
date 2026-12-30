@@ -41,6 +41,7 @@ export interface PreparedBatchRender {
 }
 
 interface BatchRenderResult extends Partial<ReferenceBackgroundResult> {
+  outputPath?: string;
   durationMs?: number;
   renderTimeMs: number;
 }
@@ -353,6 +354,15 @@ function writeManifest(manifest: BatchManifest): void {
   replaceFileAtomically(manifest.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 
+function completeRow(manifestRow: BatchManifestRow, result: BatchRenderResult): void {
+  manifestRow.outputPath = result.outputPath ?? manifestRow.outputPath;
+  manifestRow.status = "completed";
+  manifestRow.durationMs = result.durationMs ?? null;
+  manifestRow.renderTimeMs = result.renderTimeMs;
+  manifestRow.reference_background = result.reference_background ?? null;
+  manifestRow.completedAt = new Date().toISOString();
+}
+
 async function renderBatchRow(
   row: PreparedBatchRow,
   manifest: BatchManifest,
@@ -373,11 +383,7 @@ async function renderBatchRow(
   try {
     makeOutputFolder(dirname(row.outputPath));
     const result = await options.renderOne(row);
-    manifestRow.status = "completed";
-    manifestRow.durationMs = result.durationMs ?? null;
-    manifestRow.renderTimeMs = result.renderTimeMs;
-    manifestRow.reference_background = result.reference_background ?? null;
-    manifestRow.completedAt = new Date().toISOString();
+    completeRow(manifestRow, result);
     writeManifest(manifest);
     return true;
   } catch (error: unknown) {

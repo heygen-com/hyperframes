@@ -721,15 +721,17 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const startTime = Date.now();
       const cpu = startRenderCpuSampler(opts.telemetryOptOut !== true);
       const run = (async () => {
+        const existingOutput = existsSync(opts.outputPath);
         let renderJob: RenderJob | undefined;
         const removeCancelledOutput = () => {
           // User-initiated cancel: not a failure. Remove any output so the
           // cancelled job doesn't resurrect in the render history.
           state.status = "cancelled";
+          if (existingOutput && state.outputPath === opts.outputPath) return;
           for (const suffix of ["", ".meta.json"]) {
             const fp = suffix
-              ? opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
-              : opts.outputPath;
+              ? state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
+              : state.outputPath;
             try {
               if (existsSync(fp)) unlinkSync(fp);
             } catch {
@@ -790,6 +792,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
               onProgress,
               abortController.signal,
             );
+            state.outputPath = job.outputPath ?? opts.outputPath;
           } finally {
             releaseSlot();
           }
@@ -802,7 +805,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           if (job.audioLoweredDb !== undefined) state.audioLoweredDb = job.audioLoweredDb;
           state.status = "complete";
           state.progress = 100;
-          const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+          const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
           writeFileSync(
             metaPath,
             JSON.stringify({
@@ -829,7 +832,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           refreshTelemetryPosture();
           emitStudioRenderError(opts, Date.now() - startTime, err, renderJob, cpu.stop());
           try {
-            const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+            const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
             writeFileSync(metaPath, JSON.stringify({ status: "failed" }));
           } catch {
             /* ignore */

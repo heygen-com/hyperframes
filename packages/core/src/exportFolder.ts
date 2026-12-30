@@ -10,7 +10,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
   namesAnotherNetworkRoot,
   resolveAuthoredAssetFile,
@@ -119,6 +119,11 @@ export function recordExport(folder: string, format: FolderFormat) {
 
 function isFolderFormat(format: string): format is FolderFormat {
   return format === "png-sequence" || format === "hls";
+}
+
+export function numberedOutput(path: string, format: string, index: number): string {
+  const ext = isFolderFormat(format) ? "" : extname(path);
+  return join(dirname(path), `${basename(path, ext)} (${index})${ext}`);
 }
 
 function pathKey(path: string): string {

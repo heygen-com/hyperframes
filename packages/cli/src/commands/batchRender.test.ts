@@ -328,6 +328,29 @@ describe("prepareBatchRender", () => {
 });
 
 describe("runBatchRender", () => {
+  it("records the actual path when a render kept an input", async () => {
+    const prepared = prepareBatchRender({
+      batchPath: writeJson("rows.json", "[{}]"),
+      outputTemplate: join(tmpDir, "{index}.mp4"),
+      indexPath: writeIndex(),
+      strictVariables: false,
+      quiet: true,
+      json: false,
+    });
+    const outputPath = join(tmpDir, "0 (2).mp4");
+    await runBatchRender({
+      prepared,
+      concurrency: 1,
+      failFast: false,
+      quiet: true,
+      json: false,
+      renderOne: async () => ({ outputPath, renderTimeMs: 1 }),
+    });
+    expect(JSON.parse(readFileSync(prepared.manifestPath, "utf8")).rows[0].outputPath).toBe(
+      outputPath,
+    );
+  });
+
   // Windows refuses control characters in file names.
   it.skipIf(process.platform === "win32")(
     "prints row output paths with control characters as visible escapes",

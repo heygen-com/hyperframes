@@ -147,6 +147,8 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     `${projectDir}:/project:ro`,
     "-v",
     `${outputDir}:/output`,
+    "-e",
+    "HYPERFRAMES_DOCKER_OUTPUT_INDEX=1",
     // Keep debug artifacts on the mounted host output path. The producer roots
     // `.debug` at dirname(PRODUCER_RENDERS_DIR), so `/output/renders` maps to
     // `/output/.debug/<job id>` instead of a disposable container path.
