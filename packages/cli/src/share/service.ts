@@ -143,6 +143,10 @@ function assertConfirmedReview(reviewId: string | null, input: ShareAction) {
   if (input.confirmedReview !== undefined && reviewId !== input.confirmedReview)
     throw new ReviewFailed(409, "review_binding_changed");
 }
+// A link restored while rendering must not turn a new share into an update.
+function firstShareConfirmation(state: ShareState, input: ShareAction) {
+  return state.reviewId === null ? null : input.confirmedReview;
+}
 const confirmedId = (input: ShareAction) => input.confirmedReview ?? undefined;
 function assertExistingIntent(share: ReviewShare | null, input: ShareAction) {
   if (!share) {
@@ -196,7 +200,7 @@ function assertAudience(audience: AccessMode, space: Space) {
     throw new ReviewFailed(402, "review_subscription_required");
 }
 function resumeSource(current: ShareState, input: ShareAction, started?: string) {
-  if (input.action !== "share") return;
+  if (input.action !== "share" || (!current.share && !current.reviewId)) return;
   const pending = current.pending;
   if (!pending) {
     if (started || current.version.failedUpload) throw new Error(CHANGED_RETRY);
@@ -286,7 +290,8 @@ export function createShareService(
       updated: input.action === "update" && added,
     };
   };
-  const uploadTarget = async (current: ReviewShare | null, input: ShareAction, space?: string) => {
+  const uploadTarget = async (state: ShareState, input: ShareAction, space?: string) => {
+    const current = state.share;
     const share = current
       ? await reviewStatus({ projectPath: dir, client })
       : await shareForReview({
@@ -295,7 +300,7 @@ export function createShareService(
           client,
           spaceId: space,
           audience: input.audience,
-          confirmed: input.confirmedReview,
+          confirmed: firstShareConfirmation(state, input),
         });
     assertUploadProject(share, current?.projectId ?? confirmedId(input));
     if (share.takedown) throw new ReviewFailed(409, "moderation_hold");
@@ -352,7 +357,7 @@ export function createShareService(
     assertReviewUploadStorage();
     await phase("rendering");
     await prepareShareRender(dir, pending);
-    const target = await uploadTarget(current.share, input, space);
+    const target = await uploadTarget(current, input, space);
     await phase("uploading_source");
     const sources = await prepareSelectedSource(
       dir,

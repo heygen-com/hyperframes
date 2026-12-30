@@ -369,6 +369,50 @@ describe("share operation consent and identity", () => {
     expect(mocks.add.mock.calls[0]?.[0]).not.toHaveProperty("filesForExport");
     expect(mocks.add).toHaveBeenCalledWith(expect.objectContaining({ omitSource: true }));
   });
+  it("creates a new link when a removed link left a pending upload", async () => {
+    mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
+    mocks.create.mockImplementation(async () => {
+      mocks.status.mockResolvedValue(shared);
+      return shared;
+    });
+    mocks.add.mockResolvedValue(null);
+    const service = createShareService("/project");
+    expect((await service.status()).state).toBe("not_shared");
+    await expect(service.run({ action: "update" })).rejects.toMatchObject({ reason: "not_shared" });
+
+    await service.run({ action: "share", audience: "public" });
+
+    expect(mocks.render).toHaveBeenCalledWith("/project", undefined);
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ confirmed: null }));
+    expect(mocks.add).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: shared.projectId }),
+    );
+    expect(mocks.add.mock.calls[0]![0]).not.toHaveProperty("resumeOnly");
+  });
+  it("protects a pending upload when its registered review has no open link yet", async () => {
+    mocks.record.mockResolvedValue({ projectId: shared.projectId, opened: false });
+    mocks.pending.mockResolvedValue({ projectId: shared.projectId, operationId: "first-upload" });
+    mocks.version.mockResolvedValue({ last: null, source: "stale" });
+    mocks.create.mockImplementation(async () => {
+      mocks.status.mockResolvedValue(shared);
+      return shared;
+    });
+    await expect(
+      createShareService("/project").run({ action: "share", audience: "public" }),
+    ).rejects.toThrow("--update");
+    expect(mocks.render).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("refuses another project's pending upload while the folder still has a link", async () => {
+    mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
+    mocks.status.mockResolvedValue(shared);
+    mocks.project.mockResolvedValue({ latest_ready_version_id: null });
+    await expect(createShareService("/project").run({ action: "share" })).rejects.toThrow(
+      "--update",
+    );
+    expect(mocks.render).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
   it("does not silently upload changed edits while resuming first share", async () => {
     mocks.status.mockResolvedValue(shared);
     mocks.project.mockResolvedValue({ latest_ready_version_id: null });
