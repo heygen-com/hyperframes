@@ -12,6 +12,34 @@ Studio registers its own capabilities as WebMCP tools, so an AI agent running in
   about an agent working *inside Studio*, on a composition already open in front of you.
 </Note>
 
+## Share only the preview
+
+For a review session, you can replace the editing tools in one local Studio tab with two
+read-only tools. Open Studio on `localhost`, `127.0.0.1`, or `[::1]`. In that tab's developer
+console, run the following, then connect your WebMCP client after the reload.
+
+```js
+sessionStorage.setItem("hf-preview-mcp", "selection");
+location.reload();
+```
+
+- `preview_state` reads the project, composition path, playhead and duration in seconds,
+  playback status, and capture scope.
+- `preview_frame` returns a PNG image content block and text with the timestamp and pixel bounds.
+  Omit `time` to sample the current playhead or pass seconds, for example `{"time": 2.4}`.
+  The player keeps its position and playback state. Studio renders the saved file, so an
+  unsaved change in the tab can differ from the image.
+
+Select an element in Studio to share its rectangular bounds. The same rectangle is used at
+other times, even if the element moves. It includes any other layers in that area. Without a
+selection the capture fails. To allow the entire image, use `"frame"` instead of `"selection"`
+and reload. The client cannot change this setting through either tool.
+
+The scope applies to projects opened in this tab. Close the tab to end the session. To return
+to the usual editing tools, disconnect the client, remove the setting with
+`sessionStorage.removeItem("hf-preview-mcp")`, and reload. Disabling Studio's agent tools
+also disables preview sharing.
+
 ## What it looks like
 
 With the tools available, an agent can inspect the source-backed scene, make one targeted edit, and

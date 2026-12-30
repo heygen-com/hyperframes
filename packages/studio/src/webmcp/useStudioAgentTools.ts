@@ -1,3 +1,4 @@
+import { previewTools } from "./tools/previewTools";
 import { useEffect, useRef } from "react";
 import { trackEvent } from "../telemetry/client";
 import { readStudioUiPreferences } from "../utils/studioUiPreferences";
@@ -336,7 +337,7 @@ export function useStudioAgentTools(deps: StudioAgentToolsDeps): void {
 
       const report = await registerStudioTools(
         modelContext,
-        buildStudioTools(depsRef),
+        previewTools(() => depsRef.current, controller.signal) ?? buildStudioTools(depsRef),
         controller.signal,
       );
       reportRegistration(report, native !== null);

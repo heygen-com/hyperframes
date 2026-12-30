@@ -73,6 +73,9 @@ afterEach(async () => {
   document.body.replaceChildren();
   await new Promise((resolve) => setTimeout(resolve, 0));
   window.localStorage.clear();
+  sessionStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function bridge(): BridgeModelContext {
@@ -116,6 +119,11 @@ async function mountEditableAgent() {
     setText,
   });
 
+  await mountTools(deps, 12);
+  return { agent, handle, setText };
+}
+
+async function mountTools(deps: StudioAgentToolsDeps, count: number) {
   function Probe() {
     useStudioAgentTools(deps);
     return null;
@@ -124,8 +132,7 @@ async function mountEditableAgent() {
     const root = mountReactHarness(<Probe />);
     cleanup = () => act(() => root.unmount());
   });
-  await waitForTools(12);
-  return { agent, handle, setText };
+  await waitForTools(count);
 }
 
 /** Post one JSON-RPC message to the in-page server the way the tab client does. */
@@ -154,24 +161,29 @@ async function replyTo(sent: MockInstance, id: number): Promise<JsonRpcResponse>
   }
 }
 
+async function connectClient() {
+  const sent = vi.spyOn(window, "postMessage");
+
+  postToServer({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "studio-test", version: "1.0.0" },
+    },
+  });
+  expect((await replyTo(sent, 1)).error).toBeUndefined();
+  postToServer({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+  return sent;
+}
+
 describe("useStudioAgentTools through @mcp-b/global", () => {
   it("saves through studio_set_text when an MCP client calls it", async () => {
     const { agent, handle, setText } = await mountEditableAgent();
-    const sent = vi.spyOn(window, "postMessage");
-
-    postToServer({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "studio-test", version: "1.0.0" },
-      },
-    });
-    expect((await replyTo(sent, 1)).error).toBeUndefined();
-    postToServer({ jsonrpc: "2.0", method: "notifications/initialized" });
-
+    const sent = await connectClient();
     postToServer({
       jsonrpc: "2.0",
       id: 2,
@@ -189,5 +201,33 @@ describe("useStudioAgentTools through @mcp-b/global", () => {
       "Through MCP",
       "self",
     );
+  });
+
+  it("delivers a PNG image block over tools/call in a read-only tab", async () => {
+    sessionStorage.setItem("hf-preview-mcp", "frame");
+    await mountTools(studioAgentToolsDeps(), 2);
+    const sent = await connectClient();
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response("png", { headers: { "Content-Type": "image/png" } }),
+    );
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 48, height: 32, close: vi.fn() }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      Object.assign(Object.create(null), { drawImage: vi.fn() }),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+      "data:image/png;base64,cG5n",
+    );
+    postToServer({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "preview_frame", arguments: { time: 1 } },
+    });
+    const reply = await replyTo(sent, 3);
+    expect(reply.result?.content).toEqual([
+      { type: "text", text: expect.stringContaining('"time":1') },
+      { type: "image", mimeType: "image/png", data: "cG5n" },
+    ]);
   });
 });

@@ -123,6 +123,156 @@ afterEach(() => {
 });
 
 describe("useStudioAgentTools", () => {
+  describe("local preview mode", () => {
+    afterEach(() => {
+      sessionStorage.clear();
+      vi.unstubAllGlobals();
+    });
+
+    async function openPreview(mode: string, overrides: Partial<StudioAgentToolsDeps> = {}) {
+      sessionStorage.setItem("hf-preview-mcp", mode);
+      const { registered } = installModelContext();
+      const requestSeek = vi.fn();
+      const deps = studioAgentToolsDeps({
+        requestSeek,
+        getProjectId: () => "demo",
+        getCompositionPath: () => "intro.html",
+        readPlayhead: () => ({ currentTime: 2.5, duration: 10, isPlaying: true }),
+        ...overrides,
+      });
+      await act(async () => {
+        mountTools(deps);
+      });
+      return { registered, requestSeek };
+    }
+
+    it("exposes only read-only tools and reads the clock on each call", async () => {
+      let currentTime = 1;
+      const { registered } = await openPreview("frame", {
+        readPlayhead: () => ({ currentTime, duration: 10, isPlaying: true }),
+      });
+      expect(registered.map((t) => t.name)).toEqual(["preview_state", "preview_frame"]);
+      expect(registered.every((t) => t.annotations?.readOnlyHint)).toBe(true);
+      currentTime = 4;
+      expect(await executeRegistered(registered, "preview_state", {})).toMatchObject({
+        ok: true,
+        currentTime: 4,
+        duration: 10,
+        isPlaying: true,
+        compositionPath: "intro.html",
+        projectId: "demo",
+      });
+    });
+
+    it("keeps the master switch off even with capture enabled", async () => {
+      writeStudioUiPreferences({ agentToolsEnabled: false });
+      expect((await openPreview("frame")).registered).toEqual([]);
+    });
+
+    it("fails closed for an unknown capture scope", async () => {
+      expect((await openPreview("other")).registered).toEqual([]);
+    });
+
+    it("does not let a caller expand the crop or supply invalid times", async () => {
+      const { registered } = await openPreview("selection");
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      for (const input of [
+        {},
+        { region: "frame" },
+        { time: -1 },
+        { time: 11 },
+        { time: NaN },
+        { time: "1" },
+      ]) {
+        expect(await executeRegistered(registered, "preview_frame", input)).toMatchObject({
+          ok: false,
+        });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("does not register preview or editing tools on a remote host", async () => {
+      vi.stubGlobal("location", new URL("https://studio.example.org"));
+      expect((await openPreview("frame")).registered).toEqual([]);
+    });
+
+    it("discards the image if sharing ends during capture", async () => {
+      const { registered } = await openPreview("frame");
+      vi.stubGlobal("fetch", async () => {
+        sessionStorage.removeItem("hf-preview-mcp");
+        return new Response("png", { headers: { "Content-Type": "image/png" } });
+      });
+      vi.stubGlobal("createImageBitmap", async () => ({ width: 48, height: 32, close: vi.fn() }));
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        Object.assign(Object.create(null), { drawImage: vi.fn() }),
+      );
+      vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+        "data:image/png;base64,cG5n",
+      );
+      const result = await executeRegistered(registered, "preview_frame", {});
+      expect(result).toMatchObject({ ok: false, kind: "blocked" });
+      expect(result).not.toHaveProperty("content");
+    });
+
+    it("handles cancellation and renderer errors without returning pixels", async () => {
+      const { registered } = await openPreview("frame");
+      const fetch = vi.fn(async () => new Response("error", { status: 503 }));
+      vi.stubGlobal("fetch", fetch);
+      expect(
+        await executeRegistered(registered, "preview_frame", {}, AbortSignal.abort()),
+      ).toMatchObject({ ok: false });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await executeRegistered(registered, "preview_frame", {})).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("503"),
+      });
+    });
+
+    it.each([undefined, 0, 3.125])(
+      "captures at %s without seeking and clips the selected box",
+      async (time) => {
+        const selection = selectionFor(document.createElement("div"));
+        selection.boundingBox = { x: -3, y: 12.5, width: 43.5, height: 90 };
+        const { registered, requestSeek } = await openPreview("selection", {
+          getCurrentSelection: () => selection,
+        });
+        const fetch = vi.fn(
+          async (_url: string) => new Response("png", { headers: { "Content-Type": "image/png" } }),
+        );
+        vi.stubGlobal("fetch", fetch);
+        const bitmap = { width: 100, height: 80, close: vi.fn() };
+        vi.stubGlobal("createImageBitmap", async () => bitmap);
+        const drawImage = vi.fn();
+        vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+          Object.assign(Object.create(null), { drawImage }),
+        );
+        vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+          "data:image/png;base64,Y3JvcA==",
+        );
+        const result = await executeRegistered(
+          registered,
+          "preview_frame",
+          time === undefined ? {} : { time },
+        );
+        expect(result).toMatchObject({
+          ok: true,
+          time: time ?? 2.5,
+          content: [
+            { type: "text", text: expect.stringContaining("intro.html") },
+            { type: "image", mimeType: "image/png", data: "Y3JvcA==" },
+          ],
+        });
+        expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 12, 41, 68, 0, 0, 41, 68);
+        expect(bitmap.close).toHaveBeenCalledOnce();
+        const url = new URL(fetch.mock.calls[0][0]);
+        expect(url.pathname).toBe("/api/projects/demo/thumbnail/intro.html");
+        expect(url.searchParams.get("t")).toBe((time ?? 2.5).toFixed(3));
+        expect(requestSeek).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it("registers the tool set once on mount", async () => {
     const { registered } = installModelContext();
 
