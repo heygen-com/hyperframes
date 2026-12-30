@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAPTURE_OVERRIDE_DEFAULTS } from "../config.js";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
-import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 /** How far two pictures are apart: over the whole picture, and in the one small area that differs most. */
 export interface PictureDifference {
@@ -97,8 +97,12 @@ export async function worstAreaOfPair(ppm: AsyncIterable<Buffer>): Promise<numbe
   return score.worstDb();
 }
 
-async function runComparison(binary: string, args: string[]) {
-  const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+async function runComparison(binary: string, args: string[], timeout?: number) {
+  const child = spawn(binary, args, {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    timeout,
+  });
   let stderr = "";
   child.stderr.on("data", (text) => (stderr = (stderr + text).slice(-65536)));
   const closed = new Promise<number | null>((resolve, reject) => {
@@ -117,7 +121,11 @@ async function runComparison(binary: string, args: string[]) {
  * Single source of truth for every drawElement self-verify comparison (streaming drain + parallel
  * disk path).
  */
-export async function comparePictures(a: Buffer, b: Buffer): Promise<PictureDifference> {
+export async function comparePictures(
+  a: Buffer,
+  b: Buffer,
+  timeoutMs?: number,
+): Promise<PictureDifference> {
   const dir = await mkdtemp(join(tmpdir(), "hf-de-verify-"));
   try {
     const pa = join(dir, "a.jpg");
@@ -132,7 +140,7 @@ export async function comparePictures(a: Buffer, b: Buffer): Promise<PictureDiff
       "-map", "[both]", "-frames:v", "1", "-c:v", "ppm", "-f", "image2pipe", "-",
     ];
     const { stderr, worstAreaDb } = await retrySpawnWhileLocked(binary, () =>
-      runComparison(binary, args),
+      runComparison(binary, args, timeoutMs),
     );
     const m = /average:(inf|[\d.]+)/.exec(stderr);
     if (!m) throw new Error(`psnr parse failed: ${stderr.slice(-300)}`);
@@ -140,6 +148,26 @@ export async function comparePictures(a: Buffer, b: Buffer): Promise<PictureDiff
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** A grey 16x16 JPEG. */
+const TINY_JPEG =
+  "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABKAAEAAAAAAAAAAAAAAAAAAAAAAQEAAAAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAEAAQAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AAA//2Q==";
+let comparisonWorks: Promise<boolean> | undefined;
+
+/**
+ * Whether this host's ffmpeg can run {@link comparePictures}: runs it once per process on a tiny
+ * picture, so every filter, encoder and output it uses is covered. False on any failure; never rejects.
+ */
+export function canComparePictures(): Promise<boolean> {
+  const picture = Buffer.from(TINY_JPEG, "base64");
+  return (comparisonWorks ??= comparePictures(picture, picture, 5_000).then(
+    () => true,
+    (error) => {
+      if (isSpawnLockExhausted(error)) comparisonWorks = undefined;
+      return false;
+    },
+  ));
 }
 
 /** The whole-picture PSNR (average, dB) alone. */

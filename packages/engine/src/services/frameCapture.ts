@@ -142,8 +142,12 @@ import {
   MAX_RISK_FRAME_FRACTION,
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
-import { comparePictures, DE_VERIFY_MIN_AREA_DB, type PictureDifference } from "../utils/psnr.js";
-import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
+import {
+  canComparePictures,
+  comparePictures,
+  DE_VERIFY_MIN_AREA_DB,
+  type PictureDifference,
+} from "../utils/psnr.js";
 import { redactUrlQueriesDeep } from "../utils/urlInput.js";
 import { pageText, urlsIn, withoutFileNamesDeep } from "../utils/withoutFileNames.js";
 import {
@@ -1262,24 +1266,21 @@ async function initDrawElementOrTransparentBackground(
       await routeToFallback();
       return;
     }
-    // ffmpeg-psnr preflight: the disk-sample self-verify path
-    // (parallelCoordinator's psnrForDiskSample → psnrDb) shells to
-    // `ffmpeg -lavfi psnr`. When the resident ffmpeg is missing or was built
-    // without libpostproc, every per-sample compare throws and
-    // psnrForDiskSample swallows the error — the safety net silently fails
-    // open. Force-fallback to the reliable capture path so the safety net
-    // for drawElement isn't the one thing standing between a compositor bug
-    // and a shipped video. Skipped under HF_FORCE_DRAWELEMENT (matches the
-    // policy of every other gate below).
-    if (!forceDE && !(await isPsnrFilterAvailable())) {
+    // ffmpeg preflight: self-verify compares frames with ffmpeg (comparePictures).
+    // When the resident ffmpeg is missing or lacks a part of that command, the
+    // streaming route skips every sample and ships the film unchecked, and the
+    // parallel route can fail the render. Use the baseline capture instead.
+    // Skipped under HF_FORCE_DRAWELEMENT (matches the policy of every other
+    // gate below).
+    if (!forceDE && !(await canComparePictures())) {
       session.deGateReason = "ffmpeg_no_psnr_filter";
       session.deFallbackTrigger = "ffmpeg_no_psnr_filter";
       console.warn(
         `[engine] fast capture falls back to ${session.launchCaptureMode} capture: ` +
-          "host ffmpeg is missing or was built without the `psnr` filter " +
-          "(libpostproc), so drawElement self-verification cannot run. Install " +
-          "an ffmpeg build that includes libpostproc (or set HYPERFRAMES_FFMPEG_PATH " +
-          "to one) to re-enable fast capture.",
+          "host ffmpeg is missing or cannot compare two pictures (it needs the psnr, " +
+          "split, hstack and format filters and the ppm encoder), so drawElement " +
+          "self-verification cannot run. Install a full ffmpeg build (or set " +
+          "HYPERFRAMES_FFMPEG_PATH to one) to re-enable fast capture.",
       );
       await routeToFallback();
       return;

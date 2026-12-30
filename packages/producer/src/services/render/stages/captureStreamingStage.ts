@@ -482,7 +482,7 @@ export type CaptureStreamingStageResult =
       success: false;
     };
 
-// psnrDb moved to @hyperframes/engine (utils/psnr.ts) so the parallel
+// comparePictures lives in @hyperframes/engine (utils/psnr.ts) so the parallel
 // disk-path verify (parallelCoordinator) and this drain guard share one
 // comparison implementation.
 

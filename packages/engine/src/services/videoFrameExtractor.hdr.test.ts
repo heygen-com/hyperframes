@@ -720,7 +720,6 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     vi.resetModules();
     vi.doMock("../utils/psnrFilterAvailability.js", () => ({
       isFfmpegFilterAvailable: async () => false,
-      isPsnrFilterAvailable: async () => false,
     }));
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "darwin" });

@@ -152,9 +152,9 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
   it("psnr filter discovery, so a lock is not cached as no filters", async () => {
     const execFile = execFileLockedOnce({ stdout: " ... psnr              VV->V      PSNR\n" });
     vi.doMock("node:child_process", () => ({ execFile }));
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
 
-    await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(true);
+    await expect(afterRetries(isFfmpegFilterAvailable("psnr"))).resolves.toBe(true);
     expect(execFile.run).toHaveBeenCalledTimes(2);
   });
 
@@ -163,10 +163,10 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
       stdout: " ... psnr              VV->V      PSNR\n",
     });
     vi.doMock("node:child_process", () => ({ execFile }));
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
 
-    await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(false);
-    await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(true);
+    await expect(afterRetries(isFfmpegFilterAvailable("psnr"))).resolves.toBe(false);
+    await expect(afterRetries(isFfmpegFilterAvailable("psnr"))).resolves.toBe(true);
     expect(execFile.run).toHaveBeenCalledTimes(4);
   });
 
@@ -200,6 +200,18 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
 
     await expect(afterRetries(psnrDb(Buffer.from("a"), Buffer.from("b")))).resolves.toBe(42.5);
     expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("the picture comparison check runs again after a lock outlasts the retries", async () => {
+    const spawn = vi.fn(() => {
+      throw lockedError();
+    });
+    vi.doMock("node:child_process", () => ({ spawn }));
+    const { canComparePictures } = await import("./psnr.js");
+
+    await expect(afterRetries(canComparePictures())).resolves.toBe(false);
+    await expect(afterRetries(canComparePictures())).resolves.toBe(false);
+    expect(spawn).toHaveBeenCalledTimes(6);
   });
 
   it("the ffprobe version read for probe facts, so a lock is not cached as the version", async () => {
