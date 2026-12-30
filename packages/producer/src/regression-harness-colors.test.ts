@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getFfmpegBinary } from "@hyperframes/engine";
+import { getFfmpegBinary, SDR_RGB_TO_TAGGED_BT709_FILTER } from "@hyperframes/engine";
 import { checkColorPatches } from "./regression-harness.js";
 
 describe("authored color patches", () => {
@@ -40,7 +40,7 @@ describe("authored color patches", () => {
   it("allows two levels per channel, reports the center of a wrong patch and rejects missing tags", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-color-patches-"));
     try {
-      const encode = (file: string, tags: string[]) => {
+      const encode = (file: string, filters: string[]) => {
         const video = join(dir, file);
         execFileSync(getFfmpegBinary(), [
           "-v",
@@ -48,26 +48,20 @@ describe("authored color patches", () => {
           "-f",
           "lavfi",
           "-i",
-          "color=black:s=64x32",
+          "color=black:s=64x32,format=rgb24",
           "-frames:v",
           "1",
           "-c:v",
           "libx264",
-          ...tags,
+          "-pix_fmt",
+          "yuv420p",
+          ...filters,
           video,
         ]);
         return video;
       };
-      const tagged = encode("tagged.mp4", [
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_range",
-        "tv",
-      ]);
+      // FFmpeg 8 can drop transfer and primaries when only the encoder options set them.
+      const tagged = encode("tagged.mp4", ["-vf", SDR_RGB_TO_TAGGED_BT709_FILTER]);
       await checkColorPatches(tagged, [["#020202"]]);
       await expect(checkColorPatches(tagged, [["#000000", "#000003"]])).rejects.toThrow(
         "(48, 16) expected #000003, got #000000",
