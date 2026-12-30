@@ -10,7 +10,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
   namesAnotherNetworkRoot,
   resolveAuthoredAssetFile,
@@ -121,9 +121,31 @@ function isFolderFormat(format: string): format is FolderFormat {
   return format === "png-sequence" || format === "hls";
 }
 
+function outputExtension(path: string, format: string) {
+  return isFolderFormat(format) ? "" : extname(path);
+}
+
 export function numberedOutput(path: string, format: string, index: number): string {
-  const ext = isFolderFormat(format) ? "" : extname(path);
+  const ext = outputExtension(path, format);
   return join(dirname(path), `${basename(path, ext)} (${index})${ext}`);
+}
+
+// Reserve by name across the batch so aliases and Docker mount paths share the same exclusions.
+export function plannedOutputIndexes(paths: readonly string[], format: string) {
+  const key = (name: string) => basename(name).normalize().toLowerCase();
+  const reserved = new Map<string, number[]>();
+  const names = new Set(paths.flatMap((path) => path.split(sep)));
+  for (const component of names) {
+    const ext = outputExtension(component, format);
+    const stem = basename(component, ext);
+    const match = / \(([1-9]\d*)\)$/.exec(stem);
+    if (!match) continue;
+    const name = key(stem.slice(0, match.index) + ext);
+    const indexes = reserved.get(name) ?? [];
+    indexes.push(Number(match[1]));
+    reserved.set(name, indexes);
+  }
+  return (path: string) => reserved.get(key(path));
 }
 
 function pathKey(path: string): string {

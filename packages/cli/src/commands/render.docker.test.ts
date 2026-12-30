@@ -75,6 +75,7 @@ describe("renderDocker", () => {
       hdrMode: "auto",
       quiet: true,
       embedded: true,
+      reservedOutputIndexes: redirect ? [2, 4] : undefined,
     });
     if (redirect) expect(result.outputPath).toBe(join(root, "output", "film (3).mp4"));
     const run = dockerRuns.find((args) => args[0] === "run");
@@ -84,7 +85,9 @@ describe("renderDocker", () => {
 
   it("maps a numbered render inside Docker to its sibling on the host", async () => {
     container.stderr = ["@hf-output-", "index 3\n" + "warning ".repeat(400)];
-    await dockerRunFor(undefined, true);
+    expect(await dockerRunFor(undefined, true)).toContain(
+      "HYPERFRAMES_DOCKER_RESERVED_INDEXES=2,4",
+    );
   });
 
   it("passes the refusal into the container for a project under a record listing received code", async () => {

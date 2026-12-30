@@ -154,6 +154,7 @@ it.each(["", 'data-composition-id="card"'])(
     const src = compiled.variablesByComp.card?.clip;
     expect(src).toBe("b.mp4");
     const reads = new RenderInputs();
+    const second = join(dir, "b (2).mp4");
     const tx = new ArtifactTransaction(
       output,
       "file",
@@ -162,6 +163,7 @@ it.each(["", 'data-composition-id="card"'])(
       undefined,
       undefined,
       reads,
+      new Set([2]),
     );
     const server = await reads.run(() =>
       createFileServer({ projectDir: dir, port: 0, headScripts: [], bodyScripts: [] }),
@@ -175,6 +177,11 @@ it.each(["", 'data-composition-id="card"'])(
     writeFileSync(tx.stagingPath, "film");
     await tx.commit();
     expect(readFileSync(output, "utf8")).toBe("source");
-    expect(readFileSync(join(dir, "b (2).mp4"), "utf8")).toBe("film");
+    const next = new ArtifactTransaction(second, "file");
+    writeFileSync(next.stagingPath, "second");
+    await next.commit();
+    expect(readFileSync(second, "utf8")).toBe("second");
+    expect(readFileSync(tx.destinationPath, "utf8")).toBe("film");
+    expect(tx.destinationPath).toBe(join(dir, "b (3).mp4"));
   },
 );

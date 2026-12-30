@@ -17,6 +17,8 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import {
   checkRenderOutputs,
   checkRenderOutput,
+  numberedOutput,
+  plannedOutputIndexes,
   projectInputs,
   recordExport,
 } from "./exportFolder.js";
@@ -41,6 +43,19 @@ function folder() {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+it.each(["mp4", "png-sequence", "hls"])("reserves planned %s siblings across mounts", (format) => {
+  const out = join("host", "Film.final.mp4");
+  const planned = [
+    out,
+    numberedOutput(out, format, 2),
+    join(numberedOutput(out, format, 4), "sub", "Trailer.mp4"),
+    "manifest.json",
+  ];
+  const indexes = plannedOutputIndexes(planned, format);
+  expect(indexes(join("output", "film.final.mp4"))).toEqual([2, 4]);
+  expect(indexes(planned[1]!)).toBeUndefined();
+});
 
 it("refuses the same record bytes when the open file and the name disagree", () => {
   const dir = folder();

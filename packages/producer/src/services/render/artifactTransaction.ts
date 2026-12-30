@@ -350,6 +350,7 @@ export class ArtifactTransaction {
     private readonly logger: Pick<ProducerLogger, "debug"> = defaultLogger,
     private readonly inputs: () => readonly string[] = () => [],
     private readonly reads?: RenderInputs,
+    private readonly reservedOutputIndexes: ReadonlySet<number> = new Set(),
   ) {
     this.destination = resolve(destinationPath);
     checkRenderOutput(this.destinationPath, kind, this.inputs());
@@ -538,23 +539,29 @@ export class ArtifactTransaction {
     this.cleanupTransactionDirectory();
   }
 
+  private async publishIfFree(next: string, signal?: AbortSignal): Promise<boolean> {
+    try {
+      if (this.kind === "file") {
+        const publish = this.fileSystem.publishRefusedRename ?? publishRefusedRename;
+        await publish(this.stagingPath, next, { signal });
+      } else {
+        this.fileSystem.renameSync(this.stagingPath, next);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST" || code === "ENOTEMPTY") return false;
+      throw error;
+    }
+    return true;
+  }
+
   private async publishBeside(signal?: AbortSignal): Promise<string> {
     for (let index = 2; ; index++) {
       signal?.throwIfAborted();
+      if (this.reservedOutputIndexes.has(index)) continue;
       const next = numberedOutput(this.destination, this.kind, index);
       if (lstatSync(next, { throwIfNoEntry: false })) continue;
-      try {
-        if (this.kind === "file") {
-          const publish = this.fileSystem.publishRefusedRename ?? publishRefusedRename;
-          await publish(this.stagingPath, next, { signal });
-        } else {
-          this.fileSystem.renameSync(this.stagingPath, next);
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EEXIST" || code === "ENOTEMPTY") continue;
-        throw error;
-      }
+      if (!(await this.publishIfFree(next, signal))) continue;
       this.destination = next;
       this.outputIndex = index;
       this.state = "committed";

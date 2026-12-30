@@ -903,6 +903,7 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
   error?: string;
   outputPath?: string;
   outputIndex?: number;
+  reservedOutputIndexes?: readonly number[];
   duration?: number;
   totalFrames?: number;
   /** The film frames a `range` render captures; `totalFrames` and `duration` then describe this window. */
@@ -3648,6 +3649,7 @@ async function executeRenderPipeline(input: {
     log,
     () => projectInputs(projectDir, job.config.entryFile, [job.config.variables ?? {}]),
     input.reads,
+    new Set(job.reservedOutputIndexes),
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
   const needsAlpha = outputNeedsAlpha(outputFormat);

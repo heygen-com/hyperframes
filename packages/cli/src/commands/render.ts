@@ -663,6 +663,7 @@ export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
 }
 
 export interface RenderOptions {
+  reservedOutputIndexes?: readonly number[];
   fps: Fps;
   quality: "draft" | "standard" | "high";
   /** Authoring workflow skill that drove this render (telemetry attribution). */
@@ -1077,6 +1078,7 @@ export async function renderDocker(
     projectDir: resolve(projectDir),
     outputDir: resolve(outputDir),
     outputFilename,
+    reservedOutputIndexes: options.reservedOutputIndexes,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
     options: dockerRenderOptions(options),
@@ -1409,6 +1411,10 @@ async function executeLocalRender(
       includeOutsideScripts,
     }),
   );
+
+  job.reservedOutputIndexes =
+    options.reservedOutputIndexes ??
+    process.env.HYPERFRAMES_DOCKER_RESERVED_INDEXES?.split(",").map(Number);
 
   const onProgress = options.quiet
     ? undefined

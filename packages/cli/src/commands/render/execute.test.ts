@@ -31,6 +31,30 @@ describe("renderOptionsFromPlan", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
+  it("reserves Film (2) before rendering the first row in Docker", async () => {
+    const rows = join(projectDir, "rows.json");
+    writeFileSync(
+      rows,
+      JSON.stringify([{ title: "Film" }, { title: "Film (2)" }, { title: "Film (4)" }]),
+    );
+    const plan = createRenderPlan({
+      dir: projectDir,
+      docker: true,
+      quiet: true,
+      batch: rows,
+      output: join(projectDir, "renders", "{title}.mp4"),
+    });
+    const renderDocker = vi.fn(async (_dir: string, _path: string, _options: RenderOptions) => ({
+      renderTimeMs: 1,
+    }));
+    await executeRenderPlan(plan, {
+      renderDocker,
+      renderLocal: vi.fn(),
+      checkResolution: async () => undefined,
+    });
+    expect(renderDocker.mock.calls[0]?.[2].reservedOutputIndexes).toEqual([2, 4]);
+  });
+
   it.each(["variables", "variables-file"])("protects a JSON path passed to --%s", async (flag) => {
     const output = join(projectDir, "result.gif");
     const source = join(projectDir, "vars.json");
