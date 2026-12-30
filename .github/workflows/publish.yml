@@ -302,7 +302,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: bun run build:lambda-handler
       - name: Build Lambda handler zip
         id: zip
         run: |
