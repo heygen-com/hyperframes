@@ -10,7 +10,11 @@
   "files": [
     "src",
     "!src/**/*.test.*",
-    "dist"
+    "dist",
+    "!dist/index.html",
+    "!dist/assets",
+    "!dist/icons",
+    "!dist/favicon.svg"
   ],
   "type": "module",
   "main": "./src/index.ts",
