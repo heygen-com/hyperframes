@@ -13,13 +13,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join, extname } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { createRenderJob, executeRenderJob } from "./services/renderOrchestrator.js";
 import { compileForRender } from "./services/htmlCompiler.js";
 import { validateCompilation } from "./services/compilationTester.js";
-import { runFfprobeJson } from "./services/render/audioPadTrim.js";
+import { getFfprobeBinary } from "@hyperframes/engine";
 import { childBoxes, fileRange, readMp4Layout } from "./services/distributed/mp4Stitch.js";
 import { extractMediaMetadata, extractAudioMetadata } from "./utils/ffprobe.js";
 import {
@@ -614,21 +614,43 @@ interface ChartFrame {
 
 export async function checkColorPatches(videoPath: string, rows: string[][]): Promise<void> {
   const colors = await chartColorBoxes(videoPath);
-  // Newer ffprobe can take stream tags from the container. Read the decoded frame instead.
-  const { frames } = await runFfprobeJson<{ frames?: ChartFrame[] }>([
-    "-v",
-    "error",
-    "-select_streams",
-    "v:0",
-    "-read_intervals",
-    "%+#1",
-    "-show_entries",
-    "frame=width,height,color_space,color_primaries,color_transfer,color_range",
-    "-of",
-    "json",
-    "--",
-    videoPath,
-  ]);
+  // A decoder can inherit missing H.264 tags from the MP4. Probe the first packet on its own.
+  const { stdout: packet } = runFfmpeg(
+    [
+      "-v",
+      "error",
+      "-i",
+      videoPath,
+      "-map",
+      "0:v:0",
+      "-frames:v",
+      "1",
+      "-c:v",
+      "copy",
+      "-bsf:v",
+      "h264_mp4toannexb",
+      "-f",
+      "h264",
+      "-",
+    ],
+    "Extract color chart frame",
+  );
+  const probe = execFileSync(
+    getFfprobeBinary(),
+    [
+      "-v",
+      "error",
+      "-f",
+      "h264",
+      "-show_entries",
+      "frame=width,height,color_space,color_primaries,color_transfer,color_range",
+      "-of",
+      "json",
+      "-",
+    ],
+    { input: packet, encoding: "utf8", windowsHide: true },
+  );
+  const { frames } = JSON.parse(probe) as { frames?: ChartFrame[] };
   const frame = frames?.[0];
   if (!frame || !(frame.width > 0 && frame.height > 0))
     throw new Error("Missing color chart frame");

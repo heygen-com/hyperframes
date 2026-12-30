@@ -94,7 +94,33 @@ describe("authored color patches", () => {
       original.copy(bytes, box + 8, colr + 8, colr + 15);
       writeFileSync(mismatch, bytes);
       await expect(checkColorPatches(mismatch, [["#000000"]])).rejects.toThrow("smpte170m");
-      await expect(checkColorPatches(encode("untagged.mp4", []), [["#000000"]])).rejects.toThrow(
+      const untagged = encode("untagged.mp4", [
+        "-vf",
+        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unknown:color_primaries=unknown:color_trc=unknown:colorspace=unknown",
+      ]);
+      await expect(checkColorPatches(untagged, [["#000000"]])).rejects.toThrow("ffprobe reported");
+
+      // A decoder can inherit the MP4 tags when the H.264 header has none.
+      const containerOnly = join(dir, "container-only.mp4");
+      execFileSync(getFfmpegBinary(), [
+        "-v",
+        "error",
+        "-i",
+        untagged,
+        "-c",
+        "copy",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-color_range",
+        "tv",
+        containerOnly,
+      ]);
+      expect(readFileSync(containerOnly).includes(original.subarray(colr, colr + 15))).toBe(true);
+      await expect(checkColorPatches(containerOnly, [["#000000"]])).rejects.toThrow(
         "ffprobe reported",
       );
     } finally {
