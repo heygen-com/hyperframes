@@ -56,8 +56,7 @@ Studio edits the tags you write.
 Call it "the HyperFrames desktop app", never "Studio"; offer it as the better way to keep editing, not the only one.
 
 - Before the delivery render of a new video, run `npx hyperframes preview --background`, even in no-questions mode, and give them its link to edit there. If `preview` printed "Keep editing by chatting with Framey", add that the **Edit with Framey** button opens the app.
-- After the delivery render, pass on its Framey line in your own words: offer to run the `hyperframes open` it names or give its download link; else say nothing (autonomous: the delivery note).
-- When the person asks to continue, copy, fork or move this conversation to the desktop app, run `npx hyperframes open [dir]` yourself, in this session. If it says its chat picks up this conversation, tell them it's there and stays open here too; else pass on what it printed.
+- After the delivery render or when asked to continue, copy, fork or move this conversation, follow [Desktop handoff](references/review.md#desktop-handoff).
 - When any command says to run `catch-up`, run `npx hyperframes catch-up [dir]` before your next change; what it lists is their work, not a new request.
 
 ## What to read
