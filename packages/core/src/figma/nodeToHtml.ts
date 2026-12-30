@@ -126,13 +126,25 @@ function hasImageFill(node: FigmaNodeDocument): boolean {
   );
 }
 
-function dropShadowCss(effect: Record<string, unknown>): string | null {
+// Figma ignores the spread on any other layer (`spread` in its REST API's BaseShadowEffect).
+function drawsShadowSpread(node: FigmaNodeDocument): boolean {
+  if (node.type === "RECTANGLE" || node.type === "ELLIPSE") return true;
+  return (
+    ["FRAME", "COMPONENT", "INSTANCE"].includes(node.type) &&
+    node.clipsContent === true &&
+    visibleFills(node).some((fill) => paintOpacity(fill) > 0)
+  );
+}
+
+function dropShadowCss(effect: Record<string, unknown>, withSpread: boolean): string | null {
   if (!isRecord(effect.offset)) return null;
   const color = figmaColorToCss(effect.color);
   const { x, y } = effect.offset;
   if (color === null || typeof x !== "number" || typeof y !== "number") return null;
   const radius = typeof effect.radius === "number" ? effect.radius : 0;
-  return `${round(x)}px ${round(y)}px ${round(radius)}px ${color}`;
+  const spread = withSpread && typeof effect.spread === "number" ? round(effect.spread) : 0;
+  const lengths = `${round(x)}px ${round(y)}px ${round(radius)}px`;
+  return spread === 0 ? `${lengths} ${color}` : `${lengths} ${spread}px ${color}`;
 }
 
 function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
@@ -142,7 +154,7 @@ function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
   for (const effect of effects) {
     if (!isRecord(effect) || effect.visible === false) continue;
     if (effect.type === "DROP_SHADOW") {
-      const shadow = dropShadowCss(effect);
+      const shadow = dropShadowCss(effect, drawsShadowSpread(node));
       if (shadow !== null) shadows.push(shadow);
     } else if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number") {
       styles.push(`filter: blur(${round(effect.radius)}px)`);
