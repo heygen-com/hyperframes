@@ -14,7 +14,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  statSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -33,6 +32,7 @@ import {
 } from "@hyperframes/parsers/asset-resolution";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { probeAudio } from "../audio/analysis/decode.js";
+import { readBundleFile } from "../server/readBundleFile.js";
 import { formatSizeOverLimit } from "../ui/format.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
 import {
@@ -666,11 +666,9 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
 export function scriptInputs(root: string, paths: readonly string[]): Set<string> {
   const files = new Map<string, StagedFile>();
   for (const path of paths) {
-    if (
-      /\.(html?|m?js|cjs|json)$/i.test(path) &&
-      statSync(path, { throwIfNoEntry: false })?.isFile()
-    )
-      files.set(path, readFileSync(path));
+    if (!/\.(html?|m?js|cjs|json)$/i.test(path)) continue;
+    const content = readBundleFile(path);
+    if (content) files.set(path, content);
   }
   const inputs = new Set<string>();
   rewriteStringLiterals(scriptCode(files), (url) => {
