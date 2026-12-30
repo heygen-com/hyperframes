@@ -8,12 +8,15 @@ import {
 import {
   getTimelineRowFromY,
   resolveTimelineDropPointer,
-  timelinePixelsToSeconds,
   type TimelineRowGeometry,
 } from "./timelineLayout";
 import { resolveInsertRow } from "./timelineCollision";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
-import { collectTimelineSnapTargets, snapTimelineTime, TIMELINE_SNAP_PX } from "./timelineSnapping";
+import {
+  collectTimelineSnapTargets,
+  snapTimelineTime,
+  timelineSnapSeconds,
+} from "./timelineSnapping";
 import type { TimelineDropCallbacks, TimelineDropPlacement } from "./timelineCallbacks";
 import {
   applyTimelineAutoScrollStep,
@@ -81,7 +84,7 @@ function alignDropStart(
   const unsnapped = { ...placement, start: roundToCenti(placement.start) };
   if (!usePlayerStore.getState().timelineSnapEnabled) return unsnapped;
   const targets = collectTimelineSnapTargets({ elements, playheadTime: null, beatTimes: [] });
-  const threshold = timelinePixelsToSeconds(TIMELINE_SNAP_PX, pixelsPerSecond);
+  const threshold = timelineSnapSeconds(pixelsPerSecond);
   const { target } = snapTimelineTime(placement.start, targets, threshold);
   return target ? { ...placement, start: target.time } : unsnapped;
 }
