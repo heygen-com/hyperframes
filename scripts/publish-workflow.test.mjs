@@ -1536,6 +1536,162 @@ const pin = readFileSync(
 const digestCheck = (steps) =>
   steps.findIndex((step) => step.name === "Check the tarball against its committed digest");
 
+test("only an identical FFmpeg build from a successful main release is reused", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const lookup = stepOf(job, "Find a verified FFmpeg build");
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-"));
+  try {
+    const output = join(temp, "outputs");
+    const name =
+      "hf-media-linux-aarch64-" +
+      ["image", "hf-media-linux-aarch64.sha256"]
+        .map((file) => git(process.cwd(), "rev-parse", "HEAD:packages/aws-lambda/" + file))
+        .join("-");
+    const artifact = { id: 17, name, expired: false, workflow_run: { id: 23 } };
+    const run = {
+      id: 23,
+      event: "push",
+      path: ".github/workflows/publish.yml",
+      head_branch: "main",
+      conclusion: "success",
+      head_repository: { full_name: "owner/repo" },
+    };
+    writeFileSync(
+      join(temp, "gh"),
+      `#!/bin/bash
+case "$2" in
+  "repos/owner/repo/actions/artifacts?name=$EXPECTED") echo "$LIST" ;;
+  repos/owner/repo/actions/runs/23) echo "$RUN" ;;
+  repos/owner/repo/actions/runs/24) echo "$RUN" | jq '.id=24' ;;
+  repos/owner/repo/actions/runs/25) echo "$RUN" | jq '.id=25 | .conclusion="failure"' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const find = (artifacts, producer = run) => {
+      writeFileSync(output, "");
+      const result = runStep(lookup, {
+        cwd: process.cwd(),
+        path: temp + ":" + process.env.PATH,
+        env: {
+          GITHUB_REPOSITORY: "owner/repo",
+          GITHUB_OUTPUT: output,
+          RUNNER_TEMP: temp,
+          GITHUB_RUN_ID: "24",
+          EXPECTED: name,
+          LIST: JSON.stringify({ artifacts }),
+          RUN: JSON.stringify(producer),
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return readFileSync(output, "utf8");
+    };
+    assert.equal(find([artifact]), "name=" + name + "\nartifact=17\nrun=23\n");
+    assert.equal(
+      find([{ ...artifact, id: 18, workflow_run: { id: 25 } }, artifact]),
+      find([artifact]),
+    );
+    for (const artifacts of [
+      [],
+      [{ ...artifact, expired: true }],
+      [{ ...artifact, name: name + "old" }],
+      [{ ...artifact, workflow_run: { id: 24 } }],
+    ]) {
+      assert.equal(find(artifacts), "name=" + name + "\n");
+    }
+    for (const change of [
+      { event: "pull_request" },
+      { head_branch: "next" },
+      { path: "other.yml" },
+      { conclusion: "failure" },
+      { head_repository: { full_name: "other/repo" } },
+    ]) {
+      assert.equal(find([artifact], { ...run, ...change }), "name=" + name + "\n");
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the restored FFmpeg archive is checked before extracting and testing it on ARM", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const restore = stepOf(job, "Restore FFmpeg by artifact ID");
+  const build = stepOf(job, "Build FFmpeg on a miss");
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+  assert.equal(restore.with["artifact-ids"], "${{ steps.media.outputs.artifact }}");
+  assert.equal(restore.with["run-id"], "${{ steps.media.outputs.run }}");
+  assert.equal(restore.if, "steps.media.outputs.artifact != ''");
+  assert.equal(check.if, restore.if);
+  assert.equal(build.if, "steps.media.outputs.artifact == ''");
+  assert.match(build.run, /--target artifact/);
+  assert.ok(job.steps.indexOf(restore) < digestCheck(job.steps));
+  assert.ok(job.steps.indexOf(build) < digestCheck(job.steps));
+  assert.ok(digestCheck(job.steps) < job.steps.indexOf(check));
+  assert.ok(job.steps.indexOf(check) < job.steps.indexOf(upload));
+  assert.equal(job.outputs.name, "${{ steps.media.outputs.name }}");
+  assert.equal(upload.with.name, job.outputs.name);
+  const image = config.jobs["lambda-video-image"];
+  assert.ok(
+    image.steps.some((s) => s.with?.name === "${{ needs.lambda-arm64-ffmpeg.outputs.name }}"),
+  );
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-pin-"));
+  try {
+    const out = join(temp, "out");
+    mkdirSync(out);
+    mkdirSync(join(temp, "packages/aws-lambda"), { recursive: true });
+    writeFileSync(join(temp, "packages/aws-lambda/hf-media-linux-aarch64.sha256"), pin);
+    writeFileSync(join(out, "hf-media-linux-aarch64.tar.gz"), "wrong bytes");
+    const bad = runStep(job.steps[digestCheck(job.steps)], { cwd: out });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stdout, /FAILED/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a failed ARM codec check fails the restore", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const image = parse(
+    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+  );
+  assert.equal(check.run, "bash packages/aws-lambda/image/recheck-ffmpeg.sh");
+  assert.ok(image.jobs.ffmpeg.steps.some((step) => step.run === check.run));
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-check-"));
+  try {
+    mkdirSync(join(temp, "out"));
+    mkdirSync(join(temp, "hf-media"));
+    writeFileSync(join(temp, "hf-media/marker"), "verified");
+    execFileSync("tar", ["-czf", "out/hf-media-linux-aarch64.tar.gz", "hf-media"], { cwd: temp });
+    const folder = "packages/aws-lambda/image";
+    mkdirSync(join(temp, folder), { recursive: true });
+    copyFileSync(join(folder, "recheck-ffmpeg.sh"), join(temp, folder, "recheck-ffmpeg.sh"));
+    writeFileSync(
+      join(temp, "docker"),
+      `#!/bin/bash
+set -eu
+[[ " $* " == *" --platform linux/arm64 "* && " $* " == *" --no-cache "* ]]
+[[ " $* " == *" --target check "* ]]
+for option in "$@"; do
+  if [[ "$option" == build=* ]]; then
+    test -f "\${option#build=}/opt/hf-media/marker"
+    exit 42
+  fi
+done
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const result = runStep(check, { cwd: temp, path: temp + ":" + process.env.PATH });
+    assert.equal(result.status, 42, result.stderr);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("the Lambda ffmpeg ships only when it matches its committed digest", () => {
   assert.match(pin, /^[0-9a-f]{64} {2}hf-media-linux-aarch64\.tar\.gz\n$/);
   const steps = config.jobs["lambda-arm64-ffmpeg"].steps;

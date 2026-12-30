@@ -60,6 +60,9 @@ jobs:
       - name: Check the tarball against its committed digest
         working-directory: out
         run: sha256sum hf-media-linux-aarch64.tar.gz && sha256sum --strict -c ../packages/aws-lambda/hf-media-linux-aarch64.sha256
+      - name: Exercise release verification on the freshly built archive
+        if: matrix.copy == 'a'
+        run: bash packages/aws-lambda/image/recheck-ffmpeg.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hf-media-${{ matrix.copy }}

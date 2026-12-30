@@ -196,10 +196,12 @@ jobs:
     name: Lambda arm64 ffmpeg
     needs: [release-source]
     runs-on: ubuntu-24.04-arm
-    # Compiles ffmpeg natively every release, 15-20 minutes: a cached copy is one any run on main could have saved.
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.media.outputs.name }}
     env:
       EXPECTED_RELEASE_SHA: ${{ needs.release-source.outputs.sha }}
     if: needs.release-source.outputs.sha != ''
@@ -207,16 +209,61 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
-      - run: >-
+          persist-credentials: false
+      - name: Find a verified FFmpeg build
+        id: media
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=$(git rev-parse HEAD:packages/aws-lambda/image)
+          pin=$(git rev-parse HEAD:packages/aws-lambda/hf-media-linux-aarch64.sha256)
+          name="hf-media-linux-aarch64-$image-$pin"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if ! gh api "$api/artifacts?name=$name" > "$RUNNER_TEMP/media.json"; then
+            echo "::warning::No FFmpeg artifact listing, building from source"
+            exit 0
+          fi
+          jq -r --arg name "$name" --argjson current "$GITHUB_RUN_ID" '
+            [.artifacts[] | select(.name == $name and .expired == false
+              and .workflow_run.id != $current)][:5][] | [.id, .workflow_run.id] | @tsv
+          ' "$RUNNER_TEMP/media.json" > "$RUNNER_TEMP/candidates.tsv"
+          while read -r -u 3 artifact run; do
+            [[ "$artifact" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]]
+            if gh api "$api/runs/$run" | jq -e --arg repo "$GITHUB_REPOSITORY" --argjson id "$run" '
+              .id == $id and .head_repository.full_name == $repo and .event == "push"
+              and .head_branch == "main" and .path == ".github/workflows/publish.yml"
+              and .conclusion == "success"' > /dev/null; then
+              echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done 3< "$RUNNER_TEMP/candidates.tsv"
+      - name: Restore FFmpeg by artifact ID
+        if: steps.media.outputs.artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.media.outputs.run }}
+          artifact-ids: ${{ steps.media.outputs.artifact }}
+          merge-multiple: true
+          path: out
+      - name: Build FFmpeg on a miss
+        if: steps.media.outputs.artifact == ''
+        run: >-
           docker buildx build --progress=plain --platform linux/arm64 --target artifact
           --output type=local,dest=out packages/aws-lambda/image
       # The reviewed digest of the build; a tarball from this run that differs fails here.
       - name: Check the tarball against its committed digest
         working-directory: out
         run: sha256sum hf-media-linux-aarch64.tar.gz && sha256sum --strict -c ../packages/aws-lambda/hf-media-linux-aarch64.sha256
+      - name: Recheck restored FFmpeg on ARM
+        if: steps.media.outputs.artifact != ''
+        run: bash packages/aws-lambda/image/recheck-ffmpeg.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hf-media-linux-aarch64
+          name: ${{ steps.media.outputs.name }}
           overwrite: true
           path: out/hf-media-linux-aarch64.tar.gz
           if-no-files-found: error
@@ -303,7 +350,7 @@ jobs:
           path: dist/lambda-handler-build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hf-media-linux-aarch64
+          name: ${{ needs.lambda-arm64-ffmpeg.outputs.name }}
           path: dist/hf-media
       - name: Build Lambda video image
         id: image
