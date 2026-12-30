@@ -22,6 +22,7 @@ import stat
 import sys
 import time
 import wave
+from functools import partial
 from pathlib import Path
 
 # Windows sizes stdio to the ANSI code page (cp1252). These scripts emit UTF-8 on
@@ -66,7 +67,7 @@ def write_wav(out_path: Path, audio: bytes) -> None:
     umask = os.umask(0o077)
     os.umask(umask)
     # A folder's default ACL can override the umask. Limit the mode at creation.
-    f = open(temp, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
+    f = open(temp, "xb", opener=partial(os.open, mode=0o600))
     try:
         with f:
             with wave.open(f, "wb") as wf:
