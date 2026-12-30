@@ -5,6 +5,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import { expect, it, type TestContext } from "vitest";
 import {
   type OwnedTestProcess,
@@ -78,12 +79,9 @@ async function warmProcess(
   dir: string,
   env: Record<string, string>,
   idleMs = 60_000,
+  args = ["check", dir, ...CHECK_ARGS],
 ) {
-  const warm = run(
-    onCleanup,
-    [join(here, "warmCheck.ts"), String(idleMs), dir, ...CHECK_ARGS],
-    env,
-  );
+  const warm = run(onCleanup, [join(here, "warmCheck.ts"), String(idleMs), ...args], env);
   const pid = warm.child.pid!;
   const warmAlive = () => warm.child.exitCode === null && warm.child.signalCode === null;
   let chrome: OwnedTestProcess[] = [];
@@ -115,12 +113,13 @@ async function warmProcess(
   return { ...warm, pid, chromeGone, serving };
 }
 
-function client(onCleanup: Cleanup, dir: string, env: Record<string, string>) {
-  return run(
-    onCleanup,
-    [join(here, "warmCheckClient.fixture.ts"), "check", dir, ...CHECK_ARGS],
-    env,
-  );
+function client(
+  onCleanup: Cleanup,
+  dir: string,
+  env: Record<string, string>,
+  args = ["check", dir, ...CHECK_ARGS],
+) {
+  return run(onCleanup, [join(here, "warmCheckClient.fixture.ts"), ...args], env);
 }
 
 function findings(json: string) {
@@ -337,3 +336,66 @@ it.concurrent("gives up on a silent impostor and runs cold, having sent only its
   await waitForTestCondition(() => seen.hungUp, 10_000);
   expect(seen.frames).toEqual([Frame.Hello]);
 }, 120_000);
+
+function paintedProject(onCleanup: Cleanup, colour: string): string {
+  const dir = temporary(onCleanup, "hf-warm-snapshot-");
+  writeFileSync(join(dir, "style.css"), `#fill{width:320px;height:180px;background:${colour}}`);
+  writeFileSync(
+    join(dir, "index.html"),
+    `<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body>
+<div data-composition-id="main" data-width="320" data-height="180" data-duration="1"><div id="fill"></div></div>
+<script>window.__timelines.main={duration:()=>1,seek:()=>{},pause:()=>{}};</script></body></html>`,
+  );
+  return dir;
+}
+
+async function snapshotColour(onCleanup: Cleanup, dir: string, env: Record<string, string>) {
+  const out = temporary(onCleanup, "hf-warm-snapshot-out-");
+  const args = ["snapshot", dir, "--no-browser-gpu", "--frames", "1", "--output", out];
+  const served = client(onCleanup, dir, env, args);
+  expect(await served.done, served.stderr()).toBe(0);
+  expect(served.stdout()).not.toContain("NOT SERVED");
+  const frame = readdirSync(out).find((name) => /^frame-.*\.png$/.test(name));
+  const { data } = await sharp(join(out, frame!)).raw().toBuffer({ resolveWithObject: true });
+  return [...data.subarray(0, 3)];
+}
+
+const SNAPSHOT_WARM_ARGS = (dir: string) => ["snapshot", dir, "--no-browser-gpu"];
+
+// fails without the fix: a warm snapshot showed project files as they were when its process started.
+it.concurrent("serves snapshots that show a project edit made after the warm process started", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = paintedProject(onTestFinished, "#ff0000");
+  const first = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
+  expect(await snapshotColour(onTestFinished, dir, env)).toEqual([255, 0, 0]);
+  await waitForTestCondition(() => !testProcessIsAlive(first.pid), 10_000);
+
+  await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
+  writeFileSync(join(dir, "style.css"), "#fill{width:320px;height:180px;background:#0000ff}");
+  expect(await snapshotColour(onTestFinished, dir, env)).toEqual([0, 0, 255]);
+}, 120_000);
+
+// fails without the fix: a warm snapshot kept using the Chrome build it started with after Chrome changed.
+it.skipIf(process.platform === "win32").concurrent(
+  "declines a snapshot once Chrome has changed, and exits for a fresh process",
+  async ({ onTestFinished }) => {
+    const { ensureBrowser } = await import("./browser/manager.js");
+    const real = (await ensureBrowser()).executablePath;
+    const browser = join(temporary(onTestFinished, "hf-browser-build-"), "browser-build");
+    writeFileSync(browser, `#!/bin/sh\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: browser };
+    const dir = paintedProject(onTestFinished, "#ff0000");
+    const warm = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
+    writeFileSync(browser, `#!/bin/sh\n# next build\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const declined = client(onTestFinished, dir, env, ["snapshot", dir, "--no-browser-gpu"]);
+    expect(await declined.done).toBe(0);
+    expect(declined.stdout()).toBe("NOT SERVED\n");
+    await waitForTestCondition(
+      async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+      10_000,
+    );
+  },
+  60_000,
+);

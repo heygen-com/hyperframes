@@ -1967,7 +1967,7 @@ jobs:
 
           # Wait for the server to be ready (up to 15 s)
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:3099/ >/dev/null 2>&1; then
+            if curl -sf http://localhost:3099/__hyperframes_config >/dev/null 2>&1; then
               break
             fi
             sleep 0.5

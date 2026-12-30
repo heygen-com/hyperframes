@@ -787,6 +787,7 @@ describe("__hfSwapScenes", () => {
       "data-hf-preview-raster",
     ],
     ["the upcoming mark", '<video src="clip.mp4"></video>', () => {}, "data-hf-upcoming"],
+    ["playsinline", '<video src="clip.mp4"></video>', () => {}, "playsinline"],
   ])("keeps a video on which the runtime wrote %s", async (_, video, arrange, stamp?: string) => {
     quietMedia();
     arrange();

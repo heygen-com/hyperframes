@@ -2,7 +2,7 @@ import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
-import { mediaElementTime } from "./mediaClock";
+import { seekMediaElement } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -411,7 +411,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
       el.addEventListener(
         "loadedmetadata",
         () => {
-          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+          if (el.currentTime < 0.05) seekMediaElement(el, currentTime);
         },
         { once: true },
       );

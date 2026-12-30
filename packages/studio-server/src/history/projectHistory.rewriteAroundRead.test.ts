@@ -24,7 +24,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { START } from "./historyLog";
 import { statOf } from "./trackedFiles";
 import type { ProjectHistory } from "./projectHistory";
-import { createHistoryHarness, statCacheOf, you } from "./__fixtures__/projectHistoryHarness";
+import {
+  createHistoryHarness,
+  statCacheOf,
+  untilDriveIsPast,
+  you,
+} from "./__fixtures__/projectHistoryHarness";
 
 const drive = vi.hoisted(() => ({
   stepMs: 0,
@@ -87,10 +92,13 @@ const random = (() => {
 })();
 const SIZE = 2 * 1024 ** 2;
 const OPTIONS = { undoScope: "everyone", watchesChanges: true } as const;
+// A drive named in HF_TEST_TMP_BASE may rightly refuse a proof; the system's own temp drive must earn one.
+const PROOF_EXPECTED = process.env.HF_TEST_TMP_BASE_CHOSEN !== "1";
 
 const named = (history: ProjectHistory, path: string) =>
   history.peek(history.list().at(-1)?.id ?? START)?.[path];
-const onDisk = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const onDisk = (path: string) => sha(readFileSync(path));
 
 function rewriteInPlace(path: string, text: string, putTimeBack: boolean): void {
   const fd = openSync(path, "r+");
@@ -166,6 +174,12 @@ describe.each([
     const next = await open(first.projectDir, first.historyRoot, OPTIONS);
     await next.checkpoint();
     expect(named(next, "take.mp4")).toBe(onDisk(video));
+
+    if (!PROOF_EXPECTED) return;
+    rewriteInPlace(video, "rewritten with no read under way", false);
+    await untilDriveIsPast(first.projectDir, "take.mp4");
+    await next.checkpoint();
+    expect(readOf(first.historyRoot, "take.mp4")).toBe(statOf(statSync(video)));
   });
 });
 
@@ -194,6 +208,36 @@ it.runIf(process.platform === "win32")(
   30_000,
 );
 
+it("an open whose read of a video is torn by a rewrite after its first chunk records nothing until it settles", async () => {
+  const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) });
+  const video = join(first.projectDir, "take.mp4");
+  await first.history.close();
+  const original = onDisk(video);
+  writeFileSync(video, Buffer.alloc(SIZE, 4));
+  const tail = Buffer.from("tail rewritten mid-read");
+  let tear = true;
+  const second = await open(first.projectDir, first.historyRoot, {
+    onHashProgress: (bytes: number) => {
+      if (!tear || bytes >= SIZE) return;
+      tear = false;
+      const fd = openSync(video, "r+");
+      try {
+        writeSync(fd, "head rewritten mid-read", 0);
+        writeSync(fd, tail, 0, tail.length, SIZE - tail.length);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  });
+  const torn = Buffer.alloc(SIZE, 4);
+  tail.copy(torn, SIZE - tail.length);
+  expect(tear).toBe(false);
+  expect(named(second, "take.mp4")).not.toBe(sha(torn));
+  expect(named(second, "take.mp4")).toBe(original);
+  await second.checkpoint();
+  expect(named(second, "take.mp4")).toBe(onDisk(video));
+});
+
 it("an undo does not take a small video's arrival back when it is rewritten while the undo reads it", async () => {
   const first = await project({ "index.html": "A" }, OPTIONS);
   const video = join(first.projectDir, "take.mp4");
@@ -219,7 +263,7 @@ it("an undo does not take a small video's arrival back when it is rewritten whil
 });
 
 describe.each([
-  ["as it dates them", "plain", !process.env.HF_TEST_TMP_BASE],
+  ["as it dates them", "plain", PROOF_EXPECTED],
   [
     "with a change time copied from the modification time, as macOS exFAT",
     "ctimeCopiesMtime",
@@ -244,6 +288,7 @@ describe.each([
       const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
       const video = join(first.projectDir, "take.mp4");
       writeFileSync(video, Buffer.alloc(SIZE, 4));
+      await untilDriveIsPast(first.projectDir, "take.mp4");
       await vi.waitFor(async () => {
         await first.history.checkpoint();
         expect(named(first.history, "take.mp4")).toBe(onDisk(video));
@@ -302,8 +347,8 @@ it("a rewrite right after the read, with the old modification time put back, is 
 
 describe.each([
   ["as it dates them", 0],
-  ["rounded to 10 ms steps", 10],
-  ["rounded to 2 s steps, as FAT and exFAT", 2000],
+  ["rounded to 10 ms steps, as exFAT", 10],
+  ["rounded to 2 s steps, as FAT", 2000],
 ])("file times %s", (_, stepMs) => {
   beforeEach(() => void (drive.stepMs = stepMs));
 

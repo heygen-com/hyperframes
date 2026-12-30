@@ -179,7 +179,7 @@ describe("two quick timeline saves on one file", () => {
       reloadPreview: () => {},
       projectId: "p1",
       targetPath: "index.html",
-      domId: "a",
+      clip: { domId: "a" },
       label: "Move clip",
       recordEdit: async () => {},
       writeProjectFile: project.writeProjectFile,

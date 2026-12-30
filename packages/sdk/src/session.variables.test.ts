@@ -6,7 +6,10 @@
  */
 
 import { describe, it, expect } from "vitest";
+import type { OverrideSet } from "./types.js";
+import { ORIGIN_APPLY_PATCHES } from "./types.js";
 import { openComposition } from "./session.js";
+import { pathToKey } from "./engine/patches.js";
 
 const DECLS = [
   { id: "title", type: "string", label: "Title", default: "Hello" },
@@ -169,5 +172,155 @@ describe("getVariableValue base defaults", () => {
     const comp = await openComposition(BASE_HTML);
     comp.declareVariable({ id: "brand-title", type: "string", label: "Title", default: "Hi" });
     expect(comp.getVariableValue("brand-title", { base: true })).toBe("Hi");
+  });
+});
+
+describe("variable text in the root style", () => {
+  const kicker = { id: "kicker", type: "string", label: "Kicker", default: "Golden Hour" } as const;
+  const text = "one; display: none";
+  const html = htmlWithVariables(JSON.stringify([kicker])).replace(
+    "width: 1280px; height: 720px",
+    "color: red; --kicker: Golden Hour",
+  );
+
+  it("saves the words, clears the previous CSS value and restores it on undo", async () => {
+    const comp = await openComposition(html);
+    comp.setVariableValue("kicker", text);
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("kicker")).toBe(text);
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+    comp.undo();
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({
+      color: "red",
+      "--kicker": "Golden Hour",
+    });
+    comp.redo();
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+  });
+
+  it.each([
+    "Don't stop",
+    "Part (one",
+    "end\\",
+    "a [",
+    "a {",
+    "a /*",
+    'url(a"b)c")',
+    'url(a\\)b"c)d")',
+    'url(\u00a0"b)c")',
+  ])("preserves styles after the variable through reopen and undo for %j", async (words) => {
+    const comp = await openComposition(
+      html.replace("--kicker: Golden Hour", "--kicker: Golden Hour; width: 640px"),
+    );
+    const before = comp.getElement("hf-stage")?.inlineStyles;
+    comp.setVariableValue("kicker", words);
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("kicker")).toBe(words);
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({
+      color: "red",
+      width: "640px",
+    });
+    comp.undo();
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+  });
+
+  it.each(['"Open Sans", sans-serif', "rgb(10, 20, 30)"])(
+    "keeps balanced CSS values like %s",
+    async (css) => {
+      const comp = await openComposition(html);
+      comp.setVariableValue("kicker", css);
+      expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(css);
+    },
+  );
+
+  it("keeps semicolons in declared and updated defaults out of the root style", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const before = comp.getElement("hf-stage")?.inlineStyles;
+    comp.declareVariable({ ...kicker, default: text });
+    expect(comp.getVariableValue("kicker")).toBe(text);
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+    comp.updateVariableDeclaration("kicker", kicker);
+    expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(kicker.default);
+    comp.updateVariableDeclaration("kicker", { ...kicker, default: text });
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+  });
+
+  it("preserves the next edit when trimming would expose a trailing backslash", async () => {
+    const comp = await openComposition(BASE_HTML);
+    comp.setVariableValue("title", "end\\ ");
+    comp.setVariableValue("accent", "#123456");
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("title")).toBe("end\\ ");
+    expect(reopened.getElement("hf-stage")?.inlineStyles["--accent"]).toBe("#123456");
+  });
+
+  it("preserves an explicit root style distinct from the variable", async () => {
+    const css = 'url("data:image/png;base64,AAAA")';
+    const comp = await openComposition(html, {
+      overrides: { "var.kicker": "Hi", "hf-stage.style.--kicker": css },
+    });
+    expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(css);
+  });
+
+  it("ignores an old variable copy when a host syncs its saved styles again", async () => {
+    const overrides = { "var.kicker": text, "hf-stage.style.--kicker": text };
+    const comp = await openComposition(html, { overrides });
+    comp.dispatch(
+      { type: "setStyle", target: "hf-stage", styles: { "--kicker": text, opacity: "0.5" } },
+      { origin: ORIGIN_APPLY_PATCHES },
+    );
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("kicker")).toBe(text);
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red", opacity: "0.5" });
+    expect(comp.getOverrides()["hf-stage.style.--kicker"]).toBeNull();
+  });
+
+  it.each([text, "a {", "a /*", 'url(a"b)c")'])(
+    "clears %j from a host patch log on edit",
+    async (text) => {
+      const saved: OverrideSet = { "var.kicker": text, "hf-stage.style.--kicker": text };
+      const comp = await openComposition(html, { overrides: saved });
+      comp.on("patch", ({ patches }) => {
+        for (const patch of patches) {
+          const key = pathToKey(patch.path);
+          if (key && patch.op === "remove") saved[key] = null;
+          else if (key && typeof patch.value === "string") saved[key] = patch.value;
+        }
+      });
+      comp.setVariableValue("kicker", "Don't stop");
+      expect(saved["hf-stage.style.--kicker"]).toBeNull();
+      const reopened = await openComposition(html, { overrides: saved });
+      expect(reopened.getVariableValue("kicker")).toBe("Don't stop");
+      expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+      reopened.dispatch(
+        {
+          type: "setStyle",
+          target: "hf-stage",
+          styles: { "--kicker": saved["hf-stage.style.--kicker"] as string | null },
+        },
+        { origin: ORIGIN_APPLY_PATCHES },
+      );
+      expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+    },
+  );
+
+  it("does not restore an old style copy after another text edit", async () => {
+    const comp = await openComposition(html, {
+      overrides: { "var.kicker": text, "hf-stage.style.--kicker": text },
+    });
+    comp.setVariableValue("kicker", "Don't stop");
+    const reopened = await openComposition(html, { overrides: comp.getOverrides() });
+    expect(reopened.getVariableValue("kicker")).toBe("Don't stop");
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+  });
+
+  it.each<OverrideSet>([
+    { "var.kicker": text },
+    { "var.kicker": text, "hf-stage.style.--kicker": text },
+    { "hf-stage.style.--kicker": text, "varDecl.kicker": { ...kicker, default: text } },
+  ])("reopens variable overrides without changing unrelated styles (%#)", async (overrides) => {
+    const comp = await openComposition(html, { overrides });
+    expect(comp.getVariableValue("kicker")).toBe(text);
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 });

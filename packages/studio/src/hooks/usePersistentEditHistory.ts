@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { HistoryListItem, HistoryResult } from "@hyperframes/studio-server";
+import type { HistoryListItem, HistoryResult, HistoryWho } from "@hyperframes/studio-server";
+import { writerDisplayName } from "../utils/writerName";
 import {
   studioFileContentVersion,
   studioFileRevision,
@@ -27,9 +28,10 @@ export interface UsePersistentEditHistoryOptions {
 
 interface ApplyResult {
   ok: boolean;
-  /** content-mismatch: `paths` changed after the step's entry. failed: `message` says why. */
+  /** content-mismatch: `paths` changed after the step's entry, by `writer` when one named writer did. */
   reason?: "empty" | "content-mismatch" | "failed" | "held-elsewhere";
   message?: string;
+  writer?: string | null;
   label?: string;
   paths?: string[];
   undoes?: string;
@@ -168,8 +170,13 @@ function refusedStep(
   return { ok: false, reason: "failed", message: posted.error };
 }
 
-async function cantUndo(paths: string[] | undefined): Promise<ApplyResult> {
-  return { ok: false, reason: "content-mismatch", paths: paths ?? [] };
+async function cantUndo(
+  paths: string[] | undefined,
+  writers: HistoryWho[] = [],
+): Promise<ApplyResult> {
+  const named = writers.filter((who) => who.kind !== "outside");
+  const writer = writers.length === 1 && named[0] ? writerDisplayName(named[0]) : null;
+  return { ok: false, reason: "content-mismatch", paths: paths ?? [], writer };
 }
 
 function unionPaths(...lists: Array<readonly string[] | undefined>): string[] {
@@ -438,10 +445,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
           return refusedStep(posted, direction);
         }
         const reply = posted.body as HistoryResult;
-        if (!reply.ok) {
-          const { files } = reply.conflict;
-          return { ok: false, reason: "content-mismatch", paths: files };
-        }
+        if (!reply.ok) return cantUndo(reply.conflict.files, reply.conflict.writers);
         if (!reply.entry) return { ok: false, reason: "empty" };
         own.stepped(reply.entry);
         const changed = reply.entry.files.map((file) => file.path);

@@ -1,3 +1,4 @@
+import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, lstatSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -27,7 +28,8 @@ import {
   removeRecord,
   writeRecord,
 } from "./projectRecords.js";
-import { findPreviewServerForProject, studioApiUrl } from "./studioSelectionClient.js";
+import { previewHistoryRoute } from "./historyPreviewRoute.js";
+import { findPreviewServerForProject } from "./studioSelectionClient.js";
 
 export type { UndoMode };
 
@@ -279,11 +281,8 @@ export async function endTurn(
 function previewOwner(route: (path: string) => string): Owner {
   const call = async (path: string, body?: object, signal?: AbortSignal) => {
     const init = {
-      ...(body && {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      }),
+      headers: { ...studioKeyHeaders(), ...(body && { "content-type": "application/json" }) },
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
       ...(signal && { signal }),
     };
     const response = await fetch(route(path), init);
@@ -399,16 +398,19 @@ async function connect(
   projectDir: string,
   ownerWaitMs?: number,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
-  const server = await historyDeps.findServer(projectDir);
-  if (server) {
-    const route = (path: string) => studioApiUrl(server, `history${path}`);
-    // 404, silent or gone since the scan: no preview keeps this history; the engine's lock guards the rest.
-    const answer = { signal: AbortSignal.timeout(historyDeps.previewAnswerMs) };
+  const route = await previewHistoryRoute(projectDir, historyDeps);
+  if (route) {
+    // 404, 401 (no key this CLI can send), silent or gone: no preview serves this history; the engine's lock guards the rest.
+    const answer = {
+      headers: studioKeyHeaders(),
+      signal: AbortSignal.timeout(historyDeps.previewAnswerMs),
+    };
     const status = await fetch(route(""), answer).then(
       (response) => response.status,
       () => 404,
     );
-    if (status !== 404) return { owner: previewOwner(route), turn: await readTurn(projectDir) };
+    if (status !== 404 && status !== 401)
+      return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, ownerWaitMs);
 }

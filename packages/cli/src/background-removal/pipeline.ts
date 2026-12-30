@@ -15,11 +15,13 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { renameSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { lstatSync, mkdirSync, rmdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
+import { sha256File } from "../whisper/modelFile.js";
+import { sameFile } from "../utils/sameFile.js";
 import { readFrames } from "./frameReader.js";
 import { createSession, type Session } from "./inference.js";
 import { type Device, type ModelId } from "./manager.js";
@@ -51,13 +53,8 @@ export interface RenderOptions {
   inputPath: string;
   outputPath: string;
   /**
-   * Optional second output: an inverse-alpha background plate (same source
-   * RGB, transparent where the subject was). Only valid for video inputs and
-   * .webm/.mov outputs — not allowed alongside a .png output. The plate's
-   * format is inferred from this path independently of the foreground's.
-   *
-   * NOTE: this is a hole-cut plate, not an inpainted clean plate. Composite
-   * something opaque (graphics, blur, scene) under it to fill the hole.
+   * Inverse-alpha plate with the subject region transparent.
+   * Use PNG for stills and WebM or MOV for video.
    */
   backgroundOutputPath?: string;
   device?: Device;
@@ -307,16 +304,16 @@ export function resolveRenderTargets(
 
   let bgFormat: OutputFormat | undefined;
   if (backgroundOutputPath) {
-    if (inputKind === "image") {
-      throw new Error(
-        "--background-output is not supported for image inputs. Use a video input (mp4/mov/webm) to produce both a cutout and a background plate.",
-      );
-    }
     bgFormat = inferOutputFormat(backgroundOutputPath);
-    if (bgFormat === "png") {
-      throw new Error(
-        "--background-output must be .webm or .mov; .png is only valid for single-image inputs.",
-      );
+    if (inputKind === "image" && bgFormat !== "png") {
+      throw new Error("--background-output must be .png for image inputs.");
+    }
+    if (inputKind === "video" && bgFormat === "png") {
+      throw new Error("--background-output must be .webm or .mov for video inputs.");
+    }
+    const plate = resolve(backgroundOutputPath);
+    if (resolve(inputPath) === plate || resolve(outputPath) === plate) {
+      throw new Error("--background-output must use a different path from the input and cutout.");
     }
   }
 
@@ -335,6 +332,8 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
     options.backgroundOutputPath,
   );
 
+  if (options.backgroundOutputPath)
+    validatePlatePaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
   const media = await probeMedia(options.inputPath);
 
   options.onProgress?.({
@@ -363,8 +362,17 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
       bgFormat,
       ffmpegPath,
     );
-    renameSync(output, options.outputPath);
-    if (background) renameSync(background, options.backgroundOutputPath!);
+    const { inputPath, outputPath, backgroundOutputPath } = options;
+    await withOutputLock(outputPath, async () => {
+      if (background && backgroundOutputPath) {
+        await withOutputLock(backgroundOutputPath, async () => {
+          validatePlatePaths(inputPath, outputPath, backgroundOutputPath);
+          await publishPair(output, outputPath, background, backgroundOutputPath);
+        });
+      } else {
+        renameSync(output, outputPath);
+      }
+    });
     const durationSeconds = (Date.now() - start) / 1000;
     const avgMsPerFrame = framesProcessed ? (durationSeconds * 1000) / framesProcessed : 0;
 
@@ -384,9 +392,87 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
   }
 }
 
+async function withOutputLock(path: string, publish: () => Promise<void>): Promise<void> {
+  const lock = path + ".hf-publish.lock";
+  try {
+    mkdirSync(lock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `Output busy: ${path}. Retry after publication or remove the stale lock at ${lock} if no render is running.`,
+      );
+    }
+    throw error;
+  }
+  try {
+    await publish();
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+function outputNamesAlias(cutout: string, plate: string): boolean {
+  const prefix = randomUUID();
+  const probe = tempBeside(cutout, prefix);
+  mkdirSync(probe);
+  try {
+    return !!lstatSync(tempBeside(plate, prefix), { throwIfNoEntry: false });
+  } finally {
+    rmdirSync(probe);
+  }
+}
+
+function validatePlatePaths(input: string, cutout: string, plate: string): void {
+  if (
+    sameFile(plate, input, false) ||
+    sameFile(plate, cutout, false) ||
+    outputNamesAlias(cutout, plate)
+  ) {
+    throw new Error("--background-output must use a different path from the input and cutout.");
+  }
+  for (const path of [cutout, plate]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry && !entry.isFile() && !entry.isSymbolicLink())
+      throw new Error(`Expected a file at ${path}`);
+  }
+}
+
+async function publishPair(
+  output: string,
+  cutout: string,
+  background: string,
+  plate: string,
+): Promise<void> {
+  const encoded = lstatSync(output, { bigint: true });
+  const digest = encoded.ino === 0n ? await sha256File(output) : undefined;
+  const previous = lstatSync(cutout, { throwIfNoEntry: false }) && tempBeside(cutout);
+  if (previous) renameSync(cutout, previous);
+  try {
+    renameSync(output, cutout);
+    // The filesystem can resolve case and Unicode aliases once the cutout exists.
+    if (lstatSync(plate, { throwIfNoEntry: false }) && sameFile(plate, cutout, false)) {
+      throw new Error("--background-output must use a different path from the cutout.");
+    }
+    renameSync(background, plate);
+  } catch (error) {
+    const current = lstatSync(cutout, { bigint: true, throwIfNoEntry: false });
+    const owned =
+      current?.isFile() &&
+      current.ino === encoded.ino &&
+      current.dev === encoded.dev &&
+      (digest === undefined ||
+        (current.size === encoded.size && (await sha256File(cutout)) === digest));
+    if (previous && (!current || owned)) renameSync(previous, cutout);
+    else if (previous) rmSync(previous, { force: true });
+    else if (owned) rmSync(cutout, { force: true });
+    throw error;
+  }
+  if (previous) rmSync(previous, { force: true });
+}
+
 /** ffmpeg follows a link planted at its output mid-job; a fresh unguessable name renamed over the output cannot. */
-function tempBeside(path: string): string {
-  return join(dirname(path), `.tmp-${randomUUID()}-${basename(path)}`);
+function tempBeside(path: string, id = randomUUID()): string {
+  return join(dirname(path), `.tmp-${id}-${basename(path)}`);
 }
 
 const RECENT_WINDOW = 30;

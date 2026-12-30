@@ -34,10 +34,10 @@ export function createPeakAccumulator(
   };
 }
 
-function framePeak(data: Buffer, offset: number, channels: number): number {
+function framePeak(data: DataView, offset: number, channels: number): number {
   let peak = 0;
   for (let ch = 0; ch < channels; ch++) {
-    peak = Math.max(peak, Math.abs(data.readFloatLE(offset + ch * 4)));
+    peak = Math.max(peak, Math.abs(data.getFloat32(offset + ch * 4, true)));
   }
   return peak;
 }
@@ -46,12 +46,19 @@ export function accumulatePeaks(acc: PeakAccumulator, chunk: Buffer): void {
   const data = acc.carry.length > 0 ? Buffer.concat([acc.carry, chunk]) : chunk;
   const frameBytes = 4 * acc.channels;
   const whole = data.length - (data.length % frameBytes);
-  for (let offset = 0; offset < whole; offset += frameBytes) {
-    const peak = framePeak(data, offset, acc.channels);
+  const view = new DataView(data.buffer, data.byteOffset, whole);
+  let offset = 0;
+  while (offset < whole) {
     const bin = Math.floor(acc.frame / acc.framesPerBin);
-    if (acc.bins.length <= bin) acc.bins.push(0);
-    if (peak > (acc.bins[bin] ?? 0)) acc.bins[bin] = peak;
-    acc.frame += 1;
+    const remaining = acc.framesPerBin - (acc.frame % acc.framesPerBin);
+    const end = Math.min(whole, offset + remaining * frameBytes);
+    let peak = acc.bins[bin] ?? 0;
+    acc.frame += (end - offset) / frameBytes;
+    for (; offset < end; offset += frameBytes) {
+      const value = framePeak(view, offset, acc.channels);
+      if (value > peak) peak = value;
+    }
+    acc.bins[bin] = peak;
   }
   acc.carry = Buffer.from(data.subarray(whole));
 }

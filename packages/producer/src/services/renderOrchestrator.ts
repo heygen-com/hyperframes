@@ -6492,7 +6492,7 @@ async function executeRenderPipeline(input: {
       observability.checkpoint("assemble", `skipped for ${outputFormat}`);
     }
 
-    await artifactTransaction.validate(
+    const missingFrame = await artifactTransaction.validate(
       buildArtifactExpectation({
         outputFormat,
         durationSeconds: job.duration,
@@ -6503,6 +6503,16 @@ async function executeRenderPipeline(input: {
       }),
       { signal: executionSignal },
     );
+    if (missingFrame) {
+      updateCaptureObservability({ missingFrame, missingFrameEncoder: videoEncoder?.codec });
+      log.warn("[Render] The video is one frame short of the plan.", {
+        plannedFrames: captureTotalFrames,
+        countedFrames: captureTotalFrames - 1,
+        missingFrame,
+        encoder: videoEncoder?.codec,
+        capturePath: captureObservability.capturePath,
+      });
+    }
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();
       assertNotAborted();

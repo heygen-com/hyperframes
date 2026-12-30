@@ -8,7 +8,7 @@ import type {
   DraggedClipState,
   ResizingClipState,
 } from "./timelineClipDragTypes";
-import type { TimelineGroupResizeSession } from "./timelineGroupEditing";
+import { trimmedAutomation, type TimelineGroupResizeSession } from "./timelineGroupEditing";
 import { commitTimelineGroupResize } from "./timelineGroupResizeCommit";
 import { releasedOutsideWindow } from "./timelinePointerRelease";
 import {
@@ -267,6 +267,7 @@ export function mountTimelineClipDragGestureLifecycle({
       start: resize.previewStart,
       duration: resize.previewDuration,
       playbackStart: resize.previewPlaybackStart,
+      automation: trimmedAutomation(resize.element, resize.previewStart),
     });
     Promise.resolve(
       onResizeElementRef.current?.(resize.element, {
@@ -282,6 +283,7 @@ export function mountTimelineClipDragGestureLifecycle({
             start: resize.element.start,
             duration: resize.element.duration,
             playbackStart: resize.element.playbackStart,
+            automation: resize.element.automation,
           },
         },
       ]);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { readFileSync, readdirSync, renameSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as historyLog from "./historyLog";
@@ -19,7 +19,20 @@ const hooks = vi.hoisted(() => ({
   setAside: null as null | ((path: string) => void),
   beforeRename: null as null | (() => void),
   afterWrite: null as null | ((path: string) => void),
+  failListing: false,
+  skipAsideHash: false,
 }));
+vi.mock("../helpers/projectSignature", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../helpers/projectSignature")>();
+  return {
+    ...original,
+    listProjectFilesAsync: (dir: string) => {
+      if (!hooks.failListing) return original.listProjectFilesAsync(dir);
+      hooks.failListing = false;
+      return Promise.reject(Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }));
+    },
+  };
+});
 vi.mock("./blobStore", async (importOriginal) => {
   const original = await importOriginal<typeof import("./blobStore")>();
   return {
@@ -28,6 +41,10 @@ vi.mock("./blobStore", async (importOriginal) => {
       const store = await original.openBlobStore(dir);
       return {
         ...store,
+        put: (...args: Parameters<typeof store.put>) =>
+          hooks.skipAsideHash && args[0].endsWith(".tmp")
+            ? Promise.resolve(null)
+            : store.put(...args),
         writeTo: async (hash: string, root: string, path: string, beforeReplace?: () => void) => {
           const placed = await store.writeTo(hash, root, path, beforeReplace);
           hooks.afterWrite?.(path);
@@ -57,20 +74,27 @@ vi.mock("./containedPath", async (importOriginal) => {
       hooks.atFile?.(args[1]);
       return original.folderWithin(...args);
     },
-    removeWithin: (folder: string, path: string, check: (aside: string) => Promise<void>) =>
-      original.removeWithin(folder, path, async (aside) => {
-        hooks.setAside?.(path);
-        await check(aside);
-      }),
+    removeWithin: (...[folder, path, check, displaced]: Parameters<typeof original.removeWithin>) =>
+      original.removeWithin(
+        folder,
+        path,
+        async (aside) => {
+          hooks.setAside?.(path);
+          await check(aside);
+        },
+        displaced,
+      ),
   };
 });
 
 const { project, reset } = createHistoryHarness();
 afterEach(async () => {
   hooks.atFile = null;
+  hooks.skipAsideHash = false;
   hooks.setAside = null;
   hooks.beforeRename = null;
   hooks.afterWrite = null;
+  hooks.failListing = false;
   await reset();
 });
 
@@ -111,8 +135,8 @@ function onThirdFile(act: (files: { written: string; unreached: string }) => voi
 }
 
 /** A project whose turn edited four pages and made a fifth, ready for one operation over all five. */
-async function ready(operation: "undo" | "redo" | "restore") {
-  const folder = await project(Object.fromEntries(EDITED.map((page) => [page, "1"])));
+async function ready(operation: "undo" | "redo" | "restore", options = {}) {
+  const folder = await project(Object.fromEntries(EDITED.map((page) => [page, "1"])), options);
   const { history, write } = folder;
   const turn = await change(history, agent, "Turn", () => {
     for (const page of PAGES) write(page, "2");
@@ -226,17 +250,9 @@ describe("another program at work on the very file an undo is writing", () => {
     expect(PAGES.map(read)).toEqual([THEIRS, "2", "2", "2", "2"]);
   });
 
-  it.each([
-    ["holds the recorded text", false],
-    ["was itself edited a moment before", true],
-  ])("keeps a file saved again while the one being deleted %s", async (_, editedFirst) => {
+  it("keeps a file saved again while the one being deleted holds the recorded text", async () => {
     const { projectDir, read, write, expectStopped } = await ready("undo");
     const names = readdirSync(projectDir);
-    hooks.atFile = (path) => {
-      if (path !== "made.html" || !editedFirst) return;
-      hooks.atFile = null;
-      write("made.html", "their first save");
-    };
     hooks.setAside = () => {
       hooks.setAside = null;
       write("made.html", THEIRS);
@@ -246,6 +262,100 @@ describe("another program at work on the very file an undo is writing", () => {
 
     expect(PAGES.map(read)).toEqual(["2", "2", "2", "2", THEIRS]);
     expect(readdirSync(projectDir)).toEqual(names);
+  });
+
+  it.each(["stored", "no hash"])(
+    "keeps both saves when a displaced file is saved again (%s)",
+    async (storage) => {
+      hooks.skipAsideHash = storage === "no hash";
+      const { projectDir, history, read, write, run } = await ready("undo");
+      const names = readdirSync(projectDir);
+      const before = history.list().length;
+      hooks.atFile = (path) => {
+        if (path !== "made.html") return;
+        hooks.atFile = null;
+        write("made.html", "their first save");
+      };
+      hooks.setAside = () => {
+        hooks.setAside = null;
+        write("made.html", THEIRS);
+      };
+
+      expect(await run()).toMatchObject({ ok: false, conflict: { files: ["made.html"] } });
+
+      if (storage === "no hash") {
+        expect(read("made.html")).toBe(THEIRS);
+        const retained = readdirSync(projectDir).filter((name) => !names.includes(name));
+        expect(retained.map((name) => readFileSync(join(projectDir, name), "utf8"))).toEqual([
+          "their first save",
+        ]);
+        return;
+      }
+
+      const added = history.list().slice(before);
+      const madeAfter = (entry: (typeof added)[number]) => [entry.who.kind, entry.files[0]?.after];
+      expect(added.map(madeAfter)).toEqual([
+        ["outside", hashes({ made: "their first save" }).made],
+        ["outside", hashes({ made: THEIRS }).made],
+      ]);
+      expect([read("made.html"), readdirSync(projectDir)]).toEqual([THEIRS, names]);
+      await history.restore(added[0]!.id, you);
+      expect(read("made.html")).toBe("their first save");
+    },
+  );
+
+  it("refuses, and puts nothing back, when the folder of a file it deletes moves away", async () => {
+    const { projectDir, history, read, write } = await project({ "a.html": "1" });
+    const turn = await change(history, agent, "Turn", () => {
+      write("a.html", "2");
+      write("scenes/made.html", "2");
+    });
+    hooks.atFile = (path) => {
+      if (path !== "scenes/made.html") return;
+      hooks.atFile = null;
+      hooks.beforeRename = () => renameSync(join(projectDir, "scenes"), join(projectDir, "moved"));
+    };
+
+    expect(await history.undo(turn.id, { who: you })).toMatchObject({
+      ok: false,
+      conflict: { files: ["scenes/made.html"] },
+    });
+
+    expect([read("a.html"), read("moved/made.html")]).toEqual(["2", "2"]);
+  });
+
+  it("leaves an open turn whole when a step it did not take is refused", async () => {
+    const { history, write, run } = await ready("undo");
+    const turn = await history.beginWindow(agent, "Their turn");
+    onThirdFile(({ unreached }) => write(unreached, THEIRS));
+    const before = history.list().length;
+
+    expect(await run()).toMatchObject({ ok: false });
+    expect(history.list().length).toBe(before);
+
+    const ended = await turn.close();
+    expect([ended?.who.name, ended?.files.length]).toEqual([agent.name, 1]);
+  });
+
+  it("keeps a step whose own sweep after it fails, and its next sweep reads every file", async () => {
+    const errors: unknown[] = [];
+    const onError = (error: unknown) => errors.push(error);
+    const watched = { watchesChanges: true, quietMs: 50, onError };
+    const { history, write, run } = await ready("undo", watched);
+    hooks.afterWrite = (path) => {
+      if (path === EDITED.at(-1)) hooks.failListing = true;
+    };
+
+    expect(await run()).toMatchObject({ ok: true });
+    expect(errors).toMatchObject([{ message: expect.stringContaining("EBUSY") }]);
+
+    write("unnamed.html", THEIRS);
+    history.noteChange("a.html");
+    await vi.waitFor(() =>
+      expect(history.list().flatMap((entry) => entry.files.map((file) => file.path))).toContain(
+        "unnamed.html",
+      ),
+    );
   });
 
   it("leaves a file deleted by another program just before the set-aside deleted", async () => {

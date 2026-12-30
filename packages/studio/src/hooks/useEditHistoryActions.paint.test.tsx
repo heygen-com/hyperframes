@@ -82,6 +82,7 @@ async function studio() {
       readProjectFile: readFile,
       writeProjectFile: async (p, content) => writeFileSync(join(dir, p), content),
       showToast: () => {},
+      replaceToast: () => {},
       syncHistoryPreviewAfterApply: persistence.syncHistoryPreviewAfterApply,
       showHistoryRestoreNow: persistence.showHistoryRestoreNow,
       waitForPendingDomEditSaves: persistence.settlePendingEdits,

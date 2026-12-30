@@ -9,12 +9,17 @@ export function outsideAssetsAllowedOrWarn(
   entryFile: string | undefined,
   includeOutsideFiles = false,
 ): boolean {
-  if (includeOutsideFiles && !isOwnProject(projectDir) && !addOwnProject(projectDir))
-    console.warn(
-      c.warn(
-        `  Could not add this project to your own projects for next time: ${terminalText(ownProjectsFile())} could not be read or written.`,
-      ),
-    );
+  if (includeOutsideFiles && !isOwnProject(projectDir)) {
+    const notAdded = !addOwnProject(projectDir)
+      ? `${terminalText(ownProjectsFile())} could not be read or written.`
+      : !isOwnProject(projectDir)
+        ? "its file system does not tell one folder from another (no inode number or creation time), so pass --include-outside-files each time."
+        : null;
+    if (notAdded !== null)
+      console.warn(
+        c.warn(`  Could not add this project to your own projects for next time: ${notAdded}`),
+      );
+  }
   return outsideAssetsAllowed(
     projectDir,
     entryFile,

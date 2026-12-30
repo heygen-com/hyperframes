@@ -14,7 +14,7 @@ import {
 import { Refused } from "./refused.js";
 import { placements } from "./placements.js";
 import { type Clip, wordsOf } from "./clip.js";
-import { captionPage } from "./captions.js";
+import { captionTemplate } from "./captions.js";
 import { cutOutQueue } from "./cutouts.js";
 import { inPlace, livePage } from "./fit.js";
 import { answerIn } from "./steps.js";
@@ -378,10 +378,10 @@ describe("livePage", () => {
   });
 });
 
-describe("captionPage", () => {
+describe("captionTemplate", () => {
   it("takes the template's bare styles and its last bare script, whatever case its tags are in", () => {
     const template = `<STYLE>.w{}</STYLE><style media="x">.no{}</style><script>first()</script><script src="a.js"></script><SCRIPT>const p = window.__EFFECT_PARAMS || {};</SCRIPT >`;
-    const out = captionPage(
+    const out = captionTemplate(
       template,
       "auto-c",
       { words: [] },

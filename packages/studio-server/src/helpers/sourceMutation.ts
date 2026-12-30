@@ -129,7 +129,7 @@ function querySelectorAllWithTemplates(root: Document | Element, selector: strin
 // backslashes first, then double-quotes. Keeps a malformed/hostile value from
 // breaking out of the `[data-hf-id="…"]` selector once callers beyond the
 // internal mint contract (R2+ user flows) pass values here.
-function escapeCssAttrValue(value: string): string {
+export function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 

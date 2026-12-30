@@ -1,15 +1,13 @@
 import {
-  parse,
   type AnyNode,
   type ArrayExpression,
   type CallExpression,
   type Identifier,
   type MemberExpression,
-  type Program,
   type Super,
 } from "acorn";
 import { simple } from "acorn-walk";
-import { blankInlinedLibraries } from "../utils";
+import { blankInlinedLibraries, parseScript } from "../utils";
 
 export type ArrayTweenVars = {
   callStart: number;
@@ -85,21 +83,6 @@ function isTimelineExpression(node: ScriptNode, timelineNames: ReadonlySet<strin
   return (
     TIMELINE_CHAIN_METHODS.has(method) && isTimelineExpression(node.callee.object, timelineNames)
   );
-}
-
-function parseScript(source: string): Program | null {
-  for (const sourceType of ["script", "module"] as const) {
-    try {
-      return parse(source, {
-        ecmaVersion: "latest",
-        sourceType,
-        allowReturnOutsideFunction: sourceType === "script",
-      });
-    } catch {
-      // Module scripts may use top-level import/await.
-    }
-  }
-  return null;
 }
 
 type Bindings = {

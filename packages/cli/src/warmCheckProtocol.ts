@@ -6,22 +6,27 @@ import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
 import { hyperframesOwnerArgs, withoutHyperframesOwner } from "@hyperframes/core/browser-marker";
+import { VERSION } from "./version.js";
 
 const WARM_IDLE_MS = 5 * 60_000;
 export const HANDSHAKE_TIMEOUT_MS = 2_000;
+export const WARM_COMMANDS: readonly string[] = ["check", "snapshot"];
 
 export const warmServerArgs = (
-  checkArgs: readonly string[],
+  command: string,
+  commandArgs: readonly string[],
   source: NodeJS.ProcessEnv,
-): string[] => [String(WARM_IDLE_MS), ...hyperframesOwnerArgs(source), ...checkArgs];
+): string[] => [String(WARM_IDLE_MS), command, ...hyperframesOwnerArgs(source), ...commandArgs];
 
 export function parseWarmServerArgs(argv: readonly string[]): {
   idleMs: number;
-  checkArgs: string[];
+  command: string;
+  commandArgs: string[];
 } {
-  const [idleMs = "0", ...checkArgs] = withoutHyperframesOwner(argv);
-  return { idleMs: Number(idleMs), checkArgs };
+  const [idleMs = "0", command = "", ...commandArgs] = withoutHyperframesOwner(argv);
+  return { idleMs: Number(idleMs), command, commandArgs };
 }
+
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
 export const Frame = {
@@ -102,21 +107,27 @@ export function envDigest(token: string, env: Record<string, string | undefined>
   return keyed(token, "env", ...entries);
 }
 
-export function warmCheckEndpoint(env = process.env): WarmEndpoint | undefined {
+export function warmCheckEndpoint(
+  env = process.env,
+  command = "check",
+  version = VERSION,
+): WarmEndpoint | undefined {
   const dir = warmCheckDirectory(env);
   const token = dir && readToken(dir);
   if (!dir || !token) return undefined;
   const self = statSync(fileURLToPath(import.meta.url));
   const build = createHash("sha256")
     .update(
-      [import.meta.url, self.size, self.mtimeMs, process.execPath, process.version].join("\0"),
+      [import.meta.url, self.size, self.mtimeMs, process.execPath, process.version, version].join(
+        "\0",
+      ),
     )
     .digest("hex")
     .slice(0, 12);
   const address =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\hyperframes-warm-${keyed(token, "pipe", build).slice(0, 32)}`
-      : join(dir, `${build}.sock`);
+      ? `\\\\.\\pipe\\hyperframes-warm-${keyed(token, "pipe", build, command).slice(0, 32)}`
+      : join(dir, `${build}-${command}.sock`);
   return { address, token };
 }
 

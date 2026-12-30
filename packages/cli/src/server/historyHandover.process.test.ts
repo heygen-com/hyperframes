@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,8 +13,13 @@ import { request, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { historyReleaseProof } from "@hyperframes/core/preview-proof";
-import { openProjectHistory, recordedHistoryDir } from "@hyperframes/studio-server/history";
+import { historyReleaseProof, studioKeyHeaders } from "@hyperframes/core/preview-proof";
+import {
+  HISTORY_START,
+  openProjectHistory,
+  recordedHistoryDir,
+  type ProjectHistory,
+} from "@hyperframes/studio-server/history";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { waitForTestCondition } from "../utils/processTestUtils.js";
 
@@ -125,6 +131,7 @@ async function startPreview(cli = CLI) {
   const api = (method: string, path: string, body?: object | string, headers = {}) =>
     send(port, method, `/api/projects/film/${path}`, body, {
       ...(typeof body === "object" && { "content-type": "application/json" }),
+      ...studioKeyHeaders(),
       ...headers,
     });
   const ask = (body: object) =>
@@ -161,11 +168,15 @@ async function startPreview(cli = CLI) {
     },
     openTab: () =>
       new Promise<void>((opened, fail) => {
-        const tab = request({ host: "127.0.0.1", port, path: "/api/events" }, (response) => {
-          response.on("error", () => {});
-          response.resume();
-          opened();
-        });
+        const headers = studioKeyHeaders();
+        const tab = request(
+          { host: "127.0.0.1", port, path: "/api/events", headers },
+          (response) => {
+            response.on("error", () => {});
+            response.resume();
+            opened();
+          },
+        );
         tab.on("error", fail).end();
         cleanup.push(() => tab.destroy());
       }),
@@ -189,6 +200,17 @@ async function logRecords(): Promise<Array<{ type: string; entry?: { id: string 
     .split("\n")
     .filter(Boolean);
   return lines.map((line) => JSON.parse(line));
+}
+
+function expectLogMatchesDisk(history: ProjectHistory): void {
+  const onDisk = Object.fromEntries(
+    readdirSync(projectDir)
+      .filter((path) => /\.(txt|html)$/.test(path))
+      .map((path) => [path, createHash("sha256").update(read(path)).digest("hex")]),
+  );
+  const files = history.peek(history.list().at(-1)?.id ?? HISTORY_START);
+  expect(files).toMatchObject(onDisk);
+  expect(Object.keys(files ?? {}).filter((path) => !(path in onDisk))).toEqual([]);
 }
 
 describe.skipIf(!CLI)("a project's history handed to another app and back", () => {
@@ -244,6 +266,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
         record.type === "entry" && record.entry ? [record.entry.id] : [],
       );
       expect(new Set(ids).size).toBe(ids.length);
+      expectLogMatchesDisk(history);
     },
     LIMIT_MS,
   );
@@ -338,7 +361,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
         port: preview.port,
         method: "PUT",
         path: "/api/projects/film/files/late.txt",
-        headers: { "if-none-match": "*", "content-length": "4" },
+        headers: { ...studioKeyHeaders(), "if-none-match": "*", "content-length": "4" },
       });
       unfinished.on("error", () => {});
       await new Promise((sent) => unfinished.write("la", sent));
@@ -352,6 +375,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
       cleanup.push(() => other.close());
       expect(other.list().map((entry) => entry.label)).toEqual(["Edit"]);
       await logRecords();
+      expectLogMatchesDisk(other);
     },
     LIMIT_MS,
   );
@@ -382,7 +406,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
   );
 
   it.skipIf(!OLD_CLI)(
-    "an older CLI names the app that holds the history a preview gave up",
+    "an older CLI, which sends no Studio key, is refused by the preview and changes nothing",
     async () => {
       const preview = await startPreview();
       await preview.edit("B", "Edit");
@@ -393,7 +417,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
       const code = await new Promise((done) => undo.child.once("close", done));
       expect([code === 0, undo.output()]).toEqual([
         false,
-        expect.stringContaining(String(process.pid)),
+        expect.stringContaining("answers only the link hyperframes preview printed"),
       ]);
       expect(read()).toBe("B");
     },

@@ -56,7 +56,7 @@ import {
   MEDIA_VISUAL_STYLE_PROPERTIES,
 } from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
-import { isWebKit, mediaElementTime } from "./mediaClock";
+import { isWebKit, mediaElementTime, playInPage } from "./mediaClock";
 import { swallow } from "./diagnostics";
 import { createRecordFilter } from "./mutationRecords";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
@@ -4601,7 +4601,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     // Borrowed before play(): the runtime stops anything running under a paused
     // clock, and the capture-phase `play` listener makes that immediate.
     pausedMediaLease?.lease(element);
-    void element.play().catch(() => undefined);
+    void playInPage(element).catch(() => undefined);
     return () => {
       pausedMediaLease?.release(element);
       element.pause();
