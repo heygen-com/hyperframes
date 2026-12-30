@@ -354,6 +354,28 @@ describe("buildDoctorReport", () => {
 });
 
 describe("checkFramesCache", () => {
+  it("reports the Windows cache without creating a work folder", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-doctor-profile-"));
+    const local = join(home, "Local");
+    const temp = join(local, "Temp");
+    mkdirSync(temp, { recursive: true });
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      for (const key of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(key, temp);
+      vi.stubEnv("LOCALAPPDATA", local);
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(home, ".cache", "hyperframes"));
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      const result = checkFramesCache({}, () => 50_000);
+      expect(result.detail).toContain(join(home, ".cache", "hyperframes", "work"));
+      expect(existsSync(join(home, ".cache"))).toBe(false);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("reports disabled state with the raw env value when the user opts out", () => {
     const result = checkFramesCache(
       { HYPERFRAMES_EXTRACT_CACHE_DIR: "off" },

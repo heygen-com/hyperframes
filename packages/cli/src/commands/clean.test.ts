@@ -148,30 +148,35 @@ describe("cleanLeftovers", () => {
     }
   });
 
-  it("cleans abandoned work and cached frames from both Windows folders only with --global", async () => {
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      const legacy = join(scratch, "Local", "hyperframes", "work");
-      const profile = join(scratch, ".cache", "hyperframes", "work");
-      const oldWork = plant(profile, "hf-render-Zy13AB", undefined, true);
-      const abandoned = plant(legacy, "hf-render-Qw12Er", undefined, true);
-      const cache = join(legacy, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
-      const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
-      const oldFrames = plant(
-        join(profile, basename(cache)),
-        "hfcache-old.partial-2",
-        undefined,
-        true,
-      );
-      const leftovers = [abandoned, partial, oldWork, oldFrames];
-      await run();
-      expect(leftovers.every((path) => existsSync(path))).toBe(true);
-      await run({ global: true });
-      expect(leftovers.filter((path) => existsSync(path))).toEqual([]);
-    } finally {
-      platform.mockRestore();
-    }
-  });
+  it.each(["default", "custom"])(
+    "cleans legacy and %s Windows work and frames only with --global",
+    async (location) => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      try {
+        const legacy = join(scratch, "Local", "hyperframes", "work");
+        const custom = location === "custom" ? join(scratch, "custom") : undefined;
+        vi.stubEnv("HYPERFRAMES_CACHE_DIR", custom);
+        const profile = join(custom ?? join(scratch, ".cache", "hyperframes"), "work");
+        const oldWork = plant(profile, "hf-render-Zy13AB", undefined, true);
+        const abandoned = plant(legacy, "hf-render-Qw12Er", undefined, true);
+        const cache = join(legacy, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
+        const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
+        const oldFrames = plant(
+          join(profile, basename(cache)),
+          "hfcache-old.partial-2",
+          undefined,
+          true,
+        );
+        const leftovers = [abandoned, partial, oldWork, oldFrames];
+        await run();
+        expect(leftovers.every((path) => existsSync(path))).toBe(true);
+        await run({ global: true });
+        expect(leftovers.filter((path) => existsSync(path))).toEqual([]);
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
 
   it("clears the default Windows frame cache with an override, never through a link", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");

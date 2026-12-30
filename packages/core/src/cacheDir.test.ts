@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -22,10 +23,12 @@ import {
   foreignWritableTree,
   hyperframesCacheDir,
   namedCacheDir,
+  renderCleanupRoots,
   renderWorkRoot,
   sealCacheInstall,
   trustedCacheRoot,
 } from "./cacheDir.js";
+import { RENDER_TEMP_DIR } from "./projectFolders.js";
 
 const ownedByAnotherAccount = new Set<string>();
 const onAnotherDrive = new Set<string>();
@@ -42,7 +45,7 @@ vi.mock("node:fs", async (importOriginal) => {
     const stat = fs.statSync(path, options as never);
     return stat && onAnotherDrive.has(path) ? Object.assign(stat, { dev: -1n }) : stat;
   }) as typeof fs.statSync;
-  return { ...fs, lstatSync, statSync };
+  return { ...fs, lstatSync, statSync, rmdirSync: vi.fn(fs.rmdirSync) };
 });
 
 afterEach(() => {
@@ -372,6 +375,7 @@ describe("renderWorkRoot", () => {
   let work: string;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", undefined);
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     local = join(home, "AppData", "Local");
@@ -400,6 +404,27 @@ describe("renderWorkRoot", () => {
     expect(readdirSync(local)).not.toContain("hyperframes");
   });
 
+  it("follows a changed cache location for both renders and cleanup", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("LOCALAPPDATA", local);
+    const chosen = join(home, "custom");
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", chosen);
+    expect(renderWorkRoot("win32", temp, local)).toBe(join(chosen, "work"));
+    expect(renderCleanupRoots(temp)).toEqual([temp, join(chosen, "work")]);
+    expect(readdirSync(home)).not.toContain(".cache");
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(local, "redirected"));
+    expect(renderWorkRoot("win32", temp, local)).toBe(temp);
+    expect(renderCleanupRoots(temp)).toEqual([temp]);
+  });
+
+  it("keeps using a writable work folder if the write probe is busy", () => {
+    vi.mocked(rmdirSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    expect(renderWorkRoot("win32", temp, local)).toBe(work);
+    expect(readdirSync(work)).toEqual([expect.stringMatching(RENDER_TEMP_DIR)]);
+  });
+
   it("does not route the Windows cache back through a junction into AppData", () => {
     symlinkSync(local, join(home, ".cache"), "junction");
     expect(renderWorkRoot("win32", temp, local)).toBe(temp);
@@ -415,8 +440,15 @@ describe("renderWorkRoot", () => {
   });
 
   it("stays in the temp folder when its own folder is on another drive", () => {
+    mkdirSync(work, { recursive: true });
     onAnotherDrive.add(work);
+    expect(renderWorkRoot("win32", temp, local)).toBe(temp);
+  });
+
+  it("does not make a work folder on another drive", () => {
+    onAnotherDrive.add(home);
     expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+    expect(readdirSync(home)).not.toContain(".cache");
   });
 
   it("stays in the temp folder when its own cannot be made", () => {

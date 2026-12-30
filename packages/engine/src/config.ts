@@ -6,7 +6,7 @@
  * fallbacks for backward compatibility during migration.
  */
 
-import { renderWorkRoot } from "@hyperframes/core/cache-dir";
+import { previewRenderWorkRoot, renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 import {
@@ -971,10 +971,12 @@ export function defaultExtractCacheDir(root: string = renderWorkRoot()): string 
  */
 export function resolveExtractCacheDir(
   env: Record<string, string | undefined> = process.env,
+  options?: { readOnly?: boolean },
 ): ExtractCacheDirResolution {
   const raw = env["HYPERFRAMES_EXTRACT_CACHE_DIR"];
   if (raw === undefined) {
-    return { dir: defaultExtractCacheDir(), disabled: false, source: "default" };
+    const root = options?.readOnly ? previewRenderWorkRoot() : renderWorkRoot();
+    return { dir: defaultExtractCacheDir(root), disabled: false, source: "default" };
   }
   const normalized = raw.trim().toLowerCase();
   if (EXTRACT_CACHE_DIR_DISABLED_ALIASES.includes(normalized)) {
