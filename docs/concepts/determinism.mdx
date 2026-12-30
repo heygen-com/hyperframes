@@ -47,7 +47,8 @@ So the rules are short:
   <Step title="Capture">
     Headless Chrome captures the pixels atomically via
     `HeadlessExperimental.beginFrame` where BeginFrame is active, or via
-    whole-tile screenshot capture (`--disable-partial-raster`) otherwise.
+    screenshot capture otherwise. Both redraw whole tiles
+    (`--disable-partial-raster`).
   </Step>
   <Step title="Encode">
     FFmpeg turns the captured frames into the MP4 and mixes in the audio from
@@ -62,8 +63,7 @@ write your own, it must follow the
 order, nothing resolves after the frame is committed, and the lifecycle stays
 `init` → `seekFrame` (many times) → `destroy`.
 
-With screenshot capture, Chrome redraws each changed raster tile whole, so a frame's
-pixels don't depend on what the page drew before it. The worker count, chunk boundaries
+Chrome redraws each changed raster tile whole, so a frame's pixels don't depend on what the page drew before it. The worker count, chunk boundaries
 and seek order don't change them. [Motion blur](/guides/motion-blur#cost-and-limits) is
 the exception.
 
@@ -84,7 +84,8 @@ HyperFrames enforces determinism across three runtime layers and an authoring-ti
    frame a worker reaches first.
 2. **Deterministic Chromium launch and raster pinning.** Every render launch pins text
    and color rendering with `--font-render-hinting=none`, `--disable-lcd-text`,
-   `--force-color-profile=srgb`, and `--force-device-scale-factor=1`
+   `--force-color-profile=srgb` and `--force-device-scale-factor=1`, and redraws each
+   changed raster tile whole with `--disable-partial-raster`
    (`packages/engine/src/services/browserManager.ts`). Capture-mode flags then branch by
    platform and fallback:
    - **BeginFrame capture** (when running `chrome-headless-shell` without forced
@@ -97,8 +98,7 @@ HyperFrames enforces determinism across three runtime layers and an authoring-ti
      `--disable-checker-imaging`, and `--disable-image-animation-resync`.
    - **Screenshot capture** (macOS, default Windows, launches without
      `chrome-headless-shell`, forced screenshot mode, or a BeginFrame launch/probe
-     fallback) omits the BeginFrame flags and adds `--disable-partial-raster` so Chrome
-     redraws each changed raster tile whole rather than over previous tile pixels.
+     fallback) omits the BeginFrame flags.
 3. **Pre-extracted video frames.** Rather than seeking `<video>.currentTime` live in the
    browser during capture, FFmpeg pre-extracts exact frames into the extraction cache and
    swaps each `<video>` element for an `<img>` frame at capture time
@@ -122,15 +122,16 @@ shrink the ordered writer's reorder window. Frame independence comes from absolu
 per-frame seeks, the virtual clock, and whole-tile raster (subject to the motion-blur and
 lazy first-render tween exceptions noted above).
 
-Screenshot capture's draw-history independence is verified pixel-for-pixel in
+Draw-history independence is verified pixel-for-pixel in
 `packages/engine/src/services/frameIndependence.browser.test.ts`: launching headless
 Chrome with `captureMode: "screenshot"` (SwiftShader everywhere, plus Metal hardware mode
-on macOS) on a fixed rotated-card and opacity scene driven via `page.evaluate`, both a
-forward pass and a reverse pass assert that every captured frame is byte-identical to the
+on macOS) and with `captureMode: "beginframe"` (SwiftShader on Linux) on a fixed
+rotated-card and opacity scene driven via `page.evaluate`, both a forward pass and a
+reverse pass assert that every captured frame is byte-identical to the
 same frame drawn on a fresh page with no prior history
-(`framesDifferingFromFresh(...) === []`). That test specifically covers screenshot
-capture's whole-tile raster guarantee rather than BeginFrame, the virtual clock, worker
-orchestration, frame adapters, or encoding.
+(`framesDifferingFromFresh(...) === []`). That test specifically covers the
+whole-tile raster guarantee rather than the virtual clock, worker orchestration, frame
+adapters, or encoding.
 
 ## Rule out your machine as a variable
 

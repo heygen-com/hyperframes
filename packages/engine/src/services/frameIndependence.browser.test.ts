@@ -173,17 +173,20 @@ describe.skipIf(!hasBrowser).each(gpuModes)(
   },
 );
 
+const beginFrameShell =
+  process.env.HF_BEGINFRAME_SHELL ??
+  (chromePath && basename(chromePath).startsWith("chrome-headless-shell") ? chromePath : undefined);
 const canBeginFrame =
-  hasBrowser &&
   process.platform === "linux" &&
-  basename(chromePath).startsWith("chrome-headless-shell");
+  beginFrameShell !== undefined &&
+  spawnSync(beginFrameShell, ["--version"]).status === 0;
 
 describe.skipIf(!canBeginFrame)("frame independence on BeginFrame capture", () => {
   let browser: Browser | undefined;
 
   beforeAll(async () => {
     browser = await puppeteer.launch({
-      executablePath: chromePath,
+      executablePath: beginFrameShell,
       headless: true,
       args: buildChromeArgs({ width: WIDTH, height: HEIGHT, captureMode: "beginframe" }),
     });
