@@ -57,3 +57,8 @@ The next turn reads this note before changing anything.
 If you stop at the Studio preview, skip this step. Once you render, run `npx hyperframes audio <video> --json` on the output file. If expected sound is missing, mistimed or at the wrong level, fix it using section 3, rerun `check`, render again and measure the new file before delivery.
 
 Update `REVIEW.md` with whether the file has sound, when it hits and how loud it is. Say that you measured the audio without hearing it.
+
+## Desktop handoff
+
+- After the delivery render, pass on its Framey line in your own words: offer to run the `hyperframes open` it names or give its download link; else say nothing (autonomous: the delivery note).
+- When the person asks to continue, copy, fork or move this conversation to the desktop app, run `npx hyperframes open [dir]` yourself, in this session. If it says its chat picks up this conversation, tell them it's there and stays open here too; else pass on what it printed.
