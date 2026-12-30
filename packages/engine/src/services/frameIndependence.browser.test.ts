@@ -174,7 +174,7 @@ describe.skipIf(!hasBrowser).each(gpuModes)(
 );
 
 const beginFrameShell =
-  process.env.HF_BEGINFRAME_SHELL ??
+  process.env.HF_BEGINFRAME_SHELL ||
   (chromePath && basename(chromePath).startsWith("chrome-headless-shell") ? chromePath : undefined);
 const canBeginFrame =
   process.platform === "linux" &&
