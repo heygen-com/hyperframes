@@ -126,7 +126,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
   const neverDecodes = `<script>HTMLImageElement.prototype.decode = () => new Promise(() => {})</script>`;
   const noFonts = `<script>Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } })</script>`;
 
-  describe.concurrent("independent page waits", () => {
+  describe("page waits", () => {
     // A spy per test would collect other pages' warnings and restore the console mid-wait.
     const warnings = new AsyncLocalStorage<string[]>();
     beforeAll(() => {
@@ -149,7 +149,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       }
     }
 
-    it.each([
+    it.concurrent.each([
       [
         "the font that never arrives",
         film(slowFont("Never Font", "/never.woff2"), image),
@@ -174,42 +174,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       60_000,
     );
 
-    // fails without the fix: the names were only in the text, which a host may have to log.
-    it.each([
-      [
-        "a font",
-        film(slowFont("Never Font", "/never.woff2"), image),
-        "The font the page waits for didn't load, so the export stopped.",
-        ["never.woff2"],
-      ],
-      [
-        "a picture",
-        film(neverDecodes, `<img src="/art/picture.gif">`),
-        "A picture didn't load, so the export stopped.",
-        ["art/picture.gif"],
-      ],
-      [
-        "late files",
-        film("", `<img src="/never.png?key=hidden"><video src="/half.mp4"></video>`),
-        "A file didn't load, so the export stopped. Still missing: 1 image.",
-        ["never.png"],
-      ],
-    ])(
-      "does not name %s when file names are off, and has the project paths beside the text",
-      (_name, page, message, files) =>
-        withSite(async ({ open }) => {
-          const stopped = await open(page, undefined, { fileNamesInErrors: false }).then(
-            () => undefined,
-            (error: unknown) => error,
-          );
-          expect(stopped).toMatchObject({ name: "PageNotReadyError", message });
-          expect(ownerFilesOf(stopped)).toEqual(files);
-          expect(inspect(stopped)).not.toMatch(/Never Font|picture\.gif|never\.png/);
-        }),
-      60_000,
-    );
-
-    it.each([
+    it.concurrent.each([
       [
         "the stylesheet font that never arrives, with its host and without its query",
         (origin: string) => film(cssFont("Css Font", `${origin}/never.woff2?key=hidden`), image),
@@ -242,8 +207,48 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       60_000,
     );
 
+    // Full Chrome can defer a hidden tab's video request until that tab becomes visible.
+    const canOverlap = (html: string) => !html.includes("<video");
+
+    // fails without the fix: the names were only in the text, which a host may have to log.
+    for (const [name, page, message, files] of [
+      [
+        "a font",
+        film(slowFont("Never Font", "/never.woff2"), image),
+        "The font the page waits for didn't load, so the export stopped.",
+        ["never.woff2"],
+      ],
+      [
+        "a picture",
+        film(neverDecodes, `<img src="/art/picture.gif">`),
+        "A picture didn't load, so the export stopped.",
+        ["art/picture.gif"],
+      ],
+      [
+        "late files",
+        film("", `<img src="/never.png?key=hidden"><video src="/half.mp4"></video>`),
+        "A file didn't load, so the export stopped. Still missing: 1 image.",
+        ["never.png"],
+      ],
+    ] as const) {
+      it(
+        `does not name ${name} when file names are off, and has the project paths beside the text`,
+        { concurrent: canOverlap(page), timeout: 60_000 },
+        () =>
+          withSite(async ({ open }) => {
+            const stopped = await open(page, undefined, { fileNamesInErrors: false }).then(
+              () => undefined,
+              (error: unknown) => error,
+            );
+            expect(stopped).toMatchObject({ name: "PageNotReadyError", message });
+            expect(ownerFilesOf(stopped)).toEqual(files);
+            expect(inspect(stopped)).not.toMatch(/Never Font|picture\.gif|never\.png/);
+          }),
+      );
+    }
+
     // Guards the owner from being told about a font when the page has none and another file never arrived.
-    it.each([
+    for (const [name, body, missing, kinds] of [
       ["an image", `<img src="/never.png?key=hidden">`, "1 image", "image=1"],
       ["a background", `<div style="background: url(/never.png)">x</div>`, "1 image", "image=1"],
       [
@@ -252,7 +257,6 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         "2 images, 1 script",
         "image=2 script=1",
       ],
-      ["a clip", `<video src="/never.mp4"></video>`, "1 audio or video file", "media=1"],
       [
         "a stylesheet, past a fetch that never answers",
         `<script>fetch("/never.json");
@@ -260,21 +264,24 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         "1 stylesheet",
         "fetch=1 stylesheet=1",
       ],
-      ["a clip whose body never ends", `<video src="/half.mp4"></video>`, "", "none"],
       ["an image whose body never ends", `<img src="/half.png">`, "1 image", "none"],
-    ])(
-      "stops and counts %s that never arrives on a page with no font",
-      (_name, body, missing, kinds) =>
-        withSite(async ({ open }, lines) => {
-          await expect(open(film("", body))).rejects.toMatchObject({
-            name: "PageNotReadyError",
-            message: `A file didn't load, so the export stopped.${missing && ` Still missing: ${missing}.`}`,
-          });
-          const line = lines.find((text) => text.includes("font wait ran out"));
-          expect(line).toMatch(new RegExp(`; no answer yet: ${kinds}$`));
-        }),
-      60_000,
-    );
+      ["a clip", `<video src="/never.mp4"></video>`, "1 audio or video file", "media=1"],
+      ["a clip whose body never ends", `<video src="/half.mp4"></video>`, "", "none"],
+    ] as const) {
+      it(
+        `stops and counts ${name} that never arrives on a page with no font`,
+        { concurrent: canOverlap(body), timeout: 60_000 },
+        () =>
+          withSite(async ({ open }, lines) => {
+            await expect(open(film("", body))).rejects.toMatchObject({
+              name: "PageNotReadyError",
+              message: `A file didn't load, so the export stopped.${missing && ` Still missing: ${missing}.`}`,
+            });
+            const line = lines.find((text) => text.includes("font wait ran out"));
+            expect(line).toMatch(new RegExp(`; no answer yet: ${kinds}$`));
+          }),
+      );
+    }
   });
 
   // fails without the fix: these kept the script's address in the error whatever the host asked.
