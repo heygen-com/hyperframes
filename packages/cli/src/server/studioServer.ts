@@ -89,6 +89,7 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   createPreviewDocumentStore,
   thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
   thumbnailLoadLimitMs,
   grantCaptureLoads,
   type ResolvedProject,
@@ -939,7 +940,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (!opts.signal.aborted) {
           console.warn(
             "[Studio] Thumbnail generation failed:",
-            terminalText(err instanceof Error ? err.message : String(err)),
+            terminalText(thumbnailFailureWithoutValues(err, opts.previewUrl)),
           );
         }
         return null;
