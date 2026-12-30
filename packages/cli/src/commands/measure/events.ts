@@ -1,4 +1,4 @@
-import { measureOutput } from "../../measure/outputPath.js";
+import { measureOutputs } from "../../measure/outputPath.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import {
@@ -109,6 +109,7 @@ export default defineCommand({
   async run({ args }) {
     // fallow-ignore-next-line complexity
     await runMeasure(async () => {
+      const planOutput = measureOutputs(String(args.video));
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const [start, end] = window(info, args.start, args.end);
       const grid =
@@ -123,9 +124,9 @@ export default defineCommand({
         throw new Fix(`under 3 frames between ${start}s and ${end}s`, "widen --start/--end");
       const dir = outDir(args.out, "measure/events");
       const name = `events-${start}-${round(end, 2)}s`;
-      const map = args.map ? measureOutput(info.path, dir, `${name}-map.json`) : null;
+      const map = args.map ? planOutput(dir, `${name}-map.json`) : null;
       const strip = found.shown.length
-        ? measureOutput(info.path, dir, `${name}.png`).write(drawStrip(found))
+        ? planOutput(dir, `${name}.png`).write(drawStrip(found))
         : null;
       const holds = found.events.filter((e) => e.type === "hold");
       const head = {

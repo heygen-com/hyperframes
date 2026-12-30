@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,6 +19,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import events from "../commands/measure/events.js";
 import frames from "../commands/measure/frames.js";
+import * as media from "./media.js";
 
 const ffmpeg = findFFmpeg();
 const root = mkdtempSync(join(tmpdir(), "hf-measure-frames-"));
@@ -74,6 +76,25 @@ describe.skipIf(!ffmpeg || !findFFprobe())("measure frames", () => {
       .rejects.toMatchObject({ cause: { message: expect.stringContaining("same file") } });
     expect(readFileSync(target).equals(readFileSync(clip))).toBe(true);
     expect(readdirSync(out).sort()).toEqual([name, "input.mp4"].sort());
+  });
+
+  it("protects the recording moved after decoding but before planning sheets", async () => {
+    const out = mkdtempSync(join(root, "move-"));
+    const input = join(out, "input.mp4");
+    const target = join(out, "every-1s-1.jpg");
+    copyFileSync(clip, input);
+    const read = media.readPicked;
+    vi.spyOn(media, "readPicked").mockImplementationOnce((...args) => {
+      const decoded = read(...args);
+      renameSync(input, target);
+      return decoded;
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const run = runCommand(frames, { rawArgs: [input, "--out", out, "--every", "1"] });
+    await expect
+      .soft(run)
+      .rejects.toMatchObject({ cause: { message: expect.stringContaining("same file") } });
+    expect(readFileSync(target).equals(readFileSync(clip))).toBe(true);
   });
 
   it("saves both event outputs over unrelated files", async () => {

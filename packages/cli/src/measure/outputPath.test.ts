@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG_PATH_ENV, FFPROBE_PATH_ENV, findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { cutClip, cutSound, cutStill } from "../commands/measure/extract.js";
 import { probeReport } from "../commands/measure/probe.js";
-import { measureOutput } from "./outputPath.js";
+import { measureOutputs } from "./outputPath.js";
 import { probeVideo } from "./media.js";
 
 const ffmpeg = findFFmpeg();
@@ -118,7 +119,7 @@ describe.skipIf(!ffmpeg || !ffprobe)("keeping the original recording", () => {
     "checks again at %s when the destination becomes an input link",
     (method) => {
       const input = recording();
-      const output = measureOutput(input, dirname(input), "late.png");
+      const output = measureOutputs(input)(dirname(input), "late.png");
       linkSync(input, output.path);
       const staged = input + ".tmp";
       writeFileSync(staged, "new frame");
@@ -128,6 +129,16 @@ describe.skipIf(!ffmpeg || !ffprobe)("keeping the original recording", () => {
       expect(readFileSync(output.path)).toEqual(readFileSync(original));
     },
   );
+
+  it.each(["publish", "write"] as const)("keeps the recording moved before %s", (method) => {
+    const input = recording();
+    const output = measureOutputs(input)(dirname(input), "moved.png");
+    renameSync(input, output.path);
+    const staged = input + ".tmp";
+    writeFileSync(staged, "new frame");
+    expect(() => output[method](staged)).toThrow(/same file/);
+    expect(readFileSync(output.path)).toEqual(readFileSync(original));
+  });
 
   it("preserves a link to the input when extracting a still", async () => {
     const input = recording();

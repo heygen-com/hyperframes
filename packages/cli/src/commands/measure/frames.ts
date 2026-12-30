@@ -1,4 +1,4 @@
-import { measureOutput } from "../../measure/outputPath.js";
+import { measureOutputs, type MeasureOutput } from "../../measure/outputPath.js";
 import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defineCommand } from "../../utils/defineCommand.js";
@@ -104,7 +104,7 @@ function sheet(
   f: Frames,
   from: number,
   labels: string[],
-  out: ReturnType<typeof measureOutput>,
+  out: MeasureOutput,
 ): Promise<string | null> {
   return withFrames(f, from, labels.length, dirname(out.path), async (paths, work) => {
     const { createContactSheet } = await import("../../capture/contactSheet.js");
@@ -196,10 +196,11 @@ export default defineCommand({
           "pass exactly one of --at, --every, --range or --events",
           "npx hyperframes measure frames ref.mp4 --every 1",
         );
+      const planOutput = measureOutputs(String(args.video));
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const dir = outDir(args.out, "measure/frames");
       assertLiteralMediaOutput(dir);
-      const output = (name: string) => measureOutput(info.path, dir, name);
+      const output = (name: string) => planOutput(dir, name);
       const width = num(args.width, "--width", TILE_W);
       const max = num(args.max, "--max", STRIP_MAX);
       const last = info.frames - 1;

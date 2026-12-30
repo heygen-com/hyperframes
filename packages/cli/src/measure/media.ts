@@ -5,6 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSyn
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { InputFiles } from "../utils/sameFile.js";
 import { outputConflict } from "@hyperframes/core/file-id";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
@@ -80,18 +81,29 @@ export function ffmpegInput(path: string, { playlists = false } = {}): string[] 
   return [...mediaInputArgs(ffmpegBin(), path, { playlists }), "-i", path];
 }
 
-export function assertSeparateOutput(out: string, sources: readonly string[], flag = "--out") {
-  if (outputConflict(out, sources, "file"))
+export function assertSeparateOutput(
+  out: string,
+  sources: readonly string[],
+  flag = "--out",
+  original?: InputFiles,
+) {
+  if (outputConflict(out, sources, "file") || original?.matches(out))
     throw new Fix(
       `${flag} and the input refer to the same file`,
       `choose a different destination for ${flag}`,
     );
 }
 
-export function publishMediaFile(made: string, out: string, sources: readonly string[]) {
+export function mediaOutputCheck(sources: readonly string[]) {
+  const original = new InputFiles();
+  original.remember(sources);
+  return (out: string) => assertSeparateOutput(out, sources, "--out", original);
+}
+
+export function publishMediaFile(made: string, out: string, check: (path: string) => void) {
   renameWithRetry(made, out, {
     rename(from, to) {
-      assertSeparateOutput(to, sources);
+      check(to);
       renameSync(from, to);
     },
   });
@@ -105,12 +117,13 @@ export function ffmpegToFile(
   input?: Buffer,
 ): string {
   assertLiteralMediaOutput(out);
-  assertSeparateOutput(out, sources);
+  const check = mediaOutputCheck(sources);
+  check(out);
   const work = createStagingDir(dirname(out), ".ffmpeg-");
   try {
     const made = join(work, basename(out));
     runFfmpeg([...args, made], input);
-    return publishMediaFile(made, out, sources);
+    return publishMediaFile(made, out, check);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

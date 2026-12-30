@@ -488,6 +488,23 @@ describe("createStudioServer shutdown", () => {
     rmSync(outDir, { recursive: true, force: true });
   });
 
+  it("writes the sidecar next to the film when the requested path is an input", async () => {
+    const projectDir = tmpProject();
+    const output = join(projectDir, "source.mp4");
+    const saved = join(projectDir, "source (2).mp4");
+    writeFileSync(output, "original");
+    producerState.executeRenderJob = async (job) => {
+      writeFileSync(saved, "new");
+      if (typeof job === "object" && job !== null) Reflect.set(job, "outputPath", saved);
+    };
+    server = createStudioServer({ projectDir });
+    const state = server.adapter.startRender(startRenderOpts("job-copy", output));
+    await vi.waitFor(() => expect(state.status, state.error).toBe("complete"));
+    expect(state.outputPath).toBe(saved);
+    expect(readFileSync(output, "utf8")).toBe("original");
+    expect(readFileSync(join(projectDir, "source (2).meta.json"), "utf8")).toContain("complete");
+  });
+
   it("forwards GIF loop count and writes a metadata sidecar without overwriting output", async () => {
     producerState.executeRenderJob = async (job, _dir, outputPath) => {
       expect(job).toMatchObject({ format: "gif", gifLoop: 3 });

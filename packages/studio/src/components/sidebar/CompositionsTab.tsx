@@ -19,6 +19,10 @@ import { thumbnailRevisionOf } from "../../player/store/thumbnailSlice";
 import { encodePreviewPath } from "../../player/components/thumbnailUtils";
 import { TIMELINE_COMPOSITION_MIME } from "../../utils/timelineCompositionDrop";
 import { Tooltip } from "../ui/Tooltip";
+import {
+  previewPathWithVariables,
+  usePreviewVariablesStore,
+} from "../../hooks/previewVariablesStore";
 import { useDockLayoutStore } from "../dock/dockLayoutStore";
 
 interface CompositionsTabProps {
@@ -27,6 +31,7 @@ interface CompositionsTabProps {
   activeComposition: string | null;
   /** The project's root composition (same value App.tsx auto-opens on load), or null if none. */
   masterCompositionPath?: string | null;
+  previewedComposition?: string | null;
   onSelect: (comp: string) => void;
   onRenderComposition?: (comp: string) => void;
   onAddToTimeline?: (comp: string) => void;
@@ -59,17 +64,23 @@ export function resolveCompositionPreviewScale(input: {
   return Math.min(scaleX, scaleY);
 }
 
-function compositionPreviewUrl(projectId: string, comp: string): string {
-  return buildProjectApiPath(projectId, `/preview/comp/${encodePreviewPath(comp)}`);
+function compositionPreviewUrl(
+  projectId: string,
+  comp: string,
+  variables: Record<string, unknown> | null = null,
+): string {
+  const path = buildProjectApiPath(projectId, `/preview/comp/${encodePreviewPath(comp)}`);
+  return previewPathWithVariables(path, variables);
 }
 
 export function compositionCardThumbnailUrl(
   projectId: string,
   comp: string,
   contentRevision: number,
+  variables: Record<string, unknown> | null = null,
 ): string {
   return buildCompositionThumbnailUrl({
-    previewUrl: compositionPreviewUrl(projectId, comp),
+    previewUrl: compositionPreviewUrl(projectId, comp, variables),
     seekTime: THUMBNAIL_SEEK_TIME_SECONDS,
     duration: 0,
     origin: window.location.origin,
@@ -136,6 +147,7 @@ function CompCard({
   comp,
   isActive,
   isRoot,
+  isPreviewed,
   onSelect,
   onRender,
   isRendering,
@@ -148,6 +160,7 @@ function CompCard({
   comp: string;
   isActive: boolean;
   isRoot: boolean;
+  isPreviewed: boolean;
   onSelect: () => void;
   onRender?: () => void;
   isRendering?: boolean;
@@ -175,8 +188,12 @@ function CompCard({
     setLivePreviewLoaded(false);
   };
   const name = comp.replace(/^compositions\//, "").replace(/\.html$/, "");
-  const { src: frameSrc } = useFrameTokenedSrc(compositionPreviewUrl(projectId, comp), hovered);
-  const thumbnailUrl = compositionCardThumbnailUrl(projectId, comp, contentRevision);
+  const variables = usePreviewVariablesStore((s) => (isPreviewed ? s.values : null));
+  const { src: frameSrc } = useFrameTokenedSrc(
+    compositionPreviewUrl(projectId, comp, variables),
+    hovered,
+  );
+  const thumbnailUrl = compositionCardThumbnailUrl(projectId, comp, contentRevision, variables);
   const [thumbnailBox, nearViewport] = useNearViewport<HTMLDivElement>();
   const timelineSessionEpoch = usePlayerStore((state) => state.timelineSessionEpoch);
   const thumbnailRequest = useMemo(
@@ -410,6 +427,7 @@ export const CompositionsTab = memo(function CompositionsTab({
   compositions,
   activeComposition,
   masterCompositionPath = null,
+  previewedComposition = null,
   onSelect,
   onRenderComposition,
   onAddToTimeline,
@@ -435,6 +453,7 @@ export const CompositionsTab = memo(function CompositionsTab({
           comp={comp}
           isActive={activeComposition === comp}
           isRoot={comp === masterCompositionPath}
+          isPreviewed={comp === previewedComposition}
           onSelect={() => onSelect(comp)}
           onRender={onRenderComposition ? () => onRenderComposition(comp) : undefined}
           onAddToTimeline={onAddToTimeline ? () => onAddToTimeline(comp) : undefined}

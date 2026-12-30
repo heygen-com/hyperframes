@@ -1,4 +1,5 @@
 import { createDecipheriv, createHash } from "node:crypto";
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { constants } from "node:fs";
 import { open as openFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -138,6 +139,7 @@ async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
     const stats = await fh.stat();
+    if (stats.isFile()) assetReads.getStore()?.observe(fh.fd);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});

@@ -504,10 +504,13 @@
         // The cursor is imaginary and belongs exclusively to the timeline.
         // No mouse/pointer input or wall-clock accumulation can affect a frame.
         function seek(event) {
-          if (!timeline || typeof event.detail?.time !== "number") return;
-          const time = clamp(event.detail.time, 0, DURATION);
-          timeline.totalTime(time, true);
-          renderAt(time);
+          if (!timeline) return;
+          const local = timeline.time();
+          const host = root.closest("[data-composition-id]");
+          const start = host && window.__hfResolveMediaStartSeconds?.(host);
+          const offset = start ?? Number(host?.dataset.start ?? 0);
+          const precise = event.detail?.time - offset;
+          renderAt(Math.abs(precise - local) < 1e-6 ? precise : local);
         }
         window.addEventListener("hf-seek", seek);
         window.__codeSliceInstance = {
