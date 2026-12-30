@@ -20,15 +20,21 @@ export interface Reference {
   values?: Record<string, unknown>;
 }
 
+// A literal Windows share or drive must keep its root for the outside-file check.
+function cssPath(value: string): string {
+  const rooted = /^(?:[a-z]:[\\/]|[\\/]{2})/i;
+  const decoded = decodeCssEscapes(value);
+  return rooted.test(value) && !rooted.test(decoded) ? value : decoded;
+}
+
 export function cssReferences(css: string): Reference[] {
   const refs: Reference[] = [];
   for (const { parts } of styleAssetUrlMatches(css, true)) {
-    const raw = decodeCssEscapes(parts[2]);
+    const raw = cssPath(parts[2]);
     if (raw) refs.push({ raw, composition: false, follow: true });
   }
   for (const [, , raw] of css.matchAll(/@import\s+(["'])(.+?)\1/gi)) {
-    if (raw?.trim())
-      refs.push({ raw: decodeCssEscapes(raw.trim()), composition: false, follow: true });
+    if (raw?.trim()) refs.push({ raw: cssPath(raw.trim()), composition: false, follow: true });
   }
   return refs;
 }
