@@ -247,14 +247,20 @@ export function findRoot(document: Document): Element | null {
 
 // ─── Inline style helpers ─────────────────────────────────────────────────────
 
+const VENDOR_CAMEL_RE = /^(?:webkit|moz|ms)(?=[A-Z])/;
+
 export function toCamel(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/-([a-z])/g, (_, c: string) => (c as string).toUpperCase());
+  return toKebab(prop).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 }
 
-function toKebab(prop: string): string {
+export function toKebab(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/([A-Z])/g, (c) => `-${c.toLowerCase()}`);
+  if (prop.includes("-")) return prop.toLowerCase();
+  if (prop === "cssFloat") return "float";
+  if (/^[A-Z](?:[a-z]*|[A-Z]+)$/.test(prop)) return prop.toLowerCase();
+  const normalized = VENDOR_CAMEL_RE.test(prop) ? `-${prop}` : prop;
+  return normalized.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
 const blockEnd = new Map([
@@ -409,7 +415,7 @@ export function setElementStyles(el: Element, updates: Record<string, string | n
     declarations = declarations.filter((d) => d.prop !== prop || (value !== null && d === winner));
     if (value === null) continue;
     if (winner) winner.value = value;
-    else declarations.push({ prop, name: toKebab(prop), value });
+    else declarations.push({ prop, name: toKebab(key), value });
   }
   writeStyleAttr(el, declarations);
 }

@@ -44,6 +44,7 @@ export function useColorGradingPersistence({
   const pendingIdentityRef = useRef<string | null>(null);
   // Prevent an older same-element write from settling over a newer edit.
   const versionRef = useRef(0);
+  const confirmedVersionRef = useRef(0);
   const onSaveFailedRef = useRef(onSaveFailed);
   onSaveFailedRef.current = onSaveFailed;
 
@@ -68,14 +69,16 @@ export function useColorGradingPersistence({
       attemptIdentityKey: string,
       isLatestAttempt: () => boolean,
     ) => {
+      const version = versionRef.current;
       const applySettled = (ok: boolean) => {
         if (identityKeyRef.current !== attemptIdentityKey) return;
-        if (!isLatestAttempt()) return;
         if (ok) {
+          if (version <= confirmedVersionRef.current) return;
+          confirmedVersionRef.current = version;
           confirmedGradingRef.current = attemptedGrading;
-          return;
+        } else if (isLatestAttempt()) {
+          onSaveFailedRef.current(confirmedGradingRef.current);
         }
-        onSaveFailedRef.current(confirmedGradingRef.current);
       };
       // The callback is the primary result signal; the rejection path supports
       // other setter implementations.

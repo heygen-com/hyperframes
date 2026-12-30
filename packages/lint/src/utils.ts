@@ -233,6 +233,19 @@ export function readAttr(tagSource: string, attr: string): string | null {
   return readAttributeValue(tagSource, attr, false) || null;
 }
 
+export type Stage = { width: number; height: number };
+
+export function pixels(value: string): number | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)px\s*$/i.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function stageOf(rootTag: OpenTag | null): Stage | undefined {
+  const width = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-width") ?? "", 10);
+  const height = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-height") ?? "", 10);
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
 const tagAttributes = new WeakMap<OpenTag, Map<string, string>>();
 
 /** `readAttr` for a parsed tag, parsing the tag once: rules ask every tag again for each script. */
@@ -320,7 +333,10 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): V 
 const rawTagAttrCache = new Map<string, Map<string, string>>();
 const decodedTagAttrCache = new Map<string, Map<string, string>>();
 
-function parseTagAttributes(tagSource: string, decodeEntities: boolean): Map<string, string> {
+export function parseTagAttributes(
+  tagSource: string,
+  decodeEntities: boolean,
+): ReadonlyMap<string, string> {
   const cache = decodeEntities ? decodedTagAttrCache : rawTagAttrCache;
   const cached = cache.get(tagSource);
   if (cached) return cached;
@@ -658,6 +674,19 @@ function isLibraryBanner(comment: Comment): boolean {
     (/@license\b/.test(value) && /\bThree\.js Authors\b/.test(value)) ||
     (src !== undefined && /(?:^|\/)gsap(?:@[^/]+)?\/dist\/[^/]+\.js$/.test(src))
   );
+}
+
+const LIBRARY_FILE_NAME = /^([a-z\d]+)(?:[-.](?:core|module|webgpu|\d+))*\.m?js$/i;
+const GREENSOCK_TITLE = /\/\*!\s*\*\s*([A-Z]\w+):?\s+\d/g;
+
+/** A linked file that is GSAP or Three.js itself. A bundle with author code keeps the banner, not the file name. */
+export function isLibraryBuild(fileName: string, source: string): boolean {
+  const name = LIBRARY_FILE_NAME.exec(fileName)?.[1];
+  if (!name) return false;
+  if (name === "three") return source.includes("Three.js Authors");
+  if (!source.includes("GreenSock")) return false;
+  const title = name === "gsap" ? "GSAP" : name;
+  return [...source.matchAll(GREENSOCK_TITLE)].some((banner) => banner[1] === title);
 }
 
 /** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */

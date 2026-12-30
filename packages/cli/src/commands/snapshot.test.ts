@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { sourceTimeAt } from "@hyperframes/core";
+import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
 
 const snapshotState = vi.hoisted(() => ({
+  onlyPreviewShowsTransitions: vi.fn(async () => false),
   openSettledPage: vi.fn(async (): Promise<unknown> => {
     throw new Error("browser capture reached");
   }),
@@ -68,7 +70,7 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
 
 vi.mock("../capture/renderTransitions.js", () => ({
   drawTransitionsAsRender: async () => undefined,
-  onlyPreviewShowsTransitions: async () => false,
+  onlyPreviewShowsTransitions: snapshotState.onlyPreviewShowsTransitions,
   seekTransitions: async () => undefined,
 }));
 
@@ -80,6 +82,7 @@ vi.mock("../utils/staticProjectServer.js", () => ({
 }));
 
 import snapshotCommand, {
+  captureSnapshots,
   extractVideoFrameToBuffer,
   createVideoFrameSource,
   decodeFramesInOnePass,
@@ -241,6 +244,28 @@ describe("snapshot of a single HTML file", () => {
     }
     return root;
   }
+
+  it("shares the graphics decision when a snapshot retries in preview mode", async () => {
+    const root = tree({
+      "index.html": `<html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div></body></html>`,
+    });
+    const close = vi.fn(async () => undefined);
+    const stop = new Error("preview reached");
+    snapshotState.onlyPreviewShowsTransitions.mockResolvedValueOnce(true);
+    snapshotState.openSettledPage
+      .mockClear()
+      .mockResolvedValueOnce({ browser: { close }, page: {}, renderReadyTimedOut: false })
+      .mockRejectedValueOnce(stop);
+    try {
+      await expect(captureSnapshots(root, { record: false })).rejects.toBe(stop);
+      expect(close).toHaveBeenCalledOnce();
+      const [initial, retry] = vi.mocked(openSettledCompositionPage).mock.calls;
+      expect(initial?.[2].gpuDecision).toBeDefined();
+      expect(retry?.[2].gpuDecision).toBe(initial?.[2].gpuDecision);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("roots a file at the nearest ancestor project and keeps the file as the entry", () => {
     const root = tree({

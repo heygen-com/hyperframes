@@ -22,14 +22,14 @@ afterEach(() => {
 });
 
 describe("same-file checks on colliding number inodes", () => {
-  it("still mirrors an agent whose dir only collides with the store in number precision", () => {
+  it("still mirrors an agent whose dir only collides with the store in number precision", async () => {
     const home = mkdtempSync(join(tmpdir(), "mirror-ino-"));
     homes.push(home);
     mkdirSync(join(home, ".claude", "skills", "hyperframes"), { recursive: true });
     writeFileSync(join(home, ".claude", "skills", "hyperframes", "SKILL.md"), "# hf\n");
     mkdirSync(join(home, ".config", "goose"), { recursive: true });
 
-    const { mirrored, skipped } = mirrorGlobalSkills({
+    const { mirrored, skipped } = await mirrorGlobalSkills({
       skills: ["hyperframes"],
       home,
       platform: "linux",

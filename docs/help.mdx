@@ -132,6 +132,10 @@ Undo, zoom in, place the playhead more precisely, and retry. Check whether snapp
 
 Confirm that the file exists inside the project and that its path is correct. Large media may need time to prepare a preview. Remote files can fail because of access or cross-origin restrictions.
 
+### Preview stays in Buffering
+
+The preview can pause while a clip on screen fills data at the playhead. Download that grows from the start of a long file does not count as progress for a cut far into that file. If the playhead still has no new data after about 8 seconds, playback continues so the rest of the film can play. A clip that never starts loading is named in the preview console, and the rest of the film keeps playing. Renders do not use this wait.
+
 ### An edit failed to save
 
 Keep the error visible, avoid stacking more edits on top of it, and undo if available. Copy the issue to your agent with the action that caused it.
@@ -223,7 +227,11 @@ Timed visible elements need `class="clip"` as well as their timing attributes.
 
 ### Animation is static
 
-Check that the animation is paused and registered using the exact composition ID.
+If `snapshot` finds a paused GSAP animation but no registered timeline, it still saves
+the frames and warns on stderr and in the `--json` result's `warnings` list. The
+frames may show only the background. Run `npx hyperframes check` to look for a
+script error, then make sure the animation is paused and registered using the exact
+composition ID.
 
 ```javascript
 const timeline = gsap.timeline({ paused: true });

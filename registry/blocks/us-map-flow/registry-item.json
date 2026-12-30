@@ -5,6 +5,7 @@
   "title": "US Flow Map",
   "description": "Animated connection arcs between US cities over a base map — composable origin-destination flow visualization",
   "tags": ["data", "map", "geography", "usa", "flow", "connections", "arcs"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080

@@ -23,6 +23,7 @@ import type { GoogleGenAIOptions } from "@google/genai";
 import type sharpType from "sharp";
 import type { CatalogedAsset } from "./assetCataloger.js";
 import type { DesignTokens } from "./types.js";
+import { toStandaloneSvg } from "./assetDownloader.js";
 import {
   loadOptionalPackage,
   loadSharp,
@@ -757,6 +758,16 @@ export async function captionImagesWithGemini(
   return geminiCaptions;
 }
 
+function svgLabelsByFileContent(svgs: DesignTokens["svgs"]): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const svg of svgs) {
+    const label = svg.label?.trim().replace(/\s+/g, " ").slice(0, 140);
+    const content = toStandaloneSvg(svg.outerHTML);
+    if (label && !labels.has(content)) labels.set(content, label);
+  }
+  return labels;
+}
+
 /**
  * Generate asset-descriptions.md — one-line descriptions for each downloaded asset.
  *
@@ -812,24 +823,17 @@ export function generateAssetDescriptions(
   // Describe SVGs
   try {
     const svgsPath = join(assetsPath, "svgs");
+    const labels = svgLabelsByFileContent(tokens.svgs);
     for (const file of readdirSync(svgsPath)) {
       if (!file.endsWith(".svg")) continue;
-      const svgMatch = tokens.svgs.find(
-        (s) =>
-          s.label &&
-          file.includes(
-            s.label
-              .toLowerCase()
-              .replace(/[^a-z0-9]/g, "-")
-              .slice(0, 15),
-          ),
-      );
       const geminiCaption = geminiCaptions[`svgs/${file}`];
       if (geminiCaption) {
         svgLines.push(`svgs/${file} — ${geminiCaption}`);
         continue;
       }
-      const label = svgMatch?.label || file.replace(".svg", "").replace(/-/g, " ");
+      const label =
+        labels.get(readFileSync(join(svgsPath, file), "utf-8")) ||
+        file.replace(".svg", "").replace(/-/g, " ");
       svgLines.push(`svgs/${file} — ${label}`);
     }
   } catch {

@@ -132,6 +132,19 @@ describe("describeProject", () => {
     ]);
   });
 
+  it("reports the owning file and absolute time of a clip mounted by URL", async () => {
+    const { rows } = await rowsOf(
+      INDEX.replace("compositions/title.html", "/compositions/take%201.html?v=2#cut"),
+      false,
+      (root) => writeFileSync(join(root, "compositions", "take 1.html"), TITLE),
+    );
+    expect(rows.find((row) => row.id === "t1")).toMatchObject({
+      file: "compositions/take 1.html",
+      absStart: 5,
+      absEnd: 7,
+    });
+  });
+
   it("lists clips nested in a timed wrapper at their playback time and says when one never shows", async () => {
     const { rows, text } = await rowsOf(`<html><body>
 <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="10">
@@ -182,6 +195,17 @@ describe("describeProject", () => {
     expect(offset("v")).toBe(-12);
     expect(offset("m")).toBeNull();
     expect(text).toContain("out-of-sync=+12f");
+  });
+
+  it("reports the remaining drift after a partial slip at a flat 2x speed", async () => {
+    const speed = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":2}]}]}'`;
+    const { rows, text } = await rowsOf(`<html><body>
+<div data-composition-id="main" data-duration="10" data-fps="30">
+  <video id="v" src="t.mp4" muted data-sync-origin="lk" data-start="0" data-duration="4" data-track-index="0" ${speed}></video>
+  <audio id="a" src="t.mp4" data-sync-origin="lk" data-start="1" data-duration="4" data-track-index="1" data-media-start="1" ${speed}></audio>
+</div></body></html>`);
+    expect(rows.find((row) => row.id === "a")?.syncOffsetFrames).toBe(15);
+    expect(text).toContain("out-of-sync=+15f");
   });
 
   it("reports unreadable automation instead of showing no lanes", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
+import { describe, expect, it, mock, setSystemTime } from "bun:test";
 import type { ParallelProgress } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
 import {
@@ -87,6 +87,23 @@ describe("describeWorkerPhases", () => {
     );
     forgetWorkerPhases(job);
     expect(describeWorkerPhases(job)).toBeUndefined();
+  });
+
+  // fails without the fix: a retry that starts with frames already on disk stalled with no phase named
+  it("keeps a retry's phases once frames exist, without reporting browser warm-up again", () => {
+    const job = { progress: 25 } as RenderJob;
+    const onProgress = mock(() => {});
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        capturedFrames: 12,
+        latestWorkerPhase: { workerId: 0, phase: "session_init" },
+      } as unknown as ParallelProgress,
+      onProgress,
+    );
+    expect(describeWorkerPhases(job)).toBe("Last phase per worker: worker 0 session_init.");
+    expect(onProgress).not.toHaveBeenCalled();
   });
 
   it("names the step a worker is in at the time of asking", () => {

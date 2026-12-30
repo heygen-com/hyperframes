@@ -35,7 +35,7 @@ export interface BlobStore {
   put(absPath: string, pin?: boolean, onRead?: () => void): Promise<string | null>;
   unpin(hash: string): void;
   pinned(): Iterable<string>;
-  reference(absPath: string): Promise<string>;
+  reference(absPath: string): Promise<string | null>;
   referenceUnlessWriting(absPath: string): Promise<string | null>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
@@ -110,44 +110,76 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
   return hash.digest("hex");
 }
 
+export async function hashPrefix(path: string, size: bigint, earlierSize = 0n) {
+  if (size === 0n) return null;
+  const hash = createHash("sha256");
+  const stream = createReadStream(path, { end: Number(size) - 1 });
+  let earlier: string | null = null;
+  let cut = earlierSize < size ? earlierSize : 0n;
+  for await (const chunk of stream) {
+    if (cut > 0n && cut <= BigInt(chunk.byteLength)) {
+      hash.update(chunk.subarray(0, Number(cut)));
+      earlier = hash.copy().digest("hex");
+      hash.update(chunk.subarray(Number(cut)));
+    } else hash.update(chunk);
+    if (cut > 0n) cut -= BigInt(chunk.byteLength);
+  }
+  if (BigInt(stream.bytesRead) !== size) return null;
+  const prefix = hash.digest("hex");
+  return { prefix, earlier: earlierSize === size ? prefix : earlier };
+}
+
 const STRETCH_BYTES = 8 * 1024 ** 2;
+
+async function sameFileAt(path: string, first: BigIntStats): Promise<boolean> {
+  const now = await stat(path, { bigint: true });
+  return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+}
 
 export async function hashInStretches(
   path: string,
   restWithFileClosed: () => Promise<void>,
 ): Promise<string | null> {
   const first = await stat(path, { bigint: true });
-  const isSame = async () => {
-    const now = await stat(path, { bigint: true });
-    return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
-  };
   const hash = createHash("sha256");
   for (let start = 0; start < first.size; start += STRETCH_BYTES) {
     await restWithFileClosed();
-    if (!(await isSame())) return null;
+    if (!(await sameFileAt(path, first))) return null;
     const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
     for await (const chunk of stretch) hash.update(chunk);
+    if (stretch.bytesRead !== Math.min(STRETCH_BYTES, Number(first.size) - start)) return null;
   }
-  return (await isSame()) ? hash.digest("hex") : null;
+  return (await sameFileAt(path, first)) ? hash.digest("hex") : null;
+}
+
+async function readUntilStable(read: () => Promise<string | null>) {
+  for (let attempt = 0; attempt < READS_BEFORE_LEAVING_IT; attempt += 1) {
+    const hash = await read();
+    if (hash !== null) return hash;
+  }
+  return null;
 }
 
 async function hashUnlessMoved(
   path: string,
   onBytes?: (count: number) => void,
 ): Promise<string | null> {
-  const before = await stat(path);
-  const moved = async () => !unchanged(before, await stat(path));
+  const before = await stat(path, { bigint: true });
   const hash = createHash("sha256");
+  let bytes = 0;
   let sinceLook = 0;
   for await (const chunk of createReadStream(path)) {
     hash.update(chunk);
     onBytes?.(chunk.byteLength);
+    bytes += chunk.byteLength;
     sinceLook += chunk.byteLength;
     if (sinceLook < LOOK_AGAIN_AFTER_BYTES) continue;
     sinceLook = 0;
-    if (await moved()) return null;
+    if (!(await sameFileAt(path, before))) return null;
   }
-  return (await moved()) ? null : hash.digest("hex");
+  return BigInt(bytes) === before.size && (await sameFileAt(path, before))
+    ? hash.digest("hex")
+    : null;
 }
 
 async function readIfSmall(
@@ -389,14 +421,9 @@ export async function openBlobStore(
   };
 
   const store: BlobStore = {
-    async put(absPath, pinned = false, onRead = () => {}) {
-      for (let read = 0; read < READS_BEFORE_LEAVING_IT; read += 1) {
-        const hash = await putIfUnchanged(absPath, pinned, onRead);
-        if (hash !== null) return hash;
-      }
-      return null;
-    },
-    reference: (absPath) => hashFile(absPath, onBytes),
+    put: (absPath, pinned = false, onRead = () => {}) =>
+      readUntilStable(() => putIfUnchanged(absPath, pinned, onRead)),
+    reference: (absPath) => readUntilStable(() => hashUnlessMoved(absPath, onBytes)),
     referenceUnlessWriting: (absPath) => hashUnlessMoved(absPath, onBytes),
     has: (hash) => sizes.has(hash) || asideSizes.has(hash),
     read: (hash) => readChecked(pathOf(hash), hash),

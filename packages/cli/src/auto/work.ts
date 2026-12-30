@@ -10,7 +10,7 @@ import { BodyReader } from "./body.js";
 import { busyWith } from "./mailbox.js";
 import { selfCommand, useProjectFolders } from "./cutouts.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
-import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
+import { type Clip, clipFromPage, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import {
   appendTo,
   folderIn,
@@ -52,6 +52,7 @@ export class Work {
   private readerKept: BodyReader | null = null;
   private scanKept: Promise<Scanned> | null = null;
   private presetKept: Preset | null | undefined = undefined;
+  private presetTextKept: string | undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
   private brandKept: Brand | null = null;
@@ -144,8 +145,10 @@ export class Work {
     this.readerKept = null;
   }
 
-  async clip(): Promise<Clip> {
-    this.clipKept ??= await clipOf(this.state.project, this.state.clip);
+  async clip(page?: string): Promise<Clip> {
+    const { project, clip } = this.state;
+    this.clipKept ??=
+      page === undefined ? await clipOf(project, clip) : await clipFromPage(project, page, clip);
     return this.clipKept;
   }
 
@@ -234,14 +237,20 @@ export class Work {
     return this.presetKept;
   }
 
-  /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */
+  presetText(preset: Preset): string {
+    return (this.presetTextKept ??= readFileSync(join(preset.folder, "STYLE.md"), "utf8"));
+  }
+
+  /** The graphics to choose from, excluding the preset's caption treatments. */
+  graphicsFor(clip: Clip, speech: boolean): Map<string, Effect> {
+    const preset = this.preset;
+    const all = pool(preset?.folder ?? this.state.library, clip, speech);
+    return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+  }
+
   effects(): Promise<Map<string, Effect>> {
-    this.effectsKept ??= (async () => {
-      const clip = await this.clip();
-      const preset = this.preset;
-      const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
-      return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
-    })();
+    this.effectsKept ??= (async () =>
+      this.graphicsFor(await this.clip(), (await this.words()).length > 0))();
     this.effectsKept.catch(() => (this.effectsKept = null));
     return this.effectsKept;
   }

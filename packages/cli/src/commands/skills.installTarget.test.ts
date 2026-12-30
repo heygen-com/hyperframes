@@ -13,10 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildManifest, FALLBACK_CORE_SKILLS } from "../utils/skillsManifest.js";
+import * as mirrors from "../utils/skillsMirror.js";
 import { updateSkills } from "./skills.js";
+import { diag } from "../ui/diagnostics.js";
 import { log } from "../ui/prompts.js";
 
-const installer = vi.hoisted(() => ({ run: vi.fn<(args: readonly string[]) => void>() }));
+const installer = vi.hoisted(() => ({
+  exitCode: 0,
+  run: vi.fn<(args: readonly string[]) => void>(),
+}));
 
 vi.mock("node:child_process", () => ({
   execFile: vi.fn(
@@ -28,7 +33,7 @@ vi.mock("node:child_process", () => ({
     const child = new EventEmitter();
     setImmediate(() => {
       installer.run(args);
-      child.emit("close", 0, null);
+      child.emit("close", installer.exitCode, null);
     });
     return child;
   }),
@@ -90,12 +95,21 @@ beforeEach(() => {
   manifest = buildManifest(source, { source: "heygen-com/hyperframes" });
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
-  for (const name of ["CLAUDE_CONFIG_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"])
+  for (const name of [
+    "CLAUDE_CONFIG_DIR",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "CODEX_HOME",
+    "VIBE_HOME",
+    "HERMES_HOME",
+    "AUTOHAND_HOME",
+  ])
     vi.stubEnv(name, "");
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(JSON.stringify(manifest))),
   );
+  installer.exitCode = 0;
   installer.run.mockReset();
   installer.run.mockImplementation(install);
 });
@@ -108,6 +122,92 @@ afterEach(() => {
 });
 
 describe("skills update install destination", () => {
+  it("leaves unrelated skills in other editors alone when installing a missing skill", async () => {
+    seedCore(store);
+    install(["--skill", "remotion-to-hyperframes"]);
+    const existing = join(cursor, "remotion-to-hyperframes", "SKILL.md");
+    write(existing, "My local workflow");
+    const second = join(home, ".codeium", "windsurf", "skills");
+    mkdirSync(second, { recursive: true });
+
+    const result = await updateSkills({
+      cwd,
+      requested: ["slideshow"],
+      refreshInstalled: true,
+      strict: true,
+    });
+
+    expect(result.installed).toEqual(["slideshow"]);
+    expect(existsSync(join(cursor, "slideshow", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(second, "slideshow", "SKILL.md"))).toBe(true);
+    expect(readFileSync(existing, "utf8")).toBe("My local workflow");
+    expect(existsSync(join(second, "remotion-to-hyperframes"))).toBe(false);
+  });
+
+  it("keeps a working editor copy when a best-effort install fails partway through", async () => {
+    seedCore(store);
+    const name = "slideshow";
+    install(["--skill", name]);
+    for (const dir of [store, cursor]) write(join(dir, name, "SKILL.md"), "Old release");
+    installer.exitCode = 1;
+    installer.run.mockImplementation(() => write(join(store, name, "SKILL.md"), "Incomplete"));
+
+    await updateSkills({ cwd, all: true });
+
+    expect(installer.run).toHaveBeenCalled();
+    expect(readFileSync(join(cursor, name, "SKILL.md"), "utf8")).toBe("Old release");
+  });
+
+  it("checks the editor copy again after the installer has run", async () => {
+    seedCore(store);
+    const name = "slideshow";
+    install(["--skill", name]);
+    for (const dir of [store, cursor]) write(join(dir, name, "SKILL.md"), "Old release");
+    const draft = join(cursor, name, "drafts", "notes.md~");
+    installer.run.mockImplementation((args) => {
+      install(args);
+      write(draft, "Unsaved notes");
+    });
+
+    await updateSkills({ cwd, requested: [name], strict: true });
+
+    expect(readFileSync(draft, "utf8")).toBe("Unsaved notes");
+  });
+
+  it("reports a busy installer without asking anyone to back up local edits", async () => {
+    seedCore(store);
+    const warn = vi.spyOn(diag, "warn").mockImplementation(() => {});
+    vi.spyOn(mirrors, "mirrorGlobalSkills").mockResolvedValueOnce({
+      source: store,
+      skipped: [{ reason: "busy", agent: "cursor", dir: cursor }],
+      mirrored: [],
+    });
+    await updateSkills({ cwd, requested: ["slideshow"], strict: true });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/another install/i));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/local copy|back up/i));
+  });
+
+  it("keeps local edits to a selected skill and refreshes an unchanged copy", async () => {
+    seedCore(store);
+    const name = "slideshow";
+    install(["--skill", name]);
+    const second = join(home, ".codeium", "windsurf", "skills");
+    for (const dir of [store, cursor, second]) write(join(dir, name, "SKILL.md"), "Old release");
+    const notes = join(cursor, name, "notes.md");
+    write(notes, "My notes");
+    const warn = vi.spyOn(diag, "warn").mockImplementation(() => {});
+
+    const result = await updateSkills({ cwd, requested: [name], strict: true });
+
+    expect(result.installed).toEqual([name]);
+    expect(readFileSync(notes, "utf8")).toBe("My notes");
+    expect(readFileSync(join(cursor, name, "SKILL.md"), "utf8")).toBe("Old release");
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/slideshow.*cursor/));
+    expect(readFileSync(join(second, name, "SKILL.md"), "utf8")).toBe(
+      readFileSync(join(source, name, "SKILL.md"), "utf8"),
+    );
+  });
+
   it.each([false, true])(
     "reports a requested foreign skill while offline (strict: %s)",
     async (strict) => {

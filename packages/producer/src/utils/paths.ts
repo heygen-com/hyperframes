@@ -176,9 +176,7 @@ export function formatCaptureFrameName(index: number, ext: string): string {
   return `frame_${String(index).padStart(6, "0")}.${ext}`;
 }
 
-export function formatExportFrameName(index: number, ext: string): string {
-  return `frame_${String(index + 1).padStart(6, "0")}.${ext}`;
-}
+export { formatExportFrameName } from "./exportFrameName.js";
 
 export function resolveRenderPaths(
   projectDir: string,

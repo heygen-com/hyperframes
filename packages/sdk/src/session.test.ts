@@ -697,6 +697,13 @@ describe("inline styles that declare a property more than once", () => {
     expect(styleOf(comp.serialize())).toBe("color: red !important; font-size: 48px");
   });
 
+  it("undoes to an !important value even if browsers reject it", async () => {
+    const comp = await open("display: -moz-box !important; display: block");
+    comp.setStyle("hf-title", { display: "flex" });
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe("display: -moz-box !important");
+  });
+
   it.each([
     ["COLOR: red !important", "color: green"],
     ["color: red !important /* brand */; color: blue", "color: green"],
@@ -817,6 +824,32 @@ describe("single-dispatch undo reverses the inverse patch list", () => {
     expect(comp.getElement("hf-title")?.inlineStyles.fontSize).toBe("96px");
     comp.undo();
     expect(comp.getElement("hf-title")?.inlineStyles.fontSize).toBe("64px");
+  });
+
+  it("setStyle with a capitalized CSS name replaces that property, and undo restores it", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const original = comp.serialize();
+    comp.setStyle("hf-title", { Color: "green", "Font-Size": "96px" });
+    expect(comp.serialize()).toBe(
+      original.replace("color: #fff; font-size: 64px", "color: green; font-size: 96px"),
+    );
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+  });
+
+  it("setStyle keeps untouched vendor-prefixed declarations and round-trips removal on undo", async () => {
+    const html = `<div data-hf-id="hf-stage" data-hf-root data-duration="5">
+  <div data-hf-id="hf-box" style="-o-object-fit: cover; -o-transform: none; -khtml-opacity: 1; -epub-hyphens: auto"></div>
+</div>`;
+    const comp = await openComposition(html);
+    comp.setStyle("hf-box", { width: "200px" });
+    expect(comp.serialize()).toContain(
+      'style="-o-object-fit: cover; -o-transform: none; -khtml-opacity: 1; -epub-hyphens: auto; width: 200px"',
+    );
+    comp.setStyle("hf-box", { "-o-transform": null });
+    expect(comp.serialize()).not.toContain("-o-transform");
+    comp.undo();
+    expect(comp.serialize()).toContain("-o-transform: none");
   });
 });
 

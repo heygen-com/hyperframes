@@ -83,7 +83,6 @@ export interface HybridLoopInput {
   createRenderVideoFrameInjector: () => Parameters<typeof createCaptureSession>[3];
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
-  compositeTransfer: "srgb" | "pq" | "hlg";
   workerCount: number;
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
@@ -110,7 +109,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     createRenderVideoFrameInjector,
     transitionRanges,
     sceneElements,
-    compositeTransfer,
     workerCount,
     debugDumpEnabled,
     debugDumpDir,
@@ -279,11 +277,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               nativeHdrIds,
               sceneElements,
               hdrCompositeCtx,
-              width,
-              height,
-              compositeTransfer,
               hdrPerf,
-              log,
             }).catch(pageFailure);
             const progress =
               activeTransition.endFrame === activeTransition.startFrame
@@ -310,8 +304,12 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
             })();
             ringInFlight[slot] = dispatch.then(() => undefined, fail);
           } else {
-            // Rebind ctx to this worker's session for per-layer captures
-            const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
+            // Rebind ctx to this worker's session and hook for per-layer captures
+            const wctx: HdrCompositeContext = {
+              ...hdrCompositeCtx,
+              domSession: session,
+              beforeCaptureHook: session.onBeforeCapture,
+            };
             await drawNormalFrame(wctx, canvas, workerAlphas[w], { index: i, frame, time }, () =>
               seekInjectAndQueryStacking(
                 session.page,

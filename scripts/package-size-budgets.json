@@ -9,11 +9,11 @@
   },
   "@hyperframes/core": {
     "packed": 2335000,
-    "unpacked": 5783119
+    "unpacked": 6139715
   },
   "@hyperframes/engine": {
-    "packed": 598000,
-    "unpacked": 2027354
+    "packed": 640000,
+    "unpacked": 2170000
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,
@@ -32,7 +32,7 @@
     "unpacked": 1152532
   },
   "@hyperframes/player": {
-    "packed": 572854,
+    "packed": 607687,
     "unpacked": 1818227
   },
   "@hyperframes/producer": {
@@ -52,11 +52,11 @@
     "unpacked": 682580
   },
   "@hyperframes/studio": {
-    "packed": 5292945,
-    "unpacked": 20051300
+    "packed": 3262196,
+    "unpacked": 13036888
   },
   "@hyperframes/studio-server": {
-    "packed": 253621,
+    "packed": 269500,
     "unpacked": 981000
   }
 }
