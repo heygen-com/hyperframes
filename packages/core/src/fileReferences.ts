@@ -6,6 +6,7 @@ import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
   decodeCssEscapes,
   isNonRelativeUrl,
+  rewriteSrcsetUrls,
   splitUrlSuffix,
 } from "@hyperframes/parsers/asset-paths";
 import { resolveCompositionSrc } from "@hyperframes/parsers/asset-resolution";
@@ -74,10 +75,12 @@ function elementReferences(el: Element, scope?: ReferenceScope): Reference[] {
     const raw = el.getAttribute(attr)?.trim();
     return raw ? [{ raw, composition: false, follow }] : [];
   });
-  for (const candidate of el.getAttribute("srcset")?.split(",") ?? []) {
-    const raw = candidate.trim().split(/\s+/)[0];
-    if (raw) refs.push({ raw, composition: false, follow: false });
-  }
+  const srcset = el.getAttribute("srcset");
+  if (srcset)
+    rewriteSrcsetUrls(srcset, (raw) => {
+      refs.push({ raw, composition: false, follow: false });
+      return raw;
+    });
   const composition = el.getAttribute("data-composition-src")?.trim();
   if (composition)
     refs.push({
