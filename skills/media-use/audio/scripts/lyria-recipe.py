@@ -64,10 +64,9 @@ def write_wav(out_path: Path, audio: bytes) -> None:
     kept = mode_of_writable_file(out_path)
     temp = f"{out_path}.hf{secrets.token_hex(3)}.tmp"  # core's atomicTempPath shape, which Studio's project history skips
     umask = os.umask(0o077)
-    try:
-        f = open(temp, "xb")  # created exclusively: never a file someone else already put there
-    finally:
-        os.umask(umask)
+    os.umask(umask)
+    # A folder's default ACL can override the umask. Limit the mode at creation.
+    f = open(temp, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
     try:
         with f:
             with wave.open(f, "wb") as wf:
