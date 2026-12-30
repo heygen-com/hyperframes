@@ -21,7 +21,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/vfx-shatter.html"
   title="Shatter"
   variables={[]}
-  meta={{"duration":12,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":1156}}
+  meta={{"duration":12,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":1178}}
   attribution={{"path":"registry/blocks/vfx-shatter","tags":["html-in-canvas","webgl"]}}
   video="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-shatter.mp4"
   poster="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-shatter.png"
@@ -395,6 +395,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-a"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -407,7 +408,13 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           pointer-events: none;
         "
       >
-        <section class="panel" id="panel-a" data-panel-a style="width: 1920px; height: 1080px">
+        <section
+          drawable
+          class="panel"
+          id="panel-a"
+          data-panel-a
+          style="width: 1920px; height: 1080px"
+        >
           <div class="panel-a-inner">
             <div class="pa-badge">
               <span class="pa-badge-dot"></span>
@@ -485,6 +492,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-b"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -497,7 +505,13 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           pointer-events: none;
         "
       >
-        <section class="panel" id="panel-b" data-panel-b style="width: 1920px; height: 1080px">
+        <section
+          drawable
+          class="panel"
+          id="panel-b"
+          data-panel-b
+          style="width: 1920px; height: 1080px"
+        >
           <div class="panel-b-inner">
             <div class="pb-confetti" id="confetti-container"></div>
 
@@ -561,9 +575,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
       // ── Feature Detection ──────────────────────────────────────────────
       function isSupported() {
-        if (!("layoutSubtree" in document.createElement("canvas"))) return false;
         var tc = document.createElement("canvas");
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }
@@ -1073,7 +1086,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         panelBOpacity: 0,
       };
 
+      var panelsReady = false;
       function renderFrame(time) {
+        if (!panelsReady) return;
         // Phase determination
         if (time < CRACK_START) {
           renderState.phase = 0;
@@ -1179,12 +1194,19 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       window.__timelines["glass-shatter"] = tl;
 
       // ── Deferred Init ──────────────────────────────────────────────────
-      setTimeout(function () {
-        capturePanels();
-        texA.needsUpdate = true;
-        texB.needsUpdate = true;
-        tl.seek(0);
-      }, 0);
+      function firstPaint(canvas) {
+        return new Promise(function (resolve) {
+          canvas.addEventListener("paint", resolve, { once: true });
+          canvas.requestPaint();
+        });
+      }
+
+      if (isSupported()) {
+        Promise.all([capA, capB].map(firstPaint)).then(function () {
+          panelsReady = true;
+          renderFrame(timeProxy.t);
+        });
+      }
     </script>
   </body>
 </html>
