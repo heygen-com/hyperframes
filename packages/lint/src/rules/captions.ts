@@ -1,5 +1,11 @@
 import type { LintContext, HyperframeLintFinding } from "../context";
 
+const LITERAL_ZERO = String.raw`(?:0|0?\.0+)(?![\d.])`;
+const EXIT_TWEEN = new RegExp(String.raw`\.to\s*\([^,]+,\s*\{[^}]*opacity\s*:\s*${LITERAL_ZERO}`);
+const HARD_KILL = new RegExp(
+  String.raw`\.set\s*\([^,]+,\s*\{[^}]*(?:visibility\s*:\s*["']hidden["']|(?:opacity|autoAlpha)\s*:\s*${LITERAL_ZERO})`,
+);
+
 export const captionRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
   // caption_exit_missing_hard_kill
   ({ scripts, styles, options, rootCompositionId }) => {
@@ -15,11 +21,8 @@ export const captionRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> 
     if (!isCaptionComposition) return findings;
     for (const script of scripts) {
       const content = script.content;
-      const hasExitTween = /\.to\s*\([^,]+,\s*\{[^}]*opacity\s*:\s*0/.test(content);
-      const hasHardKill =
-        /\.set\s*\([^,]+,\s*\{[^}]*(?:visibility\s*:\s*["']hidden["']|opacity\s*:\s*0)/.test(
-          content,
-        );
+      const hasExitTween = EXIT_TWEEN.test(content);
+      const hasHardKill = HARD_KILL.test(content);
       const hasCaptionLoop =
         /forEach|\.forEach\s*\(/.test(content) &&
         /karaoke|caption[-_]?(?:group|word|line|block)|cg-/.test(content);

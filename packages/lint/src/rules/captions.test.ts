@@ -50,6 +50,52 @@ describe("caption rules", () => {
     expect(finding).toBeUndefined();
   });
 
+  it.each([
+    [
+      "a word dimmed to 0.4 is not an exit",
+      "tl.to(wordEl, { opacity: 0.4, duration: 0.1 }, word.end);",
+      false,
+    ],
+    [
+      "a word set to 0.35 is not a kill",
+      `tl.set(wordEl, { opacity: 0.35 }, group.start);
+        tl.to(groupEl, { opacity: 0, duration: 0.12 }, group.end - 0.12);`,
+      true,
+    ],
+    [
+      "an autoAlpha: 0 set is a kill",
+      `tl.to(groupEl, { opacity: 0, duration: 0.12 }, group.end - 0.12);
+        tl.set(groupEl, { autoAlpha: 0 }, group.end);`,
+      false,
+    ],
+    [
+      "an opacity: 0.0 tween is an exit",
+      "tl.to(groupEl, { opacity: 0.0, duration: 0.12 }, group.end - 0.12);",
+      true,
+    ],
+  ])("hard kill check: %s", async (_, tweens, flagged) => {
+    const html = `
+<html><body>
+  <div data-composition-id="captions" data-width="1920" data-height="1080">
+    <div id="caption-container"></div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      var tl = gsap.timeline({ paused: true });
+      GROUPS.forEach(function(group, gi) {
+        var groupEl = document.getElementById("cg-" + gi);
+        var wordEl = groupEl.firstElementChild;
+        var word = group.words[0];
+        ${tweens}
+      });
+      window.__timelines["captions"] = tl;
+    </script>
+  </div>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "caption_exit_missing_hard_kill");
+    expect(finding !== undefined).toBe(flagged);
+  });
+
   it("does not warn for generic GSAP opacity exits in non-caption loops", async () => {
     const html = `
 <html><body>
