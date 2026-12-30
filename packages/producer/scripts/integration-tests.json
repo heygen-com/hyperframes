@@ -2,6 +2,7 @@
   "tests/distributed/_smoke/webm-concat-copy.test.ts",
   "tests/playback-rate-av-parity/playback-rate-av-parity.test.ts",
   "src/regression-harness-psnr.test.ts",
+  "src/regression-harness-colors.test.ts",
   "src/regression-harness-audio.test.ts",
   "src/services/bundleScriptPolicy.test.ts",
   "src/services/audioVolumeWalk.integration.test.ts",
