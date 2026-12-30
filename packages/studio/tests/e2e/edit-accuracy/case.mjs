@@ -38,12 +38,15 @@ const ZOOM_SENSITIVITY = 0.007; // previewZoom.ts: one wheel unit scales zoom by
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const up = (port) =>
-  fetch(`http://127.0.0.1:${port}/api/projects`).then(
+const up = (port, key) =>
+  fetch(`http://127.0.0.1:${port}/api/projects`, {
+    headers: key ? { "x-hyperframes-studio-key": key } : {},
+  }).then(
     (r) => r.ok,
     () => false,
   );
 const liveServers = new Set();
+const hasExited = (child) => child.exitCode !== null || child.signalCode !== null;
 /** Signals the server's process group; a group that already exited is not an error. */
 function signalGroup(child, signal) {
   // Windows has no process groups, so taskkill /T ends the server and its children.
@@ -63,7 +66,8 @@ export function killServers() {
   for (const child of liveServers) signalGroup(child, "SIGKILL");
 }
 
-const announcedPort = (log) => /http:\/\/localhost:(\d+)/.exec(log.join(""))?.[1];
+const announcedPort = (log) => /http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/.exec(log.join(""))?.[1];
+const announcedKey = (log) => /[?&]hf_key=(\d+\.[0-9a-f]{32})/.exec(log.join(""))?.[1];
 
 /** The real node binary: a version manager's shim (Volta) finds node through HOME, which the server's env replaces. */
 const nodeBinary = () =>
@@ -83,6 +87,7 @@ export async function startServer(cli, dir, port, log, home) {
       env: {
         ...process.env,
         HOME: home,
+        HYPERFRAMES_PREVIEW_HOST: "127.0.0.1",
         HYPERFRAMES_NO_TELEMETRY: "1",
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       },
@@ -93,20 +98,27 @@ export async function startServer(cli, dir, port, log, home) {
   child.stdout.on("data", (d) => log.push(String(d)));
   child.stderr.on("data", (d) => log.push(String(d)));
   for (const deadline = Date.now() + 60_000; Date.now() < deadline; await sleep(50)) {
-    if (child.exitCode !== null)
-      throw new Error(`studio exited ${child.exitCode}: ${log.join("").slice(-500)}`);
+    if (hasExited(child))
+      throw new Error(
+        `studio exited ${child.exitCode ?? child.signalCode}: ${log.join("").slice(-500)}`,
+      );
     const announced = Number(announcedPort(log));
-    if (announced && (await up(announced))) return { child, port: announced };
+    const key = announcedKey(log);
+    if (announced && (await up(announced, key))) return { child, port: announced, key };
   }
   await stopServer(child);
   throw new Error("studio did not start in 60s");
 }
 
 export async function stopServer(child) {
-  if (child.exitCode !== null) return;
+  if (hasExited(child)) return;
   const exited = new Promise((r) => child.once("exit", r));
   signalGroup(child, "SIGTERM");
-  if (await Promise.race([exited.then(() => true), sleep(5000)])) return;
+  const timeout = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    exited.then(() => clearTimeout(timer));
+  });
+  if (await Promise.race([exited.then(() => true), timeout])) return;
   signalGroup(child, "SIGKILL");
   await exited;
 }

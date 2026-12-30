@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { basename, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { CliUsageError } from "../utils/commandResult.js";
 import { projectRootForFile, resolveProject, type ProjectDir } from "../utils/project.js";
 
@@ -20,7 +20,8 @@ export function resolveSnapshotTarget(arg: string | undefined): SnapshotTarget {
       `${basename(file)} is not an HTML file; pass a project folder or an .html file`,
     );
   }
-  const project = resolveProject(projectRootForFile(file), { requireIndex: false });
+  const dir = projectRootForFile(file);
+  const project = resolveProject(dir, { requireIndex: file === join(dir, "index.html") });
   return file === project.indexPath
     ? { project, singleFile: file }
     : { project, entryFile: file, singleFile: file };

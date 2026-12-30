@@ -395,7 +395,7 @@ describe("buildStreamingArgs", () => {
       );
 
       expect(args).not.toContain("-q:v");
-      expect(args[args.indexOf("-b:v") + 1]).toBe("12M");
+      expect(args[args.indexOf("-b:v") + 1]).toBe("40M");
       expect(args[args.indexOf("-allow_sw") + 1]).toBe("1");
     });
 
@@ -425,6 +425,15 @@ describe("buildStreamingArgs", () => {
     it("passes QSV-supported preset names through unchanged", () => {
       const args = buildStreamingArgs({ ...baseGpu, preset: "medium" }, "/tmp/out.mp4", "qsv");
       expect(presetArg(args)).toBe("medium");
+    });
+
+    it.each([
+      ["nvenc", "-cq"],
+      ["qsv", "-global_quality"],
+      ["vaapi", "-qp"],
+    ] as const)("never sends %s a quality of 0, which it reads as unset", (encoder, flag) => {
+      const args = buildStreamingArgs({ ...baseGpu, quality: 0 }, "/tmp/out.mp4", encoder);
+      expect(args[args.indexOf(flag) + 1]).toBe("1");
     });
 
     it("uses AMD AMF encoder names and quality flags when selected", () => {

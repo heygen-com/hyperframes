@@ -397,6 +397,32 @@ describe("capture command — vision control", () => {
     expect(line).not.toContain("/private");
   });
 
+  it("reports a non-HTML document even without JSON or trace logging", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-capture-file-"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const event = {
+      schema: CAPTURE_PHASE_SCHEMA,
+      phase: "navigation",
+      status: "degraded",
+      remainingMs: null,
+      reason: "non-html",
+    };
+    captureWebsiteMock.mockImplementationOnce(async (options: unknown) => {
+      Reflect.get(options as object, "onPhase")(event);
+      throw new Error("Expected a web page");
+    });
+    try {
+      await expect(
+        captureCommand.run!({
+          args: { url: "https://example.com", output: dir, json: false },
+        } as never),
+      ).rejects.toBeInstanceOf(CliRuntimeError);
+      expect(error).toHaveBeenCalledWith(`HYPERFRAMES_CAPTURE_PHASE ${JSON.stringify(event)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps required capture failures nonzero", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-capture-failure-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});

@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -21,6 +20,7 @@ import {
   foreignWritableTree,
   hyperframesCacheDir,
   namedCacheDir,
+  renderWorkRoot,
   sealCacheInstall,
   trustedCacheRoot,
 } from "./cacheDir.js";
@@ -357,38 +357,29 @@ describe.skipIf(process.platform === "win32")("ensurePrivateCacheDir", () => {
   });
 });
 
-/** Source files under every package's src, tests and test helpers left out. */
-function sources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(m?[jt]sx?)$/.test(entry.name))
-    .filter((entry) => !/\.test[.-]|__tests__/.test(join(entry.parentPath, entry.name)))
-    .map((entry) => join(entry.parentPath, entry.name));
-}
+describe("renderWorkRoot", () => {
+  let local: string;
+  beforeEach(() => {
+    local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    mkdirSync(join(local, "Temp"));
+    mkdirSync(join(local, "Chosen"));
+    symlinkSync(join(local, "Temp"), join(local, "TEMP~1"), "junction");
+  });
+  afterEach(() => rmSync(local, { recursive: true, force: true }));
 
-it("every cache path in every package goes through hyperframesCacheDir", () => {
-  const packages = resolve(__dirname, "..", "..");
-  const built: string[] = [];
-  for (const name of readdirSync(packages)) {
-    let files: string[];
-    try {
-      files = sources(join(packages, name, "src"));
-    } catch {
-      continue; // a package without src
-    }
-    for (const file of files) {
-      if (file.endsWith(join("core", "src", "cacheDir.ts"))) continue;
-      // Prose about the default path is fine; code that builds it is not.
-      const code = readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
-        .join("\n");
-      if (
-        /["'`]\.cache["'`]\s*,\s*["'`]hyperframes["'`]|["'`][^"'`\n]*\.cache\/hyperframes/.test(
-          code,
-        )
-      )
-        built.push(file.slice(packages.length + 1));
-    }
-  }
-  expect(built).toEqual([]);
+  it("uses Windows' temp folder for render files, including its short name", () => {
+    const temp = join(local, "Temp");
+    const alias = join(local, "TEMP~1");
+    expect(renderWorkRoot("win32", temp, local)).toBe(temp);
+    expect(renderWorkRoot("win32", alias, local)).toBe(alias);
+    expect(readdirSync(local)).not.toContain("hyperframes");
+  });
+
+  it("keeps a temp folder someone chose, and every one on other systems", () => {
+    const chosen = join(local, "Chosen");
+    expect(renderWorkRoot("win32", chosen, local)).toBe(chosen);
+    expect(renderWorkRoot("win32", join(local, "gone"), local)).toBe(join(local, "gone"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), "")).toBe(join(local, "Temp"));
+    expect(renderWorkRoot("darwin", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
 });

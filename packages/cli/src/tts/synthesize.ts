@@ -274,9 +274,6 @@ export async function synthesize(
     if (!existsSync(staged)) {
       throw new Error("Synthesis completed but no output file was created");
     }
-    const mode = regularFileMode(outputPath);
-    if (mode !== undefined) chmodSync(staged, mode);
-    renameWithRetry(staged, outputPath);
 
     // Parse the last line of stdout as JSON (in case Python printed warnings before it)
     const lines = stdout.trim().split("\n");
@@ -288,18 +285,18 @@ export async function synthesize(
       langApplied: boolean;
     } = JSON.parse(jsonLine);
 
-    return {
-      outputPath,
-      sampleRate: result.sampleRate,
-      durationSeconds: result.durationSeconds,
-      langApplied: result.langApplied,
-    };
+    const { sampleRate, durationSeconds, langApplied } = result ?? {};
+    if (!Number.isFinite(sampleRate) || !Number.isFinite(durationSeconds))
+      throw new SyntaxError("The script's report has no duration");
+
+    const mode = regularFileMode(outputPath);
+    if (mode !== undefined) chmodSync(staged, mode);
+    renameWithRetry(staged, outputPath);
+    return { outputPath, sampleRate, durationSeconds, langApplied };
   } catch (err: unknown) {
-    // If the error is our own JSON parse failure but the file was created,
-    // re-throw with a clearer message rather than returning fabricated data
-    if (err instanceof SyntaxError && existsSync(outputPath)) {
+    if (err instanceof SyntaxError) {
       throw new Error(
-        "Speech was generated but metadata could not be read. Check the output file manually.",
+        "Speech was generated but its metadata could not be read, so the output file was not written.",
       );
     }
 

@@ -5,6 +5,8 @@ import {
   EditingPortError,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
+  DUE_COPIES,
+  OFF_SCREEN_COPIES,
   type EditingParams,
   type EditingPortClient,
   type EditingRequestKind,
@@ -13,7 +15,7 @@ import {
   type TextEditSelectionEvent,
 } from "@hyperframes/core/runtime/editing-port";
 import { isMessageList } from "@hyperframes/core/runtime/protocol";
-import type { ClipManifest, IframeWindow } from "./playbackTypes";
+import type { OffScreenCopies, ClipManifest, IframeWindow } from "./playbackTypes";
 import { MAX_FRAME_CLIPS, wellFormedClips } from "./manifestClips";
 import { frameRequestSent } from "./frameFacts";
 import { cssValueCanLoad } from "../../utils/cssLoads";
@@ -391,8 +393,28 @@ export async function previewRequest<K extends EditingRequestKind>(
   return answer === PREVIEW_REJECTED || answer === PREVIEW_STALE ? null : answer;
 }
 
-export async function previewSeekPainted(iframe: HTMLIFrameElement, timeoutMs?: number) {
-  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+export async function previewSeekPainted(
+  iframe: HTMLIFrameElement,
+  timeoutMs?: number,
+  offScreenCopies: OffScreenCopies = true,
+) {
+  const needs = offScreenCopies === "due" ? DUE_COPIES : OFF_SCREEN_COPIES;
+  const params =
+    offScreenCopies !== true && (await frameAccepts(iframe).asked).has(needs)
+      ? { offScreenCopies }
+      : {};
+  await previewRequest(iframe, "wait-for-seek", params, timeoutMs);
+}
+
+export function restoreSeekPainted(
+  iframe: HTMLIFrameElement | null,
+  timeoutMs: number,
+  offScreenCopies: OffScreenCopies = false,
+): Promise<void> | undefined {
+  if (!iframe) return undefined;
+  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, timeoutMs, offScreenCopies);
+  const win = iframe.contentWindow as IframeWindow | null;
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
 }
 
 /** The reply is frame data, so its shape is checked. */

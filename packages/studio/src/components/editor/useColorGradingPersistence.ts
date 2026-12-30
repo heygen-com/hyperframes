@@ -7,7 +7,8 @@ import {
 } from "@hyperframes/core/color-grading";
 import {
   addStudioPendingEditFlushListener,
-  trackStudioPendingEdit,
+  committingStudioPendingEdits,
+  startStudioPendingEdit,
 } from "../../utils/studioPendingEdits";
 import { bumpDomEditCommitVersion } from "../../hooks/domEditCommitRunner";
 
@@ -43,6 +44,7 @@ export function useColorGradingPersistence({
   const pendingIdentityRef = useRef<string | null>(null);
   // Prevent an older same-element write from settling over a newer edit.
   const versionRef = useRef(0);
+  const confirmedVersionRef = useRef(0);
   const onSaveFailedRef = useRef(onSaveFailed);
   onSaveFailedRef.current = onSaveFailed;
 
@@ -67,20 +69,21 @@ export function useColorGradingPersistence({
       attemptIdentityKey: string,
       isLatestAttempt: () => boolean,
     ) => {
+      const version = versionRef.current;
       const applySettled = (ok: boolean) => {
         if (identityKeyRef.current !== attemptIdentityKey) return;
-        if (!isLatestAttempt()) return;
         if (ok) {
+          if (version <= confirmedVersionRef.current) return;
+          confirmedVersionRef.current = version;
           confirmedGradingRef.current = attemptedGrading;
-          return;
+        } else if (isLatestAttempt()) {
+          onSaveFailedRef.current(confirmedGradingRef.current);
         }
-        onSaveFailedRef.current(confirmedGradingRef.current);
       };
       // The callback is the primary result signal; the rejection path supports
       // other setter implementations.
-      const result = onSetAttributeQuiet(COLOR_GRADING_DATA_KEY, value, applySettled);
-      return trackStudioPendingEdit(
-        Promise.resolve(result).then(
+      return startStudioPendingEdit(() =>
+        Promise.resolve(onSetAttributeQuiet(COLOR_GRADING_DATA_KEY, value, applySettled)).then(
           () => undefined,
           () => applySettled(false),
         ),
@@ -108,6 +111,7 @@ export function useColorGradingPersistence({
         : null;
       pendingGradingRef.current = nextGrading;
       pendingIdentityRef.current = identityKeyRef.current;
+      if (committingStudioPendingEdits()) return void flushPendingPersist();
       const attemptIdentityKey = identityKeyRef.current;
       const isLatestAttempt = bumpDomEditCommitVersion(versionRef);
       timerRef.current = setTimeout(() => {
@@ -120,7 +124,7 @@ export function useColorGradingPersistence({
         );
       }, PERSIST_DELAY_MS);
     },
-    [identityKeyRef, persist],
+    [flushPendingPersist, identityKeyRef, persist],
   );
 
   const isPersistPending = useCallback(() => pendingValueRef.current !== undefined, []);
@@ -128,9 +132,9 @@ export function useColorGradingPersistence({
   // Flush a pending write through the outgoing selection's committed callback.
   useEffect(() => {
     return () => {
-      const pending = takePending();
-      if (pending.value === undefined) return;
-      trackStudioPendingEdit(onSetAttributeQuiet(COLOR_GRADING_DATA_KEY, pending.value));
+      const { value } = takePending();
+      if (value === undefined) return;
+      startStudioPendingEdit(() => onSetAttributeQuiet(COLOR_GRADING_DATA_KEY, value));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- identityKey is the intended trigger; see comment above
   }, [identityKey]);

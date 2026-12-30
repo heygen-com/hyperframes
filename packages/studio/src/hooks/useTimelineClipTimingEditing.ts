@@ -1,20 +1,17 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import { toAuthoredStart, toCompositionTime } from "../player/store/timelineElement";
 import {
   persistTimelineEdit,
   formatTimelineAttributeNumber,
-  formatTimelineMediaOffset,
-  extendRootDurationIfNeeded,
   buildTimelineMoveTimingPatch,
   buildTimelineResizeTimingPatch,
   type PersistTimelineEditInput,
 } from "./timelineEditingHelpers";
-import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
-  captureDurationRollback,
+  applyPreviewTimingDuration,
   patchIframeDomTiming,
-  syncPreviewContentDuration,
+  patchIframeTrim,
 } from "./previewTimingPatch";
 import {
   finishClipTimingFallback,
@@ -23,6 +20,7 @@ import {
   timingGestureStep,
 } from "./timelineTimingSync";
 import { cutoverCommittedOrThrow, sdkTimingPersist, type CutoverResult } from "../utils/sdkCutover";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 
 type SdkCommit = Extract<CutoverResult, { status: "committed" }>;
 import type { TimelineMoveUpdates, UseTimelineEditingOptions } from "./useTimelineEditingTypes";
@@ -40,6 +38,7 @@ import {
   whileShown,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 type UseTimelineClipTimingEditingOptions = Pick<
   UseTimelineEditingOptions,
@@ -80,7 +79,7 @@ export function useTimelineClipTimingEditing({
       element: TimelineElement,
       label: string,
       buildPatches: PersistTimelineEditInput["buildPatches"],
-      step: ReturnType<typeof timingGestureStep>,
+      step: ReturnType<typeof timingGestureStep> & { editIds: StudioEditIds },
       {
         ifEarlierRefused,
         trySdk,
@@ -129,9 +128,9 @@ export function useTimelineClipTimingEditing({
       editQueueRef,
     ],
   );
-  const handleTimelineElementMove = useCallback(
+  const handleTimelineElementMoveInEdit = useCallback(
     // fallow-ignore-next-line complexity
-    (element: TimelineElement, updates: TimelineMoveUpdates) => {
+    (editIds: StudioEditIds, element: TimelineElement, updates: TimelineMoveUpdates) => {
       // fallow-ignore-next-line complexity
       const commitMove = () => {
         const targetPath = element.sourceFile || activeCompPath || "index.html";
@@ -152,13 +151,11 @@ export function useTimelineClipTimingEditing({
 
         if (!startChanged && !trackChanged) return Promise.resolve();
 
-        // Snapshot the duration BEFORE the optimistic updates below so a failed
-        // persist can roll the readout + live root back (see captureDurationRollback).
-        const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-        // Read before the readout sync below: the SDK path (setTiming) can't grow the root duration.
-        const needsExtension = extendRootDurationIfNeeded(updates.start + element.duration);
-        // Optimistic duration readout from the just-patched live DOM (grows and shrinks).
-        syncPreviewContentDuration(previewIframeRef.current);
+        const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+          previewIframeRef.current,
+          activeCompPath,
+          [{ element, start: updates.start }],
+        );
 
         const buildMovePatches: PersistTimelineEditInput["buildPatches"] = (original, target) => {
           // Persist lane changes too — data-start-only writes let reload snap the lane back.
@@ -171,7 +168,7 @@ export function useTimelineClipTimingEditing({
             track,
           );
         };
-        const step = timingGestureStep("timeline-move");
+        const step = { ...timingGestureStep("timeline-move"), editIds };
         const shown = shownPreview(editQueueRef, {
           iframeRef: previewIframeRef,
           reloadPreview,
@@ -184,13 +181,14 @@ export function useTimelineClipTimingEditing({
             reloadPreview: shown.reload,
             projectId: editQueueRef.projectId,
             targetPath,
-            domId: element.domId,
+            clip: element,
             label: "Move timeline clip",
             coalesceKey: step.coalesceKey,
             recordEdit,
             writeProjectFile,
             edit: { kind: "shift", delta: updates.start - element.start },
             sdkGsap,
+            editIds: step.editIds,
           }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
         const hfId = element.hfId;
         // SDK setTiming writes start only; a lane change needs the fallback's track patch.
@@ -250,42 +248,43 @@ export function useTimelineClipTimingEditing({
       editQueueRef,
     ],
   );
+  const handleTimelineElementMove = useMemo(
+    () => openingStudioEdit(handleTimelineElementMoveInEdit),
+    [handleTimelineElementMoveInEdit],
+  );
 
-  const handleTimelineElementResize = useCallback(
+  const handleTimelineElementResizeInEdit = useCallback(
     // fallow-ignore-next-line complexity
     (
+      editIds: StudioEditIds,
       element: TimelineElement,
       updates: Pick<TimelineElement, "start" | "duration" | "playbackStart">,
     ) => {
       const authoredStart = toAuthoredStart(element, updates.start);
-      const liveAttrs: Array<[string, string]> = [
-        ["data-start", formatTimelineAttributeNumber(authoredStart)],
-        ["data-duration", formatTimelineAttributeNumber(updates.duration)],
-      ];
-      if (updates.playbackStart != null) {
-        const liveAttr = playbackStartAttributeForElement(element);
-        liveAttrs.push([liveAttr, formatTimelineMediaOffset(updates.playbackStart)]);
-      }
-      patchIframeDomTiming(previewIframeRef.current, element, liveAttrs, activeCompPath);
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-      // Read before the readout sync below: the SDK path (setTiming) can't grow the root duration.
-      const needsExtension = extendRootDurationIfNeeded(updates.start + updates.duration);
-      // Optimistic duration readout from the just-patched live DOM (grows and shrinks).
-      syncPreviewContentDuration(previewIframeRef.current);
+      const rollbackTrim = patchIframeTrim(
+        previewIframeRef.current,
+        element,
+        updates,
+        activeCompPath,
+      );
+      const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+        previewIframeRef.current,
+        activeCompPath,
+        [{ element, start: updates.start, duration: updates.duration }],
+      );
       const targetPath = element.sourceFile || activeCompPath || "index.html";
       const buildResizePatches: PersistTimelineEditInput["buildPatches"] = (original, target) => {
         return buildTimelineResizeTimingPatch(original, target, element, updates);
       };
-      const hasPbsAdjustment =
+      const trimsMedia =
         updates.playbackStart != null ||
-        (updates.start !== element.start && element.playbackStart != null);
+        (updates.start !== element.start &&
+          (element.playbackStart != null || element.automation != null));
       // Server-path fallback: after persisting the attr patch, scale GSAP tween
       // positions/durations on the server, then soft-reload with the rewritten
       // script (timing-only resize) — same no-flash path as move; full reload is
       // the fallback.
-      const step = timingGestureStep("timeline-resize");
+      const step = { ...timingGestureStep("timeline-resize"), editIds };
       const shown = shownPreview(editQueueRef, {
         iframeRef: previewIframeRef,
         reloadPreview,
@@ -297,7 +296,7 @@ export function useTimelineClipTimingEditing({
           reloadPreview: shown.reload,
           projectId: editQueueRef.projectId,
           targetPath,
-          domId: element.domId,
+          clip: element,
           label: "Resize timeline clip",
           coalesceKey: step.coalesceKey,
           recordEdit,
@@ -308,10 +307,11 @@ export function useTimelineClipTimingEditing({
             to: { start: toCompositionTime(element, updates.start), duration: updates.duration },
           },
           sdkGsap,
+          editIds: step.editIds,
         }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
       const hfId = element.hfId;
       const sdkResize =
-        sdkSession && hfId && !element.link && !hasPbsAdjustment && !needsExtension
+        sdkSession && hfId && !element.link && !trimsMedia && !needsExtension
           ? (projectId: string) =>
               sdkTimingPersist(
                 hfId,
@@ -337,6 +337,7 @@ export function useTimelineClipTimingEditing({
       }).then((sdk) => finishResizeGsapSync(sdk && sdkTimingGsapSync(sdk)));
       return persistDone.catch((error) => {
         // Failed persist: revert the optimistic duration readout + live root.
+        whileShown(editQueueRef, rollbackTrim);
         whileShown(editQueueRef, rollbackDuration);
         showToast(
           getStudioSaveErrorMessage(error),
@@ -359,6 +360,10 @@ export function useTimelineClipTimingEditing({
       invalidateGsapCache,
       editQueueRef,
     ],
+  );
+  const handleTimelineElementResize = useMemo(
+    () => openingStudioEdit(handleTimelineElementResizeInEdit),
+    [handleTimelineElementResizeInEdit],
   );
 
   return { handleTimelineElementMove, handleTimelineElementResize };

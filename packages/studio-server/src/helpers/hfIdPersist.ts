@@ -1,7 +1,14 @@
+import { fileId, unchangedFile } from "@hyperframes/core/file-id";
+import { terminalFailure } from "@hyperframes/core/terminal-text";
+import {
+  MAX_PAGE_BYTES,
+  readBoundedText,
+  readBoundedTextSync,
+} from "@hyperframes/core/bounded-text";
 import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   defaultTreeAdapter,
@@ -14,6 +21,7 @@ import {
 import { replaceFileAtomically, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import {
   isInHiddenOrVendorDir,
+  missingAsUndefined,
   mkdirOwnedWithinProject,
   mkdirOwnedWithinProjectAsync,
   walkDir,
@@ -161,6 +169,7 @@ type FileStep =
   | { kind: "list"; dir: string }
   | { kind: "read"; path: string }
   | { kind: "open"; path: string }
+  | { kind: "folder"; path: string }
   | { kind: "replace"; path: string; expected: string; content: string; mode: number }
   | { kind: "record"; projectDir: string; path: string; content: string }
   | { kind: "pause" };
@@ -186,14 +195,13 @@ export function stampProjectHfIdsAsync(projectDir: string): Promise<void> {
  * no-follow (POSIX) and the write renames a sibling temp file over it, so a symlink swapped
  * in at the path is never read or written through (CodeQL js/file-system-race).
  *
- * Falls back to read-only stamping when the file isn't writable (read-only
- * fs, sandbox) — serving stamped content without persisting is still correct;
- * ids are content-keyed so the SDK mints the same ones from the same bytes.
+ * Falls back to read-only stamping when the file isn't writable or its text holds U+FFFD. Serving
+ * it unsaved is still correct: ids are content-keyed, so the SDK mints the same from the same bytes.
  *
- * Returns null when the file is missing, unreadable, or not a regular file.
+ * Returns null for missing, unreadable, oversized, changing or non-regular files.
  *
  * A write that lands while ids are minted is kept: the file is replaced only if
- * it still holds the bytes that were stamped, else it is left for the next open or save.
+ * it still holds the bytes that were stamped. If it changes during staging, try the new page once.
  */
 export function stampFileHfIds(filePath: string): string | null {
   return runSync(stampFile(filePath));
@@ -225,32 +233,76 @@ function* stampPass(projectDir: string): Pass<void> {
 function* hashAfterStamp(absPath: string, recorded: string | undefined): Pass<string | null> {
   let html: string;
   try {
-    html = (yield { kind: "read", path: absPath }) as string;
+    const text = yield { kind: "read", path: absPath };
+    if (typeof text !== "string") return null;
+    html = text;
   } catch {
     return null;
   }
   const hash = contentHash(html);
   if (recorded === hash || !isCompositionSource(html)) return hash;
-  const stamped = yield* stampFile(absPath);
+  const stamped = yield* stampFile(absPath, true);
   return stamped === null ? null : contentHash(stamped);
 }
 
-function* stampFile(filePath: string): Pass<string | null> {
+class PageChanged extends Error {}
+
+// A read can finish on the old file after an editor has renamed a new one over it.
+function checkPage(
+  before: BigIntStats,
+  current: Opened | null,
+  expected: string,
+  now?: BigIntStats,
+): undefined {
+  if (
+    current?.html !== expected ||
+    !now?.isFile() ||
+    !unchangedFile(before, now) ||
+    before.ctimeNs !== now.ctimeNs
+  )
+    throw new PageChanged();
+}
+
+function shouldPersist({ writable, html }: Opened, normalized: string): boolean {
+  // U+FFFD can stand for bytes that did not decode, and writing it back would lose them.
+  if (!writable || html.includes("\uFFFD") || Buffer.byteLength(normalized) > MAX_PAGE_BYTES)
+    return false;
+  // Serialization can change whitespace and quotes even when no ids were minted.
+  const count = (text: string) => (text.match(/\bdata-hf-id=/g) ?? []).length;
+  return count(normalized) > count(html);
+}
+
+function* stampFile(filePath: string, compositionOnly = false, retry = true): Pass<string | null> {
   try {
     const opened = (yield { kind: "open", path: filePath }) as Opened | null;
-    if (opened === null) return null;
-    const { html, mode, writable } = opened;
-    const normalized = stampHfIdsInPlace(html);
-    // Attribute count, not string equality — linkedom serialization normalizes
-    // quote style/whitespace even when no ids were minted.
-    const idsBefore = (html.match(/\bdata-hf-id=/g) ?? []).length;
-    const idsAfter = (normalized.match(/\bdata-hf-id=/g) ?? []).length;
-    if (writable && idsAfter > idsBefore)
-      yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
-    return normalized;
+    if (!opened || (compositionOnly && !isCompositionSource(opened.html))) return null;
+    const content = stampHfIdsInPlace(opened.html);
+    if (!shouldPersist(opened, content)) return content;
+
+    const result = yield* publishStamp(
+      { kind: "replace", path: filePath, expected: opened.html, content, mode: opened.mode },
+      retry,
+    );
+    if (result === "retry") return yield* stampFile(filePath, compositionOnly, false);
+    return result === "saved" ? content : null;
   } catch (err) {
-    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", err);
+    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", terminalFailure(err));
     return null;
+  }
+}
+
+type Replacement = Extract<FileStep, { kind: "replace" }>;
+
+function* publishStamp(step: Replacement, retry: boolean): Pass<"saved" | "retry" | "skip"> {
+  const folder = { kind: "folder", path: dirname(step.path) } as const;
+  const parent = retry ? yield folder : null;
+  try {
+    return (yield step) ? "saved" : "skip";
+  } catch (err) {
+    if (!(err instanceof PageChanged)) throw err;
+    // A replacement folder can have a different page with the same name.
+    if (!parent || (yield folder) !== parent) return "skip";
+    return "retry";
   }
 }
 
@@ -284,18 +336,24 @@ async function runAsync<T>(pass: Pass<T>): Promise<T> {
   return step.value;
 }
 
+const textOf = (opened: Opened | null) => opened?.html;
+
+function folderId(stat?: BigIntStats): string | null {
+  return stat?.isDirectory() ? fileId(stat) : null;
+}
+
 function answerSync(step: FileStep): unknown {
   switch (step.kind) {
     case "list":
       return walkDir(step.dir);
     case "read":
-      return readFileSync(step.path, "utf-8");
+      return textOf(openSyncForStamp(step.path, false));
     case "open":
       return openSyncForStamp(step.path);
+    case "folder":
+      return folderId(lstatSync(step.path, { bigint: true, throwIfNoEntry: false }));
     case "replace":
-      if (unchangedSync(step.path, step.expected))
-        replaceFileAtomically(step.path, step.content, step.mode);
-      return undefined;
+      return replaceStampSync(step);
     case "record":
       mkdirOwnedWithinProject(step.projectDir, dirname(step.path));
       replaceFileAtomically(step.path, step.content);
@@ -312,13 +370,13 @@ async function answerAsync(step: FileStep): Promise<unknown> {
     case "list":
       return walkDirAsync(step.dir);
     case "read":
-      return readFile(step.path, "utf-8");
+      return textOf(await openAsyncForStamp(step.path, false));
     case "open":
       return openAsyncForStamp(step.path);
+    case "folder":
+      return folderId(await lstat(step.path, { bigint: true }).catch(missingAsUndefined));
     case "replace":
-      if (await unchangedAsync(step.path, step.expected))
-        await replaceFileAtomicallyAsync(step.path, step.content, step.mode);
-      return undefined;
+      return replaceStampAsync(step);
     case "record":
       await mkdirOwnedWithinProjectAsync(step.projectDir, dirname(step.path));
       await replaceFileAtomicallyAsync(step.path, step.content);
@@ -330,28 +388,59 @@ async function answerAsync(step: FileStep): Promise<unknown> {
   }
 }
 
+function replaceStampSync(step: Replacement): boolean {
+  const before = lstatSync(step.path, { bigint: true, throwIfNoEntry: false });
+  if (!before?.isFile() || textOf(openSyncForStamp(step.path, false)) !== step.expected)
+    return false;
+  replaceFileAtomically(step.path, step.content, step.mode, undefined, {
+    beforeRename: () =>
+      checkPage(
+        before,
+        openSyncForStamp(step.path, false),
+        step.expected,
+        lstatSync(step.path, { bigint: true, throwIfNoEntry: false }),
+      ),
+  });
+  return true;
+}
+
+async function replaceStampAsync(step: Replacement): Promise<boolean> {
+  const before = await lstat(step.path, { bigint: true }).catch(missingAsUndefined);
+  if (!before?.isFile() || textOf(await openAsyncForStamp(step.path, false)) !== step.expected)
+    return false;
+  await replaceFileAtomicallyAsync(step.path, step.content, step.mode, undefined, {
+    beforeRename: async () =>
+      checkPage(
+        before,
+        await openAsyncForStamp(step.path, false),
+        step.expected,
+        await lstat(step.path, { bigint: true }).catch(missingAsUndefined),
+      ),
+  });
+  return true;
+}
+
 function unknownStep(step: never): never {
   throw new Error(`Unknown stamp step: ${JSON.stringify(step)}`);
 }
 
 function openNoFollow(filePath: string, flags: number): number | null {
   try {
-    return openSync(filePath, flags | NO_FOLLOW);
+    return openSync(filePath, flags | NO_FOLLOW | (constants.O_NONBLOCK ?? 0));
   } catch {
     return null;
   }
 }
 
-/** Opened for writing when it can be, else read only; null when it can't be opened or is not a regular file. */
-function openSyncForStamp(filePath: string): Opened | null {
-  let fd = openNoFollow(filePath, constants.O_RDWR);
+function openSyncForStamp(filePath: string, tryWrite = true): Opened | null {
+  let fd = tryWrite ? openNoFollow(filePath, constants.O_RDWR) : null;
   const writable = fd !== null;
   fd ??= openNoFollow(filePath, constants.O_RDONLY);
   if (fd === null) return null;
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
-    return { html: readFileSync(fd, "utf-8"), mode: stat.mode, writable };
+    const html = readBoundedTextSync(fd, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     closeSync(fd);
   }
@@ -359,41 +448,21 @@ function openSyncForStamp(filePath: string): Opened | null {
 
 async function openNoFollowAsync(filePath: string, flags: number) {
   try {
-    return await open(filePath, flags | NO_FOLLOW);
+    return await open(filePath, flags | NO_FOLLOW | (constants.O_NONBLOCK ?? 0));
   } catch {
     return null;
   }
 }
 
-async function openAsyncForStamp(filePath: string): Promise<Opened | null> {
-  let handle = await openNoFollowAsync(filePath, constants.O_RDWR);
+async function openAsyncForStamp(filePath: string, tryWrite = true): Promise<Opened | null> {
+  let handle = tryWrite ? await openNoFollowAsync(filePath, constants.O_RDWR) : null;
   const writable = handle !== null;
   handle ??= await openNoFollowAsync(filePath, constants.O_RDONLY);
   if (handle === null) return null;
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) return null;
-    return { html: await handle.readFile("utf-8"), mode: stat.mode, writable };
-  } finally {
-    await handle.close();
-  }
-}
-
-function unchangedSync(filePath: string, expected: string): boolean {
-  const fd = openNoFollow(filePath, constants.O_RDONLY);
-  if (fd === null) return false;
-  try {
-    return readFileSync(fd, "utf-8") === expected;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-async function unchangedAsync(filePath: string, expected: string): Promise<boolean> {
-  const handle = await openNoFollowAsync(filePath, constants.O_RDONLY);
-  if (handle === null) return false;
-  try {
-    return (await handle.readFile("utf-8")) === expected;
+    const html = await readBoundedText(handle, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     await handle.close();
   }

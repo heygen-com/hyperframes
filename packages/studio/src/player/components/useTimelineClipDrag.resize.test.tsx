@@ -50,6 +50,7 @@ function renderResizeHarness(
   document.body.append(scroll);
   const onResizeElement = vi.fn();
   const onMoveElement = vi.fn();
+  const onGestureEnd = vi.fn();
   const onBlockedEditAttempt = vi.fn();
   const onResizeElements = vi.fn().mockResolvedValue(undefined);
   let setResizingClip: ((s: ResizingClipState | null) => void) | null = null;
@@ -66,6 +67,7 @@ function renderResizeHarness(
       trackOrderRef: { current: [0, 1] },
       onResizeElement,
       onMoveElement,
+      onGestureEnd,
       onBlockedEditAttempt,
       onResizeElements: options.wireGroupResize === false ? undefined : onResizeElements,
       setShowPopover: vi.fn(),
@@ -90,6 +92,7 @@ function renderResizeHarness(
   return {
     onResizeElement,
     onMoveElement,
+    onGestureEnd,
     onBlockedEditAttempt,
     onResizeElements,
     setPointerCapture,
@@ -262,6 +265,40 @@ describe("useTimelineClipDrag — single-clip resize (unchanged path)", () => {
   });
 });
 
+describe("useTimelineClipDrag — a start trim of clips with automation", () => {
+  const automation =
+    '{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0},{"t":2,"v":1}]}]}';
+  const firstValue = (h: ReturnType<typeof renderResizeHarness>, id: string) =>
+    JSON.parse(h.storeById(id).automation!).lanes[0].points[0].v;
+
+  it.each([
+    ["one clip", []],
+    ["a group", ["a", "b"]],
+  ])("shifts the lanes of %s, and puts them back when the save fails", async (_kind, selected) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const a = el("a", { start: 0, duration: 2, automation });
+    const b = el("b", { start: 5, duration: 2, track: 1, automation });
+    const h = renderResizeHarness([a, b], selected);
+    let refuse!: (error: Error) => void;
+    const saving = new Promise<void>((_resolve, reject) => (refuse = reject));
+    h.onResizeElement.mockReturnValueOnce(saving);
+    h.onResizeElements.mockReturnValueOnce(saving);
+
+    h.startResize(a, "start");
+    h.movePointer(50);
+    await h.dropPointer();
+    expect(firstValue(h, "a")).toBe(0.25);
+    expect(firstValue(h, "b")).toBe(selected.length > 0 ? 0.25 : 0);
+
+    refuse(new Error("not saved"));
+    await act(async () => Promise.resolve());
+    expect(h.storeById("a")).toMatchObject({ start: 0, automation });
+    expect(h.storeById("b")).toMatchObject({ start: 5, automation });
+    errorSpy.mockRestore();
+    h.unmount();
+  });
+});
+
 describe("useTimelineClipDrag — gesture lifecycle", () => {
   it("does not capture a stationary click before the drag threshold", () => {
     const a = el("a", { duration: 2 });
@@ -278,6 +315,16 @@ describe("useTimelineClipDrag — gesture lifecycle", () => {
     h.unmount();
   });
 
+  it("ends a selection click without committing a move", async () => {
+    const a = el("a");
+    const h = renderResizeHarness([a], []);
+    h.startDrag(a, 7);
+    await h.dropPointer(7);
+    expect(h.onMoveElement).not.toHaveBeenCalled();
+    expect(h.onGestureEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "move" }), true);
+    h.unmount();
+  });
+
   it("commits the final drag position exactly once", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const a = el("a", { duration: 2 });
@@ -287,6 +334,8 @@ describe("useTimelineClipDrag — gesture lifecycle", () => {
     await h.dropPointer(7);
     expect(h.onMoveElement).toHaveBeenCalledTimes(1);
     expect(h.onMoveElement).toHaveBeenCalledWith(a, expect.objectContaining({ start: 0.5 }));
+    expect(h.onGestureEnd).toHaveBeenCalledOnce();
+    expect(h.onGestureEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "move" }), false);
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("only single-clip onMoveElement wired"),
     );

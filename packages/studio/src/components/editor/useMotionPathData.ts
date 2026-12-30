@@ -206,12 +206,7 @@ export function useMotionPathData(
         return;
       }
       const next = buildMotionPathGeometry(read, base ?? undefined);
-      setGeometry((prev) =>
-        prev?.kind === next?.kind &&
-        JSON.stringify([prev?.nodes, prev?.start]) === JSON.stringify([next?.nodes, next?.start])
-          ? prev
-          : next,
-      );
+      setGeometry((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       resolvedForRef.current = selector;
     };
     recompute();

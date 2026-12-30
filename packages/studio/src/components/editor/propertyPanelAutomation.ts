@@ -101,7 +101,8 @@ export function withPointAt(
   v: number,
 ): HfAutomation {
   const points = automation.lanes.find((lane) => lane.target === target)?.points ?? [];
-  return withLane(automation, { target, points: mergeInsertPoint(points, t, v) });
+  const next = mergeInsertPoint(points, t, v);
+  return next ? withLane(automation, { target, points: next }) : automation;
 }
 
 /** The attribute value for an automation set; empty when nothing is automated. */

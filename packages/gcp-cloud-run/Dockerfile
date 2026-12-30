@@ -21,7 +21,7 @@
 # Unlike the AWS Lambda adapter there is no ZIP-size ceiling and no runtime
 # Chrome decompression step — the binary lives in the image at a fixed path.
 
-FROM node:22.23.5-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS beginframe-contract
+FROM node:22.23.5-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS system
 
 # ── System dependencies (identical set to the producer's render image) ───────
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -55,22 +55,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && fc-cache -fv
 
 # ── FFmpeg (pinned) ──────────────────────────────────────────────────────────
-# One pinned static build (BtbN n8.0.1) instead of Debian's apt ffmpeg, so
+# One pinned static build (BtbN n8.1.2) instead of Debian's apt ffmpeg, so
 # regression baselines and the shipped images use the same FFmpeg version.
 # Bump the URL and sha256 together, and keep in sync with the other Dockerfiles
 # and .github/actions/install-ffmpeg-linux/action.yml.
 ARG TARGETARCH
-ARG FFMPEG_RELEASE=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59
-ARG FFMPEG_BUILD=ffmpeg-n8.0.1-66-g27b8d1a017
-ARG FFMPEG_SHA256_AMD64=26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
-ARG FFMPEG_SHA256_ARM64=d72cc324cb65dd92a9ffe699cc95ccbacfef4def8d3ad9fe2b5164a6a71b9595
+ARG FFMPEG_RELEASE=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27
+ARG FFMPEG_BUILD=ffmpeg-n8.1.2-50-g1a748fe2cd
+ARG FFMPEG_SHA256_AMD64=c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b
+ARG FFMPEG_SHA256_ARM64=ae5da4f51b9052390f414005f8ab26c1eed1268f327cce7cb79aa076b29bd66e
 RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
     case "$ARCH" in \
       amd64|x86_64) FF_ARCH=linux64; FF_SHA256="$FFMPEG_SHA256_AMD64" ;; \
       arm64|aarch64) FF_ARCH=linuxarm64; FF_SHA256="$FFMPEG_SHA256_ARM64" ;; \
       *) echo "unsupported TARGETARCH '$ARCH'" >&2; exit 1 ;; \
     esac \
-    && curl -fsSL -o /tmp/ffmpeg.tar.xz "$FFMPEG_RELEASE/$FFMPEG_BUILD-$FF_ARCH-gpl-8.0.tar.xz" \
+    && curl -fsSL -o /tmp/ffmpeg.tar.xz "$FFMPEG_RELEASE/$FFMPEG_BUILD-$FF_ARCH-gpl-8.1.tar.xz" \
     && echo "$FF_SHA256  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/ffmpeg.tar.xz -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe' \
     && rm /tmp/ffmpeg.tar.xz \
@@ -129,6 +129,8 @@ RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
     && /root/.bun/bin/bun --version | grep -Fx "$BUN_VERSION"
 ENV PATH="/root/.bun/bin:$PATH"
 
+FROM system AS beginframe-contract
+
 # Install workspace dependencies. Copy manifests first for layer caching.
 COPY package.json bun.lock ./
 COPY packages/share/package.json packages/share/package.json
@@ -182,10 +184,7 @@ COPY packages/aws-lambda/scripts/probe-webgpu-adapter.ts packages/aws-lambda/scr
 RUN bun packages/aws-lambda/scripts/probe-webgpu-adapter.ts \
       --executable-path /opt/chrome/chrome-headless-shell
 
-# CI targets `beginframe-contract` directly, so pin/probe changes do not need
-# the full monorepo build merely to verify browser capability. The deployable
-# image continues from the already-proven binary and installed workspaces.
-FROM beginframe-contract AS runtime
+FROM beginframe-contract AS build
 
 # Copy source for the packages the render path needs, plus the shared post-emit
 # import rewrite their builds run.
@@ -216,6 +215,20 @@ RUN bun run --cwd packages/parsers build \
     && bun run --cwd packages/engine build \
     && bun run --cwd packages/producer build \
     && bun run --cwd packages/gcp-cloud-run build
+
+# Drop Bun's workspace links before copying packages into the runtime image.
+RUN rm -rf packages/*/node_modules
+
+# The build needs dev dependencies from across the monorepo.
+FROM system AS runtime
+COPY --from=build /app/package.json /app/bun.lock ./
+COPY --from=build /app/packages/ packages/
+
+# The workspaces are already built. --ignore-scripts also skips dependency
+# install scripts, so a native module that needs postinstall could fail at runtime.
+RUN timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run \
+    || { echo "Production bun install failed (exit $?), retrying once" >&2; \
+         timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run; }
 
 # Cloud Run injects PORT (default 8080). The server reads it.
 ENV PORT=8080

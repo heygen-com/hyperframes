@@ -41,6 +41,12 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => ({
   settleCompositionSeek: vi.fn(async () => ({ pending: [], failed: [] })),
 }));
 
+vi.mock("../capture/renderTransitions.js", () => ({
+  drawTransitionsAsRender: async () => undefined,
+  onlyPreviewShowsTransitions: async () => false,
+  seekTransitions: async () => undefined,
+}));
+
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
     url: "http://127.0.0.1:1",
@@ -61,7 +67,7 @@ import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { historyDeps } from "../utils/historyOwner.js";
 import { openProjectHistory } from "@hyperframes/studio-server/history";
 
-/** The page's answers for one run: asset check, duration, ready, then two per frame. */
+/** The page's answers for one run: asset check, duration, ready, two per frame, then the timeline check. */
 function primePage(frames: number) {
   capture.evaluate
     .mockReset()
@@ -71,10 +77,15 @@ function primePage(frames: number) {
   for (let i = 0; i < frames; i++) {
     capture.evaluate.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
   }
+  capture.evaluate.mockResolvedValueOnce(null);
 }
 
 const PROJECT_HTML =
   '<html><body><div id="root" data-composition-id="main" data-width="640" data-height="360" data-start="0" data-duration="2">Visible</div><script>window.__timelines = { main: { duration() { return 2; }, seek() {} } };</script></body></html>';
+
+beforeEach(() => {
+  capture.screenshot.mockReset();
+});
 
 describe("snapshot contact sheet failures", () => {
   let project: string;
@@ -551,7 +562,6 @@ describe("snapshot --output", () => {
   beforeEach(() => {
     project = mkdtempSync(join(tmpdir(), "hf-snapshot-output-"));
     writeFileSync(join(project, "index.html"), PROJECT_HTML);
-    capture.screenshot.mockImplementation(async () => Buffer.from("captured PNG"));
     primePage(2);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);

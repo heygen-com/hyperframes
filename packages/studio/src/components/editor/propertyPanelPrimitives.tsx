@@ -5,6 +5,7 @@ import {
 } from "../../contexts/DesignPanelInputContext";
 import { FIELD, LABEL } from "./propertyPanelHelpers";
 import { CommitField } from "./propertyPanelCommitField";
+import { useDelayedStudioEdit } from "../../hooks/useDelayedStudioEdit";
 
 export { CommitField } from "./propertyPanelCommitField";
 
@@ -143,7 +144,7 @@ export function SliderControl({
 }) {
   const track = useTrackDesignInput();
   const [draft, setDraft] = useState(value);
-  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const delayedCommit = useDelayedStudioEdit("drop");
   const interactionChangedRef = useRef(false);
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -151,26 +152,19 @@ export function SliderControl({
   useEffect(() => {
     setDraft(value);
   }, [value]);
-  useEffect(
-    () => () => {
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    },
-    [],
-  );
 
+  const commitIfChanged = (nextDraft: number) => {
+    if (nextDraft !== valueRef.current) return onCommit(nextDraft);
+  };
   const commitDraft = (nextDraft: number) => {
-    if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
     if (interactionChangedRef.current) {
       interactionChangedRef.current = false;
       track("slider", trackName);
     }
-    if (nextDraft !== valueRef.current) onCommit(nextDraft);
+    delayedCommit.commit(() => commitIfChanged(nextDraft));
   };
   const scheduleCommit = (nextDraft: number) => {
-    if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    commitTimerRef.current = setTimeout(() => {
-      if (nextDraft !== valueRef.current) onCommit(nextDraft);
-    }, 40);
+    delayedCommit.schedule(() => commitIfChanged(nextDraft), 40);
   };
 
   return (

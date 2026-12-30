@@ -1,3 +1,4 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import type { TimelineTrackInsertLayout } from "./timelineTrackInsertLayout";
 import { matchesKey } from "./studioShortcuts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
@@ -8,7 +9,7 @@ import type {
   DraggedClipState,
   ResizingClipState,
 } from "./timelineClipDragTypes";
-import type { TimelineGroupResizeSession } from "./timelineGroupEditing";
+import { trimmedAutomation, type TimelineGroupResizeSession } from "./timelineGroupEditing";
 import { commitTimelineGroupResize } from "./timelineGroupResizeCommit";
 import { releasedOutsideWindow } from "./timelinePointerRelease";
 import {
@@ -269,6 +270,7 @@ export function mountTimelineClipDragGestureLifecycle({
       start: resize.previewStart,
       duration: resize.previewDuration,
       playbackStart: resize.previewPlaybackStart,
+      automation: trimmedAutomation(resize.element, resize.previewStart),
     });
     Promise.resolve(
       onResizeElementRef.current?.(resize.element, {
@@ -284,6 +286,7 @@ export function mountTimelineClipDragGestureLifecycle({
             start: resize.element.start,
             duration: resize.element.duration,
             playbackStart: resize.element.playbackStart,
+            automation: resize.element.automation,
           },
         },
       ]);
@@ -373,7 +376,7 @@ export function mountTimelineClipDragGestureLifecycle({
       lifecycle.kind = null;
       lifecycle.pointerId = null;
       lifecycle.phase = "complete";
-      lifecycle.finish?.(false);
+      lifecycle.finish?.(!(gesture.drag ?? gesture.resize)?.started);
     }
   };
 
@@ -416,6 +419,7 @@ export function mountTimelineClipDragGestureLifecycle({
   };
 
   const handleWindowKeyDown = (event: KeyboardEvent) => {
+    if (isTypingTarget(event.target)) return;
     const decision = resolveTimelineDragEscape({
       cancelPressed: matchesKey(event, "cancel"),
       drag: draggedClipRef.current,

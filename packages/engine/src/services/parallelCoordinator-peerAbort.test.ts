@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
+import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoordinator.js";
+
+beforeAll(preloadParallelCoordinator, 60_000);
 
 describe("executeParallelCapture peer abort", () => {
   afterEach(() => {
@@ -14,6 +17,7 @@ describe("executeParallelCapture peer abort", () => {
     const root = mkdtempSync(join(tmpdir(), "hf-peer-abort-"));
     const captureFrame = vi.fn().mockResolvedValue(undefined);
     const closeCaptureSession = vi.fn().mockResolvedValue(undefined);
+    const toHook: unknown[] = [];
     // Keep this regression isolated from frameCapture's very large module graph.
     // Importing the real module here made the test exceed Vitest's 5s budget
     // only when every workspace suite competed for CPU during the CI matrix.
@@ -49,6 +53,12 @@ describe("executeParallelCapture peer abort", () => {
         ],
         { width: 320, height: 180, fps: { num: 30, den: 1 } },
         () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // A measured pool launches both browsers before the first failure.
+        { knownBrowserRssMb: 1, onWorkerFailure: (handed) => toHook.push(handed) },
       );
 
       const failure = await result.then(
@@ -56,6 +66,9 @@ describe("executeParallelCapture peer abort", () => {
         (error: unknown) => error,
       );
       expect(failure).toMatchObject({ name: "CaptureFailure", kind: "authoring" });
+      // A streaming caller matches its recorded failure to the pool's verdict by this identity.
+      expect(toHook).toHaveLength(1);
+      expect((failure as Error).cause).toBe(toHook[0]);
       const message = (failure as Error).message;
       expect(message).toContain("Worker 0: Composition has zero duration");
       expect(message).toContain("(1 other worker was stopped after this failure)");
@@ -241,6 +254,46 @@ describe("executeParallelCapture peer abort", () => {
     }
   });
 
+  it.each(["memory", "cancel"])(
+    "leaves waiting browsers unopened after a %s stop during warmup",
+    async (stop) => {
+      const root = mkdtempSync(join(tmpdir(), "hf-stop-before-launch-"));
+      const launch = vi.fn(async () => ({ browserConsoleBuffer: [] }));
+      const controller = new AbortController();
+      vi.doMock("./frameCapture.js", () => ({
+        createCaptureSession: launch,
+        initializeSession: async () => {
+          if (stop === "cancel") controller.abort();
+          throw new Error("Protocol error (HeadlessExperimental.beginFrame): Out of memory");
+        },
+        closeCaptureSession: async () => {},
+        getCapturePerfSummary: () => ({ frames: 0 }),
+      }));
+      try {
+        const { executeParallelCapture } = await import("./parallelCoordinator.js");
+        const result = executeParallelCapture(
+          "http://127.0.0.1",
+          root,
+          [0, 1, 2, 3].map((workerId) => ({
+            workerId,
+            startFrame: workerId,
+            endFrame: workerId + 1,
+            outputDir: join(root, `worker-${workerId}`),
+          })),
+          { width: 320, height: 180, fps: { num: 30, den: 1 } },
+          () => null,
+          controller.signal,
+        );
+        await expect(result).rejects.toMatchObject({
+          kind: stop === "cancel" ? "cancelled" : "memory_exhaustion",
+        });
+        expect(launch).toHaveBeenCalledTimes(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("closes a browser whose launch finishes after the cancel before the render rejects", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-late-launch-"));
     const lateSession = {} as CaptureSession;
@@ -327,6 +380,69 @@ describe("executeParallelCapture peer abort", () => {
 
       await expect(result).rejects.toMatchObject({ name: "CaptureFailure" });
       expect(captureFrame).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: the stop was never told what the stuck page held.
+  it("tells a stall's stop what the wedged worker's page held before closing it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-stall-counts-"));
+    const counts = {
+      elements: 9,
+      shapes: 3,
+      dashedShapes: 2,
+      mostDashes: 5_000,
+      filters: 1,
+      canvases: 0,
+      videos: 0,
+      waits: { "hf-seek": 1 },
+      openRequests: {},
+    };
+    const order: string[] = [];
+    const evaluate = vi.fn(async () => {
+      order.push("read");
+      return counts;
+    });
+    let wedge = () => {};
+    const wedged = new Promise<void>((resolve) => (wedge = resolve));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async () => ({
+        browserConsoleBuffer: [],
+        page: { evaluate },
+        pageSilence: async () => 0,
+      })),
+      initializeSession: vi.fn(async () => {}),
+      captureFrame: vi.fn(() => {
+        wedge();
+        return new Promise<void>(() => {});
+      }),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {
+        order.push("close");
+      }),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const controller = new AbortController();
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [{ workerId: 0, startFrame: 0, endFrame: 3, outputDir: join(root, "worker-0") }],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        controller.signal,
+      );
+      await wedged;
+      const notePage = vi.fn();
+      controller.abort(Object.assign(new Error("stalled"), { stallMs: 60_000, notePage }));
+
+      await expect(result).rejects.toMatchObject({ name: "CaptureFailure" });
+      expect(notePage.mock.calls).toEqual([[counts]]);
+      expect(order).toEqual(["read", "close"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

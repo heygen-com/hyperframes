@@ -67,12 +67,14 @@ export function userRecipesDir() {
   return join(globalMediaDir(), "recipes");
 }
 
+/** The folder a recipe lives in. Letters of every script stay, so "리뷰 v2" and "광고 v2" never share one. */
 export function slugifyRecipeName(name) {
   const slug = String(name ?? "")
+    .normalize("NFC")
     .trim()
     .toLowerCase()
     .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}-]/gu, "")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
   if (!slug) throw new Error(`recipe name "${name}" has no usable characters`);
@@ -421,6 +423,16 @@ export function useRecipe({ projectDir, name }) {
     const userDir = join(userRecipesDir(), slug);
     if (!readRecipeJson(userDir)) {
       const known = listRecipes({ projectDir: root }).map((r) => r.name);
+      // Folder names once kept only a-z and digits. It may be another recipe, so it is named and not opened.
+      const older = slug
+        .replace(/[^a-z0-9-]/g, "")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "");
+      if (known.includes(older)) {
+        throw new Error(
+          `"${name}" isn't saved. An older recipe is saved as "${older}"; use that name to open it.`,
+        );
+      }
       throw new Error(
         `no recipe named "${slug}"${known.length ? ` (known: ${known.join(", ")})` : ""}`,
       );

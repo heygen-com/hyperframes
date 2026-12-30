@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { quotedFilePath, terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+import {
+  quotedFilePath,
+  terminalFailure,
+  terminalLines,
+  terminalText,
+  terminalTextDeep,
+} from "./terminalText.js";
 
 describe("terminalText", () => {
   it("leaves ordinary text and tabs alone", () => {
@@ -65,5 +71,20 @@ describe("quotedFilePath", () => {
   });
   it("keeps ordinary multilingual filenames readable", () => {
     expect(quotedFilePath("ブランド/.صور/été 🐈.png")).toBe('"ブランド/.صور/été 🐈.png"');
+  });
+});
+
+describe("terminalFailure", () => {
+  it("shows a file error's stack on its own lines, with the marks in its path escaped", () => {
+    const shown = terminalFailure(new Error("ENOENT: open '/a\u001b[2J\u009b\u202eb'"));
+    expect(shown).toMatch(/^Error: ENOENT: open '\/a\\x1b\[2J\\x9b\\u202eb'\n\s+at /);
+  });
+
+  it("shows an error with no stack, and a thrown value, as their text", () => {
+    const bare = Object.assign(new Error("gone\u0007"), { stack: undefined });
+    expect([terminalFailure(bare), terminalFailure("no\u001b[0m")]).toEqual([
+      "gone\\x07",
+      "no\\x1b[0m",
+    ]);
   });
 });

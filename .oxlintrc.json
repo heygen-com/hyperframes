@@ -75,6 +75,11 @@
         "no-restricted-properties": [
           "error",
           {
+            "object": "URL",
+            "property": "canParse",
+            "message": "Use parseUrl from @hyperframes/core/parse-url for older browsers."
+          },
+          {
             "object": "window",
             "property": "fetch",
             "message": "Use studioApiFetch (utils/studioApiFetch.ts): it keeps Studio's requests off the preview media's sockets."
@@ -93,6 +98,20 @@
             "object": "postcss",
             "property": "parse",
             "message": "Parse CSS with parseCss from @hyperframes/parsers/postcss: it never opens the file a sourceMappingURL comment in the CSS names."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/studio/src/utils/studioApiFetch.ts", "packages/core/src/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "packages/core/src/compiler/inlineSubCompositions.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "URL",
+            "property": "canParse",
+            "message": "Use parseUrl from @hyperframes/core/parse-url for older browsers."
           }
         ]
       }

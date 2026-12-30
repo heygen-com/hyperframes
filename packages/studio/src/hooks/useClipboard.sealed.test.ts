@@ -77,7 +77,6 @@ function sealedClipboard(
         void deleted.push(...elements.map((el) => el.id)),
       handleDomEditElementDelete: async () => {},
       previewIframeRef: { current: iframe },
-      waitForPendingDomEditSaves: () => Promise.resolve(),
     });
     return null;
   }

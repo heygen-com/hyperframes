@@ -14,6 +14,7 @@ export function studioProxyEnv(
       ? {
           HYPERFRAMES_PREVIEW_PROJECT_DIR: preview.projectDir,
           HYPERFRAMES_PREVIEW_PROJECT_NAME: preview.projectName,
+          HYPERFRAMES_PREVIEW_WRAPPER_PID: String(process.pid),
           ...(preview.browserGpuMode
             ? { HYPERFRAMES_PREVIEW_BROWSER_GPU_MODE: preview.browserGpuMode }
             : {}),

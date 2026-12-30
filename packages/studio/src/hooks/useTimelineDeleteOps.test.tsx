@@ -69,6 +69,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
   type DeleteOpsOptions = Parameters<typeof useTimelineDeleteOps>[0];
 
   function mountDeleteHarness(overrides: {
+    elements?: TimelineElement[];
     handleTimelineGroupMove: DeleteOpsOptions["handleTimelineGroupMove"];
     showToast?: DeleteOpsOptions["showToast"];
     recordEdit?: DeleteOpsOptions["recordEdit"];
@@ -76,7 +77,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     writeProjectFile?: DeleteOpsOptions["writeProjectFile"];
     alsoMount?: () => void;
   }) {
-    const elements = [el("hf-a", 0, 2), el("hf-b", 2, 2), el("hf-c", 4, 2)];
+    const elements = overrides.elements ?? [el("hf-a", 0, 2), el("hf-b", 2, 2), el("hf-c", 4, 2)];
     const editQueueRef = overrides.editQueueRef ?? {
       current: Promise.resolve(),
       projectId: "test-project",
@@ -100,6 +101,31 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     mountReactHarness(<Harness />);
     return { elements, b: elements[1], getHook: () => hook! };
   }
+
+  it("keeps the saved and playing end of a relative scene when deleting an overlay", async () => {
+    const overlay = '<div data-hf-id="hf-b" data-start="2" data-duration="1"></div>';
+    const source = `<div data-composition-id="main" data-duration="8">
+      <div data-hf-id="hf-a" id="intro" data-start="0" data-duration="4"></div>
+      ${overlay}
+      <div data-hf-id="hf-c" data-start="intro + 1" data-duration="3"></div>
+    </div>`;
+    const afterRemoval = source.replace(overlay, "");
+    stubRemoveElementsFetch(source, afterRemoval);
+    const writeProjectFile = vi.fn().mockResolvedValue(undefined);
+    const { b, getHook } = mountDeleteHarness({
+      elements: [el("hf-a", 0, 4), el("hf-b", 2, 1, 1), el("hf-c", 5, 3)],
+      handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
+      writeProjectFile,
+    });
+    usePlayerStore.getState().setDuration(8);
+
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(b);
+    });
+
+    expect(writeProjectFile).toHaveBeenCalledWith("index.html", afterRemoval, afterRemoval);
+    expect(usePlayerStore.getState().duration).toBe(8);
+  });
 
   it("drops the deleted clip from the timeline while the ripple is still saving", async () => {
     let finishRipple = () => {};
@@ -649,11 +675,7 @@ describe("useTimelineDeleteOps: live preview", () => {
 
   // fails without the fix: the deleted clip's selection outline stayed until Studio re-read the preview, which a
   // sealed preview answers frames later (R77: outline gone at 128-228 ms after the clip, against 91-111 unsealed).
-  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
+  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", async () => {
     const preview = document.implementation.createHTMLDocument();
     preview.documentElement.innerHTML = html;
     const iframe = { contentDocument: preview } as unknown as HTMLIFrameElement;
@@ -694,9 +716,10 @@ describe("useTimelineDeleteOps: live preview", () => {
     }
     mountReactHarness(<Harness />);
 
-    void hook!.handleTimelineElementDelete(elements[1]);
+    const deleting = hook!.handleTimelineElementDelete(elements[1]);
 
     expect(preview.querySelector('[data-hf-id="hf-b"]')).toBeNull();
     expect(applyMarqueeSelection).toHaveBeenCalledExactlyOnceWith([deleted], "subtract");
+    await act(() => deleting);
   });
 });

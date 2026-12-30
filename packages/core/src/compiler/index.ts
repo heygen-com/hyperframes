@@ -32,6 +32,7 @@ export {
   assignBundledRuntimeCompositionIds,
   type BundledHostCompositionIdentity,
   bundleToSingleHtml,
+  resolveSceneEntry,
   type BundleOptions,
   type BundlePrivateFiles,
   type BundleScriptProvenance,
@@ -42,6 +43,7 @@ export {
   parsesAsScript,
 } from "./htmlBundler";
 export { readDeclaredDefaults, parseHostVariableValues } from "../runtime/getVariables";
+export { loadsCompositionFile } from "./compositionAssembly";
 export { dropAuthoredCompositionFiles } from "../compositionSource";
 export { boundMediaSrc } from "../runtime/applyVariableBindings";
 

@@ -53,9 +53,18 @@ export interface TimelineClipGesture {
   kind: "move" | "resize" | "keyboard";
   clipIds: readonly string[];
 }
+/** A coupled edit reads the same saved file for all its attributes and writes them together. */
+export type TimelineAttributeValue =
+  | string
+  | null
+  | {
+      also: readonly string[];
+      resolve: (read: (name: string) => string | null) => Record<string, string | null>;
+    };
 
 export interface TimelineEditCallbacks {
   onGestureStart?: (gesture: TimelineClipGesture) => void;
+  /** Fires when a gesture hands off its edit, or ends without one. */
   onGestureEnd?: (gesture: TimelineClipGesture, cancelled: boolean) => void;
   onMoveElement?: (
     element: TimelineElement,
@@ -125,7 +134,7 @@ export interface TimelineEditCallbacks {
   onSetElementAttributeQuiet?: (
     element: TimelineElement,
     attr: string,
-    value: string | null,
+    value: TimelineAttributeValue,
     label: string,
   ) => Promise<TimelineEditOutcome | void>;
   /** One attribute on several clips, saved as one undo step. */

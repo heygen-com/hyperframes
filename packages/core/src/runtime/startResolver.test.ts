@@ -57,6 +57,73 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(resolver.resolveStartForElement(b)).toBe(5);
     });
 
+    it("excludes chains timed from the root's end only while measuring that root", () => {
+      document.body.innerHTML = `<div data-composition-id="main" data-duration="8">
+        <div id="outro" data-start="main - 1" data-duration="2"></div>
+        <div id="title" data-start="outro" data-duration="1"></div>
+      </div>`;
+      const root = document.body.firstElementChild;
+      const title = document.getElementById("title")!;
+
+      const playback = createRuntimeStartTimeResolver({});
+      const measuring = createRuntimeStartTimeResolver({ durationRoot: root });
+      expect(playback.resolveStartForElement(title)).toBe(9);
+      expect(measuring.resolveStartForElement(title)).toBeNaN();
+    });
+
+    it.each(["id", "data-composition-id"])(
+      "keeps mounted %s references available only to playback",
+      (attr) => {
+        document.body.innerHTML = `<div data-composition-id="main">
+        <div data-composition-file="scene.html">
+          <div ${attr}="intro" data-start="0" data-duration="8"></div>
+        </div>
+        <div id="title" data-start="intro + 1" data-duration="2"></div>
+      </div>`;
+        const title = document.getElementById("title")!;
+        const playback = createRuntimeStartTimeResolver({});
+        const measuring = createRuntimeStartTimeResolver({
+          durationRoot: document.body.firstElementChild,
+          includeReferenceTarget: (node) => !node.closest("[data-composition-file]"),
+        });
+        expect(playback.resolveStartForElement(title)).toBe(9);
+        expect(measuring.resolveStartForElement(title, 0)).toBe(0);
+      },
+    );
+
+    it("uses loaded video length for playback only when a title follows the video", () => {
+      document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
+        <video id="v" data-start="0"></video>
+        <div id="title" data-start="v + 1" data-duration="3"></div>
+      </div>`;
+      const video = document.querySelector("video")!;
+      const title = document.getElementById("title")!;
+      Object.defineProperty(video, "duration", { value: 4 });
+      const playback = createRuntimeStartTimeResolver({});
+      const measuring = createRuntimeStartTimeResolver({
+        durationRoot: document.body.firstElementChild,
+      });
+      expect(playback.resolveDurationForElement(video)).toBe(4);
+      expect(playback.resolveStartForElement(title)).toBe(5);
+      expect(measuring.resolveDurationForElement(video)).toBeNull();
+      expect(measuring.resolveStartForElement(title)).toBeNaN();
+    });
+
+    it("bounds missing references by the nested scene only while measuring the root", () => {
+      document.body.innerHTML = `<div data-composition-id="main" data-duration="2">
+        <div data-composition-id="scene" data-start="5" data-duration="3">
+          <div id="title" data-start="deleted" data-duration="6"></div>
+        </div>
+      </div>`;
+      const title = document.getElementById("title")!;
+      const measuring = createRuntimeStartTimeResolver({
+        durationRoot: document.body.firstElementChild,
+      });
+      expect(measuring.resolvePlaybackStartForElement(title)).toBe(5);
+      expect(measuring.resolveHostSlotsForElement(title)).toEqual([{ start: 5, end: 8 }]);
+      expect(createRuntimeStartTimeResolver({}).resolveHostSlotsForElement(title)).toEqual([]);
+    });
+
     it("resolves reference with positive offset", () => {
       const a = document.createElement("div");
       a.id = "intro";

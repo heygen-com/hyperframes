@@ -131,6 +131,9 @@ describe("installItem", () => {
     "lib/binding.gyp",
     "assets/common.gypi",
     "compositions/server.js",
+    "compositions/HEAD",
+    "assets/repo/Head",
+    "compositions/demo.code-workspace",
   ])("refuses the install target %s before writing anything", async (planted) => {
     const dir = project();
     const hostile = { ...item, files: [{ ...item.files[0]!, target: planted }] };
@@ -438,6 +441,70 @@ describe("installItem", () => {
     expect(result.written).toEqual([]);
     expect(result.preserved).toHaveLength(1);
     expect(readFileSync(join(dir, target), "utf-8")).toBe("MY OWN COLOURS\n");
+  });
+
+  it.each(["before", "after"])(
+    "can update earlier files when a later guard fails %s its write",
+    async (when) => {
+      const root = project();
+      const dir = join(project(), "linked-project");
+      symlinkSync(root, dir, "junction");
+      const second = "compositions/legend.html";
+      const pair = {
+        ...item,
+        files: [...item.files, { ...item.files[0]!, path: "legend.html", target: second }],
+      };
+      const prepared = await prepareItem(pair, { destDir: dir });
+      expect(() =>
+        publishItem(prepared, (path, write) => {
+          if (path !== join(prepared.root, second)) return void write();
+          if (when === "after") write();
+          throw new Error("interrupted guard");
+        }),
+      ).toThrow("interrupted guard");
+      expect(readFileSync(join(dir, target), "utf8")).toBe("REGISTRY VERSION\n");
+      expect(existsSync(join(dir, second))).toBe(when === "after");
+
+      remote.contents = "NEW VERSION\n";
+      const retry = await installItem(pair, { destDir: dir }).finally(() => {
+        remote.contents = "REGISTRY VERSION\n";
+      });
+      expect(retry.preserved).toEqual([]);
+      for (const file of [target, second])
+        expect(readFileSync(join(dir, file), "utf8")).toBe("NEW VERSION\n");
+    },
+  );
+
+  it.each([false, true])("handles a save between two file writes (force=%s)", async (force) => {
+    const dir = project();
+    const later = "compositions/legend.html";
+    const pair = {
+      ...item,
+      files: [...item.files, { ...item.files[0]!, path: "legend.html", target: later }],
+    };
+    const initial = await installItem(pair, { destDir: dir });
+    const [first, second] = initial.written;
+    const lock = () => JSON.parse(readFileSync(join(dir, "hyperframes.lock.json"), "utf8"));
+    const before = lock();
+    remote.contents = "NEW VERSION\n";
+    const prepared = await prepareItem(pair, { destDir: dir, force }).finally(() => {
+      remote.contents = "REGISTRY VERSION\n";
+    });
+
+    const guarded: string[] = [];
+    const result = publishItem(prepared, (path, write) => {
+      guarded.push(path);
+      write();
+      if (path === first) writeFileSync(second!, "local edit");
+    });
+
+    expect(readFileSync(second!, "utf8")).toBe(force ? "NEW VERSION\n" : "local edit");
+    expect(readFileSync(first!, "utf8")).toBe("NEW VERSION\n");
+    expect(result.written).toEqual(force ? [first, second] : [first]);
+    expect(guarded).toEqual(result.written);
+    expect(result.preserved).toEqual(force ? [] : [second]);
+    expect(lock()[target]).not.toBe(before[target]);
+    expect(lock()[later]).toBe(force ? lock()[target] : before[later]);
   });
 
   it("keeps a file that was there before any install", async () => {

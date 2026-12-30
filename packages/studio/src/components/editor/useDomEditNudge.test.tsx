@@ -13,7 +13,7 @@ import {
   trackedStudioEdit,
 } from "../../utils/studioPendingEdits";
 import type { DomEditSelection } from "./domEditing";
-import type { OverlayRect } from "./domEditOverlayGeometry";
+import { selectionCacheKey, type OverlayRect } from "./domEditOverlayGeometry";
 
 installReactActEnvironment();
 
@@ -38,6 +38,7 @@ let flushNudge = () => {};
 function Harness({
   selection,
   groupSelections = EMPTY_GROUP_SELECTIONS,
+  measured = [],
   overlayRect = REST_RECT,
   onPathOffsetCommit,
   onGroupPathOffsetCommit = async () => {},
@@ -45,6 +46,7 @@ function Harness({
 }: {
   selection: DomEditSelection | null;
   groupSelections?: DomEditSelection[];
+  measured?: DomEditSelection[];
   overlayRect?: OverlayRect | null;
   onPathOffsetCommit: UseDomEditNudgeParams["onPathOffsetCommitRef"]["current"];
   onGroupPathOffsetCommit?: UseDomEditNudgeParams["onGroupPathOffsetCommitRef"]["current"];
@@ -59,7 +61,14 @@ function Harness({
     activeCompositionPathRef: makeRef(null),
     selectionRef: makeRef(selection),
     overlayRectRef: makeRef(overlayRect),
-    groupOverlayItemsRef: makeRef([]),
+    groupOverlayItemsRef: makeRef(
+      measured.map((member) => ({
+        key: selectionCacheKey(member),
+        selection: member,
+        element: member.element,
+        rect: REST_RECT,
+      })),
+    ),
     gestureRef: makeRef(null),
     groupGestureRef: makeRef(null),
     blockedMoveRef: makeRef(null),
@@ -330,6 +339,38 @@ describe("useDomEditNudge carries the route its press chose", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("leaves the element where it is while a dialog is open", () => {
+    const root = createRoot(document.createElement("div"));
+    const element = document.body.appendChild(document.createElement("div"));
+    const commit = vi.fn();
+    act(() => {
+      root.render(
+        React.createElement(Harness, {
+          selection: makeSelection("Dot", element),
+          onPathOffsetCommit: commit,
+        }),
+      );
+    });
+    const press = () =>
+      act(() => {
+        dispatchArrowRight();
+        vi.advanceTimersByTime(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS + 10);
+      });
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      press();
+      dialog.remove();
+      expect(commit).not.toHaveBeenCalled();
+      press();
+      expect(commit).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.remove();
+      act(() => root.unmount());
+      element.remove();
+    }
+  });
+
   it("commits an element without GSAP on the CSS route", () => {
     const host = document.createElement("div");
     const root = createRoot(host);
@@ -445,6 +486,67 @@ describe("useDomEditNudge — early nudge before overlay rects arrive", () => {
     expect(commit).toHaveBeenCalledTimes(1);
     expect(commit.mock.calls[0]?.[1]).toEqual({ x: CANVAS_NUDGE_STEP_PX, y: 0 });
     act(() => root.unmount());
+  });
+
+  it.each([
+    ["one layer", ["c"], false],
+    ["a different group", ["c", "d"], false],
+    ["an overlapping group", ["b", "c"], false],
+    ["no selection", [], false],
+    ["a new layer after a pending group move", ["c"], true],
+    ["the same layer ids in another file", ["a", "b"], true],
+  ] as const)("targets %s while the previous group still has boxes", async (_, ids, started) => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host.appendChild(document.createElement("div")));
+    const select = (id: string) => {
+      const el = host.appendChild(document.createElement("div"));
+      el.id = id;
+      return makeSelection(id, el);
+    };
+    const a = select("a");
+    const b = select("b");
+    const current = ids.map((id) => {
+      if (started) return { ...select(id), sourceFile: "next.html" };
+      return id === "b" ? b : select(id);
+    });
+    const single = vi.fn();
+    const group = vi.fn();
+    const render = (members: DomEditSelection[]) =>
+      act(() =>
+        root.render(
+          <Harness
+            selection={members[0] ?? null}
+            groupSelections={members}
+            measured={[a, b]}
+            onPathOffsetCommit={single}
+            onGroupPathOffsetCommit={group}
+          />,
+        ),
+      );
+    try {
+      render([a, b]);
+      if (started) act(() => dispatchArrowRight());
+      render(current);
+      act(() => dispatchArrowRight());
+      await act(async () => {
+        await flushNudge();
+      });
+      const saves = started ? [[a, b]] : [];
+      if (current.length > 1) saves.push(current);
+      expect(group).toHaveBeenCalledTimes(saves.length);
+      saves.forEach((members, i) => {
+        expect(group.mock.calls[i]?.[0]).toEqual(
+          members.map((selection) =>
+            expect.objectContaining({ selection, next: { x: CANVAS_NUDGE_STEP_PX, y: 0 } }),
+          ),
+        );
+      });
+      expect(single).toHaveBeenCalledTimes(current.length === 1 ? 1 : 0);
+      if (current.length === 1) expect(single.mock.calls[0]?.[0]).toBe(current[0]);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
   });
 
   // fails without the fix: groupOverlayItems was empty before measurement, dropping the group nudge.

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/studio",
-  "version": "0.10.45",
+  "version": "0.10.82",
   "description": "",
   "repository": {
     "type": "git",
@@ -10,7 +10,11 @@
   "files": [
     "src",
     "!src/**/*.test.*",
-    "dist"
+    "dist",
+    "!dist/index.html",
+    "!dist/assets",
+    "!dist/icons",
+    "!dist/favicon.svg"
   ],
   "type": "module",
   "main": "./src/index.ts",
@@ -57,6 +61,7 @@
     },
     "./theme.css": "./src/styles/theme.css",
     "./components.css": "./src/styles/components.css",
+    "./aurora-pill.css": "./src/styles/aurora-pill.css",
     "./styles.css": "./src/styles/studio.css",
     "./package.json": "./package.json"
   },
@@ -100,6 +105,7 @@
       },
       "./theme.css": "./src/styles/theme.css",
       "./components.css": "./src/styles/components.css",
+      "./aurora-pill.css": "./src/styles/aurora-pill.css",
       "./styles.css": "./dist/styles.css",
       "./package.json": "./package.json"
     },
