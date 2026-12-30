@@ -1,3 +1,4 @@
+import { roundToCenti } from "../../utils/rounding";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { TIMELINE_ASSET_MIME, TIMELINE_BLOCK_MIME } from "../../utils/timelineAssetDrop";
 import {
@@ -6,7 +7,8 @@ import {
 } from "../../utils/timelineCompositionDrop";
 import {
   getTimelineRowFromY,
-  resolveTimelineAssetDrop,
+  resolveTimelineDropPointer,
+  timelinePixelsToSeconds,
   type TimelineRowGeometry,
 } from "./timelineLayout";
 import { resolveInsertRow } from "./timelineCollision";
@@ -76,21 +78,23 @@ function alignDropStart(
   const laneHasClips =
     placement.insertRow == null && elements.some((el) => el.track === placement.track);
   if (!laneHasClips) return { ...placement, start: 0 };
-  if (!usePlayerStore.getState().timelineSnapEnabled) return placement;
+  const unsnapped = { ...placement, start: roundToCenti(placement.start) };
+  if (!usePlayerStore.getState().timelineSnapEnabled) return unsnapped;
   const targets = collectTimelineSnapTargets({ elements, playheadTime: null, beatTimes: [] });
-  const threshold = TIMELINE_SNAP_PX / Math.max(pixelsPerSecond, 1);
-  return { ...placement, start: snapTimelineTime(placement.start, targets, threshold).time };
+  const threshold = timelinePixelsToSeconds(TIMELINE_SNAP_PX, pixelsPerSecond);
+  const { target } = snapTimelineTime(placement.start, targets, threshold);
+  return target ? { ...placement, start: target.time } : unsnapped;
 }
 
 function placeDrop(
-  geometry: Parameters<typeof resolveTimelineAssetDrop>[0],
+  geometry: Parameters<typeof resolveTimelineDropPointer>[0],
   elements: readonly TimelineElement[],
   clientX: number,
   clientY: number,
   // Blocks and compositions are written by their own installers, which only take a track.
   canInsertTrack: boolean,
 ): TimelineDropPlacement {
-  const placement = resolveTimelineAssetDrop(geometry, clientX, clientY);
+  const placement = resolveTimelineDropPointer(geometry, clientX, clientY);
   const contentY = clientY - geometry.rectTop + geometry.scrollTop;
   const insertRow = canInsertTrack
     ? resolveDropInsertRow(contentY, geometry.rowHeights, geometry.trackOrder.length)
