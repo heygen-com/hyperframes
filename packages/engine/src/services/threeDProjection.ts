@@ -147,6 +147,14 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     }
   }
 
+  // A group canvas goes beside its group and inside the root, so 3D set on the root or above has no place.
+  for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+    const { perspective, transformStyle } = getComputedStyle(el);
+    if (perspective !== "none" || transformStyle === "preserve-3d") {
+      return { ok: false, groups: 0, quads: 0, reason: "3D set on the composition root or above" };
+    }
+  }
+
   if (groupRoots.length === 0 && selfQuadEls.size === 0) {
     return { ok: true, groups: 0, quads: 0 };
   }
@@ -405,6 +413,8 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     tex: WebGLTexture;
     buf: WebGLBuffer;
     backfaceHidden: boolean;
+    /** Topmost element of the 3D space this quad shares; only quads of one space sort by depth. */
+    space: HTMLElement;
   }
   interface Group {
     rootEl: HTMLElement;
@@ -490,7 +500,8 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
   // textures are premultiplied — scaling all four channels applies opacity
   const FS =
     "precision mediump float; uniform sampler2D s; uniform float a; varying vec2 v;" +
-    "void main(){ gl_FragColor = texture2D(s, v) * a; }";
+    // an invisible pixel must not hide what is behind it, so it writes no depth
+    "void main(){ vec4 c = texture2D(s, v) * a; if (c.a < 0.004) discard; gl_FragColor = c; }";
 
   // Context groups project their descendants; standalone 3D-tweened
   // elements project themselves as a single quad.
@@ -629,6 +640,18 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     // already captured perspective above and composes per-element computed
     // transforms itself, so the DOM context is no longer needed. GSAP only
     // writes `transform`, so these stick.
+    const spaceByEl = new Map<HTMLElement, HTMLElement>();
+    for (const desc of quadDescs) {
+      let top = desc.el;
+      while (
+        top !== g &&
+        top.parentElement &&
+        getComputedStyle(top.parentElement).transformStyle === "preserve-3d"
+      ) {
+        top = top.parentElement;
+      }
+      spaceByEl.set(desc.el, top);
+    }
     g.style.perspective = "none";
     // capture authored backface flags BEFORE neutralizing them — the quads
     // below read these for GL culling
@@ -704,6 +727,7 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
         tex,
         buf,
         backfaceHidden: backfaceHiddenByEl.get(desc.el) ?? false,
+        space: spaceByEl.get(desc.el) ?? desc.el,
       });
     }
 
@@ -732,7 +756,8 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
   // Depth: raw z values blow past the |z| <= w clip volume (near/far-plane
   // clipping collapses the quad to a sliver), so z is scaled into a safe
   // range while keeping ordering for the depth test.
-  const Z_SCALE = 1 / 100000;
+  // CSS z points at the viewer, GL depth away from them, so the sign turns round.
+  const Z_SCALE = -1 / 100000;
 
   // Perspective-carrying transforms (GSAP transformPerspective / authored
   // perspective()) poison drawElementImage even on clip-path-hidden
@@ -834,6 +859,7 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
       const gAlphaCs = getComputedStyle(grp.rootEl);
       const groupAlpha = Number.parseFloat(gAlphaCs.opacity) || 0;
 
+      const draws: Array<{ quad: Quad; m: Mat4; alpha: number; depth: number }> = [];
       for (const quad of grp.quads) {
         // skip invisible quads (autoAlpha visibility inherits down to here)
         const quadCs = getComputedStyle(quad.el);
@@ -858,6 +884,22 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
           );
         }
         if (alpha <= 0.001) continue;
+        const [w, h] = [quad.el.offsetWidth / 2, quad.el.offsetHeight / 2];
+        const at = (row: number): number =>
+          (m[row] ?? 0) * w + (m[row + 1] ?? 0) * h + (m[row + 3] ?? 0);
+        draws.push({ quad, m, alpha, depth: at(8) / (at(12) || 1) });
+      }
+      // Far to near inside each shared space, so a see-through surface blends over what is behind it.
+      for (let from = 0; from < draws.length; ) {
+        let to = from + 1;
+        while (to < draws.length && draws[to]?.quad.space === draws[from]?.quad.space) to++;
+        draws.splice(from, to - from, ...draws.slice(from, to).sort((p, q) => q.depth - p.depth));
+        from = to;
+      }
+      let space: HTMLElement | undefined;
+      for (const { quad, m, alpha } of draws) {
+        if (space !== quad.space) gl.clear(gl.DEPTH_BUFFER_BIT);
+        space = quad.space;
         gl.uniform1f(aLoc, Math.min(1, alpha));
         if (quad.backfaceHidden) gl.enable(gl.CULL_FACE);
         else gl.disable(gl.CULL_FACE);
