@@ -143,9 +143,6 @@ function assertConfirmedReview(reviewId: string | null, input: ShareAction) {
   if (input.confirmedReview !== undefined && reviewId !== input.confirmedReview)
     throw new ReviewFailed(409, "review_binding_changed");
 }
-function firstShareConfirmation(state: ShareState, input: ShareAction) {
-  return state.reviewId === null ? null : input.confirmedReview;
-}
 const confirmedId = (input: ShareAction) => input.confirmedReview ?? undefined;
 function assertExistingIntent(share: ReviewShare | null, input: ShareAction) {
   if (!share) {
@@ -198,8 +195,14 @@ function assertAudience(audience: AccessMode, space: Space) {
   if (!space.review_entitlements?.allowed_collaborative_access_modes.includes(audience))
     throw new ReviewFailed(402, "review_subscription_required");
 }
+function hasRetryTarget(current: ShareState) {
+  if (current.share) return true;
+  if (!current.reviewId) return false;
+  const projectId = current.pending?.projectId;
+  return !projectId || projectId === current.reviewId;
+}
 function resumeSource(current: ShareState, input: ShareAction, started?: string) {
-  if (input.action !== "share" || (!current.share && !current.reviewId)) return;
+  if (input.action !== "share" || !hasRetryTarget(current)) return;
   const pending = current.pending;
   if (!pending) {
     if (started || current.version.failedUpload) throw new Error(CHANGED_RETRY);
@@ -299,7 +302,8 @@ export function createShareService(
           client,
           spaceId: space,
           audience: input.audience,
-          confirmed: firstShareConfirmation(state, input),
+          expectedUnopenedId: state.reviewId,
+          confirmed: input.confirmedReview,
         });
     assertUploadProject(share, current?.projectId ?? confirmedId(input));
     if (share.takedown) throw new ReviewFailed(409, "moderation_hold");

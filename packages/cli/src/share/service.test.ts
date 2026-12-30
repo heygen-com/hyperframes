@@ -369,40 +369,93 @@ describe("share operation consent and identity", () => {
     expect(mocks.add.mock.calls[0]?.[0]).not.toHaveProperty("filesForExport");
     expect(mocks.add).toHaveBeenCalledWith(expect.objectContaining({ omitSource: true }));
   });
-  it("creates a new link when a removed link left a pending upload", async () => {
-    mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
-    mocks.create.mockImplementation(async () => {
-      mocks.status.mockResolvedValue(shared);
-      return shared;
-    });
-    mocks.add.mockResolvedValue(null);
-    const service = createShareService("/project");
-    expect((await service.status()).state).toBe("not_shared");
-    await expect(service.run({ action: "update" })).rejects.toMatchObject({ reason: "not_shared" });
+  it.each([
+    { registration: "absent", record: null, confirmedReview: undefined },
+    {
+      registration: "unopened",
+      record: { projectId: shared.projectId, opened: false },
+      confirmedReview: shared.projectId,
+    },
+  ])(
+    "shares with an $registration registration after an old link left a pending upload",
+    async ({ record, confirmedReview }) => {
+      mocks.record.mockResolvedValue(record);
+      mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
+      mocks.create.mockImplementation(async () => {
+        mocks.status.mockResolvedValue(shared);
+        return shared;
+      });
+      mocks.add.mockResolvedValue(null);
+      const service = createShareService("/project");
+      expect((await service.status()).state).toBe("not_shared");
+      await expect(service.run({ action: "update" })).rejects.toMatchObject({
+        reason: "not_shared",
+      });
 
-    await service.run({ action: "share", audience: "public" });
+      await service.run({ action: "share", audience: "public", confirmedReview });
 
-    expect(mocks.render).toHaveBeenCalledWith("/project", undefined);
-    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ confirmed: null }));
-    expect(mocks.add).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: shared.projectId }),
-    );
-    expect(mocks.add.mock.calls[0]![0]).not.toHaveProperty("resumeOnly");
+      expect(mocks.render).toHaveBeenCalledWith("/project", undefined);
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedUnopenedId: record?.projectId ?? null,
+          confirmed: confirmedReview,
+        }),
+      );
+      expect(mocks.add).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: shared.projectId }),
+      );
+      expect(mocks.add.mock.calls[0]![0]).not.toHaveProperty("resumeOnly");
+    },
+  );
+  it("refuses a previous link restored while an unconfirmed registration renders", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-share-rebind-")));
+    try {
+      const kernel =
+        await vi.importActual<typeof import("@hyperframes/share")>("@hyperframes/share");
+      kernel.bindShareHost({ normalize: realpathSync, channelSite: "https://hyperframes.dev" });
+      mkdirSync(join(dir, ".hyperframes"));
+      const file = join(dir, ".hyperframes", "review.json");
+      const save = (projectId: string, opened: boolean) =>
+        writeFileSync(file, JSON.stringify({ studioProjectId: "studio", projectId, opened }));
+      save("new", false);
+      mocks.record.mockImplementation(kernel.reviewRecord);
+      mocks.pending.mockResolvedValue({ projectId: shared.projectId, operationId: "old-upload" });
+      mocks.render.mockImplementation(async () => save(shared.projectId, true));
+      const read = vi.fn(async () => ({
+        project_id: shared.projectId,
+        review_url: shared.url,
+        access_mode: shared.access,
+        space: { space_id: shared.space.id },
+      }));
+      mocks.create.mockImplementation((request) =>
+        kernel.shareForReview({ ...request, client: { ...request.client, share: read } }),
+      );
+      mocks.add.mockImplementation(async () => {
+        mocks.status.mockResolvedValue(shared);
+        return null;
+      });
+
+      await expect(
+        createShareService(dir).run({ action: "share", audience: "public" }),
+      ).rejects.toMatchObject({ reason: "review_project_changed" });
+      expect(read).not.toHaveBeenCalled();
+      expect(mocks.add).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
-  it("protects a pending upload when its registered review has no open link yet", async () => {
-    mocks.record.mockResolvedValue({ projectId: shared.projectId, opened: false });
-    mocks.pending.mockResolvedValue({ projectId: shared.projectId, operationId: "first-upload" });
-    mocks.version.mockResolvedValue({ last: null, source: "stale" });
-    mocks.create.mockImplementation(async () => {
-      mocks.status.mockResolvedValue(shared);
-      return shared;
-    });
-    await expect(
-      createShareService("/project").run({ action: "share", audience: "public" }),
-    ).rejects.toThrow("--update");
-    expect(mocks.render).not.toHaveBeenCalled();
-    expect(mocks.add).not.toHaveBeenCalled();
-  });
+  it.each([shared.projectId, null])(
+    "protects a pending upload for %s when its registered review has no open link yet",
+    async (projectId) => {
+      mocks.record.mockResolvedValue({ projectId: shared.projectId, opened: false });
+      mocks.pending.mockResolvedValue({ projectId, operationId: "first-upload" });
+      await expect(
+        createShareService("/project").run({ action: "share", audience: "public" }),
+      ).rejects.toThrow("--update");
+      expect(mocks.render).not.toHaveBeenCalled();
+      expect(mocks.add).not.toHaveBeenCalled();
+    },
+  );
   it("refuses another project's pending upload while the folder still has a link", async () => {
     mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
     mocks.status.mockResolvedValue(shared);
