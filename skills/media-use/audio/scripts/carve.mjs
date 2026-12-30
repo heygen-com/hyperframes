@@ -49,6 +49,7 @@ import {
 import { isPlainProjectPath, projectPath } from "./lib/project-path.mjs";
 import { assertLiteralMediaPath } from "../../scripts/lib/literal-media-input.mjs";
 import { replaceFileWith } from "../../scripts/lib/link-safe-write.mjs";
+import { fileId } from "../../scripts/lib/received-env.mjs";
 import { readRegularFile } from "../../scripts/lib/recipe-store.mjs";
 import { terminalLines, terminalText as shown } from "../../scripts/lib/terminal-text.mjs";
 
@@ -532,8 +533,8 @@ export function saveComposition(compPath, html, written = () => {}, original) {
       current !== original ||
       !old?.isFile() ||
       old.mode !== after.mode ||
-      old.dev !== after.dev ||
-      old.ino !== after.ino ||
+      fileId(old) !== fileId(after) ||
+      old.birthtimeNs !== after.birthtimeNs ||
       old.size !== after.size ||
       old.ctimeNs !== after.ctimeNs ||
       old.mtimeNs !== after.mtimeNs
