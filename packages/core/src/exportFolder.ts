@@ -49,7 +49,11 @@ function* referencedInputs(
   for (const ref of refs) {
     const variables = ref.values ? [ref.values] : rows;
     for (const path of referenceFiles(project, file, ref)) {
-      yield { file: path, follow: ref.follow && isPageOrStylesheet(path), variables };
+      yield {
+        file: path,
+        follow: ref.composition || (ref.follow && isPageOrStylesheet(path)),
+        variables,
+      };
     }
   }
 }
@@ -68,7 +72,7 @@ export function projectInputs(
   const seen = new Set<string>();
   for (const { file, variables: rows } of pending) {
     paths.add(file);
-    if (!isPageOrStylesheet(file) || !isFile(file)) continue;
+    if (!isFile(file)) continue;
     const actual = realpathSync(file);
     const key = JSON.stringify([actual, rows]);
     if (!isPathInside(actual, root) || seen.has(key)) continue;

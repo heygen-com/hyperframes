@@ -45,8 +45,8 @@ function colorGradingLut(value: string | null): string | undefined {
 }
 
 function elementReferences(el: Element): Reference[] {
-  const follow = el.localName === "link";
   const refs: Reference[] = REFERENCE_ATTRS.flatMap((attr) => {
+    const follow = el.localName === "link" || (el.localName === "iframe" && attr === "src");
     const raw = el.getAttribute(attr)?.trim();
     return raw ? [{ raw, composition: false, follow }] : [];
   });
