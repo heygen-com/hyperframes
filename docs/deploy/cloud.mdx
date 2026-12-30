@@ -24,13 +24,13 @@ hyperframes cloud render . \
   --output renders/intro.mp4
 ```
 
-From an attended SSH or headless terminal, use the device flow. Open the displayed URL in any browser and enter the one-time code:
+On an SSH or headless terminal, `hyperframes auth login` uses the device flow on its own. Open the displayed URL in any browser and enter the one-time code. To choose the device flow anywhere else, pass `--device`:
 
 ```bash
 hyperframes auth login --device
 ```
 
-Device login requires a TTY and is refused in CI. For unattended agents and CI, save a long-lived API key instead:
+Device login needs a person to approve it, so it is refused in CI. For CI and agents that run with nobody to approve, save a long-lived API key instead:
 
 ```bash
 echo "$HEYGEN_API_KEY" | hyperframes auth login --api-key

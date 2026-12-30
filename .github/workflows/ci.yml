@@ -240,6 +240,7 @@ jobs:
               - "packages/studio/index.html"
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
+              - "packages/studio/scripts/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
               - "packages/studio/tests/packByTime.mjs"
               - "packages/studio/tests/sealed-parity/manifest.json"
@@ -316,8 +317,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/buildkit-builder
       - name: Build BeginFrame contract image
         # A hung bun install (Dockerfile.test, run 35468046055) would
@@ -353,8 +352,6 @@ jobs:
           echo "::error::Release checks did not succeed (${{ needs.release-checks.result }}); see that job. A release with stale notes or mixed versions cannot merge."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -404,8 +401,6 @@ jobs:
         preview: ${{ fromJSON(needs.changes.outputs.edit_accuracy_previews) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -445,7 +440,6 @@ jobs:
         if: github.event_name == 'merge_group'
         with:
           ref: ${{ github.event.merge_group.base_sha }}
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: github.event_name == 'merge_group'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -487,7 +481,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -653,8 +646,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -686,8 +677,6 @@ jobs:
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -797,8 +786,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bun run --filter '@hyperframes/core' test
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
@@ -817,15 +804,15 @@ jobs:
         shard: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
+      - name: Pull Engine HDR LFS fixture
+        run: git lfs pull --include="packages/producer/tests/hdr-regression/src/hdr-photo-pq.png"
       - uses: ./.github/actions/setup-test-workspace
         with:
           pinned-headless-shell: "true"
       - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/3)
+    name: Test (cli ${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -834,17 +821,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
       - run: bun run --filter @hyperframes/inspector build
       - name: Prepare browser for process tests
         run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/4
 
   test-support:
     name: Test (support)
@@ -855,7 +840,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
           fetch-depth: 0
       - id: workspace
         uses: ./.github/actions/setup-test-workspace
@@ -884,8 +868,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-test-workspace
       # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
       - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
@@ -899,24 +881,26 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
-          fetch-depth: 0
+          fetch-depth: 2
       # HEAD is the PR merge ref; its first parent is the current base tip (see `changes`).
       - name: Find changed test files
         id: plan
         run: |
           echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           node scripts/ci/flake-gate.mjs --list --base "$(git rev-parse HEAD^1)"
+      - name: Pull LFS fixtures
+        if: steps.plan.outputs.any == 'true' && steps.plan.outputs.lfs == 'true'
+        run: git lfs pull
       - id: workspace
         if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/setup-test-workspace
         with:
-          chrome: "true"
-          engine: "true"
-          headless-shell: "true"
-          pinned-headless-shell: "true"
-          puppeteer-chrome: "true"
-      - if: steps.plan.outputs.any == 'true'
+          chrome: ${{ steps.plan.outputs.chrome }}
+          engine: ${{ steps.plan.outputs.engine }}
+          headless-shell: ${{ steps.plan.outputs.headless_shell }}
+          pinned-headless-shell: ${{ steps.plan.outputs.pinned_headless_shell }}
+          puppeteer-chrome: ${{ steps.plan.outputs.puppeteer_chrome }}
+      - if: steps.plan.outputs.any == 'true' && steps.plan.outputs.opencv == 'true'
         uses: ./.github/actions/opencv-test-cache
       - if: steps.plan.outputs.any == 'true'
         env:
@@ -990,8 +974,8 @@ jobs:
             label: "integration (3/3)"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
+      - name: Pull Producer test source LFS fixtures
+        run: git lfs pull --include="packages/producer/tests/**" --exclude="packages/producer/tests/**/output/**"
       # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
       - uses: ./.github/actions/setup-test-workspace
         with:
@@ -1200,8 +1184,6 @@ jobs:
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -1230,8 +1212,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -1435,11 +1415,15 @@ jobs:
           if-no-files-found: error
 
   studio-e2e-walks:
-    name: "Studio: E2E walks"
+    name: "Studio: E2E walks (${{ matrix.lane }})"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [interactions, video]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1494,12 +1478,12 @@ jobs:
             packages/studio/data/projects/preview-video-regression
       - name: Read the base branch's work-count ceilings
         # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
-        if: github.event_name == 'pull_request'
+        if: matrix.lane == 'interactions' && github.event_name == 'pull_request'
         run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
       - name: Count the work of opening a film in Studio
         # Counts, not ms: thumbnail renders, page loads and requests do not move
         # with runner load, so perf-ceilings.json can hold them exactly.
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
@@ -1521,7 +1505,7 @@ jobs:
             packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
             /tmp/base-perf-ceilings.json
       - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5316 --strictPort &
@@ -1565,7 +1549,7 @@ jobs:
             node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
           exit "$rc"
       - name: Measure the caret of a text edited in place
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5317 --strictPort &
@@ -1584,7 +1568,7 @@ jobs:
             node packages/studio/tests/e2e/inline-text-caret.mjs
       - name: Verify paused-video sockets, picture quality and native recovery
         # Counts the undo's wait for a socket, not its total time: unpinned it is 0 ms.
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5318 --strictPort &
@@ -1608,7 +1592,7 @@ jobs:
             OUT_DIR=/tmp/preview-video-regression \
             node packages/studio/tests/e2e/preview-video-regression.mjs
       - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           project=packages/studio/data/projects/sealed-proxy
@@ -1630,14 +1614,21 @@ jobs:
           STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
             STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
             node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
-      - name: Upload walk evidence
-        if: always()
+      - name: Upload walk evidence (interactions)
+        if: always() && matrix.lane == 'interactions'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: studio-e2e-walks-evidence
+          name: studio-e2e-walks-evidence-interactions
           path: |
             /tmp/studio-open-counts.json
             /tmp/inline-text-caret/*.png
+          if-no-files-found: error
+      - name: Upload walk evidence (video)
+        if: always() && matrix.lane == 'video'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-e2e-walks-evidence-video
+          path: |
             /tmp/undo-socket-pool.json
             /tmp/preview-video-regression/
           if-no-files-found: error
@@ -1927,8 +1918,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -2010,8 +1999,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

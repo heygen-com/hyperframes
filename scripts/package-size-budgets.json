@@ -8,12 +8,12 @@
     "unpacked": 29053811
   },
   "@hyperframes/core": {
-    "packed": 2128159,
+    "packed": 2335000,
     "unpacked": 5783119
   },
   "@hyperframes/engine": {
-    "packed": 560644,
-    "unpacked": 1906154
+    "packed": 598000,
+    "unpacked": 2027354
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,
@@ -28,7 +28,7 @@
     "unpacked": 834843
   },
   "@hyperframes/parsers": {
-    "packed": 246501,
+    "packed": 262500,
     "unpacked": 1080000
   },
   "@hyperframes/player": {

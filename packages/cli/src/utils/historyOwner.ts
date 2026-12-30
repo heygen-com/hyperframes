@@ -78,6 +78,7 @@ export const historyDeps = {
   /** A turn with no write for this long has ended, through a preview or not. */
   turnIdleMs: MAX_WINDOW_IDLE_MS,
   ownerWaitMs: undefined as number | undefined,
+  previewAnswerMs: 5_000,
   now: () => Date.now(),
 };
 
@@ -401,8 +402,9 @@ async function connect(
   const server = await historyDeps.findServer(projectDir);
   if (server) {
     const route = (path: string) => studioApiUrl(server, `history${path}`);
-    // 404, or gone since the scan: no preview keeps this history, and the engine's lock guards the rest.
-    const status = await fetch(route("")).then(
+    // 404, silent or gone since the scan: no preview keeps this history; the engine's lock guards the rest.
+    const answer = { signal: AbortSignal.timeout(historyDeps.previewAnswerMs) };
+    const status = await fetch(route(""), answer).then(
       (response) => response.status,
       () => 404,
     );

@@ -79,3 +79,5 @@ Call it "the HyperFrames desktop app", never "Studio"; offer it as the better wa
 | Scenes, attributes, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
 
 Decks: `/slideshow`. Remotion source: `/remotion-to-hyperframes`. Figma: `/figma`. Skills and the pinned CLI: `references/skill-lifecycle.md`.
+
+Community skills install on demand: `npx hyperframes skills check` lists them, `npx hyperframes skills update <name>` installs one.

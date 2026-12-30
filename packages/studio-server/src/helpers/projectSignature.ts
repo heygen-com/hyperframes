@@ -48,6 +48,13 @@ export const STUDIO_SIGNATURE_MANIFEST_PATHS = [
  * would collect it, so it is a false negative, and no real project has one.
  */
 export function affectsProjectSignature(projectDir: string, changedPath: string): boolean {
+  return (
+    affectsProjectSignatureByName(projectDir, changedPath) &&
+    !isRenderOutput(projectDir, changedPath, readRenderOutputsOrNone(projectDir))
+  );
+}
+
+export function affectsProjectSignatureByName(projectDir: string, changedPath: string): boolean {
   const relativePath = relative(resolve(projectDir), resolve(changedPath));
   if (
     relativePath === "" ||
@@ -57,7 +64,6 @@ export function affectsProjectSignature(projectDir: string, changedPath: string)
   ) {
     return false;
   }
-  if (isRenderOutput(projectDir, changedPath, readRenderOutputsOrNone(projectDir))) return false;
   const segments = relativePath.split(sep);
   if (STUDIO_SIGNATURE_MANIFEST_PATHS.includes(segments.join("/") as never)) return true;
   return !segments.some(isProjectIgnoredDir);

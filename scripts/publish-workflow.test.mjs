@@ -1083,6 +1083,112 @@ echo "$INTEGRITY" > "${seen}"
   assert.match(others.stdout, /this run did not publish it/);
 });
 
+test("an upload npm accepted but never kept is sent once more, and one it holds is left to show up", () => {
+  const step = stepOf(publish, "Publish packages");
+  // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
+  // SERVES_AFTER-th view after that; a publish over a kept version is refused as npm does, as staged when STAGED is 1.
+  const run = ({ keepsPublish, servesAfter, staged = false, waitSeconds = "5" }) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      const kept = join(temp, "kept");
+      writeFileSync(log, "");
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh
+echo "npm $1 $2" >> "${log}"
+if [ "$1" = publish ]; then
+  [ -f "${kept}" ] && [ "$STAGED" = 1 ] && { echo "npm error 409 Conflict - Cannot publish over previously staged version" >&2; exit 1; }
+  [ -f "${kept}" ] && { echo "npm error You cannot publish over the previously published versions" >&2; exit 1; }
+  [ "$(grep -c "^npm publish" "${log}")" = "$KEEPS_PUBLISH" ] && : > "${kept}"
+  exit 0
+fi
+[ -f "${kept}" ] || exit 1
+[ "$(sed -n '/^npm publish/,$p' "${log}" | grep -c "^npm view")" -ge "$SERVES_AFTER" ] || exit 1
+echo "$INTEGRITY"
+`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: "1.2.3-alpha.1",
+          DIST_TAG: "alpha",
+          NODE_AUTH_TOKEN: "",
+          PUBLISH_POLL_SECONDS: "0",
+          PUBLISH_RESEND_SECONDS: "0",
+          PUBLISH_VISIBLE_SECONDS: waitSeconds,
+          KEEPS_PUBLISH: String(keepsPublish),
+          SERVES_AFTER: String(servesAfter),
+          STAGED: staged ? "1" : "0",
+          INTEGRITY: integrity,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      return { ...result, publishes: calls.filter((c) => c.startsWith("npm publish")).length };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  // fails without the fix: the dropped upload was waited on for the whole window and the release failed.
+  const dropped = run({ keepsPublish: 2, servesAfter: 1 });
+  assert.equal(dropped.status, 0, dropped.stdout + dropped.stderr);
+  assert.equal(dropped.publishes, 2);
+  assert.match(
+    dropped.stdout,
+    /npm had not kept @hyperframes\/core@1\.2\.3-alpha\.1, so it was sent again/,
+  );
+
+  const slow = run({ keepsPublish: 1, servesAfter: 4 });
+  assert.equal(slow.status, 0, slow.stdout + slow.stderr);
+  assert.equal(slow.publishes, 2);
+  assert.match(
+    slow.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+
+  // fails without the fix: npm answers "previously staged" while it still checks an upload, and the step failed the
+  // release on it (hyperframes@0.10.43 went public minutes later).
+  const checking = run({ keepsPublish: 1, servesAfter: 4, staged: true });
+  assert.equal(checking.status, 0, checking.stdout + checking.stderr);
+  assert.equal(checking.publishes, 2);
+  assert.match(
+    checking.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+  assert.doesNotMatch(checking.stdout, /::error::/);
+
+  const neverServed = run({ keepsPublish: 1, servesAfter: 1e9, staged: true, waitSeconds: "1" });
+  assert.equal(neverServed.status, 1, neverServed.stdout);
+  assert.equal(neverServed.publishes, 2);
+  assert.match(
+    neverServed.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+  assert.match(neverServed.stdout, /does not serve it after 1 s/);
+  assert.match(
+    neverServed.stdout,
+    /npm answered 'previously staged' for @hyperframes\/core@1\.2\.3-alpha\.1/,
+  );
+
+  // A package npm holds without a staged answer gets no staged hint at its deadline.
+  const heldPublished = run({ keepsPublish: 1, servesAfter: 1e9, waitSeconds: "1" });
+  assert.equal(heldPublished.status, 1, heldPublished.stdout);
+  assert.doesNotMatch(heldPublished.stdout, /previously staged/);
+});
+
 test("a release is published only once npm serves every package it sent", () => {
   const step = stepOf(publish, "Publish packages");
   // The fake npm accepts each publish but serves the version only from the `servesAfter`th view after it.

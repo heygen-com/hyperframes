@@ -737,8 +737,8 @@ async function extractAudioSegment(
         if (signal?.aborted) throw error;
         return extractAudioMetadata(srcPath, { signal });
       })
-    : await extractAudioMetadata(srcPath).catch((error: unknown) => {
-        if (options?.loop) throw error;
+    : await extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+        if (signal?.aborted || options?.loop) throw error;
         return null;
       });
   const loopDuration = (metadata?.durationSeconds ?? 0) - mediaStart;
@@ -1785,10 +1785,7 @@ export async function processCompositionAudio(
             );
             let metadata;
             try {
-              metadata = await extractAudioMetadata(
-                srcPath,
-                readInPlace ? { signal: effectiveSignal } : undefined,
-              );
+              metadata = await extractAudioMetadata(srcPath, { signal: effectiveSignal });
             } catch (err: unknown) {
               failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;

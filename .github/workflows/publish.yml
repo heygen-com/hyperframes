@@ -989,6 +989,11 @@ jobs:
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
           # release is done only once npm serves every package this run sent, with the contents it sent.
           deadline=$((SECONDS + ${PUBLISH_VISIBLE_SECONDS:-1800}))
+          # npm can accept an upload it then drops. Sending a still unseen one once more tells a dropped upload from one
+          # npm holds: "previously published", or "previously staged", which npm may serve minutes later or never.
+          resend_at=$((SECONDS + ${PUBLISH_RESEND_SECONDS:-600}))
+          resent=""
+          staged=""
           SENT="$(cat "$SCRATCH/sent")"
           while [ -n "$SENT" ]; do
             waiting=""
@@ -1004,9 +1009,35 @@ jobs:
             done <<< "$SENT"
             SENT="$waiting"
             [ -n "$SENT" ] || break
+            if [ -z "$resent" ] && [ "$SECONDS" -ge "$resend_at" ]; then
+              resent=1
+              still=""
+              while read -r name integrity; do
+                [ -n "$name" ] || continue
+                tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
+                if again="$(npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts 2>&1)"; then
+                  echo "::warning::npm had not kept ${name}@${VERSION}, so it was sent again"
+                elif grep -qE "^npm error .*previously (published|staged)" <<< "$again"; then
+                  echo "⏳ npm holds ${name}@${VERSION} and does not serve it yet"
+                  ! grep -qE "^npm error .*previously staged" <<< "$again" || staged="${staged} ${name} "
+                else
+                  echo "::error::${name}@${VERSION} is not on npm, and sending it again failed:"
+                  tail -n 5 <<< "$again"
+                  FAILED=1
+                  continue
+                fi
+                still="${still}${name} ${integrity}"$'\n'
+              done <<< "$SENT"
+              # Only what npm still might serve is waited on; a refused package never will be.
+              SENT="$still"
+              [ -n "$SENT" ] || break
+            fi
             if [ "$SECONDS" -ge "$deadline" ]; then
               while read -r name integrity; do
-                [ -z "$name" ] || echo "::error::${name}@${VERSION} was sent to npm, but npm does not serve it after ${PUBLISH_VISIBLE_SECONDS:-1800} s."
+                [ -n "$name" ] || continue
+                echo "::error::${name}@${VERSION} was sent to npm, but npm does not serve it after ${PUBLISH_VISIBLE_SECONDS:-1800} s."
+                [[ "$staged" != *" ${name} "* ]] ||
+                  echo "npm answered 'previously staged' for ${name}@${VERSION}; check its staged versions on npmjs.com (npm stage list)."
               done <<< "$SENT"
               FAILED=1
               break

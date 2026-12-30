@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // flake-gate.mjs --base <sha> [--list]: re-runs every package test file the PR adds or changes under CPU
-// contention and fails on any failed run. --list only prints the files and sets the `any` step output.
+// contention and fails on any failed run. --list prints the files and sets step outputs for checkout/setup.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -43,6 +43,8 @@ export const RERUN_BUDGET_MS = 40 * 60_000;
 
 // A run that hangs is a failing run, not a reason to wait for the job limit.
 const RUN_TIMEOUT_MS = 120_000;
+const KILL_GRACE_MS = 2_000;
+const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 function git(...args) {
   const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -52,6 +54,76 @@ function git(...args) {
 
 const MEDIA_USE = "packages/cli/src/media-use/";
 const PRODUCER = "packages/producer/";
+
+// Packages whose CI test jobs need neither LFS fixtures nor browser/engine/OpenCV setup.
+const BROWSER_FREE_PACKAGES = new Set([
+  "core",
+  "studio",
+  "studio-server",
+  "aws-lambda",
+  "gcp-cloud-run",
+  "lint",
+  "parsers",
+  "sdk",
+  "sdk-playground",
+  "shader-transitions",
+  "inspector",
+  "share",
+]);
+
+const ALL_NEEDS = {
+  lfs: true,
+  chrome: true,
+  engine: true,
+  headless_shell: true,
+  pinned_headless_shell: true,
+  puppeteer_chrome: true,
+  opencv: true,
+};
+
+export function workspaceNeeds(files) {
+  const needs = {
+    lfs: false,
+    chrome: false,
+    engine: false,
+    headless_shell: false,
+    pinned_headless_shell: false,
+    puppeteer_chrome: false,
+    opencv: false,
+  };
+  for (const file of files) {
+    const pkg = file.match(/^packages\/([^/]+)\//)?.[1];
+    if (!pkg) return { ...ALL_NEEDS };
+    if (BROWSER_FREE_PACKAGES.has(pkg)) continue;
+    if (pkg === "player") {
+      needs.chrome = true;
+    } else if (pkg === "engine") {
+      needs.lfs = true;
+      needs.chrome = true;
+      needs.engine = true;
+      needs.headless_shell = true;
+      needs.pinned_headless_shell = true;
+    } else if (pkg === "cli") {
+      needs.lfs = true;
+      needs.chrome = true;
+      needs.engine = true;
+      needs.headless_shell = true;
+      needs.pinned_headless_shell = true;
+      needs.puppeteer_chrome = true;
+      needs.opencv = true;
+    } else if (pkg === "producer") {
+      needs.lfs = true;
+      needs.chrome = true;
+      needs.engine = true;
+      needs.headless_shell = true;
+      needs.pinned_headless_shell = true;
+      if (isIntegration(file)) needs.puppeteer_chrome = true;
+    } else {
+      return { ...ALL_NEEDS };
+    }
+  }
+  return needs;
+}
 
 export function command(file) {
   const spec = runnerCommand(file);
@@ -93,6 +165,7 @@ function runnerCommand(file) {
     args: ["x", "vitest", "run", "--maxWorkers=2", rel],
     env: {},
     vitest: true,
+    rel,
   };
 }
 
@@ -104,14 +177,33 @@ function nodeCommand(file) {
   return { cwd: ".", cmd: "node", args: ["--import", loader, "--test", file], env };
 }
 
-// A vitest file outside the package's `include` has no lane that runs it, so there is nothing to re-run.
-function isCollected(file) {
-  const [, pkg, rel] = file.match(/^(packages\/[^/]+)\/(.+)$/);
-  const list = spawnSync("bun", ["x", "vitest", "list", "--filesOnly", rel], {
+// Batch vitest collection per package so it runs once before CPU burners start.
+export function collectedInPackage(pkg, rels) {
+  const list = spawnSync("bun", ["x", "vitest", "list", "--filesOnly", ...rels], {
     cwd: pkg,
     encoding: "utf8",
   });
-  return list.stdout.includes(rel);
+  const listed = new Set(
+    list.stdout
+      .split("\n")
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^\[[^\]]+\]\s+/, "")
+          .replaceAll("\\", "/"),
+      )
+      .filter(Boolean),
+  );
+  const matched = new Set();
+  for (const rel of rels) {
+    for (const entry of listed) {
+      if (entry === rel || entry.endsWith(`/${rel}`)) {
+        matched.add(rel);
+        break;
+      }
+    }
+  }
+  return matched;
 }
 
 export function burnerCount() {
@@ -124,17 +216,63 @@ function startBurners() {
   );
 }
 
-function runOnce({ cwd, cmd, args, env }) {
-  const r = spawnSync(cmd, args, {
-    cwd,
-    env: { ...process.env, ...env },
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
-    timeout: RUN_TIMEOUT_MS,
+function killGroup(child, signal) {
+  if (!child.pid) return;
+  try {
+    if (process.platform !== "win32") process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
+export function runOnce(
+  { cwd, cmd, args, env },
+  { timeoutMs = RUN_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS } = {},
+) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      env: { ...process.env, ...env },
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks = [];
+    let bytes = 0;
+    const onData = (chunk) => {
+      if (bytes >= MAX_OUTPUT_BYTES) return;
+      const room = MAX_OUTPUT_BYTES - bytes;
+      chunks.push(chunk.length > room ? chunk.subarray(0, room) : chunk);
+      bytes += Math.min(chunk.length, room);
+    };
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+
+    let timedOut = false;
+    let killTimer;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child, "SIGTERM");
+      killTimer = setTimeout(() => killGroup(child, "SIGKILL"), killGraceMs);
+      killTimer.unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+
+    let settled = false;
+    const finish = (ok, extra = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      const prefix = timedOut ? `timed out after ${timeoutMs / 1000}s\n` : "";
+      resolve({
+        ok: !timedOut && ok,
+        output: `${prefix}${extra}${Buffer.concat(chunks).toString("utf8")}`,
+      });
+    };
+    child.on("error", (err) => finish(false, `${err.message}\n`));
+    child.on("close", (code) => finish(code === 0));
   });
-  const timedOut =
-    r.error?.code === "ETIMEDOUT" ? `timed out after ${RUN_TIMEOUT_MS / 1000}s\n` : "";
-  return { ok: r.status === 0, output: `${timedOut}${r.stdout}${r.stderr}` };
 }
 
 export function verdictFor(failed, runs) {
@@ -150,40 +288,93 @@ const CONFIG_AND_TESTS = [
   "vitest.workspace.*",
 ];
 
-function prepareFile(file) {
-  const spec = command(file);
-  if (spec.vitest && !isCollected(file)) {
-    console.log(`skipped: ${file}: not collected by the package's vitest config`);
-    return null;
+export function prepareFiles(files) {
+  const specs = files.map((file) => ({ file, spec: command(file) }));
+  const vitestByPkg = new Map();
+  for (const { spec } of specs) {
+    if (!spec.vitest) continue;
+    const rels = vitestByPkg.get(spec.cwd) ?? [];
+    rels.push(spec.rel);
+    vitestByPkg.set(spec.cwd, rels);
   }
-  return () => runOnce(spec);
+  const collectedByPkg = new Map();
+  for (const [pkg, rels] of vitestByPkg) {
+    collectedByPkg.set(pkg, collectedInPackage(pkg, rels));
+  }
+  const attempts = new Map();
+  for (const { file, spec } of specs) {
+    if (spec.vitest && !collectedByPkg.get(spec.cwd)?.has(spec.rel)) {
+      console.log(`skipped: ${file}: not collected by the package's vitest config`);
+      attempts.set(file, null);
+    } else {
+      attempts.set(file, () => runOnce(spec));
+    }
+  }
+  return attempts;
 }
 
-function runFile(file, runs, deadline, attempt, now) {
+async function runFile(file, runs, deadline, attempt, now) {
   let failed = 0;
   let ran = 0;
+  const logs = [];
   while (ran < runs && (ran === 0 || now() < deadline)) {
     ran++;
-    const { ok, output } = attempt();
+    const { ok, output } = await attempt();
     if (ok) continue;
     failed++;
-    console.log(`::group::${file} run ${ran}/${runs} failed\n${output}\n::endgroup::`);
+    logs.push(`::group::${file} run ${ran}/${runs} failed\n${output}\n::endgroup::`);
   }
   const cut = ran < runs ? `, stopped at its share of the time budget` : "";
   const verdict = verdictFor(failed, ran);
-  console.log(`${verdict}: ${file}: ${ran - failed}/${ran} passed${cut}`);
-  return failed === 0 ? [] : [`${file} (${verdict}, ${failed}/${ran} failed)`];
+  logs.push(`${verdict}: ${file}: ${ran - failed}/${ran} passed${cut}`);
+  console.log(logs.join("\n"));
+  return failed === 0 ? null : `${file} (${verdict}, ${failed}/${ran} failed)`;
 }
 
-export function rerun(files, { prepare = prepareFile, now = Date.now } = {}) {
+export async function rerun(files, { prepare, now = Date.now, concurrency = burnerCount() } = {}) {
+  const preparedMap = prepare ? null : prepareFiles(files);
+  const items = [];
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index];
+    const attempt = prepare ? prepare(file) : preparedMap.get(file);
+    if (attempt) items.push({ index, file, attempt, integration: isIntegration(file) });
+  }
   console.log(`Re-running ${files.length} test file(s) under CPU contention`);
   const start = now();
-  return files.flatMap((file, i) => {
-    const attempt = prepare(file);
-    if (!attempt) return [];
-    const share = (RERUN_BUDGET_MS - (now() - start)) / (files.length - i);
-    return runFile(file, runsFor(files.length, isIntegration(file)), now() + share, attempt, now);
-  });
+  const failuresByIndex = new Map();
+  let remaining = items.length;
+
+  const runBatch = async (batch, poolSize) => {
+    let cursor = 0;
+    let batchRemaining = batch.length;
+    const workers = Array.from({ length: Math.min(poolSize, batch.length) }, async () => {
+      while (cursor < batch.length) {
+        const item = batch[cursor++];
+        const active = Math.min(poolSize, batchRemaining);
+        const share = Math.max(0, ((RERUN_BUDGET_MS - (now() - start)) * active) / remaining);
+        const failure = await runFile(
+          item.file,
+          runsFor(files.length, item.integration),
+          now() + share,
+          item.attempt,
+          now,
+        );
+        batchRemaining--;
+        remaining--;
+        if (failure) failuresByIndex.set(item.index, failure);
+      }
+    });
+    await Promise.all(workers);
+  };
+
+  // Distinct unit files run concurrently (each file's own runs stay sequential); heavy browser/render
+  // integration files stay serial so they do not OOM each other on a 4-CPU runner.
+  const unit = items.filter((item) => !item.integration);
+  const integration = items.filter((item) => item.integration);
+  if (unit.length) await runBatch(unit, Math.max(1, concurrency));
+  if (integration.length) await runBatch(integration, 1);
+
+  return files.flatMap((_, i) => (failuresByIndex.has(i) ? [failuresByIndex.get(i)] : []));
 }
 
 function fail(message) {
@@ -198,7 +389,9 @@ function rejectRetries(base) {
 
 function printList(files) {
   console.log(files.join("\n"));
-  appendFileSync(process.env.GITHUB_OUTPUT ?? "/dev/null", `any=${files.length > 0}\n`);
+  const needs = workspaceNeeds(files);
+  const lines = [`any=${files.length > 0}`, ...Object.entries(needs).map(([k, v]) => `${k}=${v}`)];
+  appendFileSync(process.env.GITHUB_OUTPUT ?? "/dev/null", `${lines.join("\n")}\n`);
 }
 
 const USAGE = "usage: flake-gate.mjs --base <sha> [--list]";
@@ -223,20 +416,22 @@ function options() {
   return values;
 }
 
-function main() {
+async function main() {
   const { base: named, list } = options();
   const base = git("merge-base", named, "HEAD").trim();
   const files = selectTestFiles(git("diff", "-M", "--name-status", base, "HEAD", "--", "packages"));
   rejectRetries(base);
   if (list) return printList(files);
+  const prepared = prepareFiles(files);
+  if (![...prepared.values()].some(Boolean)) return;
   const burners = startBurners();
   let failures;
   try {
-    failures = rerun(files);
+    failures = await rerun(files, { prepare: (file) => prepared.get(file) });
   } finally {
     for (const b of burners) b.kill();
   }
   if (failures.length > 0) fail(`Failing tests: ${failures.join(", ")}`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

@@ -990,12 +990,15 @@ describe("offloadHeavyMedia", () => {
       cachePath: cachePath(),
     });
 
-    expect(upload).toHaveBeenCalledWith({
-      path: join(dir, "clip.mp4"),
-      size: HEAVY.byteLength,
-      filename: "clip.mp4",
-      contentType: "video/mp4",
-    });
+    expect(upload).toHaveBeenCalledWith(
+      {
+        path: join(dir, "clip.mp4"),
+        size: HEAVY.byteLength,
+        filename: "clip.mp4",
+        contentType: "video/mp4",
+      },
+      { relativePath: "clip.mp4" },
+    );
   });
 
   it("stops without caching when media staged on disk changes during its encode", async () => {

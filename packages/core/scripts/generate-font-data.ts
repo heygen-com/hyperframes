@@ -78,6 +78,18 @@ const CANONICAL_FONTS: Record<string, CanonicalFontSpec> = {
     packageName: "@fontsource/noto-sans-jp",
     faces: [{ weight: "400" }, { weight: "700" }],
   },
+  "noto-sans-sc": {
+    packageName: "@fontsource/noto-sans-sc",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
+  "noto-sans-tc": {
+    packageName: "@fontsource/noto-sans-tc",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
+  "noto-sans-kr": {
+    packageName: "@fontsource/noto-sans-kr",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
   roboto: {
     packageName: "@fontsource/roboto",
     faces: [{ weight: "400" }, { weight: "700" }, { weight: "900" }],

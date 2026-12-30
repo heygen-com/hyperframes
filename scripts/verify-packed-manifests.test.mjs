@@ -27,9 +27,12 @@ import {
   listUndeclaredPackageImports,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
+  mapWithConcurrency,
+  measureDirectoryBytes,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
+  runConsumerChecks,
   verifyCliLicense,
   verifyPackedWorkspace,
 } from "./verify-packed-manifests.mjs";
@@ -743,5 +746,88 @@ describe("verifyPackedWorkspace extract-once path", () => {
       rmSync(badPkg.dir, { recursive: true, force: true });
       rmSync(badCss.dir, { recursive: true, force: true });
     }
+  });
+
+  // fails without the fix: verify-packed-manifests packed 15 packages and ran 5 consumer checks serially.
+  it("runs bounded parallel workers in input order and settles in-flight work on failure", async () => {
+    let active = 0;
+    let peak = 0;
+    const output = await mapWithConcurrency([1, 2, 3, 4, 5, 6], 3, async (item) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 10 + (6 - item) * 2));
+      active -= 1;
+      return item * 10;
+    });
+    assert.deepEqual(output, [10, 20, 30, 40, 50, 60]);
+    assert.equal(peak, 3);
+
+    let siblingFinished = false;
+    await assert.rejects(
+      mapWithConcurrency([1, 2, 3], 2, async (item) => {
+        if (item === 1) throw new Error("pack failed");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        siblingFinished = true;
+        return item;
+      }),
+      /pack failed/,
+    );
+    assert.equal(siblingFinished, true, "in-flight workers must settle before rejecting");
+  });
+
+  it("measures extracted directory byte totals matching tar -xOf", () => {
+    const { dir, tarball } = packFixture({
+      "package.json": JSON.stringify({ name: "@hyperframes/size-check", version: "1.0.0" }),
+      "dist/index.js": "export const hello = 'world';\n",
+      "dist/nested/data.txt": "0123456789abcdef",
+    });
+    const extracted = mkdtempSync(join(tmpdir(), "hyperframes-size-extract-"));
+    try {
+      execFileSync("tar", ["-xzf", tarball, "-C", extracted]);
+      const expected = execFileSync("tar", ["-xOf", tarball]).length;
+      assert.equal(measureDirectoryBytes(join(extracted, "package")), expected);
+    } finally {
+      rmSync(extracted, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs independent consumer checks concurrently and waits for all to settle on error", async () => {
+    let active = 0;
+    let peak = 0;
+    const results = await runConsumerChecks([
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "a";
+      },
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "b";
+      },
+    ]);
+    assert.deepEqual(results, ["a", "b"]);
+    assert.equal(peak, 2);
+
+    let siblingSettled = false;
+    await assert.rejects(
+      runConsumerChecks([
+        async () => {
+          throw new Error("tsc failed");
+        },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          siblingSettled = true;
+          return "ok";
+        },
+      ]),
+      /tsc failed/,
+    );
+    assert.equal(siblingSettled, true);
   });
 });

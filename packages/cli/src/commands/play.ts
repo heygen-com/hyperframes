@@ -286,7 +286,7 @@ export async function registerCompositionRoute(
       if (!autoProxy || !contentType.startsWith("video/")) return ctx.text("Not found", 404);
       try {
         const facts = await probeAssetCodec(filePath);
-        const eligibility = decideMediaProxyEligibility(facts);
+        const eligibility = decideMediaProxyEligibility(facts, undefined, proxyParam);
         if (!eligibility.eligible) {
           return ctx.text(`Media proxy unavailable: ${eligibility.reason}`, 422);
         }

@@ -548,25 +548,203 @@ describe("runtime entry", () => {
       expect(loadsOf(now, soon, later)).toEqual([2, 0, 0]);
     });
 
-    it("in a hidden capture page a clip with no authored length waits until due, and keeps its length once loaded", async () => {
+    // fails without the fix: hidden capture pages excluded themselves from learnsLength and kept a 4 s moveMediaWindow
+    // cushion, so unauthored-duration videos stayed armed after seeking past them or after late loadedmetadata landed.
+    it("in a hidden capture page clips with no authored length release on short seeks and after late loadedmetadata", async () => {
       spyLoad();
       servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
-      const clips = videos(mountRoot(), "0", "1.5", "9");
-      for (const clip of clips) clip.removeAttribute("data-duration");
-      const [now, soon, later] = clips;
+      const clips = videos(mountRoot(), "0", "1.5", "3.2");
+      for (const [i, clip] of clips.entries()) {
+        clip.removeAttribute("data-duration");
+        clip.setAttribute("src", `clip-${i}.mp4`);
+      }
+      const [now, soon, next] = clips as [HTMLVideoElement, HTMLVideoElement, HTMLVideoElement];
 
       await evaluateRuntime();
-      expect(armed(now!, soon!, later!)).toEqual([true, false, false]);
-      expect(loadsOf(now!, soon!, later!)).toEqual([1, 0, 0]);
+      expect(armed(now, soon, next)).toEqual([true, false, false]);
+      expect(loadsOf(now, soon, next)).toEqual([1, 0, 0]);
 
-      Object.defineProperty(now!, "readyState", { value: 1 });
-      Object.defineProperty(now!, "duration", { value: 2 });
-      window.__player?.seek(9.4);
-      // The loaded clip is never reloaded, which would drop the length it is timed by; one with no length
-      // known that started before the playhead may still be on screen, so it loads.
-      expect(armed(now!, soon!, later!)).toEqual([true, true, true]);
-      expect(loadsOf(now!)).toEqual([1]);
+      Object.defineProperty(now, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(now, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(now, "duration", { value: 1.5, configurable: true });
+      now.dispatchEvent(new Event("loadedmetadata"));
+
+      // Short seek (1.8 s after `now` ended — within the 4 s preview cushion) frees `now` on a capture page.
+      Object.defineProperty(next, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(next, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(next, "duration", { value: 2, configurable: true });
+      const seek = window.__player?.seek(3.3);
+      // Commit the seek once `soon` is not ready yet by making `soon` load late after the seek commits.
+      Object.defineProperty(soon, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(soon, "videoWidth", { value: 1920, configurable: true });
+      soon.dispatchEvent(new Event("canplay"));
+      await seek;
+      expect(armed(now, soon, next)).toEqual([false, true, true]);
+      expect(now.preload).toBe("none");
+
+      // Late loadedmetadata arriving AFTER the seek committed proves `soon` (1.5..3.0 s) already ended at 3.3 s,
+      // so `onMediaLoadedWhileFar` releases `soon`'s decoder immediately while keeping its measured length.
+      Object.defineProperty(soon, "duration", { value: 1.5, configurable: true });
+      soon.dispatchEvent(new Event("loadedmetadata"));
+      expect(armed(now, soon, next)).toEqual([false, false, true]);
+      expect(soon.preload).toBe("none");
+
+      const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+      Object.defineProperty(now, "duration", { value: Number.NaN, configurable: true });
+      Object.defineProperty(soon, "duration", { value: Number.NaN, configurable: true });
+      expect(resolveMediaElementDurationSeconds(now)).toBe(1.5);
+      expect(resolveMediaElementDurationSeconds(soon)).toBe(1.5);
     });
+
+    // fails without the fix: a capture-page clip whose metadata loaded before bind never learned its length and stayed
+    // armed forever after seeking away.
+    it("in a hidden capture page a pre-parsed clip with no authored length is still freed after seeking away", async () => {
+      spyLoad();
+      servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
+      const clips = videos(mountRoot(), "0", "9");
+      for (const [i, clip] of clips.entries()) {
+        clip.removeAttribute("data-duration");
+        clip.setAttribute("src", `cached-${i}.mp4`);
+      }
+      const [now, later] = clips as [HTMLVideoElement, HTMLVideoElement];
+      Object.defineProperty(now, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(now, "duration", { value: 2, configurable: true });
+
+      await evaluateRuntime();
+      expect(armed(now, later)).toEqual([true, false]);
+
+      window.__player?.seek(9.4);
+      expect(armed(now, later)).toEqual([false, true]);
+      expect(now.preload).toBe("none");
+      const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+      Object.defineProperty(now, "duration", { value: Number.NaN, configurable: true });
+      expect(resolveMediaElementDurationSeconds(now)).toBe(2);
+    });
+
+    it("in a hidden capture page a freed clip whose src is swapped waits until due, then learns and frees the new src", async () => {
+      spyLoad();
+      servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
+      const clips = videos(mountRoot(), "0", "9");
+      for (const [i, clip] of clips.entries()) {
+        clip.removeAttribute("data-duration");
+        clip.setAttribute("src", `orig-${i}.mp4`);
+      }
+      const [now, later] = clips as [HTMLVideoElement, HTMLVideoElement];
+
+      await evaluateRuntime();
+      Object.defineProperty(now, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(now, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(now, "duration", { value: 2, configurable: true });
+      now.dispatchEvent(new Event("loadedmetadata"));
+
+      window.__player?.seek(9.4);
+      Object.defineProperty(later, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(later, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(later, "duration", { value: 2, configurable: true });
+      later.dispatchEvent(new Event("loadedmetadata"));
+      later.dispatchEvent(new Event("canplay"));
+
+      // Seek back to 0.5 s: `later` (start 9 s) is freed, then its src is swapped while far.
+      window.__player?.seek(0.5);
+      expect(armed(now, later)).toEqual([true, false]);
+
+      Object.defineProperty(later, "readyState", { value: 0, configurable: true });
+      Object.defineProperty(later, "duration", { value: Number.NaN, configurable: true });
+      later.setAttribute("src", "swapped-later.mp4");
+      window.__player?.seek(0.6);
+      // Far swapped clip stays unloaded on a capture page rather than eagerly probing.
+      expect(armed(now, later)).toEqual([true, false]);
+
+      window.__player?.seek(9.4);
+      expect(armed(now, later)).toEqual([false, true]);
+      Object.defineProperty(later, "readyState", { value: 4, configurable: true });
+      Object.defineProperty(later, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(later, "duration", { value: 3, configurable: true });
+      later.dispatchEvent(new Event("loadedmetadata"));
+      later.dispatchEvent(new Event("canplay"));
+
+      window.__player?.seek(0.5);
+      expect(armed(now, later)).toEqual([true, false]);
+      const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+      Object.defineProperty(later, "duration", { value: Number.NaN, configurable: true });
+      expect(resolveMediaElementDurationSeconds(later)).toBe(3);
+    });
+
+    // fails without the fix: an already off-screen capture clip receiving loadedmetadata skipped release at
+    // decided === near in preloadNearPlayhead.
+    it("in a hidden capture page a far untrimmed clip that fires loadedmetadata after bind is released and keeps its length", async () => {
+      spyLoad();
+      servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
+      const clips = videos(mountRoot(), "0", "9");
+      for (const [i, clip] of clips.entries()) {
+        clip.removeAttribute("data-duration");
+        clip.setAttribute("src", `far-${i}.mp4`);
+      }
+      const [, later] = clips as [HTMLVideoElement, HTMLVideoElement];
+
+      await evaluateRuntime();
+      expect(armed(later)).toEqual([false]);
+      expect(loadsOf(later)).toEqual([0]);
+
+      const srcWrites = new MutationObserver(() => {});
+      srcWrites.observe(later, { attributeFilter: ["src"] });
+      Object.defineProperty(later, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(later, "duration", { value: 2, configurable: true });
+      later.dispatchEvent(new Event("loadedmetadata"));
+
+      expect(later.preload).toBe("none");
+      expect(loadsOf(later)).toEqual([1]);
+      expect(srcWrites.takeRecords()).toHaveLength(2);
+      expect(later.getAttribute("src")).toBe("far-1.mp4");
+      const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+      Object.defineProperty(later, "duration", { value: Number.NaN, configurable: true });
+      expect(resolveMediaElementDurationSeconds(later)).toBe(2);
+    });
+
+    // fails without the fix: non-positive or non-finite metadata on a far capture clip entered the learned branch,
+    // clearing mediaNearPlayhead while storing nothing in sourceLength.ts, stranding Infinity/NaN clips or poisoning
+    // learned state for zero-duration clips.
+    it.each([
+      ["infinite", Number.POSITIVE_INFINITY],
+      ["invalid NaN", Number.NaN],
+      ["zero", 0],
+    ])(
+      "in a hidden capture page a far untrimmed clip reporting %s duration is released without poisoning learned state",
+      async (_label, badDuration) => {
+        spyLoad();
+        servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
+        const clips = videos(mountRoot(), "0", "9");
+        for (const [i, clip] of clips.entries()) {
+          clip.removeAttribute("data-duration");
+          clip.setAttribute("src", `bad-${i}.mp4`);
+        }
+        const [, later] = clips as [HTMLVideoElement, HTMLVideoElement];
+
+        await evaluateRuntime();
+        expect(armed(later)).toEqual([false]);
+        expect(loadsOf(later)).toEqual([0]);
+
+        const srcWrites = new MutationObserver(() => {});
+        srcWrites.observe(later, { attributeFilter: ["src"] });
+        Object.defineProperty(later, "readyState", { value: 1, configurable: true });
+        Object.defineProperty(later, "duration", { value: badDuration, configurable: true });
+        later.dispatchEvent(new Event("loadedmetadata"));
+
+        expect(later.preload).toBe("none");
+        expect(loadsOf(later)).toEqual([1]);
+        expect(srcWrites.takeRecords()).toHaveLength(2);
+        expect(later.getAttribute("src")).toBe("bad-1.mp4");
+
+        // Subsequent valid metadata on the same clip must still be learned and released.
+        Object.defineProperty(later, "readyState", { value: 1, configurable: true });
+        Object.defineProperty(later, "duration", { value: 2, configurable: true });
+        later.dispatchEvent(new Event("loadedmetadata"));
+        expect(loadsOf(later)).toEqual([2]);
+        const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+        Object.defineProperty(later, "duration", { value: Number.NaN, configurable: true });
+        expect(resolveMediaElementDurationSeconds(later)).toBe(2);
+      },
+    );
 
     // fails without the fix: the far clip's length probe set preload without recording it, so a grade undo on that
     // clip read preload as an attribute it would drop and was refused while the length loaded.

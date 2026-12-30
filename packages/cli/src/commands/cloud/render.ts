@@ -317,6 +317,7 @@ export default defineCommand({
     );
 
     const client = await createCloudClient();
+    let uploadedOffloadBytes = 0;
     const preparedArchive =
       project.kind === "dir"
         ? await prepareLocalArchive(
@@ -324,12 +325,23 @@ export default defineCommand({
             args.composition,
             asJson,
             includeOutsideFiles,
-            (file) =>
-              uploadAssetViaDirectUpload({
+            async (file, info) => {
+              const uploaded = await uploadAssetViaDirectUpload({
                 client,
                 ...file,
-                onProgress: reportUploadProgress(file.filename, asJson),
-              }),
+                onProgress: reportUploadProgress(
+                  {
+                    file: file.filename,
+                    path: info.relativePath,
+                    uploadId: `offload:${info.relativePath}`,
+                    phase: "offload",
+                  },
+                  asJson,
+                ),
+              });
+              uploadedOffloadBytes += uploaded.size_bytes;
+              return uploaded;
+            },
             variables && JSON.stringify(variables),
           )
         : undefined;
@@ -340,6 +352,7 @@ export default defineCommand({
       preparedArchive,
       asJson,
       args["idempotency-key"],
+      uploadedOffloadBytes,
     );
     const submitted = await submitRender(client, {
       projectInput: upload.projectInput,
@@ -946,8 +959,28 @@ export function reencodeProgressLines(
   };
 }
 
+export type UploadProgressPhase = "offload" | "archive" | "upload";
+
+export interface UploadProgressTarget {
+  file: string;
+  path?: string;
+  uploadId?: string;
+  phase?: UploadProgressPhase;
+  jobTotalBytes?: number;
+}
+
 /** A line per PUT progress event: JSON on stderr under --json, so a caller can tell a slow upload from a dead one. */
-function reportUploadProgress(name: string, asJson: boolean): (event: UploadProgressEvent) => void {
+export function reportUploadProgress(
+  target: string | UploadProgressTarget,
+  asJson: boolean,
+): (event: UploadProgressEvent) => void {
+  const file = typeof target === "string" ? target : target.file;
+  const phase: UploadProgressPhase =
+    typeof target === "string" ? "upload" : (target.phase ?? "upload");
+  const path = typeof target === "string" ? target : (target.path ?? file);
+  const uploadId =
+    typeof target === "string" ? `${phase}:${path}` : (target.uploadId ?? `${phase}:${path}`);
+  const jobTotalBytes = typeof target === "string" ? undefined : target.jobTotalBytes;
   return (event) => {
     if (event.phase !== "upload" || event.sentBytes === undefined) return;
     const { percent, sentBytes, totalBytes, attempt = 1 } = event;
@@ -955,18 +988,22 @@ function reportUploadProgress(name: string, asJson: boolean): (event: UploadProg
       console.error(
         JSON.stringify({
           event: "upload_progress",
-          file: name,
+          file,
           attempt,
           percent,
           sent_bytes: sentBytes,
           total_bytes: totalBytes,
+          upload_id: uploadId,
+          path,
+          phase,
+          ...(jobTotalBytes !== undefined && { job_total_bytes: jobTotalBytes }),
         }),
       );
     } else {
       const retry = attempt > 1 ? ` (try ${attempt}, from the first byte)` : "";
       console.log(
         c.dim(
-          `   ${terminalText(name)}: ${percent}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes ?? 0)}${retry}`,
+          `   ${terminalText(file)}: ${percent}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes ?? 0)}${retry}`,
         ),
       );
     }
@@ -1038,6 +1075,7 @@ async function maybeUploadProject(
   preparedArchive: PreparedLocalArchive | undefined,
   asJson: boolean,
   idempotencyKey: string | undefined,
+  uploadedOffloadBytes = 0,
 ): Promise<UploadResult> {
   if (source.kind === "asset_id") {
     return { projectInput: { type: "asset_id", asset_id: source.assetId! } };
@@ -1055,15 +1093,26 @@ async function maybeUploadProject(
     console.log(`${c.accent("◆")}  Uploading (direct-to-S3)`);
   }
   const uploadStart = Date.now();
+  const archiveName = `${project.name}.zip`;
+  const reportArchiveProgress = reportUploadProgress(
+    {
+      file: archiveName,
+      path: archiveName,
+      uploadId: `archive:${archiveName}`,
+      phase: "archive",
+      jobTotalBytes: uploadedOffloadBytes + archive.buffer.byteLength,
+    },
+    asJson,
+  );
   let uploaded;
   try {
     uploaded = await uploadZipViaDirectUpload({
       client,
       bytes: archive.buffer,
-      filename: `${project.name}.zip`,
+      filename: archiveName,
       idempotencyKey,
       onProgress: (ev) => {
-        reportUploadProgress(`${project.name}.zip`, asJson)(ev);
+        reportArchiveProgress(ev);
         if (asJson) return;
         if (ev.phase === "initialize") {
           console.log(c.dim(`   initializing…`));

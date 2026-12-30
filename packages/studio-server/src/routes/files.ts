@@ -7,10 +7,8 @@ import { bodyLimit } from "hono/body-limit";
 import {
   closeSync,
   existsSync,
-  lstatSync,
   openSync,
   readFileSync,
-  readlinkSync,
   unlinkSync,
   rmSync,
   statSync,
@@ -20,7 +18,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
-import { open, readFile, type FileHandle } from "node:fs/promises";
+import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -45,6 +43,17 @@ import {
   walkDir,
   walkDirAsync,
 } from "../helpers/safePath.js";
+import {
+  folderGoneOff,
+  isSafePathOff,
+  resolveWithinProjectOff,
+  statOrNull,
+} from "../helpers/projectDisk.js";
+import {
+  runOffThread,
+  SUB_COMPOSITION_DEADLINE_MS,
+  SubCompositionDeadlineError,
+} from "../helpers/subCompositionBuild.js";
 import { backupPathForResponse, snapshotBeforeWrite } from "../helpers/backupJournal.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import {
@@ -188,19 +197,22 @@ interface ResolvedGsapFile {
  * instead of a path-traversal-shaped "forbidden" for a case that scans as
  * broken plumbing, not an attack.
  */
-function isDanglingSymlinkInProject(projectDir: string, lexicalPath: string): boolean {
-  if (!isSafePath(projectDir, dirname(lexicalPath))) return false;
+async function isDanglingSymlinkInProjectOff(
+  projectDir: string,
+  lexicalPath: string,
+): Promise<boolean> {
+  if (!(await isSafePathOff(projectDir, dirname(lexicalPath)))) return false;
   let stats;
   try {
-    stats = lstatSync(lexicalPath);
+    stats = await lstat(lexicalPath);
   } catch {
     return false;
   }
   if (!stats.isSymbolicLink()) return false;
-  const target = resolve(dirname(lexicalPath), readlinkSync(lexicalPath));
-  if (!isSafePath(projectDir, target)) return false;
+  const target = resolve(dirname(lexicalPath), await readlink(lexicalPath));
+  if (!(await isSafePathOff(projectDir, target))) return false;
   try {
-    statSync(lexicalPath);
+    await stat(lexicalPath);
     return false;
   } catch {
     return true;
@@ -228,7 +240,7 @@ async function resolveProjectPath(
   // `realpathSync(base)` throws when the base itself is gone) and reported as
   // `403 forbidden` — indistinguishable from a real path-traversal attempt.
   // Checked here, once, so every route built on this shares the fix.
-  if (folderGone(project.dir)) {
+  if (await folderGoneOff(project.dir)) {
     return { error: projectDirMissing(c) } as const;
   }
 
@@ -239,9 +251,11 @@ async function resolveProjectPath(
   }
 
   // An edit pins its target; create-only writes use `wx`, and a delete or rename acts on a link itself.
-  const absPath = (opts?.pin ? pinWithinProject : resolveWithinProject)(project.dir, filePath);
+  const absPath = opts?.pin
+    ? pinWithinProject(project.dir, filePath)
+    : await resolveWithinProjectOff(project.dir, filePath);
   if (!absPath) {
-    if (isDanglingSymlinkInProject(project.dir, resolve(project.dir, filePath))) {
+    if (await isDanglingSymlinkInProjectOff(project.dir, resolve(project.dir, filePath))) {
       return { error: c.json({ error: "not found", why: "dangling_symlink" }, 404) } as const;
     }
     return { error: c.json({ error: "forbidden", why: "outside_project" }, 403) } as const;
@@ -253,7 +267,7 @@ async function resolveProjectPath(
     return { error: c.json({ error: "forbidden", why: "not_html" }, 403) } as const;
   }
 
-  if (opts?.mustExist && !existsSync(absPath)) {
+  if (opts?.mustExist && !(await statOrNull(absPath))) {
     return { error: c.json({ error: "not found" }, 404) } as const;
   }
 
@@ -3615,21 +3629,32 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     // The parse is a pure function of the file and the parser, so a client that revalidates on
     // every read gets a 304 for every unchanged file; bump the `v1` salt when the parser changes.
-    const html = readFileSync(res.absPath, "utf-8");
+    let html: string;
+    try {
+      html = await readFile(res.absPath, "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        return c.json({ error: "not found" }, 404);
+      }
+      throw error;
+    }
     const etag = `${fileContentVersion(html).slice(0, -1)}:gsap-animations:v1"`;
     const headers = { ETag: etag, "Cache-Control": "no-cache" };
     if (c.req.header("If-None-Match") === etag) return new Response(null, { status: 304, headers });
 
-    const block = extractGsapScriptBlock(html);
-    if (!block) {
-      return c.json(
-        { animations: [], timelineVar: "tl", preamble: "", postamble: "" },
-        200,
-        headers,
+    try {
+      const parsed = await runOffThread(
+        { kind: "gsap", html },
+        performance.now() + SUB_COMPOSITION_DEADLINE_MS,
+        res.filePath,
       );
+      return c.json(parsed, 200, headers);
+    } catch (error) {
+      if (error instanceof SubCompositionDeadlineError) {
+        return c.text(error.message, 503, error.queued ? { "Retry-After": "5" } : undefined);
+      }
+      throw error;
     }
-
-    return c.json(parseGsapScriptAcorn(block.scriptText), 200, headers);
   });
 
   // ── GSAP Mutations ──

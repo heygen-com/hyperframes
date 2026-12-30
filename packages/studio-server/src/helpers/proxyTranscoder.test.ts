@@ -1929,6 +1929,67 @@ describe("resolveProxy on a long source", () => {
     ).toEqual(["-t", String(PIECE_SECONDS)]);
   });
 
+  it("holds one frame for the pieces before a late window, and decodes only the window", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, getProxyCachePath } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      LONG_SECONDS,
+    );
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "long.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const window = { limitSeconds: 3 * PIECE_SECONDS, fromSeconds: 2 * PIECE_SECONDS };
+
+    const result = resolveProxy(projectDir, sourcePath, "h264", undefined, window);
+    await answerUntilIdle(calls, (call) => succeed(call));
+
+    expect(await result).toBe(
+      await getProxyCachePath(
+        projectDir,
+        sourcePath,
+        "h264",
+        undefined,
+        3 * PIECE_SECONDS,
+        2 * PIECE_SECONDS,
+      ),
+    );
+    expect(await result).not.toBe(
+      await getProxyCachePath(projectDir, sourcePath, "h264", undefined, 3 * PIECE_SECONDS),
+    );
+    const pieces = calls
+      .map(({ args }) => args)
+      .filter((args) => args.includes("-ss") && args.includes("-vf"))
+      .map((args) => [
+        Number(args[args.indexOf("-ss") + 1]),
+        args[args.indexOf("-vf") + 1]!.includes("trim=end_frame=1"),
+        args.includes("-force_key_frames"),
+        args[args.indexOf("-video_track_timescale") + 1],
+      ])
+      .sort(([a], [b]) => Number(a) - Number(b));
+    // Held pieces need no keyframe a second (each frame is a second apart); all share one timescale so they join.
+    expect(pieces).toEqual([
+      [0, true, false, "90000"],
+      [PIECE_SECONDS, true, false, "90000"],
+      [2 * PIECE_SECONDS, false, true, "90000"],
+    ]);
+  });
+
+  it("starts a window a whole piece before the cut, and not at all for a cut in the first piece", async () => {
+    const { spawn } = createSpawnSpy();
+    const { proxyWindowStart } = await loadModule(spawn, FFMPEG_PATH);
+    expect([200, 31, 16, 15, 10].map(proxyWindowStart)).toEqual([
+      195,
+      30,
+      15,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("copies the whole source when the stretch saves less than a piece", async () => {
     const { spawn } = createSpawnSpy();
     const { proxyWindowSeconds } = await loadModule(
@@ -3055,13 +3116,13 @@ describe("resolveProxy", () => {
     const projectDir = tmpProject();
     const sources = batchSources(projectDir);
 
-    let settled = 0;
-    const batch = resolveProxies(projectDir, sources, () => settled++);
+    const told: PromiseSettledResult<string>[] = [];
+    const batch = resolveProxies(projectDir, sources, (index, result) => (told[index] = result));
     await answerUntilIdle(calls, (call) => succeed(call));
 
     const results = await batch;
     expect(results.map((result) => result.status)).toEqual(sources.map(() => "fulfilled"));
-    expect(settled).toBe(sources.length);
+    expect(told).toEqual(results);
   });
 
   it("makes a batch's copy at the box it is given, under that box's own cache name", async () => {

@@ -3,12 +3,13 @@
 // fixtures; its branch matrix is covered by focused tests plus the live pack gate.
 // fallow-ignore-file complexity
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { isBuiltin } from "node:module";
 import ts from "typescript";
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,8 +21,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { extname, join, posix } from "node:path";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const EXEC_MAX_BUFFER = 16 * 1024 * 1024;
+const PACK_CONCURRENCY = Math.min(6, Math.max(2, availableParallelism()));
 
 const ROOT = join(import.meta.dirname, "..");
 const PACKAGES_DIR = join(ROOT, "packages");
@@ -134,18 +140,31 @@ function listPackedEntrypoints(pkg) {
   return entries.filter((entry) => isPackageLocalPath(entry.path));
 }
 
-function listPackedFiles(filename) {
-  const output = execFileSync("tar", ["-tf", filename], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-
+function parsePackedFileList(output) {
   return new Set(
     output
       .split("\n")
       .filter(Boolean)
       .map((path) => path.replace(/^package\//, "")),
   );
+}
+
+function listPackedFiles(filename) {
+  const output = execFileSync("tar", ["-tf", filename], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: EXEC_MAX_BUFFER,
+  });
+  return parsePackedFileList(output);
+}
+
+async function listPackedFilesAsync(filename) {
+  const { stdout } = await execFileAsync("tar", ["-tf", filename], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: EXEC_MAX_BUFFER,
+  });
+  return parsePackedFileList(stdout);
 }
 
 function stripSpecifierQuery(specifier) {
@@ -205,6 +224,64 @@ function withExtractedTarball(filename, run) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function withExtractedTarballAsync(filename, run) {
+  const dir = mkdtempSync(join(tmpdir(), "hyperframes-extract-"));
+  try {
+    await execFileAsync("tar", ["-xzf", filename, "-C", dir], {
+      cwd: ROOT,
+      maxBuffer: EXEC_MAX_BUFFER,
+    });
+    return await run(join(dir, "package"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function measureDirectoryBytes(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      total += measureDirectoryBytes(fullPath);
+    } else if (entry.isFile()) {
+      total += lstatSync(fullPath).size;
+    }
+  }
+  return total;
+}
+
+export async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  let firstError = null;
+
+  const runWorker = async () => {
+    while (firstError === null) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (error) {
+        firstError ??= error;
+        return;
+      }
+    }
+  };
+
+  await Promise.allSettled(Array.from({ length: limit }, runWorker));
+  if (firstError !== null) throw firstError;
+  return results;
+}
+
+export async function runConsumerChecks(checks) {
+  const settled = await Promise.allSettled(checks.map((run) => run()));
+  const firstFailure = settled.find((entry) => entry.status === "rejected");
+  if (firstFailure) throw firstFailure.reason;
+  return settled.map((entry) => entry.value);
 }
 
 function makeFileParser(readFile) {
@@ -381,12 +458,17 @@ function assertPublishedExportsMatchSource(workspace, sourcePackageJson) {
   );
 }
 
-function packWorkspace(workspace, packDir) {
-  const packOutput = execFileSync("pnpm", ["pack", "--json", "--pack-destination", packDir], {
-    cwd: join(ROOT, workspace),
-    encoding: "utf8",
-  });
-  const [{ filename }] = parsePackJson(packOutput, workspace);
+async function packWorkspaceAsync(workspace, packDir) {
+  const { stdout } = await execFileAsync(
+    "pnpm",
+    ["pack", "--json", "--pack-destination", packDir],
+    {
+      cwd: join(ROOT, workspace),
+      encoding: "utf8",
+      maxBuffer: EXEC_MAX_BUFFER,
+    },
+  );
+  const [{ filename }] = parsePackJson(stdout, workspace);
   return filename;
 }
 
@@ -411,21 +493,45 @@ function assertNoWorkspaceRefs(workspace, packedPackage) {
   );
 }
 
+function verifyExtractedPackage(workspace, sourcePackage, filename, packedFiles, packageDir) {
+  const readFile = (file) => readFileSync(join(packageDir, file), "utf8");
+  const io = { readFile, parseFile: makeFileParser(readFile) };
+  const packedPackage = JSON.parse(readFile("package.json"));
+
+  verifyCliLicense(workspace, sourcePackage, packedPackage);
+  assertNoWorkspaceRefs(workspace, packedPackage);
+  verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
+  verifyPackedJavaScriptImports(workspace, filename, packedFiles, io);
+  verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage, io);
+  verifyPackedCssUrls(workspace, filename, packedFiles, io);
+  verifyNoPackedTests(workspace, packedFiles);
+  return packedPackage;
+}
+
 export function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   const packedFiles = listPackedFiles(filename);
-  return withExtractedTarball(filename, (packageDir) => {
-    const readFile = (file) => readFileSync(join(packageDir, file), "utf8");
-    const io = { readFile, parseFile: makeFileParser(readFile) };
-    const packedPackage = JSON.parse(readFile("package.json"));
+  return withExtractedTarball(filename, (packageDir) =>
+    verifyExtractedPackage(workspace, sourcePackage, filename, packedFiles, packageDir),
+  );
+}
 
-    verifyCliLicense(workspace, sourcePackage, packedPackage);
-    assertNoWorkspaceRefs(workspace, packedPackage);
-    verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
-    verifyPackedJavaScriptImports(workspace, filename, packedFiles, io);
-    verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage, io);
-    verifyPackedCssUrls(workspace, filename, packedFiles, io);
-    verifyNoPackedTests(workspace, packedFiles);
-    return packedPackage;
+async function verifyPackedWorkspaceWithSizeAsync(workspace, sourcePackage, filename) {
+  const packedFiles = await listPackedFilesAsync(filename);
+  return withExtractedTarballAsync(filename, (packageDir) => {
+    const packedPackage = verifyExtractedPackage(
+      workspace,
+      sourcePackage,
+      filename,
+      packedFiles,
+      packageDir,
+    );
+    return {
+      packedPackage,
+      sizes: {
+        packed: statSync(filename).size,
+        unpacked: measureDirectoryBytes(packageDir),
+      },
+    };
   });
 }
 
@@ -499,13 +605,17 @@ export function countTypeErrorsByPackage(output) {
   return counts;
 }
 
-function typecheckPackedConsumer(fixtureDir) {
+async function typecheckPackedConsumerAsync(fixtureDir) {
   try {
-    execFileSync(process.execPath, [join(fixtureDir, "node_modules", "typescript", "bin", "tsc")], {
-      cwd: fixtureDir,
-      encoding: "utf8",
-      stdio: "pipe",
-    });
+    await execFileAsync(
+      process.execPath,
+      [join(fixtureDir, "node_modules", "typescript", "bin", "tsc")],
+      {
+        cwd: fixtureDir,
+        encoding: "utf8",
+        maxBuffer: EXEC_MAX_BUFFER,
+      },
+    );
   } catch (error) {
     const output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
     const counts = Object.entries(countTypeErrorsByPackage(output))
@@ -644,40 +754,50 @@ export function installConsumer(dir, { args = [], env = process.env } = {}) {
   }
 }
 
-function verifyPackedConsumer(packDir, packedWorkspaces) {
+async function verifyPackedConsumerAsync(packDir, packedWorkspaces) {
   const fixtureDir = writeConsumerFixture(packDir, packedWorkspaces);
   installConsumer(fixtureDir);
-  typecheckPackedConsumer(fixtureDir);
-  const smokeOutput = execFileSync("node", ["consumer-smoke.mjs"], {
-    cwd: fixtureDir,
-    encoding: "utf8",
-  });
-  execFileSync(join(fixtureDir, "node_modules", ".bin", "vite"), ["build"], {
-    cwd: fixtureDir,
-    encoding: "utf8",
-    stdio: "pipe",
-  });
-  const cliOutput = execFileSync(
-    join(fixtureDir, "node_modules", ".bin", "hyperframes"),
-    ["--help"],
-    {
-      cwd: fixtureDir,
-      encoding: "utf8",
-      env: { ...process.env, HYPERFRAMES_TELEMETRY_DISABLED: "1" },
+  const [, smokeResult, , , shareCaptureResult] = await runConsumerChecks([
+    () => typecheckPackedConsumerAsync(fixtureDir),
+    () =>
+      execFileAsync("node", ["consumer-smoke.mjs"], {
+        cwd: fixtureDir,
+        encoding: "utf8",
+        maxBuffer: EXEC_MAX_BUFFER,
+      }),
+    () =>
+      execFileAsync(join(fixtureDir, "node_modules", ".bin", "vite"), ["build"], {
+        cwd: fixtureDir,
+        encoding: "utf8",
+        maxBuffer: EXEC_MAX_BUFFER,
+      }),
+    async () => {
+      const { stdout } = await execFileAsync(
+        join(fixtureDir, "node_modules", ".bin", "hyperframes"),
+        ["--help"],
+        {
+          cwd: fixtureDir,
+          encoding: "utf8",
+          maxBuffer: EXEC_MAX_BUFFER,
+          env: { ...process.env, HYPERFRAMES_TELEMETRY_DISABLED: "1" },
+        },
+      );
+      if (!stdout.toLowerCase().includes("hyperframes")) {
+        throw new Error("Packed CLI help did not identify HyperFrames");
+      }
     },
-  );
-  if (!cliOutput.toLowerCase().includes("hyperframes")) {
-    throw new Error("Packed CLI help did not identify HyperFrames");
-  }
-  execFileSync(
-    "node",
-    [
-      join(ROOT, "scripts", "check-cli-share-capture.mjs"),
-      join(fixtureDir, "node_modules", "@hyperframes", "cli", "dist"),
-    ],
-    { cwd: fixtureDir, stdio: "inherit", timeout: 30_000 },
-  );
-  console.log(smokeOutput.trim());
+    () =>
+      execFileAsync(
+        "node",
+        [
+          join(ROOT, "scripts", "check-cli-share-capture.mjs"),
+          join(fixtureDir, "node_modules", "@hyperframes", "cli", "dist"),
+        ],
+        { cwd: fixtureDir, encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER, timeout: 30_000 },
+      ),
+  ]);
+  if (shareCaptureResult.stdout.trim()) console.log(shareCaptureResult.stdout.trim());
+  console.log(smokeResult.stdout.trim());
   console.log(
     "Verified clean packed consumer install, Node execution, NodeNext declaration check, Vite resolution, and CLI startup.",
   );
@@ -726,10 +846,10 @@ function verifyPackageSizes(packedWorkspaces) {
   const baseFile = process.env.SIZE_BUDGETS_BASE_FILE;
   const baseBudgets =
     baseFile && existsSync(baseFile) ? JSON.parse(readFileSync(baseFile, "utf8")) : undefined;
-  const issues = packedWorkspaces.flatMap(({ filename, packedPackage }) =>
+  const issues = packedWorkspaces.flatMap(({ filename, packedPackage, sizes }) =>
     listPackageSizeIssues(
       packedPackage.name,
-      measurePackedSize(filename),
+      sizes ?? measurePackedSize(filename),
       budgets[packedPackage.name],
       baseBudgets && (baseBudgets[packedPackage.name] ?? null),
     ),
@@ -738,15 +858,19 @@ function verifyPackageSizes(packedWorkspaces) {
   console.log(`Verified ${packedWorkspaces.length} packages are within their size budgets.`);
 }
 
-function packAndVerifyWorkspace(workspace, packDir) {
+async function packAndVerifyWorkspaceAsync(workspace, packDir) {
   const sourcePackageJson = readWorkspacePackage(workspace);
   if (sourcePackageJson.private) return null;
 
   assertPublishedExportsMatchSource(workspace, sourcePackageJson);
-  const filename = packWorkspace(workspace, packDir);
-  const packedPackage = verifyPackedWorkspace(workspace, sourcePackageJson, filename);
+  const filename = await packWorkspaceAsync(workspace, packDir);
+  const { packedPackage, sizes } = await verifyPackedWorkspaceWithSizeAsync(
+    workspace,
+    sourcePackageJson,
+    filename,
+  );
   console.log(`Verified ${workspace}: packed manifest is publish-safe.`);
-  return { workspace, filename, packedPackage };
+  return { workspace, filename, packedPackage, sizes };
 }
 
 const LAMBDA_PIN_ASSETS = [
@@ -807,14 +931,16 @@ export function keepPackedTarballs(packDir, keepDir) {
   }
 }
 
-function main() {
+async function main() {
   const packDir = mkdtempSync(join(tmpdir(), "hyperframes-pack-"));
   const unpinLambda = pinStandInLambdaAssets();
   try {
-    const packedWorkspaces = listWorkspacePackageDirs()
-      .map((workspace) => packAndVerifyWorkspace(workspace, packDir))
-      .filter(Boolean);
-    verifyPackedConsumer(packDir, packedWorkspaces);
+    const packedWorkspaces = (
+      await mapWithConcurrency(listWorkspacePackageDirs(), PACK_CONCURRENCY, (workspace) =>
+        packAndVerifyWorkspaceAsync(workspace, packDir),
+      )
+    ).filter(Boolean);
+    await verifyPackedConsumerAsync(packDir, packedWorkspaces);
     verifyPackageSizes(packedWorkspaces);
     if (process.env.PACK_KEEP_DIR) keepPackedTarballs(packDir, process.env.PACK_KEEP_DIR);
   } finally {
@@ -824,5 +950,5 @@ function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

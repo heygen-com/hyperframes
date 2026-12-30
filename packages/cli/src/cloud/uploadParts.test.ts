@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,6 +20,10 @@ let received: Map<number, number>;
 let puts: number[];
 let cutAfterMs: number | undefined;
 let cutOnce: Set<number>;
+let throttle: boolean;
+let onPutStart: ((part: number, uploadId: string) => void) | undefined;
+let holdPut: ((part: number, uploadId: string) => Promise<void> | undefined) | undefined;
+let abortedParts: number[];
 const saved = { ...putTimings };
 
 beforeEach(async () => {
@@ -29,27 +34,48 @@ beforeEach(async () => {
   puts = [];
   cutAfterMs = undefined;
   cutOnce = new Set();
+  throttle = false;
+  onPutStart = undefined;
+  holdPut = undefined;
+  abortedParts = [];
   server = createServer((req, res) => {
-    const part = Number(req.url?.split("/").pop()) || 0;
+    const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+    const part = Number(parsed.pathname.split("/").pop()) || 0;
+    const uploadId = parsed.searchParams.get("u") ?? "";
     puts.push(part);
+    onPutStart?.(part, uploadId);
     const cutAt = cutOnce.delete(part) ? 100 : cutAfterMs;
+    const paced = throttle || cutAt !== undefined;
     let size = 0;
+    let serverCut = false;
     const startedAt = Date.now();
     req.on("error", () => undefined);
+    res.on("close", () => {
+      if (!res.writableEnded && !serverCut) abortedParts.push(part);
+    });
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
+      if (!paced) return;
       req.pause();
       setTimeout(
         () => {
-          if (cutAt !== undefined && Date.now() - startedAt >= cutAt) req.socket.destroy();
-          else req.resume();
+          if (cutAt !== undefined && Date.now() - startedAt >= cutAt) {
+            serverCut = true;
+            req.socket.destroy();
+          } else req.resume();
         },
         Math.ceil(chunk.length / RATE_BYTES_PER_MS),
       );
     });
     req.on("end", () => {
-      received.set(part, size);
-      res.writeHead(200, { etag: `"e${part}"` }).end();
+      const finish = () => {
+        if (res.destroyed) return;
+        received.set(part, size);
+        res.writeHead(200, { etag: `"e${part}"` }).end();
+      };
+      const gate = holdPut?.(part, uploadId);
+      if (gate) void gate.then(finish);
+      else finish();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -97,11 +123,11 @@ function cloud(
         expires_in_seconds: 60,
         parts: args.body.part_numbers.map((n) => ({
           part_number: n,
-          upload_url: `${base}/part/${n}`,
+          upload_url: `${base}/part/${n}?u=${args.body.multipart_upload_id}`,
         })),
       }),
     ),
-    listAssetUploadParts: vi.fn(async () => ({
+    listAssetUploadParts: vi.fn(async (_args?: unknown) => ({
       parts: (over.held ?? []).map((p) => ({ ...p, etag: `"e${p.part_number}"` })),
     })),
     completeAssetUpload: complete,
@@ -147,17 +173,41 @@ describe("a big file goes up in parts", () => {
 
   it("sends again only the part that was cut, from its own start", async () => {
     cutOnce.add(3);
+    let releaseSibling!: () => void;
+    const siblingGate = new Promise<void>((resolve) => {
+      releaseSibling = resolve;
+    });
+    let siblingHeld = false;
+    let siblingLiveDuringRetry = false;
+    holdPut = (part) => {
+      if (part !== 2 || siblingHeld) return undefined;
+      siblingHeld = true;
+      return siblingGate;
+    };
+    onPutStart = (part) => {
+      if (part === 3 && puts.filter((n) => n === 3).length === 2) {
+        siblingLiveDuringRetry = siblingHeld && !received.has(2);
+        releaseSibling();
+      }
+    };
     const { client } = cloud();
 
-    await uploadAssetViaDirectUpload({
-      client,
-      ...bigFile(FILE_BYTES),
-      filename: "big.mp4",
-      contentType: "video/mp4",
-    });
+    try {
+      await uploadAssetViaDirectUpload({
+        client,
+        ...bigFile(FILE_BYTES),
+        filename: "big.mp4",
+        contentType: "video/mp4",
+      });
+    } finally {
+      releaseSibling();
+    }
 
+    expect(siblingLiveDuringRetry).toBe(true);
+    expect(abortedParts).not.toContain(2);
     expect(puts.filter((n) => n === 3)).toHaveLength(2);
     expect(puts.filter((n) => n !== 3)).toHaveLength(4);
+    expect(received.get(2)).toBe(PART);
     expect(received.get(3)).toBe(PART);
   }, 30_000);
 
@@ -224,8 +274,25 @@ describe("a big file goes up in parts", () => {
   // Two renders of projects sharing one video, started together: the second picked up the first's saved upload while
   // it was live, and the first to complete closed it for the other.
   it("two parallel sends of one file each finish on their own upload", async () => {
+    const sender = new AsyncLocalStorage<"first" | "second">();
     const open = new Set<string>();
     let made = 0;
+    let firstHeld = false;
+    let firstLiveWhenSecondCreated = false;
+    let markFirstInFlight!: () => void;
+    const firstInFlight = new Promise<void>((resolve) => {
+      markFirstInFlight = resolve;
+    });
+    let releaseFirst!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    holdPut = (_part, uploadId) => {
+      if (uploadId !== "mp1" || firstHeld) return undefined;
+      firstHeld = true;
+      markFirstInFlight();
+      return secondStarted;
+    };
     const closed = () =>
       new HyperframesApiError({ status: 400, code: "invalid_parameter", message: "upload closed" });
     const live = (id: string) => {
@@ -233,6 +300,10 @@ describe("a big file goes up in parts", () => {
     };
     const shared = cloud();
     shared.mocks.createAssetUpload.mockImplementation(async () => {
+      if (sender.getStore() === "second") {
+        firstLiveWhenSecondCreated = open.has("mp1");
+        releaseFirst();
+      }
       const id = `mp${++made}`;
       open.add(id);
       return {
@@ -246,6 +317,7 @@ describe("a big file goes up in parts", () => {
       };
     });
     shared.mocks.listAssetUploadParts.mockImplementation(async (args?: unknown) => {
+      if (sender.getStore() === "second") releaseFirst();
       live((args as { multipart_upload_id: string }).multipart_upload_id);
       return { parts: [] };
     });
@@ -275,15 +347,22 @@ describe("a big file goes up in parts", () => {
         contentType: "video/mp4",
       });
 
-    const first = send();
-    await vi.waitFor(() => expect(puts.length).toBeGreaterThan(0), { timeout: 10_000 });
-    const second = send();
+    try {
+      const first = sender.run("first", send);
+      await Promise.race([firstInFlight, first]);
+      const second = sender.run("second", send);
 
-    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
-    expect(shared.mocks.createAssetUpload).toHaveBeenCalledTimes(2);
+      await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+      expect(firstLiveWhenSecondCreated).toBe(true);
+      expect(shared.mocks.createAssetUpload).toHaveBeenCalledTimes(2);
+      expect(puts).toHaveLength(10);
+    } finally {
+      releaseFirst();
+    }
   }, 60_000);
 
   it("reports bytes from the parts done plus the live ones", async () => {
+    throttle = true;
     const events: UploadProgressEvent[] = [];
     const { client } = cloud();
 
@@ -300,6 +379,14 @@ describe("a big file goes up in parts", () => {
     );
     expect(sent.length).toBeGreaterThan(2);
     expect(Math.max(...sent)).toBeGreaterThan(PART);
+    const uploadEvents = events.filter((e) => e.phase === "upload");
+    expect(uploadEvents.at(-1)).toEqual({
+      phase: "upload",
+      percent: 100,
+      sentBytes: FILE_BYTES,
+      totalBytes: FILE_BYTES,
+      attempt: 1,
+    });
   }, 30_000);
 });
 

@@ -946,9 +946,8 @@ function classifyRangeDisposition(response: Response): UrlDownloadTelemetry["ran
     Number.isSafeInteger(end) &&
     Number.isSafeInteger(total) &&
     Number.isSafeInteger(declaredLength) &&
-    start === 0 &&
-    total > 0 &&
-    end === total - 1 &&
+    start <= end &&
+    end < total &&
     declaredLength === total &&
     (!contentEncoding || contentEncoding === "identity")
     ? "full_object_200"

@@ -9,6 +9,7 @@ import {
   captureFramesBatchPipelined,
   completeDeferredDrawElementInit,
   createCaptureSession,
+  initializeSession,
   type CaptureSession,
 } from "./frameCapture.js";
 import { produceDrawElementFrameBatch } from "./drawElementService.js";
@@ -43,21 +44,39 @@ vi.mock("./screenshotService.js", async (importOriginal) => ({
 const STUCK = "https://user:pw@cdn.test/bg.jpg?token=SECRET#frag";
 const SANITIZED = "https://cdn.test/bg.jpg";
 
-/** Runs the page's evaluate callbacks in this realm; the any url() background never finishes decoding. */
+/** Runs the page's evaluate callbacks in this realm; any url() background never finishes decoding. */
 function backgroundPage(backgroundImage: string): Page {
   const element = { style: { backgroundImage } };
   class StuckImage {
     src = "";
     decode = () => new Promise<void>(() => {});
   }
+  const cdp = {
+    send: vi.fn(async () => ({})),
+    on: vi.fn(),
+    off: vi.fn(),
+  };
+  const win: Record<string, unknown> = { __hf: { duration: 1, seek: () => {} } };
+  const doc = {
+    createElement: () => ({ getContext: () => null }),
+    querySelector: () => null,
+    querySelectorAll: (selector?: string) => (selector?.includes("style") ? [element] : []),
+    fonts: { ready: Promise.resolve(), status: "loaded", size: 0 },
+    readyState: "complete",
+    documentElement: { scrollWidth: 1920, scrollHeight: 1080 },
+    body: { scrollWidth: 1920, scrollHeight: 1080 },
+  };
   return {
-    evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
-      Object.assign(globalThis, {
-        document: { querySelectorAll: () => [element] },
-        Image: StuckImage,
-        window: {},
-      });
-      return fn(arg);
+    on: vi.fn(),
+    off: vi.fn(),
+    goto: vi.fn(async () => null),
+    waitForFunction: vi.fn(async () => ({})),
+    createCDPSession: vi.fn(async () => cdp),
+    mainFrame: () => ({}),
+    evaluate: async (fn: ((...args: unknown[]) => unknown) | string, ...args: unknown[]) => {
+      Object.assign(globalThis, { document: doc, Image: StuckImage, window: win });
+      if (typeof fn === "string") return fn.includes("__hfStartupError") ? true : undefined;
+      return fn(...args);
     },
   } as unknown as Page;
 }
@@ -161,6 +180,25 @@ describe("a background decode timeout reaches the session warning at every calle
 
     expect(s.warnings).toEqual([]);
   });
+
+  it.each(["screenshot", "beginframe"] as const)(
+    "session init (%s mode) installs the decoder and reports a stuck url, sanitized",
+    async (captureMode) => {
+      const s = await session(backgroundPage(`url("${STUCK}")`));
+      s.isInitialized = false;
+      s.captureMode = captureMode;
+
+      const done = initializeSession(s);
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(BACKGROUND_DECODE_TIMEOUT_MS);
+      await done;
+
+      expect(
+        typeof (globalThis as Record<string, unknown>).__hfDecodeDynamicCssBackgroundImages,
+      ).toBe("function");
+      expectOnlyTheSanitizedWarning(s);
+    },
+  );
 
   it.each([
     ["the late backgrounds of a batch are reported, sanitized", [STUCK, STUCK], true],

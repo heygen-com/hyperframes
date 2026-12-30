@@ -7,6 +7,7 @@ import {
   previewUnderFrameToken,
   primeFrameToken,
 } from "./frameToken";
+import { setPreviewStageUnseen } from "./seenTimeout";
 
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 
@@ -97,6 +98,79 @@ it("gives up on a token lookup that never answers at the deadline, and hands bac
     await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
     await expect(loaded).resolves.toBeNull();
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+/** A lookup that never answers, and whether it has settled yet. */
+function pendingLookup() {
+  answer("pending");
+  const lookup = { settled: false, loaded: previewUnderFrameToken("/api/projects/demo/preview") };
+  void lookup.loaded.then(() => (lookup.settled = true));
+  return lookup;
+}
+
+function stubVisibility(initial: DocumentVisibilityState) {
+  let state = initial;
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  return (next: DocumentVisibilityState) => {
+    state = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+// fails without the fix: the deadline ran while the window was hidden, so a hidden sealed load gave up.
+it("does not give up on a lookup while the window is hidden, and gives up a full deadline after it shows", async () => {
+  vi.useFakeTimers();
+  try {
+    const show = stubVisibility("hidden");
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    show("visible");
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS - 1);
+    expect(lookup.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a deadline that came due while the computer slept gave up before the page drew a frame.
+it("does not give up on a lookup whose deadline passes before a frame is drawn, and starts it over at the next frame", async () => {
+  vi.useFakeTimers();
+  try {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      frames.push(callback),
+    );
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    vi.mocked(window.requestAnimationFrame).mockRestore();
+    for (const frame of frames.splice(0)) frame(performance.now());
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: the lookup's deadline ignored a covered stage, which the reload's own wait honours.
+it("does not give up on a lookup while the preview's stage is unseen, and gives up once it is seen", async () => {
+  vi.useFakeTimers();
+  let unseen = true;
+  const forget = setPreviewStageUnseen(() => unseen);
+  try {
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    unseen = false;
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    forget();
     vi.useRealTimers();
   }
 });

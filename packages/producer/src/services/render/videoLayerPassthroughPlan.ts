@@ -102,6 +102,7 @@ export async function planVideoLayerPassthrough(input: {
   page: ProbePage;
   projectDir: string;
   compiledDir: string;
+  signal?: AbortSignal;
 }): Promise<VideoLayerPlan> {
   const q = qualifyVideoLayer(input.videos, input.duration);
   if (!q.qualifies) return { reason: q.reason };
@@ -118,6 +119,7 @@ export async function planVideoLayerPassthrough(input: {
     input.fps,
     input.canvas,
     layout.fit,
+    input.signal,
   );
   return layer ? { videoId: video.id, layer } : { reason: "source_unsupported" };
 }

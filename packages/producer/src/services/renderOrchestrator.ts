@@ -3332,6 +3332,7 @@ async function renderJob(
       },
     });
   } finally {
+    forgetWorkerPhases(job);
     await execution.dispose();
   }
 }
@@ -3735,7 +3736,9 @@ async function executeRenderPipeline(input: {
       projectDir,
       join(workDir, "compiled"),
       { width: outputWidth, height: outputHeight },
+      executionSignal,
     );
+    if (executionSignal.aborted) assertNotAborted();
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3862,6 +3865,7 @@ async function executeRenderPipeline(input: {
           page: probeSession.page,
           projectDir,
           compiledDir: join(workDir, "compiled"),
+          signal: executionSignal,
         });
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
@@ -5511,6 +5515,7 @@ async function executeRenderPipeline(input: {
             gopSize: deliveryEncoder.gopSize,
             pixelFormat: preset.pixelFormat,
             imageFormat: segmentImageFormat,
+            containerExtension: videoExt,
             useGpu: job.config.useGpu === true,
             // Device-scaled: the capture buffer, not the CSS composition size.
             outputWidth: captureCompositionWidth ?? width,
@@ -5562,6 +5567,8 @@ async function executeRenderPipeline(input: {
           candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
+            segmentDir,
+            containerExtension: videoExt,
             totalFrames,
             segmentFrames,
             key: manifestKey,
@@ -5569,14 +5576,19 @@ async function executeRenderPipeline(input: {
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
           const existing =
             stored && isUsableManifest(stored, check)
-              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir, videoExt)
               : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              signal: executionSignal,
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
+            assertNotAborted();
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
@@ -6364,6 +6376,7 @@ async function executeRenderPipeline(input: {
         width: outputWidth,
         height: outputHeight,
       }),
+      { signal: executionSignal },
     );
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();

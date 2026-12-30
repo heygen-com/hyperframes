@@ -17,15 +17,15 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const fonts = fixtureFontDir();
 writeFileSync(
-  join(fonts, "PingFang.ttc"),
-  makeTtc([{ families: ["PingFang SC"] }, { families: ["PingFang TC"] }]).file,
+  join(fonts, "BrandSans.ttc"),
+  makeTtc([{ families: ["Brand Sans SC"] }, { families: ["Brand Sans TC"] }]).file,
 );
 
 const { injectDeterministicFontFaces } = await import("./deterministicFonts.js");
 
 describe("system font capture of a family inside a .ttc collection", () => {
   it("embeds that face alone, found by the name inside the file", async () => {
-    const html = `<!doctype html><html><head><style>h1{font-family:"PingFang SC"}</style></head><body><h1>x</h1></body></html>`;
+    const html = `<!doctype html><html><head><style>h1{font-family:"Brand Sans SC"}</style></head><body><h1>x</h1></body></html>`;
     const out = await injectDeterministicFontFaces(html, {
       failClosedFontFetch: true,
       allowSystemFontCapture: true,
@@ -37,12 +37,12 @@ describe("system font capture of a family inside a .ttc collection", () => {
       Buffer.from(m[1]!, "base64").toString("latin1"),
     );
     expect(embedded).toHaveLength(1);
-    expect(embedded[0]).toContain("glyph-data-PingFang SC");
-    expect(embedded[0]).not.toContain("glyph-data-PingFang TC");
+    expect(embedded[0]).toContain("glyph-data-Brand Sans SC");
+    expect(embedded[0]).not.toContain("glyph-data-Brand Sans TC");
   });
 
   it("embeds nothing from inside a collection unless asked", async () => {
-    const html = `<!doctype html><html><head><style>h1{font-family:"PingFang SC"}</style></head><body><h1>x</h1></body></html>`;
+    const html = `<!doctype html><html><head><style>h1{font-family:"Brand Sans SC"}</style></head><body><h1>x</h1></body></html>`;
     const out = await injectDeterministicFontFaces(html, {
       allowSystemFontCapture: true,
       logger: { warn() {}, info() {} },
