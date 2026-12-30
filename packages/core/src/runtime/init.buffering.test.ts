@@ -1,4 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { WebAudioTransport } from "./webAudioTransport";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
@@ -274,6 +275,33 @@ it("a clip still downloading keeps holding the film past 8 s", () => {
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
+it("a download that never reaches the playhead does not keep holding the film", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video", "", 120, (el) => {
+    el.setAttribute("data-media-start", "76");
+    Object.defineProperty(el, "currentTime", {
+      get: () => 76,
+      set: () => {},
+      configurable: true,
+    });
+  });
+  voiceReady.bufferedTo = 0;
+
+  for (let s = 0; s < 7; s++) {
+    voiceReady.bufferedTo = (s + 1) * 4;
+    playFor(1);
+  }
+  expect(voice.currentTime).toBe(76);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+
+  for (let s = 7; s < 9; s++) {
+    voiceReady.bufferedTo = (s + 1) * 4;
+    playFor(1);
+  }
+  expect(window.__player!.getTime()).toBeGreaterThan(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
 function dripInto(film: ReturnType<typeof playPodcast>, seconds: number) {
   for (let s = 0; s < seconds; s++) {
     film.voiceReady.bufferedTo = (film.voiceReady.bufferedTo ?? 0) + 0.01;
@@ -335,6 +363,7 @@ it("a jump during the wait starts the 20 s again, and they still end", () => {
   expect(dripInto(film, 15)).toBe(true);
   window.__player!.seek(3);
   window.__player!.play();
+  film.voiceReady.bufferedTo = Math.max(film.voiceReady.bufferedTo ?? 0, film.voice.currentTime);
   expect(dripInto(film, 15)).toBe(true);
   expect(dripInto(film, 7)).toBe(false);
 });
@@ -869,19 +898,24 @@ it("a video a little behind the film is not sought when it starves or when it re
   expect(seeks).not.toHaveBeenCalled();
 });
 
-it("the film waits for a playing video stuck waiting, even with the bytes buffered", () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/140.0 AppleWebKit/537.36");
-  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
-  voiceReady.value = 4;
-  playFor(0.5);
-  expect(voice.paused).toBe(false);
+it.each([false, true])(
+  "the film waits for a stalled picture even with bytes buffered (decoded audio %s)",
+  (decoded) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/140.0 AppleWebKit/537.36");
+    const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+    if (decoded)
+      vi.spyOn(WebAudioTransport.prototype, "ownsElement").mockImplementation((el) => el === voice);
+    voiceReady.value = 4;
+    playFor(0.5);
+    expect(voice.paused).toBe(false);
 
-  voiceReady.value = 2;
-  voiceReady.bufferedTo = 5;
-  playFor(0.1);
+    voiceReady.value = 2;
+    voiceReady.bufferedTo = 5;
+    playFor(0.1);
 
-  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
-});
+    expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  },
+);
 
 it("a hold reloads each clip on screen that has played at preload metadata, and waits for it too", () => {
   const { music, voice, voiceReady, playFor } = playPodcast();

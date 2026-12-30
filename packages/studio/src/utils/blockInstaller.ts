@@ -1,4 +1,6 @@
 import { buildProjectApiPath } from "./projectRouting";
+import { mapStartTagsAndStyles } from "@hyperframes/core/compiler/html-document";
+import { parseCss } from "@hyperframes/parsers/postcss";
 import type { RegistryItem } from "@hyperframes/core/registry";
 import type { TimelineElement } from "../player";
 import {
@@ -76,6 +78,24 @@ async function installRegistryItem({
   return { block, compositionFile };
 }
 
+function clearComponentBackdrop(css: string): string {
+  let sheet;
+  try {
+    sheet = parseCss(css);
+  } catch (error) {
+    if (error instanceof Error && error.name === "CssSyntaxError") return css;
+    throw error;
+  }
+  let changed = false;
+  sheet.walkDecls(/^(?:background|--hf-component-background)$/, (decl) => {
+    if (decl.parent?.type !== "rule" || decl.parent.selector !== "#root") return;
+    if (!/^(?:#(?:0a0a0a|000000|000|0a0805)|rgba?\([^)]*\))$/.test(decl.value)) return;
+    decl.value = "transparent";
+    changed = true;
+  });
+  return changed ? sheet.toString() : css;
+}
+
 async function makeComponentBackgroundTransparent(
   block: RegistryItem,
   compositionFile: string,
@@ -85,10 +105,10 @@ async function makeComponentBackgroundTransparent(
   if (block.type !== "hyperframes:component") return;
   await serializeStudioFileMutation(writeProjectFile, compositionFile, async () => {
     const content = await readProjectFile(compositionFile);
-    const transparentContent = content.replace(
-      /background:\s*(?:#(?:0a0a0a|000000|000|0a0805)|rgba?\([^)]*\))\s*;/g,
-      "background: transparent;",
-    );
+    const transparentContent = mapStartTagsAndStyles(content, {
+      tag: (tag) => tag,
+      style: clearComponentBackdrop,
+    });
     if (transparentContent !== content) await writeProjectFile(compositionFile, transparentContent);
   });
 }

@@ -1,4 +1,5 @@
 import type { Browser, Page } from "puppeteer-core";
+import type { CaptureGpuDecision } from "../capture/captureCompositionFrame.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { withRemainingBudget } from "../capture/captureTimeout.js";
 import { BrowserCleanupError, closeManagedBrowser } from "../browser/launch.js";
@@ -80,6 +81,7 @@ export class CheckDeadline {
   private readonly abort = new AbortController();
   private readonly operations = new Set<Promise<unknown>>();
   readonly signal = this.abort.signal;
+  readonly gpuDecision: CaptureGpuDecision = {};
   private readonly browsers = new Set<Browser>();
   private readonly scripts: string[] = [];
   private expired: Error | undefined;

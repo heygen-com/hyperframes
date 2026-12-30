@@ -42,16 +42,22 @@ function isJsonScalar(text: string): boolean {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+export function jsonFlagFile(value: string): string | undefined {
+  const text = value.trim();
+  if (text === "-" || text.startsWith("{") || text.startsWith("[") || isJsonScalar(text)) return;
+  return value;
+}
+
 export function readJsonFlagText(value: string, partialIo: Partial<JsonFlagIO> = {}): string {
   const io: JsonFlagIO = {
     readFile: partialIo.readFile ?? defaultIO.readFile,
     readStdin: partialIo.readStdin ?? defaultIO.readStdin,
   };
-  const trimmed = value.trim();
-  if (trimmed.startsWith("{") || trimmed.startsWith("[") || isJsonScalar(trimmed)) return value;
-  const source = trimmed === "-" ? "stdin" : value;
+  const path = jsonFlagFile(value);
+  if (path === undefined && value.trim() !== "-") return value;
+  const source = path ?? "stdin";
   try {
-    if (trimmed !== "-") return io.readFile(value);
+    if (path !== undefined) return io.readFile(path);
     const piped = io.readStdin();
     if (!piped.trim()) throw new Error("nothing was piped in");
     return piped;

@@ -48,7 +48,17 @@ describe("diff command terminal output", () => {
       ssim: { mean: 1, p05: 1, cell_p05: 1, frames: 2 },
       window: [0, 1],
       missing_content: { pass: true, share: 0, spans: [], texture: { share: 0, spans: [] } },
-      worst: [],
+      worst: [
+        {
+          t: 0,
+          ssim: 0.8,
+          cell: {
+            roi: [1, 2, 3, 4],
+            ssim: 0.7,
+            picture: `/out/${odd}/worst-cells/worst-01-cell.png`,
+          },
+        },
+      ],
       duration: { reference: 1, yours: 1, pass: null, note: `note ${odd}` },
       frames: `frames ${odd}`,
       segments: [{ id: `seg ${odd}`, pass: null, window: [0, 1], pixels: "kept", note: odd }],
@@ -75,6 +85,7 @@ describe("diff command terminal output", () => {
       `box ${shown} 0,0,1,1`,
       `layer #layer-${shown}:`,
       `careful ${shown}\nsecond line`,
+      `/out/${shown}/worst-cells/worst-01-cell.png`,
       `sheet /out/${shown}/sheet.png`,
       `side by side /out/${shown}/sbs.mp4`,
     ]) {

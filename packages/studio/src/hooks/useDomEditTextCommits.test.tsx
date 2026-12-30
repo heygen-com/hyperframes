@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DomEditSelection, DomEditTextField } from "../components/editor/domEditing";
+import { collectDomEditTextFields } from "../components/editor/domEditingLayers";
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { useDomEditTextCommits, type UseDomEditTextCommitsParams } from "./useDomEditTextCommits";
 
@@ -126,6 +128,31 @@ afterEach(() => {
 });
 
 describe("useDomEditTextCommits", () => {
+  it.each([0, 1])("removes only text layer %i when two share a key", async (index) => {
+    const html =
+      '<h2 id="card"><span data-hf-text-key="title">North</span><span data-hf-text-key="title">South</span></h2>';
+    const { iframe, element } = previewElement(html, "card");
+    const textFields = collectDomEditTextFields(element);
+    let saved = html;
+    const hook = renderTextCommitHook(
+      commitParams({
+        previewIframeRef: { current: iframe },
+        domEditSelection: { ...selectionFor(element), textFields },
+        persistDomEditOperations: async (_, operations) => {
+          saved = patchElementInHtml(saved, { id: "card" }, operations).html;
+          return undefined;
+        },
+      }),
+    );
+
+    await act(() => hook.handleDomRemoveTextField(textFields[index]!.key));
+
+    const reopened = new DOMParser().parseFromString(saved, "text/html");
+    const remaining = index === 0 ? "South" : "North";
+    expect(reopened.getElementById("card")?.textContent).toBe(remaining);
+    expect(element.textContent).toBe(remaining);
+  });
+
   function richTextProbe(
     html = '<h1 id="t">Old</h1>',
     overrides: (doc: Document) => Partial<UseDomEditTextCommitsParams> = () => ({}),

@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { processCompositionAudio } from "./audioMixer.js";
-import { extractMediaMetadata, resolvePlayableVideoDuration } from "../utils/ffprobe.js";
+import {
+  extractMediaMetadata,
+  resolvePlayableVideoDuration,
+  runFfprobe,
+} from "../utils/ffprobe.js";
 import {
   extractVideoFramesRange,
   getFrameAtTime,
@@ -299,16 +303,16 @@ function delayFragments(path: string, ticks: number): void {
   writeFileSync(path, data);
 }
 
-/** When the first loud sample of a file plays, in seconds. */
-function soundStartsAt(path: string): number {
+/** Time in seconds of the first loud sample at or after the requested position. */
+function soundStartsAt(path: string, from = 0): number {
   const decoded = spawnSync(FFMPEG, [
     ...["-v", "error", "-i", path, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "-"],
   ]);
   if (decoded.status !== 0) throw new Error(decoded.stderr.toString());
-  for (let at = 0; at + 1 < decoded.stdout.length; at += 2) {
+  for (let at = Math.round(from * SAMPLE_RATE) * 2; at + 1 < decoded.stdout.length; at += 2) {
     if (Math.abs(decoded.stdout.readInt16LE(at)) > 4_000) return at / 2 / SAMPLE_RATE;
   }
-  throw new Error("the file is silent");
+  throw new Error(`no sound at or after ${from} s`);
 }
 
 describe.skipIf(!HAS_FFMPEG)("Opus sound in a WebM", () => {
@@ -344,6 +348,82 @@ describe.skipIf(!HAS_FFMPEG)("Opus sound in a WebM", () => {
       expect(Math.abs(soundStartsAt(outputPath) - (TONE_STARTS_AT - mediaStart))).toBeLessThan(
         0.004,
       );
+    },
+    30_000,
+  );
+});
+
+describe.skipIf(!HAS_FFMPEG)("audio cuts at a later video keyframe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-click-"));
+  const click = 3.5;
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }), 30_000);
+
+  it.each([
+    {
+      src: "click.webm",
+      codecs: ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"],
+    },
+    { src: "click.mkv", codecs: ["-c:v", "libx264", "-c:a", "libopus"] },
+    { src: "click.mp4", codecs: ["-c:v", "libx264", "-c:a", "aac"] },
+  ])(
+    "keeps the click in time when trimming $src",
+    async ({ src, codecs }) => {
+      const path = join(dir, src);
+      ffmpeg([
+        ...["-f", "lavfi", "-i", "color=size=64x36:rate=25:duration=4"],
+        ...["-f", "lavfi", "-i"],
+        // A tone crosses the cut. A separate click checks timing even if silence replaced that tone.
+        `aevalsrc='if(between(t,2.95,3.1)+between(t,${click},${click + 0.01}),0.5*cos(2*PI*1000*t),0)':s=${SAMPLE_RATE}:d=4`,
+        ...codecs,
+        "-g",
+        "75",
+        "-force_key_frames",
+        "3",
+        path,
+      ]);
+      const times = await runFfprobe(path, [
+        "-select_streams",
+        "v:0",
+        "-skip_frame",
+        "nokey",
+        "-show_entries",
+        "frame=pts_time",
+        "-of",
+        "csv=p=0",
+      ]);
+      const keyframe = times
+        .split("\n")
+        .map(Number.parseFloat)
+        .find((t) => Math.abs(t - 3) < 0.02);
+      if (keyframe === undefined) throw new Error(`Missing 3 s keyframe in ${src}: ${times}`);
+      expect(Math.abs(soundStartsAt(path, 3.2) - click)).toBeLessThan(0.001);
+
+      for (const mediaStart of new Set([3, keyframe, keyframe + 0.01, keyframe + 0.03])) {
+        const type = mediaStart === keyframe + 0.01 ? "audio" : "video";
+        const work = mkdtempSync(join(dir, "cut-"));
+        const wav = `${work}.wav`;
+        const out = `${work}.m4a`;
+        const result = await processCompositionAudio(
+          [{ id: "clip", src, start: 0, end: 0.75, layer: 0, volume: 1, type, mediaStart }],
+          dir,
+          work,
+          out,
+          0.75,
+          undefined,
+          { keepEncoderInputAt: wav },
+        );
+        expect(result.success, JSON.stringify(result)).toBe(true);
+        for (const file of [wav, out]) {
+          expect(soundStartsAt(file)).toBeLessThan(0.001);
+          const errorSamples = Math.round(
+            (soundStartsAt(file, 0.2) - (click - mediaStart)) * SAMPLE_RATE,
+          );
+          expect
+            .soft(Math.abs(errorSamples), `${src} at ${mediaStart} s in ${file.slice(-3)}`)
+            .toBeLessThanOrEqual(SAMPLE_RATE / 1000);
+        }
+      }
     },
     30_000,
   );

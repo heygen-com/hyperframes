@@ -282,6 +282,15 @@ export async function writeReviewSheets(
   frames: ReviewFrame[],
   written: (frame: ReviewFrame) => string | null,
 ): Promise<ReviewSheets> {
+  const { writeSheetSet } = await import("../capture/sheetSet.js");
+  return writeSheetSet(dir, (stage) => renderReviewSheets(stage, frames, written));
+}
+
+async function renderReviewSheets(
+  dir: string,
+  frames: ReviewFrame[],
+  written: (frame: ReviewFrame) => string | null,
+): Promise<ReviewSheets> {
   const { createContactSheet } = await import("../capture/contactSheet.js");
   const { join } = await import("node:path");
   const captured = frames.flatMap((frame) => {

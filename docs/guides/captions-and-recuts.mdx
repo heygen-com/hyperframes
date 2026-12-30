@@ -65,6 +65,10 @@ captions to the tighter cut.
 To reorder the story or pick the best moments from a long recording, describe the video you want as a
 [custom video](/guides/general-video).
 
+Still choosing a tool? We judged
+[12 AI video editors on the same brief](https://hyperframes.studio/blog/best-ai-video-editors): a 3-minute
+talking-head clip cut into a captioned 30-second vertical.
+
 Tell the agent any names or terms the transcript may miss, and where the speaker's face and any on-screen text are,
 so graphics stay clear of them.
 
@@ -157,8 +161,12 @@ Then [change it](/studio-app/edit-with-the-agent): ask the agent for corrected w
 in the editor.
 
 To import corrected words from a transcript file, run `hyperframes transcribe transcript.json --dir ./my-video`.
-It replaces the full transcript in the existing captions and keeps the caption code around it.
+It replaces the words in the active caption list. A copy of the list in an HTML or JavaScript comment stays unchanged.
 When you insert a word, you can leave its `id` blank. The importer gives it an unused ID so edits tied to existing words still point to them.
+
+When cutting by word with the media-use `transcript-cut.mjs` script, use zero-based indices.
+For example, `--remove-words "0,2-4"` removes the first word and the third through fifth words.
+A negative index or an incomplete range such as `0-` stops the cut with an error.
 
 ## Related topics
 

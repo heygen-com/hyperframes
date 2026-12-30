@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readAuthoredCompositionId } from "./compositionGraph.js";
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "./htmlAttributeSpans.js";
 import {
   closeSync,
@@ -79,15 +81,18 @@ export function isUnresolvedAssetPath(rawSrc: string): boolean {
  * Paths are physical file names relative to the project root at every nesting level.
  */
 export function collectSubCompositionSrcs(html: string): string[] {
-  const srcs: string[] = [];
-  const seen = new Set<string>();
+  return [...new Set(collectSubCompositionMounts(html).map((mount) => mount.srcPath))];
+}
+
+export function collectSubCompositionMounts(html: string) {
+  const mounts: { srcPath: string; hostId: string | null }[] = [];
 
   for (const tag of scanHtmlOpeningTags(html)) {
     if (!tag.closed) continue;
     const attribute = tag.attributes.find((attr) => attr.name === "data-composition-src");
     if (attribute?.kind !== "value") continue;
     const src = decodeAuthoredAttribute(attribute.value).trim();
-    if (!src || seen.has(src)) continue;
+    if (!src) continue;
     // __UPPER__ placeholder or late-bound templating token — not a real reference.
     if (isUnresolvedAssetPlaceholder(src)) continue;
     // A remote or inline mount names no file on disk. Every caller resolves
@@ -96,10 +101,13 @@ export function collectSubCompositionSrcs(html: string): string[] {
     // missing local file: a false "does not exist" for lint, and a wasted
     // visit against the telemetry walk's file budget.
     if (isRemoteOrInlineUrl(src)) continue;
-    seen.add(src);
-    srcs.push(src);
+    const hostId = readAuthoredCompositionId((name) => {
+      const id = tag.attributes.find((attr) => attr.name === name);
+      return id?.kind === "value" ? decodeAuthoredAttribute(id.value) : null;
+    });
+    mounts.push({ srcPath: src, hostId });
   }
-  return srcs;
+  return mounts;
 }
 
 export function cleanAssetUrl(url: string): string {
@@ -402,7 +410,23 @@ export function decodeTextHonoringBom(bytes: Buffer): string {
   return bytes.toString("utf-8").replace(/^\uFEFF/, "");
 }
 
-export const readTextFile = (path: string): string => decodeTextHonoringBom(readFileSync(path));
+// The producer installs an observer for one render. Concurrent jobs must not share reads.
+export const assetReads = new AsyncLocalStorage<{
+  observe(input: string | number): void;
+  ids: Set<string | null>;
+}>();
+
+export function readTextFile(path: string): string {
+  const observer = assetReads.getStore();
+  if (!observer) return decodeTextHonoringBom(readFileSync(path));
+  const fd = openSync(path, "r");
+  try {
+    observer.observe(fd);
+    return decodeTextHonoringBom(readFileSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** Reads through one descriptor, so the file-type check and the read see the same file. */
 export function readProjectFile(path: string): ProjectFileRead {
@@ -418,6 +442,7 @@ export function readProjectFile(path: string): ProjectFileRead {
   }
   try {
     if (!fstatSync(fd).isFile()) return { kind: "folder" };
+    assetReads.getStore()?.observe(fd);
     return { kind: "file", text: decodeTextHonoringBom(readFileSync(fd)) };
   } finally {
     closeSync(fd);

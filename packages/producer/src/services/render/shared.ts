@@ -559,7 +559,14 @@ export function describeWorkerPhases(job: object): string | undefined {
   return `Last phase per worker: ${named.join(", ")}.`;
 }
 
-/** Browser warm-up before the first frame, from the parallel workers' phase events. */
+function noteWorkerPhase(job: object, phase: ParallelWorkerPhaseDiagnostic) {
+  const phases = workerPhasesByJob.get(job) ?? new Map<number, ParallelWorkerPhaseDiagnostic>();
+  workerPhasesByJob.set(job, phases);
+  phases.set(phase.workerId, phase);
+  return phases;
+}
+
+/** Keeps each worker's phase for a stall's message; reports browser warm-up until the first frame. */
 export function reportWorkerStartup(
   job: RenderJob,
   progress: ParallelProgress,
@@ -567,9 +574,8 @@ export function reportWorkerStartup(
 ): void {
   const phase = progress.latestWorkerPhase;
   if (!phase) return;
-  const phases = workerPhasesByJob.get(job) ?? new Map<number, ParallelWorkerPhaseDiagnostic>();
-  workerPhasesByJob.set(job, phases);
-  phases.set(phase.workerId, phase);
+  const phases = noteWorkerPhase(job, phase);
+  if (progress.capturedFrames > 0) return;
   // ponytail: ids past a smaller retry's worker count are stale, so they are not counted
   const ready = [...phases].filter(
     ([id, { phase: p }]) =>

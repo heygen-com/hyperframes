@@ -610,6 +610,12 @@ describe("correctness — addLabelToScript / removeLabelFromScript", () => {
     expect(out).toContain('tl.to("#b"');
   });
 
+  it("removes the only statement of an if without taking the statement after it", () => {
+    const script = (label: string) =>
+      `var tl = gsap.timeline({ paused: true });\nif (window.intro) ${label}\nvar end = 3;`;
+    expect(removeLabelFromScript(script(`tl.addLabel("hold", 1);`), "hold")).toBe(script(";"));
+  });
+
   it("is idempotent: removing an absent label is a no-op", () => {
     expect(removeLabelFromScript(SYN_SINGLE, "nope")).toBe(SYN_SINGLE);
   });

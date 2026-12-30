@@ -185,6 +185,7 @@ export interface CreateHyperframesRenderRequest {
   callback_id?: string | null;
   callback_url?: string | null;
   reverse_session_id?: string | null;
+  files?: Array<HyperframesRenderFile>;
 }
 
 export interface CreateHyperframesRenderResponse {
@@ -499,6 +500,11 @@ export interface HyperframesRenderDetail {
   failure_detail?: string | null;
 }
 
+export interface HyperframesRenderFile {
+  path: string;
+  asset: AssetId;
+}
+
 export type HyperframesRenderStatus = "queued" | "rendering" | "completed" | "failed";
 
 export type HyperframesResolution = "1080p" | "4k";
@@ -629,7 +635,12 @@ export interface ModelVideoResponse {
   height?: number | null;
   seed?: number | null;
   timings?: ModelVideoTimings | null;
-  failure_code?: "generation_failed" | "generation_cancelled" | "usage_limit_reached" | null;
+  failure_code?:
+    | "generation_failed"
+    | "generation_cancelled"
+    | "insufficient_credit"
+    | "usage_limit_reached"
+    | null;
   failure_message?: string | null;
 }
 

@@ -93,7 +93,9 @@ function printHuman(r: DiffResult) {
       `   missing texture (reported, not failed) in ${Math.round(r.missing_content.texture.share * 100)}% of frames: ${r.missing_content.texture.spans.map(([a, b]) => `${a}–${b} s`).join(", ")}`,
     );
   for (const m of r.worst)
-    console.log(`   worst ${m.t}s  ssim ${m.ssim}  cell ${m.cell.roi.join(",")} at ${m.cell.ssim}`);
+    console.log(
+      `   worst ${m.t}s  ssim ${m.ssim}  cell ${m.cell.roi.join(",")} at ${m.cell.ssim}  ${terminalText(m.cell.picture)}`,
+    );
   if (r.whole_frame_reuse?.spans.length)
     console.log(
       `   whole frame of the original in ${Math.round(r.whole_frame_reuse.share * 100)}% of frames${r.whole_frame_reuse.pass ? "" : `, with its drawn things at ${r.whole_frame_reuse.drawn.map(([a, b]) => `${a}–${b} s`).join(", ")} (a copy)`}`,
@@ -263,6 +265,7 @@ export default defineCommand({
         yours,
         at: args.at === undefined ? undefined : parseNumbers(args.at, "--at"),
         range: args.range === undefined ? undefined : parseRange(args.range),
+        segmentsFile,
         segments: segmentsFile === undefined ? undefined : readSegments(segmentsFile),
         ledger:
           args.ledger === undefined
