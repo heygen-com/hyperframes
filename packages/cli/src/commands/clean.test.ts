@@ -178,6 +178,29 @@ describe("cleanLeftovers", () => {
     },
   );
 
+  it("cleans only abandoned Windows work and frames after the cache moves", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const old = join(scratch, ".cache", "hyperframes", "work");
+      const custom = join(scratch, "custom");
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", custom);
+      const cache = join(old, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
+      const abandoned = plant(old, "hf-render-Ab1234", undefined, true);
+      const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
+      const moved = plant(join(custom, "work"), "hf-render-Cd5678", undefined, true);
+      const live = plant(old, "hf-render-Ef1234", liveRender.pid);
+      const unrelated = plant(old, "keep", undefined, true);
+      const linked = join(old, "hf-render-Gh5678");
+      symlinkSync(unrelated, linked, "junction");
+
+      await run({ global: true });
+      expect([abandoned, partial, moved].filter((dir) => existsSync(dir))).toEqual([]);
+      expect([live, unrelated, linked].every((dir) => existsSync(dir))).toBe(true);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("clears the default Windows frame cache with an override, never through a link", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {

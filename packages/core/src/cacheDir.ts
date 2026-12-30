@@ -171,11 +171,13 @@ export function renderCleanupRoots(temp: string = tmpdir()): string[] {
   const roots = new Set([temp]);
   const legacy = legacyWindowsRenderRoot(local);
   if (legacy) roots.add(legacy);
-  try {
-    const work = profileWorkDir(hyperframesCacheDir(), local);
-    if (work && lstatIfPresent(work)?.isDirectory()) roots.add(work);
-  } catch {
-    return [...roots];
+  for (const cache of new Set([hyperframesCacheDir(), userCacheRoot()])) {
+    try {
+      const work = profileWorkDir(cache, local);
+      if (work && lstatIfPresent(work)?.isDirectory()) roots.add(work);
+    } catch {
+      continue;
+    }
   }
   return [...roots];
 }
