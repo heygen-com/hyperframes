@@ -1,4 +1,6 @@
 // fallow-ignore-file code-duplication
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
+import { checkRenderOutput, checkRenderOutputs, projectInputs } from "@hyperframes/core/projects";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { CanvasResolution, OutputResolutionIssueKind } from "@hyperframes/core";
@@ -67,6 +69,35 @@ function renderLintShouldAbort(
   );
 }
 
+function checkVariableOutputs(
+  plan: RenderPlan,
+  variables: Record<string, unknown> | undefined,
+  preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined,
+) {
+  if (preparedBatch) {
+    const { rows, batchPath, manifestPath } = preparedBatch;
+    const sources = projectInputs(
+      plan.project.dir,
+      plan.entryFile,
+      rows.map((row) => row.variables),
+    );
+    sources.push(batchPath);
+    checkRenderOutput(manifestPath, "file", sources);
+    checkRenderOutputs(
+      rows.map((row) => row.outputPath),
+      plan.format,
+      sources,
+    );
+    return;
+  }
+  const jsonArg = plan.variablesArg ?? plan.variablesFileArg;
+  if (jsonArg === undefined) return;
+  const sources = projectInputs(plan.project.dir, plan.entryFile, [variables ?? {}]);
+  const file = jsonFlagFile(jsonArg);
+  if (file) sources.push(file);
+  checkRenderOutput(plan.outputPath, plan.format, sources);
+}
+
 /** Execute a validated plan. Output and process lifecycle stay outside parsing. */
 export async function executeRenderPlan(
   plan: RenderPlan,
@@ -75,7 +106,6 @@ export async function executeRenderPlan(
 ): Promise<void> {
   assertRenderActive(cancellation);
   applyRenderEnvironment(plan);
-  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
 
   let batchModule: typeof import("../batchRender.js") | undefined;
   let preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined;
@@ -98,6 +128,8 @@ export async function executeRenderPlan(
   const variables = plan.batchPath
     ? undefined
     : resolveVariablesArg(plan.variablesArg, plan.variablesFileArg);
+  checkVariableOutputs(plan, variables, preparedBatch);
+  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
   await runRenderLint(plan, lintProject, cancellation?.signal);
   assertRenderActive(cancellation);
   if (!plan.useDocker) await refuseLowDiskBeforeBrowserDownload(plan);

@@ -9,6 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { checkRenderOutput, recordExport } from "@hyperframes/core/projects";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { isWindowsHold } from "@hyperframes/core/rename-retry";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
@@ -16,11 +17,7 @@ import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import {
-  restoreDirectoryFiles,
-  checkDirectoryOutput,
-  type DirectoryFormat,
-} from "./directoryOutput.js";
+import { removePreviousExport, type DirectoryFormat } from "./directoryOutput.js";
 import { publishRefusedRename } from "./refusedRename.js";
 import {
   TRANSACTION_BACKUP,
@@ -345,9 +342,10 @@ export class ArtifactTransaction {
     private readonly fileSystem: ArtifactTransactionFileSystem = defaultFileSystem,
     durationProbe: ArtifactDurationProbe = defaultArtifactDurationProbe,
     private readonly logger: Pick<ProducerLogger, "debug"> = defaultLogger,
+    private readonly inputs: () => readonly string[] = () => [],
   ) {
     this.destinationPath = resolve(destinationPath);
-    if (kind !== "file") checkDirectoryOutput(this.destinationPath, kind);
+    checkRenderOutput(this.destinationPath, kind, this.inputs());
     this.transactionDirectory = createSiblingTransactionDirectory(this.destinationPath);
     this.stagingPath = join(
       this.transactionDirectory,
@@ -500,6 +498,8 @@ export class ArtifactTransaction {
       throw new Error(`Cannot commit an artifact transaction in state ${this.state}`);
     }
     await this.validate();
+    checkRenderOutput(this.destinationPath, this.kind, this.inputs());
+    if (this.kind !== "file") recordExport(this.stagingPath, this.kind);
     const hadDestination = this.fileSystem.existsSync(this.destinationPath);
 
     // Both files and new directories publish with one rename. In particular,
@@ -527,6 +527,7 @@ export class ArtifactTransaction {
   private replaceDirectory(format: DirectoryFormat): void {
     this.fileSystem.renameSync(this.destinationPath, this.backupPath);
     try {
+      checkRenderOutput(this.backupPath, format, []);
       this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
       this.state = "committed";
     } catch (error) {
@@ -538,11 +539,7 @@ export class ArtifactTransaction {
       if (!this.fileSystem.existsSync(this.backupPath)) this.cleanupTransactionDirectory();
       throw error;
     }
-    restoreDirectoryFiles(this.backupPath, this.destinationPath, format, (from, to) =>
-      this.fileSystem.renameSync(from, to),
-    );
-    // Promotion succeeded. Cleanup is best-effort: a stale private transaction
-    // directory is safer than reporting failure after publishing the artifact.
+    removePreviousExport(this.backupPath, format);
     this.cleanupTransactionDirectory();
   }
 

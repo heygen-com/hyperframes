@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ReferenceBackground } from "@hyperframes/producer";
@@ -270,6 +270,26 @@ describe("prepareBatchRender", () => {
 
     expect(error.message).toContain(batchPath);
     expect(error.hint).toContain("separate output directory");
+    expect(readFileSync(batchPath, "utf8")).toBe(original);
+  });
+
+  it("preserves a batch input linked to the manifest", () => {
+    const original = '[{"title":"one"}]';
+    const target = writeJson("manifest.json", original);
+    const batchPath = join(tmpDir, "rows.json");
+    symlinkSync(target, batchPath);
+    expectBatchError(
+      () =>
+        prepareBatchRender({
+          batchPath,
+          outputTemplate: join(tmpDir, "{index}.mp4"),
+          indexPath: writeIndex(),
+          strictVariables: false,
+          quiet: true,
+          json: false,
+        }),
+      "Batch manifest collision",
+    );
     expect(readFileSync(batchPath, "utf8")).toBe(original);
   });
 

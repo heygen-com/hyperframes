@@ -1,3 +1,4 @@
+import { outputConflict } from "@hyperframes/core/file-id";
 import { failCommand } from "../utils/commandResult.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { makeOutputFolder } from "../utils/outputFolder.js";
@@ -291,7 +292,7 @@ export function prepareBatchRender(options: PrepareBatchRenderOptions): Prepared
     commonOutputDirectory(rows.map((row) => row.outputPath)),
     "manifest.json",
   );
-  if (manifestPath === batchPath) {
+  if (outputConflict(manifestPath, [batchPath], "file")) {
     throw new BatchRenderInputError(
       "Batch manifest collision",
       `The generated manifest would overwrite the batch input: ${batchPath}.`,

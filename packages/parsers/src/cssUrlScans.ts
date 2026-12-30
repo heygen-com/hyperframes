@@ -180,8 +180,12 @@ function styleUrlArgument(
 }
 
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
-export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
-  const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
+export function* styleAssetUrlMatches(
+  source: string,
+  ignoreCase = false,
+): Generator<ScanMatch<UrlParts>> {
+  const pattern = /\\[\s\S]|\/\*|["']|\burl\(/g;
+  const token = ignoreCase ? new RegExp(pattern, "gi") : pattern;
   const f = urlFinders(source, /[^ \t\r\n\f]/g);
   for (let open = token.exec(source); open; open = token.exec(source)) {
     if (open[0][0] === "\\") continue;

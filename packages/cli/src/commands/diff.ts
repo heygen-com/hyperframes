@@ -265,6 +265,7 @@ export default defineCommand({
         yours,
         at: args.at === undefined ? undefined : parseNumbers(args.at, "--at"),
         range: args.range === undefined ? undefined : parseRange(args.range),
+        segmentsFile,
         segments: segmentsFile === undefined ? undefined : readSegments(segmentsFile),
         ledger:
           args.ledger === undefined

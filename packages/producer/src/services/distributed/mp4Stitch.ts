@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { removeWorkDir } from "./removeWorkDir.js";
 
@@ -521,6 +522,7 @@ export async function writeStitchedMp4(
       await copyPayload(path, layouts[i]!, i, out, signal);
     out.end();
     await finished(out);
+    checkRenderOutput(outputPath, "file", sourcePaths);
     await publishUnlessCancelled(join(workDir, "out.mp4"), outputPath, {
       ...(signal && { signal }),
     });
