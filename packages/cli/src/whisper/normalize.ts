@@ -78,8 +78,9 @@ function clusterTiming(start: number, count: number, next?: Word) {
   const gap = (next.start - start) / count;
   if (gap >= MIN_WORD_SECONDS) return { start, step: gap };
 
-  // A fully overlapping neighbor can only share its own interval.
-  const from = next.end <= start ? next.start : start;
+  // Too little of the next word is left after the previous one, so share all of it.
+  const tooShort = next.end - start < (count + 1) * MIN_WORD_SECONDS;
+  const from = tooShort ? Math.min(start, next.start) : start;
   const step = (next.end - from) / (count + 1);
   next.start = round3(from + count * step);
   return { start: from, step };

@@ -1230,6 +1230,19 @@ describe("whisper-cpp zero-duration interpolation", () => {
       ],
     },
     {
+      name: "a next word ending just after the previous word",
+      tokens: [
+        [" a", 0, 2000],
+        [" b", 1100, 1100],
+        [" c", 1000, 2001],
+      ],
+      expected: [
+        [0, 2],
+        [1, 1.501],
+        [1.501, 2.001],
+      ],
+    },
+    {
       name: "a gap shorter than a frame",
       tokens: [
         [" hello", 0, 500],
