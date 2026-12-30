@@ -32,15 +32,19 @@ function ffmpeg(args: string[]): void {
   if (result.status !== 0) throw new Error(result.stderr);
 }
 
-/** Per output second, the source second heard (the tone is 200 + 100 * source second Hz), or null for silence. */
-function sourceSecondsHeard(path: string, seconds: number): Array<number | null> {
+function decodeMono(path: string, options: { maxBuffer?: number } = {}): Buffer {
   const decoded = spawnSync(
     FFMPEG,
     ["-v", "error", "-i", path, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "-"],
-    { maxBuffer: 1 << 28 },
+    options,
   );
   if (decoded.status !== 0) throw new Error(decoded.stderr.toString());
-  const pcm = decoded.stdout;
+  return decoded.stdout;
+}
+
+/** Per output second, the source second heard (the tone is 200 + 100 * source second Hz), or null for silence. */
+function sourceSecondsHeard(path: string, seconds: number): Array<number | null> {
+  const pcm = decodeMono(path, { maxBuffer: 1 << 28 });
   const heard: Array<number | null> = [];
   const edge = 2_000;
   for (let second = 0; second < seconds; second += 1) {
@@ -304,13 +308,9 @@ function delayFragments(path: string, ticks: number): void {
 }
 
 /** Time in seconds of the first loud sample at or after the requested position. */
-function soundStartsAt(path: string, from = 0): number {
-  const decoded = spawnSync(FFMPEG, [
-    ...["-v", "error", "-i", path, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "-"],
-  ]);
-  if (decoded.status !== 0) throw new Error(decoded.stderr.toString());
-  for (let at = Math.round(from * SAMPLE_RATE) * 2; at + 1 < decoded.stdout.length; at += 2) {
-    if (Math.abs(decoded.stdout.readInt16LE(at)) > 4_000) return at / 2 / SAMPLE_RATE;
+function soundStartsAt(pcm: Buffer, from = 0): number {
+  for (let at = Math.round(from * SAMPLE_RATE) * 2; at + 1 < pcm.length; at += 2) {
+    if (Math.abs(pcm.readInt16LE(at)) > 4_000) return at / 2 / SAMPLE_RATE;
   }
   throw new Error(`no sound at or after ${from} s`);
 }
@@ -345,9 +345,9 @@ describe.skipIf(!HAS_FFMPEG)("Opus sound in a WebM", () => {
         1,
       );
       expect(result.success, JSON.stringify(result)).toBe(true);
-      expect(Math.abs(soundStartsAt(outputPath) - (TONE_STARTS_AT - mediaStart))).toBeLessThan(
-        0.004,
-      );
+      expect(
+        Math.abs(soundStartsAt(decodeMono(outputPath)) - (TONE_STARTS_AT - mediaStart)),
+      ).toBeLessThan(0.004);
     },
     30_000,
   );
@@ -397,7 +397,7 @@ describe.skipIf(!HAS_FFMPEG)("audio cuts at a later video keyframe", () => {
         .map(Number.parseFloat)
         .find((t) => Math.abs(t - 3) < 0.02);
       if (keyframe === undefined) throw new Error(`Missing 3 s keyframe in ${src}: ${times}`);
-      expect(Math.abs(soundStartsAt(path, 3.2) - click)).toBeLessThan(0.001);
+      expect(Math.abs(soundStartsAt(decodeMono(path), 3.2) - click)).toBeLessThan(0.001);
 
       for (const mediaStart of new Set([3, keyframe, keyframe + 0.01, keyframe + 0.03])) {
         const type = mediaStart === keyframe + 0.01 ? "audio" : "video";
@@ -415,9 +415,10 @@ describe.skipIf(!HAS_FFMPEG)("audio cuts at a later video keyframe", () => {
         );
         expect(result.success, JSON.stringify(result)).toBe(true);
         for (const file of [wav, out]) {
-          expect(soundStartsAt(file)).toBeLessThan(0.001);
+          const pcm = decodeMono(file);
+          expect(soundStartsAt(pcm)).toBeLessThan(0.001);
           const errorSamples = Math.round(
-            (soundStartsAt(file, 0.2) - (click - mediaStart)) * SAMPLE_RATE,
+            (soundStartsAt(pcm, 0.2) - (click - mediaStart)) * SAMPLE_RATE,
           );
           expect
             .soft(Math.abs(errorSamples), `${src} at ${mediaStart} s in ${file.slice(-3)}`)
