@@ -21,7 +21,8 @@ it.each([
     { setTimeout, clearTimeout },
   );
   const frames: number[] = [];
-  const tl = gsap.timeline({ paused: true }).to({}, { duration: 12 });
+  const film = gsap.timeline({ paused: true });
+  const tl = gsap.timeline().to({}, { duration: 12 });
   const renderAt = (time: number) => frames.push(time);
   const host: { dataset: { start?: string } } = { dataset: {} };
   const root = { closest: () => host };
@@ -31,6 +32,7 @@ it.each([
     ["intro", 7],
     ["intro + 0.5", 7.5],
     ["intro - 0.5", 6.5],
+    ["carousel + 0.5", 200 / 30 + 0.5],
     // An inner root inherits its host's start. A nested clip adds its own offset.
     [undefined, 7],
     ["0.5", 7.5],
@@ -52,12 +54,19 @@ it.each([
       DUR: 12,
       clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
     });
-    for (const [start, offset] of [["0", 0], ["7", 7], ...references] as const) {
+    for (const [start, offset] of [
+      ["0", 0],
+      ["7", 7],
+      [String(1 / 3), 1 / 3],
+      ...references,
+    ] as const) {
       host.dataset.start = start;
+      // GSAP rounds the child's start when it places the clip on the film timeline.
+      film.add(tl, offset);
       for (const time of [0, 1, 4, 1, 31 / 30, 62 / 30, 77 / 30]) {
-        tl.totalTime(time, true);
+        film.totalTime(offset + time, true);
         window.dispatchEvent(new CustomEvent("hf-seek", { detail: { time: offset + time } }));
-        expect(tl.time()).toBe(Math.round(time * 1e7) / 1e7);
+        expect(tl.time()).toBeCloseTo(time, 6);
         const expected = block === "glass-shard-title" ? tl.time() : offset + time - offset;
         expect(frames.pop()).toBe(expected);
         expect(frames).toHaveLength(0);
@@ -67,6 +76,7 @@ it.each([
     window.dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 8 } }));
     expect(frames).toEqual([2]);
   } finally {
+    film.kill();
     tl.kill();
     gsap.ticker.sleep();
   }
