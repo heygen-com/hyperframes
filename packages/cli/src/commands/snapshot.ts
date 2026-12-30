@@ -1483,7 +1483,14 @@ async function captureSnapshotsFrom(
       if (stillAt) {
         log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
       } else if (duration <= 0 && !opts.at?.length) {
-        return { paths: [], times: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
+        return {
+          paths: [],
+          times: [],
+          cleared: [],
+          warnings,
+          unreadVideoFrames,
+          pairSheetsSkipped: false,
+        };
       }
 
       const readTiming = () =>
