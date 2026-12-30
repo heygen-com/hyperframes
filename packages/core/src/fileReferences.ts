@@ -15,7 +15,7 @@ import {
   resolveSubCompositionContent,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { planCompositionAssembly } from "./compiler/compositionAssembly.js";
-import { boundMediaSrc } from "./runtime/applyVariableBindings.js";
+import { mediaVariableId, mediaVariableUrl } from "./runtime/applyVariableBindings.js";
 import { parseHostVariableValues, readDeclaredDefaults } from "./runtime/getVariables.js";
 import { HF_COLOR_GRADING_ATTR } from "./colorGrading.js";
 
@@ -23,7 +23,7 @@ const REFERENCE_ATTRS = ["src", "href", "poster", "xlink:href"];
 const MAX_SCANNED_BYTES = 2 * 1024 * 1024;
 
 export interface ReferenceScope {
-  rows: readonly Record<string, unknown>[];
+  page: PageMedia;
   instance?: { id: string | null; values: Record<string, unknown> };
 }
 
@@ -63,9 +63,9 @@ function colorGradingLut(value: string | null): string | undefined {
   }
 }
 
-function hostScope(host: Element, { rows }: ReferenceScope): Required<ReferenceScope> {
+function hostScope(host: Element, { page }: ReferenceScope): Required<ReferenceScope> {
   const id = readAuthoredCompositionId((name) => host.getAttribute(name));
-  return { rows, instance: { id, values: parseHostVariableValues(host) } };
+  return { page, instance: { id, values: parseHostVariableValues(host) } };
 }
 
 function elementReferences(el: Element, scope?: ReferenceScope): Reference[] {
@@ -92,21 +92,15 @@ function elementReferences(el: Element, scope?: ReferenceScope): Reference[] {
 }
 
 function documentScope(html: string, document: Document, scope: ReferenceScope): ReferenceScope {
-  const { rows, instance } = scope;
-  if (!instance) {
-    const defaults = {};
-    for (const el of document.querySelectorAll("[data-composition-variables]"))
-      Object.assign(defaults, readDeclaredDefaults(el));
-    return { rows: rows.map((row) => ({ ...defaults, ...row })) };
-  }
-
+  const { page, instance } = scope;
+  if (!instance) return scope;
   const { contentHtml, hasTemplate } = resolveSubCompositionContent(html, document, instance.id);
   const contentNode = hasTemplate ? parseHTML(contentHtml).document : document;
-  return instanceScope({ rows, instance }, contentNode, hasTemplate, document.documentElement);
+  return instanceScope({ page, instance }, contentNode, hasTemplate, document.documentElement);
 }
 
 function instanceScope(
-  { rows, instance }: Required<ReferenceScope>,
+  { page, instance }: Required<ReferenceScope>,
   contentNode: Document,
   hasTemplate: boolean,
   documentElement?: Element,
@@ -122,26 +116,74 @@ function instanceScope(
   for (const carrier of variableDefaultCarriers)
     Object.assign(values, readDeclaredDefaults(carrier));
   return {
-    rows,
+    page,
     instance: { id: authoredCompositionId, values: { ...values, ...instance.values } },
   };
 }
 
-function bindingRows(el: Element, { rows, instance }: ReferenceScope) {
-  if (!instance || !Object.keys(instance.values).length) return rows;
-  // A differently named inner root survives inlining and looks up its own id.
+function instanceValues(el: Element, { instance }: ReferenceScope) {
+  if (!instance || !Object.keys(instance.values).length) return undefined;
   const id = el.closest("[data-composition-id]")?.getAttribute("data-composition-id")?.trim();
-  return id && id !== instance.id ? rows : [instance.values];
+  return id && id !== instance.id ? undefined : instance.values;
+}
+
+function mediaReference(raw: string): Reference {
+  return { raw, composition: false, follow: false, boundMedia: true };
+}
+
+// A surviving root can supply a page default to a video in another file. Walk order
+// differs from DOM order, so protect every candidate for a bound page variable.
+export class PageMedia {
+  private readonly ids = new Set<string>();
+  private readonly defaults = new Map<string, Set<string>>();
+
+  declare(el: Element) {
+    for (const [id, value] of Object.entries(readDeclaredDefaults(el))) {
+      const raw = mediaVariableUrl(id, value, false);
+      if (!raw) continue;
+      const paths = this.defaults.get(id) ?? new Set<string>();
+      paths.add(raw);
+      this.defaults.set(id, paths);
+    }
+  }
+
+  bind(id: string) {
+    this.ids.add(id);
+  }
+
+  *references(rows: readonly Record<string, unknown>[]) {
+    for (const id of this.ids) {
+      const usesDefault = rows.some((row) => !Object.hasOwn(row, id));
+      const paths = new Set(usesDefault ? this.defaults.get(id) : undefined);
+      for (const row of rows) {
+        const raw = mediaVariableUrl(id, row[id], false);
+        if (raw) paths.add(raw);
+      }
+      for (const path of paths) yield mediaReference(path);
+    }
+  }
+}
+
+function localMediaValue(el: Element, id: string, local: Record<string, unknown> | undefined) {
+  const host = el.closest("[data-variable-values]");
+  if (host) {
+    const values = parseHostVariableValues(host);
+    if (Object.hasOwn(values, id)) return values[id];
+  }
+  return local?.[id];
 }
 
 function addBoundReferences(document: Document, scope: ReferenceScope, refs: Reference[]) {
+  for (const el of document.querySelectorAll("[data-composition-variables]")) {
+    if (!instanceValues(el, scope)) scope.page.declare(el);
+  }
   for (const el of document.querySelectorAll("[data-var-src]")) {
-    const host = el.closest("[data-variable-values]");
-    const values = host ? parseHostVariableValues(host) : {};
-    for (const row of bindingRows(el, scope)) {
-      const raw = boundMediaSrc(el, { ...row, ...values }, false);
-      if (raw) refs.push({ raw, composition: false, follow: false, boundMedia: true });
-    }
+    const id = mediaVariableId(el, false);
+    if (!id) continue;
+    const local = instanceValues(el, scope);
+    if (!local) scope.page.bind(id);
+    const raw = mediaVariableUrl(id, localMediaValue(el, id, local), false);
+    if (raw) refs.push(mediaReference(raw));
   }
 }
 

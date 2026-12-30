@@ -22,6 +22,7 @@ import { fileId, outputConflict, unchangedFile } from "./fileId.js";
 import {
   type Reference,
   type ReferenceScope,
+  PageMedia,
   cssReferences,
   htmlReferences,
   isFile,
@@ -67,22 +68,26 @@ export function projectInputs(
 ): string[] {
   const root = realpathSync(project);
   const paths = new Set<string>();
+  const entryScope: ReferenceScope = { page: new PageMedia() };
   const pending = [resolve(project, "index.html"), resolve(project, entry)].map((file) => ({
     file,
-    scope: { rows: variables },
+    scope: entryScope,
   }));
   const seen = new Set<string>();
   for (const { file, scope } of pending) {
     paths.add(file);
     if (!isFile(file)) continue;
     const actual = realpathSync(file);
-    const key = JSON.stringify([actual, scope]);
+    const key = JSON.stringify([actual, scope.instance]);
     if (!isPathInside(actual, root) || seen.has(key)) continue;
     seen.add(key);
     for (const input of referencedInputs(project, file, scope)) {
       paths.add(input.file);
       if (input.follow) pending.push(input);
     }
+  }
+  for (const ref of entryScope.page.references(variables)) {
+    for (const path of referenceFiles(project, entry, ref)) paths.add(path);
   }
   return [...paths];
 }

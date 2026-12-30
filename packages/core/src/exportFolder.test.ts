@@ -213,3 +213,45 @@ it("protects an inline template's own clip when the empty host supplies no value
   expect(inputs).toContain(join(dir, "inner.mp4"));
   expect(inputs).not.toContain(join(dir, "row.mp4"));
 });
+
+const inner = `<div data-composition-id="inner" data-composition-variables='[{"id":"clip","default":"inner.mp4"}]'></div>`;
+const nestedMount = '<div data-composition-id="x" data-composition-src="inner.html"></div>';
+
+it.each([1, 2])("protects the page video selected by a declaration %i levels down", (depth) => {
+  const dir = folder();
+  writeFileSync(join(dir, "index.html"), page("intro", clip + mount));
+  const outer = `<div data-composition-id="scene">${nestedMount}</div>`;
+  writeFileSync(join(dir, "scene.html"), depth === 1 ? inner : outer);
+  if (depth === 2) writeFileSync(join(dir, "inner.html"), inner);
+  const output = join(dir, "inner.mp4");
+  writeFileSync(output, "source clip");
+  expect(() => checkRenderOutput(output, "mp4", projectInputs(dir))).toThrow(/input/);
+  expect(readFileSync(output, "utf8")).toBe("source clip");
+});
+
+it.each([true, false])(
+  "shares unscoped defaults between sibling scenes, declaration first: %s",
+  (first) => {
+    const dir = folder();
+    const body = first ? nestedMount + mount : mount + nestedMount;
+    writeFileSync(join(dir, "index.html"), page("intro", body));
+    writeFileSync(join(dir, "scene.html"), `<div data-composition-id="scene">${clip}</div>`);
+    writeFileSync(join(dir, "inner.html"), inner);
+    const rows = [{ clip: "row.mp4" }, {}];
+    const inputs = projectInputs(dir, "index.html", rows);
+    expect(inputs).toContain(join(dir, "inner.mp4"));
+    expect(inputs).toContain(join(dir, "row.mp4"));
+    expect(projectInputs(dir, "index.html", [{ clip: "row.mp4" }])).not.toContain(
+      join(dir, "inner.mp4"),
+    );
+  },
+);
+
+it("keeps a matching root's private defaults out of the page video", () => {
+  const dir = folder();
+  writeFileSync(join(dir, "index.html"), page("intro", clip + mount));
+  writeFileSync(join(dir, "scene.html"), inner.replace('id="inner"', 'id="scene"'));
+  const inputs = projectInputs(dir);
+  expect(inputs).toContain(join(dir, "intro.mp4"));
+  expect(inputs).not.toContain(join(dir, "inner.mp4"));
+});
