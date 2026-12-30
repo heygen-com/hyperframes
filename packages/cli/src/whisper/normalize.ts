@@ -71,20 +71,21 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
 // Parsers
 // ---------------------------------------------------------------------------
 
-/** One frame at 25 fps: a highlight shorter than this can fall between two frames. */
 const MIN_WORD_SECONDS = 0.04;
 
-/**
- * Distribute timestamps evenly across zero-duration word clusters.
- * Whisper sometimes assigns identical start/end to sequences of words,
- * making karaoke highlights flash through them instantly.
- *
- * Also handles malformed timestamps where start > end — these are treated
- * the same as zero-duration and get interpolated from surrounding words.
- *
- * Whisper usually ends a word where the next one starts, which leaves no gap to
- * fill. The cluster then splits the next word's time with it.
- */
+function clusterTiming(start: number, count: number, next?: Word) {
+  if (!next) return { start, step: 0.3 };
+  const gap = (next.start - start) / count;
+  if (gap >= MIN_WORD_SECONDS) return { start, step: gap };
+
+  // A fully overlapping neighbor can only share its own interval.
+  const from = next.end <= start ? next.start : start;
+  const step = (next.end - from) / (count + 1);
+  next.start = round3(from + count * step);
+  return { start: from, step };
+}
+
+/** Spread zero-duration and reversed words across the gap or share the next word. */
 function interpolateZeroDuration(words: Word[]): void {
   for (let i = 0; i < words.length; i++) {
     const wi = words[i];
@@ -95,22 +96,13 @@ function interpolateZeroDuration(words: Word[]): void {
       if (!wj || wj.start < wj.end) break;
       j++;
     }
-    const clusterLen = j - i;
-    const prev = i > 0 ? words[i - 1] : undefined;
-    const prevEnd = prev ? prev.end : wi.start;
-    const nextWord = j < words.length ? words[j] : undefined;
-    const nextStart = nextWord ? nextWord.start : prevEnd + clusterLen * 0.3;
-    const gapPerWord = (nextStart - prevEnd) / clusterLen;
-    const sharedWord =
-      nextWord && gapPerWord < MIN_WORD_SECONDS && nextWord.end > prevEnd ? nextWord : undefined;
-    const perWord = sharedWord ? (sharedWord.end - prevEnd) / (clusterLen + 1) : gapPerWord;
+    const { start, step } = clusterTiming(words[i - 1]?.end ?? wi.start, j - i, words[j]);
     for (let k = i; k < j; k++) {
       const wk = words[k];
       if (!wk) continue;
-      wk.start = round3(prevEnd + (k - i) * perWord);
-      wk.end = round3(prevEnd + (k - i + 1) * perWord);
+      wk.start = round3(start + (k - i) * step);
+      wk.end = round3(start + (k - i + 1) * step);
     }
-    if (sharedWord) sharedWord.start = round3(prevEnd + clusterLen * perWord);
     i = j - 1;
   }
 }
