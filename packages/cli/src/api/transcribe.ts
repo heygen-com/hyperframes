@@ -201,13 +201,22 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   const sidecar = parseSidecar(options.captions, inputPath, dir);
 
   if (sidecar && isImport) return exportTranscript(inputPath, sidecar);
-  if (outputConflict(join(dir, TRANSCRIPT_FILE), [inputPath], "file")) {
+  const transcript = isImport ? readTranscript(inputPath) : undefined;
+  const transcriptPath = join(dir, TRANSCRIPT_FILE);
+  const inPlace = outputConflict(transcriptPath, [inputPath], "file") === "source";
+  if (inPlace && transcript?.format !== "words-json") {
     throw new TranscribeError(
       "invalid_option",
       "The transcript would overwrite the input. Choose another folder with --dir.",
     );
   }
-  if (isImport) return importTranscript(inputPath, dir);
+  if (transcript) {
+    const { words, format } = transcript;
+    // Corrected words already in the project only need to be applied to the captions.
+    if (!inPlace) replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
+    const captionFiles = patchCaptionHtml(dir, words, inputPath);
+    return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
+  }
 
   const { timeoutMs } = options;
   if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS)) {
@@ -279,15 +288,6 @@ function readTranscript(inputPath: string): { words: Word[]; format: TranscriptF
     throw new TranscribeError("no_words", "No words found in transcript.");
   }
   return transcript;
-}
-
-function importTranscript(inputPath: string, dir: string): TranscribeResult {
-  const { words, format } = readTranscript(inputPath);
-
-  const transcriptPath = join(dir, TRANSCRIPT_FILE);
-  replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  const captionFiles = patchCaptionHtml(dir, words, inputPath);
-  return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {

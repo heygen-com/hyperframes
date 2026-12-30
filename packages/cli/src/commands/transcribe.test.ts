@@ -860,6 +860,42 @@ Render video. Built for agents.
     },
   );
 
+  it.each(["--dir", "default"])(
+    "re-imports an edited transcript.json in its own folder (%s)",
+    async (mode) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "transcript.json");
+      const page = join(dir, "index.html");
+      const comment = '<!-- const TRANSCRIPT = [{"text":"example"}]; -->';
+      writeFileSync(
+        page,
+        comment +
+          '<script>const TRANSCRIPT = [{"id":"w1","text":"old","start":0,"end":1}];</script>',
+      );
+      const edited = [
+        { id: "w1", text: "Hello", start: 0, end: 0.5 },
+        { id: "", text: "again", start: 0.5, end: 1 },
+      ];
+      const original = JSON.stringify(edited, null, 2);
+      writeFileSync(input, original);
+
+      const args = mode === "--dir" ? [input, "--dir", dir] : [input];
+      await runCommand(transcribeCmd, { rawArgs: [...args, "--json"] });
+
+      expect(lastJson()).toMatchObject({
+        ok: true,
+        format: "words-json",
+        captionFiles: { filled: ["index.html"] },
+      });
+      const html = readFileSync(page, "utf8");
+      expect(html).toContain(comment);
+      const captions = html.match(/<script>const TRANSCRIPT = ([\s\S]*?);/)![1]!;
+      expect(JSON.parse(captions)).toEqual([edited[0], { ...edited[1], id: "w2" }]);
+      expect(readFileSync(input, "utf8")).toBe(original);
+    },
+  );
+
   it("preserves the original transcript.json when importing beside it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
     dirs.push(dir);
