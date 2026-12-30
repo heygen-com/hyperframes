@@ -3,5 +3,5 @@ export function resolveInsideProject(projectDir: string, path: string): string |
 export function readFileInsideProject(
   projectDir: string,
   path: string,
-): { path: string; bytes: Buffer } | null;
+): { path: string; bytes: Buffer; stat: import("node:fs").BigIntStats } | null;
 export function insideProject(projectDir: string, path: string): string | null;
