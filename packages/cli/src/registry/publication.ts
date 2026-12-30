@@ -44,6 +44,7 @@ export function publishRegistryFile(
   bytes: Uint8Array | string,
   options?: {
     canReplace: (destination: string) => boolean;
+    onPublished?: () => void;
     guard?: (destination: string, write: () => boolean) => void;
   },
 ): string | null {
@@ -65,6 +66,7 @@ export function publishRegistryFile(
           if (options && !options.canReplace(to)) return;
           renameSync(from, to);
           published = true;
+          options?.onPublished?.();
         },
       });
       return published;
