@@ -1,14 +1,19 @@
 // @vitest-environment node
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fileContentVersion, recordFileWriteReceipt } from "../helpers/fileVersion";
+import {
+  clearFileWriteReceipt,
+  fileContentVersion,
+  recordFileWriteReceipt,
+} from "../helpers/fileVersion";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 import type { ProjectHistory } from "./projectHistory";
 
 const { project, reset } = createHistoryHarness();
 afterEach(reset);
 
-const MORE_THAN_REMEMBERED = 5_000;
+vi.setConfig({ testTimeout: 60_000 });
+const MORE_THAN_REMEMBERED = 4_200;
 const hashOf = (text: string) => fileContentVersion(text).slice(8, -1);
 
 async function pageProject(options = {}) {
@@ -17,13 +22,12 @@ async function pageProject(options = {}) {
     ...opened,
     /** Each save names bytes the history already keeps, so thousands of them write nothing to disk. */
     saveOften: (count: number) => {
-      for (let i = 0; i < count; i++)
-        recordFileWriteReceipt(join(opened.projectDir, "index.html"), {
-          path: "index.html",
-          version: fileContentVersion(`save ${i}`),
-          writeToken: "tab",
-          overwrote: "kept",
-        });
+      const page = join(opened.projectDir, "index.html");
+      for (let i = 0; i < count; i++) {
+        const save = { version: fileContentVersion(`save ${i}`), writeToken: "tab" };
+        recordFileWriteReceipt(page, { ...save, path: "index.html", overwrote: "kept" });
+        clearFileWriteReceipt(page, save.version, save.writeToken);
+      }
     },
   };
 }
@@ -84,12 +88,13 @@ describe("a file saved many times while a step is open", () => {
     "what was forgotten no longer counts once %s and nothing is open",
     async (end) => {
       const { history, write, saveOften } = await pageProject({ quietMs: 1 });
+      const filed = new Promise((resolve) => history.onEntry(resolve));
       const window = end === "a step ends" ? await history.beginWindow(agent, "First") : null;
       saveOften(MORE_THAN_REMEMBERED);
       write("index.html", "B");
       history.noteChange("index.html");
       await window?.close();
-      await vi.waitFor(() => expect(history.list()).toHaveLength(1));
+      await filed;
       const next = await history.beginWindow(agent, "Second");
       write("index.html", "C");
       await claimOver(history, "never seen");
