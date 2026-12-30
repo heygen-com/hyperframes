@@ -68,6 +68,7 @@ import {
 } from "@hyperframes/core";
 import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
+import { version as producerVersion } from "../../package.json";
 import type { CompileForRenderOptions } from "./htmlCompiler.js";
 import {
   countCompositionSrcMounts,
@@ -5764,7 +5765,7 @@ async function executeRenderPipeline(input: {
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
             compositionHash: compositionHash ?? "",
-            cliVersion: process.env.npm_package_version ?? "dev",
+            cliVersion: `hyperframes@${producerVersion}`,
             totalFrames,
             segmentFrames,
             fps: job.config.fps,
