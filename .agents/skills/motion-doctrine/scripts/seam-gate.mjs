@@ -12,7 +12,8 @@
 // Ledger schema: see references/seam-gate.md next to this skill.
 
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -54,9 +55,37 @@ process.on("exit", () =>
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 
 // ---------- preview server ----------
+// The preview answers only requests that carry this user's Studio key, the same one the CLI sends.
+function previewTokenPath() {
+  if (process.platform === "win32")
+    return join(
+      process.env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local"),
+      "hyperframes",
+      "preview-token",
+    );
+  return join(homedir(), ".local", "state", "hyperframes", "auth", "preview-token");
+}
+
+function studioKeyHeaders() {
+  const path = previewTokenPath();
+  try {
+    const stat = statSync(path);
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) return {};
+    const token = readFileSync(path, "utf-8");
+    if (!/^[0-9a-f]{64}$/.test(token)) return {};
+    const key = createHmac("sha256", token).update("hyperframes studio client").digest("hex");
+    return { "x-hyperframes-studio-key": key };
+  } catch {
+    return {};
+  }
+}
+
 async function httpOk(url) {
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(2000) });
+    const r = await fetch(url, {
+      headers: studioKeyHeaders(),
+      signal: AbortSignal.timeout(2000),
+    });
     return r.ok;
   } catch {
     return false;
@@ -119,7 +148,8 @@ async function ensureServer() {
   base = base.replace(/\/$/, "");
   let compUrl = flag("comp-url", null);
   if (!compUrl) {
-    const r = await fetch(base + "/api/projects");
+    const r = await fetch(base + "/api/projects", { headers: studioKeyHeaders() });
+    if (!r.ok) throw new Error(`/api/projects answered ${r.status}`);
     const j = await r.json();
     const id = j?.projects?.[0]?.id;
     if (!id) throw new Error("could not resolve project id from /api/projects");
@@ -252,12 +282,28 @@ class CDP {
   }
 }
 
+// Only the preview's own requests carry the key; fonts and other sites load untouched.
+async function sendStudioKeyToOrigin(cdp, sessionId, origin) {
+  const key = Object.entries(studioKeyHeaders());
+  if (!key.length) return;
+  cdp.listeners.push((msg) => {
+    if (msg.method !== "Fetch.requestPaused" || msg.sessionId !== sessionId) return;
+    const { requestId, request } = msg.params;
+    const headers = Object.entries(request.headers).map(([name, value]) => ({ name, value }));
+    if (new URL(request.url).origin === origin)
+      headers.push(...key.map(([name, value]) => ({ name, value })));
+    cdp.send("Fetch.continueRequest", { requestId, headers }, sessionId).catch(() => {});
+  });
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${origin}/*` }] }, sessionId);
+}
+
 async function openPage(compUrl) {
   const cdp = await CDP.connect(await launchChrome());
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   await cdp.send("Page.enable", {}, sessionId);
   await cdp.send("Runtime.enable", {}, sessionId);
+  await sendStudioKeyToOrigin(cdp, sessionId, new URL(compUrl).origin);
   await cdp.send(
     "Emulation.setDeviceMetricsOverride",
     { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false },

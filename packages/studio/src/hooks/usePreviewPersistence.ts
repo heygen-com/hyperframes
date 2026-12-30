@@ -35,6 +35,7 @@ import {
   syncStoredAutomationFromFrame,
   syncStoredAutomationFromPreview,
 } from "../player/lib/automationStoreSync";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** The restore payload the undo/redo preview-sync consumes (from the history store). */
 interface HistoryPreviewRestore {
@@ -44,12 +45,6 @@ interface HistoryPreviewRestore {
 }
 
 // ── Types ──
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 export interface UsePreviewPersistenceParams {
   showToast: (message: string, tone?: "error" | "info") => void;

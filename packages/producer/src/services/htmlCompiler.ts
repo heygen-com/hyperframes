@@ -49,6 +49,7 @@ import {
   parseStrictFiniteTimingNumber,
   readMediaStart,
   redactTelemetryString,
+  redactUrlQueryStrings,
   resolveNaturalMediaTimelineDurationFromValues,
   rewriteAssetPath,
   rewriteAssetPaths,
@@ -921,7 +922,7 @@ async function resolveMediaDuration(
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${src}) is a text document, not a media ` +
+          `[compile] Audio "${elementIdentity}" (${redactUrlQueryStrings(src)}) is a text document, not a media ` +
             "file, so the element is dropped from the render. Point it at a rendered media file.",
         );
       }
@@ -1048,7 +1049,7 @@ async function compileHtmlFile(
       // ponytail: top-level only — sub-composition audio still gets clamped;
       // thread `log` through parseSubCompositions to warn for it too.
       log?.warn(
-        `[compile] Audio "${r.id}" (${r.src}) is ${r.maxDuration.toFixed(2)}s but its ` +
+        `[compile] Audio "${r.id}" (${redactUrlQueryStrings(r.src)}) is ${r.maxDuration.toFixed(2)}s but its ` +
           `data-duration is ${r.duration.toFixed(2)}s, so the slot is shortened to the media ` +
           `length. Set data-duration to ~${r.maxDuration.toFixed(2)}s, trim data-media-start, ` +
           `or use a longer/looping source if that isn't intended.`,
@@ -1870,7 +1871,9 @@ export async function inlineExternalScripts(
             const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
             if (!standIn) throw error;
             defaultLogger.warn(
-              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              redactUrlQueryStrings(
+                `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              ),
             );
             return standIn;
           },
@@ -1917,15 +1920,17 @@ export async function inlineExternalScripts(
       }
       inlineScript.textContent = `/* inlined: ${src} */\n${safeText}\n//# sourceURL=${new URL(src).href}\n`;
       el.replaceWith(inlineScript);
-      defaultLogger.debug(`[Compiler] Inlined CDN script: ${src}`);
+      defaultLogger.debug(`[Compiler] Inlined CDN script: ${redactUrlQueryStrings(src)}`);
     } else {
       // A verified mismatch must never fall back to an executable external tag:
       // browser support for integrity metadata (including casing) can differ.
       if (download.reason instanceof ScriptIntegrityError) throw download.reason;
       defaultLogger.warn(
-        `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
-          `The render may fail if this script is required (e.g. GSAP). ` +
-          `Consider bundling it locally in your project.`,
+        redactUrlQueryStrings(
+          `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
+            `The render may fail if this script is required (e.g. GSAP). ` +
+            `Consider bundling it locally in your project.`,
+        ),
       );
     }
   }

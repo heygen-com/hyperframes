@@ -2,6 +2,7 @@ import { failCommand } from "./commandResult.js";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
 
@@ -13,6 +14,8 @@ export interface ProjectDir {
 
 export interface ResolveProjectOptions {
   requireIndex?: boolean;
+  allowEmptyIndex?: boolean;
+  entry?: string;
   searchParents?: boolean;
 }
 
@@ -68,8 +71,27 @@ export function resolveProjectOrThrow(
       "Run npx hyperframes init to create a new composition.",
     );
   }
+  const readsIndex =
+    options.entry === undefined
+      ? options.requireIndex !== false
+      : resolve(dir, options.entry) === indexPath;
+  if (readsIndex && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
+    const at = dir === process.cwd() ? "" : ` --dir "${dir}"`;
+    throw new InvalidProjectError(
+      "index.html is empty: " + indexPath,
+      "There is no composition in it to read.",
+      "Write the composition into it. If this project has a recorded history, " +
+        `npx hyperframes history${at} lists the change that emptied it, and ` +
+        `npx hyperframes history undo <its id>${at} takes it back.`,
+    );
+  }
 
   return { dir, name, indexPath };
+}
+
+function isEmptyFile(path: string): boolean {
+  const read = readProjectFile(path);
+  return read.kind === "file" && read.text.trim() === "";
 }
 
 export function resolveProject(
@@ -118,7 +140,7 @@ export function resolveLintTarget(arg: string | undefined): LintTarget {
     return { project: resolveProject(arg) };
   }
   const dir = projectRootForFile(file);
-  const project = resolveProject(dir, { requireIndex: false });
+  const project = resolveProject(dir, { requireIndex: file === join(dir, "index.html") });
   return file === project.indexPath ? { project } : { project, entryFile: file };
 }
 

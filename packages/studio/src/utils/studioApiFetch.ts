@@ -1,3 +1,4 @@
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { STUDIO_API_SAME_ORIGIN_CREDENTIALS } from "../components/editor/manualEditingAvailability";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -22,7 +23,7 @@ function sameOriginTarget(input: RequestInfo | URL): boolean {
   const origin = globalThis.location?.origin;
   if (!origin) return false;
   const href = input instanceof Request ? input.url : String(input);
-  return URL.canParse(href, origin) && new URL(href, origin).origin === origin;
+  return parseUrl(href, origin)?.origin === origin;
 }
 
 function withStudioKey(input: RequestInfo | URL, init?: RequestInit): RequestInit | undefined {

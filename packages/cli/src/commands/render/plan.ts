@@ -306,7 +306,10 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   });
   const hfEnvOverrides = resolveHfEnvOverrides();
   const hasExplicitComposition = hasExplicitCompositionArg(args.composition);
-  const project = resolveProject(args.dir, { requireIndex: !hasExplicitComposition });
+  const project = resolveProject(args.dir, {
+    requireIndex: !hasExplicitComposition,
+    entry: hasExplicitComposition ? args.composition : undefined,
+  });
   const entryFile = resolveCompositionEntryArg(args.composition, project.dir, statSync);
   const renderTarget = entryFile ? resolve(project.dir, entryFile) : project.indexPath;
   const fpsArg = resolveDefaultFpsArg(args.fps, project.dir, project.indexPath, entryFile);

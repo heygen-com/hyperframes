@@ -176,7 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
-| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. A refusal by the cloud service is not this code |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. When the files in the zip total more than the cloud renderer takes unzipped, `error.details` has `files_bytes` and `files_limit_bytes` instead; with more files than it takes (9,998), `file_count` and `files_limit_count`. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -1314,6 +1314,57 @@ The preview takes the history again on that read, or on a save or an undo,
 once the lock is free. It does not use a timer: after 15 seconds it takes the
 history back on the next save, undo, history read or outside file change.
 
+#### Undoing one named step from another app
+
+An app running as the same user can also ask the preview to undo one step of
+the history it keeps, without taking the history over:
+`POST /__hyperframes_history/undo` with the header
+`x-hyperframes-history-undo: 1` and the JSON body
+`{"historyId", "holderPid", "entryId"}`. `entryId` is the `id` of an entry in
+the history list. The checks are the same as for a release. The request must
+come over loopback to a loopback host name with the preview's port, and must
+not carry `Origin` or any `Sec-Fetch-*` header. The first answer is
+`401 {"protocol":1,"outcome":"challenge_required","challenge":"..."}`. Send the
+same body again with that `challenge` and a `proof` made by
+`historyUndoProof` from `@hyperframes/core/preview-proof`. The proof signs the
+address and port the request connected to, `holderPid`, `historyId`, `entryId`
+and the challenge. Its key is its own, so a release proof is not accepted here.
+A challenge works once, for 10 seconds.
+
+The preview undoes exactly that step, or changes nothing and says why. It never
+undoes another step, nor more than one. The undo is filed as the person's, so
+the person's own redo in Studio redoes it as well as naming its `entryId` here:
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{"outcome":"undone","entryId":"..."}` | The step is undone; `entryId` is the new undo entry, which can be named to redo it. |
+| 409 | `{"outcome":"not_undone","reason":"..."}` | Nothing was written. |
+| 400, 403 | `{"outcome":"refused"}` | The request was malformed or not proven. |
+| 500 | `{"outcome":"failed"}` | The preview supports this request but could not undo the step (for example the history closed or its log could not be written). It may have written part of the step; read the history before asking again. |
+
+`reason` is one of:
+
+- `not_holder`: this preview is not `holderPid`, or keeps another history.
+- `held_elsewhere`: another app holds the history.
+- `releasing`: the preview is handing the history over.
+- `not_found`: the history keeps no step with that id.
+- `already_undone`: the step is undone already.
+- `not_newest`: a later step still in effect changed one of its files, even if it
+  put the same content back.
+- `turn_open`: the step belongs to an edit turn still open, or that turn wrote
+  one of its files.
+- `conflict`: one of its files changed since the step was recorded, found by
+  the check before writing, or while the undo wrote. In the second case the
+  preview puts back what it wrote, as far as it can.
+- `first_copy`, `not_kept`, `in_the_way`, `removes_every_file`: a first copy of
+  the project is still running, an earlier version is not kept, something on
+  disk stands where a file goes back, or the undo would leave the project
+  without a file.
+
+Every answer carries `"protocol":1`. A preview without this request answers
+404. Callers treat 404, and any answer without `protocol`, as unsupported; a
+500 that carries `protocol` is a supporting preview that failed this once.
+
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
 `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS` (comma separated). A refused request
@@ -1710,7 +1761,7 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | Code                | Warns when                                                                                                                                                                                                 |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `line_unread`       | A reading-size line (30 px or taller at 1080) is on screen for less than its floor: 0.4 s for one or two words, otherwise three quarters of 0.5 s + 0.3 s a word. The film's last line needs 2 s.          |
-| `dead_stretch`      | Nothing on screen changes for more than 3 s, by the same classifier `keepsMoving` uses.                                                                                                                    |
+| `dead_stretch`      | Matching layout signatures and rendered samples indicate a still picture for more than 3 s.                                                                                                                    |
 | `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per file lists every such element.                                                                    |
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
@@ -1721,6 +1772,15 @@ text are exempt from the text rules. `dead_stretch` never counts the film's
 last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
+Check replays only possible holds, loading a fresh page and seeking once per
+sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
+over 12 s), stops at the first frame it cannot use, and repeats the first frame
+once more if anything changed. Each seek gets 500 ms of virtual time to settle.
+Register asynchronous paint with the seek completion hook. Changes between
+samples or after settling can be missed. Replay has a 30 s capture budget per
+check. If the budget runs out, a frame cannot be captured, or the first frame
+differs on replay, `hold_unverified` asks for a preview check at info level.
+
 `blank_span` never counts a blank that opens or ends the film, one beside a fade
 (content below full opacity an 8 fps step outside it), a full-bleed card or cover
 (any rendered background), content moved off the canvas, or a stage with no opaque
@@ -2182,6 +2242,8 @@ exits 2 and says how to fix it.
 
 List, undo and restore the project's recorded changes. Each change is an entry
 with who made it, a label and the files it touched.
+When the history folder is read-only, `history`, `history show` and `history peek`
+use the last saved entries. Edits that have yet to be recorded won’t appear.
 
 ```bash
 npx hyperframes history                              # newest 20 entries
@@ -3467,7 +3529,7 @@ loads outside `.hyperframes/`.
 Above the 190 MiB target, the CLI moves the largest media files it can link to HeyGen
 assets first and rewrites references in the ZIP. It keeps files it cannot match to a
 reference because a script or variable may select them at runtime. If the ZIP still
-exceeds 2 GiB, the CLI stops and lists the largest remaining files. Use
+exceeds 3 GiB, or the files in it exceed 3,200,739,328 bytes unzipped, the CLI stops and lists the largest remaining files. Use
 `.hyperframesignore` for files you have confirmed the project does not need.
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
@@ -3490,7 +3552,8 @@ file's length cannot be read, `percent` and `total_seconds` are `null` and a lin
 about once a second.
 
 The CLI aims for 190 MiB by moving media to assets. It streams larger projects
-through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
+through a temporary ZIP on disk. The ZIP can be up to 3 GiB, and the files in it up to
+3,200,739,328 bytes unzipped (the cloud renderer's cap). Above either the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
 authenticating, uploading, or starting anything. The dry run checks `--variables`
@@ -3499,7 +3562,9 @@ Under `--json` that size comes
 with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
 would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
 lower bound when the zip crossed the limit during writing, or `staged_media` when
-files stored without compression already exceed the limit and no zip was built. If you are over, add only
+files stored without compression already exceed the limit and no zip was built.
+`files_bytes` and `files_limit_bytes` give the unzipped total and its cap, `files_limit_count` the most files
+the cloud renderer takes, and `exceeds_upload_limit` is true when any limit is crossed. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into

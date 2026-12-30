@@ -339,24 +339,30 @@ async function runUndo(args: {
   });
 }
 
+const isRefusal = (error: unknown): error is Error =>
+  [
+    Refusal,
+    AmbiguousPreviewServerError,
+    HistoryBusyError,
+    HistoryIdError,
+    HistoryRefusedError,
+  ].some((kind) => error instanceof kind);
+
+function refusalMessage(error: Error): string {
+  if (!(error instanceof HistoryBusyError)) return error.message;
+  const holder = Number.isFinite(error.pid) ? ` (pid ${error.pid})` : "";
+  return `This project is open in another app${holder}, which keeps its history: undo, restore or pin there.`;
+}
+
 /** Refusals are the user's to fix: one line on stderr (or JSON on stdout) and exit 2, never a stack. */
 function guarded<A>(run: (args: A) => Promise<void>) {
   return async (args: A) => {
     try {
       await run(args);
     } catch (error) {
-      const refused =
-        error instanceof Refusal ||
-        error instanceof AmbiguousPreviewServerError ||
-        error instanceof HistoryBusyError ||
-        error instanceof HistoryIdError ||
-        error instanceof HistoryRefusedError;
-      if (!refused) throw error;
+      if (!isRefusal(error)) throw error;
       setCommandExitCode(2);
-      const message =
-        error instanceof HistoryBusyError
-          ? `This project is open in another app (pid ${error.pid}), which keeps its history: undo, restore or pin there.`
-          : (error as Error).message;
+      const message = refusalMessage(error);
       if ((args as { json?: boolean }).json) print(true, jsonFailure("refused", message), message);
       else console.error(terminalLines(message));
     }

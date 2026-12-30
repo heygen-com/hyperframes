@@ -9,6 +9,8 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
   type BorrowPicture,
+  hasDecodedVideoFrame,
+  isHiddenFromPaint,
   nativeSnapshotStyle,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
@@ -26,9 +28,19 @@ function waitingForFirstPicture(el: HTMLMediaElement): boolean {
   );
 }
 
-const HELD_VIDEO_ATTR = "data-hf-seek-video";
+export const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
-const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "suspend", "error"] as const;
+const DECODE_WAIT_CAP_MS = 250;
+const EVENTS = [
+  "loadedmetadata",
+  "loadeddata",
+  "canplay",
+  "seeked",
+  "seeking",
+  "emptied",
+  "suspend",
+  "error",
+] as const;
 
 const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
 const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
@@ -104,6 +116,8 @@ type SeekHost = {
   scenesReadyAt: (time: number) => boolean;
   prepare: (clips: RuntimeMediaClip[], time: number) => void;
   commit: (time: number) => void;
+  clearReveal?: (only?: (video: HTMLVideoElement) => boolean) => void;
+  onReveal?: (videos: HTMLVideoElement[]) => void;
   frames?: {
     available(): boolean;
     active?(): boolean;
@@ -150,16 +164,49 @@ export function createPreviewSeek(host: SeekHost) {
 
   const needsPreparation = (native: boolean) => native || host.frames?.available();
 
-  const nativeReady = ({ el, ...clip }: RuntimeMediaClip, time: number) =>
+  const structurallyReady = ({ el, ...clip }: RuntimeMediaClip, time: number) =>
     !el.isConnected ||
     (el.readyState >= 2 &&
       !el.seeking &&
       Math.abs(el.currentTime - mediaSourceTimeAt({ el, ...clip }, time)) < 0.02);
-  const ready = (clips: RuntimeMediaClip[], time: number) =>
+  const nativeReady = (clip: RuntimeMediaClip, time: number, allowEmptyFrame = false) =>
+    structurallyReady(clip, time) &&
+    (allowEmptyFrame || !isVideoElement(clip.el) || hasDecodedVideoFrame(clip.el));
+  const ready = (clips: RuntimeMediaClip[], time: number, allowEmptyFrame = false) =>
     host.scenesReadyAt(time) &&
     clips.every(
-      (clip) => isUnplayable(clip.el) || host.frames?.skipped?.(clip.el) || nativeReady(clip, time),
+      (clip) =>
+        isUnplayable(clip.el) ||
+        host.frames?.skipped?.(clip.el) ||
+        nativeReady(clip, time, allowEmptyFrame),
     );
+  const commitAt = (
+    time: number,
+    frame: PreparedPausedVideoFrames | null,
+    native: boolean,
+    settled: boolean,
+  ) => {
+    const hiddenBefore = frame
+      ? []
+      : host
+          .clipsAt(time)
+          .map(({ el }) => el)
+          .filter((el): el is HTMLVideoElement => isVideoElement(el) && isHiddenFromPaint(el));
+    host.clearReveal?.();
+    frameHolds.length = 0;
+    releaseHeldPicture();
+    if (!frame) clearFrames(host.clipsAt(time), native, time);
+    committing = true;
+    committingSettled = settled;
+    try {
+      host.commit(time);
+      frame?.refresh();
+      if (!frame && hiddenBefore.length > 0) host.onReveal?.(hiddenBefore);
+    } finally {
+      committing = false;
+      committingSettled = false;
+    }
+  };
 
   const releaseHeldPicture = () => {
     releasePicture?.();
@@ -186,6 +233,7 @@ export function createPreviewSeek(host: SeekHost) {
     const release = host.frames?.hold?.(videos);
     if (release) frameHolds.push(release);
     releasePicture ??= holdVideoFrames(videos, host.borrowPicture);
+    host.clearReveal?.((video) => video.hasAttribute(HELD_VIDEO_ATTR));
   };
   const cancel = (keepPicture = false) => {
     const request = pending ?? recovery;
@@ -234,20 +282,7 @@ export function createPreviewSeek(host: SeekHost) {
       frame?.release();
     };
 
-    const publish = () => {
-      frameHolds.length = 0;
-      releaseHeldPicture();
-      if (!frame) clearFrames(host.clipsAt(time), request.native, time);
-      committing = true;
-      committingSettled = request.settled;
-      try {
-        host.commit(time);
-        frame?.refresh();
-      } finally {
-        committing = false;
-        committingSettled = false;
-      }
-    };
+    const publish = () => commitAt(time, frame, request.native, request.settled);
     const selectionChanged = () => {
       const current = host.clipsAt(time);
       return (
@@ -319,6 +354,34 @@ export function createPreviewSeek(host: SeekHost) {
         runtimeLoad(el);
       }
     };
+    let decodeBypassed = false;
+    let decodeCap: ReturnType<typeof wallSetTimeout> | undefined;
+    let decodeRaf: number | undefined;
+    const stopDecodeWait = () => {
+      wallClearTimeout(decodeCap);
+      decodeCap = undefined;
+      if (decodeRaf !== undefined) {
+        cancelAnimationFrame(decodeRaf);
+        decodeRaf = undefined;
+      }
+    };
+    const scheduleDecodeCheck = () => {
+      decodeCap ??= wallSetTimeout(() => {
+        decodeCap = undefined;
+        if (!live() || !ready(host.clipsAt(time), time, true)) return;
+        decodeBypassed = true;
+        check();
+      }, DECODE_WAIT_CAP_MS);
+      decodeRaf ??= requestAnimationFrame(() => {
+        decodeRaf = undefined;
+        check();
+      });
+    };
+    const syncDecodeWait = (current: RuntimeMediaClip[]) => {
+      if (decodeBypassed) return;
+      if (ready(current, time, true)) scheduleDecodeCheck();
+      else stopDecodeWait();
+    };
     const check = () => {
       if (preparing || !live()) return;
       if (frame) {
@@ -326,7 +389,8 @@ export function createPreviewSeek(host: SeekHost) {
         return;
       }
       const current = host.clipsAt(time);
-      if (ready(current, time)) return finish();
+      if (ready(current, time, decodeBypassed)) return finish();
+      syncDecodeWait(current);
       wakeIdleVideos(current);
     };
     const retryPendingSeek = (clip: RuntimeMediaClip) => {
@@ -392,6 +456,7 @@ export function createPreviewSeek(host: SeekHost) {
     let cap = wallSetTimeout(expire, SEEK_CAP_MS);
     stopWaiting = () => {
       wallClearTimeout(cap);
+      stopDecodeWait();
       for (const remove of listeners) remove();
     };
     if (request.native) afterDecoderRelease(request, native);
@@ -439,9 +504,7 @@ export function createPreviewSeek(host: SeekHost) {
     if (recovery || (pending && !matchesPending(native, settled, seekMode))) cancel(true);
     if (pending) return retarget(time);
     if (!needsPreparation(native) && ready(host.clipsAt(time), time)) {
-      releaseHeldPicture();
-      clearFrames(host.clipsAt(time), native, time);
-      host.commit(time);
+      commitAt(time, null, native, settled);
       return;
     }
     let resolve = () => {};

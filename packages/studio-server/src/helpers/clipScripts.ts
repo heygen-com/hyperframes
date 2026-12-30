@@ -1,4 +1,5 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
+import { soleTimelineId } from "@hyperframes/parsers/gsap-parser-acorn";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
@@ -22,8 +23,11 @@ const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
 
 const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*=(?!=)/g;
-const registeredIds = (script: Element) =>
-  new Set(Array.from((script.textContent ?? "").matchAll(REGISTERS), ([, dot, key]) => dot ?? key));
+function registeredIds(script: Element): Set<string> {
+  const code = script.textContent ?? "";
+  const written = Array.from(code.matchAll(REGISTERS), ([, dot, key]) => dot ?? key!);
+  return new Set(written.length > 0 ? written : [soleTimelineId(code)].filter((id) => id !== null));
+}
 
 /** The scene a script's timeline is registered for, wherever its tag sits, else the one around the tag. */
 function scriptScene(script: Element): Element | null {

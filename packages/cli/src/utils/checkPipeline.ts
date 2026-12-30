@@ -67,6 +67,7 @@ import {
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
+import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
@@ -1659,7 +1660,11 @@ export function reportingProgress<T extends object>(
       const member = Reflect.get(target, name);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
-        enter("analysis", String(name));
+        const timed = ["seek", "seekGeometry", "collectCraftFrame", "collectLayout"].includes(
+          String(name),
+        );
+        const at = timed && typeof args[0] === "number" ? ` at ${Number(args[0].toFixed(4))}s` : "";
+        enter("analysis", String(name) + at);
         return member.apply(target, args);
       };
     },
@@ -1833,8 +1838,7 @@ export async function runAuditGrid(
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere:
-            noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -1844,6 +1848,7 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,

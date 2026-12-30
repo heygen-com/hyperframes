@@ -388,27 +388,28 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   }, [projectId, refresh]);
 
   const recordEdit = useCallback(
-    async ({ label, coalesceKey, coalesceMs, files, targets, created = [] }: RecordEditInput) => {
+    async ({ files, created = [], ...edit }: RecordEditInput) => {
       if (!projectId) return;
       const paths = [...Object.keys(files), ...created];
       own.overtake();
       await claimsAfterTheClose.current;
       const reply = await post(historyUrl(projectId, "/claim"), {
-        label,
+        label: edit.label,
         paths,
-        ...(targets?.length && { targets }),
+        editIds: edit.editIds,
+        ...(edit.targets?.length && { targets: edit.targets }),
         overwrote: await overwroteVersions(files),
-        ...(coalesceKey && {
-          coalesceKey: claimKey(coalesceKey),
-          idleMs: coalesceMs ?? DEFAULT_COALESCE_MS,
+        ...(edit.coalesceKey && {
+          coalesceKey: claimKey(edit.coalesceKey),
+          idleMs: edit.coalesceMs ?? DEFAULT_COALESCE_MS,
         }),
       });
-      const claimed = claimHeld(reply, label);
+      const claimed = claimHeld(reply, edit.label);
       if (claimed) {
         own.remember(claimed, files);
         own.noteClaim(claimed);
       }
-      heldClaimRef.current = claimed && coalesceKey ? { paths, at: Date.now() } : null;
+      heldClaimRef.current = claimed && edit.coalesceKey ? { paths, at: Date.now() } : null;
       await refresh();
     },
     [projectId, refresh, own, claimKey],

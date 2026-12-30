@@ -7,6 +7,7 @@ import { useClipboard } from "./useClipboard";
 import { usePlayerStore, type TimelineElement } from "../player";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
+import { trackedStudioEdit } from "../utils/studioPendingEdits";
 import { setCompositionSourceMap } from "../components/editor/domEditingDom";
 
 // Saved without hf-ids and with no element id: the preview stamps ids only in memory.
@@ -107,7 +108,6 @@ function mountClipboard(
   const files: Record<string, string> = { "index.html": saved, "compositions/sub.html": sub };
   const fail = { on: false };
   const delayMs: Record<string, number> = {};
-  const domEditSave = { pending: Promise.resolve() };
   const domSelectionRef = { current: domSelection };
   stubFiles(files, fail, delayMs);
   const iframe = mountPreview(sub, bundle, saved);
@@ -132,7 +132,6 @@ function mountClipboard(
       },
       handleDomEditElementDelete: async () => {},
       previewIframeRef: { current: iframe },
-      waitForPendingDomEditSaves: () => domEditSave.pending,
     });
     return null;
   }
@@ -150,7 +149,6 @@ function mountClipboard(
     writeProjectFile,
     iframe,
     delayMs,
-    domEditSave,
     domSelectionRef,
   };
 }
@@ -333,23 +331,41 @@ describe("copy of a sub-composition clip", () => {
 describe("copy order", () => {
   it("waits for a DOM edit save still in flight", async () => {
     selectTitle();
-    const { clipboard, writes, files, domEditSave } = mountClipboard();
-    domEditSave.pending = new Promise((resolve) =>
-      setTimeout(() => {
-        files["index.html"] = ensureHfIds(SAVED).replace(">Title<", ">Title v2<");
-        resolve();
-      }, 5),
-    );
+    const { clipboard, writes, files } = mountClipboard();
+    void trackedStudioEdit(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            files["index.html"] = ensureHfIds(SAVED).replace(">Title<", ">Title v2<");
+            resolve();
+          }, 5),
+        ),
+    )();
     clipboard().handleCopy();
     await clipboard().handlePaste();
     expect(writes[0]?.match(/>Title v2<\/h1>/g)).toHaveLength(2);
   });
 
+  it("duplicates after a DOM edit save still in flight", async () => {
+    selectTitle();
+    const { clipboard, writes, files } = mountClipboard();
+    void trackedStudioEdit(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            files["index.html"] = ensureHfIds(SAVED).replace(">Title<", ">Title v2<");
+            resolve();
+          }, 5),
+        ),
+    )();
+    await clipboard().handleDuplicate();
+    expect(writes[0]?.match(/>Title v2<\/h1>/g)).toHaveLength(2);
+  });
+
   it("still copies after a DOM edit save failed", async () => {
     selectTitle();
-    const { clipboard, writes, domEditSave } = mountClipboard();
-    domEditSave.pending = Promise.reject(new Error("save conflict"));
-    domEditSave.pending.catch(() => {});
+    const { clipboard, writes } = mountClipboard();
+    trackedStudioEdit(() => Promise.reject(new Error("save conflict")))()?.catch(() => {});
     clipboard().handleCopy();
     await clipboard().handlePaste();
     expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);

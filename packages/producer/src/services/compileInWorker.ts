@@ -1,4 +1,5 @@
 import { existsSync, rmSync } from "node:fs";
+import { currentSourceEtags, type SourceEtag } from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -308,6 +309,7 @@ interface CompileWorkerPayload {
   options: Omit<CompileForRenderOptions, "log" | "abortSignal">;
   emptyFolder: boolean;
   reusable: boolean;
+  sourceEtags: readonly SourceEtag[];
 }
 
 function runCompileAttempt(
@@ -455,6 +457,7 @@ export async function compileForRenderInWorker(
     options: cloneable,
     emptyFolder: ffmpegCwd() !== undefined,
     reusable: true,
+    sourceEtags: currentSourceEtags(),
   };
   const envKey = envFingerprint();
   const warm = takeIdleWorker(entry, envKey);

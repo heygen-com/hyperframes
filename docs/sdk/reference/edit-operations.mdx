@@ -76,6 +76,8 @@ Stable `code` values for `ok: false`:
 | `E_NO_GSAP_SCRIPT` | Op requires a GSAP `<script>` block; none found in the document. |
 | `E_TARGET_SHARED` | The tween is made by code that runs more than once (a helper called several times, or a loop); edit it in the script. |
 
+For `setTiming`, `{ ok: true }` can also carry `animationsLeftBehind`: the ids of the clip's animations that would keep their old time. Their time is written once for several animations or titles (a loop, a class that matches two titles), or follows from something outside the clip, so moving it would move other clips too. The clip itself still moves. Edit those animations in the script.
+
 <Note>
   `E_NO_GSAP_TIMELINE` is raised by the two ops that attach to a timeline — `addGsapTween` and `addLabel`. If the composition's GSAP script has no `gsap.timeline()` declaration, `can()` returns `{ ok: false, code: 'E_NO_GSAP_TIMELINE' }`; add `var tl = gsap.timeline(...)` and it succeeds. `dispatch()` does not consult `can()` — call `can()` first and skip the op when it fails.
 </Note>

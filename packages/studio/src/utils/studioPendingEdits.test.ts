@@ -10,13 +10,32 @@ import {
   afterStudioPendingEdits,
   hasStudioPendingEdits,
   isStudioEditSaving,
+  inCapturedStudioEdit,
   paintBackNewestStudioPendingEdit,
   setStudioWaitingPressCancel,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
   trackedStudioEdit,
 } from "./studioPendingEdits";
 import { StudioFileConflictError } from "./studioSaveDiagnostics";
 import { revertNewestStudioPendingEdit as hostRevert } from "../index";
+
+it("paints back the gesture while its delayed preview write is pending", async () => {
+  const revert = vi.fn(() => () => undefined);
+  const gesture = beginStudioPendingEdit(revert);
+  let finish!: () => void;
+  const saving = gesture.adopt(async () => {
+    const write = inCapturedStudioEdit(() => new Promise<void>((resolve) => (finish = resolve)));
+    await Promise.resolve();
+    return write();
+  });
+  gesture.settle(saving);
+  await Promise.resolve();
+  const undo = paintBackNewestStudioPendingEdit();
+  finish();
+  await flushStudioPendingEdits();
+  expect(undo).not.toBeNull();
+  expect(revert).toHaveBeenCalledOnce();
+});
 
 describe("a canvas press still waiting to run", () => {
   it("is not what a host's revert takes back, since the host steps history after it", () => {
@@ -76,7 +95,7 @@ describe("studio pending edit flush", () => {
     const remove = addStudioPendingEditFlushListener(persist);
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
       expect(persist).toHaveBeenCalledTimes(1);
     } finally {
       remove();
@@ -88,11 +107,11 @@ describe("studio pending edit flush", () => {
     document.body.append(input);
     const persist = vi.fn(async () => undefined);
     input.addEventListener("blur", () => {
-      trackStudioPendingEdit(persist());
+      startStudioPendingEdit(() => persist());
     });
     input.focus();
 
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
 
     expect(document.activeElement).not.toBe(input);
     expect(persist).toHaveBeenCalledOnce();
@@ -132,7 +151,7 @@ describe("studio pending edit flush", () => {
     input.focus();
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
 
       expect(persist).toHaveBeenCalledOnce();
     } finally {
@@ -149,7 +168,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "failed",
         error: failure,
       });
@@ -170,7 +189,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "conflict",
         error: conflict,
       });
@@ -195,7 +214,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "conflict",
         error: conflict,
       });
@@ -208,7 +227,7 @@ describe("studio pending edit flush", () => {
   it("waits for edits already started by unmounted panels", async () => {
     const steps: string[] = [];
     let resolvePersist!: () => void;
-    trackStudioPendingEdit(
+    startStudioPendingEdit(() =>
       new Promise<void>((resolve) => {
         resolvePersist = resolve;
       }).then(() => {
@@ -238,9 +257,9 @@ describe("a drain that meets a conflict", () => {
     });
     let finish!: () => void;
     let laterSaved = false;
-    trackStudioPendingEdit(
+    startStudioPendingEdit(() =>
       Promise.resolve().then(() => {
-        trackStudioPendingEdit(
+        startStudioPendingEdit(() =>
           new Promise<void>((resolve) => (finish = resolve)).then(() => (laterSaved = true)),
         );
         throw conflict;
@@ -251,7 +270,7 @@ describe("a drain that meets a conflict", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(drained).toBe(false);
     finish();
-    await expect(drain).resolves.toEqual({ status: "conflict", error: conflict });
+    await expect(drain).resolves.toMatchObject({ status: "conflict", error: conflict });
     expect(laterSaved).toBe(true);
   });
 });
@@ -390,7 +409,7 @@ describe("trackedStudioEdit", () => {
     const drain = flushStudioPendingEdits();
     fail();
     await expect(saved).rejects.toThrow("The save failed.");
-    await expect(drain).resolves.toEqual({ status: "failed", error: failure });
+    await expect(drain).resolves.toMatchObject({ status: "failed", error: failure });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
@@ -422,7 +441,7 @@ describe("a pending edit undo can paint back", () => {
     shown.length = 0;
     const move = edit("move");
     let saved!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (saved = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (saved = resolve)));
     expect(paintBackNewestStudioPendingEdit()).toBeNull();
     expect(shown).toEqual([]);
     saved();
@@ -435,13 +454,13 @@ describe("a pending edit undo can paint back", () => {
     const move = edit("move");
     let saved!: () => void;
     const save = move.adopt(() =>
-      trackStudioPendingEdit(new Promise<void>((resolve) => (saved = resolve))),
+      startStudioPendingEdit(() => new Promise<void>((resolve) => (saved = resolve))),
     );
     move.settle(save);
     paintBackNewestStudioPendingEdit();
     expect(shown).toEqual(["move undone"]);
     saved();
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
@@ -454,7 +473,7 @@ describe("a pending edit whose start throws", () => {
         throw new Error("The commit threw.");
       }),
     ).toThrow("The commit threw.");
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
@@ -480,11 +499,11 @@ describe("a drain of only the current edits", () => {
   it("ends once the edits pending at its start land, without waiting for one started after", async () => {
     let landFirst!: () => void;
     let landLater!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (landFirst = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (landFirst = resolve)));
     let drained = false;
     const drain = flushStudioPendingEdits({ onlyCurrent: true }).then(() => (drained = true));
     await Promise.resolve();
-    trackStudioPendingEdit(new Promise<void>((resolve) => (landLater = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (landLater = resolve)));
     landFirst();
     await drain;
     expect(drained).toBe(true);

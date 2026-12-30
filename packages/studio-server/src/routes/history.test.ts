@@ -105,6 +105,13 @@ function lazyHistoryProject() {
   return { projectDir, file, histories, api, post, put };
 }
 
+function editIdsFixture(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+}
+
 async function claimFirstWrite(post: ReturnType<typeof lazyHistoryProject>["post"]) {
   const reply = await post("/claim", {
     label: "Color",
@@ -378,6 +385,34 @@ describe("history routes", () => {
       entry: { label: "Undid: Moved Title" },
     });
     expect(readFileSync(index, "utf-8")).toBe(saved(undoneTo));
+  });
+
+  it("echo the edit ids of a claim next to the claimed entry, without storing them", async () => {
+    const { call, history } = await demoProject();
+    const ids = editIdsFixture(3);
+    const reply = await call("/claim", {
+      label: "Moved Title",
+      paths: ["index.html"],
+      editIds: [...ids, ids[0]],
+    });
+    expect(reply.status).toBe(200);
+    expect(((await reply.json()) as { editIds: string[] }).editIds).toEqual(ids);
+    expect(JSON.stringify(history.list())).not.toContain(ids[0]);
+    const bare = await call("/claim", { label: "Again", paths: ["index.html"] });
+    expect(((await bare.json()) as { editIds: string[] }).editIds).toEqual([]);
+  });
+
+  it.each([
+    ["a non-UUID id", ["not-a-uuid"]],
+    ["a non-string id", [7]],
+    ["more than 16 ids", editIdsFixture(17)],
+    ["a value that is not a list", "00000000-0000-4000-8000-000000000000"],
+  ])("refuse a claim naming %s", async (_name, editIds) => {
+    const { call, history } = await demoProject();
+    const before = history.list().length;
+    const reply = await call("/claim", { label: "Moved Title", paths: ["index.html"], editIds });
+    expect(reply.status).toBe(400);
+    expect(history.list()).toHaveLength(before);
   });
 
   it("hold a gesture claimed without idleMs until another key, however long it pauses", async () => {

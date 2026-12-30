@@ -1,6 +1,11 @@
 import gsap from "gsap";
-import { beforeAll, describe, expect, it } from "vitest";
-import { rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  redrawGsapTimelineAt,
+  holdLandingMarks,
+  rerenderGsapTimelineAt,
+  seekGsapTimeline,
+} from "./gsap";
 import { stampAuthoredOrder } from "./gsapAuthoredOrder";
 import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
@@ -46,6 +51,156 @@ const range = (from: number, to: number, step = 1) =>
 
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
+
+  it.each([
+    { last: "fromTo", x: 40, immediateRender: true },
+    { last: "set", x: 140, immediateRender: true },
+    { last: "fromTo", x: 40, immediateRender: false },
+    { last: "set", x: 140, immediateRender: false },
+  ])(
+    "keeps the $last on the first forward frame of a nested scene (immediateRender=$immediateRender)",
+    ({ last, x, immediateRender }) => {
+      const tile = { x: 0 };
+      let evaluations = 0;
+      const calls: string[] = [];
+      const root = gsap.timeline({ paused: true });
+      const set = () => root.set(tile, { x: 140, onComplete: () => void calls.push("set") }, 1);
+      if (last === "fromTo") set();
+      const scene = gsap.timeline().fromTo(
+        tile,
+        { x: immediateRender ? 40 : () => 40 * ++evaluations },
+        {
+          x: 100,
+          duration: 1,
+          immediateRender,
+          onUpdate: () => void calls.push("update"),
+          ease: "none",
+          onStart: () => void calls.push("start"),
+        },
+        0,
+      );
+      root.add(scene, 1);
+      if (last === "set") set();
+      const film = producerStandIn(root);
+      const seek = (time: number) => seekGsapTimeline(film, time, false, undefined, FPS);
+      seek(1 - 1 / FPS);
+      calls.length = 0;
+      seek(1);
+      expect(tile.x).toBe(x);
+      redrawGsapTimelineAt(film, 1);
+      expect(tile.x).toBe(x);
+      if (!immediateRender) expect(evaluations).toBe(1);
+      expect(calls).toEqual(["set"]);
+      seek(1 + 1 / FPS);
+      if (!immediateRender) expect(evaluations).toBe(1);
+      expect(tile.x).toBeCloseTo(41, 5);
+      expect(calls).toEqual(["set", "update", "start", "update"]);
+    },
+  );
+
+  it("consumes a deferred update silently when the first tick suppresses events", () => {
+    const tile = { x: 0 };
+    const update = vi.fn();
+    const root = gsap.timeline({ paused: true });
+    root.add(gsap.timeline().set(tile, { x: 140 }, 0), 1);
+    root.add(
+      gsap.timeline().fromTo(
+        tile,
+        { x: 40 },
+        {
+          x: 100,
+          duration: 1,
+          ease: "none",
+          immediateRender: false,
+          onUpdate: update,
+        },
+        0,
+      ),
+      1,
+    );
+    const film = producerStandIn(root);
+    const structure = { owner: film, version: "1" };
+    seekGsapTimeline(film, 1, false, structure);
+    redrawGsapTimelineAt(film, 1, structure);
+    expect(tile.x).toBe(40);
+    seekGsapTimeline(film, 1 + 1 / FPS, true, structure);
+    expect(update).not.toHaveBeenCalled();
+    seekGsapTimeline(film, 1 + 2 / FPS, false, structure);
+    expect(tile.x).toBeCloseTo(42, 5);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cached cut even when the fromTo initializes after indexing", () => {
+    const tile = { x: 0 };
+    const real = gsap.timeline({ paused: true });
+    real.set(tile, { x: 10 }, 1);
+    real.fromTo(tile, { x: 20 }, { x: 40, duration: 1, immediateRender: false }, 1);
+    const film = producerStandIn(real);
+    const structure = { owner: film, version: "1" };
+    holdLandingMarks(film, structure)();
+    const children = vi.fn(film.getChildren!);
+    film.getChildren = children;
+    const seek = (time: number) => seekGsapTimeline(film, time, true, structure);
+    seek(1.5);
+    children.mockClear();
+    seek(1.25);
+    const scans = children.mock.calls.length;
+    children.mockClear();
+    seek(1);
+    expect(tile.x).toBe(20);
+    expect(children).toHaveBeenCalledTimes(scans);
+  });
+
+  it.each([
+    { last: "fromTo", x: 20 },
+    { last: "set", x: 10 },
+  ])("keeps the $last written last at a nested cut without repeating callbacks", ({ last, x }) => {
+    const tile = { x: 0, y: 0, opacity: 0 };
+    const calls: string[] = [];
+    const scene = gsap.timeline();
+    const set = () => scene.set(tile, { x: 10, opacity: 1 }, 0.5);
+    if (last === "fromTo") set();
+    scene.fromTo(
+      tile,
+      { x: 20, y: 100 },
+      {
+        x: 40,
+        y: 200,
+        duration: 1,
+        ease: "none",
+        onUpdate: () => void calls.push("update"),
+        onReverseComplete: () => void calls.push("rewind"),
+      },
+      0.5,
+    );
+    if (last === "set") set();
+    const film = producerStandIn(gsap.timeline({ paused: true }).add(scene, 0.5));
+    const structure = { owner: film, version: "1" };
+    const seek = (time: number) => seekGsapTimeline(film, time, false, structure, FPS);
+    seek(1.5);
+    calls.length = 0;
+    seek(1);
+    expect(tile).toMatchObject({ x, y: 100, opacity: 1 });
+    expect(calls).toEqual(["update", "rewind"]);
+    seek(1 + 1 / FPS);
+    expect(tile.x).toBeCloseTo(20 + 20 / FPS, 5);
+  });
+
+  it.each([0, 1])("keeps the last set when a capture worker rewinds to %s s", (at) => {
+    const title = { visibility: "hidden", opacity: 0 };
+    const timeline = gsap.timeline({ paused: true });
+    timeline.set(title, { visibility: "hidden", opacity: 0 }, at);
+    timeline.set(title, { visibility: "visible", opacity: 1 }, at);
+    timeline.set({}, {}, 3);
+    const scene = producerStandIn(timeline);
+    const seek = (time: number) => seekGsapTimeline(scene, time, false, undefined, FPS);
+    seek(0);
+    seek(2);
+    seek(at);
+    expect(title).toMatchObject({ visibility: "visible", opacity: 1 });
+    seek(at + 1 / FPS);
+    expect(title).toMatchObject({ visibility: "visible", opacity: 1 });
+  });
 
   it("gives every frame the same value when 8 workers each capture every 8th frame", () => {
     for (let worker = 0; worker < 8; worker++) {

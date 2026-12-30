@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
@@ -32,6 +32,9 @@ const image = `<img src="/picture.gif">`;
 const slowFont = (family: string, url: string) =>
   `<script>const face = new FontFace("${family}", "url(${url})"); ` +
   `document.fonts.add(face); face.load().catch(() => {})</script>`;
+const cssFont = (family: string, url: string) =>
+  `<style>@font-face { font-family: "${family}"; src: url("${url}") format("woff2"); } ` +
+  `h1 { font-family: "${family}"; }</style>`;
 const fontStates = `[...document.fonts].map((face) => face.status).join()`;
 
 describe.skipIf(!hasBrowser)("a page that never answers one of the waits before capture", () => {
@@ -53,7 +56,7 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      if (req.url === "/never.woff2") return;
+      if (req.url?.startsWith("/never.woff2")) return;
       if (req.url === "/late.woff2") {
         setTimeout(() => res.end(readFileSync(FONT)), READY_MS / 4);
         return;
@@ -118,6 +121,35 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         name: "PageNotReadyError",
         message: `${what} didn't load, so the export stopped.`,
       });
+    },
+    60_000,
+  );
+
+  it.each([
+    [
+      "the stylesheet font that never arrives, with its host and without its query",
+      () => film(cssFont("Css Font", `${origin}/never.woff2?key=hidden`), image),
+      () => `font=Css Font status=loading host=${new URL(origin).host}`,
+    ],
+    [
+      "no font when the page cannot list them",
+      () => film(noFonts, image),
+      () => "no font loading or failed",
+    ],
+  ])(
+    "logs %s when the font wait runs out",
+    async (_name, page, logged) => {
+      // Guards the timeout log line: without it a font failure gives no clue which font or host stalled.
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await expect(open(page())).rejects.toMatchObject({ name: "PageNotReadyError" });
+        const lines = warn.mock.calls.map((call) => String(call[0]));
+        const line = lines.find((text) => text.includes("font wait ran out"));
+        expect(line).toContain(logged());
+        expect(line).not.toContain("hidden");
+      } finally {
+        warn.mockRestore();
+      }
     },
     60_000,
   );

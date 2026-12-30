@@ -173,6 +173,7 @@ export interface CaptureOptions {
   compositionHash?: string;
   /** The frames of this session's task, [start, end); an interleaved task captures only some of them. */
   staticDedupFrameRange?: { start: number; end: number };
+  visibilityChunkIndex?: number;
   deferStaticDedup?: boolean;
   onStaticDedupActivity?: () => void;
   /**

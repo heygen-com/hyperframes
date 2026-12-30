@@ -10,6 +10,7 @@
  * has in memory.
  */
 
+import type { LinkedFileUse } from "../../distributed/linkedFiles.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
@@ -301,6 +302,7 @@ export interface PlanRemoteFile {
   readonly path: string;
   readonly sha256: string;
   readonly sizeBytes: number;
+  readonly linkedUse?: LinkedFileUse;
 }
 
 const PLAN_REMOTE_FILES_RELATIVE_PATH = "meta/remote-files.json";

@@ -11,7 +11,7 @@ import {
   isStudioEditSaving,
   setStudioPendingEditClaimClock,
   setStudioWaitingPressCancel,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
 } from "../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,7 +124,7 @@ describe("useEditHistoryActions", () => {
     expect(deps.editHistory.undo.mock.calls[0]![0].claimedAfter).toBeUndefined();
 
     let land!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (land = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (land = resolve)));
     const undone = actions.undo();
     land();
     await act(() => undone);

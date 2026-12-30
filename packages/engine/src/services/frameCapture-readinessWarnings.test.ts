@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
-import { collectMediaReadinessWarnings } from "./frameCapture.js";
+import {
+  collectMediaReadinessWarnings,
+  recordCaptureWarnings,
+  type CaptureSession,
+} from "./frameCapture.js";
 
 function makePage(input: {
   images?: Array<{ src: string; complete: boolean; naturalWidth: number }>;
@@ -105,5 +109,36 @@ describe("collectMediaReadinessWarnings", () => {
     });
 
     await expect(collectMediaReadinessWarnings(page, [], 1000)).resolves.toEqual([]);
+  });
+});
+
+describe("recordCaptureWarnings", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("logs a failed signed image without its query, and keeps the source for the render", async () => {
+    const signedImage =
+      "https://cdn.example.com/media/a/a.png?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+    const signedVideo =
+      "https://bucket.s3.amazonaws.com/v.mp4?X-Amz-Credential=AKIATEST&X-Amz-Signature=SIGVALUE";
+    const page = makePage({
+      images: [{ src: signedImage, complete: true, naturalWidth: 0 }],
+      media: [{ tagName: "VIDEO", src: signedVideo, readyState: 0, error: new Error("403") }],
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = { warnings: [] } as unknown as CaptureSession;
+
+    recordCaptureWarnings(session, await collectMediaReadinessWarnings(page, [], 45000));
+
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("[FrameCapture:media_load_failed]");
+    expect(logged).toContain("https://cdn.example.com/media/a/a.png?…");
+    expect(logged).toContain("https://bucket.s3.amazonaws.com/v.mp4?…");
+    expect(logged).not.toMatch(
+      /Signature=SIGVALUE|Key-Pair-Id=K|X-Amz-Credential=AKIA|Expires=1767/,
+    );
+    expect(session.warnings.flatMap((warning) => warning.details?.sources ?? [])).toEqual([
+      signedImage,
+      signedVideo,
+    ]);
   });
 });

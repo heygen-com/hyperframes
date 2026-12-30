@@ -2,7 +2,7 @@
 // placement, or upload dragged-in OS files and place them sequentially.
 // Extracted verbatim from useTimelineEditing.ts to keep it under the studio
 // 600-line cap.
-import { useCallback, type MutableRefObject, type RefObject } from "react";
+import { useCallback, type MutableRefObject, type RefObject, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import type { TimelineDropPlacement } from "../player/components/timelineCallbacks";
 import { resolveDropTrack } from "../utils/timelineDropTrackInsert";
@@ -30,6 +30,11 @@ import { commitTimelineCompositionInsertion } from "../utils/timelineComposition
 import { extendRootDurationInSource } from "../utils/rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { selectAndRevealTimelineElement } from "../player/components/timelineDropReveal";
+import {
+  inCapturedStudioEdit,
+  openingStudioEdit,
+  type StudioEditIds,
+} from "../utils/studioPendingEdits";
 
 /** The first uploaded file opens the new track (if asked); each next one aims right after the previous. */
 function fileDropPlacement(
@@ -91,9 +96,10 @@ export function useTimelineAssetDropOps({
   checkEditable,
 }: UseTimelineAssetDropOpsOptions) {
   // fallow-ignore-next-line complexity
-  const dropAssetAt = useCallback(
+  const dropAssetAtInEdit = useCallback(
     // fallow-ignore-next-line complexity
     async (
+      editIds: StudioEditIds,
       assetPath: string,
       placement: TimelineDropPlacement,
       durationOverride?: number,
@@ -185,6 +191,7 @@ export function useTimelineAssetDropOps({
           readFile: (path) => readFileContent(pid, path),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         });
 
         selectAndRevealTimelineElement(deriveTimelineStoreKeyForDomId(newId, targetPath));
@@ -219,6 +226,7 @@ export function useTimelineAssetDropOps({
       checkEditable,
     ],
   );
+  const dropAssetAt = useMemo(() => openingStudioEdit(dropAssetAtInEdit), [dropAssetAtInEdit]);
 
   const handleTimelineAssetDrop = useCallback(
     async (assetPath: string, placement: TimelineDropPlacement, durationOverride?: number) => {
@@ -231,6 +239,7 @@ export function useTimelineAssetDropOps({
   const handleTimelineFileDrop = useCallback(
     // fallow-ignore-next-line complexity
     async (files: File[], placement?: TimelineDropPlacement) => {
+      const drop = inCapturedStudioEdit(dropAssetAt);
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return;
@@ -257,7 +266,7 @@ export function useTimelineAssetDropOps({
       const gesture: DropGesture = { placed: [], onNewTrack: false };
       for (const [index, assetPath] of uploaded.entries()) {
         const next = placements[index] ?? placements[0];
-        const clip = await dropAssetAt(
+        const clip = await drop(
           assetPath,
           fileDropPlacement(index, next, placement, gesture.placed.at(-1)),
           durations[index],
@@ -279,8 +288,12 @@ export function useTimelineAssetDropOps({
     ],
   );
 
-  const handleTimelineCompositionDrop = useCallback(
-    async (sourcePath: string, placement: Pick<TimelineElement, "start" | "track">) => {
+  const handleTimelineCompositionDropInEdit = useCallback(
+    async (
+      editIds: StudioEditIds,
+      sourcePath: string,
+      placement: Pick<TimelineElement, "start" | "track">,
+    ) => {
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return;
@@ -300,6 +313,7 @@ export function useTimelineAssetDropOps({
           track: placement.track,
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
           observeVersion: observeProjectFileVersion,
           selectHost: selectAndRevealTimelineElement,
           resync: forceReloadSdkSession,
@@ -325,6 +339,10 @@ export function useTimelineAssetDropOps({
       showToast,
       writeProjectFile,
     ],
+  );
+  const handleTimelineCompositionDrop = useMemo(
+    () => openingStudioEdit(handleTimelineCompositionDropInEdit),
+    [handleTimelineCompositionDropInEdit],
   );
 
   return { handleTimelineAssetDrop, handleTimelineFileDrop, handleTimelineCompositionDrop };

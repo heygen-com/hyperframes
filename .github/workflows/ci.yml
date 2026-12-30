@@ -209,6 +209,7 @@ jobs:
               - ".github/workflows/ci.yml"
             gcp_beginframe:
               - "packages/gcp-cloud-run/Dockerfile"
+              - "packages/gcp-cloud-run/Dockerfile.dockerignore"
               - "packages/aws-lambda/scripts/probe-beginframe.ts"
               - "packages/engine/src/services/browserManager.ts"
               - "package.json"
@@ -789,6 +790,7 @@ jobs:
       - uses: ./.github/actions/setup-test-workspace
       # Here, not only in Lint: this job gates merging through the required Test check.
       - run: node scripts/check-cache-dir-paths.mjs
+      - run: node scripts/check-raw-file-ids.mjs
       - run: node scripts/check-no-bare-mkdtemp.mjs
       - run: bun run --cwd packages/core test --sequence.shuffle --sequence.seed=${{ github.run_id }}
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.

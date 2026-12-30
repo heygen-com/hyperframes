@@ -138,6 +138,25 @@ describe("lineFloorSec", () => {
 });
 
 describe("line_unread", () => {
+  it("measures shared line boundaries once for all lines on a card", async () => {
+    const shown = Array.from({ length: 24 }, (_, key) => ({
+      key: key + 1,
+      text: `Line ${key} belongs to the same card`,
+      from: 6.2,
+      to: 6.9,
+    }));
+    const seeks: number[] = [];
+    const findings = await detectLineUnread(film(20, shown), 20, CANVAS, async (time) => {
+      seeks.push(time);
+      return frameAt(time, shown);
+    });
+    const lines = findings[0]?.elements ?? [];
+    expect(lines).toHaveLength(shown.length);
+    for (const line of lines) expect(line.seconds).toBeCloseTo(0.7, 1);
+    expect(seeks.length).toBeGreaterThan(0);
+    expect(seeks.length).toBe(new Set(seeks).size);
+  });
+
   it("warns on a 7-word line on screen 0.7 s, measured between grid samples", async () => {
     const shown: Shown[] = [
       { key: 1, text: "Every team gets one shared calendar now", from: 6.2, to: 6.9 },

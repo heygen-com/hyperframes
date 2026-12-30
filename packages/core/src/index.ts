@@ -103,6 +103,7 @@ export {
   getDefaultStageZoom,
 } from "./core.types";
 
+export { durationToFrameCount } from "./fps";
 export { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "./distributedFps";
 
 // Templates

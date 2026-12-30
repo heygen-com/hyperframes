@@ -59,6 +59,16 @@ function idleOf(body: Record<string, unknown>): number | undefined {
     : undefined;
 }
 
+const MAX_EDIT_IDS = 16;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function editIdsOf(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_EDIT_IDS) return null;
+  const ids = value.filter((id): id is string => typeof id === "string" && UUID.test(id));
+  return ids.length === value.length ? [...new Set(ids)] : null;
+}
+
 /** `{ [path]: version }` from a request body, keeping only string pairs. */
 function versionsOf(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -321,6 +331,9 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
   // Studio records after it writes, under the edit's label; a gesture with no idleMs holds until another key.
   api.post(`${base}/claim`, (c) =>
     withHistory(adapter, c, async (history, body) => {
+      const editIds = editIdsOf(body.editIds);
+      if (!editIds)
+        return c.json({ error: `editIds must be at most ${MAX_EDIT_IDS} UUID strings.` }, 400);
       const paths = Array.isArray(body.paths) ? body.paths.filter((path) => text(path)) : [];
       const coalesceKey = text(body.coalesceKey) ?? undefined;
       const overwrote = versionsOf(body.overwrote);
@@ -330,7 +343,7 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
         ...(overwrote && { overwrote }),
         ...(targets && { targets }),
       });
-      return { claimed };
+      return { claimed, editIds };
     }),
   );
   api.post(`${base}/window`, (c) =>

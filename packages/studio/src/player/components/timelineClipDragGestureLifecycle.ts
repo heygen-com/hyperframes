@@ -1,3 +1,4 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import type { TimelineTrackInsertLayout } from "./timelineTrackInsertLayout";
 import { matchesKey } from "./studioShortcuts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
@@ -412,6 +413,7 @@ export function mountTimelineClipDragGestureLifecycle({
   };
 
   const handleWindowKeyDown = (event: KeyboardEvent) => {
+    if (isTypingTarget(event.target)) return;
     const decision = resolveTimelineDragEscape({
       cancelPressed: matchesKey(event, "cancel"),
       drag: draggedClipRef.current,

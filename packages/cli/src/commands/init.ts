@@ -3,6 +3,7 @@
 // This branch only repointed the scaffolded npm scripts; the refactor is its
 // own task.
 // fallow-ignore-file complexity
+import { fileId } from "@hyperframes/core/file-id";
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
@@ -336,8 +337,7 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path, { bigint: true });
-    return ino === 0n ? undefined : `${dev}:${ino}`;
+    return fileId(statSync(path, { bigint: true })) ?? undefined;
   } catch {
     return undefined;
   }

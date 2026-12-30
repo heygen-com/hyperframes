@@ -361,7 +361,9 @@ export default defineCommand({
 
     if (args.status || args.stop) {
       try {
-        const project = args.json ? resolveProjectOrThrow(args.dir) : resolveProject(args.dir);
+        const project = args.json
+          ? resolveProjectOrThrow(args.dir, { allowEmptyIndex: true })
+          : resolveProject(args.dir, { allowEmptyIndex: true });
         if (args.stop) {
           const stopped = await stopBackgroundPreview(project.dir, startPort, {
             preferredPort: explicitPort,
@@ -451,7 +453,7 @@ export default defineCommand({
     }
 
     if (args.context) {
-      const project = resolveProject(args.dir);
+      const project = resolveProject(args.dir, { allowEmptyIndex: true });
       return printCurrentContext(project.dir, startPort, {
         json: Boolean(args.json),
         fields: args["context-fields"] as string | undefined,
@@ -461,7 +463,7 @@ export default defineCommand({
     }
 
     if (args.selection) {
-      const project = resolveProject(args.dir);
+      const project = resolveProject(args.dir, { allowEmptyIndex: true });
       return printCurrentSelection(project.dir, startPort, Boolean(args.json), explicitPort);
     }
 
@@ -469,7 +471,9 @@ export default defineCommand({
     const isImplicitCwd = !rawArg || rawArg === "." || rawArg === "./";
     let project;
     try {
-      project = args.json ? resolveProjectOrThrow(rawArg) : resolveProject(rawArg);
+      project = args.json
+        ? resolveProjectOrThrow(rawArg, { allowEmptyIndex: true })
+        : resolveProject(rawArg, { allowEmptyIndex: true });
     } catch (error) {
       reportPreviewFailure(
         Boolean(args.json),
