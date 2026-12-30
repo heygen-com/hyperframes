@@ -250,7 +250,7 @@ export default defineCommand({
         "(MOV/WebM render with transparency; png-sequence writes RGBA frames " +
         "to a directory for AE/Nuke/Fusion ingest; gif is best at 15fps for PRs/docs; " +
         "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding). " +
-        "PNG sequences and HLS replace files with their exact output names, including personal files such as frame_000001.png.",
+        "For PNG sequences and HLS, choose a new folder, an empty one or an unchanged previous export.",
       default: "mp4",
     },
     "gif-loop": {

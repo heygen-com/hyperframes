@@ -1,10 +1,11 @@
 // Decode with ffmpeg into raw arrays, so measuring and comparing need nothing but node and ffmpeg.
 // Ported from the Studio's viral-clone media.mjs and tool.mjs.
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { outputConflict } from "@hyperframes/core/file-id";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
@@ -79,13 +80,32 @@ export function ffmpegInput(path: string, { playlists = false } = {}): string[] 
   return [...mediaInputArgs(ffmpegBin(), path, { playlists }), "-i", path];
 }
 
-export function ffmpegToFile(args: string[], out: string, input?: Buffer): string {
+export function assertSeparateOutput(out: string, sources: readonly string[], flag = "--out") {
+  if (outputConflict(out, sources, "file"))
+    throw new Fix(
+      `${flag} and the input refer to the same file`,
+      `choose a different destination for ${flag}`,
+    );
+}
+
+export function ffmpegToFile(
+  args: string[],
+  out: string,
+  sources: readonly string[],
+  input?: Buffer,
+): string {
   assertLiteralMediaOutput(out);
+  assertSeparateOutput(out, sources);
   const work = createStagingDir(dirname(out), ".ffmpeg-");
   try {
     const made = join(work, basename(out));
     runFfmpeg([...args, made], input);
-    renameWithRetry(made, out);
+    renameWithRetry(made, out, {
+      rename(from, to) {
+        assertSeparateOutput(to, sources);
+        renameSync(from, to);
+      },
+    });
     return out;
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -633,6 +653,7 @@ export function writeImage(path: string, px: Uint8Array, w: number, h: number, g
   return ffmpegToFile(
     ["-y", "-f", gray ? "pgm_pipe" : "ppm_pipe", "-i", "-", "-frames:v", "1"],
     path,
+    [],
     Buffer.concat([header, Buffer.from(px.buffer, px.byteOffset, px.byteLength)]),
   );
 }

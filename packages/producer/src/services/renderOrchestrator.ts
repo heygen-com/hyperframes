@@ -1,3 +1,4 @@
+import { projectInputs } from "@hyperframes/core/projects";
 import type { ExpectedOutputDimensions } from "./render/outputDimensions.js";
 import {
   DISABLE_FRAME_RATE_LIMIT_FLAG,
@@ -3638,6 +3639,7 @@ async function executeRenderPipeline(input: {
     undefined,
     input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,
+    () => projectInputs(projectDir, job.config.entryFile, [job.config.variables ?? {}]),
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
   const needsAlpha = outputNeedsAlpha(outputFormat);
