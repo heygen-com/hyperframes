@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, utimesSync } from "node:fs";
-import { mkdir, readFile, stat, utimes } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { mkdir, readFile, realpath, stat, utimes } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomically, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { mkdirOwnedWithinProjectAsync } from "../helpers/safePath.js";
 
@@ -56,7 +56,58 @@ export async function isRecordedFolder(
   return !(await isCopyOf0878Folder(was!.dir as string, basename(historyDir), folder));
 }
 
-type ProjectRecord = { dir?: unknown; ino?: unknown; born?: number; dev?: unknown };
+export type ProjectRecord = {
+  dir?: unknown;
+  ino?: unknown;
+  born?: number;
+  dev?: unknown;
+  mount?: unknown;
+};
+
+type StatDev = (path: string) => Promise<{ dev: number } | undefined>;
+
+export async function mountPointOffThread(
+  dir: string,
+  folder?: { dev: number },
+  statAt: StatDev = statOffThread,
+  resolveReal: (path: string) => Promise<string> = realpath,
+): Promise<string | undefined> {
+  let at: string;
+  try {
+    at = await resolveReal(dir);
+  } catch {
+    at = resolve(dir);
+  }
+  let atStat = folder ?? (await statAt(at));
+  if (!atStat) return undefined;
+  while (true) {
+    const parent = dirname(at);
+    if (parent === at) return at;
+    let parentStat;
+    try {
+      parentStat = await statAt(parent);
+    } catch {
+      return undefined;
+    }
+    if (!parentStat) return undefined;
+    if (parentStat.dev !== atStat.dev) return at;
+    at = parent;
+    atStat = parentStat;
+  }
+}
+
+export async function isMountPointHere(
+  mount: string,
+  statAt: StatDev = statOffThread,
+): Promise<boolean> {
+  if (!mount || !isAbsolute(mount)) return false;
+  const at = await statAt(mount);
+  if (!at) return false;
+  const parent = dirname(mount);
+  if (parent === mount) return true;
+  const above = await statAt(parent);
+  return !!above && above.dev !== at.dev;
+}
 
 export function readRecord(historyDir: string): ProjectRecord | null {
   try {
@@ -109,8 +160,29 @@ export async function projectHistoryId(projectDir: string, historyRoot: string):
     await mkdirOwnedWithinProjectAsync(dir, join(dir, ".hyperframes"));
     await replaceFileAtomicallyAsync(join(dir, ID_PATH), `${id}\n`);
   }
-  await recordProjectOffThread(join(historyRoot, id), dir, folder);
+  const mount = await mountPointOffThread(dir, folder);
+  await recordProjectOffThread(join(historyRoot, id), dir, {
+    ino: folder.ino,
+    birthtimeMs: folder.birthtimeMs,
+    dev: folder.dev,
+    mount,
+  });
   return id;
+}
+
+export async function recordedHistoryDir(
+  projectDir: string,
+  historyRoot: string,
+): Promise<string | null> {
+  const dir = resolve(projectDir);
+  const [folder, id] = await Promise.all([statOffThread(dir), readIdOffThread(dir)]);
+  if (!folder || !id) return null;
+  const home = join(historyRoot, id);
+  const was = await readRecordOffThread(home);
+  const born = was?.born ?? NaN;
+  return typeof was?.ino === "number" && sameFolder({ ino: was.ino, birthtimeMs: born }, folder)
+    ? home
+    : null;
 }
 
 export class HistoryIdError extends Error {
@@ -120,19 +192,22 @@ export class HistoryIdError extends Error {
   }
 }
 
-type Folder = FolderIdentity & { dev: number };
+type Folder = FolderIdentity & { dev: number; mount?: string };
 
-const recordOf = (dir: string, folder: Folder) => ({
+type WrittenRecord = { dir: string; ino: number; born: number; mount?: string; dev?: number };
+
+const recordOf = (dir: string, folder: Folder): WrittenRecord => ({
   dir,
   ino: folder.ino,
   born: folder.birthtimeMs,
-  dev: folder.dev,
+  ...(folder.mount !== undefined ? { mount: folder.mount } : { dev: folder.dev }),
 });
 
-const sameRecord = (was: ProjectRecord | null, record: ReturnType<typeof recordOf>) =>
+const sameRecord = (was: ProjectRecord | null, record: WrittenRecord) =>
   was?.dir === record.dir &&
   was.ino === record.ino &&
   was.born === record.born &&
+  was.mount === record.mount &&
   was.dev === record.dev;
 
 function markUsed(historyDir: string): void {

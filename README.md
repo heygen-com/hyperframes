@@ -98,16 +98,24 @@ npx hyperframes skills update
 
 Then try: _Using `/hyperframes`, create a 10-second product intro with a fade-in title, a background video, and subtle background music._
 
-### Claude Code plugin
+### Agent skills marketplace
+
+Primary entry: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Point any agent that reads that file at this repo, then install `hyperframes@hyperframes`. Claude Code and Codex manifests are included for those agents; they are not required for the generic marketplace path.
 
 ```bash
+# Agents that use .agents/plugins/marketplace.json:
+# add heygen-com/hyperframes as a marketplace, then install hyperframes@hyperframes
+
+# Claude Code
 claude plugin marketplace add heygen-com/hyperframes
 claude plugin install hyperframes@hyperframes
+
+# Codex
+codex plugin marketplace add heygen-com/hyperframes
+codex plugin add hyperframes@hyperframes
 ```
 
-### Codex, Cursor, Gemini CLI, Copilot
-
-See the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
+Cursor, Gemini CLI, Copilot, and updates: see the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
 
 ### By hand, with the CLI
 

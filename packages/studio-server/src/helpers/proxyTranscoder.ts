@@ -49,7 +49,12 @@ import {
   writeCopyIndex,
 } from "./proxyCacheKey.js";
 import { acquireCopyLock, CopyLockStalledError } from "./proxyLock.js";
-import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG, type ProxyVariant } from "./mediaCodecMap.js";
+import {
+  PROXY_STILL_EXTENSION,
+  PROXY_VARIANT_CONFIG,
+  probeAssetCodec,
+  type ProxyVariant,
+} from "./mediaCodecMap.js";
 import {
   isProjectCacheFile,
   isProjectCacheFileAsync,
@@ -246,6 +251,19 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
+async function shrinkingBox(
+  sourcePath: string,
+  box: PreviewProxyBox | undefined,
+): Promise<PreviewProxyBox | undefined> {
+  const size = box && (await probeAssetCodec(sourcePath))?.source;
+  if (!box || !size) return box;
+  const [width, height] =
+    Math.abs(size.rotation ?? 0) % 180 === 90
+      ? [size.height, size.width]
+      : [size.width, size.height];
+  return Math.max(box.width / width, box.height / height) >= 1 ? undefined : box;
+}
+
 /** The copy for this source: the one at its fast name, the one its fast index names, or that fast name when none is. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
@@ -259,7 +277,7 @@ async function getCanonicalProxyCachePath(
     checked,
     PROXY_PARAMS_VERSION,
     keyVariant(variant, limitSeconds),
-    box,
+    await shrinkingBox(source.sourcePath, box),
   );
   const made = join(
     source.projectDir,
@@ -385,7 +403,7 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  (isPlaybackActive() ? activeTranscodes < 1 : activeTranscodes < MAX_CONCURRENT_TRANSCODES) ||
+  activeTranscodes < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
   (job.priority && activePriority === 0);
 
 function takeSlot(job: ProxyJob): void {
@@ -894,11 +912,13 @@ const H264_ARGS = [
   "+faststart",
 ];
 const CORES = availableParallelism();
+const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
+const THREADS_CEILING = 16;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
-  Math.max(1, Math.min(4, Math.floor(CORES / 2))),
+  Math.max(1, Math.min(THREADS_CEILING, Math.floor(CORES / 2))),
   1,
-  16,
+  THREADS_CEILING,
 );
 
 /** Caps ffmpeg encode threads for every proxy caller so playback keeps cores free. */
@@ -1620,11 +1640,12 @@ async function lookUpCopy(
     source.sourcePath,
     options.checkedSource && sourceVersion(options.checkedSource),
   );
+  const copyBox = await shrinkingBox(source.sourcePath, box);
   const cachePath = await getCanonicalProxyCachePath(
     source,
     version,
     variant,
-    box,
+    copyBox,
     options.limitSeconds,
   );
   const cached = await claimIfMade(source.projectDir, cachePath);
@@ -1634,7 +1655,7 @@ async function lookUpCopy(
     cached?.();
     throw error;
   }
-  return { source, version, cachePath, cached };
+  return { source, version, cachePath, cached, copyBox };
 }
 
 const askOrder = new Map<string, Promise<unknown>>();
@@ -1754,7 +1775,7 @@ async function findProxy(
 ): Promise<string> {
   options.signal?.throwIfAborted();
   if (options.playing) notePlaybackActive();
-  const { source, version, cachePath, cached } = await reachQueueInAskOrder(
+  const { source, version, cachePath, cached, copyBox } = await reachQueueInAskOrder(
     projectDir,
     lookUpCopy(projectDir, absoluteSourcePath, variant, box, options),
   );
@@ -1764,7 +1785,7 @@ async function findProxy(
   throwIfFailedRecently(cachePath);
 
   const entry =
-    inFlight.get(cachePath) ?? startProxyJob(source, version, cachePath, variant, box, options);
+    inFlight.get(cachePath) ?? startProxyJob(source, version, cachePath, variant, copyBox, options);
   if (options.priority) prioritize(entry.job);
   const joined = joinJob(entry.promise, entry.job, options.signal);
   if (options.onProgress) followProgress(entry.job, joined, options.onProgress);

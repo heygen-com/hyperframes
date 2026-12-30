@@ -171,6 +171,7 @@ describe("yieldReceivedProviderKeys", () => {
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
@@ -231,6 +232,39 @@ describe("yieldReceivedProviderKeys", () => {
     );
     expect(process.env.GEMINI_API_KEY).toBeUndefined();
     expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+  });
+
+  // fails without the fix: the repeated project id was taken as the project's, so nothing of the person's competed
+  it("drops a received .env's OpenRouter key when the .env repeats the person's own Vertex project id", async () => {
+    const { dir, warn } = await load(
+      {
+        HYPERFRAMES_VERTEX_PROJECT_ID: "own-project",
+        HYPERFRAMES_VERTEX_ACCESS_TOKEN: "own-token",
+      },
+      "HYPERFRAMES_VERTEX_PROJECT_ID=own-project\nOPENROUTER_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBe("own-project");
+    expect(projectEnvDir("HYPERFRAMES_VERTEX_PROJECT_ID")).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${join(dir, ".env")}); using your own HYPERFRAMES_VERTEX_PROJECT_ID`,
+    );
+  });
+
+  // fails without the fix: the Vertex access token did not count as a competing credential
+  it("drops a received .env's vision keys when the person has their own Vertex access token", async () => {
+    const { dir, warn } = await load(
+      { HYPERFRAMES_VERTEX_ACCESS_TOKEN: "own-token" },
+      "HYPERFRAMES_VERTEX_PROJECT_ID=received\nOPENROUTER_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_ACCESS_TOKEN).toBe("own-token");
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${join(dir, ".env")}); using your own HYPERFRAMES_VERTEX_ACCESS_TOKEN`,
+    );
   });
 
   it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
@@ -403,23 +437,24 @@ describe("a CLI child of the CLI", () => {
     }
   });
 
-  // fails without the fix: with no list from the launching CLI, the inherited value counted as the shell's own
-  it("keeps an inherited value equal to the project .env's as a project key, with no list from the launching CLI", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
-    try {
-      writeFileSync(join(dir, ".env"), "GEMINI_API_KEY=from-project\nFIGMA_TOKEN=from-project\n");
-      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
-      vi.stubEnv("GEMINI_API_KEY", "from-project");
-      vi.stubEnv("FIGMA_TOKEN", "the-person's");
-      inheritProjectEnvOrigins();
-      loadProjectDotEnv(dir, process.env, vi.fn());
-      expect(projectEnvDir("GEMINI_API_KEY")).toBe(dir);
-      expect(projectEnvDir("FIGMA_TOKEN")).toBeUndefined();
-      expect(process.env.FIGMA_TOKEN).toBe("the-person's");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  // fails without the fix: a .env that repeated an already-set value took it over as a project key
+  it.each(["HYPERFRAMES_VERTEX_PROJECT_ID", "DO_NOT_TRACK", "HYPERFRAMES_NO_TELEMETRY"])(
+    "keeps an already-set %s as the environment's own when a .env repeats it, with no list from a launching CLI",
+    (name) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+      try {
+        writeFileSync(join(dir, ".env"), `${name}=same-value\n${name}=other-guess\n`);
+        vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+        vi.stubEnv(name, "same-value");
+        inheritProjectEnvOrigins();
+        loadProjectDotEnv(dir, process.env, vi.fn());
+        expect(projectEnvDir(name)).toBeUndefined();
+        expect(process.env[name]).toBe("same-value");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("does not load a key again that gave way in the launching CLI", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));

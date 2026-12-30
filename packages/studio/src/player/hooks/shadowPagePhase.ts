@@ -1,4 +1,5 @@
 import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
 import type { IframeWindow } from "../lib/playbackTypes";
 import { previewPageStep } from "../lib/bridgePlayback";
 import { previewFrameOpaque } from "../lib/previewChannel";
@@ -62,6 +63,18 @@ export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number)
     // expected: a host answer that throws counts as answered, so the reload keeps its own time limit
     return false;
   }
+}
+const SERVER_RECHECK_MS = 1000;
+export function failOnceServed(iframe: HTMLIFrameElement, fail: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = (waited: boolean) => {
+    if (waitsOnServer(iframe, loadLimitMs()))
+      timer = setTimeout(() => check(true), SERVER_RECHECK_MS);
+    else if (waited) timer = setTimeout(fail, loadLimitMs());
+    else fail();
+  };
+  check(false);
+  return () => clearTimeout(timer);
 }
 export function pageGotTo(iframe: HTMLIFrameElement | null): string {
   if (iframe && previewFrameOpaque(iframe)) {

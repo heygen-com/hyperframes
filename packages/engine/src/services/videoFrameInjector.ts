@@ -628,6 +628,8 @@ export interface ElementStackingInfo {
    * clipping ancestor was found — render at full element bounds.
    */
   clipRect: { x: number; y: number; width: number; height: number } | null;
+  /** An HDR element whose own or an ancestor's clip-path or mask-image shapes what shows of it. */
+  clipOrMask?: boolean;
 }
 
 /**
@@ -638,17 +640,33 @@ export interface ElementStackingInfo {
  * can determine z-ordering between DOM content and HDR video/image elements.
  *
  * @param nativeHdrIds Combined set of HDR-tagged element IDs (videos AND images).
+ * @param extraIds Ids of elements to list as well when they carry no `data-start`,
+ *   such as the scenes a shader transition names. Each element is listed once.
  */
 export async function queryElementStacking(
   page: Page,
   nativeHdrIds: Set<string>,
+  extraIds: readonly string[] = [],
 ): Promise<ElementStackingInfo[]> {
   const hdrIds = Array.from(nativeHdrIds);
   return page.evaluate(
     // fallow-ignore-next-line complexity
-    (hdrIdList: string[], prefix: string, suffix: string): ElementStackingInfo[] => {
+    (
+      hdrIdList: string[],
+      prefix: string,
+      suffix: string,
+      extraIdList: readonly string[],
+    ): ElementStackingInfo[] => {
       const hdrSet = new Set(hdrIdList);
-      const elements = document.querySelectorAll("[data-start]");
+      const elements = Array.from(document.querySelectorAll("[data-start]"));
+      const listed = new Set(elements);
+      for (const extraId of extraIdList) {
+        const extra = document.getElementById(extraId);
+        if (extra && !listed.has(extra)) {
+          listed.add(extra);
+          elements.push(extra);
+        }
+      }
       const results: ElementStackingInfo[] = [];
 
       // Walk up the DOM to find the effective z-index from the nearest
@@ -886,6 +904,17 @@ export async function queryElementStacking(
         );
       }
 
+      function isClippedOrMasked(node: Element): boolean {
+        for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
+          const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
+            webkitMaskImage?: string;
+          };
+          const mask = cs.maskImage || cs.webkitMaskImage || "none";
+          if ((cs.clipPath && cs.clipPath !== "none") || mask !== "none") return true;
+        }
+        return false;
+      }
+
       for (const el of elements) {
         // Report the render id so callers can match these back to the media list.
         // `||`, not `??`: `__hfMediaId` yields "" for an element with neither id.
@@ -921,6 +950,7 @@ export async function queryElementStacking(
           visible,
           renderFrameVisible,
           isHdr: hdrSet.has(id),
+          clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
           // elements, the element-level transform is sufficient for reference.
@@ -939,5 +969,6 @@ export async function queryElementStacking(
     hdrIds,
     RENDER_FRAME_ID_PREFIX,
     RENDER_FRAME_ID_SUFFIX,
+    extraIds,
   );
 }

@@ -1,6 +1,6 @@
 import { TimeoutError, type Browser } from "puppeteer-core";
 import { describe, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "./chromeTestUtils";
+import { closeTestChrome, launchTestChrome, launchTestChromeWith } from "./chromeTestUtils";
 import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 vi.mock("../vite.browser", () => ({
@@ -136,6 +136,18 @@ describe("launchTestChrome", () => {
     const launch = vi.fn().mockRejectedValue(new Error("no such file"));
     await expect(launchTestChrome(launch)).rejects.toThrow("no such file");
     expect(launch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("launchTestChromeWith", () => {
+  it("closes the launched browser when parallel setup work rejects", async () => {
+    const close = vi.fn(async () => undefined);
+    const { browser } = fakeBrowser(close);
+    const failure = new Error("bundle failed");
+    await expect(
+      launchTestChromeWith(() => Promise.reject(failure), vi.fn().mockResolvedValueOnce(browser)),
+    ).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledOnce();
   });
 });
 

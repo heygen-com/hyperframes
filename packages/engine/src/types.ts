@@ -54,7 +54,8 @@ export type CaptureWarningCode =
   | "sub_timeline_script_failure"
   | "script_error_isolated"
   | "vfx_failure"
-  | "live_map_detected";
+  | "live_map_detected"
+  | "hdr_effect_dropped";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -113,6 +114,7 @@ export interface CaptureOptions {
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
   onScreenshotRetry?: () => void;
+  onSetupPassed?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
    * NTSC is `{ num: 30000, den: 1001 }`. Captures are scheduled by the

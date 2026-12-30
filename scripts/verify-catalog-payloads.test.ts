@@ -9,11 +9,14 @@ import assert from "node:assert/strict";
 import {
   changedItems,
   declaresWebgpu,
+  DEFAULT_CONCURRENCY,
   itemsFromDiff,
+  parseArgs,
   withoutAbortedMedia,
   withoutMissingCaptionOverrides,
   parsePayload,
   remainingFailures,
+  runPool,
   withoutWebgpuAbsence,
 } from "./verify-catalog-payloads.ts";
 import { checkPageLoads } from "../packages/producer/src/verifyStaticPage.ts";
@@ -219,5 +222,38 @@ describe("checkPageLoads with outside hosts unreachable", () => {
       ),
       failures.join("\n"),
     );
+  });
+});
+
+describe("runPool and --concurrency", () => {
+  it("parses default and explicit --concurrency values and rejects invalid ones", () => {
+    assert.equal(parseArgs([]).concurrency, DEFAULT_CONCURRENCY);
+    assert.equal(parseArgs(["--concurrency", "6"]).concurrency, 6);
+    for (const bad of ["0", "-2", "1.5", "abc"]) {
+      assert.throws(() => parseArgs(["--concurrency", bad]), /Invalid --concurrency/);
+    }
+  });
+
+  it("runs workers concurrently up to the cap and preserves result order", async () => {
+    let active = 0;
+    let peak = 0;
+    const release: (() => void)[] = [];
+    const done = runPool([10, 20, 30, 40, 50], 3, async (value) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      if (release.length < 3) {
+        await new Promise<void>((resolve) => {
+          release.push(resolve);
+          if (release.length === 3) {
+            for (const wake of release) wake();
+          }
+        });
+      }
+      active -= 1;
+      return value * 2;
+    });
+    assert.deepEqual(await done, [20, 40, 60, 80, 100]);
+    assert.equal(peak, 3);
+    assert.deepEqual(await runPool([], 4, async () => 1), []);
   });
 });

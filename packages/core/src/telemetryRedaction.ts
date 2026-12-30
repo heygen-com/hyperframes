@@ -7,11 +7,13 @@ function truncateTelemetryString(value: string, maxLength: number): string {
   return `${value.slice(0, end)}…`;
 }
 
-/** Strips http(s) URL queries, and any signing parameter left without its URL (e.g. after a cut). */
+/** Strips URL queries and stray signing parameters. Each pattern can start once per run, which keeps it linear. */
 export function redactUrlQueryStrings(value: string): string {
   return value
-    .replace(/\b(https?:\/\/[^\s?]+)\?[^\s]*/g, "$1?…")
-    .replace(/((?:X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
+    .replace(/\b(https?:\/\/[^\s?]+)(\?\S*)?/g, (url, beforeQuery: string, query?: string) =>
+      query === undefined ? url : `${beforeQuery}?…`,
+    )
+    .replace(/((?:(?<![\w-])X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
 }
 
 /**

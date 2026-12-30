@@ -63,10 +63,22 @@ jobs:
         with:
           node-version: 22
 
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - run: bun install --frozen-lockfile
 
-      # The bench serves packages/player/dist and packages/core/dist, as the Linux perf shards do.
-      - run: bun run build
+      # The bench only serves packages/player/dist and packages/core/dist.
+      - name: Build player prerequisites
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/player build
 
       - name: Generate heavy media
         run: |

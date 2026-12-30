@@ -932,11 +932,12 @@ function findAllTweenCalls(
   targetBindings: TargetBindings,
 ): TweenCallInfo[] {
   const results: TweenCallInfo[] = [];
+  const ancestors: any[] = [];
 
   // fallow-ignore-next-line complexity
-  function visit(node: any, ancestors: readonly any[]): void {
+  function visit(node: any): void {
     if (!node || typeof node !== "object") return;
-    const nodeAncestors = [...ancestors, node];
+    ancestors.push(node);
 
     // Fire BEFORE children (pre-order) so chained outer calls come first.
     if (node.type === "CallExpression") {
@@ -961,6 +962,7 @@ function findAllTweenCalls(
       ) {
         const method = callee.property.name;
         const args = node.arguments;
+        const nodeAncestors = ancestors.slice();
         const selectorValue =
           args.length >= 1
             ? (resolveTargetSelector(args[0], nodeAncestors, scope, targetBindings) ??
@@ -996,22 +998,24 @@ function findAllTweenCalls(
       }
     }
 
-    // Traverse children. Object.keys preserves insertion order, so callee
-    // comes before arguments in acorn's CallExpression nodes.
-    for (const key of Object.keys(node)) {
+    // Traverse children. Property iteration order preserves insertion order, so
+    // callee comes before arguments in acorn's CallExpression nodes.
+    for (const key in node) {
       if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
       const child = (node as any)[key];
       if (Array.isArray(child)) {
-        for (const item of child) {
-          if (item && typeof item === "object" && item.type) visit(item, nodeAncestors);
+        for (let i = 0; i < child.length; i++) {
+          const item = child[i];
+          if (item && typeof item === "object" && item.type) visit(item);
         }
       } else if (child && typeof child === "object" && (child as any).type) {
-        visit(child, nodeAncestors);
+        visit(child);
       }
     }
+    ancestors.pop();
   }
 
-  visit(ast, []);
+  visit(ast);
   return results;
 }
 
@@ -2203,8 +2207,14 @@ function readTimelineTweens(
   applyTimelineDefaults(rawAnims, defaults);
   // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
   // enrichment; the write path keeps source untouched for round-trip parity).
-  seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  seedSetStates(
+    rawAnims,
+    script.includes("set") ? collectGsapSetStates(ast, scope, targetBindings, script) : new Map(),
+  );
+  resolveTimelinePositions(
+    rawAnims,
+    script.includes("addLabel") ? collectAddLabelDefs(ast, ref, scope, calls) : [],
+  );
   // Honesty pass (read path only): make staggered collection tweens read as
   // real per-element motion instead of a flat no-op. Done after positions so
   // duration is settled; before ids so the annotation is part of the id.
@@ -2214,6 +2224,9 @@ function readTimelineTweens(
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
 export function gsapScriptMotionPathFirstUseIndex(script: string): number | null {
+  if (!script.includes("motionPath") && !script.includes("\\u") && !script.includes("\\x")) {
+    return null;
+  }
   try {
     const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
@@ -2309,6 +2322,7 @@ export interface GsapLabelEntry {
  * Pure — no side effects, no DOM, no Date.now.
  */
 export function extractGsapLabels(script: string): GsapLabelEntry[] {
+  if (!script.includes("addLabel")) return [];
   try {
     const ast = acorn.parse(script, {
       ecmaVersion: "latest",

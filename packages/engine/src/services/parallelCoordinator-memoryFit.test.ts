@@ -287,4 +287,66 @@ describe("a parallel capture whose page is heavier than the memory budget assume
       vi.unstubAllEnvs();
     }
   });
+
+  it("launches workers concurrently and skips the serial memory probe when calibration already measured browserRssMb", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-known-rss-"));
+    const started: string[] = [];
+    let releaseWorker0!: () => void;
+    const worker0Init = new Promise<void>((resolve) => {
+      releaseWorker0 = resolve;
+    });
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        const tag = outputDir.slice(-8);
+        started.push(tag);
+        return {
+          options: {},
+          browserConsoleBuffer: [],
+          outputDir,
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async (session: CaptureSession) => {
+        if ((session as unknown as { outputDir: string }).outputDir.endsWith("worker-0")) {
+          await worker0Init;
+        }
+      }),
+      captureFrame: vi.fn(async (_session: CaptureSession, frameIndex: number) => ({
+        path: join(root, `frame_${frameIndex}.png`),
+      })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const tasks = distributeFrames(60, 6, root);
+      const runPromise = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        tasks,
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // 24 GiB * 0.5 / 3.7 GiB = 3 workers; all 3 must launch before worker-0 finishes initializeSession.
+        { knownBrowserRssMb: 3_700 },
+      );
+      await vi.waitFor(() => expect(started).toEqual(["worker-0", "worker-1", "worker-2"]));
+      releaseWorker0();
+      const results = await runPromise;
+      expect(results).toHaveLength(3);
+      expect(tasks).toHaveLength(3);
+    } finally {
+      warn.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

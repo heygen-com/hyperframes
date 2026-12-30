@@ -92,7 +92,8 @@ import {
   terminalText,
 } from "@hyperframes/core";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { resolveProject } from "../utils/project.js";
+import { isUnderCompositions } from "../utils/project.js";
+import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 import {
   definitiveEntryMismatchComposition,
   hasDefinitiveEntryMismatch,
@@ -103,6 +104,11 @@ import { geminiKeyName, noteProjectProviderKey } from "../utils/dotEnv.js";
 import { normalizeErrorMessage, atStep } from "../utils/errorMessage.js";
 import { describeSharpLoadFailure } from "../utils/sharpLoadFailure.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { c } from "../ui/colors.js";
 import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
@@ -891,6 +897,7 @@ export const examples: Example[] = [
     "hyperframes snapshot ./my-video --frames 10",
   ],
   ["Capture exact moments, in seconds", "hyperframes snapshot --at 1.5,4.3,8.1"],
+  ["Capture a single HTML page, such as a static board", "hyperframes snapshot boards/plan.html"],
   ["View the 3D stage from an isometric angle", "hyperframes snapshot --angle iso"],
   ["Zoom into an element for a high-density crop", "hyperframes snapshot --zoom '#headline'"],
   [
@@ -1009,6 +1016,21 @@ export function captureSnapshots(
   );
 }
 
+async function stageSingleSnapshotFile(projectDir: string, singleFile: string) {
+  const stage = await singleFileStage(singleFile, projectDir);
+  const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-single-"));
+  try {
+    const notice = leftOutNotice(
+      `snapshot ${entryPath(projectDir, singleFile)}`,
+      stageReferencedFiles(stage.root, stage.entries, dir),
+    );
+    return { dir, entryFile: stage.entryFile, notice };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 async function captureSnapshotsFrom(
   projectDir: string,
   opts: {
@@ -1033,6 +1055,8 @@ async function captureSnapshotsFrom(
     /** Progress lines; `--json` sends them to stderr so stdout stays one envelope. */
     log?: (message: string) => void;
     record?: boolean;
+    entryFile?: string;
+    singleFile?: string;
   },
 ): Promise<CapturedSnapshots> {
   const startedAt = performance.now();
@@ -1058,28 +1082,37 @@ async function captureSnapshotsFrom(
   let review: ReviewPlan | undefined;
   let reviewList: ReviewFrame[] | undefined;
   const reviewPaths = new Map<ReviewFrame, string>();
-
-  // Localize fonts (embed remote @font-face as data URIs, matching the render
-  // path) so snapshots render the real font instead of a fallback sans.
-  const html = await bundleWithLocalizedFonts(projectDir);
-  const entry = join(projectDir, "index.html");
-  const swallowed = existsSync(entry)
-    ? await selfClosedMediaWarning(readFileSync(entry, "utf8"))
-    : null;
-  if (swallowed) {
-    warnings.push(swallowed);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
-  }
-  const server = await serveCapturePage(projectDir, html, opts.autoProxy);
-  const fps = compositionFps(html);
-  const heldVideoIds = localVideoRenderIds(html);
-  const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
-
   const savedPaths: string[] = [];
   let pairSheetFailure: string | null = null;
 
+  const singleFile =
+    opts.singleFile ?? (opts.entryFile ? resolve(projectDir, opts.entryFile) : undefined);
+  const staged = singleFile ? await stageSingleSnapshotFile(projectDir, singleFile) : null;
+  if (staged?.notice) {
+    warnings.push(staged.notice);
+    console.warn(c.dim(terminalText(staged.notice)));
+  }
+  const serveDir = staged?.dir ?? projectDir;
+  const entryName = staged?.entryFile ?? "index.html";
+  let server: Awaited<ReturnType<typeof serveCapturePage>> | undefined;
+
   try {
-    const heldHints = await heldVideoHints(projectDir, localVideos(html), heldProbes);
+    // Localize fonts (embed remote @font-face as data URIs, matching the render
+    // path) so snapshots render the real font instead of a fallback sans.
+    const html = await bundleWithLocalizedFonts(serveDir, undefined, { entryFile: entryName });
+    const entry = join(serveDir, entryName);
+    const swallowed = existsSync(entry)
+      ? await selfClosedMediaWarning(readFileSync(entry, "utf8"), entryName)
+      : null;
+    if (swallowed) {
+      warnings.push(swallowed);
+      console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
+    }
+    server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const fps = compositionFps(html);
+    const heldVideoIds = localVideoRenderIds(html);
+    const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
+    const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const {
       browser: chromeBrowser,
       page,
@@ -1150,7 +1183,13 @@ async function captureSnapshotsFrom(
         return 0;
       });
 
-      if (duration <= 0 && !opts.at?.length) {
+      const staticPage =
+        duration <= 0 &&
+        (await page.evaluate(() => !document.querySelector("[data-composition-id]")));
+      const stillAt = durationlessTimes(duration, staticPage, opts);
+      if (stillAt) {
+        log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
+      } else if (duration <= 0 && !opts.at?.length) {
         return { paths: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
       }
 
@@ -1195,7 +1234,7 @@ async function captureSnapshotsFrom(
             }
           : computeSnapshotTimes(duration, {
               frames: numFrames,
-              at: opts.at,
+              at: opts.at ?? stillAt,
               includeEnd: opts.includeEnd,
             });
       if (range)
@@ -1283,9 +1322,9 @@ async function captureSnapshotsFrom(
       const checkedProjectVideo = (src: string): ReturnType<typeof projectVideoFile> => {
         const known = projectVideos.get(src);
         if (known) return known;
-        const checked = projectVideoFile(projectDir, src).then((project) => {
+        const checked = projectVideoFile(serveDir, src).then((project) => {
           if (project?.refused) {
-            const message = `${relative(projectDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+            const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
             warnings.push(message);
             console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
           }
@@ -1384,9 +1423,7 @@ async function captureSnapshotsFrom(
           });
           const candidates = await Promise.all(
             pageVideos.map(async (video) => {
-              const file = heldVideos.has(video.id)
-                ? projectLocalFile(projectDir, video.src)
-                : null;
+              const file = heldVideos.has(video.id) ? projectLocalFile(serveDir, video.src) : null;
               return video.srcDuration > 0 || !file
                 ? video
                 : { ...video, srcDuration: (await probeHeldVideo(file, heldProbes)).duration };
@@ -1631,7 +1668,11 @@ async function captureSnapshotsFrom(
       await chromeBrowser.close();
     }
   } finally {
-    await server.close();
+    try {
+      if (server) await server.close();
+    } finally {
+      if (staged) rmSync(staged.dir, { recursive: true, force: true });
+    }
     const recorded = capture
       ? await recordSnapshotArtifacts(
           projectDir,
@@ -1696,7 +1737,10 @@ function warnUnsettledImages(images: UnsettledImages, time: number, warnings: st
 }
 
 /** What the project's own lint says about self-closed clips, which hide the rest of the page and blank every still. */
-export async function selfClosedMediaWarning(source: string): Promise<string | null> {
+export async function selfClosedMediaWarning(
+  source: string,
+  name = "index.html",
+): Promise<string | null> {
   const { lintHyperframeHtml } = await import("@hyperframes/lint");
   const found = (await lintHyperframeHtml(source)).findings.filter(
     (finding) => finding.code === "self_closing_media_tag",
@@ -1704,7 +1748,7 @@ export async function selfClosedMediaWarning(source: string): Promise<string | n
   if (found.length === 0) return null;
   const ids = found.flatMap((finding) => (finding.elementId ? [`#${finding.elementId}`] : []));
   return (
-    `index.html has ${found.length} self-closed <audio>/<video> tags${ids.length ? ` (${ids.slice(0, 3).join(", ")})` : ""}: ` +
+    `${name} has ${found.length} self-closed <audio>/<video> tags${ids.length ? ` (${ids.slice(0, 3).join(", ")})` : ""}: ` +
     "HTML leaves them open, so everything after the first one is hidden and stills come out blank. Write <audio ...></audio>."
   );
 }
@@ -1830,12 +1874,13 @@ function printReview(
 export default defineCommand({
   meta: {
     name: "snapshot",
-    description: "Capture key frames from a composition as PNG screenshots for visual verification",
+    description:
+      "Capture key frames from a composition or a single HTML page as PNG screenshots for visual verification",
   },
   args: {
     dir: {
       type: "positional",
-      description: "Project directory",
+      description: "Project directory or a single .html file (default: current directory)",
       required: false,
     },
     output: {
@@ -1955,8 +2000,14 @@ export default defineCommand({
     const composition =
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
-    const project = resolveProject(args.dir);
-    const lintResult = await lintProject(project.dir);
+    const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
+    const lintResult = await lintProject(
+      project.dir,
+      entryFile,
+      entryFile && isUnderCompositions(project.dir, entryFile)
+        ? { isSubComposition: true }
+        : undefined,
+    );
     if (hasDefinitiveEntryMismatch(lintResult)) {
       const candidate = definitiveEntryMismatchComposition(lintResult);
       log("");
@@ -1974,11 +2025,8 @@ export default defineCommand({
           ),
         );
       } else if (candidate) {
-        log(
-          c.dim(
-            `  Move or mount ${terminalText(candidate)} as a project index.html before snapshotting; snapshot accepts project directories, not individual HTML files.`,
-          ),
-        );
+        const target = terminalText(`<project>/${candidate}`);
+        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
       }
       log("");
       if (asJson) {
@@ -2006,9 +2054,10 @@ export default defineCommand({
       camera && (camera.yaw !== 0 || camera.pitch !== 0)
         ? ` ${c.dim(`(angle yaw ${camera.yaw}° pitch ${camera.pitch}°)`)}`
         : "";
-    log(
-      `${c.accent("◆")}  Capturing ${label} from ${c.accent(terminalText(project.name))}${angleLabel}`,
-    );
+    const source = entryFile
+      ? `${project.name}/${entryPath(project.dir, entryFile)}`
+      : project.name;
+    log(`${c.accent("◆")}  Capturing ${label} from ${c.accent(terminalText(source))}${angleLabel}`);
 
     let managedSnapshotDir: string | undefined;
     let exitCode = 0;
@@ -2036,6 +2085,8 @@ export default defineCommand({
           keep: args.keep === true,
           review: reviewMode,
           log,
+          entryFile,
+          singleFile,
         });
         const onDisk = snapshotsOnDisk(project.dir, captured.paths);
         const paths = onDisk.written;

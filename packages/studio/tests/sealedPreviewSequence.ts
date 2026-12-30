@@ -91,6 +91,7 @@ export async function openStudio(
       __hold: boolean;
       __saved: string;
       __reloads: number;
+      __loads: number;
       __reload: () => void;
       __load: () => void;
       __loading: boolean;
@@ -100,22 +101,34 @@ export async function openStudio(
     w.__hold = true;
     w.__saved = first;
     w.__reloads = 0;
-    // As Studio's shadow reload (useShadowPreviewReload.ts): a save during the load loads the newer file again.
+    w.__loads = 0;
+    // As Studio's shadow reload (useShadowPreviewReload.ts): a save or reload during an in-flight load queues the next
+    // load until the current srcdoc settles, so overlapping navigations cannot deliver a stale load event.
     const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+    let onLoad: (() => void) | null = null;
+    let pendingLoad = false;
     w.__load = () => {
+      if (w.__loading) {
+        pendingLoad = true;
+        return;
+      }
       const iframe = document.querySelector("iframe")!;
       const content = w.__saved;
       const revision = studio.studioFileRevision();
+      w.__loads++;
       w.__loading = true;
-      iframe.addEventListener(
-        "load",
-        () => {
-          if (w.__saved !== content) return w.__load();
-          studio.previewLoadShows(iframe, revision);
+      pendingLoad = false;
+      if (onLoad) iframe.removeEventListener("load", onLoad);
+      onLoad = () => {
+        onLoad = null;
+        if (pendingLoad || w.__saved !== content || studio.studioFileRevision() !== revision) {
           w.__loading = false;
-        },
-        { once: true },
-      );
+          return w.__load();
+        }
+        studio.previewLoadShows(iframe, revision);
+        w.__loading = false;
+      };
+      iframe.addEventListener("load", onLoad, { once: true });
       w.__studioLoads(iframe, content);
     };
     w.__loading = false;
@@ -281,16 +294,16 @@ async function sendSave<Saved, Save extends string>(
   );
   const sent = () =>
     studioPage.evaluate(() => {
-      const w = window as unknown as { __posted: number; __reloads: number };
-      return w.__posted + w.__reloads;
+      const w = window as unknown as { __posted: number; __reloads: number; __loads: number };
+      return w.__posted + w.__reloads + w.__loads;
     });
   const count = await sent();
   await fixture.send(studioPage, save, before, after, revision);
-  // Studio posts the request a tick later, or reloads when nothing can apply in place; its fate holds until then.
+  // Studio posts a tick later, reloads, or an in-flight shadow load picks up the newer file.
   await studioPage.waitForFunction(
     (n) => {
-      const w = window as unknown as { __posted: number; __reloads: number };
-      return w.__posted + w.__reloads > n;
+      const w = window as unknown as { __posted: number; __reloads: number; __loads: number };
+      return w.__posted + w.__reloads + w.__loads > n;
     },
     {},
     count,

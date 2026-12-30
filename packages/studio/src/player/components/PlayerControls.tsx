@@ -194,7 +194,7 @@ export const PlayerControls = memo(function PlayerControls({
   const setTimeDisplayMode = usePlayerStore.getState().setTimeDisplayMode;
 
   const timeDisplayRef = useRef<HTMLSpanElement>(null);
-  const currentTimeRef = useRef(0);
+  const displayStateRef = useRef({ time: 0, text: "" });
   const timeDisplayModeRef = useRef(timeDisplayMode);
   timeDisplayModeRef.current = timeDisplayMode;
 
@@ -203,22 +203,25 @@ export const PlayerControls = memo(function PlayerControls({
   const controlsDisabled = disabled || !timelineReady;
 
   useEffect(() => {
-    if (!timeDisplayRef.current) return;
-    const t = currentTimeRef.current;
-    timeDisplayRef.current.textContent =
-      timeDisplayMode === "frame" ? formatFrameTime(t, duration, compositionFps()) : formatTime(t);
+    syncTimeDisplayText(
+      timeDisplayRef.current,
+      displayStateRef.current,
+      displayStateRef.current.time,
+      duration,
+      timeDisplayMode,
+    );
   }, [duration, timeDisplayMode]);
 
   useMountEffect(() => {
     const updateTime = (time: number) => {
-      currentTimeRef.current = time;
-      if (!timeDisplayRef.current) return;
-      const currentDuration = durationRef.current;
-      const text =
-        timeDisplayModeRef.current === "frame"
-          ? formatFrameTime(time, currentDuration, compositionFps())
-          : formatTime(time);
-      if (timeDisplayRef.current.textContent !== text) timeDisplayRef.current.textContent = text;
+      displayStateRef.current.time = time;
+      syncTimeDisplayText(
+        timeDisplayRef.current,
+        displayStateRef.current,
+        time,
+        durationRef.current,
+        timeDisplayModeRef.current,
+      );
     };
     const unsubscribe = liveTime.subscribe(updateTime);
     updateTime(usePlayerStore.getState().currentTime);
@@ -296,3 +299,18 @@ export const PlayerControls = memo(function PlayerControls({
     </div>
   );
 });
+
+function syncTimeDisplayText(
+  el: HTMLSpanElement | null,
+  state: { time: number; text: string },
+  time: number,
+  duration: number,
+  mode: "time" | "frame",
+): void {
+  if (!el) return;
+  const text =
+    mode === "frame" ? formatFrameTime(time, duration, compositionFps()) : formatTime(time);
+  if (state.text === text) return;
+  state.text = text;
+  el.textContent = text;
+}

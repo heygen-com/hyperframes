@@ -34,7 +34,7 @@ function startupArgs(args: readonly string[], profile: string): string[] {
       !arg.startsWith("--remote-debugging") &&
       !arg.startsWith("--user-data-dir"),
   );
-  return [...kept, `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"];
+  return [...kept, `--user-data-dir=${profile}`, "--remote-debugging-pipe", "about:blank"];
 }
 
 function tail(stderr: string): string {
@@ -64,7 +64,7 @@ export async function diagnoseChromeStartup(
       let stderr = "";
       const child = spawn(executablePath, startupArgs(args, profile), {
         env: buildChromeLaunchEnv(options.env),
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
         windowsHide: true,
       });
       const timer = setTimeout(() => {
@@ -80,7 +80,7 @@ export async function diagnoseChromeStartup(
         },
         { once: true },
       );
-      child.stderr.on("data", (chunk: Buffer) => {
+      child.stderr!.on("data", (chunk: Buffer) => {
         stderr = (stderr + chunk.toString()).slice(-4000);
       });
       child.once("error", (error) => {

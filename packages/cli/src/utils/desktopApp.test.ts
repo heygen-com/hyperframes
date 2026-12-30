@@ -14,7 +14,12 @@ import { join, resolve, win32 } from "node:path";
 import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
-import { loadProjectDotEnv, PROJECT_ENV_KEYS, PROJECT_ENV_ORIGINS } from "./dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_KEYS,
+  PROJECT_ENV_ORIGINS,
+} from "./dotEnv.js";
 import {
   AGENT_HANDOFF_FILE,
   agentSession,
@@ -371,21 +376,29 @@ describe("openInDesktop on Linux", () => {
     },
   );
 
-  // fails without the fix: a CLI started by another CLI took the inherited project values for the shell's own
   it.skipIf(process.platform === "win32")(
     "starts the app without project .env values this process inherited from the CLI that started it",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
       const seen = join(dir, "seen");
       const app = join(dir, "HyperFrames.AppImage");
-      const keys = PROJECT_ENV_KEYS;
+      const own = ["ELEVENLABS_API_KEY", "DO_NOT_TRACK"];
+      const inherited = PROJECT_ENV_KEYS.filter((name) => !own.includes(name));
       writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
       chmodSync(app, 0o755);
-      writeFileSync(join(dir, ".env"), keys.map((name) => `${name}=inherited-${name}`).join("\n"));
-      // The parent CLI loaded the .env and passed its environment on whole, with no list of where values came from.
-      for (const name of keys) vi.stubEnv(name, `inherited-${name}`);
+      writeFileSync(
+        join(dir, ".env"),
+        [...inherited.map((name) => `${name}=inherited-${name}`), "DO_NOT_TRACK=1"].join("\n"),
+      );
+      // The parent CLI loaded the .env and passed on its environment with the list of where each value came from.
+      for (const name of inherited) vi.stubEnv(name, `inherited-${name}`);
       vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
-      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      vi.stubEnv(
+        PROJECT_ENV_ORIGINS,
+        JSON.stringify(Object.fromEntries(inherited.map((name) => [name, dir]))),
+      );
+      inheritProjectEnvOrigins();
       loadProjectDotEnv(dir, process.env, () => {});
       const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
       try {
@@ -395,7 +408,9 @@ describe("openInDesktop on Linux", () => {
         await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
         const started = readFileSync(seen, "utf8");
         expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
-        for (const name of keys) expect(started).not.toContain(`inherited-${name}`);
+        // fails without the fix: a .env repeating the person's own opt-out made it look like the project's
+        expect(started).toContain("DO_NOT_TRACK=1");
+        for (const name of inherited) expect(started).not.toContain(`inherited-${name}`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

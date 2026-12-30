@@ -1,5 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome, showWithRuntime } from "./chromeTestUtils";
+import {
+  closeTestChrome,
+  launchTestChrome,
+  openTestPage,
+  showWithRuntime,
+} from "./chromeTestUtils";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -21,6 +26,36 @@ it("shows a page that names the GSAP CDN script without the page making a reques
       "object",
     );
     expect(requests).toEqual([]);
+  } finally {
+    await closeTestChrome(browser);
+  }
+});
+
+// fails without the fix: plain browser.newPage() hides earlier tabs so their requestAnimationFrame stops firing.
+it("keeps concurrent openTestPage windows visible and ticking requestAnimationFrame together", async () => {
+  const browser = await launchTestChrome();
+  try {
+    const pages = await Promise.all([openTestPage(browser), openTestPage(browser)]);
+    const visibility = await Promise.all(
+      pages.map((page) => page.evaluate(() => document.visibilityState)),
+    );
+    expect(visibility).toEqual(["visible", "visible"]);
+    const ticked = await Promise.all(
+      pages.map((page) =>
+        page.evaluate(
+          () =>
+            new Promise<boolean>((resolve) => {
+              const timer = setTimeout(() => resolve(false), 2_000);
+              requestAnimationFrame(() => {
+                clearTimeout(timer);
+                resolve(true);
+              });
+            }),
+        ),
+      ),
+    );
+    expect(ticked).toEqual([true, true]);
+    await Promise.all(pages.map((page) => page.close()));
   } finally {
     await closeTestChrome(browser);
   }

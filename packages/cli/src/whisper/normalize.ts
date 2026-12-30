@@ -536,10 +536,7 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
   const parsed = parseWhisperJson(content);
   const format = detectJsonFormat(parsed);
 
-  // JSON parsers never set id — assign w{index} like the srt/vtt branches above
-  // so caption overrides always have a stable key. `||` (not `??`) also repairs
-  // the empty-string ids older CLIs wrote to words-json transcript files.
-  const words = (
+  const words: Word[] =
     format === "whisper-cpp"
       ? parseWhisperCpp(parsed)
       : format === "openai"
@@ -549,8 +546,16 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
             text: w.text.trim(),
             start: round3(w.start),
             end: round3(w.end),
-          }))
-  ).map((w, i) => ({ ...w, id: w.id || `w${i}` }));
+          }));
+
+  const authoredIds = new Set(format === "words-json" ? words.map((word) => word.id) : []);
+  let nextId = words.length;
+  for (const [index, word] of words.entries()) {
+    if (word.id) continue;
+    let id = `w${index}`;
+    while (authoredIds.has(id)) id = `w${nextId++}`;
+    word.id = id;
+  }
 
   return { words, format };
 }

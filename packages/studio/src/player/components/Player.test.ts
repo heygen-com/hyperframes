@@ -8,6 +8,7 @@ import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { primeFrameToken } from "../lib/frameToken";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
+import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
@@ -377,6 +378,80 @@ describe("preview errors", () => {
 
     act(() => void player.iframeElement.dispatchEvent(new Event("load")));
     expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a first load whose page the server is still building", () => {
+  const shownError = (host: HTMLElement) =>
+    host.querySelector('[data-testid="composition-preview-error"]') !== null;
+  const timedOut = new CustomEvent("error", {
+    detail: { message: "Composition timeline not found after 90s" },
+  });
+
+  /** The player's frame, connected under its addressed player, still on its first blank document. */
+  async function blankFramePlayer() {
+    vi.useFakeTimers();
+    onPlayerConnect = (next) => {
+      const frame = next.iframeElement;
+      next.shadowRoot!.append(frame);
+      Object.defineProperty(frame, "contentDocument", {
+        value: { URL: "about:blank", readyState: "complete" },
+        configurable: true,
+      });
+    };
+    const mounted = await mountPlayer();
+    const arrive = () =>
+      Object.defineProperty(mounted.player.iframeElement, "contentDocument", {
+        value: { URL: "http://localhost/api/projects/demo/preview", readyState: "complete" },
+        configurable: true,
+      });
+    return { ...mounted, arrive };
+  }
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  afterEach(() => void vi.useRealTimers());
+
+  // fails without the fix: the player's own limit passed while the page was still being built, and Studio showed
+  // "Composition timeline not found" for a film that came up once its page arrived.
+  it("keeps waiting past the player's limit, and comes up once its page arrives", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(30_000);
+    expect(shownError(host)).toBe(false);
+
+    arrive();
+    await wait(1_000);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+  });
+
+  it("fails once its page arrived and its timeline still did not come within the player's limit", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    arrive();
+    await wait(1_000);
+    expect(shownError(host)).toBe(false);
+
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails once the server's own page deadline and the player's limit pass with the page never sent", async () => {
+    const { host, player } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(STUDIO_PREVIEW_PAGE_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+
+    await wait(2 * LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails at the player's limit when the page has already arrived", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    arrive();
+    act(() => void player.dispatchEvent(timedOut));
+    expect(shownError(host)).toBe(true);
   });
 });
 

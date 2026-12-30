@@ -71,6 +71,8 @@ export interface EngineConfig {
    * Off by default: software WebGPU is slow and skips the compositor workaround for HF#3049.
    */
   allowSoftwareWebGpu: boolean;
+  /** With no WebGL context at all, parallel capture drops to one worker instead of refusing. Local renders only. */
+  allowNoWebGlFallback?: boolean;
   enableBrowserPool: boolean;
   browserTimeout: number;
   protocolTimeout: number;
@@ -531,6 +533,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "beginFrameFirstFrameDeadlineMs",
   "pageUnresponsiveTimeoutMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
+  "allowNoWebGlFallback",
   "runtimeManifestPath",
   "extractCacheDir",
   "gpuChoiceFile",
@@ -762,6 +765,7 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
     "pageSideCompositingAutoDisabled",
     "forceScreenshotExplicitlyOptedOut",
     "streamingEncodeAutoDisabledOnWin32Compound",
+    "allowNoWebGlFallback",
   ] as const) {
     if (config[field] !== undefined && typeof config[field] !== "boolean") {
       throw new Error(`Engine config ${field} must be a boolean`);

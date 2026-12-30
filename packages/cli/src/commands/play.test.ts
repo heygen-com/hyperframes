@@ -657,6 +657,55 @@ describe("a project file another site loads as a sub-resource", () => {
   });
 });
 
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was served
+describe("a project file another site embeds", () => {
+  const embeds = ["object", "embed"].flatMap((dest) =>
+    ["cross-site", "same-site"].map((site) => [dest, site] as const),
+  );
+
+  async function setup() {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "index.html"), "<html><head></head><body></body></html>");
+    writeFileSync(join(project.dir, "logo.png"), "png-bytes");
+    return buildApp(project, false);
+  }
+
+  it.each(embeds)("is refused as %s from a %s page", async (dest, site) => {
+    const app = await setup();
+    const res = await app.request("http://localhost:3003/composition/logo.png", {
+      headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("png-bytes");
+  });
+
+  it.each(embeds)("is still a sandboxed page when it is one: %s, %s", async (dest, site) => {
+    const app = await setup();
+    const res = await app.request("http://localhost:3003/composition/index.html", {
+      headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+  });
+
+  it("is served to the play page's own embed and to a page this server answered", async () => {
+    const app = await setup();
+    const file = "http://localhost:3003/composition/logo.png";
+    const own = await app.request(file, {
+      headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "object" },
+    });
+    expect(await own.text()).toBe("png-bytes");
+    const sandboxed = await app.request(file, {
+      headers: {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Dest": "embed",
+        Referer: "http://localhost:3003/composition/index.html",
+      },
+    });
+    expect(await sandboxed.text()).toBe("png-bytes");
+  });
+});
+
 // Windows refuses control characters in folder names.
 it.skipIf(process.platform === "win32")(
   "shows a folder name with control characters as visible escapes and as HTML text",

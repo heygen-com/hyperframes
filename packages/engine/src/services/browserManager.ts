@@ -543,6 +543,15 @@ async function probeBeginFrameSupport(
   return result;
 }
 
+const verifiedBeginFrameLaunchKeys = new Set<string>();
+
+function beginFrameProbeCacheKey(
+  fingerprint: Readonly<BrowserLaunchFingerprint>,
+  browserVersion: string,
+): string {
+  return JSON.stringify([fingerprint.executablePath ?? "", browserVersion, ...fingerprint.args]);
+}
+
 /** Test-only export for the renderer-readiness + PNG capability contract. */
 export const _probeBeginFrameSupportForTests = probeBeginFrameSupport;
 /** Test-only export for the forced browser-cleanup fallback. */
@@ -1050,26 +1059,35 @@ async function launchBrowser(
       );
 
     if (captureMode === "beginframe") {
-      let result = await probe(browser);
-      throwIfAborted();
-      if (!result.supported && result.timedOut) {
-        console.warn(
-          `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
-            `${result.detail}; retrying once with a longer budget.`,
-        );
-        await closeBrowserAfterFailedProbe(browser);
-        browser = await launchBeginFrame();
-        if (captureMode === "beginframe") {
-          result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
-        }
+      const probeKey = beginFrameProbeCacheKey(fingerprint, browserVersion);
+      if (!verifiedBeginFrameLaunchKeys.has(probeKey)) {
+        let result = await probe(browser);
         throwIfAborted();
-      }
-      if (captureMode === "beginframe" && !result.supported) {
-        await closeBrowserAfterFailedProbe(browser);
-        browser = undefined;
-        browser = await launchScreenshot(
-          `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
-        );
+        if (!result.supported && result.timedOut) {
+          console.warn(
+            `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
+              `${result.detail}; retrying once with a longer budget.`,
+          );
+          await closeBrowserAfterFailedProbe(browser);
+          browser = await launchBeginFrame();
+          if (captureMode === "beginframe") {
+            result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
+          }
+          throwIfAborted();
+        }
+        if (captureMode === "beginframe" && !result.supported) {
+          await closeBrowserAfterFailedProbe(browser);
+          browser = undefined;
+          browser = await launchScreenshot(
+            `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
+          );
+        } else if (
+          captureMode === "beginframe" &&
+          result.supported &&
+          !result.detail.startsWith("probe harness error ignored:")
+        ) {
+          verifiedBeginFrameLaunchKeys.add(probeKey);
+        }
       }
     }
 
@@ -1159,6 +1177,7 @@ export async function closeBrowserPool(): Promise<void> {
 /** Test-only: reset all pool state. */
 export function _resetBrowserPoolForTests(): void {
   browserLeasePool.reset();
+  verifiedBeginFrameLaunchKeys.clear();
 }
 
 /** Test-only: inject a mock PuppeteerNode so tests bypass the dynamic import. */
@@ -1337,10 +1356,10 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // (antialiased edges only — measured on HF#3049's frame 0: 96 opaque pixels
   // differ, by 1/255). Duplicated content in 68% of frames is the worse defect.
   //
-  // Remove this workaround once the pinned chrome-headless-shell includes
-  // https://issues.chromium.org/issues/535256667.
+  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
+  // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
   }
 
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
@@ -1363,9 +1382,6 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     );
   }
 
-  if (gpuDisabled) {
-    chromeArgs.push("--disable-gpu");
-  }
   return chromeArgs;
 }
 

@@ -34,7 +34,7 @@ export default defineConfig({
   splitting: true,
   sourcemap: false,
   // Types for the `./api` export only; the other entries are programs, not libraries.
-  dts: { entry: { api: "src/api.ts" } },
+  dts: process.env.HF_SKIP_DTS === "1" ? false : { entry: { api: "src/api.ts" } },
   clean: true,
   banner: {
     js: `import { createRequire as __hf_createRequire } from "node:module";

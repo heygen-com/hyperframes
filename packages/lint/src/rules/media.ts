@@ -236,7 +236,9 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 
   if (mediaTags.length === 0 || ctx.scripts.length === 0) return findings;
 
+  const imperativeHint = /\b(?:play|pause|currentTime|muted)\b/;
   for (const script of ctx.scripts) {
+    if (!imperativeHint.test(script.content)) continue;
     const code = stripJsCode(script.content);
     const mediaVars = new Map<string, string | undefined>();
     const assignmentPatterns = [
@@ -387,10 +389,13 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 }
 
 function findRuntimeMediaSrcMutationFindings(ctx: LintContext): HyperframeLintFinding[] {
-  const { document } = parseHTML(ctx.source);
+  let document: Document | null = null;
   const findings: HyperframeLintFinding[] = [];
   for (const script of ctx.scripts) {
-    for (const mutation of extractMediaSrcMutations(script.content)) {
+    const mutations = extractMediaSrcMutations(script.content);
+    if (mutations.length === 0) continue;
+    document ??= parseHTML(ctx.source).document;
+    for (const mutation of mutations) {
       let targets: Element[];
       try {
         const id = /^#[A-Za-z_][\w-]*$/.test(mutation.selector) ? mutation.selector.slice(1) : null;

@@ -149,33 +149,73 @@ function findNestedTimelines(
  * write path still edits only the primary timeline.
  */
 export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
+  const cached = parseTimelinesMemo.get(script);
+  const parsed = cached ?? parseGsapTimelinesAcornUncached(script);
+  if (cached !== undefined) parseTimelinesMemo.delete(script);
+  parseTimelinesMemo.set(script, parsed);
+  if (parseTimelinesMemo.size > PARSE_TIMELINES_MEMO_ENTRIES) {
+    parseTimelinesMemo.delete(parseTimelinesMemo.keys().next().value!);
+  }
+  return structuredClone(parsed);
+}
+
+const PARSE_TIMELINES_MEMO_ENTRIES = 64;
+const parseTimelinesMemo = new Map<string, GsapTimelineGroup[]>();
+
+function inlineTimelineEntries(
+  ast: acorn.Program,
+  read: readonly TimelineEntry[],
+  scope: ScopeBindings,
+): Set<string> {
+  const scriptBudget = expansionBudget();
+  const inlinedInPart = new Set<string>();
+  for (const entry of read) {
+    if (entry.ref.kind !== "identifier") continue;
+    if (scriptBudget.left <= 0) {
+      inlinedInPart.add(entry.name);
+      continue;
+    }
+    try {
+      inlineComputedTimelines(
+        ast,
+        entry.name,
+        (node) => acornRead.resolveNode(node, scope),
+        scriptBudget,
+      );
+    } catch {
+      /* keep the un-inlined AST for this timeline */
+    }
+    if (scriptBudget.left < 0) inlinedInPart.add(entry.name);
+  }
+  return inlinedInPart;
+}
+
+function resolveNestingOffset(
+  name: string,
+  nested: ReadonlyMap<string, { parent: string; position: number | null }>,
+): number | null {
+  let offset = 0;
+  const seen = new Set<string>();
+  for (let current = name, link = nested.get(current); link; link = nested.get(current)) {
+    if (seen.has(current) || link.position === null) return null;
+    seen.add(current);
+    offset += link.position;
+    current = link.parent;
+  }
+  return offset;
+}
+
+function parseGsapTimelinesAcornUncached(script: string): GsapTimelineGroup[] {
   try {
     const ast = acornRead.parseProgram(script);
     const scope = acornRead.collectScopeBindings(ast);
     const entries = findAllTimelines(ast, script, scope);
     if (entries.length === 0) entries.push({ name: "tl", ref: { kind: "identifier", name: "tl" } });
     let read = entries.slice(0, MAX_TIMELINES_READ);
-    const scriptBudget = expansionBudget();
-    const inlinedInPart = new Set<string>();
-    for (const entry of read) {
-      if (entry.ref.kind !== "identifier") continue;
-      if (scriptBudget.left <= 0) {
-        inlinedInPart.add(entry.name);
-        continue;
-      }
-      try {
-        inlineComputedTimelines(
-          ast,
-          entry.name,
-          (node) => acornRead.resolveNode(node, scope),
-          scriptBudget,
-        );
-      } catch {
-        /* keep the un-inlined AST for this timeline */
-      }
-      if (scriptBudget.left < 0) inlinedInPart.add(entry.name);
+    const inlinedInPart = inlineTimelineEntries(ast, read, scope);
+    if (read.length > 1) {
+      read = read.slice(0, Math.max(1, Math.floor(MAX_NODES_WALKED_BY_ALL_READS / nodeCount(ast))));
     }
-    read = read.slice(0, Math.max(1, Math.floor(MAX_NODES_WALKED_BY_ALL_READS / nodeCount(ast))));
     const identifierBindings = acornRead.collectIdentifierBindingIndex(ast);
     const context: ReadContext = {
       ast,
@@ -184,21 +224,13 @@ export function parseGsapTimelinesAcorn(script: string): GsapTimelineGroup[] {
       identifierBindings,
       targetBindings: acornRead.collectTargetBindings(ast, scope, identifierBindings),
     };
-    const nested = findNestedTimelines(ast, entries, scope);
-    const offsetOf = (name: string): number | null => {
-      let offset = 0;
-      const seen = new Set<string>();
-      for (let current = name, link = nested.get(current); link; link = nested.get(current)) {
-        if (seen.has(current) || link.position === null) return null;
-        seen.add(current);
-        offset += link.position;
-        current = link.parent;
-      }
-      return offset;
-    };
+    const nested =
+      entries.length > 1
+        ? findNestedTimelines(ast, entries, scope)
+        : new Map<string, { parent: string; position: number | null }>();
     const raw = read.map((entry, i) => {
       const animations = readTimelineAnimations(context, entry.ref, entry.defaults, i === 0);
-      const offset = offsetOf(entry.name);
+      const offset = resolveNestingOffset(entry.name, nested);
       if (offset)
         for (const anim of animations)
           if (!anim.global && typeof anim.resolvedStart === "number") anim.resolvedStart += offset;

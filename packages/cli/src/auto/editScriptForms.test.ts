@@ -136,3 +136,63 @@ describe("an edit to a script reaches nothing the script could not reach before"
     ).toBeNull();
   });
 });
+
+describe("a number helper and a written target are judged as the page runs them", () => {
+  const INNER = 'root.innerHTML = "<i></i>"';
+  const STYLE_TEXT = "document.body.previousElementSibling.lastElementChild.textContent";
+  const BACKGROUND = 'root.style.backgroundImage = P.gap + "px";';
+
+  // Each fails without the fix: the value counted as a number, or the write as a read.
+  it.each([
+    [
+      "a Math helper that hands text on",
+      INNER,
+      "Math.hypot = (s) => s;\n  root.innerHTML = Math.hypot(P.title)",
+    ],
+    ["Number replaced", INNER, "Number = String;\n  root.innerHTML = Number(P.title)"],
+    ["parseInt replaced", INNER, "parseInt = (s) => s;\n  root.innerHTML = parseInt(P.title)"],
+    [
+      "a style element's text from a replaced helper",
+      ...before(`Math.hypot = (s) => s;\n  ${STYLE_TEXT} = Math.hypot(P.title);`),
+    ],
+    ["innerHTML written by an array pattern", INNER, "[root.innerHTML] = [P.title]"],
+    ["innerHTML written by an object pattern", INNER, "({ title: root.innerHTML } = P)"],
+    ["innerHTML written by a loop", INNER, "for (root.innerHTML of [P.title]);"],
+    ["append reached through call", INNER, "root.append.call(root, P.title)"],
+  ])("refuses %s", (_, old, now) => {
+    expect(PAGE.split(old)).toHaveLength(2);
+    expect(edit(old, now)).toThrow(Refused);
+  });
+
+  it("refuses a background image from a replaced helper", () => {
+    const page = PAGE.replace(AT, () => `  ${BACKGROUND}\n${AT}`);
+    const now = "Math.hypot = (s) => s;\n  root.style.backgroundImage = Math.hypot(P.title);";
+    expect(() => applied(page, [{ old: BACKGROUND, new: now }])).toThrow(Refused);
+  });
+
+  it("refuses the window's Math replaced where the page reads it off the window", () => {
+    const page = PAGE.replace(AT, () => `  const M = window.Math;\n${AT}`);
+    const now = "window.Math = { round: (s) => s };\n  root.innerHTML = Math.round(P.title)";
+    expect(() => applied(page, [{ old: INNER, new: now }])).toThrow(Refused);
+  });
+
+  it.each([
+    ["a rounded number in a tween", ...before('tl.to(".sub", { x: Math.round(P.gap * 2) });')],
+    ["gsap's relative value and position", ...before('tl.to(".sub", { x: "+=20" }, "<");')],
+    [
+      "an attribute selector",
+      ...before("tl.to(document.querySelector('[data-gap=\"1\"]'), { x: 4 });"),
+    ],
+    [
+      "a destructured read",
+      ...before('const [first] = [P.title];\n  tl.to(".sub", { x: first.length });'),
+    ],
+  ])("keeps %s", (_, old, now) => {
+    expect(
+      reachAdded(
+        PAGE,
+        PAGE.replace(old, () => now),
+      ),
+    ).toBeNull();
+  });
+});

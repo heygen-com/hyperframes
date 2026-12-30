@@ -5,8 +5,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
-import { expect } from "vitest";
-import { emptyNodeBuiltins } from "./chromeTestUtils";
+import { emptyNodeBuiltins, openTestPage } from "./chromeTestUtils";
 import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 
 const require = createRequire(import.meta.url);
@@ -156,7 +155,7 @@ export async function openPreview(
   scripts: Record<string, string> = {},
   origin?: string,
 ) {
-  const page: Page = await browser.newPage();
+  const page: Page = await openTestPage(browser);
   const plugin = readFileSync(require.resolve("gsap/dist/MotionPathPlugin.min.js"), "utf8");
   const held: HTTPRequest[] = [];
   let holding = true;
@@ -195,11 +194,12 @@ export async function openPreview(
       const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
       // A load Studio starts is watched before its write, as each new player's frame is.
       const watches = new Map<HTMLIFrameElement, () => void>();
+      let loadSeq = 0;
       const loads = (frame: HTMLIFrameElement, page: string) => {
         watches.get(frame)?.();
         watches.set(frame, studio.watchStudioNavigations(frame));
-        // The preview server hands each write's secret off just ahead of the runtime tag.
-        const secret = "the harness page";
+        // The preview server hands each write's unique secret off just ahead of the runtime tag.
+        const secret = `the harness page #${++loadSeq}`;
         if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
         const jsString = (value: string) =>
           JSON.stringify(value)
@@ -246,7 +246,14 @@ export async function openPreview(
           "*",
         );
     }, to);
-    await expect.poll(time).toBeCloseTo(to, 2);
+    await frame.waitForFunction(
+      (target) =>
+        Math.abs(
+          (window as unknown as { __player: { getTime(): number } }).__player.getTime() - target,
+        ) < 0.005,
+      { timeout: 5_000 },
+      to,
+    );
   };
   return { page, frame, pluginRequested, release, seek, time };
 }

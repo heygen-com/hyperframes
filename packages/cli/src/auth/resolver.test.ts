@@ -6,7 +6,11 @@ import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
 import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
 import { writeStore as writeUnboundStore, type Credentials } from "./store.js";
-import { loadProjectDotEnv } from "../utils/dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_ORIGINS,
+} from "../utils/dotEnv.js";
 import { buildAuthHeaders, heygenApiBase } from "./client.js";
 import { resolveCloudBaseUrl } from "../cloud/auth.js";
 
@@ -170,12 +174,15 @@ describe("auth/resolver", () => {
     },
   );
 
-  // fails without the fix: a CLI started by another CLI ranked the inherited project key as the shell's own
   it("ranks a project .env key inherited from the CLI that started this one below the saved key", async () => {
+    const project = await fs.mkdtemp(join(dir, "project-"));
+    await fs.writeFile(join(project, ".env"), "HEYGEN_API_KEY=inherited-project-key\n");
     process.env.HEYGEN_API_KEY = "inherited-project-key";
+    process.env[PROJECT_ENV_ORIGINS] = JSON.stringify({ HEYGEN_API_KEY: project });
+    inheritProjectEnvOrigins();
+    loadProjectDotEnv(project, process.env, () => {});
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      const project = await projectEnvKey("inherited-project-key");
       expect(await resolveCredential()).toEqual({
         type: "api_key",
         key: "inherited-project-key",
@@ -193,6 +200,18 @@ describe("auth/resolver", () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+
+  // fails without the fix: a project .env that repeated the shell's key made it rank as the project's
+  it("keeps the shell's key as its own when a project .env repeats it", async () => {
+    process.env.HEYGEN_API_KEY = "the-person's-key";
+    await projectEnvKey("the-person's-key", JSON.stringify({ files: [".env"] }));
+    await writeStore({ api_key: "file-key" });
+    expect(await resolveCredential()).toEqual({
+      type: "api_key",
+      key: "the-person's-key",
+      source: "env",
+    });
   });
 
   it.each([

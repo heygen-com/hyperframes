@@ -60,13 +60,16 @@ function detectedAssetMediaType(profile: MediaProbeProfile): DetectedAssetMediaT
   return "unknown";
 }
 
+export const playsSoundOnly = (profile: MediaProbeProfile): boolean =>
+  profile.visualKind === "none" && profile.hasAudioStream;
+
 export function mediaProfileMatchesElementType(
   expected: AssetElementMediaType,
   profile: MediaProbeProfile,
 ): boolean {
   if (expected === "audio") return profile.hasAudioStream;
   if (expected === "image") return profile.visualKind === "still";
-  return profile.visualKind === "moving";
+  return profile.visualKind === "moving" || playsSoundOnly(profile);
 }
 
 export function assertAssetMediaTypeProfile(
@@ -199,6 +202,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
 
   const mismatches: AssetMediaTypeMismatch[] = [];
   const notMediaFingerprints: string[] = [];
+  const profiles = new Map<string, MediaProbeProfile>();
   const entries = [...byPath];
   await Promise.all(
     entries.map(([resolvedPath, pathReferences]) =>
@@ -218,6 +222,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
             mismatches.push(...pngCutShort(pathReferences));
           return;
         }
+        profiles.set(resolvedPath, profile);
         for (const reference of pathReferences) {
           if (mediaProfileMatchesElementType(reference.expected, profile)) continue;
           mismatches.push({
@@ -234,4 +239,12 @@ export async function preflightCompositionAssetMediaTypes(input: {
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
   if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
   if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches);
+  const soundOnlyIds = new Set(
+    [...profiles]
+      .filter(([, profile]) => playsSoundOnly(profile))
+      .flatMap(([path]) => byPath.get(path)!.map((reference) => reference.id)),
+  );
+  input.composition.videos = input.composition.videos.filter(
+    (video) => !soundOnlyIds.has(video.id),
+  );
 }

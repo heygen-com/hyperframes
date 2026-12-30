@@ -1,3 +1,4 @@
+import { laneClipsOf } from "../timelineLanes";
 import { DEFAULT_IMAGE_TIMELINE_DURATION_SECONDS } from "@hyperframes/parsers/media-duration";
 import { describe, it, expect, afterEach } from "vitest";
 import {
@@ -154,6 +155,76 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(trackOf("clip-video")).toBe(1);
     expect(trackOf("clip-caption")).toBe(1);
     expect(trackOf("clip-other")).toBe(2);
+  });
+
+  it("gives an untracked clip the track laneClipsOf gives it, so a count made without a DOM matches the rows drawn", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="first" data-start="0" data-duration="4" data-track-index="0"></div>
+      <div id="second" data-start="5" data-duration="4"></div>
+      <div id="inner" data-composition-id="inner" data-start="0" data-duration="8" data-track-index="1">
+        <div id="n0" data-start="0" data-duration="4" data-track-index="0"></div>
+      </div>`;
+    document.body.appendChild(root);
+
+    const runtime = new Map(
+      collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [clip.id, clip.track]),
+    );
+    const lanes = laneClipsOf(root).map(({ key, track }) => [key, track]);
+    expect(lanes).toEqual([
+      ["first", 0],
+      ["second", 2],
+      ["inner", 1],
+    ]);
+    expect(lanes.map(([key]) => [key, runtime.get(key as string)])).toEqual(lanes);
+  });
+
+  // Each page's rows as [id, track, start, duration], from the runtime and from laneClipsOf over the same root.
+  it.each([
+    [
+      "untimed and track-only clips, and starts that name another clip",
+      "10",
+      `<div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
+      <p id="untimed" data-start="1">x</p>
+      <p id="trackonly" data-track-index="5">y</p>
+      <div id="b" data-start="a" data-duration="1" data-track-index="0"></div>
+      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`,
+    ],
+    [
+      "a start naming a clip written after it",
+      "10",
+      `<div id="b" data-start="z" data-duration="1"></div><div id="z" data-start="2" data-duration="3"></div>`,
+    ],
+    [
+      "a start naming a clip with no duration",
+      "10",
+      `<p id="u" data-start="1">u</p><div id="b" data-start="u" data-duration="1"></div>`,
+    ],
+    [
+      "a start naming audio with no duration",
+      "10",
+      `<audio id="m" src="m.mp3" data-start="0"></audio><div id="b" data-start="m" data-duration="1"></div>`,
+    ],
+    ["a start naming no clip", "10", `<div id="d" data-start="nope" data-duration="1"></div>`],
+    ["an image with no duration", "10", `<img id="i" src="i.png" data-start="1">`],
+    [
+      "a root with no duration",
+      null,
+      `<p id="untimed" data-start="1">x</p><p id="trackonly" data-track-index="5">y</p>`,
+    ],
+  ])("agrees with laneClipsOf on %s", (_name, rootDuration, html) => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    if (rootDuration) root.setAttribute("data-duration", rootDuration);
+    root.innerHTML = html;
+    document.body.appendChild(root);
+
+    type Row = { id: string | null; track: number; start: number; duration: number };
+    const rows = (clips: Row[]) => clips.map((c) => [c.id, c.track, c.start, c.duration]);
+    const runtime = rows(collectRuntimeTimelinePayload(defaultParams).clips);
+    expect(rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })))).toEqual(runtime);
   });
 
   it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {

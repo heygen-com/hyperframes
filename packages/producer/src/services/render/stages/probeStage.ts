@@ -105,6 +105,7 @@ export interface ProbeStageInput {
   workDir: string;
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
+  onSetupPassed?: CaptureOptions["onSetupPassed"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -653,6 +654,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           join(workDir, "compiled"),
         )),
         recordReferenceBackground: input.recordReferenceBackground,
+        onSetupPassed: input.onSetupPassed,
         width,
         height,
         fps: job.config.fps,

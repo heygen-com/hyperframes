@@ -84,9 +84,15 @@ export const emptyReach = (): Reach => ({
 export const bump = (counts: Map<string, number>, key: string) =>
   counts.set(key, (counts.get(key) ?? 0) + 1);
 
+const asBrowserReads = (address: string) =>
+  address.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
+
+const SCHEMED = /^[a-z][a-z0-9+.-]*:/i;
+
 function offsite(address: string): string | null {
+  const read = asBrowserReads(address);
   try {
-    const url = new URL(address, BASE);
+    const url = SCHEMED.test(read) ? new URL(read) : new URL(read, BASE);
     return url.origin === BASE.origin ? null : url.href;
   } catch {
     return null;

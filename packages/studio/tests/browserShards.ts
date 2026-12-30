@@ -4,8 +4,11 @@ import timings from "./browserTimings.json";
 import { packByTime } from "./packByTime.mjs";
 
 const SECONDS: Record<string, number> = timings;
-/** Measured seconds (browserTimings.json, from browserTimings.mjs); a file never measured counts as the slowest. */
-export const browserSeconds = (id: string) => SECONDS[id] ?? Math.max(0, ...Object.values(SECONDS));
+const SORTED_SECONDS = Object.values(SECONDS).sort((a, b) => a - b);
+const MEDIAN_SECONDS =
+  SORTED_SECONDS.length === 0 ? 0 : SORTED_SECONDS[Math.floor(SORTED_SECONDS.length / 2)]!;
+/** Measured seconds (browserTimings.json); unmeasured files use the median so new fast tests do not skew shards. */
+export const browserSeconds = (id: string) => SECONDS[id] ?? MEDIAN_SECONDS;
 /** A test file's id in browserTimings.json: its path from `root`, with / on every platform. */
 export const fileId = (root: string, moduleId: string) =>
   posix.relative(root.replaceAll("\\", "/"), moduleId.replaceAll("\\", "/"));

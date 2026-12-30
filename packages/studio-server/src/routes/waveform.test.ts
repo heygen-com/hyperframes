@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { buildWaveformCacheKey, decodeAudioPeaks } from "../helpers/waveform.js";
 import { registerWaveformRoutes } from "./waveform";
 import { stubAdapter } from "./stubAdapter.test-helpers";
+import { withPrivateFilesAndStudioPreparedFile } from "./privateMedia.test-helpers";
 
 vi.mock("../helpers/waveform.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../helpers/waveform.js")>()),
@@ -107,5 +108,25 @@ describe("GET /projects/:id/waveform/*", () => {
       const res = await app.request("http://localhost/projects/p/waveform/bed.wav");
       expect(await res.json()).toEqual({ peaks: [0.4] });
     });
+  });
+
+  // fails without the fix: a private file's peaks were decoded and returned, so a project's script could read the
+  // sound of private media and learn which private paths exist.
+  it("answers a private file exactly as a missing one, and still decodes Studio's own prepared file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-waveform-private-"));
+    dirs.push(dir);
+    const app = new Hono();
+    registerWaveformRoutes(app, stubAdapter(dir));
+    const missing = await app.request("http://localhost/projects/p/waveform/nothing.wav");
+    const missingBody = await missing.json();
+    for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
+      const res = await app.request(`http://localhost/projects/p/waveform/${path}`);
+      expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
+    }
+    expect(decodeAudioPeaks).not.toHaveBeenCalled();
+    const ok = await app.request(
+      "http://localhost/projects/p/waveform/.hyperframes/prepared-assets/gif/ok.wav",
+    );
+    expect(await ok.json()).toEqual({ peaks: [0.3] });
   });
 });

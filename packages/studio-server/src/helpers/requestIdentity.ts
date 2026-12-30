@@ -146,6 +146,20 @@ export function fileLoadFromAnotherSite(headers: {
   return !host || !refererNamesHost(headers.referer, host);
 }
 
+const EMBED_DESTS: ReadonlySet<string> = new Set(["embed", "object"]);
+
+export function embeddedLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  fetchDest?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const { fetchSite, fetchDest, host } = headers;
+  if (fetchSite !== "cross-site" && fetchSite !== "same-site") return false;
+  if (fetchDest === undefined || !EMBED_DESTS.has(fetchDest)) return false;
+  return !host || !refererNamesHost(headers.referer, host);
+}
+
 export function unlabelledFileLoadFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;

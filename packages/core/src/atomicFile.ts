@@ -6,8 +6,35 @@ import { realpath } from "./safePath.js";
 import { renameWithRetry, renameWithRetryAsync } from "./renameWithRetry.js";
 import { terminalText } from "./terminalText.js";
 
-type SiblingFileSystem = Pick<typeof fs, "writeFileSync" | "chmodSync" | "unlinkSync">;
+type SiblingFileSystem = Pick<typeof fs, "writeFileSync" | "chmodSync" | "unlinkSync"> &
+  Partial<Pick<typeof fs, "openSync" | "fsyncSync" | "closeSync">>;
 type DirectFileSystem = SiblingFileSystem & Pick<typeof fs, "openSync" | "closeSync">;
+
+interface AsyncFileHandleLike {
+  writeFile(data: string | Uint8Array, encoding?: BufferEncoding): Promise<void>;
+  sync(): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface AsyncAtomicFileSystem {
+  open(path: fs.PathLike, flags: string | number, mode?: fs.Mode): Promise<AsyncFileHandleLike>;
+  chmod: typeof fsp.chmod;
+  rename: typeof fsp.rename;
+  unlink: typeof fsp.unlink;
+}
+
+const IGNORED_FILE_SYNC_CODES = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EROFS"]);
+
+const IGNORED_DIR_SYNC_CODES = new Set([
+  "EINVAL",
+  "EBADF",
+  "EISDIR",
+  "EROFS",
+  "EPERM",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EACCES",
+]);
 
 // Codes a volume without hard links (FAT, exFAT, some network shares, Android app data) answers link() with.
 // EISDIR: libuv maps Windows ERROR_INVALID_FUNCTION (FAT/exFAT refusing a link) to it; nodejs/node#65817.
@@ -54,18 +81,24 @@ function traceWrite(filePath: string, content: string | Uint8Array): void {
   );
 }
 
-/** Replace a file only after the complete sibling temp file is written. No mode: the default one. */
+/** Replace a file after writing its temp sibling; pass `{ durable: true }` to fsync synchronously. */
 export function replaceFileAtomically(
   filePath: string,
   content: string | Uint8Array,
   mode?: number,
   operations: SiblingFileSystem & Pick<typeof fs, "renameSync"> = fs,
+  options?: { durable?: boolean },
 ): void {
   traceWrite(filePath, content);
   refuseReadOnly(filePath);
   // Node fs.rename uses libuv uv_fs_rename; win32 calls MoveFileExW with MOVEFILE_REPLACE_EXISTING.
-  publishSibling(filePath, content, mode, operations, (tempPath) =>
-    renameWithRetry(tempPath, filePath, { rename: operations.renameSync }),
+  publishSibling(
+    filePath,
+    content,
+    mode,
+    operations,
+    (tempPath) => renameWithRetry(tempPath, filePath, { rename: operations.renameSync }),
+    options?.durable === true,
   );
 }
 
@@ -74,35 +107,82 @@ export async function replaceFileAtomicallyAsync(
   filePath: string,
   content: string | Uint8Array,
   mode?: number,
+  operations: AsyncAtomicFileSystem = fsp,
 ): Promise<void> {
   traceWrite(filePath, content);
   await refuseReadOnlyAsync(filePath);
-  const tempPath = await writeTempSiblingAsync(filePath, content, mode);
+  const tempPath = await writeTempSiblingAsync(filePath, content, mode, operations);
   try {
-    if (mode !== undefined) await fsp.chmod(tempPath, mode);
-    await renameWithRetryAsync(tempPath, filePath);
+    if (mode !== undefined) await operations.chmod(tempPath, mode);
+    await renameWithRetryAsync(tempPath, filePath, { rename: operations.rename });
   } catch (error) {
-    await fsp.unlink(tempPath).catch(() => undefined);
+    await operations.unlink(tempPath).catch(() => undefined);
     throw error;
   }
+  await syncParentDirAsync(dirname(filePath), operations);
 }
 
 async function writeTempSiblingAsync(
   filePath: string,
   content: string | Uint8Array,
   mode: number | undefined,
+  operations: AsyncAtomicFileSystem,
 ): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     const tempPath = atomicTempPath(filePath);
+    let handle: AsyncFileHandleLike;
     try {
-      await fsp.writeFile(tempPath, content, { encoding: "utf-8", mode, flag: "wx" });
-      return tempPath;
+      handle = await operations.open(tempPath, "wx", mode);
     } catch (error) {
-      const taken = errorCode(error) === "EEXIST";
-      if (taken && attempt < TEMP_NAME_TRIES) continue;
-      if (!taken) await fsp.unlink(tempPath).catch(() => undefined);
+      if (errorCode(error) === "EEXIST" && attempt < TEMP_NAME_TRIES) continue;
       throw error;
     }
+    let open = true;
+    try {
+      await handle.writeFile(content, "utf-8");
+      await syncHandleAsync(handle);
+      open = false;
+      await handle.close();
+      return tempPath;
+    } catch (error) {
+      if (open) await handle.close().catch(() => undefined);
+      await operations.unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
+  }
+}
+
+function throwUnlessIgnoredFileSync(error: unknown): void {
+  if (!IGNORED_FILE_SYNC_CODES.has(errorCode(error))) throw error;
+}
+
+async function syncHandleAsync(handle: AsyncFileHandleLike): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    throwUnlessIgnoredFileSync(error);
+  }
+}
+
+function throwUnlessIgnoredDirSync(error: unknown): void {
+  if (!IGNORED_DIR_SYNC_CODES.has(errorCode(error))) throw error;
+}
+
+async function syncParentDirAsync(dir: string, operations: AsyncAtomicFileSystem): Promise<void> {
+  if (process.platform === "win32") return;
+  let handle: AsyncFileHandleLike;
+  try {
+    handle = await operations.open(dir, "r");
+  } catch (error) {
+    throwUnlessIgnoredDirSync(error);
+    return;
+  }
+  try {
+    await handle.sync();
+  } catch (error) {
+    throwUnlessIgnoredDirSync(error);
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }
 
@@ -206,8 +286,9 @@ function publishSibling(
   mode: number | undefined,
   operations: SiblingFileSystem,
   publish: (tempPath: string) => void,
+  durable = false,
 ): void {
-  const tempPath = writeTempSibling(filePath, content, mode, operations);
+  const tempPath = writeTempSibling(filePath, content, mode, operations, durable);
   try {
     if (mode !== undefined) operations.chmodSync(tempPath, mode);
     publish(tempPath);
@@ -219,6 +300,7 @@ function publishSibling(
     }
     throw error;
   }
+  if (durable) syncParentDir(dirname(filePath), operations);
 }
 
 /** A new temp file beside `filePath`; a name another writer already holds is never touched. */
@@ -227,11 +309,12 @@ function writeTempSibling(
   content: string | Uint8Array,
   mode: number | undefined,
   operations: SiblingFileSystem,
+  durable: boolean,
 ): string {
   for (let attempt = 1; ; attempt++) {
     const tempPath = atomicTempPath(filePath);
     try {
-      operations.writeFileSync(tempPath, content, { encoding: "utf-8", mode, flag: "wx" });
+      writeTempSiblingOnce(tempPath, content, mode, operations, durable);
       return tempPath;
     } catch (error) {
       if (errorCode(error) === "EEXIST") {
@@ -245,6 +328,63 @@ function writeTempSibling(
       }
       throw error;
     }
+  }
+}
+
+function closeQuietly(fd: number, closeSync: typeof fs.closeSync): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // Cleanup is best effort.
+  }
+}
+
+function writeTempSiblingOnce(
+  tempPath: string,
+  content: string | Uint8Array,
+  mode: number | undefined,
+  operations: SiblingFileSystem,
+  durable: boolean,
+): void {
+  const { openSync, fsyncSync, closeSync } = operations;
+  if (!durable || !openSync || !fsyncSync || !closeSync) {
+    operations.writeFileSync(tempPath, content, { encoding: "utf-8", mode, flag: "wx" });
+    return;
+  }
+  const fd = openSync(tempPath, "wx", mode);
+  let open = true;
+  try {
+    operations.writeFileSync(fd, content, { encoding: "utf-8" });
+    try {
+      fsyncSync(fd);
+    } catch (error) {
+      throwUnlessIgnoredFileSync(error);
+    }
+    open = false;
+    closeSync(fd);
+  } catch (error) {
+    if (open) closeQuietly(fd, closeSync);
+    throw error;
+  }
+}
+
+function syncParentDir(dir: string, operations: SiblingFileSystem): void {
+  if (process.platform === "win32") return;
+  const { openSync, fsyncSync, closeSync } = operations;
+  if (!openSync || !fsyncSync || !closeSync) return;
+  let fd: number;
+  try {
+    fd = openSync(dir, "r");
+  } catch (error) {
+    throwUnlessIgnoredDirSync(error);
+    return;
+  }
+  try {
+    fsyncSync(fd);
+  } catch (error) {
+    throwUnlessIgnoredDirSync(error);
+  } finally {
+    closeQuietly(fd, closeSync);
   }
 }
 

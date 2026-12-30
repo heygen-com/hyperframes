@@ -17,16 +17,33 @@ and other agents for you, with the HyperFrames skills built in.
 
 | Agent | Installation route |
 | --- | --- |
+| Any agent that reads `.agents/plugins/marketplace.json` | Add this repo as a marketplace, then install `hyperframes@hyperframes` |
 | Claude Code | HyperFrames' GitHub marketplace |
 | Copilot CLI | HyperFrames' GitHub marketplace |
 | VS Code / Copilot | Add the GitHub marketplace in the Extensions view |
 | Cursor | Import through a team marketplace, or load a local plugin |
 | Gemini CLI | Install the HyperFrames extension from GitHub |
-| Codex | Use your existing HyperFrames plugin; directory updates are published separately |
+| Codex | Add this repo as a marketplace, then install `hyperframes@hyperframes` |
 | OpenCode | Use standalone skills |
 
 You need Node.js 22.19+ and npm for the local CLI, plus FFmpeg for rendering.
 Install on each machine you use; a plugin does not synchronize your machines.
+
+## Agent skills marketplace
+
+The agent-agnostic catalog lives at [`.agents/plugins/marketplace.json`](https://github.com/heygen-com/hyperframes/blob/main/.agents/plugins/marketplace.json).
+Add `heygen-com/hyperframes` as a marketplace in your agent, then install
+`hyperframes@hyperframes`. That wraps the existing root plugin manifests and the
+published `skills/` set — it does not duplicate skills.
+
+```bash
+# Codex example
+codex plugin marketplace add heygen-com/hyperframes
+codex plugin add hyperframes@hyperframes
+```
+
+Claude Code and Codex keep their own manifests for those clients. Prefer the
+generic marketplace when your agent supports it.
 
 ## Claude Code
 

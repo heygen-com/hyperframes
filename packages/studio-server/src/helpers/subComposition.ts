@@ -13,7 +13,11 @@ import {
   dropAuthoredCompositionFiles,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler";
-import { findStartTags, isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
+import {
+  findStartTags,
+  isFullHtmlDocument,
+  previewRuntimeTag,
+} from "@hyperframes/core/compiler/html-document";
 import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { resolveWithinProject } from "@hyperframes/core/safe-path";
 import {
@@ -22,7 +26,6 @@ import {
 } from "@hyperframes/core/compiler/composition-size-limit";
 import { TIMELINE_REGISTRY_SCRIPT } from "./authoredCode.js";
 import { htmlHasGsapCore, insertGsapCoreBeforeHeadPlugin } from "./gsapCoreScript.js";
-import { previewRuntimeTag } from "./previewErrorPage.js";
 import { withRootPathsRelative } from "./rootPaths.js";
 import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
 

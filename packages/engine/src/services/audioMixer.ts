@@ -1476,6 +1476,130 @@ async function mixThroughFloatSum(
   };
 }
 
+interface AudioGroupMeta {
+  fxChain?: string;
+  automation?: string;
+  volume: number;
+}
+
+type GroupBusOutcome =
+  | { track: AudioTrack; degradedAutomation: boolean }
+  | { failure: AudioProcessingFailure };
+
+async function renderAudioGroupBus(
+  groupId: string,
+  groupIndex: number,
+  memberTracks: AudioTrack[],
+  meta: AudioGroupMeta,
+  workDir: string,
+  totalDuration: number,
+  effectiveSignal: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+): Promise<GroupBusOutcome> {
+  if (effectiveSignal.aborted) {
+    return {
+      failure: {
+        stage: "cancelled",
+        reason: "cancelled",
+        owner: "user",
+        retryable: false,
+        elementId: groupId,
+        detail: boundedDetail(`Cancelled audio group ${groupId}`),
+      },
+    };
+  }
+  const pathId = safePathSegment(groupId, groupIndex);
+  const groupWavPath = join(workDir, `group-${pathId}.wav`);
+  try {
+    const subMix = await mixGroupMembers(
+      memberTracks,
+      groupWavPath,
+      totalDuration,
+      effectiveSignal,
+      config,
+    );
+    if (!subMix.success) {
+      return {
+        failure: {
+          ...subMix.failure,
+          elementId: groupId,
+          detail: boundedDetail(
+            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+          ),
+        },
+      };
+    }
+
+    const parsedChain = meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined;
+    const automation = meta.automation
+      ? resolveAutomation(parseAutomation(meta.automation), parsedChain)
+      : null;
+    const laneKeyframes = automation
+      ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
+      : null;
+    const envelope =
+      laneKeyframes && laneKeyframes.length > 0
+        ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
+        : null;
+
+    let groupSrcPath = groupWavPath;
+    let bakedEnvelope = false;
+    if (parsedChain) {
+      const fxResult = await applyAudioFxChain(
+        groupSrcPath,
+        parsedChain,
+        join(workDir, `group-${pathId}-fx.wav`),
+        {
+          trackId: groupId,
+          signal: effectiveSignal,
+          ...(automation ? { automation } : {}),
+          ...(envelope ? { envelope } : {}),
+        },
+      );
+      groupSrcPath = fxResult.path;
+      bakedEnvelope = fxResult.envelopeBaked;
+    }
+    if (envelope && !bakedEnvelope) {
+      bakedEnvelope = applyVolumeEnvelopeToWav(
+        groupSrcPath,
+        envelope.keyframes,
+        envelope.trackStart,
+        envelope.baseVolume,
+      );
+    }
+
+    return {
+      degradedAutomation: subMix.degradedAutomation === true,
+      track: {
+        id: groupId,
+        srcPath: groupSrcPath,
+        start: 0,
+        end: totalDuration,
+        mediaStart: 0,
+        duration: totalDuration,
+        volume: bakedEnvelope ? 1.0 : meta.volume,
+        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof AudioFxRenderError) throw err;
+    return {
+      failure: {
+        stage: "mix",
+        reason: "internal",
+        owner: "system",
+        retryable: true,
+        elementId: groupId,
+        detail: boundedDetail(
+          `Audio processing failed for group ${groupId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        ),
+      },
+    };
+  }
+}
+
 export async function processCompositionAudio(
   elements: AudioElement[],
   baseDir: string,
@@ -1890,126 +2014,52 @@ export async function processCompositionAudio(
     }
   }
 
-  // Sub-mix each group into one processed bus (design doc §1.3), then fold it
-  // into the flat track list as a single AudioTrack — everything downstream
-  // (the final mixAudioTracks call) never has to know groups exist. Group
-  // clock is composition time (offset 0): a group has no `data-start` of its
-  // own, and members are already delayed to their composition positions
-  // inside the sub-mix, so the group WAV's t=0 IS composition time.
+  // Sub-mix independent groups concurrently, then fold them into `tracks` in authored order so
+  // FFmpeg's floating-point sum stays bit-exact with sequential mixing.
   const groupsDegradedAutomation: string[] = [];
+  const groupWork: Array<{
+    groupId: string;
+    groupIndex: number;
+    memberTracks: AudioTrack[];
+    meta: AudioGroupMeta;
+  }> = [];
   let groupIndex = -1;
   for (const [groupId, memberTracks] of groupTracks) {
     groupIndex += 1;
     const meta = groupMeta.get(groupId);
     if (!meta) continue;
-    const pathId = safePathSegment(groupId, groupIndex);
-    const groupWavPath = join(workDir, `group-${pathId}.wav`);
-    // Same contract the per-element loop above gives: a malformed `data-fx-chain`
-    // or `data-automation` on a BUS threw straight out of processCompositionAudio,
-    // bypassing the MixResult/failures[] shape the caller handles and skipping
-    // `bail()`, so the temp dir leaked too. An AudioFxRenderError stays fatal
-    // for the same reason it is fatal per element: shipping the dry signal in
-    // place of a processed one sounds plausible and is not what was authored.
-    try {
-      const subMix = await mixGroupMembers(
-        memberTracks,
-        groupWavPath,
-        totalDuration,
-        effectiveSignal,
-        config,
-      );
-      if (!subMix.success) {
-        failures.push({
-          ...subMix.failure,
-          elementId: groupId,
-          detail: boundedDetail(
-            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+    groupWork.push({ groupId, groupIndex, memberTracks, meta });
+  }
+  const groupOutcomes = await Promise.all(
+    groupWork.map((item) =>
+      inPrepareSlot(
+        () =>
+          renderAudioGroupBus(
+            item.groupId,
+            item.groupIndex,
+            item.memberTracks,
+            item.meta,
+            workDir,
+            totalDuration,
+            effectiveSignal,
+            config,
           ),
-        });
-        continue;
-      }
-      if (subMix.degradedAutomation) groupsDegradedAutomation.push(groupId);
-
-      // Composition-time automation (offset 0, duration totalDuration) — same
-      // resolve/lane/bake path a member uses, just anchored at the group clock
-      // instead of a clip's own start.
-      const automation = meta.automation
-        ? resolveAutomation(
-            parseAutomation(meta.automation),
-            meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined,
-          )
-        : null;
-      const laneKeyframes = automation
-        ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
-        : null;
-      const envelope =
-        laneKeyframes && laneKeyframes.length > 0
-          ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
-          : null;
-
-      let groupSrcPath = groupWavPath;
-      let bakedEnvelope = false;
-      if (meta.fxChain) {
-        const chain = parseAudioFxChain(meta.fxChain);
-        const fxResult = await applyAudioFxChain(
-          groupSrcPath,
-          chain,
-          join(workDir, `group-${pathId}-fx.wav`),
-          {
-            trackId: groupId,
-            signal: effectiveSignal,
-            ...(automation ? { automation } : {}),
-            ...(envelope ? { envelope } : {}),
-          },
-        );
-        groupSrcPath = fxResult.path;
-        bakedEnvelope = fxResult.envelopeBaked;
-      }
-      if (envelope && !bakedEnvelope) {
-        bakedEnvelope = applyVolumeEnvelopeToWav(
-          groupSrcPath,
-          envelope.keyframes,
-          envelope.trackStart,
-          envelope.baseVolume,
-        );
-      }
-
-      // `end` is already the render's totalDuration, so the outer mix's own
-      // atrim-to-totalDuration clips this track exactly the same way it would
-      // an ungrouped one whose clip ran to the end of the render — a group's FX
-      // tail gets the same "never past the end of the video" treatment member
-      // tails get, for free, with no separate tailSeconds bookkeeping needed.
-      tracks.push({
-        id: groupId,
-        srcPath: groupSrcPath,
-        start: 0,
-        end: totalDuration,
-        mediaStart: 0,
-        duration: totalDuration,
-        volume: bakedEnvelope ? 1.0 : meta.volume,
-        // Same fallback an ungrouped track gets: when the envelope could not be
-        // baked into the samples, hand the keyframes to the outer mix's volume
-        // expression instead of dropping the group's automation on the floor.
-        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
-      });
-    } catch (err: unknown) {
-      if (err instanceof AudioFxRenderError) {
-        removeWorkDir();
-        throw err;
-      }
-      failures.push({
-        stage: "mix",
-        reason: "internal",
-        owner: "system",
-        retryable: true,
-        elementId: groupId,
-        detail: boundedDetail(
-          `Audio processing failed for group ${groupId}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        ),
-      });
+        effectiveSignal,
+      ),
+    ),
+  ).catch((err: unknown) => {
+    internalController.abort();
+    removeWorkDir();
+    throw err;
+  });
+  for (let idx = 0; idx < groupWork.length; idx += 1) {
+    const outcome = groupOutcomes[idx]!;
+    if ("failure" in outcome) {
+      failures.push(outcome.failure);
+      continue;
     }
+    if (outcome.degradedAutomation) groupsDegradedAutomation.push(groupWork[idx]!.groupId);
+    tracks.push(outcome.track);
   }
   if (failures.length > 0) return bail();
 

@@ -1344,7 +1344,8 @@ describe.skipIf(!HAS_FFMPEG)("a chunk's frames from a VFR source", { timeout: 18
       expect(made.success).toBe(true);
     }
   }, 60_000);
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  // Thousands of frames: deleting them outlasted the 10 s hook default on a Windows runner.
+  afterAll(() => rmSync(dir, { recursive: true, force: true }), 60_000);
 
   const full = async (src: string, fps: number, mediaStart: number, tag: string) =>
     (
