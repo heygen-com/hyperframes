@@ -1212,6 +1212,80 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  function previousSequence() {
+    const dir = buildPlanDir("png-sequence", [{ index: 0, startFrame: 0, endFrame: 1 }], 1, false);
+    const chunk = join(dir, "chunk");
+    const output = join(dir, "frames");
+    mkdirSync(chunk);
+    mkdirSync(output);
+    writeFileSync(join(chunk, "frame_000000.png"), "new");
+    writeFileSync(join(output, "frame_000001.png"), "old");
+    writeFileSync(join(output, "frame_000002.png"), "old tail");
+    writeFileSync(join(output, "notes.txt"), "keep");
+    return { dir, chunk, output };
+  }
+
+  it("keeps unrelated files when replacing an assembled sequence", async () => {
+    const { chunk, output, dir } = previousSequence();
+    const result = await assemble(dir, [chunk], null, output);
+    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("new");
+    expect(existsSync(join(output, "frame_000002.png"))).toBe(false);
+    expect(result.fileSize).toBe(3);
+    expect(result.outputPath).toBe(output);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps assembled frames private on first export and replacement",
+    async () => {
+      const { dir, chunk, output } = previousSequence();
+      const fresh = join(dir, "new");
+      for (const destination of [fresh, output]) {
+        await assemble(dir, [chunk], null, destination);
+        expect(statSync(destination).mode & 0o077).toBe(0);
+      }
+    },
+  );
+
+  it("restores the assembled sequence if promotion fails", async () => {
+    const { chunk, output, dir } = previousSequence();
+    const rename = engine.renameWithRetry;
+    const failure = spyOn(engine, "renameWithRetry").mockImplementation((from, to, options) => {
+      if (from.endsWith("output")) throw new Error("promotion failed");
+      rename(from, to, options);
+    });
+    try {
+      await expect(assemble(dir, [chunk], null, output)).rejects.toThrow("promotion failed");
+      expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
+      expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+      expect(readFileSync(join(output, "frame_000002.png"), "utf8")).toBe("old tail");
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("preserves the previous sequence on missing requested audio", async () => {
+    const { chunk, output, dir } = previousSequence();
+    await expect(assemble(dir, [chunk], join(dir, "missing.m4a"), output)).rejects.toThrow();
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
+  });
+
+  it.skipIf(NO_FFMPEG)(
+    "preserves the previous MP4 on missing requested audio",
+    async () => {
+      const dir = buildPlanDir("mp4", [{ index: 0, startFrame: 0, endFrame: 5 }], 5, true);
+      const chunk = join(dir, "chunk.mp4");
+      const output = join(dir, "output.mp4");
+      makeMp4Chunk(chunk, 5);
+      writeFileSync(output, "previous");
+      await expect(assemble(dir, [chunk], join(dir, "missing.m4a"), output)).rejects.toThrow();
+      expect(readFileSync(output, "utf8")).toBe("previous");
+      expect((await assemble(dir, [chunk], null, output)).framesEncoded).toBe(5);
+    },
+    TIMEOUT_MS,
+  );
+
   it("a png-sequence join cancelled after it starts publishes nothing and keeps the earlier output", async () => {
     const planDir = buildPlanDir(
       "png-sequence",

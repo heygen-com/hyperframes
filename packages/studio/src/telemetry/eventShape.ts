@@ -1,7 +1,10 @@
 // The one place Studio's event values are shaped before they leave the machine, for both
 // transports. A path or a selector becomes facts that still group and debug (extension, kind,
 // depth, a per-install hash); any other value that reads as one is dropped and named.
-import { redactTelemetryString } from "@hyperframes/core/telemetry-redaction";
+import {
+  redactTelemetryString,
+  withoutStalledPageCounts,
+} from "@hyperframes/core/telemetry-redaction";
 import { hashContent } from "../hooks/sdkSelfWriteRegistry";
 
 type Value = string | number | boolean | null | undefined;
@@ -96,7 +99,8 @@ function selectorFacts(key: string, value: string): Facts {
   return { [`${key}_kind`]: kind, [`${key}_hash`]: hashOf(s) };
 }
 
-function messageFacts(key: string, value: string): Facts {
+function messageFacts(key: string, message: string): Facts {
+  const value = withoutStalledPageCounts(message);
   const line = redactTelemetryString(value.split("\n", 1)[0] ?? "", Number.MAX_SAFE_INTEGER)
     .replace(/\b(?:https?|blob|data|file|[a-z-]+-extension):\S*/gi, "<url>")
     .replace(/(^|[\s(])[#.][A-Za-z_][\w-]*/g, "$1<sel>")

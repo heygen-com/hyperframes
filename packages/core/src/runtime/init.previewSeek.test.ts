@@ -421,6 +421,37 @@ describe("a clip that changes while a jump waits for its picture", () => {
   });
 });
 
+it.each([
+  { timeSeconds: 2, playing: true },
+  { timeSeconds: 10 - Number.EPSILON * 10, playing: false },
+  { timeSeconds: 10, playing: false },
+])(
+  "keeps playback across a bridge jump to $timeSeconds unless at the end",
+  ({ timeSeconds, playing }) => {
+    vi.spyOn(performance, "now").mockReturnValue(performance.now());
+    film();
+    const player = window.__player!;
+    player.play();
+    expect(player.isPlaying()).toBe(true);
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: {
+          source: "hf-parent",
+          type: "control",
+          action: "seek",
+          timeSeconds,
+          keepPlaying: true,
+        },
+      }),
+    );
+
+    expect(player.getTime()).toBeCloseTo(timeSeconds);
+    expect(player.isPlaying()).toBe(playing);
+  },
+);
+
 it("holds a paused keepPlaying seek and normal seeks after a non-export renderSeek", async () => {
   const { main, old, next } = film();
   window.__player!.renderSeek(0.2);
@@ -2596,6 +2627,8 @@ it("backs a newly revealed opaque Chromium video with its decoded frame until co
 });
 
 it("keeps a revealed Chromium video backing across immediate Play handoff until a frame presents", async () => {
+  // The decoder stays at frame zero until the test presents its first frame.
+  vi.spyOn(performance, "now").mockReturnValue(performance.now());
   const { clips, decoded, stepRaf } = chromiumPlayerLoopFilm();
   void window.__player!.seek(7.4);
   decoded.add(clips[2]!.video);

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -6,13 +5,10 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
-  rmdirSync,
-  statSync,
   type Stats,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { compareFiles } from "./fileId.js";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
 
@@ -92,35 +88,30 @@ export function namedCacheDir(...parts: string[]): string | undefined {
   return process.env["HYPERFRAMES_CACHE_DIR"] ? hyperframesCacheDir(...parts) : undefined;
 }
 
-const folderAt = (path: string) => {
+export function renderWorkRoot(
+  _platform?: NodeJS.Platform,
+  temp: string = tmpdir(),
+  _localAppData?: string,
+): string {
+  return temp;
+}
+
+function legacyWindowsRenderRoot(): string | undefined {
+  const local = process.env["LOCALAPPDATA"];
+  if (process.platform !== "win32" || !local || !isAbsolute(local)) return undefined;
+  const parent = join(local, "hyperframes");
+  const work = join(parent, "work");
   try {
-    return statSync(path, { bigint: true });
+    if (lstatIfPresent(parent)?.isDirectory() && lstatIfPresent(work)?.isDirectory()) return work;
   } catch {
     return undefined;
   }
-};
+  return undefined;
+}
 
-const canWriteByTrying = (folder: string) => {
-  const trial = join(folder, `trial-${randomUUID()}`);
-  try {
-    mkdirSync(trial, { recursive: true });
-    rmdirSync(trial);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-export function renderWorkRoot(
-  platform: NodeJS.Platform = process.platform,
-  temp: string = tmpdir(),
-  localAppData: string | undefined = process.env["LOCALAPPDATA"],
-): string {
-  if (platform !== "win32" || !localAppData) return temp;
-  const used = folderAt(temp);
-  const isWindowsOwn = compareFiles(used, folderAt(join(localAppData, "Temp"))) === "same";
-  const work = join(localAppData, "hyperframes", "work");
-  return isWindowsOwn && canWriteByTrying(work) && folderAt(work)?.dev === used?.dev ? work : temp;
+export function renderCleanupRoots(root: string): string[] {
+  const legacy = legacyWindowsRenderRoot();
+  return legacy && legacy !== root ? [root, legacy] : [root];
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

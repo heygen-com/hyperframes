@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { decodeUrlPathVariants } from "@hyperframes/parsers/composition";
 import {
   GIF_VIDEO_ATTR,
   markAuthoredGifs,
@@ -124,11 +125,12 @@ export function resolveLocalImageSourcePath(
   if (mapped && existsSync(mapped)) return mapped;
   if (isHttpUrl(trimmed)) return null;
 
-  const projectRelative = basePath.startsWith("/") ? basePath.slice(1) : basePath;
-  const candidates = [
-    isAbsolute(basePath) ? basePath : resolve(options.projectDir, projectRelative),
-    resolve(options.downloadDir, normalizedBase),
-  ];
+  const projectRoot = resolve(options.projectDir);
+  const candidates = decodeUrlPathVariants(basePath).flatMap((path) => [
+    { root: projectRoot, file: join(projectRoot, path) },
+    { root: options.downloadDir, file: resolve(options.downloadDir, normalizeRelPath(path)) },
+  ]);
+  if (isAbsolute(basePath)) candidates.unshift({ root: projectRoot, file: basePath });
 
   const assetRoot = options.allowOutsideFiles ? undefined : options.projectDir;
   const allowed = (candidate: string) =>
@@ -141,12 +143,11 @@ export function resolveLocalImageSourcePath(
     ((!escapesAssetRoot(candidate, assetRoot) &&
       outsideAssetRefusal(options.projectDir, candidate) !== "blocklisted") ||
       !escapesAssetRoot(candidate, options.downloadDir));
-  const asWritten = candidates.find((candidate) => allowed(candidate) && existsSync(candidate));
-  if (asWritten) return asWritten;
-  const roots = [options.projectDir, options.downloadDir];
-  for (const [at, candidate] of candidates.entries()) {
-    if (!allowed(candidate)) continue;
-    const found = existingInAnyUnicodeForm(roots[at]!, candidate);
+  const asWritten = candidates.find(({ file }) => allowed(file) && existsSync(file));
+  if (asWritten) return asWritten.file;
+  for (const { root, file } of candidates) {
+    if (!allowed(file)) continue;
+    const found = existingInAnyUnicodeForm(root, file);
     if (found && allowed(found)) return found;
   }
   return null;

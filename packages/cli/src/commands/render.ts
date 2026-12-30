@@ -85,6 +85,7 @@ import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
+import { leftOutScriptHint } from "../utils/receivedRender.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
 import {
@@ -99,6 +100,7 @@ import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
 import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
 import { sourceFailureHint } from "./render/sourceFailureHint.js";
 import { missingPathKind } from "../telemetry/missingPathKind.js";
+import { normalizeStageCode } from "../telemetry/stageCode.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
 import {
   trackRenderComplete,
@@ -178,6 +180,7 @@ import {
   type PageMotionBlurSummary,
   type ProresProfile,
   type VideoFrameFormat,
+  ownerFilesOf,
 } from "@hyperframes/engine";
 import {
   checkOutputResolutionCompatibility,
@@ -530,7 +533,7 @@ export default defineCommand({
         `during long renders). Pass ${EXTRACT_CACHE_DIR_DISABLED_ALIASES.map((a) => `"${a}"`).join(" / ")} to ` +
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
-        "<tmpdir>/hyperframes-extract-cache-<uid>, on Windows in %LOCALAPPDATA%\\hyperframes\\work. " +
+        "<tmpdir>/hyperframes-extract-cache-<uid>. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },
@@ -1421,7 +1424,10 @@ async function executeLocalRender(
       startTime,
       cpu,
       false,
-      localRenderFailureHint(cancellation.signal.aborted),
+      leftOutScriptHint(projectDir, options.entryFile, ownerFilesOf(error), {
+        includeOutsideFiles: includeOutsideScripts,
+        refuseOutsideFiles: options.refuseOutsideFiles,
+      }) ?? localRenderFailureHint(cancellation.signal.aborted),
       job.failedStage,
       job,
     );
@@ -1959,43 +1965,6 @@ function reportDeParallelRouterBreakerTrip(quiet: boolean): void {
         "future runs may retry it. Set HF_DE_PARALLEL_ROUTER=false to opt out for good.",
     ),
   );
-}
-
-/**
- * `job.currentStage`/`failedStage` are free-text progress labels
- * (`updateJobStatus`'s callers each pass their own human sentence — "Compiling
- * composition", "Extracting video frames", …), which makes an exact string
- * property unbounded in a telemetry event. This maps the known set to a
- * stable snake_case code, and slugifies anything unrecognized instead of
- * bucketing it into a single opaque "unknown" — a future stage string still
- * gets a distinct, readable code without needing this map updated first.
- */
-const KNOWN_STAGE_CODES: Readonly<Record<string, string>> = {
-  Queued: "queued",
-  "Compiling composition": "compiling_composition",
-  "Extracting video frames": "extracting_video_frames",
-  "Processing audio tracks": "processing_audio_tracks",
-  "Starting frame capture": "starting_frame_capture",
-  "Render complete": "render_complete",
-  "Render cancelled": "render_cancelled",
-  pipeline: "pipeline",
-  "Starting browsers": "starting_browsers",
-  // Was "Encoding video" before encode reported frames; keeps the same bucket.
-  "Encoding frame": "encoding_video",
-};
-
-// Live counts in a progress label ("Capturing frame 120/600 (6 workers)") would make a code per render.
-const STAGE_COUNTS = /\([^)]*\)|\d+\/\d+|\d+ of \d+/g;
-
-export function normalizeStageCode(stage: string): string {
-  const base = stage.replace(STAGE_COUNTS, "").trim();
-  const known = KNOWN_STAGE_CODES[base];
-  if (known) return known;
-  const slug = base
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return slug || "unknown";
 }
 
 /**

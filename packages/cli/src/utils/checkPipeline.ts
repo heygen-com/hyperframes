@@ -338,6 +338,7 @@ function noteSkippedAssertions(issues: AnchoredLayoutIssue[], assertions: Motion
 }
 
 interface GridSamples {
+  overlapSamples: number[];
   layoutIssues: AnchoredLayoutIssue[];
   motionFrames: MotionFrame[];
   contrastEntries: ContrastAuditEntry[];
@@ -534,6 +535,7 @@ async function collectGeometryAt(
 
 function emptyGridSamples(): GridSamples {
   return {
+    overlapSamples: [],
     layoutIssues: [],
     motionFrames: [],
     contrastEntries: [],
@@ -748,6 +750,14 @@ function craftEnabled(driver: CheckAuditDriver, options: CheckOptions): boolean 
   );
 }
 
+function occludedTextSelectors(issuesAtTime: AnchoredLayoutIssue[]): string[] {
+  const selectors = new Set<string>();
+  for (const issue of issuesAtTime) {
+    if (issue.code === "text_occluded") selectors.add(issue.selector);
+  }
+  return [...selectors];
+}
+
 async function collectContrastAt(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -757,11 +767,12 @@ async function collectContrastAt(
 ): Promise<void> {
   const contrastStart = Date.now();
   const annotations = options.snapshots ? annotationBoxesFrom(issuesAtTime) : undefined;
+  const occludedSelectors = occludedTextSelectors(issuesAtTime);
   const capture = options.skipContrastInMotion
-    ? await driver.collectContrast(time, annotations, true)
+    ? await driver.collectContrast(time, annotations, true, occludedSelectors)
     : options.snapshots
-      ? await driver.collectContrast(time, annotations)
-      : await driver.collectContrast(time);
+      ? await driver.collectContrast(time, annotations, undefined, occludedSelectors)
+      : await driver.collectContrast(time, undefined, undefined, occludedSelectors);
   collected.contrastMs += Date.now() - contrastStart;
   collected.contrastEntries.push(...capture.entries);
   collected.contrastCandidates.push(...(capture.candidates ?? capture.entries));
@@ -837,6 +848,7 @@ function holdProber(driver: CheckAuditDriver, collected: GridSamples, end: numbe
     probes += 1;
     await driver.seekGeometry(probe);
     const later = await driver.collectOverlap(probe);
+    collected.overlapSamples.push(probe);
     collected.layoutIssues.push(...later);
     for (const key of later.map(keyOf)) if (unproven.has(key)) held.add(key);
   };
@@ -896,6 +908,7 @@ async function collectMotionOverlapSamples(
   const probeHold = holdProber(driver, collected, range ? range[1] : grid.duration);
   const gridTimes = shiftedTimes.filter((t) => !baseTimes.has(t));
   const gridIssues = await collectOverlapGridInBatches(driver, gridTimes, progress, report);
+  collected.overlapSamples.push(...gridTimes);
   let sample = 0;
   for (const [index, time] of shiftedTimes.entries()) {
     if (baseTimes.has(time)) continue;
@@ -1879,11 +1892,11 @@ async function probeSettledFinalFrameIssues(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
-  layoutIssues: readonly AnchoredLayoutIssue[],
+  collected: GridSamples,
 ): Promise<string[] | undefined> {
   if (grid.finalFrameTime === undefined) return undefined;
   const finalTime = grid.finalFrameTime;
-  const candidates = layoutIssues.filter(
+  const candidates = collected.layoutIssues.filter(
     (issue) => Math.abs(issue.time - finalTime) < 1e-3 && isPersistenceTieredCode(issue.code),
   );
   if (candidates.length === 0) return [];
@@ -1891,6 +1904,8 @@ async function probeSettledFinalFrameIssues(
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
   const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
+  collected.overlapSamples.push(settleTime);
+  collected.layoutIssues.push(...earlier.filter((issue) => issue.captionOverlap));
   return [
     ...new Set(
       candidates
@@ -2007,6 +2022,12 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  const finalFrameSettledKeys = await probeSettledFinalFrameIssues(
+    analysing,
+    options,
+    grid,
+    collected,
+  );
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -2036,16 +2057,11 @@ export async function runAuditGrid(
       ],
     );
   }
-  const finalFrameSettledKeys = await probeSettledFinalFrameIssues(
-    analysing,
-    options,
-    grid,
-    collected.layoutIssues,
-  );
   craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
+    overlapSamples: mergeSampleTimes(grid.layoutSamples, collected.overlapSamples),
     ...(grid.finalFrameTime !== undefined
       ? { finalFrameTime: grid.finalFrameTime, finalFrameSettledKeys }
       : {}),
@@ -2691,7 +2707,13 @@ function shapeLayoutSection(
     browser.finalFrameTime !== undefined
       ? { time: browser.finalFrameTime, settledKeys: new Set(browser.finalFrameSettledKeys ?? []) }
       : undefined;
-  const shaped = shapeLayoutFindings(issues, options, browser.layoutSamples, finalFrame);
+  const shaped = shapeLayoutFindings(
+    issues,
+    options,
+    browser.layoutSamples,
+    finalFrame,
+    browser.overlapSamples,
+  );
   return {
     ...section(shaped.findings),
     duration: browser.duration,
@@ -2710,10 +2732,17 @@ function shapeLayoutFindings(
   options: CheckOptions,
   sampleTimes?: readonly number[],
   finalFrame?: FinalFrameAuditContext,
+  overlapSamples?: readonly number[],
 ): { findings: AnchoredLayoutIssue[]; totalIssueCount: number; truncated: boolean } {
   const deduped = dedupeLayoutIssues(issues);
   const all = options.collapseStatic
-    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes, finalFrame)
+    ? collapseStaticLayoutIssues(
+        deduped,
+        sampleTimes?.length,
+        sampleTimes,
+        finalFrame,
+        overlapSamples,
+      )
     : deduped;
   const anchored = all.map(ensureAnchoredLayoutIssue);
   let grouped = anchored;
@@ -2723,7 +2752,7 @@ function shapeLayoutFindings(
       firstSeen: finding.times[0] ?? finding.time,
       lastSeen: finding.times.at(-1) ?? finding.time,
       occurrences: finding.times.length,
-      heldMs: longestContiguousRunMs(finding.times),
+      heldMs: finding.captionOverlap ? finding.heldMs : longestContiguousRunMs(finding.times),
     }));
   }
   const sorted = limitLayoutIssues(grouped, Number.POSITIVE_INFINITY).issues;
