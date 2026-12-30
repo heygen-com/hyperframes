@@ -89,13 +89,15 @@ function knownPidScope(): ReturnType<typeof pidScope> | undefined {
   return unknown ? undefined : scope;
 }
 
-/** A boot id matches exactly; a boot estimate in seconds moves with uptime's whole-second tick, so within 2 s. */
-function sameBoot(stamped: unknown, current: string | undefined): boolean {
+/** On Windows, check the PID even for an earlier boot on this machine in case the clock moved. */
+function canCheckBoot(stamped: unknown, current: string | undefined): boolean {
   if (stamped === current) return true;
   const seconds = (boot: unknown) =>
     typeof boot === "string" ? /^s:(\d+)$/.exec(boot)?.[1] : undefined;
   const [a, b] = [seconds(stamped), seconds(current)];
-  return a !== undefined && b !== undefined && Math.abs(Number(a) - Number(b)) <= 2;
+  if (a === undefined || b === undefined) return false;
+  const delta = Number(a) - Number(b);
+  return Math.abs(delta) <= 2 || (process.platform === "win32" && delta < 0);
 }
 
 function inThisPidScope(owner: OwnerRecord): boolean {
@@ -103,7 +105,7 @@ function inThisPidScope(owner: OwnerRecord): boolean {
   return (
     scope !== undefined &&
     owner.host === scope.host &&
-    sameBoot(owner.boot, scope.boot) &&
+    canCheckBoot(owner.boot, scope.boot) &&
     owner.pidns === scope.pidns &&
     owner.machine === scope.machine
   );

@@ -236,11 +236,31 @@ it.each(MODES)("a %s player's film is heard when its frame may not start sound",
     document.body.prepend(button);
   });
   await page.click("#tap");
-  await expect.poll(async () => (await sounding(page, frame)).length, { timeout: 10_000 }).toBe(1);
-  const [first] = await sounding(page, frame);
+  let mostTracks = 0;
+  const sample = async () => {
+    const times = await sounding(page, frame);
+    mostTracks = Math.max(mostTracks, times.length);
+    return times;
+  };
+  // A buffering frame can pause the copy between polls. Keep the sample that passed.
+  let first = 0;
   await expect
-    .poll(async () => (await sounding(page, frame))[0] ?? 0, { timeout: 5_000 })
-    .toBeGreaterThan(first! + 0.3);
+    .poll(
+      async () => {
+        const times = await sample();
+        if (times[0] !== undefined) first = times[0];
+        return times.length;
+      },
+      { timeout: 10_000, message: "expected one audible track after tapping Play" },
+    )
+    .toBe(1);
+  await expect
+    .poll(async () => (await sample())[0] ?? 0, {
+      timeout: 5_000,
+      message: "sound did not advance after tapping Play",
+    })
+    .toBeGreaterThan(first + 0.3);
+  expect(mostTracks, "more than one track played at once").toBe(1);
 });
 
 it.each(MODES)("a %s player keeps a video's pixels readable for effects", async (mode) => {

@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
+import type { TimelineAttributeValue } from "./timelineCallbacks";
 import { TimelineEditProvider } from "../../contexts/TimelineEditContext";
 import { useCropPresetBarStore } from "../../components/editor/cropPresetStore";
 import { ClipMenuToolItems, type ClipMenuToolGroup } from "./clipMenuToolItems";
@@ -43,7 +44,8 @@ function renderItems(
   const setLive = vi.fn((_el: TimelineElement, _attr: string, _value: string | null) => undefined);
   const revertLive = vi.fn((_el: TimelineElement, _attr: string) => undefined);
   const setQuiet = vi.fn(
-    async (_el: TimelineElement, _attr: string, _value: string | null, _label: string) => undefined,
+    async (_el: TimelineElement, _attr: string, _value: TimelineAttributeValue, _label: string) =>
+      undefined,
   );
   const onClose = vi.fn();
   const freeze = vi.fn((_el: TimelineElement, _time: number) => undefined);

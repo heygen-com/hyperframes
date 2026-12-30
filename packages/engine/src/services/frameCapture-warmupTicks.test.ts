@@ -9,9 +9,12 @@
  * (`LOCKED_WARMUP_TICKS = 60`) so the baseline becomes host-independent.
  */
 
-import { describe, expect, it } from "vitest";
+import { getEventListeners } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import {
   LOCKED_WARMUP_TICKS,
+  BeginFrameWarmupError,
+  finishWarmup,
   deriveBeginFrameTimelineTicks,
   deriveBeginFrameTimeTicks,
   cancelWarmupOnError,
@@ -210,7 +213,166 @@ describe("driveWarmupTicks — locked", () => {
     expect(sleeps).toBe(4);
   });
 
-  it("keeps sleeping after the page is ready while every tick fails", async () => {
+  it("releases locked warmup when the target closes after setup succeeds", async () => {
+    const state = makeState();
+    const closed = new Error("Protocol error (HeadlessExperimental.beginFrame): Target closed");
+    let failures = 0;
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const loop = driveWarmupTicks(
+      {
+        intervalMs: 33,
+        lockWarmupTicks: true,
+        tick: async () => {
+          if (!state.running) {
+            failures++;
+            throw closed;
+          }
+        },
+        sleep: async () => {
+          if (failures > LOCKED_WARMUP_TICKS) throw new Error("unbounded retries");
+          await ready;
+        },
+      },
+      state,
+    );
+    await cancelWarmupOnError(state, async () => "ready");
+    let reports = 0;
+    const drain = finishWarmup(state, loop, () => reports++);
+    resume();
+    await expect(drain).rejects.toBeInstanceOf(BeginFrameWarmupError);
+    await expect(drain).rejects.toHaveProperty("cause", closed);
+    expect(state.ticks).toBe(1);
+    expect(failures).toBe(1);
+    expect(reports).toBe(1);
+  });
+
+  it("keeps an in-flight memory error when setup completes during the tick", async () => {
+    const state = makeState();
+    const oom = new Error("Protocol error (HeadlessExperimental.beginFrame): Out of memory");
+    let ticks = 0;
+    const loop = driveWarmupTicks(
+      {
+        intervalMs: 33,
+        lockWarmupTicks: true,
+        tick: async () => {
+          if (++ticks === 1) throw oom;
+          throw new Error("Target closed");
+        },
+        sleep: async () => {},
+      },
+      state,
+    );
+    const drain = finishWarmup(state, loop);
+    await expect(drain).rejects.toHaveProperty("cause", oom);
+    expect(ticks).toBe(1);
+  });
+
+  it.each([180, 1000, 1500])(
+    "finishes locked warmup after Chrome stays busy for %i ms",
+    async (busyMs) => {
+      const state = { running: false, ticks: 10 };
+      const waits: number[] = [];
+      let elapsed = 0;
+      await driveWarmupTicks(
+        {
+          intervalMs: 33,
+          lockWarmupTicks: true,
+          tick: async () => {
+            if (elapsed < busyMs) {
+              throw new Error(
+                "Protocol error (HeadlessExperimental.beginFrame): Another frame is pending",
+              );
+            }
+          },
+          sleep: async (ms) => {
+            waits.push(ms);
+            elapsed += ms;
+          },
+        },
+        state,
+      );
+      expect(state.ticks).toBe(LOCKED_WARMUP_TICKS);
+      expect(waits).toEqual(busyMs === 180 ? [50, 100, 200] : [50, 100, 200, 400, 800]);
+    },
+  );
+
+  it("stops after a caller cancels during a pending frame wait", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop rendering");
+    const state = { running: false, ticks: 10, signal: controller.signal };
+    let attempts = 0;
+    vi.useFakeTimers();
+    try {
+      const loop = driveWarmupTicks(
+        {
+          intervalMs: 33,
+          lockWarmupTicks: true,
+          tick: async () => {
+            attempts++;
+            throw new Error("Another frame is pending");
+          },
+        },
+        state,
+      );
+      const drain = finishWarmup(state, loop);
+      await vi.advanceTimersByTimeAsync(0);
+      const waiting = vi.getTimerCount();
+      controller.abort(reason);
+      await expect(drain).rejects.toBe(reason);
+      expect(waiting).toBe(1);
+      expect(attempts).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds repeated pending frames even when the page is ready", async () => {
+    const state = { running: false, ticks: 0 };
+    const pending = new Error("Another frame is pending");
+    let attempts = 0;
+    await expect(
+      driveWarmupTicks(
+        {
+          intervalMs: 33,
+          lockWarmupTicks: true,
+          tick: async () => {
+            if (++attempts > LOCKED_WARMUP_TICKS) return;
+            throw pending;
+          },
+          sleep: async () => {},
+        },
+        state,
+      ),
+    ).rejects.toBe(pending);
+    expect(attempts).toBe(6);
+    expect(state.ticks).toBe(0);
+  });
+
+  it("retries the same timestamp and resets the retry count after each accepted frame", async () => {
+    const state = { running: false, ticks: 0 };
+    const accepted: number[] = [];
+    let attempts = 0;
+    await driveWarmupTicks(
+      {
+        intervalMs: 33,
+        lockWarmupTicks: true,
+        tick: async (timestamp) => {
+          if (++attempts % 3) throw new Error("Another frame is pending");
+          accepted.push(timestamp);
+        },
+        sleep: async () => {},
+      },
+      state,
+    );
+    expect(accepted).toEqual(Array.from({ length: LOCKED_WARMUP_TICKS }, (_, n) => n * 33));
+  });
+
+  it("keeps sleeping after the page is ready while a frame is pending", async () => {
     const state: WarmupTickState = { running: false, ticks: 0 };
     let sleeps = 0;
     await driveWarmupTicks(
@@ -218,7 +380,7 @@ describe("driveWarmupTicks — locked", () => {
         intervalMs: 33,
         lockWarmupTicks: true,
         tick: async () => {
-          throw new Error("target closed");
+          throw new Error("Another frame is pending");
         },
         sleep: async () => {
           sleeps += 1;

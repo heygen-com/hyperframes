@@ -135,6 +135,33 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("moves from the offset of the replacement shown by a sealed frame", async () => {
+  const commit = vi.fn(async () => {});
+  const selection = sealed("Dot", "e2");
+  selection.element.style.translate = "50px 0px";
+  askShownGestureStarts.mockResolvedValueOnce({
+    shown: [
+      {
+        selection,
+        rect: RECT,
+        start: {
+          layout: { width: 100, height: 50 },
+          screenToOffset: null,
+          gsap: null,
+        },
+      },
+    ],
+  });
+  mount({ commit, selection: dot });
+  act(() => arrowRight());
+  await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+  expect(commit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ handle: "e2" }),
+    { x: 51, y: 0 },
+    { plainTranslate: true },
+  );
+});
+
 it("moves a sealed element GSAP animates by its tween, counting the keys pressed while the frame answered", async () => {
   const answer = heldReads();
   const commit = vi.fn(async () => {});

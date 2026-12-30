@@ -226,6 +226,7 @@ describe("a file set aside while another program writes it", () => {
       let onRead = () => {};
       const store = await openBlobStore(join(root, "history", "blobs"), () => onRead());
       const hash = await store.reference(source);
+      if (hash === null) throw new Error("expected a stable source");
       if (moment === "before it is read") changeIt();
       if (moment === "while it is read") onRead = changeIt;
       if (moment === "while it is copied")

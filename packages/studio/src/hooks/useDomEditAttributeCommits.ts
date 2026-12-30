@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import { useCallback, useRef } from "react";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { HTML_BOOLEAN_ATTRIBUTES, type PatchOperation } from "../utils/sourcePatcher";
@@ -16,7 +17,8 @@ import { syncStoredAutomationFromFrame } from "../player/lib/automationStoreSync
 import { HF_AUDIO_GROUP_ATTR, HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { invalidateGroupInfoCache } from "../player/lib/timelineGroupInfo";
 import { editSealedSelection } from "../components/editor/previewSelection";
-import { afterSealedDraw, type PreviewElementEdit } from "../player/lib/previewElements";
+import { trackAttributeDraw, type DrawOrder } from "../player/lib/previewAttributeHistory";
+import { afterSealedDraw } from "../player/lib/previewElements";
 
 // ── Types ──
 
@@ -101,39 +103,32 @@ function findPreviewAttributeElement(
   return findElementForSelection(doc, selection, activeCompPath);
 }
 
-interface CapturedAttributeElement {
-  element: HTMLElement;
-  previousValue: string | null;
-}
+let nextDrawOrder = 0;
 
-interface CapturedMultiAttributeElement {
-  element: HTMLElement;
-  previousValues: Map<string, string | null>;
-}
-
-function captureMultiAttributeElement(
-  doc: Document | null | undefined,
+function drawAttributes(
+  iframe: HTMLIFrameElement | null,
   selection: DomEditSelection,
   activeCompPath: string | null,
-  fullAttrs: string[],
-): CapturedMultiAttributeElement | null {
-  const el = findPreviewAttributeElement(doc, selection, activeCompPath);
-  if (!el) return null;
-  const previousValues = new Map(
-    fullAttrs.map((fullAttr) => [fullAttr, el.getAttribute(fullAttr)]),
-  );
-  return { element: el, previousValues };
-}
-
-function captureAttributeElement(
-  doc: Document | null | undefined,
-  selection: DomEditSelection,
-  activeCompPath: string | null,
-  fullAttr: string,
-): CapturedAttributeElement | null {
-  const el = findPreviewAttributeElement(doc, selection, activeCompPath);
-  if (!el) return null;
-  return { element: el, previousValue: el.getAttribute(fullAttr) };
+  attributes: [string, string | null][],
+  draw: DrawOrder,
+) {
+  const element = findPreviewAttributeElement(iframe?.contentDocument, selection, activeCompPath);
+  if (!element) {
+    const sealed = editSealedSelection(iframe, selection, { attributes, draw });
+    return { sealed, settle: (ok: boolean) => sealed?.settleAttributes?.(ok) };
+  }
+  const draws = attributes.map(([name, value]) => {
+    const current = element.getAttribute(name);
+    const history = trackAttributeDraw(element, name, current, value, draw);
+    if (history.latest) setOrRemovePreviewAttribute(element, name, value);
+    return (saved: boolean) => {
+      const previous = history.settle(saved);
+      if (previous !== undefined && element.getAttribute(name) === value) {
+        setOrRemovePreviewAttribute(element, name, previous);
+      }
+    };
+  });
+  return { sealed: null, settle: (ok: boolean) => draws.forEach((settle) => settle(ok)) };
 }
 
 // ── Hook ──
@@ -163,63 +158,40 @@ export function useDomEditAttributeCommits({
         commitKey,
       );
       const op: PatchOperation = { type: "attribute", property: attr, value };
-      let editedElement: HTMLElement | null = null;
-      let previousValue: string | null = null;
-      let sealedEdit: PreviewElementEdit | null = null;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
       await runDomEditCommit({
-        capture: () => {
-          const captured = captureAttributeElement(
-            iframe?.contentDocument,
-            domEditSelection,
-            activeCompPath,
-            fullAttr,
-          );
-          if (!captured) return;
-          editedElement = captured.element;
-          previousValue = captured.previousValue;
-        },
+        capture: () => {},
         apply: () => {
-          const nextValue = value === null || value === "" ? null : value;
-          if (!editedElement) {
-            const attributes: Array<[string, string | null]> = [[fullAttr, nextValue]];
-            sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
-            return;
-          }
-          setOrRemovePreviewAttribute(editedElement, fullAttr, nextValue);
+          const attributes: [string, string | null][] = [[fullAttr, previewAttributeValue(op)]];
+          preview = drawAttributes(iframe, domEditSelection, activeCompPath, attributes, {
+            order: ++nextDrawOrder,
+            previewOnly: options.previewOnly,
+          });
         },
         persist: options.previewOnly
           ? async () => {}
           : () =>
-              afterSealedDraw(sealedEdit, (drawn) =>
+              afterSealedDraw(preview?.sealed ?? null, (drawn) =>
                 persist(domEditSelection, [op], {
                   label: options.label,
                   coalesceKey: commitKey,
                   skipRefresh: options.skipRefresh && drawn,
                 }),
               ),
-        shouldRevert: () => isLatestCommit(),
-        revert: () => {
-          sealedEdit?.restore();
-          if (!editedElement) return;
-          setOrRemovePreviewAttribute(editedElement, fullAttr, previousValue);
-        },
+        shouldRevert: () => true,
+        revert: () => preview?.settle(false),
         onError: (error) => reportDomEditPersistFailure(domEditSelection, [op], error, showToast),
         shouldResync: () => isLatestCommit() && !!options.refreshAfter,
         resync: () => {
           refreshDomEditSelectionFromPreview(domEditSelection);
-          // The player store keeps its own copy of each element's attributes, and
-          // that copy is what the timeline's automation lanes draw from. Nothing
-          // else refreshes it: a commit patches the preview document and the file,
-          // and resyncs the dom-edit SELECTION for the panel. So every writer that
-          // did not also update the store by hand — the FX panel's automate and
-          // un-automate buttons, the keyboard Delete, a paste — changed the file and
-          // the audio while the lane went on drawing what it had, until a reload.
-          // One sink here rather than a sync in each writer, because three of them
-          // shipped without one.
+          // Timeline lanes read from the player store, independently of panel selection.
           syncStoredAutomationFromFrame(previewIframeRef.current);
         },
-        onSettled: options.onSettled,
+        onSettled: (ok) => {
+          if (ok) preview?.settle(true);
+          options.onSettled?.(ok);
+        },
         onFinally: isLatestCommit.release,
       });
     },
@@ -252,71 +224,59 @@ export function useDomEditAttributeCommits({
       options: DataAttributeCommitOptions & {
         prepareContent?: (html: string) => string;
         syncAutomation?: boolean;
+        edit?: { attr: string; value: Extract<TimelineAttributeValue, object> };
       },
     ): Promise<boolean> => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
       const iframe = previewIframeRef.current;
-      const entries = ops.map((op) => ({
-        fullAttr: previewAttributeName(op),
-        value: previewAttributeValue(op),
-      }));
-      const commitKey = `${options.coalescePrefix}:${ops
-        .map((op) => op.property)
-        .sort()
-        .join(",")}:${getDomEditTargetKey(selection)}`;
+      const edit = options.edit;
+      const names = edit ? [edit.attr, ...edit.value.also] : ops.map((op) => op.property);
+      const commitKey = `${options.coalescePrefix}:${names.sort().join(",")}:${getDomEditTargetKey(selection)}`;
       const isLatestCommit = bumpDomEditCommitMapVersion(
         domAttributeCommitVersionRef.current,
         commitKey,
       );
-      let captured: CapturedMultiAttributeElement | null = null;
-      let sealedEdit: PreviewElementEdit | null = null;
-      let landed = false;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
+      const order = ++nextDrawOrder;
+      let landed = false;
+      let patchApplied = false;
+      const draw = (operations: PatchOperation[]) => {
+        const attributes = operations.map((op): [string, string | null] => [
+          previewAttributeName(op),
+          previewAttributeValue(op),
+        ]);
+        preview = drawAttributes(iframe, selection, activeCompPath, attributes, { order });
+      };
       await runDomEditCommit({
-        capture: () => {
-          captured = captureMultiAttributeElement(
-            iframe?.contentDocument,
-            selection,
-            activeCompPath,
-            entries.map((entry) => entry.fullAttr),
-          );
-        },
+        capture: () => {},
         apply: () => {
-          if (!captured) {
-            const attributes = entries.map(({ fullAttr, value }): [string, string | null] => [
-              fullAttr,
-              value,
-            ]);
-            sealedEdit = editSealedSelection(iframe, selection, { attributes });
-            return;
-          }
-          for (const entry of entries) {
-            setOrRemovePreviewAttribute(captured.element, entry.fullAttr, entry.value);
-          }
+          if (!edit) draw(ops);
         },
         persist: () =>
-          afterSealedDraw(sealedEdit, (drawn) =>
+          afterSealedDraw(preview?.sealed ?? null, (drawn) =>
             persist(selection, ops, {
               label: options.label,
               coalesceKey: commitKey,
               skipRefresh: options.skipRefresh && drawn,
               prepareContent: options.prepareContent,
+              attributes: edit
+                ? {
+                    edit: edit.value,
+                    draw: (resolved) => {
+                      draw(resolved);
+                      return afterSealedDraw(preview?.sealed ?? null, (ok) => ok);
+                    },
+                  }
+                : undefined,
             }),
           ),
-        shouldRevert: (error) =>
-          isLatestCommit() && !(error instanceof DomEditPersistPreparedWriteError),
-        revert: () => {
-          sealedEdit?.restore();
-          if (!captured) return;
-          for (const entry of entries) {
-            setOrRemovePreviewAttribute(
-              captured.element,
-              entry.fullAttr,
-              captured.previousValues.get(entry.fullAttr) ?? null,
-            );
-          }
+        shouldRevert: (error) => !(error instanceof DomEditPersistPreparedWriteError),
+        revert: () => preview?.settle(false),
+        onError: (error) => {
+          patchApplied = error instanceof DomEditPersistPreparedWriteError;
+          reportDomEditPersistFailure(selection, ops, error, showToast);
         },
-        onError: (error) => reportDomEditPersistFailure(selection, ops, error, showToast),
         shouldResync: () => isLatestCommit() && !!options.refreshAfter,
         resync: () => {
           refreshDomEditSelectionFromPreview(selection);
@@ -325,6 +285,7 @@ export function useDomEditAttributeCommits({
           }
         },
         onSettled: (ok) => {
+          if (ok || patchApplied) preview?.settle(true);
           landed = ok;
           options.onSettled?.(ok);
         },
@@ -414,16 +375,24 @@ export function useDomEditAttributeCommits({
    * edit computes from a pre-edit value and appears to do nothing.
    */
   const handleDomAttributeQuietCommit = useCallback(
-    async (attr: string, value: string | null, onSettled?: (ok: boolean) => void) => {
-      await commitDataAttribute(attr, value, {
+    async (attr: string, value: TimelineAttributeValue, onSettled?: (ok: boolean) => void) => {
+      const options = {
         label: `Edit ${attr.replace(/^(data-)?/, "").replace(/-/g, " ")}`,
         coalescePrefix: "attr-quiet",
         skipRefresh: true,
         refreshAfter: true,
         onSettled,
-      });
+      };
+      if (value !== null && typeof value === "object") {
+        if (!domEditSelection) return;
+        await commitAttributeOps(domEditSelection, [], {
+          ...options,
+          edit: { attr, value },
+          syncAutomation: true,
+        });
+      } else await commitDataAttribute(attr, value, options);
     },
-    [commitDataAttribute],
+    [commitDataAttribute, commitAttributeOps, domEditSelection],
   );
 
   const handleDomHtmlAttributeCommit = useCallback(
@@ -437,30 +406,17 @@ export function useDomEditAttributeCommits({
         commitKey,
       );
       const op: PatchOperation = { type: "html-attribute", property: attr, value };
-      let editedElement: HTMLElement | null = null;
-      let previousValue: string | null = null;
-      let sealedEdit: PreviewElementEdit | null = null;
+      let preview: ReturnType<typeof drawAttributes> | undefined;
 
       await runDomEditCommit({
-        capture: () => {
-          const captured = captureAttributeElement(
-            iframe?.contentDocument,
-            domEditSelection,
-            activeCompPath,
-            attr,
-          );
-          if (!captured) return;
-          editedElement = captured.element;
-          previousValue = captured.previousValue;
-        },
+        capture: () => {},
         apply: () => {
-          const optimistic = resolveOptimisticAttributeValue(attr, value);
-          if (!editedElement) {
-            const attributes: Array<[string, string | null]> = [[attr, optimistic]];
-            sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
-            return;
-          }
-          setOrRemovePreviewAttribute(editedElement, attr, optimistic);
+          const attributes: [string, string | null][] = [
+            [attr, resolveOptimisticAttributeValue(attr, value)],
+          ];
+          preview = drawAttributes(iframe, domEditSelection, activeCompPath, attributes, {
+            order: ++nextDrawOrder,
+          });
         },
         persist: () =>
           persist(domEditSelection, [op], {
@@ -468,26 +424,17 @@ export function useDomEditAttributeCommits({
             coalesceKey: commitKey,
             skipRefresh: false,
           }),
-        shouldRevert: () => isLatestCommit(),
-        revert: () => {
-          sealedEdit?.restore();
-          if (!editedElement) return;
-          setOrRemovePreviewAttribute(editedElement, attr, previousValue);
-        },
+        shouldRevert: () => true,
+        revert: () => preview?.settle(false),
         onError: (error) => reportDomEditPersistFailure(domEditSelection, [op], error, showToast),
         shouldResync: () => isLatestCommit(),
         resync: () => {
           refreshDomEditSelectionFromPreview(domEditSelection);
-          // The player store keeps its own copy of each element's attributes, and
-          // that copy is what the timeline's automation lanes draw from. Nothing
-          // else refreshes it: a commit patches the preview document and the file,
-          // and resyncs the dom-edit SELECTION for the panel. So every writer that
-          // did not also update the store by hand — the FX panel's automate and
-          // un-automate buttons, the keyboard Delete, a paste — changed the file and
-          // the audio while the lane went on drawing what it had, until a reload.
-          // One sink here rather than a sync in each writer, because three of them
-          // shipped without one.
+          // Timeline lanes read from the player store, independently of panel selection.
           syncStoredAutomationFromFrame(previewIframeRef.current);
+        },
+        onSettled: (ok) => {
+          if (ok) preview?.settle(true);
         },
         onFinally: isLatestCommit.release,
       });

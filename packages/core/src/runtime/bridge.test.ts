@@ -178,7 +178,7 @@ describe("installRuntimeControlBridge", () => {
     const deps = createMockDeps();
     const handler = installRuntimeControlBridge(deps);
     handler(makeControlMessage("seek", { frame: 150, seekMode: "drag" }));
-    expect(deps.onSeek).toHaveBeenCalledWith(5, "drag");
+    expect(deps.onSeek).toHaveBeenCalledWith(5, "drag", false);
   });
 
   it("prefers canonical seconds in protocol v1 seek messages", () => {
@@ -193,14 +193,14 @@ describe("installRuntimeControlBridge", () => {
         frame: 999,
       }),
     );
-    expect(deps.onSeek).toHaveBeenCalledWith(2.5, "commit");
+    expect(deps.onSeek).toHaveBeenCalledWith(2.5, "commit", false);
   });
 
   it("seek defaults frame to 0 and seekMode to commit", () => {
     const deps = createMockDeps();
     const handler = installRuntimeControlBridge(deps);
     handler(makeControlMessage("seek"));
-    expect(deps.onSeek).toHaveBeenCalledWith(0, "commit");
+    expect(deps.onSeek).toHaveBeenCalledWith(0, "commit", false);
   });
 
   it("dispatches set-muted command", () => {
@@ -486,10 +486,10 @@ describe("installRuntimeControlBridge", () => {
     const handler = installRuntimeControlBridge(deps);
     handler(makeControlMessage("set-muted", { muted: "false" }));
     handler(makeControlMessage("set-idle-heartbeat", { slow: 1 }));
-    handler(makeControlMessage("seek", { frame: 30, seekMode: "scrub" }));
+    handler(makeControlMessage("seek", { frame: 30, seekMode: "scrub", keepPlaying: "true" }));
     expect(deps.onSetMuted).toHaveBeenCalledWith(false);
     expect(deps.onSetIdleHeartbeat).toHaveBeenCalledWith(false);
-    expect(deps.onSeek).toHaveBeenCalledWith(1, "commit");
+    expect(deps.onSeek).toHaveBeenCalledWith(1, "commit", false);
   });
 
   it("accepts a valid display scale, preview level and grading target", () => {

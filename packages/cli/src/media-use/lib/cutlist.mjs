@@ -2,21 +2,55 @@ import { normalizeWords } from "./words.mjs";
 
 const MIN_SEGMENT_SECONDS = 0.2;
 const SILENCE_PAD_SECONDS = 0.15;
+const WORD_TIMING_SLACK_SECONDS = 0.1;
 
 export function compileCutList(transcript, opts = {}) {
+  return compileCutPlan(transcript, opts).segments;
+}
+
+export function compileCutPlan(transcript, opts = {}) {
   const words = normalizeWords(transcript);
   if (opts.keep != null && hasRemovalSource(opts)) {
     throw new Error("--keep is mutually exclusive with removal options");
   }
 
-  if (opts.keep != null) {
-    const duration = durationFrom(words, opts);
-    const ranges = parseTimeRanges(opts.keep);
+  const ranges = opts.keep != null ? parseTimeRanges(opts.keep) : null;
+  const requested = Number(opts.duration ?? opts.totalDuration);
+  const end = words.at(-1)?.end;
+  const lastWord = Number.isFinite(end) && end > 0 ? end : null;
+  const { recording } = opts;
+  if (!recording) {
+    const fallback = ranges ? null : lastWord;
+    const duration = Number.isFinite(requested) && requested > 0 ? requested : fallback;
+    return { duration, segments: keptSegments(words, opts, ranges, duration) };
+  }
+
+  const { duration, speechEnd, reported, uncertain } = recording;
+  const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
+  const short = round6(transcriptEnd - (speechEnd ?? duration)) > WORD_TIMING_SLACK_SECONDS;
+  const fallback = uncertain || short;
+  const segments = keptSegments(words, opts, ranges, fallback ? lastWord : duration);
+  if (!fallback && lastWord != null && lastWord <= duration) return { duration, segments };
+
+  // Clipping the final segment below the minimum can drop it even if earlier
+  // segments survive. Only compare segments that start inside the recording.
+  const original = fallback
+    ? segments
+    : keptSegments(words, opts, ranges, lastWord).filter((range) => range.start < duration);
+  if (!fallback && original.length <= segments.length) return { duration, segments };
+  return {
+    duration: reported || duration || lastWord,
+    segments: original,
+    warning: "cannot confirm the recording length. Using the transcript bounds for this cut.",
+  };
+}
+
+function keptSegments(words, opts, ranges, duration) {
+  if (ranges) {
     return finalizeKept(duration != null ? clampRanges(ranges, duration) : ranges);
   }
 
-  const duration = durationFrom(words, opts);
-  if (!duration) return [];
+  if (!duration || !words.some((word) => word.end > 0)) return [];
 
   const removals = [
     ...parseTimeRanges(opts.remove),
@@ -35,13 +69,6 @@ function hasRemovalSource(opts) {
     opts.removeFillers != null ||
     opts.cutSilence != null
   );
-}
-
-function durationFrom(words, opts) {
-  const explicit = Number(opts.duration ?? opts.totalDuration);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  const last = words.at(-1);
-  return last && Number.isFinite(last.end) && last.end > 0 ? last.end : null;
 }
 
 function parseTimeRanges(value) {
@@ -82,6 +109,9 @@ function wordIndexRanges(words, value) {
     .map((range) => (typeof range === "string" ? range.trim() : range))
     .filter(Boolean)
     .map((range) => {
+      if (typeof range === "string" && !/^\d+(?:\s*-\s*\d+)?$/.test(range)) {
+        throw new Error(`invalid word range: ${range}`);
+      }
       const [first, last = first] =
         typeof range === "string" ? range.split("-").map((n) => n.trim()) : range;
       const startIndex = Number(first);

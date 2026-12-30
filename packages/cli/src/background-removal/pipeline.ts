@@ -498,14 +498,39 @@ function spawnFfmpeg(
   proc.stderr?.on("data", (d: Buffer) => {
     stderrBuf += d.toString();
   });
-  // If the encoder dies mid-render, the next .write() to its stdin emits an
-  // 'error' event on the writable. Without a listener, Node treats it as
-  // unhandled and crashes the CLI before waitForExit's reject path can
-  // surface the real cause (encoder stderr tail). Swallowing here is safe —
-  // the process exit is the source of truth.
+  // A failed write also emits an error event. Let the write callback
+  // and child exit report it instead of crashing on the duplicate event.
   proc.stdin?.on("error", () => {});
   const exit = waitForExit(proc, label, () => stderrBuf);
   return { proc, exit, getStderr: () => stderrBuf };
+}
+
+// A true write result only describes the queue size. The session reuses
+// these bytes, so wait for the pipe to return ownership via its callback.
+function writeFrame(encoder: FfmpegProc, frame: Buffer, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    const input = encoder.proc.stdin;
+    // Inference can finish after Node closes stdin and emits exit,
+    // while the last diagnostic is still being read.
+    if (!input?.writable) {
+      encoder.exit.then(() => reject(new Error("ffmpeg exited before the last frame")), reject);
+      return;
+    }
+    input.write(frame, (error) => {
+      // A broken pipe can arrive before the encoder's diagnostic. Keep
+      // listening for other failures while waiting for that exit.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "EPIPE" || code === "EOF" || code === "ECONNRESET") {
+        encoder.exit.then(() => reject(error), reject);
+        return;
+      }
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve();
+    });
+  });
 }
 
 async function runPipeline(
@@ -531,35 +556,50 @@ async function runPipeline(
     ["ignore", "pipe", "pipe"],
   );
 
-  const fg = spawnFfmpeg(
-    ffmpegPath,
-    buildEncoderArgs(format, width, height, fps || 30, outputPath, quality),
-    "ffmpeg encoder",
-    ["pipe", "ignore", "pipe"],
-  );
-
-  const bg =
-    backgroundOutputPath && bgFormat
-      ? spawnFfmpeg(
-          ffmpegPath,
-          buildEncoderArgs(bgFormat, width, height, fps || 30, backgroundOutputPath, quality),
-          "ffmpeg background encoder",
-          ["pipe", "ignore", "pipe"],
-        )
-      : null;
-
+  const children = [decoder];
+  const failed = new AbortController();
   let processed = 0;
-  const total = frameCount;
-
-  const recentMs = new Array<number>(RECENT_WINDOW).fill(0);
-  let recentSum = 0;
-  let recentSlot = 0;
-  let recentCount = 0;
-
   try {
+    // A failed spawn can leave a child with no pipes and an error on the next tick.
+    if (!decoder.proc.stdout) await decoder.exit;
+    const fg = spawnFfmpeg(
+      ffmpegPath,
+      buildEncoderArgs(format, width, height, fps || 30, outputPath, quality),
+      "ffmpeg encoder",
+      ["pipe", "ignore", "pipe"],
+    );
+
+    children.push(fg);
+    const bg =
+      backgroundOutputPath && bgFormat
+        ? spawnFfmpeg(
+            ffmpegPath,
+            buildEncoderArgs(bgFormat, width, height, fps || 30, backgroundOutputPath, quality),
+            "ffmpeg background encoder",
+            ["pipe", "ignore", "pipe"],
+          )
+        : null;
+
+    if (bg) children.push(bg);
+    const done = Promise.all(children.map((child) => child.exit)).catch((error) => {
+      // Wake both a blocked reader and either writer. Let any running
+      // inference finish before render releases the session.
+      failed.abort(error);
+      decoder.proc.stdout?.destroy();
+    });
+
+    const total = frameCount;
+
+    const recentMs = new Array<number>(RECENT_WINDOW).fill(0);
+    let recentSum = 0;
+    let recentSlot = 0;
+    let recentCount = 0;
+
     for await (const rgb of readFrames(decoder.proc.stdout!, frameBytes)) {
+      failed.signal.throwIfAborted();
       const t0 = Date.now();
       const result = await session.process(rgb, width, height, bg !== null);
+      failed.signal.throwIfAborted();
       const elapsed = Date.now() - t0;
 
       recentSum += elapsed - recentMs[recentSlot]!;
@@ -567,32 +607,9 @@ async function runPipeline(
       recentSlot = (recentSlot + 1) % RECENT_WINDOW;
       if (recentCount < RECENT_WINDOW) recentCount++;
 
-      // Issue both writes before any await so a slow encoder doesn't block
-      // the other. Drain anything that returned false before the next
-      // session.process() — its output buffers are reused per frame.
-      //
-      // Subtlety: write() returning true means "highWaterMark not exceeded,"
-      // NOT "libuv has flushed the chunk." The buffer reference is held by
-      // libuv until the underlying syscall completes. Reusing the session's
-      // output buffer is safe because the next session.process() call takes
-      // ~10–50ms (ORT inference) — plenty of event-loop turns for libuv to
-      // drain. If that ever stops being true, we'd need to copy here.
-      const fgWroteFully = fg.proc.stdin!.write(result.fg);
-      const bgWroteFully = bg && result.bg ? bg.proc.stdin!.write(result.bg) : true;
-      if (!fgWroteFully || !bgWroteFully) {
-        const drains: Promise<void>[] = [];
-        if (!fgWroteFully) {
-          drains.push(
-            new Promise<void>((resolve) => fg.proc.stdin!.once("drain", () => resolve())),
-          );
-        }
-        if (!bgWroteFully && bg) {
-          drains.push(
-            new Promise<void>((resolve) => bg.proc.stdin!.once("drain", () => resolve())),
-          );
-        }
-        await Promise.all(drains);
-      }
+      const writes = [writeFrame(fg, result.fg, failed.signal)];
+      if (bg && result.bg) writes.push(writeFrame(bg, result.bg, failed.signal));
+      await Promise.all(writes);
 
       processed++;
       options.onProgress?.({
@@ -602,18 +619,17 @@ async function runPipeline(
         avgMsPerFrame: recentSum / recentCount,
       });
     }
-  } catch (err) {
-    decoder.proc.kill("SIGKILL");
-    fg.proc.kill("SIGKILL");
-    bg?.proc.kill("SIGKILL");
-    throw err;
+    failed.signal.throwIfAborted();
+    fg.proc.stdin!.end();
+    bg?.proc.stdin!.end();
+    await done;
+    failed.signal.throwIfAborted();
+  } catch (error) {
+    const cause = failed.signal.reason ?? error;
+    for (const { proc } of children) proc.kill("SIGKILL");
+    await Promise.allSettled(children.map((child) => child.exit));
+    throw cause;
   }
-
-  fg.proc.stdin!.end();
-  bg?.proc.stdin!.end();
-  const exits: Promise<void>[] = [decoder.exit, fg.exit];
-  if (bg) exits.push(bg.exit);
-  await Promise.all(exits);
 
   if (processed === 0) {
     throw new Error(
@@ -642,7 +658,21 @@ export function waitForExit(
         return;
       }
       const cause = signal ? `killed by ${signal}` : `exited with code ${code}`;
-      reject(new Error(`${label} ${cause}: ${getStderr().slice(-400)}`));
+      // Give pending diagnostics one turn to arrive. A wrapper can leave
+      // stderr open in another process long after the encoder exits.
+      const report = () => reject(new Error(`${label} ${cause}: ${getStderr().slice(-400)}`));
+      if (!proc.stderr?.readable) return report();
+      const stderr = proc.stderr;
+      const onClose = () => {
+        clearImmediate(drain);
+        report();
+      };
+      const drain = setImmediate(() => {
+        stderr.off("close", onClose);
+        stderr.destroy();
+        report();
+      });
+      stderr.once("close", onClose);
     });
   });
 }

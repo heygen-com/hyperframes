@@ -198,10 +198,6 @@ describe.concurrent("a failed VFX chain", () => {
 describe.concurrent("which uncaught errors fail a timeline that never registers", () => {
   it.each([
     [
-      "an inline script in the composition throws",
-      { "index.html": composition("<script>null.timeline;</script>") },
-    ],
-    [
       "an inline script in the composition throws after an await",
       {
         "index.html": composition(
@@ -261,7 +257,11 @@ describe.concurrent("which uncaught errors fail a timeline that never registers"
   it("reads a throw in a project where nothing failed to load as the script's own", async () => {
     // No request the browser makes by itself may count as a failed load, or no throw would ever read as the script's own.
     const files = { "index.html": composition("<script>null.timeline;</script>") };
-    expect((await sessionErrors(files)).scriptThrew).toEqual([true]);
+    const { codes, scriptThrew } = await sessionErrors(files);
+    expect({ codes, scriptThrew }).toEqual({
+      codes: ["sub_timeline_script_failure"],
+      scriptThrew: [true],
+    });
   }, 30_000);
 
   it("does not read a throw as the script's own when the data it fetched did not come", async () => {

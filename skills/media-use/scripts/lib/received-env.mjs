@@ -63,10 +63,13 @@ const isAtOrUnder = (path, folder) => {
 const isOutside = (fromDir) =>
   fromDir === ".." || fromDir.startsWith(`..${sep}`) || isAbsolute(fromDir);
 
+export function fileId(stat) {
+  return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
+}
+
 function fileIdentity(path) {
   try {
-    const stat = lstatSync(path, { bigint: true });
-    return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
+    return fileId(lstatSync(path, { bigint: true }));
   } catch {
     return null;
   }

@@ -34,7 +34,7 @@ describe("media-use id reservation", () => {
   it("leaves nothing behind when the download fails partway", () => {
     expect(() =>
       withReservedFileSync(project, "image", ".jpg", (reservation) => {
-        writeFileSync(reservation.fullPath, "partial");
+        reservation.write("partial");
         throw new Error("download failed");
       }),
     ).toThrow("download failed");

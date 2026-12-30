@@ -145,7 +145,7 @@
   "src/services/pageDialogs.browser.test.ts": 5.11,
   "src/services/pageMotionBlur.test.ts": 0.04,
   "src/services/pageNavigationTimeoutErrorHint.test.ts": 0.0,
-  "src/services/pageOpenWaits.browser.test.ts": 10.28,
+  "src/services/pageOpenWaits.browser.test.ts": 58.58,
   "src/services/pageResponsiveness.test.ts": 2.43,
   "src/services/pageTimers.test.ts": 1.53,
   "src/services/parallelCoordinator-initStep.test.ts": 0.75,

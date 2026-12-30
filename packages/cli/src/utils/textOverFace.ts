@@ -136,7 +136,7 @@ const facesInFile: FaceFinder = async (file, times, stop) => {
     ]);
   if (!(await readableAsMediaWithinProbeLimit(file))) {
     throw new Error(
-      `${file} is not media: a document, a pipe or device, or a playlist naming files outside its folder`,
+      `${file} is not media: a document, a pipe or device, a streaming playlist, or a playlist naming files outside its folder`,
     );
   }
   const info = probeVideo(file, { guarded: true });

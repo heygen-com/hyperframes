@@ -529,7 +529,7 @@ export const VariablesPanel = memo(function VariablesPanel({
         />
         {usage?.scanIncomplete && (
           <p className="text-[9px] text-neutral-600">
-            Scripts access variables dynamically, so usage info may be incomplete.
+            Some scripts could not be checked, so usage info may be incomplete.
           </p>
         )}
         {declarations.length > 0 && (

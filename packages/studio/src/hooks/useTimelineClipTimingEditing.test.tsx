@@ -13,6 +13,7 @@ import {
 } from "./timelineEditQueue";
 import { LANE_OVERLAP_NOTICE } from "../player/components/timelineCollision";
 import { StudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { useTimelineGroupEditing } from "./useTimelineGroupEditing";
 import { useTimelineClipTimingEditing } from "./useTimelineClipTimingEditing";
 import { installReactActEnvironment, mountReactHarness } from "./domSelectionTestHarness";
 
@@ -23,10 +24,12 @@ vi.mock("../utils/sdkCutover", async (original) => ({
 vi.mock("./timelineEditingHelpers", async (original) => ({
   ...(await original<typeof import("./timelineEditingHelpers")>()),
   persistTimelineEdit: vi.fn(async () => undefined),
+  persistTimelineBatchEdit: vi.fn(async () => undefined),
 }));
 vi.mock("./timelineTimingSync", async (original) => ({
   ...(await original<typeof import("./timelineTimingSync")>()),
   finishClipTimingFallback: vi.fn(async () => undefined),
+  finishGroupTimingGsapFallback: vi.fn(async () => undefined),
   readFileContent: vi.fn(async (projectId: string, path: string) => `${projectId}:${path}`),
 }));
 
@@ -67,6 +70,74 @@ const clipB: TimelineElement = {
   duration: 2,
   track: 0,
 };
+
+describe("editing a clip inside a mounted scene", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    usePlayerStore.getState().reset();
+  });
+
+  it.each(["move", "resize", "group move", "group resize"])(
+    "keeps the main preview duration on %s",
+    async (action) => {
+      const iframe = document.createElement("iframe");
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument!;
+      doc.body.innerHTML = `<div data-composition-id="main" data-duration="30">
+      <div data-start="0" data-duration="10"></div>
+      <div data-composition-file="a.html" data-start="10">
+        <div data-hf-inner-root="true" data-composition-id="scene">
+          <div id="b" data-hf-id="hf-b" data-start="2" data-duration="18"></div>
+        </div>
+      </div>
+    </div>`;
+      const element = { ...clipB, domId: "b", duration: 18, sourceFile: "a.html" };
+      const root = doc.querySelector("[data-composition-id]")!;
+      usePlayerStore.getState().setDuration(30);
+      const queue: TimelineEditQueue = { current: Promise.resolve(), projectId: "project" };
+      let timing: ReturnType<typeof useTimelineClipTimingEditing>;
+      let group: ReturnType<typeof useTimelineGroupEditing>;
+      function Harness() {
+        const options = {
+          activeCompPath: "index.html",
+          previewIframeRef: { current: iframe },
+          pendingTimelineEditPathRef: { current: new Set<string>() },
+          editQueueRef: queue,
+          showToast: vi.fn(),
+          writeProjectFile: vi.fn(),
+          recordEdit: vi.fn(),
+          reloadPreview: vi.fn(),
+        };
+        timing = useTimelineClipTimingEditing(options);
+        group = useTimelineGroupEditing(options);
+        return null;
+      }
+      const mounted = mountReactHarness(<Harness />);
+      try {
+        const move = { start: 1, track: 0 };
+        const resize = { start: 2, duration: 33 };
+        await act(async () => {
+          if (action === "move") await timing.handleTimelineElementMove(element, move);
+          if (action === "resize") await timing.handleTimelineElementResize(element, resize);
+          if (action === "group move") await group.handleTimelineGroupMove([{ element, ...move }]);
+          if (action === "group resize")
+            await group.handleTimelineGroupResize([{ element, ...resize }]);
+        });
+        const resizing = action.endsWith("resize");
+        expect(
+          doc.getElementById("b")?.getAttribute(resizing ? "data-duration" : "data-start"),
+        ).toBe(resizing ? "33" : "1");
+        expect([usePlayerStore.getState().duration, root.getAttribute("data-duration")]).toEqual([
+          30,
+          "30",
+        ]);
+      } finally {
+        act(() => mounted.unmount());
+        iframe.remove();
+      }
+    },
+  );
+});
 
 describe.each<[string, CutoverResult]>([
   ["the SDK path", { status: "committed", version: "1", before: "<p></p>", after: "<p></p>" }],

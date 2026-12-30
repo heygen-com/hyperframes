@@ -1,4 +1,4 @@
-import { parse as parseJs } from "acorn";
+import { parse as parseJs, tokenizer as tokenizeJs, tokTypes } from "acorn";
 import postcss from "postcss";
 import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
@@ -211,18 +211,28 @@ const idRenamer = (ids: ReadonlyMap<string, string>) => {
     replaceSelectorIdTokens(selector, oldIds, (id) => `#${escapeCssIdentifier(ids.get(id)!)}`);
 };
 
+function findMemberDotOffset(script: string, from: number, to: number): number {
+  let dot = -1;
+  for (const token of tokenizeJs(script.slice(from, to), { ecmaVersion: "latest" })) {
+    if (token.type === tokTypes.dot) dot = from + token.start;
+  }
+  return dot;
+}
+
 /** `__timelines["from"]` or `__timelines.from`. */
-function memberKeyEdit(node: AstNode, composition: Rename): Edit | null {
+function memberKeyEdit(node: AstNode, composition: Rename, script: string): Edit | null {
   if (node.type !== "MemberExpression" || !isTimelinesRef(node.object)) return null;
   const key = node.property as KeyNode;
   if (node.computed && key.value === composition.from)
     return { start: key.start, end: key.end, text: JSON.stringify(composition.to) };
-  return !node.computed && key.name === composition.from
-    ? { start: key.start, end: key.end, text: composition.to }
-    : null;
+  if (node.computed || key.name !== composition.from) return null;
+  const bracket = `[${JSON.stringify(composition.to)}]`;
+  if (node.optional) return { start: key.start, end: key.end, text: bracket };
+  const dot = findMemberDotOffset(script, (node.object as AstNode).end, key.start);
+  return dot >= 0 ? { start: dot, end: key.end, text: bracket } : null;
 }
 
-/** `__timelines = { from: tl }`. */
+/** `__timelines = { from: tl }` or `{ from }`. */
 function objectKeyEdits(node: AstNode, composition: Rename): Edit[] {
   if (node.type !== "AssignmentExpression" || !isTimelinesRef(node.left)) return [];
   const props = (node.right as AstNode & { properties?: AstNode[] }).properties ?? [];
@@ -230,9 +240,11 @@ function objectKeyEdits(node: AstNode, composition: Rename): Edit[] {
     const key = prop.key as KeyNode | undefined;
     const named =
       key?.value === composition.from || (!prop.computed && key?.name === composition.from);
-    return key && named
-      ? [{ start: key.start, end: key.end, text: JSON.stringify(composition.to) }]
-      : [];
+    if (!key || !named) return [];
+    const text = prop.shorthand
+      ? `${JSON.stringify(composition.to)}: ${key.name}`
+      : JSON.stringify(composition.to);
+    return [{ start: key.start, end: key.end, text }];
   });
 }
 
@@ -260,7 +272,7 @@ function retargetCopiedScript(
   const rename = idRenamer(ids);
   const edits: Edit[] = [];
   walkAst(ast, (node) => {
-    const key = composition ? memberKeyEdit(node, composition) : null;
+    const key = composition ? memberKeyEdit(node, composition, script) : null;
     if (key) edits.push(key);
     if (composition) edits.push(...objectKeyEdits(node, composition));
     const selector = selectorEdit(node, rename);

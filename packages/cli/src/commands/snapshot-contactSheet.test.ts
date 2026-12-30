@@ -67,7 +67,7 @@ import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { historyDeps } from "../utils/historyOwner.js";
 import { openProjectHistory } from "@hyperframes/studio-server/history";
 
-/** The page's answers for one run: asset check, duration, ready, then two per frame. */
+/** The page's answers for one run: asset check, duration, ready, two per frame, then the timeline check. */
 function primePage(frames: number) {
   capture.evaluate
     .mockReset()
@@ -77,10 +77,15 @@ function primePage(frames: number) {
   for (let i = 0; i < frames; i++) {
     capture.evaluate.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
   }
+  capture.evaluate.mockResolvedValueOnce(null);
 }
 
 const PROJECT_HTML =
   '<html><body><div id="root" data-composition-id="main" data-width="640" data-height="360" data-start="0" data-duration="2">Visible</div><script>window.__timelines = { main: { duration() { return 2; }, seek() {} } };</script></body></html>';
+
+beforeEach(() => {
+  capture.screenshot.mockReset();
+});
 
 describe("snapshot contact sheet failures", () => {
   let project: string;
@@ -179,6 +184,7 @@ describe("snapshot contact sheet failures", () => {
     const output = join(project, "snapshots");
     mkdirSync(output, { recursive: true });
     writeFileSync(join(output, "frame-hero.png"), "user image");
+    writeFileSync(join(output, "contact-sheet.jpg"), "user sheet");
     const read: string[] = [];
     const image = {
       metadata: async () => ({ width: 640, height: 360, autoOrient: { width: 640, height: 360 } }),
@@ -205,6 +211,10 @@ describe("snapshot contact sheet failures", () => {
       join(output, "frame-01-at-1s.png"),
     ]);
     expect(readFileSync(join(output, "frame-hero.png"), "utf8")).toBe("user image");
+    expect(readFileSync(join(output, "contact-sheet.jpg"), "utf8")).toBe("user sheet");
+    const sheet = join(output, "contact-sheet (2).jpg");
+    expect(readFileSync(sheet, "utf8")).toBe("sheet");
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining(sheet));
     expect(console.warn).not.toHaveBeenCalled();
   });
 
@@ -539,25 +549,31 @@ describe("snapshot --keep", () => {
 describe("snapshot --output", () => {
   let project: string;
 
-  const USER_IMAGES = ["hero.png", "logo.jpg", "Notes.PNG", "frame-hero.png"];
+  const USER_IMAGES = [
+    "hero.png",
+    "logo.jpg",
+    "Notes.PNG",
+    "frame-hero.png",
+    "contact-sheet.jpg",
+    "contact-sheet-2.jpg",
+    "review-beats.jpg",
+    "review-seam-01.jpg",
+    "review-phone-2.jpg",
+    "review-phone.jpg",
+  ];
   const PREVIOUS_RUN = [
     "frame-00-at-0.25s.png",
     "frame-07-at-12.5s.png",
     "at-3s.png",
     "ref-00-at-0.25s.png",
     "pair-00-at-0.25s.jpg",
-    "contact-sheet-2.jpg",
     "beat-01-at-0.3s.png",
     "seam-01-3-at-6s.png",
-    "review-beats.jpg",
-    "review-seam-01.jpg",
-    "review-phone-2.jpg",
   ];
 
   beforeEach(() => {
     project = mkdtempSync(join(tmpdir(), "hf-snapshot-output-"));
     writeFileSync(join(project, "index.html"), PROJECT_HTML);
-    capture.screenshot.mockImplementation(async () => Buffer.from("captured PNG"));
     primePage(2);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);

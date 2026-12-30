@@ -39,20 +39,23 @@ function spawnLockedOn(lockedCalls: number[], outputs: string[] = []) {
   });
 }
 
-/** An execFile whose first call fails because the binary is locked. */
-function execFileLockedOnce(result: { stdout?: string; stderr?: string }) {
+/** An execFile whose selected calls fail because the binary is locked. */
+function execFileLockedOn(lockedCalls: number[], result: { stdout?: string; stderr?: string }) {
   let call = 0;
   const run = vi.fn(
     () =>
       new Promise<{ stdout: string; stderr: string }>((resolve) => {
         call += 1;
-        if (call === 1) throw lockedError();
+        if (lockedCalls.includes(call)) throw lockedError();
         resolve({ stdout: result.stdout ?? "", stderr: result.stderr ?? "" });
       }),
   );
   // promisify(execFile) uses this, as it does Node's own execFile.
   return Object.assign(vi.fn(), { [promisify.custom]: run, run });
 }
+
+const execFileLockedOnce = (result: { stdout?: string; stderr?: string }) =>
+  execFileLockedOn([1], result);
 
 /** Steps the fake clock past the retry delays, yielding to real I/O, until `result` settles. */
 async function afterRetries<T>(result: Promise<T>): Promise<T> {
@@ -152,6 +155,32 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
 
     await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(true);
     expect(execFile.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("the psnr filter cache re-probes after a lock outlasts the retries", async () => {
+    const execFile = execFileLockedOn([1, 2, 3], {
+      stdout: " ... psnr              VV->V      PSNR\n",
+    });
+    vi.doMock("node:child_process", () => ({ execFile }));
+    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
+
+    await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(false);
+    await expect(afterRetries(isPsnrFilterAvailable())).resolves.toBe(true);
+    expect(execFile.run).toHaveBeenCalledTimes(4);
+  });
+
+  it("the NVENC preset cache re-probes after a lock outlasts the retries", async () => {
+    const help = [
+      "  -preset            <int>        E..V....... Set the encoding preset",
+      "     p4              15           E..V....... medium",
+    ].join("\n");
+    const spawn = spawnLockedOn([1, 2, 3], [help]);
+    vi.doMock("child_process", () => ({ spawn }));
+    const { getCachedNvencPresets } = await import("./gpuEncoder.js");
+
+    await expect(afterRetries(getCachedNvencPresets())).resolves.toEqual(new Set());
+    await expect(afterRetries(getCachedNvencPresets())).resolves.toEqual(new Set(["p4"]));
+    expect(spawn).toHaveBeenCalledTimes(4);
   });
 
   it("psnrDb", async () => {

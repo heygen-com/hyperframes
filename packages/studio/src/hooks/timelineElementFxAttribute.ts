@@ -1,5 +1,5 @@
 /**
- * C1's clip-level FX write: persist one attribute directly on a specific
+ * C1's clip-level FX write: persist attributes directly on a specific
  * timeline clip, addressed by the clip itself rather than the current
  * selection — so applying a preset from the timeline FX popover doesn't
  * depend on that clip already being selected in the property panel.
@@ -7,10 +7,12 @@
  * shared core `setAudioGroupAttribute` also uses.
  */
 
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import { useCallback } from "react";
 import type { TimelineElement } from "../player";
 import {
   buildPatchTarget,
+  editedAttributes,
   findTimelineElementInIframe,
   persistElementAttribute,
   readSavedAttribute,
@@ -69,10 +71,10 @@ interface SetElementAttributeInput {
   activeCompPath: string | null;
   element: TimelineElement;
   attr: string;
-  value: string | null;
+  value: TimelineAttributeValue;
   label: string;
-  patchLive: (value: string | null) => void;
-  onFileRead: (value: string | null) => void;
+  patchLive: (value: string | null, name: string) => void;
+  onFileRead: (value: string | null, name: string) => void;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   recordEdit: Parameters<typeof persistElementAttribute>[0]["recordEdit"];
   pendingTimelineEditPathRef: MutableRef<Set<string>>;
@@ -123,7 +125,7 @@ export function useSetElementAttribute({
   setQuiet: (
     element: TimelineElement,
     attr: string,
-    value: string | null,
+    value: TimelineAttributeValue,
     label: string,
   ) => Promise<TimelineEditOutcome>;
   revertLive: (element: TimelineElement, attr: string) => void;
@@ -172,21 +174,26 @@ export function useSetElementAttribute({
     async (
       element: TimelineElement,
       attr: string,
-      value: string | null,
+      value: TimelineAttributeValue,
       label: string,
     ): Promise<TimelineEditOutcome> => {
       const project = projectIdRef.current;
       const pid = projectForTimelineSave(isRecordingRef?.current, project, showToast);
-      const live = claimLive(element, attr);
+      const lanes = new Map(
+        editedAttributes(attr, value).map((name) => [name, claimLive(element, name)]),
+      );
       const unsaved = async (outcome: TimelineEditOutcome): Promise<TimelineEditOutcome> => {
         const { targetPath, patchTarget } = elementSaveTarget(element, activeCompPath);
-        live.settle(
-          await readSavedAttribute(project, targetPath, patchTarget, attr, writeProjectFile),
-        );
+        for (const [name, live] of lanes) {
+          live.settle(
+            await readSavedAttribute(project, targetPath, patchTarget, name, writeProjectFile),
+          );
+        }
         return outcome;
       };
       if (typeof pid !== "string") return unsaved(pid);
       try {
+        const saved = new Map<string, string | null>();
         const written = await setElementAttribute({
           projectId: pid,
           activeCompPath,
@@ -194,15 +201,18 @@ export function useSetElementAttribute({
           attr,
           value,
           label,
-          patchLive: live.preview,
-          onFileRead: live.read,
+          patchLive: (next, name) => {
+            saved.set(name, next);
+            lanes.get(name)?.preview(next);
+          },
+          onFileRead: (previous, name) => lanes.get(name)?.read(previous),
           writeProjectFile,
           recordEdit,
           pendingTimelineEditPathRef,
         });
         if (!written)
           return unsaved(failedTimelineSave("This clip has no id to save it by", showToast));
-        live.settle(value);
+        for (const [name, live] of lanes) live.settle(saved.get(name));
         return { status: "saved" };
       } catch (error) {
         console.error("[Timeline] Failed to set element attribute", error);

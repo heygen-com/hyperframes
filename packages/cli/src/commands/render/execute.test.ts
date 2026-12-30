@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,45 @@ describe("renderOptionsFromPlan", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it("reserves Film (2) before rendering the first row in Docker", async () => {
+    const rows = join(projectDir, "rows.json");
+    writeFileSync(
+      rows,
+      JSON.stringify([{ title: "Film" }, { title: "Film (2)" }, { title: "Film (4)" }]),
+    );
+    const plan = createRenderPlan({
+      dir: projectDir,
+      docker: true,
+      quiet: true,
+      batch: rows,
+      output: join(projectDir, "renders", "{title}.mp4"),
+    });
+    const renderDocker = vi.fn(async (_dir: string, _path: string, _options: RenderOptions) => ({
+      renderTimeMs: 1,
+    }));
+    await executeRenderPlan(plan, {
+      renderDocker,
+      renderLocal: vi.fn(),
+      checkResolution: async () => undefined,
+    });
+    expect(renderDocker.mock.calls[0]?.[2].reservedOutputIndexes).toEqual([2, 4]);
+  });
+
+  it.each(["variables", "variables-file"])("protects a JSON path passed to --%s", async (flag) => {
+    const output = join(projectDir, "result.gif");
+    const source = join(projectDir, "vars.json");
+    writeFileSync(output, "{}");
+    symlinkSync(output, source);
+    const plan = createRenderPlan({ dir: projectDir, output, format: "gif", [flag]: source });
+    vi.spyOn(manager, "sweepKilledInstalls").mockResolvedValue();
+    const browser = vi
+      .spyOn(manager, "ensureBrowser")
+      .mockRejectedValue(new Error("unexpected browser"));
+    await expect(executeRenderPlan(plan, {} as never)).rejects.toThrow(/input/);
+    expect(browser).not.toHaveBeenCalled();
+    expect(readFileSync(output, "utf8")).toBe("{}");
   });
 
   it.each([undefined, "off"] as const)(
