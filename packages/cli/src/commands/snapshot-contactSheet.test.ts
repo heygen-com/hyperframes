@@ -556,6 +556,10 @@ describe("snapshot --output", () => {
     "frame-hero.png",
     "contact-sheet.jpg",
     "contact-sheet-2.jpg",
+    "review-beats.jpg",
+    "review-seam-01.jpg",
+    "review-phone-2.jpg",
+    "review-phone.jpg",
   ];
   const PREVIOUS_RUN = [
     "frame-00-at-0.25s.png",
@@ -565,9 +569,6 @@ describe("snapshot --output", () => {
     "pair-00-at-0.25s.jpg",
     "beat-01-at-0.3s.png",
     "seam-01-3-at-6s.png",
-    "review-beats.jpg",
-    "review-seam-01.jpg",
-    "review-phone-2.jpg",
   ];
 
   beforeEach(() => {

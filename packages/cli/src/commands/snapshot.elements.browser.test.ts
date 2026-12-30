@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
+import { writeElementsFile } from "./snapshotElements.js";
 import snapshotCommand from "./snapshot.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-elements-"));
@@ -227,22 +228,61 @@ it.each([
 });
 
 it.skipIf(process.platform === "win32")(
+  "keeps a board outside the captured page's mounts",
+  async () => {
+    const project = mkdtempSync(join(dir, "unmounted-"));
+    writeFileSync(join(project, "index.html"), readFileSync(join(dir, "index.html")));
+    mkdirSync(join(project, "boards"));
+    const source = join(project, "boards/plan.src");
+    const board = join(project, "boards/plan.html");
+    writeFileSync(source, "<h1>Plan</h1>");
+    symlinkSync("plan.src", board);
+    await expect(run({ dir: project, elements: source })).rejects.toMatchObject({
+      result: { kind: "usage_error", exitCode: 2 },
+    });
+    expect(readFileSync(board, "utf8")).toBe("<h1>Plan</h1>");
+  },
+);
+
+it.each([
+  '{"version":1,"frames":[{"path":"draft","time":0,"width":1,"height":1,"elements":["notes"]}]}',
+  '{"version":1,"frames":[{"path":"draft","time":0,"width":1,"height":1,"elements":[],"title":"keep"}]}',
+  "notes",
+  '{"version":1,"frames":[{"title":"draft"}]}',
+  '{"version":2,"frames":[]}',
+])("preserves unrelated elements output containing %s", async (contents) => {
+  const file = join(dir, "other.json");
+  writeFileSync(file, contents);
+  await expect(run({ elements: file })).rejects.toMatchObject({
+    result: { kind: "usage_error", exitCode: 2 },
+  });
+  expect(readFileSync(file, "utf8")).toBe(contents);
+});
+
+it.skipIf(process.platform === "win32")(
   "clears a separate stale list when the input link loops",
   async () => {
     const loop = join(dir, "loop");
     symlinkSync("loop", loop);
     const stale = join(dir, "old-list.json");
-    writeFileSync(stale, "old");
+    writeFileSync(stale, '{"version":1,"frames":[]}');
     await expect(run({ dir: loop, elements: stale })).rejects.toThrow();
     expect(existsSync(stale)).toBe(false);
   },
 );
 
+it("keeps a file created while the snapshot was running", () => {
+  const file = join(dir, "arrived.json");
+  writeFileSync(file, "other writer");
+  expect(() => writeElementsFile(file, [], new Map())).toThrow();
+  expect(readFileSync(file, "utf8")).toBe("other writer");
+});
+
 it("removes an older elements file before capturing, and rejects an unwritable path", async () => {
   const stale = join(dir, "stale.json");
-  writeFileSync(stale, "old");
+  writeFileSync(stale, '{"version":1,"frames":[]}');
   await run({ elements: stale });
-  expect(readFileSync(stale, "utf8")).not.toBe("old");
+  expect(JSON.parse(readFileSync(stale, "utf8")).frames).toHaveLength(1);
   await run({ elements: stale, dir: join(dir, "missing-project") }).catch(() => undefined);
   expect(existsSync(stale)).toBe(false);
   const blocker = join(dir, "blocker");

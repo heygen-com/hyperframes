@@ -245,7 +245,7 @@ export function snapshotsOnDisk(projectDir: string, paths: string[]) {
 }
 
 export const SNAPSHOT_IMAGE_NAME =
-  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png|(?:review-beats|review-phone)(?:-\d+)?\.jpg|review-seam-\d+\.jpg)$/;
+  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png)$/;
 
 /** Removes the stills an earlier run left in the folder, so two runs never mix; returns what it removed. */
 export function clearEarlierStills(snapshotDir: string): string[] {

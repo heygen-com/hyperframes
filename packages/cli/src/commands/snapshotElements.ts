@@ -3,16 +3,15 @@ import {
   RENDER_FRAME_ID_PREFIX,
   RENDER_FRAME_ID_SUFFIX,
 } from "@hyperframes/core";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { accessSync, constants, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { createFileAtomically } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
+import { accessSync, constants, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Page } from "puppeteer-core";
 import { CliUsageError } from "../utils/commandResult.js";
-import { parseGeometryCandidate } from "../utils/checkGeometryParse.js";
+import { isRecord, parseGeometryCandidate } from "../utils/checkGeometryParse.js";
 import type { CheckGeometryCandidate, GeometryCandidateRequest } from "../utils/checkTypes.js";
 import type { LayoutRect } from "../utils/layoutAudit.js";
-import { projectCompositionFiles } from "../utils/mountedCompositions.js";
-import { projectRootForFile } from "../utils/project.js";
 import { sameFile } from "../utils/sameFile.js";
 import { loadBrowserScript } from "./browserScript.js";
 
@@ -115,20 +114,56 @@ export function writeElementsFile(
     return found ? [{ path: frame.path, time: frame.time, ...found }] : [];
   });
   mkdirSync(dirname(file), { recursive: true });
-  replaceFileAtomically(file, `${JSON.stringify({ version: 1, frames: listed }, null, 2)}\n`);
+  createFileAtomically(file, `${JSON.stringify({ version: 1, frames: listed }, null, 2)}\n`);
 }
 
-function isSourcePage(file: string, input: string): boolean {
-  if (sameFile(file, input, false)) return true;
-  if (!existsSync(file) || !existsSync(input)) return false;
-  const containsPage = (root: string, entry?: string) =>
-    projectCompositionFiles(root, entry).some((page) => sameFile(file, join(root, page), false));
-  if (!statSync(input).isFile()) return containsPage(input);
-  if (!/\.html?$/i.test(input)) return false;
-  const root = projectRootForFile(input);
+function isBox(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 4 && value.every(Number.isFinite);
+}
+
+function isElementKind(value: unknown): boolean {
+  return value === "text" || value === "media" || value === "block";
+}
+
+function isListedElement(value: unknown): boolean {
   return (
-    containsPage(root) ||
-    (input !== join(root, "index.html") && containsPage(dirname(input), basename(input)))
+    isRecord(value) &&
+    Object.keys(value).length === 5 &&
+    isElementKind(value.kind) &&
+    typeof value.tag === "string" &&
+    typeof value.selector === "string" &&
+    (value.label === null || typeof value.label === "string") &&
+    isBox(value.box)
+  );
+}
+
+function isListedFrame(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 5 &&
+    typeof value.path === "string" &&
+    (value.time === null || Number.isFinite(value.time)) &&
+    Number.isFinite(value.width) &&
+    Number.isFinite(value.height) &&
+    Array.isArray(value.elements) &&
+    value.elements.every(isListedElement)
+  );
+}
+
+function previousElementsList(file: string): boolean {
+  let list: unknown;
+  try {
+    list = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  return (
+    isRecord(list) &&
+    list.version === 1 &&
+    Object.keys(list).length === 2 &&
+    Array.isArray(list.frames) &&
+    list.frames.every(isListedFrame)
   );
 }
 
@@ -138,14 +173,26 @@ export function prepareElementsFile(file: string, input: string): void {
       "--elements writes JSON. Choose a file without an .html or .htm extension.",
     );
   }
-  if (isSourcePage(file, input)) {
+  if (sameFile(file, input, false)) {
     throw new CliUsageError("Choose a different --elements file to keep the source page.");
   }
   try {
     mkdirSync(dirname(file), { recursive: true });
     accessSync(dirname(file), constants.W_OK);
-    rmSync(file, { force: true });
+    const existing = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!existing) return;
+    if (
+      !existing.isFile() ||
+      !previousElementsList(file) ||
+      !unchangedFile(existing, lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+    ) {
+      throw new CliUsageError(
+        "--elements can only replace a previous elements list. Choose a new file.",
+      );
+    }
+    rmSync(file);
   } catch (error) {
+    if (error instanceof CliUsageError) throw error;
     throw new CliUsageError(
       `--elements cannot write ${file}: ${error instanceof Error ? error.message : String(error)}`,
     );
