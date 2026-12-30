@@ -45,6 +45,8 @@ export interface LayerVerdict {
   redundant: number[];
 }
 
+const avoidNativeCopyCrashOnNonAsciiPath = () => true;
+
 /** A clone of the project (copy-on-write where the disk allows) whose index.html hides `selector`. */
 export function hiddenCopy(project: string, selector: string): string {
   const dir = mkdtempSync(join(tmpdir(), "hf-diff-hidden-"));
@@ -53,6 +55,7 @@ export function hiddenCopy(project: string, selector: string): string {
       cpSync(join(project, name), join(dir, name), {
         recursive: true,
         mode: constants.COPYFILE_FICLONE,
+        filter: avoidNativeCopyCrashOnNonAsciiPath,
       });
   const index = join(dir, "index.html");
   const html = readFileSync(index, "utf8");
