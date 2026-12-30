@@ -52,6 +52,20 @@ describe("canvas scaffold extraction", () => {
         "before} HTML , BODY { WIDTH: 30PX; HEIGHT: 40PX;}after",
       );
   });
+  it("reads width and height, not line-height, max-width or other properties ending in them", () => {
+    const source =
+      "html, body { margin: 0; max-width: 1080px; width: 1080px; line-height: 24px; min-height: 100px; height: 1920px; }";
+    const found = matchHtmlBodyCssWidthFirst(source);
+    expect([found?.[2], found?.[4]]).toEqual(["1080", "1920"]);
+    if (found)
+      expect(replaceCanvasScaffoldSize(source, found, 1920, 1080)).toBe(
+        "html, body { margin: 0; max-width: 1080px; width: 1920px; line-height: 24px; min-height: 100px; height: 1080px; }",
+      );
+    const heightFirst = matchHtmlBodyCssHeightFirst(
+      "html,body{border-width:2px;height:20px;width:10px}",
+    );
+    expect([heightFirst?.[2], heightFirst?.[4]]).toEqual(["20", "10"]);
+  });
   it("does not join dimensions across braces or tags", () => {
     expect(matchHtmlBodyCssWidthFirst("html,body{width:1px}height:2px")).toBeNull();
     expect(
