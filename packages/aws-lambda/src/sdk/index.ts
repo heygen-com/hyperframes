@@ -4,8 +4,9 @@
  * Pulled into its own subpath so consumers that only drive Lambda renders
  * (CLI, CI scripts, adopter tooling) don't pay the cost of importing
  * `./handler.js`, which transitively pulls `@sparticuz/chromium` +
- * `puppeteer-core` into the module graph. The SDK files here are
- * AWS-SDK only — safe to load in any Node environment.
+ * `puppeteer-core` into the module graph. The SDK build bundles only the
+ * workspace leaf modules it calls, so the published entry is safe to load in
+ * any Node environment without loading the producer renderer.
  */
 
 export { parseStateMachineArn, pinBucketOwner } from "./bucketOwner.js";

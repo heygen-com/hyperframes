@@ -73,6 +73,15 @@ import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { refusesOutsideLink, withProjectFile } from "../../utils/paths.js";
 import { LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import {
+  DEFAULT_CHUNK_SIZE,
+  DEFAULT_MAX_PARALLEL_CHUNKS,
+  MAX_CHUNK_SIZE,
+  MAX_PARALLEL_CHUNKS_CEILING,
+  MIN_CHUNK_SIZE,
+  PLAN_DIR_SIZE_LIMIT_BYTES,
+  PLAN_PROJECT_DIR_SKIP_SEGMENTS,
+} from "./planConstants.js";
+import {
   applyRenderWarningPolicy,
   type RenderJob,
   type RenderStrictness,
@@ -140,6 +149,15 @@ import {
 import { removeWorkDir } from "./removeWorkDir.js";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { readTransitionRanges, shouldUseLayeredComposite } from "../hdrCompositor.js";
+
+export {
+  DEFAULT_CHUNK_SIZE,
+  DEFAULT_MAX_PARALLEL_CHUNKS,
+  MAX_CHUNK_SIZE,
+  MIN_CHUNK_SIZE,
+  PLAN_DIR_SIZE_LIMIT_BYTES,
+  PLAN_PROJECT_DIR_SKIP_SEGMENTS,
+};
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -461,44 +479,6 @@ export function applyDistributedAudioWarningPolicy(
   );
 }
 
-/**
- * Top-level directory names skipped by the `projectDir → planDir/compiled/`
- * pre-seed copy. Real projects often contain `node_modules/`, VCS metadata,
- * and harness artifacts that have no business in a planDir — they bloat
- * the 2 GB planDir cap and slow the S3/Lambda round-trip for no benefit.
- * Matched against the path relative to `projectDir` so a `projectDir`
- * whose absolute path happens to contain one of these names (e.g.
- * `~/work/output/comp/`) doesn't false-positive-skip the entire copy.
- */
-export const PLAN_PROJECT_DIR_SKIP_SEGMENTS: ReadonlySet<string> = new Set([
-  "node_modules",
-  ".git",
-  ".cache",
-  "output",
-  "failures",
-  "dist",
-  ".next",
-  ".turbo",
-]);
-
-/**
- * Chunk size in frames (~8s @ 30fps) for callers that want a fixed GOP.
- * `plan()` never applies it on its own; an undefined `chunkSize` auto-sizes.
- */
-export const DEFAULT_CHUNK_SIZE = 240;
-/** Default cap on parallel chunks for operational fairness across renders. */
-export const DEFAULT_MAX_PARALLEL_CHUNKS = 16;
-/**
- * Floor for the auto-sized `chunkSize` when the caller leaves it
- * `undefined`. Anything smaller hits a per-chunk fixed-overhead wall
- * (worker boot + plan download + planHash recompute + ffmpeg init) that
- * outweighs the parallelism gain on tiny renders.
- */
-export const MIN_CHUNK_SIZE = 10;
-/** Largest `chunkSize`; `validateDistributedRenderConfig` enforces it, and cost-weighted chunks stay under it. */
-export const MAX_CHUNK_SIZE = 3600;
-/** Most chunks one render may plan; `validateDistributedRenderConfig` enforces it on `maxParallelChunks`. */
-export const MAX_PARALLEL_CHUNKS_CEILING = 256;
 // 0.11 s per megapixel-frame (~0.23 s per 1080p frame) was measured on one simple 1080p fixture on a
 // 10 GB Lambda, fixed cost included; heavier compositions cost more, hence the margin and overhead.
 const ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME = 0.11;
@@ -644,14 +624,6 @@ export function resolveMaxParallelChunks(
   }
   return Math.max(wide, needed);
 }
-
-/**
- * Default hard ceiling on `<planDir>/` size in bytes. 2 GB fits inside
- * AWS Lambda's 10 GB `/tmp` alongside the chunk worker's captured frames
- * and ffmpeg's temporary files. Compositions that exceed this can opt into
- * `planV2()` or fall back to the in-process renderer.
- */
-export const PLAN_DIR_SIZE_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 
 /**
  * Non-retryable error code raised when `plan()` produces a planDir whose

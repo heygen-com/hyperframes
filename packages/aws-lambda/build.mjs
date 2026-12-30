@@ -10,17 +10,25 @@
  *
  *   .         (the umbrella barrel: handler + sdk + cdk types re-exported)
  *   ./handler (the Lambda runtime entry — what `scripts/build-zip.ts` ZIPs)
- *   ./sdk     (client-side helpers — AWS-SDK only, no chromium/puppeteer)
+ *   ./sdk     (client-side helpers — bundled workspace leaves, no chromium/puppeteer)
  *   ./cdk     (CDK L2 construct — aws-cdk-lib is a peer dep)
  *
- * All production deps and peer deps are kept external so consumers resolve
- * them via their own node_modules.
+ * Non-workspace production deps and peer deps are kept external so consumers
+ * resolve them via their own node_modules. Workspace imports used by the SDK
+ * are bundled from their leaf modules so importing `./sdk` never loads the
+ * producer/distributed barrel or its renderer graph; the handler keeps the
+ * full producer barrel external.
  */
 
 import { build } from "esbuild";
 import { execSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { writePrebuiltTemplate } from "./scripts/prebuilt-template.mjs";
+import {
+  nodeBundleOptions,
+  sdkBuildOptions,
+  SDK_EXTERNAL_PACKAGES,
+} from "./scripts/workspaceBundle.mjs";
 import { shouldSkipDts } from "../../scripts/tsc-build.mjs";
 
 const typesOnly = process.argv.includes("--types-only");
@@ -30,43 +38,24 @@ rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist", { recursive: true });
 
 if (!typesOnly) {
-  const sharedOpts = {
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "esm",
-    minify: false,
-    external: [
-      "@aws-sdk/client-ecr",
-      "@aws-sdk/client-lambda",
-      "@aws-sdk/client-s3",
-      "@aws-sdk/client-sfn",
-      "@aws-sdk/s3-request-presigner",
-      "@hyperframes/producer",
-      "@hyperframes/producer/distributed",
-      "@hyperframes/producer/s3",
-      "@sparticuz/chromium",
-      "aws-cdk-lib",
-      "constructs",
-      "ffmpeg-static",
-      "ffprobe-static",
-      "puppeteer-core",
-      "tar",
-    ],
-  };
-
   await build({
-    ...sharedOpts,
+    ...nodeBundleOptions,
+    external: [...SDK_EXTERNAL_PACKAGES, "@hyperframes/producer", "./sdk/index.js"],
     entryPoints: {
       index: "src/index.ts",
       handler: "src/handler.ts",
-      "sdk/index": "src/sdk/index.ts",
       "cdk/index": "src/cdk/index.ts",
     },
     outdir: "dist",
     splitting: true,
     chunkNames: "_chunks/[name]-[hash]",
   });
+
+  // The SDK is built on its own without splitting so esbuild can tree-shake
+  // workspace barrels down to the leaf modules the client actually calls.
+  // Splitting keeps every export of a shared module and would drag the whole
+  // renderer back in.
+  await build(sdkBuildOptions({ outfile: "dist/sdk/index.js" }));
 }
 
 // esbuild doesn't emit .d.ts. tsc does, with a build-only tsconfig that
