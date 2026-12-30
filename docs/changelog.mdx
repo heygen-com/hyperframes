@@ -9,11 +9,84 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.83"
+  description="Released - 2026-12-30"
+  tags={["Release", "Studio", "CLI", "Player", "Engine"]}
+>
+Renders and snapshots leave your source files intact. In Studio, clips land where you drop them on long timelines, and preview audio plays through a split without a gap.
+
+## Files and sharing
+
+- Renders, batches and comparisons preserve source files, frames and playlists. ([43b724697a](https://github.com/heygen-com/hyperframes/commit/43b724697ae11ba6959942b23bfd9c26a68c6a22), [#11286](https://github.com/heygen-com/hyperframes/pull/11286))
+- Snapshots preserve input pages and existing contact sheets. ([a25b04ae40](https://github.com/heygen-com/hyperframes/commit/a25b04ae40d2cc28b3e47722f4d36af6390b8458), [#11265](https://github.com/heygen-com/hyperframes/pull/11265))
+- Comparison sheets leave their inputs intact. ([c135e62bd0](https://github.com/heygen-com/hyperframes/commit/c135e62bd08da47f648a6c1424f6a20bafaa5770), [#11258](https://github.com/heygen-com/hyperframes/pull/11258))
+- Assembling a frame sequence leaves existing files alone. ([51b95aa073](https://github.com/heygen-com/hyperframes/commit/51b95aa073c7e7fb0182fbebd222c7d6fee2347d), [#11253](https://github.com/heygen-com/hyperframes/pull/11253))
+- Installing registry files preserves edits saved during the install. ([3c1bc248a6](https://github.com/heygen-com/hyperframes/commit/3c1bc248a6a20e4d2675329414158445b31eccb8), [#11254](https://github.com/heygen-com/hyperframes/pull/11254))
+- Retrying an interrupted registry install updates the files that the earlier attempt wrote. ([3a744e64e1](https://github.com/heygen-com/hyperframes/commit/3a744e64e14de8a723efbdcb805b8e69f11994c2), [#11259](https://github.com/heygen-com/hyperframes/pull/11259))
+- When `auto next` rejects a saved library, it leaves page edits intact. ([de70130312](https://github.com/heygen-com/hyperframes/commit/de701303120ce83e764c34655252328c76adbf18), [#11267](https://github.com/heygen-com/hyperframes/pull/11267))
+- Retrying a share leaves out edits made after the original request. ([eedccbbcef](https://github.com/heygen-com/hyperframes/commit/eedccbbcefae478cbe3c7ceacdf65745d2f1a695), [#11257](https://github.com/heygen-com/hyperframes/pull/11257))
+
+## Studio and preview
+
+- On long timelines, clips now land where you drop them, and moving or trimming them follows the pointer. ([2b5494e567](https://github.com/heygen-com/hyperframes/commit/2b5494e5671b5b8e25ea7056bffd12da6a209bba), [#11255](https://github.com/heygen-com/hyperframes/pull/11255))
+- Preview audio plays continuously across adjacent video splits. ([e8516b4e7f](https://github.com/heygen-com/hyperframes/commit/e8516b4e7ff9c3591b98567cfab57e4ea0ed5ef3), [#11264](https://github.com/heygen-com/hyperframes/pull/11264))
+- Captures and thumbnails show the variable values in the Studio preview. ([d6f417fc95](https://github.com/heygen-com/hyperframes/commit/d6f417fc95850f240224cd8ed9587d57a2294530), [#11287](https://github.com/heygen-com/hyperframes/pull/11287))
+- Unnamed clips keep their own durations. ([8b91beb0f9](https://github.com/heygen-com/hyperframes/commit/8b91beb0f98c5d15620a7764167941e7e491fdb0), [#11250](https://github.com/heygen-com/hyperframes/pull/11250))
+- If Studio cannot read a video on the first try, it tries again right away. ([e436c62a95](https://github.com/heygen-com/hyperframes/commit/e436c62a95511c9364b64ce2d50333019d1adf51), [#11284](https://github.com/heygen-com/hyperframes/pull/11284))
+- Studio no longer marks a script as unused when the video loads it directly. ([c33f653f51](https://github.com/heygen-com/hyperframes/commit/c33f653f5146baad01a14b9cef55fde40893a546), [#11290](https://github.com/heygen-com/hyperframes/pull/11290))
+- The Studio download is smaller. The CLI still includes the standalone preview. ([16ada556f0](https://github.com/heygen-com/hyperframes/commit/16ada556f04b074bfe166c5b5516cbee3a7e42ef), [#11249](https://github.com/heygen-com/hyperframes/pull/11249))
+- Editors that embed Studio can keep their own timeline rows and duration when the preview reloads. ([89b62923e8](https://github.com/heygen-com/hyperframes/commit/89b62923e89c1e7e116f8f8790b103868f90ff92), [#10371](https://github.com/heygen-com/hyperframes/pull/10371))
+- When you jump ahead in a long clip, loading earlier parts of the clip no longer extends the wait for preview playback. ([ad797fc72b](https://github.com/heygen-com/hyperframes/commit/ad797fc72b55b2f0c56df0f041bf88341cda226d), [#10822](https://github.com/heygen-com/hyperframes/pull/10822))
+- send a short-lived code to the local preview ([6a79f31412](https://github.com/heygen-com/hyperframes/commit/6a79f314121c6fd0ed1fd74dc6409a81c664929a), [#11302](https://github.com/heygen-com/hyperframes/pull/11302))
+
+## Rendering and animation
+
+- Windows renders keep their frames when the temporary folder is cleared. ([957393bb9c](https://github.com/heygen-com/hyperframes/commit/957393bb9c5e294b29f9ef1e9a44ee38271974b0), [#11248](https://github.com/heygen-com/hyperframes/pull/11248))
+- Keyframe shots sample placed scenes at the right time and preserve the page and pictures they use. ([4da04d9b63](https://github.com/heygen-com/hyperframes/commit/4da04d9b639ba7fc56bd27f50d46e0946a717b00), [#11285](https://github.com/heygen-com/hyperframes/pull/11285))
+- The carousel and three titles start at the right animation time when placed later in a video. ([5f22c7d692](https://github.com/heygen-com/hyperframes/commit/5f22c7d692a1ab2b87de4f9c2e947c8c8fa002ec), [#11280](https://github.com/heygen-com/hyperframes/pull/11280))
+- Each Exploded Stack draws on its own canvas. ([427caa5ee8](https://github.com/heygen-com/hyperframes/commit/427caa5ee81a01bec85a3a4a3f1d0ca20b3a78e5), [#11281](https://github.com/heygen-com/hyperframes/pull/11281))
+- Charts can load again after a D3 transition is interrupted. ([e4fa012cf2](https://github.com/heygen-com/hyperframes/commit/e4fa012cf2e768c83b9f755b9a7ef9e97815be29), [#11279](https://github.com/heygen-com/hyperframes/pull/11279))
+- Sound effects with different names stay distinct, even when long names share a prefix or use non-Latin characters. ([9dd7dfd7f4](https://github.com/heygen-com/hyperframes/commit/9dd7dfd7f4d0064192bbf8950b463722376b0615), [#11102](https://github.com/heygen-com/hyperframes/pull/11102))
+- Small labels no longer trigger a full-screen flash warning. ([752b829427](https://github.com/heygen-com/hyperframes/commit/752b829427523e5da28c5e02c63b3b5936119214), [#11282](https://github.com/heygen-com/hyperframes/pull/11282))
+
+## CLI and captions
+
+- When a blank line in an SRT file contains spaces, the captions on either side stay separate. ([095149b7b2](https://github.com/heygen-com/hyperframes/commit/095149b7b29958a692a7a5bc112b2956543e80e9), [#10402](https://github.com/heygen-com/hyperframes/pull/10402))
+- The `init --model` examples now list available Whisper models. ([f113921b0e](https://github.com/heygen-com/hyperframes/commit/f113921b0eb44a0f204144965bac0e22b0063dbc), [#11210](https://github.com/heygen-com/hyperframes/pull/11210))
+- Lambda and Cloud Run reject malformed or out-of-range integer options instead of silently shortening them. ([358dcdcd83](https://github.com/heygen-com/hyperframes/commit/358dcdcd83c0ab1cc85d639cf6771cb6c509c942), [#6890](https://github.com/heygen-com/hyperframes/pull/6890))
+- The cloud client recognizes `insufficient_credit` as a reason a generation failed. ([3b5bc008dc](https://github.com/heygen-com/hyperframes/commit/3b5bc008dc0c3aff147bbbc1361c3169923760cc), [#11293](https://github.com/heygen-com/hyperframes/pull/11293))
+- The transcription docs clarify where the output goes by default. ([8a7cda519b](https://github.com/heygen-com/hyperframes/commit/8a7cda519b41a7982f6997600e8729e8ea621107), [#9883](https://github.com/heygen-com/hyperframes/pull/9883))
+
+## Skills
+
+- The skills explain how to continue a conversation in the desktop app when asked. ([175178d6f2](https://github.com/heygen-com/hyperframes/commit/175178d6f2b9df8ac66704432a7ef5ca1ef8b0d5), [#11260](https://github.com/heygen-com/hyperframes/pull/11260))
+- The instructions for moving a conversation now fit within the skill size limit. ([0c3c3358ac](https://github.com/heygen-com/hyperframes/commit/0c3c3358ac2939232fec1f79c148892dc70dfa2e), [#11269](https://github.com/heygen-com/hyperframes/pull/11269))
+- The skills explain how to declare a variable before binding it with `data-var-*`. ([644b28613b](https://github.com/heygen-com/hyperframes/commit/644b28613b500d14016f12e9b9ff8efabeebdd96), [#7693](https://github.com/heygen-com/hyperframes/pull/7693))
+- Audio tools now set file permissions as soon as they start writing a temporary WAV file. ([d7488dbda0](https://github.com/heygen-com/hyperframes/commit/d7488dbda0647ab8fe935471b48ee0967d6638ca), [#11301](https://github.com/heygen-com/hyperframes/pull/11301))
+
+## Builds and tests
+
+- Lambda builds can reuse a verified FFmpeg build when its inputs match. ([b64146396c](https://github.com/heygen-com/hyperframes/commit/b64146396ca220a1f0b8ca38069d6796796d68d1), [#11251](https://github.com/heygen-com/hyperframes/pull/11251))
+- The Lambda handler archive builds only what it needs. ([bf9153b94c](https://github.com/heygen-com/hyperframes/commit/bf9153b94c47ee7f4eb167f2c7a7337dfa6e2ab8), [#11252](https://github.com/heygen-com/hyperframes/pull/11252))
+- The release checks show differences between the PR archives and the packages built after merge. ([422789ba3a](https://github.com/heygen-com/hyperframes/commit/422789ba3a47d094e801d054deb95b8cf82e9659), [#11268](https://github.com/heygen-com/hyperframes/pull/11268))
+- The release comparison includes workspace licenses. ([0ca346347e](https://github.com/heygen-com/hyperframes/commit/0ca346347e0666e826950b56a068318927fef2b7), [#11271](https://github.com/heygen-com/hyperframes/pull/11271))
+- The release comparison keeps the public CLI archive. ([2c4a6999bc](https://github.com/heygen-com/hyperframes/commit/2c4a6999bcc11380e6e1627bc019ae49c314d080), [#11272](https://github.com/heygen-com/hyperframes/pull/11272))
+- The fresh skills test leaves the parent project intact if workspace setup fails. ([5ab4511c1d](https://github.com/heygen-com/hyperframes/commit/5ab4511c1d25bac511248acc931a7292764a32b2), [#11295](https://github.com/heygen-com/hyperframes/pull/11295))
+- Independent linked-video retry tests run in parallel. ([6ce8d4c072](https://github.com/heygen-com/hyperframes/commit/6ce8d4c072766b9e0b1e0ca93ecd7a1e5aa99736), [#11261](https://github.com/heygen-com/hyperframes/pull/11261))
+- Independent page readiness checks run concurrently in engine tests. ([7161864f7a](https://github.com/heygen-com/hyperframes/commit/7161864f7a79464aa44e87c9d9fab7cca91e342f), [#11276](https://github.com/heygen-com/hyperframes/pull/11276))
+- Segment comparison tests reuse identical clip reads. ([043c5a8586](https://github.com/heygen-com/hyperframes/commit/043c5a8586a1db56f03a33b323cfab67f56203d7), [#11278](https://github.com/heygen-com/hyperframes/pull/11278))
+- Render tests compare color patches with their authored values. ([620520197a](https://github.com/heygen-com/hyperframes/commit/620520197a508a69633a0101cb00784b63d1bb3d), [#11274](https://github.com/heygen-com/hyperframes/pull/11274))
+- Each video assembly test now uses its own temporary folder, so retries leave other videos alone. ([48e34ba831](https://github.com/heygen-com/hyperframes/commit/48e34ba831812e9a02d7d3ca0078db0e84012c66), [#11299](https://github.com/heygen-com/hyperframes/pull/11299))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.82...v0.10.83).
+</Update>
+
+<Update
   label="HyperFrames v0.10.82"
   description="Released - 2026-12-29"
   tags={["Release", "Studio", "CLI", "Player", "Engine"]}
 >
-Renders on Windows no longer stop before the first frame when started from an app installed as a Windows package.
+Some renders on Windows no longer stop before the first frame.
 
 ## Rendering
 
