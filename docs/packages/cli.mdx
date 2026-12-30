@@ -2545,7 +2545,7 @@ How it uses the machine, and when it gives up:
 | `--browser-gpu` / `--no-browser-gpu`                     | auto locally, off in Docker                | Host GPU for Chrome and WebGL capture, or software rendering. Auto probes WebGL once and falls back. When calibration finds the GPU slow, auto also times software capture and renders in software if it is faster. `render` measures this once per machine, GPU driver and HyperFrames version (even with `--workers`), keeps the answer in `gpu-choice.json` under `HYPERFRAMES_CONFIG_DIR`, and reuses it. |
 | `--page-side-compositing` / `--no-page-side-compositing`  | on                                         | Page-side WebGL for SDR shader transitions in mp4, hls and gif, ~6× faster. webm and mov use the layered path; gif always uses page-side WebGL, even with `--no-page-side-compositing`. |
 | `--experimental-fast-capture`                            | on where it can engage                     | Chrome's draw-element capture, ~2× faster; falls back to screenshots on its own. Env: `PRODUCER_EXPERIMENTAL_FAST_CAPTURE`. |
-| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames cache. `off`, `none`, `false`, or `0` disables it. `doctor` reports the live value.   |
+| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames are cached. See the Windows default below. `off`, `none`, `false`, or `0` disables it. `doctor` reports the expected location. |
 | `--max-concurrent-renders`                               | `2`                                        | Concurrent jobs on the Producer server, 1–10                                                                       |
 | `--best-effort` / `--no-best-effort`                     | on                                         | Finish with capture-readiness warnings, or fail when media is missing or unready                                   |
 | `--wait` / `--no-wait`                                   | on                                         | One local render at a time per user account: wait while another runs, or fail at once. Env: `HYPERFRAMES_RENDER_LOCK=off` renders side by side. |
@@ -2557,6 +2557,16 @@ How it uses the machine, and when it gives up:
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
+
+With the usual Windows Temp folder, render work and cached frames go under
+`~/.cache/hyperframes/work` or the `work` folder in `HYPERFRAMES_CACHE_DIR`.
+If that folder is inside local app data, on another drive or unwritable, renders
+use Temp. A custom Temp folder or explicit frame cache still takes precedence.
+
+On a roaming Windows profile, cached frames and interrupted renders can sync at
+sign-out and count against your profile quota. Set `HYPERFRAMES_CACHE_DIR` to
+a writable local folder outside the roaming profile on the same drive as Temp
+to keep those files on this computer.
 
 Source video is decoded on the processor, except on macOS, where VideoToolbox
 decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
