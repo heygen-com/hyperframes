@@ -2,6 +2,7 @@ import {
   readAuthoredDurationSeconds,
   readMediaOffsetSeconds,
 } from "@hyperframes/parsers/media-duration";
+import { resolveReferencedStart } from "@hyperframes/parsers/reference-resolver";
 import { isConstantLane } from "./audioAutomation.js";
 import { readElementRateSpec } from "./runtime/playbackRate.js";
 import { rateAt, type RateSpec } from "./speedRamp.js";
@@ -144,8 +145,8 @@ export function resolveSyncTiming(
   return { start, mediaStart, playbackRate: rateAt(rate, 0) };
 }
 
-export function readSyncTiming(el: AttributeReader): SyncTiming | null {
-  const timing = readLinkTiming(el);
+export function readSyncTiming(el: PairableElement): SyncTiming | null {
+  const timing = readTimingWithResolvedStart(el);
   const duration = readAuthoredDurationSeconds((name) => el.getAttribute(name), timing.start);
   return resolveSyncTiming({ ...timing, duration: duration ?? 0 }, readElementRateSpec(el));
 }
@@ -197,6 +198,15 @@ interface PairableElement extends AttributeReader {
   ownerDocument: Document;
 }
 
+function readTimingWithResolvedStart(el: PairableElement): LinkTiming {
+  const timing = readLinkTiming(el);
+  if (Number.isFinite(Number(el.getAttribute("data-start")))) return timing;
+  return {
+    ...timing,
+    start: resolveReferencedStart(el.ownerDocument, el, new Map(), new Set()),
+  };
+}
+
 function sharedSeconds(a: LinkTiming, b: LinkTiming): number {
   return Math.min(a.start + a.duration, b.start + b.duration) - Math.max(a.start, b.start);
 }
@@ -216,10 +226,10 @@ export function findSyncPartner(el: PairableElement): Element | null {
   const tag = el.tagName.toLowerCase();
   if (!origin || (tag !== "video" && tag !== "audio")) return null;
   const partnerTag = tag === "video" ? "audio" : "video";
-  const own = readLinkTiming(el);
+  const own = readTimingWithResolvedStart(el);
   let best: { el: Element; shared: number; distance: number } | null = null;
   for (const candidate of sameOriginInScope(el, partnerTag, origin)) {
-    const timing = readLinkTiming(candidate);
+    const timing = readTimingWithResolvedStart(candidate);
     const shared = sharedSeconds(own, timing);
     const distance = Math.abs(timing.start - own.start);
     if (!best || shared > best.shared || (shared === best.shared && distance < best.distance)) {
