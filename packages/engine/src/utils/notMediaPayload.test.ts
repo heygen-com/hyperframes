@@ -310,6 +310,26 @@ describe("assertMediaPayload", () => {
 });
 
 describe("playlistLeavesItsFolder", () => {
+  it("includes the file a local list opens in the render reads", async () => {
+    const { assetReads } = await import("@hyperframes/parsers/asset-resolution");
+    const { fstatSync, statSync } = await import("node:fs");
+    const list = writeTree({
+      "clip.mp4": "ffconcat version 1.0\nfile inside.mp4\n",
+      "inside.mp4": "local bytes",
+    });
+    const file = statSync(join(dirname(list), "inside.mp4"), { bigint: true });
+    const seen = new Set<bigint>();
+    await assetReads.run(
+      {
+        ids: new Set(),
+        observe(input) {
+          if (typeof input === "number") seen.add(fstatSync(input, { bigint: true }).ino);
+        },
+      },
+      () => playlistLeavesItsFolder(list),
+    );
+    expect(seen.has(file.ino)).toBe(true);
+  });
   const hls = (...lines: string[]) =>
     ["#EXTM3U", "#EXT-X-TARGETDURATION:1", ...lines, "#EXT-X-ENDLIST"].join("\n");
   const concat = (entry: string) => `ffconcat version 1.0\nfile ${entry}\n`;

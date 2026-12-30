@@ -267,7 +267,7 @@ npx hyperframes init my-video --tailwind
 | `--non-interactive` | Never prompt. For agents and CI.                                                                                                                                                                                                                                                     |
 | `--skip-transcribe` | Skip the automatic Whisper transcription                                                                                                                                                                                                                                             |
 | `--keep-original`   | Copy the `--video` file as is instead of converting a non-web codec to H.264 MP4                                                                                                                                                                                                     |
-| `--model`           | Whisper model for that transcription (for example `small.en`, `medium.en`, `large`)                                                                                                                                                                                                   |
+| `--model`           | Whisper model for that transcription (for example `small.en`, `medium.en`, `large-v3`)                                                                                                                                                                                                |
 | `--language`        | Language code for transcription (`en`, `es`, `ja`, …). Filters out speech in other languages.                                                                                                                                                                                         |
 | `--skip-skills`     | Leave AI coding skills alone: `init` does not install the core set. `HYPERFRAMES_SKIP_SKILLS=1` does the same.
 
@@ -617,6 +617,8 @@ For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
 VTT import recognizes spaces or tabs on the separator line before the next cue.
+SRT imports also recognize a line of spaces or tabs as a cue separator when
+a complete start and end time follow, with or without a cue number.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.
@@ -2462,6 +2464,20 @@ recorded only when the work folder is that project's `.hyperframes/auto`.
 Without `--library` it uses the recorded library only when it is a real folder
 inside the project. Otherwise the step stops and asks for the flag, since a
 work folder that came with someone else's project could name any folder.
+
+When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
+`--library <dir>` on every round if the effects library is outside the project.
+If you omit it, the command asks for the flag. The round also stops if it
+cannot open the library or read its style list, saved preset or preset
+instructions, or if no readable effect fits the starting clip and its
+speech. An empty style list also stops the round unless a saved preset
+or brand kit supplies the style.
+
+The round reads the starting clip without replacing your current page.
+While it waits for a pick, or if the scene rules leave no eligible effect
+or a required picture cannot be read, your `index.html` and previous plan
+stay intact. Once the request for a plan is ready, the round restores the
+starting page and clears the previous plan.
 
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for

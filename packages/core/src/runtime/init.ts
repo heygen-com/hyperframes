@@ -7175,6 +7175,15 @@ export function initSandboxRuntimeModular(): void {
     }
     return false;
   };
+  const bufferedAtPlayhead = (el: HTMLMediaElement): number => {
+    const t = el.currentTime;
+    let end = -1;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (el.buffered.start(i) <= t && el.buffered.end(i) >= t)
+        end = Math.max(end, el.buffered.end(i));
+    }
+    return end;
+  };
 
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   const A_SEEK_HANGS_AFTER_MS = 4000;
@@ -7190,9 +7199,7 @@ export function initSandboxRuntimeModular(): void {
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
     const now = performance.now();
-    let buffered = 0;
-    for (let i = 0; i < el.buffered.length; i++)
-      buffered += el.buffered.end(i) - el.buffered.start(i);
+    const buffered = bufferedAtPlayhead(el);
     const hold = holdsWithoutData.get(el);
     const heldLastTick =
       hold !== undefined &&

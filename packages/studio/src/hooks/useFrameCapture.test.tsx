@@ -2,8 +2,9 @@
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { liveTime, usePlayerStore } from "../player";
+import { usePreviewVariablesStore } from "./previewVariablesStore";
 import { useFrameCapture } from "./useFrameCapture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -39,9 +40,31 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
+  usePreviewVariablesStore.getState().setValues(null);
 });
 
 describe("useFrameCapture", () => {
+  it("captures the variable values on screen, from the link and from a click", async () => {
+    const valuesIn = (href: string) => new URL(href).searchParams.get("variables");
+    expect(valuesIn(capture.captureFrameHref)).toBeNull();
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      fetched.push(String(input));
+      return new Response("no", { status: 500 });
+    });
+    const values = { TITLE: "After & more", BACK: "#22aa44" };
+    act(() => usePreviewVariablesStore.getState().setValues(values));
+
+    expect(valuesIn(capture.captureFrameHref)).toBe(JSON.stringify(values));
+    const click = { preventDefault: () => {} } as React.MouseEvent<HTMLAnchorElement>;
+    await act(async () => capture.handleCaptureFrameClick(click));
+    expect(fetched.map(valuesIn)).toEqual([JSON.stringify(values)]);
+
+    act(() => usePreviewVariablesStore.getState().setValues(null));
+    expect(valuesIn(capture.captureFrameHref)).toBeNull();
+  });
+
   it("does not re-render on playback frames", () => {
     usePlayerStore.setState({ isPlaying: true });
     const before = renders;

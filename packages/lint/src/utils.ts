@@ -233,6 +233,19 @@ export function readAttr(tagSource: string, attr: string): string | null {
   return readAttributeValue(tagSource, attr, false) || null;
 }
 
+export type Stage = { width: number; height: number };
+
+export function pixels(value: string): number | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)px\s*$/i.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function stageOf(rootTag: OpenTag | null): Stage | undefined {
+  const width = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-width") ?? "", 10);
+  const height = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-height") ?? "", 10);
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
 const tagAttributes = new WeakMap<OpenTag, Map<string, string>>();
 
 /** `readAttr` for a parsed tag, parsing the tag once: rules ask every tag again for each script. */

@@ -124,6 +124,8 @@ def fchmod(fd, mode):
     real(fd, mode)
 os.fchmod = fchmod
 os.umask(0o027)
+# A default ACL can keep allowing group reads even when the writer tightens its umask.
+os.umask = lambda mask: 0o027
 recipe["write_wav"](Path(sys.argv[2]), bytes(8))`;
     const result = spawnSync(python, ["-c", seen, scripts, out], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);

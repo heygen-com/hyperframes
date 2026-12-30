@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord, readProjectCacheFileAsync } from "../helpers/safePath.js";
@@ -429,6 +429,7 @@ const fingerprintOf = (files: Record<string, string>) =>
   createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
 export interface ArtifactCapture {
+  replacement?: { path: string; fingerprint: string };
   revision: string | null;
   fingerprint: string;
   unread?: readonly string[];
@@ -439,6 +440,7 @@ export async function beginArtifactCapture(
   projectDir: string,
   historyRoot?: string,
   left: readonly string[] = [],
+  requestedOutput?: string,
 ): Promise<ArtifactCapture> {
   const { files, unread } = await fileHashes(projectDir, historyRoot, new Set(left), true);
   const state = await readState(projectDir);
@@ -450,7 +452,9 @@ export async function beginArtifactCapture(
     Object.keys(files)
       .filter((path) => !path.split("/").some((part) => part.startsWith(".")))
       .every((path) => state.files[path]?.hash === files[path]);
+  const replacement = requestedOutput && replacementFingerprint(projectDir, files, requestedOutput);
   return {
+    ...(replacement && { replacement }),
     revision: matches ? state.currentRevision : null,
     fingerprint: fingerprintOf(files),
     ...(unread.length && { unread }),
@@ -458,10 +462,26 @@ export async function beginArtifactCapture(
   };
 }
 
-async function inputsHeld(projectDir: string, capture: ArtifactCapture): Promise<boolean> {
+function replacementFingerprint(projectDir: string, files: Record<string, string>, output: string) {
+  const path = resolve(output);
+  const name = relative(resolve(projectDir), path).split(sep).join("/");
+  const kept = Object.entries(files).filter(([key]) => key !== name && !key.startsWith(name + "/"));
+  if (kept.length === Object.keys(files).length) return undefined;
+  return { path, fingerprint: fingerprintOf(Object.fromEntries(kept)) };
+}
+
+async function inputsHeld(
+  projectDir: string,
+  capture: ArtifactCapture,
+  output?: string,
+): Promise<boolean> {
   const left = new Set(capture.unread);
   const { files } = await fileHashes(projectDir, capture.historyRoot, left, false);
-  return fingerprintOf(files) === capture.fingerprint;
+  const expected =
+    output && capture.replacement?.path === resolve(output)
+      ? capture.replacement.fingerprint
+      : capture.fingerprint;
+  return fingerprintOf(files) === expected;
 }
 
 export async function recordArtifact(
@@ -612,7 +632,7 @@ export async function recordRenderSuccess(
     output: resolve(output),
     status,
   };
-  const unchanged = capture !== undefined && (await inputsHeld(projectDir, capture));
+  const unchanged = capture !== undefined && (await inputsHeld(projectDir, capture, output));
   await updateState(projectDir, (state) => {
     record.revision = unchanged ? knownRevision(state, capture?.revision) : null;
     state.renders = {

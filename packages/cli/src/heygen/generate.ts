@@ -704,6 +704,7 @@ function fitAspect(out: string, aspect: string): string | undefined {
       ...["-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "copy"],
     ],
     out,
+    [],
   );
   return `HeyGen returned ${width}x${height} for ${aspect}; cropped to ${w}x${h} (centre), not stretched`;
 }
@@ -724,7 +725,7 @@ export function dropStrayStreams(out: string): string | undefined {
   }
   const args = strayStreamRemux(out, types);
   if (!args) return;
-  ffmpegToFile(args, out);
+  ffmpegToFile(args, out, []);
   const dropped = types.filter((t) => t !== "video" && t !== "audio");
   const kinds = [...new Set(dropped)].join(" and ");
   return `dropped ${dropped.length} ${kinds} stream${dropped.length > 1 ? "s" : ""} HeyGen added; picture and sound copied as they were`;

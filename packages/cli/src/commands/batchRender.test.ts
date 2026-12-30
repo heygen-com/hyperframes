@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ReferenceBackground } from "@hyperframes/producer";
@@ -273,6 +273,26 @@ describe("prepareBatchRender", () => {
     expect(readFileSync(batchPath, "utf8")).toBe(original);
   });
 
+  it("preserves a batch input linked to the manifest", () => {
+    const original = '[{"title":"one"}]';
+    const target = writeJson("manifest.json", original);
+    const batchPath = join(tmpDir, "rows.json");
+    symlinkSync(target, batchPath);
+    expectBatchError(
+      () =>
+        prepareBatchRender({
+          batchPath,
+          outputTemplate: join(tmpDir, "{index}.mp4"),
+          indexPath: writeIndex(),
+          strictVariables: false,
+          quiet: true,
+          json: false,
+        }),
+      "Batch manifest collision",
+    );
+    expect(readFileSync(batchPath, "utf8")).toBe(original);
+  });
+
   it("fails strict variable validation per row", () => {
     const batchPath = writeJson("rows.json", '[{"title":"Hello"},{"title":3}]');
     const schema = '[{"id":"title","type":"string","label":"Title","default":"Untitled"}]';
@@ -308,6 +328,29 @@ describe("prepareBatchRender", () => {
 });
 
 describe("runBatchRender", () => {
+  it("records the actual path when a render kept an input", async () => {
+    const prepared = prepareBatchRender({
+      batchPath: writeJson("rows.json", "[{}]"),
+      outputTemplate: join(tmpDir, "{index}.mp4"),
+      indexPath: writeIndex(),
+      strictVariables: false,
+      quiet: true,
+      json: false,
+    });
+    const outputPath = join(tmpDir, "0 (2).mp4");
+    await runBatchRender({
+      prepared,
+      concurrency: 1,
+      failFast: false,
+      quiet: true,
+      json: false,
+      renderOne: async () => ({ outputPath, renderTimeMs: 1 }),
+    });
+    expect(JSON.parse(readFileSync(prepared.manifestPath, "utf8")).rows[0].outputPath).toBe(
+      outputPath,
+    );
+  });
+
   // Windows refuses control characters in file names.
   it.skipIf(process.platform === "win32")(
     "prints row output paths with control characters as visible escapes",

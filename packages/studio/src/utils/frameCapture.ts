@@ -1,3 +1,4 @@
+import { applyPreviewVariablesToUrl } from "../hooks/previewVariablesStore";
 import { buildProjectApiPath } from "./projectRouting";
 
 export interface FrameCaptureRequest {
@@ -6,6 +7,7 @@ export interface FrameCaptureRequest {
   currentTime: number;
   origin?: string;
   version?: number;
+  variables?: Record<string, unknown> | null;
 }
 
 function normalizeCompositionPath(compositionPath: string | null): string {
@@ -18,6 +20,7 @@ export function buildFrameCaptureUrl({
   currentTime,
   origin = window.location.origin,
   version = Date.now(),
+  variables,
 }: FrameCaptureRequest): string {
   const compPath = normalizeCompositionPath(compositionPath);
   const url = new URL(
@@ -28,6 +31,7 @@ export function buildFrameCaptureUrl({
   url.searchParams.set("format", "png");
   url.searchParams.set("output", "source");
   url.searchParams.set("v", String(version));
+  applyPreviewVariablesToUrl(url, variables);
   return url.toString();
 }
 
