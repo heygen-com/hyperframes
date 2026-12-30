@@ -19,6 +19,9 @@ import { parse } from "yaml";
 
 const workflow = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
 const config = parse(workflow);
+const lambdaImage = parse(
+  readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+);
 const publish = config.jobs.publish;
 const pack = config.jobs.pack;
 const checkout = publish.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
@@ -611,6 +614,37 @@ test("the Lambda handler zip is built apart from the release credentials", () =>
   const buildCheckout = build.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(buildCheckout.with["persist-credentials"], false);
   assert.ok(pack.needs.includes("lambda-handler-zip"));
+});
+
+test("only pack builds the whole workspace before release", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.deepEqual(scripts["build:lambda-handler"].split(" && "), [
+    "bun run build:core",
+    "bun run --cwd packages/producer build:hf-early-stub",
+    "bun run build:hyperframes-runtime:modular",
+  ]);
+
+  const zip = parse(
+    readFileSync(new URL("../.github/workflows/lambda-handler-zip.yml", import.meta.url), "utf8"),
+  );
+  const handlers = [
+    config.jobs["lambda-handler-zip"],
+    zip.jobs["handler-zip"],
+    lambdaImage.jobs["handler-zip"],
+  ];
+  const commands = (job) =>
+    job.steps
+      .flatMap((step) => (step.run ?? "").split("\n"))
+      .filter((line) => line.startsWith("bun "));
+  const install = "bun install --frozen-lockfile";
+  for (const handler of handlers) {
+    assert.deepEqual(commands(handler), [
+      install,
+      "bun run build:lambda-handler",
+      "bun run --cwd packages/aws-lambda build:zip",
+    ]);
+  }
+  assert.deepEqual(commands(pack).slice(0, 2), [install, "bun run build"]);
 });
 
 test("the Lambda handler zip is pinned before packing and attached before npm publish", () => {
@@ -1551,15 +1585,12 @@ test("the Lambda ffmpeg ships only when it matches its committed digest", () => 
     /sha256sum --strict -c \.\.\/packages\/aws-lambda\/hf-media-linux-aarch64\.sha256$/,
   );
 
-  const image = parse(
-    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
-  );
   assert.ok(
-    digestCheck(image.jobs.ffmpeg.steps) > 0,
+    digestCheck(lambdaImage.jobs.ffmpeg.steps) > 0,
     "a pull request that changes the build must update the digest",
   );
   assert.ok(
-    image.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
+    lambdaImage.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
   );
 });
 
