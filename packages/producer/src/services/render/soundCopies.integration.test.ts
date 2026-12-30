@@ -26,7 +26,7 @@ const file = (name: string) => join(projectDir, name);
 const kinds = (path: string) =>
   execFileSync(
     "ffprobe",
-    ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
+    ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", "--", path],
     { encoding: "utf8" },
   )
     .trim()

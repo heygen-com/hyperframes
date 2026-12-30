@@ -19,8 +19,9 @@ const DEFAULT_TIMEOUT_MS = 2_000;
 const FREE_BYTES_LEFT = 512 * 1024 ** 2;
 const SAME_TIME_SECONDS = 0.001;
 const PROBE_ARGS = [
-  ...["-v", "error", "-of", "json", "-show_entries"],
+  ...["-v", "error", "-show_entries"],
   "format=start_time,duration:stream=codec_type,start_time,duration:stream_disposition=attached_pic",
+  ...["-of", "json"],
 ];
 
 interface Probe {
