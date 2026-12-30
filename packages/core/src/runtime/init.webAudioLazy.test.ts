@@ -56,7 +56,7 @@ describe("the audio context opens at the first clip that needs it", () => {
     for (let turn = 0; turn < 4; turn++) await Promise.resolve();
   };
 
-  function mountSplit() {
+  function mountSplit(secondDuration = 10) {
     mount(false);
     const root = document.querySelector("[data-root]")!;
     const part = (start: number) => {
@@ -69,7 +69,7 @@ describe("the audio context opens at the first clip that needs it", () => {
         hasAudio: "true",
         trackIndex: "1",
       });
-      Object.defineProperty(video, "duration", { value: 10 });
+      Object.defineProperty(video, "duration", { value: start === 0 ? 10 : secondDuration });
       video.play = vi.fn(() => Promise.resolve());
       video.load = vi.fn();
       root.appendChild(video);
@@ -79,30 +79,33 @@ describe("the audio context opens at the first clip that needs it", () => {
     return [part(0), second] as const;
   }
 
-  it("schedules both halves of a direct video split from their source offsets", async () => {
-    const [first, second] = mountSplit();
-    const transport = WebAudioTransport.prototype;
-    vi.spyOn(transport, "scheduleMediaElementPlayback").mockResolvedValue({} as never);
-    vi.spyOn(transport, "decodeAudioElement").mockResolvedValue({} as AudioBuffer);
-    const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
-    const release = vi.spyOn(transport, "releaseRouted");
-    initSandboxRuntimeModular();
-    window.__player?.play();
-    await flush();
-    expect(
-      schedule.mock.calls.map(([el, , start, offset, , , , , duration]) => [
-        el,
-        start,
-        offset,
-        duration,
-      ]),
-    ).toEqual([
-      [second, 5, 5, 5],
-      [first, 0, 0, 5],
-    ]);
-    expect(release).toHaveBeenCalledWith(first);
-    expect(release).toHaveBeenCalledWith(second);
-  });
+  it.each([10, Number.NaN])(
+    "schedules a direct split when the later duration is %s",
+    async (duration) => {
+      const [first, second] = mountSplit(duration);
+      const transport = WebAudioTransport.prototype;
+      vi.spyOn(transport, "scheduleMediaElementPlayback").mockResolvedValue({} as never);
+      vi.spyOn(transport, "decodeAudioElement").mockResolvedValue({} as AudioBuffer);
+      const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
+      const release = vi.spyOn(transport, "releaseRouted");
+      initSandboxRuntimeModular();
+      window.__player?.play();
+      await flush();
+      expect(
+        schedule.mock.calls.map(([el, , start, offset, , , , , duration]) => [
+          el,
+          start,
+          offset,
+          duration,
+        ]),
+      ).toEqual([
+        [second, 5, 5, 5],
+        [first, 0, 0, 5],
+      ]);
+      expect(release).toHaveBeenCalledWith(first);
+      expect(release).toHaveBeenCalledWith(second);
+    },
+  );
 
   it.each([
     ["data-start", "5.01"],
@@ -152,6 +155,40 @@ describe("the audio context opens at the first clip that needs it", () => {
     await flush();
     expect(schedule).not.toHaveBeenCalled();
   });
+
+  it.each([1, 1.5])(
+    "schedules the split on return to normal speed from a %s start",
+    async (startRate) => {
+      mountSplit(Number.NaN);
+      const transport = WebAudioTransport.prototype;
+      vi.spyOn(transport, "scheduleMediaElementPlayback").mockResolvedValue({} as never);
+      vi.spyOn(transport, "decodeAudioElement").mockResolvedValue({} as AudioBuffer);
+      const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
+      initSandboxRuntimeModular();
+      const changeSpeed = (playbackRate: number) =>
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window.parent,
+            data: {
+              source: "hf-parent",
+              type: "control",
+              action: "set-playback-rate",
+              playbackRate,
+            },
+          }),
+        );
+      changeSpeed(startRate);
+      window.__player?.play();
+      await flush();
+      expect(schedule).toHaveBeenCalledTimes(startRate === 1 ? 2 : 0);
+      schedule.mockClear();
+      for (const playbackRate of [1.5, 1]) {
+        changeSpeed(playbackRate);
+        await flush();
+        expect(schedule).toHaveBeenCalledTimes(playbackRate === 1 ? 2 : 0);
+      }
+    },
+  );
 
   it("keeps the routed audio playing if decoding the split fails", async () => {
     mountSplit();

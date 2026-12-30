@@ -758,12 +758,13 @@ export function initSandboxRuntimeModular(): void {
   const clock = new TransportClock();
   state.transportClock = clock;
   const webAudio = new WebAudioTransport();
-  const splitVideos = new WeakSet<HTMLMediaElement>();
+  const splitVideos = new WeakMap<HTMLMediaElement, HTMLVideoElement>();
   const webAudioMediaIn = (root: ParentNode) => {
     const media = Array.from(root.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement);
     const splits = state.playbackRate === 1 ? adjacentVideoSplits(media, webAudio) : null;
     return media.filter((el) => {
-      if (splits?.has(el)) splitVideos.add(el);
+      const source = splits?.get(el);
+      if (source) splitVideos.set(el, source);
       else splitVideos.delete(el);
       return splitVideos.has(el) || joinsWebAudio(el);
     });
@@ -7656,12 +7657,9 @@ export function initSandboxRuntimeModular(): void {
           : Promise.resolve(null);
       void capture.then((scheduled) => {
         const replacedByNewerPass = gen !== webAudio.currentGeneration();
-        if (
-          scheduled &&
-          state.playbackRate === 1 &&
-          decodesFirst(rawEl, webAudio, splitVideos.has(rawEl))
-        ) {
-          void webAudio.decodeAudioElement(rawEl).then(async (buffer) => {
+        const splitSource = splitVideos.get(rawEl);
+        if (scheduled && state.playbackRate === 1 && decodesFirst(rawEl, webAudio, splitSource)) {
+          void webAudio.decodeAudioElement(splitSource ?? rawEl).then(async (buffer) => {
             if (
               !buffer ||
               !clock.isPlaying() ||
@@ -7736,15 +7734,19 @@ export function initSandboxRuntimeModular(): void {
   // rescaled in place; but a bounded source's window was baked into start()'s
   // duration at its prior rate and can't be rescaled, so when one is active we
   // stopAll()+reschedule at the new rate to keep trimmed clips ending on time.
+  const resumingVideoSplits = () =>
+    state.playbackRate === 1 && webAudioMediaIn(document).some((el) => splitVideos.has(el));
   function applyWebAudioRate() {
     const changed = webAudio.setRate(state.playbackRate);
     if (
       changed &&
       !state.nativeMediaSyncDisabled &&
       !state.webAudioMediaDisabled &&
-      webAudioOpened === true &&
       clock.isPlaying() &&
-      (webAudio.hasBoundedActiveSources() || webAudio.hasHandedOverSources())
+      (webAudio.hasBoundedActiveSources() ||
+        webAudio.hasHandedOverSources() ||
+        resumingVideoSplits()) &&
+      openWebAudio()
     ) {
       webAudio.stopAll();
       scheduleWebAudioForActiveClips();
