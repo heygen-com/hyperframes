@@ -469,10 +469,10 @@ describe("ArtifactTransaction", () => {
         writeFileSync(fd, " updated");
       });
       await tx.commit();
-      expect(readFileSync(note, "utf8")).toBe("original updated");
     } finally {
       closeSync(fd);
     }
+    expect(readFileSync(note, "utf8")).toBe("original updated");
   });
 
   it.each(["collision", "failure", "late file"])(
