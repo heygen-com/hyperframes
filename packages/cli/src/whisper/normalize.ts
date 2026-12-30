@@ -62,7 +62,7 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
     return "words-json";
   }
   throw new Error(
-    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[].tokens), " +
+    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[]), " +
       "OpenAI API (words[]), or normalized ([{text, start, end}]).",
   );
 }
@@ -144,13 +144,27 @@ function isNonSpeechToken(text: string): boolean {
 function parseWhisperCpp(data: Record<string, unknown>): Word[] {
   const words: Word[] = [];
   const transcription = data.transcription as Array<{
+    text?: string;
+    offsets?: { from?: number; to?: number };
     tokens?: Array<{
       text?: string;
       offsets?: { from?: number; to?: number };
     }>;
   }>;
 
-  for (const seg of transcription ?? []) {
+  // whisper-cli --output-json gives each segment a time range but no word boundaries.
+  if (transcription.every((seg) => seg.tokens === undefined)) {
+    for (const seg of transcription) {
+      const text = seg.text?.trim() ?? "";
+      const { from, to } = seg.offsets ?? {};
+      if (isNonSpeechToken(text) || typeof from !== "number" || typeof to !== "number") continue;
+      if (from < 0 || to <= from || !Number.isFinite(to)) continue;
+      words.push({ text, start: round3(from / 1000), end: round3(to / 1000) });
+    }
+    return words;
+  }
+
+  for (const seg of transcription) {
     const tokens = (seg.tokens ?? []).filter((t) => !isNonSpeechToken((t.text ?? "").trim()));
     for (const [index, token] of tokens.entries()) {
       const rawText = token.text ?? "";
@@ -333,15 +347,15 @@ function fractionalSeconds(digits: string): number {
   return Number("0." + digits);
 }
 
-/** Parse SRT timestamp: 00:01:23,456 → seconds */
+/** Parse SRT timestamp: 00:01:23,456 or 00:01:23 → seconds */
 function parseSrtTimestamp(ts: string): number {
-  const m = ts.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  const m = ts.match(/(\d+):(\d+):(\d+)(?:[,.](\d+))?/);
   if (!m) return 0;
   return (
     parseInt(m[1]!, 10) * 3600 +
     parseInt(m[2]!, 10) * 60 +
     parseInt(m[3]!, 10) +
-    fractionalSeconds(m[4]!)
+    fractionalSeconds(m[4] ?? "0")
   );
 }
 
@@ -603,7 +617,7 @@ function readSubtitleText(filePath: string): string {
  * Load and normalize a transcript file to a standard word array.
  *
  * Supports:
- * - whisper.cpp JSON (--output-json-full with --dtw)
+ * - whisper.cpp JSON (--output-json segments or --output-json-full tokens)
  * - OpenAI Whisper API response (verbose_json with word timestamps)
  * - SRT subtitle files (phrase-level, not word-level)
  * - VTT subtitle files (phrase-level, not word-level)

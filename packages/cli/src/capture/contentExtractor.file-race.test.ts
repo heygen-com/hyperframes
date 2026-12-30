@@ -30,9 +30,9 @@ vi.mock("node:fs", async (importOriginal) => {
       actual.closeSync(fd);
       hooks.closed.push(fd);
     },
-    readFileSync: (path: fs.PathOrFileDescriptor) => {
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
       hooks.beforeRead();
-      return actual.readFileSync(path);
+      return actual.readFileSync(...args);
     },
   };
 });

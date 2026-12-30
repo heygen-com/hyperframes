@@ -261,3 +261,18 @@ test("oversized extras fail the export before anything is stored or sent", async
   assert.equal(await addVersion({ projectPath: dir, title: "Video", client, probe }), null);
   assert.equal(sends.length, 1);
 });
+
+test("a missing pending operation cannot start a new upload even without refusal text", async (t) => {
+  const { dir } = await project(t);
+  const sends = [];
+  const failure = await addVersion({
+    projectPath: dir,
+    title: "Video",
+    client: flakyClient(sends),
+    probe,
+    resumeOnly: { operationId: "original", refusal: "" },
+  });
+  assert.equal(sends.length, 0);
+  assert.ok(failure);
+  assert.equal(await pendingReviewExport(dir), null);
+});

@@ -3446,16 +3446,18 @@ describe("hf-proxy codec probe", () => {
   afterEach(() => {
     vi.resetModules();
     vi.doUnmock("../helpers/mediaMetadata.js");
-    vi.doUnmock("../helpers/proxyTranscoder.js");
   });
 
-  async function appWithProbe(projectDir: string, codecOf: (path: string) => string) {
-    const proxyPath = join(projectDir, "proxy.mp4");
-    writeFileSync(proxyPath, "proxy-bytes");
-    const probeMediaMetadata = vi.fn(async (path: string) => ({
-      kind: "video" as const,
-      color: { codecName: codecOf(path), pixelFormat: "yuv420p" },
-    }));
+  async function appWithProbe(projectDir: string, codecOf: (path: string) => string | null) {
+    const probeMediaMetadata = vi.fn(async (path: string) => {
+      const codecName = codecOf(path);
+      if (codecName === null) return { kind: "video", probeError: "ffprobe failed" };
+      return {
+        kind: "video",
+        color: { codecName, pixelFormat: "yuv420p" },
+        source: { width: 320, height: 180 },
+      };
+    });
     vi.resetModules();
     vi.doMock("../helpers/mediaMetadata.js", async () => ({
       ...(await vi.importActual<typeof import("../helpers/mediaMetadata.js")>(
@@ -3463,19 +3465,33 @@ describe("hf-proxy codec probe", () => {
       )),
       probeMediaMetadata,
     }));
-    vi.doMock("../helpers/proxyTranscoder.js", async () => ({
-      ...(await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
-        "../helpers/proxyTranscoder.js",
-      )),
-      resolveProxy: async () => proxyPath,
-    }));
+    const { getProxyCachePath } = await import("../helpers/proxyTranscoder.js");
+    const proxyPath = await getProxyCachePath(projectDir, join(projectDir, "clip.mp4"));
+    mkdirSync(parse(proxyPath).dir, { recursive: true });
+    writeFileSync(proxyPath, "proxy-bytes");
     const { registerPreviewRoutes: register } = await import("./preview.js");
     const app = new Hono();
     register(app, createAdapter(projectDir));
-    const proxy = (file: string) =>
-      app.request(`http://localhost/projects/demo/preview/${file}?hf-proxy=h264`);
+    const proxy = (file: string, box = "") =>
+      app.request(`http://localhost/projects/demo/preview/${file}?hf-proxy=h264${box}`);
     return { proxy, probeMediaMetadata };
   }
+
+  it("serves the copy after a transient probe failure and reuses the answer across sizes", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+    let attempts = 0;
+    const { proxy, probeMediaMetadata } = await appWithProbe(projectDir, () =>
+      ++attempts === 1 ? null : "hevc",
+    );
+
+    for (const box of ["724x362", "1448x2048"]) {
+      const res = await proxy("clip.mp4", `&hf-proxy-box=${box}`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("proxy-bytes");
+    }
+    expect(probeMediaMetadata).toHaveBeenCalledTimes(2);
+  });
 
   it("runs ffprobe once for repeated proxy requests of the same unchanged clip", async () => {
     const projectDir = createProjectDir();
@@ -3501,10 +3517,11 @@ describe("hf-proxy codec probe", () => {
     utimesSync(h264, sameTime, sameTime);
     const link = join(projectDir, "clip.mp4");
     if (!tryCreateSymlink(hevc, link, "file")) return;
-    const { proxy } = await appWithProbe(projectDir, (path) =>
+    const { proxy, probeMediaMetadata } = await appWithProbe(projectDir, (path) =>
       realpathSync(path) === realpathSync(hevc) ? "hevc" : "h264",
     );
-    expect((await proxy("clip.mp4")).status).toBe(200);
+    expect((await proxy("clip.mp4", "&hf-proxy-box=724x362")).status).toBe(200);
+    expect(probeMediaMetadata).toHaveBeenCalledTimes(1);
 
     rmSync(link);
     symlinkSync(h264, link, "file");

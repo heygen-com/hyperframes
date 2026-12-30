@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import puppeteer, { type Browser } from "puppeteer-core";
+import { parseLayoutIssue } from "../utils/checkBrowser.js";
+import { collapseStaticLayoutIssues } from "../utils/layoutAudit.js";
 import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 
 declare global {
@@ -897,6 +899,573 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       expect((await auditCodes(stage(text))).includes("content_overlap")).toBe(overlap);
     },
   );
+
+  it.each([
+    { layout: "flex", host: 'data-track-kind="captions"', shift: -40, overlap: true },
+    { layout: "grid", host: 'id="caption-stage"', shift: -40, overlap: true },
+    { layout: "flex", host: 'data-track-kind="captions"', shift: 0, overlap: false },
+    { layout: "grid", host: 'data-track-kind="graphics"', shift: -40, overlap: false },
+    {
+      layout: "flex",
+      host: 'data-track-kind="graphics"',
+      shift: -40,
+      first: 'data-track-kind="captions"',
+      overlap: false,
+    },
+    { layout: "flex", host: 'data-track-kind="captions"', shift: 0, angle: 15, overlap: false },
+  ])(
+    "checks stacked lines in $layout with $host and a $shift px shift (%#)",
+    async ({ layout, host, shift, overlap, angle = 0, first = "" }) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1080, height: 1920 });
+        await page.setContent(`<body style="margin:0">
+        <main data-composition-id="main" data-width="1080" data-height="1920"
+          style="position:relative;width:1080px;height:1920px;background:#10243c;color:white">
+          <div ${host} style="position:absolute;left:108px;right:108px;bottom:360px;transform:${angle ? `rotate(${angle}deg)` : "none"};
+            display:${layout};flex-direction:column;place-items:center;font:700 68px/1.07 Arial,sans-serif">
+            <span ${first} style="color:#ffda56;transform:scale(1.18)">Удивительные</span>
+            <span style="transform:translateY(${shift}px)">путешествия</span>
+          </div>
+        </main></body>`);
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.some((issue) => issue.code === "content_overlap")),
+        );
+        expect(hits).toEqual([overlap, overlap]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it.each([
+    ["a line", ["Light up the room"], "grid-area:1/1"],
+    ["each word", ["Light", "up", "the", "room"], "grid-area:1/1"],
+    ["a positioned line", ["Light up the room"], "position:absolute;inset:0"],
+  ] as const)("allows a karaoke wipe on %s in both passes", async (_, words, layer) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      const lines = words
+        .map(
+          (text) => `<div style="display:grid;position:relative">
+          <span style="grid-area:1/1">${text}</span>
+          <span class="highlight" style="${layer};color:yellow;clip-path:inset(0 50% 0 0)">${text}</span>
+        </div>`,
+        )
+        .join("");
+      await page.setContent(
+        stage(
+          `<div data-track-kind="captions" style="display:flex;gap:12px;font:700 48px/1 Arial">${lines}</div>`,
+        ),
+      );
+      await page.addScriptTag({ content: script });
+      const hits = await page.evaluate(() => {
+        const check = () =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        const wipe = check();
+        document.querySelectorAll<HTMLElement>(".highlight").forEach((el) => {
+          el.style.transform = "translateY(18px)";
+        });
+        return [wipe, check()];
+      });
+      expect(hits).toEqual([
+        [0, 0],
+        [words.length, words.length],
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it.each([
+    ["Light", "", false],
+    ["Light", " up", false],
+    ["counterrevolutionary", " I", true],
+    ["counterrevolutionary", "I", true],
+    ["counterrevolutionary", " next", true],
+  ] as const)(
+    "checks a karaoke pulse on %s%s against its neighbors",
+    async (word, rest, coversNext) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setContent(
+          stage(
+            `<div data-track-kind="captions" style="display:inline-grid;font:40px/1 monospace">
+          <span style="grid-area:1/1">${word}${rest}</span>
+          <span id="pulse" style="grid-area:1/1;justify-self:start;color:yellow">${word}</span>
+        </div>`,
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() => {
+          const copy = document.getElementById("pulse")!;
+          const line = copy.previousElementSibling as HTMLElement;
+          if (line.textContent?.endsWith(" next")) line.style.clipPath = "inset(0 14% 0 0)";
+          return [
+            "none",
+            "scale(1.15)",
+            "translateX(10%)",
+            "translateY(18px) scale(1.15)",
+            "scale(1.5)",
+          ].map((transform) => {
+            copy.style.transform = transform;
+            return [
+              window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time: 1 }),
+            ].map((issues) => issues.some((issue) => issue.code === "content_overlap"));
+          });
+        });
+        expect(hits).toEqual([
+          [false, false],
+          [coversNext, coversNext],
+          [true, true],
+          [true, true],
+          [true, true],
+        ]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it.each(["word wipe", "line wipe", "one visible word", "uppercase"])(
+    "recognizes karaoke highlights over the matching part of a line (%s)",
+    async (mode) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        const words = ["Light", "up", "the", "room"];
+        const pieces = words.map((text) => `<span>${text}</span>`).join(" ");
+        const wordLayer = `<div id="words" style="grid-area:1/1">${pieces}</div>`;
+        const lineLayer = `<span id="line" style="grid-area:1/1">${words.join(" ")}</span>`;
+        const layers = mode === "line wipe" ? wordLayer + lineLayer : lineLayer + wordLayer;
+        await page.setContent(
+          stage(
+            `<div data-track-kind="captions" style="display:inline-grid;font:700 48px/1 Arial">${layers}</div>`,
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate((mode) => {
+          const check = () =>
+            [
+              window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time: 1 }),
+            ].map((issues) => issues.some((issue) => issue.code === "content_overlap"));
+          const layer = document.querySelector<HTMLElement>(
+            mode === "line wipe" ? "#line" : "#words",
+          )!;
+          if (mode === "uppercase") layer.parentElement!.style.textTransform = "uppercase";
+          if (mode === "one visible word") {
+            layer.querySelectorAll<HTMLElement>("span:not(:first-child)").forEach((word) => {
+              word.style.visibility = "hidden";
+            });
+          } else layer.style.clipPath = "inset(0 25% 0 0)";
+          const aligned = check();
+          layer.style.transform = "translateY(18px)";
+          const shifted = check();
+          layer.style.transform = "none";
+          document.querySelector("#words span")!.textContent = "room";
+          return [aligned, shifted, check()];
+        }, mode);
+        expect(hits).toEqual([
+          [false, false],
+          [true, true],
+          [true, true],
+        ]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  const caption = "Light up the room";
+  const pieces = "<span>Light</span> <span>up</span> <span>the</span> <span>room</span>";
+  const phrases = "<span>Light up</span> <span>the room</span>";
+  const pulse = "display:inline-block;transform:scale(1.15)";
+  const shift = "transform:translateY(18px)";
+  it.each([
+    ["invisible suffix", "Light", '<span>Light</span><span style="opacity:0">X</span>', false],
+    [
+      "transparent suffix",
+      "Light",
+      '<span>Light</span><span style="color:transparent">X</span>',
+      false,
+    ],
+    [
+      "clipped suffix",
+      "Light",
+      '<span>Light</span><span style="display:inline-block;clip-path:inset(100%)">X</span>',
+      false,
+    ],
+    [
+      "visual space",
+      "Light up",
+      '<span style="margin-right:1ch">Light</span><span>up</span>',
+      false,
+      "",
+      "font-family:monospace",
+    ],
+    [
+      "swapped fragments",
+      "ABCD",
+      '<span style="position:relative;left:2ch">AB</span><span style="position:relative;right:2ch">CD</span>',
+      true,
+      "",
+      "font-family:monospace",
+    ],
+    [
+      "split pulse",
+      "Light",
+      '<span style="' + pulse + '"><span>Li</span><span>ght</span></span>',
+      false,
+    ],
+    [
+      "split across wrap",
+      "ABCD",
+      "<span>AB</span><span>CD</span>",
+      false,
+      "",
+      "font-family:monospace;width:2.1ch;word-break:break-all;line-height:1.5",
+    ],
+    [
+      "hidden pieces move",
+      '<span>Light</span><span style="opacity:0">X</span>',
+      '<span>Light</span><span style="opacity:0;position:relative;right:1ch">X</span>',
+      false,
+      "",
+      "font-family:monospace",
+    ],
+    ["transparent fill", "Light", "Wrong", false, "-webkit-text-fill-color:transparent"],
+    ["visible fill", "Light", "Wrong", true, "color:transparent;-webkit-text-fill-color:yellow"],
+    [
+      "wipe across pieces",
+      "ABCD",
+      "<span>AB</span><span>CD</span>",
+      false,
+      "clip-path:inset(0 55% 0 0)",
+      "font-family:monospace",
+    ],
+    ["Chinese characters", "大家好欢迎收看", "大家", false],
+    ["Japanese phrase", "こんにちは世界", "こんにちは", false],
+    ["Thai graphemes", "สวัสดีชาวโลก", "สวัสดี", false],
+    ["syllable", "Light", "Li", false],
+    ["punctuation", "room.", "room", false],
+    ["hyphenated", "well-known", "well", false],
+    ["later match", "haha", "ha", false, "transform:translateX(2ch)", "font-family:monospace"],
+    ["wrong offset", "hello", "he", true, "transform:translateX(1ch)", "font-family:monospace"],
+    ["long shift", caption, "Light", true, "transform:translateX(24px)"],
+    ["last word right", caption, "room", true, "justify-self:end;transform:translateX(24px)"],
+    ["last word down", caption, "room", true, "justify-self:end;transform:translateY(12px)"],
+    ["last word aligned", caption, "room", false, "justify-self:end"],
+    [
+      "very long shift",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      true,
+      "transform:translateX(100px)",
+    ],
+    [
+      "very long drop",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      true,
+      "transform:translateY(14px)",
+    ],
+    [
+      "small fraction",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      true,
+      "transform:translateX(5%)",
+    ],
+    [
+      "positioned opacity",
+      "First",
+      "Other",
+      true,
+      "position:absolute;left:0;top:0;opacity:.85",
+      "position:relative",
+    ],
+    [
+      "positioned color",
+      "First",
+      "Other",
+      true,
+      "position:absolute;left:0;top:0;color:rgba(255,255,255,.8)",
+      "position:relative",
+    ],
+    [
+      "positioned rotation",
+      "First",
+      "Other",
+      true,
+      "position:absolute;left:0;top:0;transform:rotate(-3deg)",
+      "position:relative",
+    ],
+    [
+      "positioned casing",
+      "Straße",
+      "Other",
+      true,
+      "position:absolute;left:0;top:0",
+      "position:relative;text-transform:uppercase",
+    ],
+    [
+      "positioned copy",
+      caption,
+      "Light",
+      false,
+      "position:absolute;left:0;top:0",
+      "position:relative",
+    ],
+    [
+      "positioned shift",
+      caption,
+      "Light",
+      true,
+      "position:absolute;left:24px;top:0",
+      "position:relative",
+    ],
+    ["Chinese spans", "<span>大</span><span>家</span><span>好</span>", "<span>大</span>", false],
+    ["Chinese shift", "大家好", "大", true, "transform:translateY(20px)"],
+    ["combining mark", "e\u0301clair", "e\u0301", false],
+    ["combining across spans", "e\u0301clair", "<span>e</span><span>\u0301</span>", false],
+    ["split Thai", "สวัสดีชาวโลก", "<span>สว</span><span>ัสดี</span>", false],
+    [
+      "CJK split highlight",
+      "大家好欢迎收看",
+      "<span>大</span><span>家</span><span style='opacity:0'>好</span>",
+      false,
+    ],
+    [
+      "prefix offset",
+      "well-known",
+      "known",
+      false,
+      "transform:translateX(5ch)",
+      "font-family:monospace",
+    ],
+    [
+      "shifted prefix offset",
+      "well-known",
+      "known",
+      true,
+      "transform:translateX(4ch)",
+      "font-family:monospace",
+    ],
+    [
+      "split second occurrence",
+      "ha<span>ha</span>",
+      "ha",
+      false,
+      "transform:translateX(2ch)",
+      "font-family:monospace",
+    ],
+    [
+      "positioned wrong word",
+      caption,
+      "room",
+      true,
+      "position:absolute;left:0;top:0",
+      "position:relative",
+    ],
+    ["thin ink", "ill", "ill", false, "transform:translateX(2px)"],
+    ["small shifted pulse", "Light", "Light", true, "transform:translateX(9px) scale(1.01)"],
+    [
+      "positioned identical shifted",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      true,
+      "position:absolute;left:2ch;top:0",
+      "position:relative;font-family:monospace",
+    ],
+    [
+      "positioned identical aligned",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      false,
+      "position:absolute;left:0;top:0",
+      "position:relative;font-family:monospace",
+    ],
+    [
+      "positioned identical faded",
+      "counterrevolutionary",
+      "counterrevolutionary",
+      false,
+      "position:absolute;left:2ch;top:0;opacity:.85",
+      "position:relative;font-family:monospace",
+    ],
+    ["whole line", caption, caption, false],
+    [
+      "two lines",
+      "Light up the<br>room tonight",
+      "<span>Light up the</span><br><span>room tonight</span>",
+      false,
+    ],
+    ["phrase", caption, phrases, false],
+    ["one word", caption, "Light", false],
+    ["emphasis", "Light <em>up</em> the room", pieces, false],
+    ["inline spans", "Light <span>up</span> the room", phrases, false],
+    // A bolder face can move the following words. Match the weight while varying only the nesting.
+    [
+      "nested markup",
+      "Light <b>up</b> the room",
+      "<span>Light <span><b>up</b></span></span> the room",
+      false,
+    ],
+    [
+      "shifted nested word",
+      "Light <b>up</b> the room",
+      '<span>Light <span style="position:relative;top:24px"><b>up</b></span></span> the room',
+      true,
+    ],
+    ["split word", caption, "<span>Li</span><span>ght</span> up the room", false],
+    ["repeated phrase", "I am I am", "<span>I am</span> <span>I am</span>", false],
+    ["wrapped phrase", caption, phrases, false, "", "width:300px"],
+    [
+      "wrapper pulse",
+      "Light",
+      '<span style="' + pulse + '"><span><span>Light</span></span></span>',
+      false,
+    ],
+    [
+      "bottom pulse",
+      "Light",
+      '<span style="' + pulse + ';transform-origin:50% 100%">Light</span>',
+      false,
+    ],
+    [
+      "RTL phrase",
+      "שלום לכל העולם",
+      "<span>שלום לכל</span> <span>העולם</span>",
+      false,
+      "",
+      "direction:rtl",
+    ],
+    [
+      "RTL pulse",
+      "مرحبا",
+      '<span style="' + pulse + '"><span>مرحبا</span></span>',
+      false,
+      "",
+      "direction:rtl",
+    ],
+    ["partial wipe", pieces, caption, false, "clip-path:inset(0 40% 0 0)"],
+    ["unpainted mismatch", caption, "Light up the wall", false, "clip-path:inset(0 55% 0 0)"],
+    ["shifted phrase", caption, phrases, true, shift],
+    [
+      "shifted wrapper pulse",
+      "Light",
+      '<span style="' + pulse + '"><span>Light</span></span>',
+      true,
+      shift,
+    ],
+    ["wrong word", caption, "room", true],
+    ["wrong RTL word", "שלום לכל העולם", "העולם", true, "", "direction:rtl"],
+    [
+      "covers neighbor",
+      "counterrevolutionary I",
+      '<span style="' + pulse + '">counterrevolutionary</span>',
+      true,
+      "",
+      "font-family:monospace",
+    ],
+    ["large pulse", "Light", "Light", true, "transform:scale(1.5)"],
+    ["uncertain rotation", caption, "Wrong", false, "transform:rotate(14deg)"],
+  ] as const)(
+    "caption paint: %s",
+    async (_, base, copy, overlap, effect = "", style: string = "") => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setContent(
+          stage(
+            '<div data-track-kind="captions" style="display:inline-grid;font:700 64px/1.2 Arial;' +
+              style +
+              '">' +
+              '<div style="grid-area:1/1">' +
+              base +
+              "</div>" +
+              '<div style="grid-area:1/1;color:yellow;' +
+              effect +
+              '">' +
+              copy +
+              "</div></div>",
+          ),
+        );
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.some((issue) => issue.code === "content_overlap")),
+        );
+        expect(hits).toEqual([overlap, overlap]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+  it.each([
+    { mode: "crossfade", samples: 9, expected: [] },
+    { mode: "color fade", samples: 17, expected: [] },
+    { mode: "flicker", samples: 9, expected: [{ severity: "warning", occurrences: 4, heldMs: 0 }] },
+    { mode: "held", samples: 9, expected: [{ severity: "error", heldMs: 1000 }] },
+    { mode: "expo.out", samples: 10, expected: [{ severity: "error", heldMs: 625 }] },
+    { mode: "pulse", samples: 10, expected: [{ severity: "error", heldMs: 1125 }] },
+  ])("grades a caption $mode across both passes", async ({ mode, samples, expected }) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      await page.setContent(
+        stage(`<div data-track-kind="captions" style="display:flex;flex-direction:column;font:700 48px/1 Arial">
+        <div><span>First line</span></div>
+        <div style="transform:translateY(-48px)"><span>Next line</span></div>
+      </div>`),
+      );
+      await page.addScriptTag({ content: script });
+      const times = Array.from({ length: samples }, (_, i) => i / 8);
+      const passes = await page.evaluate(
+        (mode, times) => {
+          const [outgoing, incoming] =
+            document.querySelectorAll<HTMLElement>("[data-track-kind] > div");
+          return times.map((time, i) => {
+            if (mode === "color fade") {
+              outgoing!.style.color = `rgba(255,255,255,${1 - time / 2})`;
+              incoming!.style.color = `rgba(255,255,255,${time / 2})`;
+            }
+            outgoing!.style.opacity = String(mode === "crossfade" ? 1 - time : 1);
+            incoming!.style.opacity = String(
+              mode === "crossfade" ? time : mode === "flicker" ? i % 2 : 1,
+            );
+            if (mode === "expo.out")
+              incoming!.style.opacity = String(1 - 2 ** ((-10 * time) / 1.2));
+            if (mode === "pulse") incoming!.style.opacity = String(1 - 0.03 * (i % 2));
+            return [
+              window.__hyperframesLayoutAudit({ time, tolerance: 2 }),
+              window.__hyperframesOverlapAudit({ time }),
+            ];
+          });
+        },
+        mode,
+        times,
+      );
+      for (const pass of [0, 1]) {
+        const hits = passes
+          .flatMap((sample) => sample[pass]!)
+          .flatMap(parseLayoutIssue)
+          .filter((issue) => issue.code === "content_overlap");
+        const graded = collapseStaticLayoutIssues(hits, times.length, times);
+        expect(graded).toMatchObject(expected);
+      }
+    } finally {
+      await page.close();
+    }
+  });
 
   const scene = (text: string, style = "", id = "in") =>
     `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;

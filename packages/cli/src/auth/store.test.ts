@@ -1,10 +1,14 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAuthError } from "./errors.js";
+import { withStoreLock } from "./storeLock.js";
 import {
   clearOAuth,
+  removeLogin,
   deleteStore,
   hasPreservedUnknownData,
   readStore,
@@ -14,6 +18,15 @@ import {
 
 async function makeTmpDir(): Promise<string> {
   return fs.mkdtemp(join(tmpdir(), "hf-auth-store-"));
+}
+
+async function ageLock(path: string): Promise<string> {
+  const lock = path + ".lock";
+  const [owner] = await fs.readdir(lock);
+  const dir = join(lock, owner!);
+  const expired = new Date(Date.now() - 31_000);
+  await fs.utimes(dir, expired, expired);
+  return dir;
 }
 
 // POSIX file modes don't apply on Windows — `fs.chmod` only toggles the
@@ -38,6 +51,162 @@ describe("auth/store", () => {
   it("returns absent when the file does not exist", async () => {
     const result = await readStore(path);
     expect(result).toEqual({ credentials: {}, source: "absent" });
+  });
+
+  it("keeps a profile saved by another process while clearing OAuth", async () => {
+    await writeStore({ api_key: "keep", oauth: { access_token: "old" } }, path);
+    const rename = fs.rename;
+    let finished: Promise<unknown[]> | undefined;
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (to !== path) return rename(from, to);
+      // Pause the first writer until the second either contends for the lock or finishes.
+      const worker = spawn(
+        "bun",
+        [
+          "-e",
+          `
+        const { promises: fs } = await import("node:fs");
+        const { saveUserInfo } = await import(process.env.USER_MODULE);
+        const rename = fs.rename;
+        fs.rename = async (...args) => {
+          try { return await rename(...args); }
+          catch (error) {
+            if (args[1] === process.env.STORE_PATH + ".lock") console.log("waiting");
+            throw error;
+          }
+        };
+        await saveUserInfo({ username: "new" }, process.env.STORE_PATH);
+      `,
+        ],
+        {
+          env: {
+            ...process.env,
+            STORE_PATH: path,
+            USER_MODULE: new URL("./user.ts", import.meta.url).href,
+          },
+        },
+      );
+      finished = once(worker, "close");
+      await Promise.race([finished, once(worker.stdout, "data")]);
+      await rename(from, to);
+    });
+    try {
+      await clearOAuth(path);
+    } finally {
+      spy.mockRestore();
+      expect((await finished)?.[0]).toBe(0);
+    }
+    expect((await readStore(path)).credentials).toEqual({
+      api_key: "keep",
+      user: { username: "new" },
+    });
+  }, 15000);
+
+  it("recovers after the previous process exits while saving", async () => {
+    const worker = spawn(
+      "bun",
+      [
+        "-e",
+        `
+      const { withStoreLock } = await import(process.env.LOCK_MODULE);
+      await withStoreLock(process.env.STORE_PATH, () => process.exit(0));
+    `,
+      ],
+      {
+        env: {
+          ...process.env,
+          STORE_PATH: path,
+          LOCK_MODULE: new URL("./storeLock.ts", import.meta.url).href,
+        },
+      },
+    );
+    expect((await once(worker, "close"))[0]).toBe(0);
+    await ageLock(path);
+    await writeStore({ api_key: "next" }, path);
+    expect(await fs.readdir(dir)).toEqual(["credentials"]);
+  }, 15000);
+
+  it("renews the active writer until the command finishes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const touched = vi.spyOn(fs, "utimes");
+    try {
+      await withStoreLock(path, async () => {
+        const owner = await ageLock(path);
+        touched.mockClear();
+        await vi.advanceTimersByTimeAsync(5000);
+        await touched.mock.results.at(-1)?.value;
+        expect((await fs.stat(owner)).mtimeMs).toBeGreaterThan(Date.now() - 30_000);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      touched.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["save", "delete"])(
+    "a paused %s cannot change a newer login after takeover",
+    async (operation) => {
+      await writeStore({ api_key: "original" }, path);
+      const rename = fs.rename;
+      const paused = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (from === path || to === path) {
+          paused.mockRestore();
+          await ageLock(path);
+          await writeStore({ api_key: "newer" }, path);
+        }
+        await rename(from, to);
+      });
+      try {
+        const action =
+          operation === "save" ? writeStore({ api_key: "late" }, path) : deleteStore(path);
+        await expect(action).rejects.toMatchObject({ code: "STORE_BUSY" });
+        expect((await readStore(path)).credentials.api_key).toBe("newer");
+        expect(await fs.readdir(dir)).toEqual(["credentials"]);
+      } finally {
+        paused.mockRestore();
+      }
+    },
+  );
+
+  it("reports failed logout cleanup and retries it after interrupted recovery", async () => {
+    await writeStore({ api_key: "remove-me" }, path);
+    const rm = fs.rm;
+    const denied = vi.spyOn(fs, "rm").mockImplementation(async (file, opts) => {
+      if (
+        String(file).includes(".lock") &&
+        String(file).endsWith("record") &&
+        (await fs.stat(file).catch(() => false))
+      )
+        throw Object.assign(new Error("blocked"), { code: "EACCES" });
+      await rm(file, opts);
+    });
+    try {
+      await expect(deleteStore(path)).rejects.toThrow("blocked");
+      await ageLock(path);
+      await expect(writeStore({ api_key: "next" }, path)).rejects.toThrow("blocked");
+    } finally {
+      denied.mockRestore();
+    }
+    await writeStore({ api_key: "next" }, path);
+    expect(await fs.readdir(dir)).toEqual(["credentials"]);
+  });
+
+  it("can still remove an unreadable file on full logout only", async () => {
+    await writeStore({ api_key: "keep" }, path);
+    const read = fs.readFile;
+    const blocked = vi.spyOn(fs, "readFile").mockImplementation(async (name, options) => {
+      if (name === path) throw new Error("unreadable");
+      return read(name, options);
+    });
+    try {
+      await expect(clearOAuth(path)).rejects.toThrow("unreadable");
+      expect(await fs.stat(path)).toBeDefined();
+      await removeLogin(false, path);
+      await expect(fs.stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      blocked.mockRestore();
+    }
   });
 
   it("round-trips api_key only", async () => {

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -44,7 +44,8 @@ vi.mock("node:child_process", async (load) => {
   };
 });
 
-const { createOwnedRenderDir, listAbandonedRenderDirs } = await import("./renderDirOwner.js");
+const { createOwnedRenderDir, listAbandonedRenderDirs, reclaimAbandonedRenderDirs } =
+  await import("./renderDirOwner.js");
 
 const platform = process.platform;
 const MINUTE = 60_000;
@@ -59,6 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   rmSync(parent, { recursive: true, force: true });
 });
@@ -70,6 +72,26 @@ function deadRenderDir(stamp: Record<string, unknown> = {}): string {
   writeFileSync(join(dir, "owner.json"), JSON.stringify({ ...owner, pid: dead, ...stamp }));
   return dir;
 }
+
+it("reclaims a Windows render after reboot only for a dead owner on this machine", () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("SystemRoot", "C:\\Windows");
+  at(1000);
+  const interrupted = deadRenderDir();
+  const keep = [
+    createOwnedRenderDir(join(parent, "hf-render-")),
+    deadRenderDir({ host: "other-host" }),
+    deadRenderDir({ machine: "different-machine" }),
+    deadRenderDir({ machine: undefined }),
+    deadRenderDir({ boot: "unknown" }),
+    deadRenderDir({ boot: "s:999999" }),
+  ];
+  at(2000);
+  expect(listAbandonedRenderDirs(parent)).toEqual([interrupted]);
+  reclaimAbandonedRenderDirs(parent);
+  expect(existsSync(interrupted)).toBe(false);
+  expect(keep.every((dir) => existsSync(dir))).toBe(true);
+});
 
 // fails without the fix: the minute estimate stamped 1000 and read 1001 back, so the dead render's dir stayed.
 it("reclaims a dead render's dir when the boot estimate rounds the other way at the next look", () => {
@@ -119,6 +141,5 @@ it.each([
   vi.resetModules();
   const fresh = await import("./renderDirOwner.js");
   fresh.createOwnedRenderDir(join(parent, `hf-render-${os}-`));
-  vi.unstubAllEnvs();
   expect(tools.ran).toEqual(expected);
 });

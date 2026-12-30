@@ -2,6 +2,7 @@
  * Elements of a preview frame Studio cannot script, by the handles its runtime gives them. A handle
  * names an element for one load of the frame; after the frame loads again, describe it afresh.
  */
+import { trackAttributeDraw, type DrawOrder } from "./previewAttributeHistory";
 import { inCapturedStudioEdit } from "../../utils/studioPendingEdits";
 import {
   EDITING_ELEMENT_HANDLE,
@@ -490,6 +491,7 @@ export async function previewTextEdit(
 
 export interface PreviewElementEdit {
   drawn: Promise<boolean>;
+  settleAttributes?(saved: boolean): void;
   restore(names?: readonly string[]): void;
 }
 
@@ -499,7 +501,13 @@ const latestWriters = new WeakMap<HTMLIFrameElement, Map<string, symbol>>();
 export function editPreviewElement(
   iframe: HTMLIFrameElement,
   handle: string,
-  edit: { styles?: EditEntry[]; attributes?: EditEntry[]; html?: string; expect?: string },
+  edit: {
+    styles?: EditEntry[];
+    attributes?: EditEntry[];
+    html?: string;
+    expect?: string;
+    draw?: DrawOrder;
+  },
 ): PreviewElementEdit {
   const send = (styles: StyleEntry[], attributes: EditEntry[], html?: string, expect?: string) =>
     previewRequest(iframe, "edit-element", {
@@ -514,11 +522,45 @@ export function editPreviewElement(
   const self = Symbol("edit");
   const key = (part: string, name: string) => `${handle} ${part} ${name}`;
   for (const [name] of edit.styles ?? []) writers.set(key("style", name), self);
-  for (const [name] of edit.attributes ?? []) writers.set(key("attr", name), self);
+  const draws = new Map<string, ReturnType<typeof trackAttributeDraw>>();
+  const attributes = (edit.attributes ?? []).filter(([name, value]) => {
+    const id = key("attr", name);
+    if (edit.draw) {
+      const history = trackAttributeDraw(iframe, id, undefined, value, edit.draw);
+      draws.set(name, history);
+      if (!history.latest) return false;
+    }
+    writers.set(id, self);
+    return true;
+  });
   if (edit.html !== undefined) writers.set(key("html", ""), self);
-  const reply = send(edit.styles ?? [], edit.attributes ?? [], edit.html, edit.expect);
+  const reply = send(edit.styles ?? [], attributes, edit.html, edit.expect);
+  const settle = (saved: boolean) => {
+    const back: EditEntry[] = [];
+    for (const [name, history] of draws) {
+      const previous = history.settle(saved);
+      if (previous !== undefined && writers.get(key("attr", name)) === self) {
+        back.push([name, previous]);
+      }
+    }
+    if (back.length) void send([], back);
+  };
+  let ready = false;
+  const drawn = reply.then((before) => {
+    if (draws.size) {
+      for (const [name, original] of heldBefore(before)?.attributes ?? []) {
+        draws.get(name)?.capture(original);
+      }
+    }
+    ready = true;
+    return before?.applied === true;
+  });
   return {
-    drawn: reply.then((before) => before?.applied === true),
+    drawn,
+    settleAttributes(saved) {
+      if (ready) settle(saved);
+      else void drawn.then(() => settle(saved));
+    },
     restore(names) {
       // Checked when the old values go back: a later edit of a name owns it by then.
       const owns = (part: string, name: string) =>

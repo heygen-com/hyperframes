@@ -7,6 +7,7 @@ import {
   outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
+import { recordInlineTemplate } from "./pickerSourceIndex";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
@@ -734,7 +735,8 @@ async function mountInlineTemplateCompositions(
     const hostIdentity = hostIdentityByElement.get(host);
     const compId = hostIdentity?.authoredCompositionId;
     if (!compId) continue;
-    const sourceNode = mountTemplateContent(document, compId)!;
+    const template = inlineMountTemplate(document, compId)!;
+    const sourceNode = templateContent(template)!;
 
     resetCompositionHost(host);
     const composition = await mountCompositionContent({
@@ -751,6 +753,7 @@ async function mountInlineTemplateCompositions(
       parseDimensionPx: params.parseDimensionPx,
       onDiagnostic: params.onDiagnostic,
     });
+    recordInlineTemplate(host, template);
     mounted.push(composition);
   }
   return mounted;

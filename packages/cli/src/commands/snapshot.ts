@@ -245,7 +245,7 @@ export function snapshotsOnDisk(projectDir: string, paths: string[]) {
 }
 
 export const SNAPSHOT_IMAGE_NAME =
-  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png|(?:contact-sheet|review-beats|review-phone)(?:-\d+)?\.jpg|review-seam-\d+\.jpg)$/;
+  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png)$/;
 
 /** Removes the stills an earlier run left in the folder, so two runs never mix; returns what it removed. */
 export function clearEarlierStills(snapshotDir: string): string[] {
@@ -1000,7 +1000,7 @@ export async function createVideoFrameSource(opts: {
     if (known) return known;
     const checked = projectVideoFile(serveDir, src).then((project) => {
       if (project?.refused) {
-        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, a streaming playlist, or a playlist naming files outside its folder`;
         warnings.push(message);
         console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
       }
@@ -2025,9 +2025,7 @@ function parseElementsFile(value: unknown, zoom: unknown): string | undefined {
   if (file === "") throw new CliUsageError("--elements requires a file path");
   if (zoom !== undefined)
     throw new CliUsageError("--elements lists the elements of the full frame; drop --zoom");
-  const target = resolve(file);
-  prepareElementsFile(target);
-  return target;
+  return resolve(file);
 }
 
 function printReview(
@@ -2228,6 +2226,7 @@ export default defineCommand({
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
     const elementsFile = parseElementsFile(args.elements, args.zoom);
+    if (elementsFile) prepareElementsFile(elementsFile, resolve(args.dir ?? "."));
     const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
     const lintResult = await lintProject(
       project.dir,

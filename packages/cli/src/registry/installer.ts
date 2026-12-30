@@ -45,6 +45,7 @@ export interface InstallOptions {
    * `paths` from hyperframes.json.
    */
   installDirs?: string[];
+  transformHtml?: (html: string) => string;
 }
 
 export interface InstallResult {
@@ -96,24 +97,6 @@ function readInstallRecord(destDir: string): InstallRecord {
 function writeInstallRecord(destDir: string, record: InstallRecord): void {
   const sorted = Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
   publishRegistryFile(destDir, INSTALL_RECORD, `${JSON.stringify(sorted, null, 2)}\n`);
-}
-
-/** Re-record files an install wrote and its caller then rewrote, so they still read as unedited. */
-export function recordRewrittenInstall(destDir: string, written: string[]): void {
-  if (written.length === 0) return;
-  const root = registryRoot(destDir);
-  const record = readInstallRecord(root);
-  const rewritten = new Set(written);
-  for (const target of Object.keys(record)) {
-    let path: string;
-    try {
-      path = registryTargetPath(root, target);
-    } catch {
-      continue; // a key that no longer resolves, or that the installer would refuse
-    }
-    if (rewritten.has(path)) record[target] = digest(readFileSync(path));
-  }
-  writeInstallRecord(root, record);
 }
 
 /**
@@ -387,6 +370,8 @@ async function prepareOneFile(
   }
   const baked = bakeVariables(item, file, bytes, options.variableValues);
   bytes = baked.bytes;
+  if (options.transformHtml && destPath.endsWith(".html"))
+    bytes = Buffer.from(options.transformHtml(bytes.toString("utf8")));
   const vars = baked.vars;
   // Hash what will land, marker and baked defaults included, or the next
   // install reads its own output as the project's edit.
@@ -453,29 +438,31 @@ export async function prepareItem(
 /** Write a prepared item and record what landed. */
 export function publishItem(
   { root, outcomes: prepared, force }: PreparedItem,
-  guardWrite: (destPath: string, write: () => void) => void = (_, write) => write(),
+  guardWrite?: (destPath: string, write: () => boolean) => void,
 ): InstallResult {
   // Read now, not at prepare time: another item published in between has recorded its own files.
   const record = readInstallRecord(root);
-  // Asked again at write time: a save made while the rest of the plan downloaded is still an edit.
-  const outcomes = prepared.map((o) =>
-    o.bytes && keptByProject(record, o.destPath, o.target, force)
-      ? { ...o, preserved: true, hash: null, vars: null, bytes: null }
-      : o,
-  );
-  for (const { bytes, destPath, target } of outcomes) {
-    if (bytes) guardWrite(destPath, () => publishRegistryFile(root, target, bytes));
+  const published: InstallRecord = {};
+  let outcomes: FileOutcome[];
+  try {
+    outcomes = prepared.map((o) => {
+      if (!o.bytes) return o;
+      const written = publishRegistryFile(root, o.target, o.bytes, {
+        canReplace: (path) => !keptByProject(record, path, o.target, force),
+        guard: guardWrite,
+        onPublished() {
+          if (o.hash) published[o.target] = o.hash;
+        },
+      });
+      return written ? o : { ...o, preserved: true, hash: null, vars: null, bytes: null };
+    });
+  } finally {
+    if (Object.keys(published).length)
+      writeInstallRecord(root, { ...readInstallRecord(root), ...published });
   }
 
   const written = outcomes.filter((o) => !o.preserved).map((o) => o.destPath);
   const preserved = outcomes.filter((o) => o.preserved).map((o) => o.destPath);
-
-  if (written.length > 0) {
-    for (const outcome of outcomes) {
-      if (outcome.hash) record[outcome.target] = outcome.hash;
-    }
-    writeInstallRecord(root, record);
-  }
 
   const vars = outcomes.map((o) => o.vars).filter((v): v is ApplyResult => v !== null);
   return {
