@@ -7,6 +7,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { isBuiltin } from "node:module";
 import ts from "typescript";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -20,7 +21,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { basename, extname, join, posix } from "node:path";
+import { basename, extname, join, posix, resolve } from "node:path";
 import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -937,17 +938,40 @@ function pinStandInLambdaAssets() {
   return restore;
 }
 
+// npm preserves source executable bits and dev dependency ranges that pnpm rewrites.
+function keepPublicCli({ workspace, filename, packedFiles }, keepDir) {
+  const source = join(ROOT, workspace);
+  const manifest = readWorkspacePackage(workspace);
+  manifest.name = "hyperframes";
+  withExtractedTarball(filename, (dir) => {
+    for (const file of packedFiles) {
+      const mode = statSync(join(source, file)).mode & 0o777;
+      chmodSync(join(dir, file), mode);
+    }
+    writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+    execFileSync("npm", ["pack", "--offline", "--silent", "--pack-destination", keepDir], {
+      cwd: dir,
+      maxBuffer: EXEC_MAX_BUFFER,
+    });
+    const kept = listPackedFiles(join(keepDir, `${manifest.name}-${manifest.version}.tgz`));
+    if (kept.size !== packedFiles.size || [...packedFiles].some((file) => !kept.has(file))) {
+      throw new Error("The public CLI comparison has different files from the checked CLI");
+    }
+  });
+}
+
 // pnpm inherits the root license only when packing from the workspace root.
-export function keepPackedTarballs(packedWorkspaces, keepDir) {
+export function keepPackedTarballs(packedWorkspaces, outputDir) {
+  const keepDir = resolve(outputDir);
   mkdirSync(keepDir, { recursive: true });
   const targets = [];
   const filters = [];
-  for (const { filename, packedFiles, packedPackage } of packedWorkspaces) {
+  for (const item of packedWorkspaces) {
+    const { filename, packedFiles, packedPackage } = item;
     const retained = join(keepDir, basename(filename));
-    if (
-      packedPackage.name === "@hyperframes/cli" ||
-      [...packedFiles].some((file) => /licen[cs]e/i.test(file))
-    ) {
+    if (packedPackage.name === "@hyperframes/cli") {
+      keepPublicCli(item, keepDir);
+    } else if ([...packedFiles].some((file) => /licen[cs]e/i.test(file))) {
       copyFileSync(filename, retained);
     } else {
       filters.push("--filter", packedPackage.name);
