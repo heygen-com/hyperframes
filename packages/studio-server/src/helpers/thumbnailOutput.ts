@@ -21,6 +21,11 @@ export function thumbnailDeviceScaleFactor({
   return Math.min(1, outputWidth / width, outputHeight / height);
 }
 
+export function thumbnailFailureWithoutValues(error: unknown, previewUrl: string): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.replaceAll(previewUrl, previewUrl.split("?")[0]!);
+}
+
 const PLATFORM_NAMES: Record<string, string> = {
   win32: "Windows",
   linux: "Linux",

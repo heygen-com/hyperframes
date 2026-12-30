@@ -492,7 +492,7 @@ function parsePreviewVariablesParam(
 }
 
 /** ETag salt so cached previews revalidate when the variable values change. */
-function variablesEtagSalt(raw: string | undefined): string {
+export function variablesEtagSalt(raw: string | undefined): string {
   if (!raw) return "";
   return `:vars:${createHash("sha1").update(raw).digest("hex").slice(0, 12)}`;
 }
@@ -502,7 +502,7 @@ function variablesEtagSalt(raw: string | undefined): string {
  * route should 400; otherwise `values` is the override object (or null when
  * the param is absent) and `raw` feeds the ETag salt.
  */
-function previewVariablesFromRequest(rawVariables: string | undefined):
+export function previewVariablesFromRequest(rawVariables: string | undefined):
   | { error: string }
   | {
       error?: undefined;

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { thumbnailDeviceScaleFactor, thumbnailLoadLimitMs } from "./thumbnailOutput";
+import {
+  thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
+  thumbnailLoadLimitMs,
+} from "./thumbnailOutput";
 
 describe("thumbnailDeviceScaleFactor", () => {
   it("preserves source-density captures and bounds landscape and portrait previews", () => {
@@ -43,5 +47,17 @@ describe("thumbnailLoadLimitMs", () => {
     ["darwin", 120_000],
   ])("gives a capture on %s the player's limit there, %i ms", (platform, limit) => {
     expect(thumbnailLoadLimitMs(platform)).toBe(limit);
+  });
+});
+
+describe("thumbnailFailureWithoutValues", () => {
+  it("names the page that failed without the values in its address", () => {
+    const page = "http://127.0.0.1:3002/api/projects/demo/preview";
+    const address = `${page}?hf-capture=1&variables=%7B%22NAME%22%3A%22typed%22%7D`;
+    const text = thumbnailFailureWithoutValues(
+      new Error(`net::ERR_ABORTED at ${address}`),
+      address,
+    );
+    expect(text).toBe(`net::ERR_ABORTED at ${page}`);
   });
 });
