@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { writeLibrary } from "./__fixtures__/nextLibrary.js";
+import { writeEffect, writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
 
 const edited = "<html>Edited between rounds</html>";
@@ -77,6 +77,59 @@ it("keeps the edited page and prior plan when --library names a missing folder",
   });
 });
 
+it("keeps both files when the library contains only styles", async () => {
+  later(elsewhere);
+  rmSync(join(elsewhere, "example"), { recursive: true });
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({
+    type: "error",
+    code: "refused",
+    message: expect.stringContaining("effect"),
+  });
+});
+
+it.each(["effect.json", "SKILL.md", "template/index.html"])(
+  "keeps both files when the only effect is missing %s",
+  async (name) => {
+    later(elsewhere);
+    rmSync(join(elsewhere, "example", name));
+    const ended = await round(elsewhere);
+    expectUnchanged();
+    expect(ended).toMatchObject({ type: "error", code: "refused" });
+  },
+);
+
+it("skips a broken effect when the library still has a usable one", async () => {
+  later(elsewhere);
+  writeFileSync(join(elsewhere, "example", "effect.json"), "[");
+  writeEffect(elsewhere, "working");
+  await round(elsewhere);
+  expectReset();
+});
+
+it("keeps both files when only the parent library has effects", async () => {
+  later(elsewhere, "simple");
+  writeFileSync(join(simplePreset(), "STYLE.md"), "Use the simple look.");
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "error", code: "refused" });
+});
+
+it("keeps both files when the preset only has caption treatments", async () => {
+  later(elsewhere, "simple");
+  const preset = simplePreset();
+  writeFileSync(join(preset, "STYLE.md"), "Use the simple look.");
+  writeFileSync(
+    join(preset, "preset.json"),
+    JSON.stringify({ id: "simple", effects: [{ id: "words", kind: "caption" }] }),
+  );
+  writeEffect(preset, "words");
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "error", code: "refused" });
+});
+
 it("keeps the edited page and prior plan when the style list is missing", async () => {
   later(elsewhere);
   rmSync(join(elsewhere, "styles", "styles.json"));
@@ -133,7 +186,9 @@ it("accepts an empty style list when the saved note supplies a brand kit", async
 it("accepts an empty style list when the saved preset supplies the style", async () => {
   later(elsewhere, "simple");
   writeFileSync(join(elsewhere, "styles", "styles.json"), "[]");
-  writeFileSync(join(simplePreset(), "STYLE.md"), "Use the simple look.");
+  const preset = simplePreset();
+  writeFileSync(join(preset, "STYLE.md"), "Use the simple look.");
+  writeEffect(preset, "example");
   await round(elsewhere);
   expectReset();
 });

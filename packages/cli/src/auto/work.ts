@@ -23,7 +23,13 @@ import {
 import { Refused } from "./refused.js";
 import { fileBelow } from "./fileBelow.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
-import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
+import {
+  type Effect,
+  type LibraryVersion,
+  libraryEffects,
+  libraryVersion,
+  pool,
+} from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
@@ -239,13 +245,23 @@ export class Work {
     return (this.presetTextKept ??= readFileSync(join(preset.folder, "STYLE.md"), "utf8"));
   }
 
+  private graphic(effect: Effect): boolean {
+    return !this.preset || !isCaption(this.preset, effect.id);
+  }
+
+  checkEffects(): void {
+    const folder = this.preset?.folder ?? this.state.library;
+    for (const effect of libraryEffects(folder)) if (this.graphic(effect)) return;
+    throw new Refused(`No readable effects in ${folder}.`);
+  }
+
   /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */
   effects(): Promise<Map<string, Effect>> {
     this.effectsKept ??= (async () => {
       const clip = await this.clip();
       const preset = this.preset;
       const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
-      return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+      return new Map(all.filter((e) => this.graphic(e)).map((e) => [e.id, e]));
     })();
     this.effectsKept.catch(() => (this.effectsKept = null));
     return this.effectsKept;

@@ -139,24 +139,8 @@ const slotsOf = (template: string): string[] => [
   ...new Set([...tags(SLOT_TAG, template)].map((m) => m[1] ?? "")),
 ];
 
-/** Every effect of the library a clip can use: its footage slots fillable, its aspect and needs met. */
 // fallow-ignore-next-line complexity
-export function pool(
-  library: string,
-  clip: { width: number; height: number },
-  speech: boolean,
-): Effect[] {
-  const ratio = clip.height / clip.width;
-  const shape = (
-    [
-      ["9:16", 9 / 16],
-      ["1:1", 1],
-      ["16:9", 16 / 9],
-    ] as const
-  )
-    .map(([name, value]) => [name, Math.abs(Math.log(value * ratio))] as const)
-    .sort((a, b) => a[1] - b[1])[0]![0];
-  const found: Effect[] = [];
+export function* libraryEffects(library: string): Generator<Effect> {
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const folder = join(library, entry.name);
@@ -175,16 +159,15 @@ export function pool(
     const slots = slotsOf(template);
     if (!slots.includes("main") || slots.some((slot) => !FILLED.has(slot))) continue;
     const footage = objectOf(given.footage);
-    if (!fitsShape(entry.name, listOf(footage.aspect).map(String), shape)) continue;
     const needs = listOf(footage.needs)
       .map(String)
       .filter((need) => need !== "none");
-    if (needs.some((need) => UNGIVEN.has(need)) || (!speech && needs.includes("speech"))) continue;
+    if (needs.some((need) => UNGIVEN.has(need))) continue;
     const seconds = objectOf(given.duration_s);
     const min = Number(seconds.min ?? 1);
     const max = Number(seconds.max ?? 8);
     const usual = Number(seconds.default ?? 3);
-    found.push({
+    yield {
       id: entry.name,
       name: String(given.name ?? entry.name),
       folder,
@@ -196,7 +179,32 @@ export function pool(
       min,
       usual,
       max: Math.min(max, Math.max(LONGEST_USUAL, usual)),
-    });
+    };
+  }
+}
+
+/** Every effect of the library a clip can use: its footage slots fillable, its aspect and needs met. */
+export function pool(
+  library: string,
+  clip: { width: number; height: number },
+  speech: boolean,
+): Effect[] {
+  const ratio = clip.height / clip.width;
+  const shape = (
+    [
+      ["9:16", 9 / 16],
+      ["1:1", 1],
+      ["16:9", 16 / 9],
+    ] as const
+  )
+    .map(([name, value]) => [name, Math.abs(Math.log(value * ratio))] as const)
+    .sort((a, b) => a[1] - b[1])[0]![0];
+  const found: Effect[] = [];
+  for (const effect of libraryEffects(library)) {
+    const aspects = listOf(objectOf(effect.meta.footage).aspect).map(String);
+    if (!fitsShape(effect.id, aspects, shape)) continue;
+    if (!speech && effect.needs.includes("speech")) continue;
+    found.push(effect);
   }
   return found.sort((a, b) => a.id.localeCompare(b.id));
 }

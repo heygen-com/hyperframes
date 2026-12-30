@@ -1,6 +1,6 @@
 // `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
-import { mkdir, opendir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
@@ -185,12 +185,11 @@ function roundEnd(
 
 async function checkLibrary(work: Work, note: string): Promise<void> {
   const preset = work.preset;
-  const folder = await opendir(preset?.folder ?? work.state.library);
-  await folder.close();
   if (preset) work.presetText(preset);
   const styles = await work.styles();
   if (!styles.length && !preset && !brandIn(note).block)
     throw new Refused("The effects library has no styles in styles/styles.json.", "no_style");
+  work.checkEffects();
 }
 
 function errorLine(err: unknown): Line {
