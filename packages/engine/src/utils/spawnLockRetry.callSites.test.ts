@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { setTimeout as realSleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -184,12 +185,21 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
   });
 
   it("psnrDb", async () => {
-    const execFile = execFileLockedOnce({ stderr: "PSNR y:40 average:42.5 min:40\n" });
-    vi.doMock("node:child_process", () => ({ execFile }));
+    let calls = 0;
+    const spawn = vi.fn(() => {
+      if (++calls === 1) throw lockedError();
+      const child = Object.assign(new EventEmitter(), {
+        stdout: Readable.from([Buffer.from("P6\n2 1\n255\nabcabc")]),
+        stderr: Readable.from(["PSNR y:40 average:42.5 min:40\n"]),
+      });
+      child.stderr.on("end", () => child.emit("close", 0));
+      return child;
+    });
+    vi.doMock("node:child_process", () => ({ spawn }));
     const { psnrDb } = await import("./psnr.js");
 
     await expect(afterRetries(psnrDb(Buffer.from("a"), Buffer.from("b")))).resolves.toBe(42.5);
-    expect(execFile.run).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(2);
   });
 
   it("the ffprobe version read for probe facts, so a lock is not cached as the version", async () => {

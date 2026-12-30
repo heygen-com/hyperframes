@@ -163,7 +163,6 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");
     vi.doUnmock("./systemMemory.js");
-    vi.doUnmock("../utils/psnr.js");
     vi.restoreAllMocks();
   });
 
@@ -298,10 +297,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
         return { path };
       },
       getCapturePerfSummary: () => ({ frames: 1 }),
-    }));
-    vi.doMock("../utils/psnr.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("../utils/psnr.js")>()),
-      psnrDb: async (bytes: Buffer) => {
+      compareWithDeVerifyTruth: async (_session: unknown, _frame: number, bytes: Buffer) => {
         compared.push(bytes.toString());
         if (compared.length === 2) {
           if (first === "busy page") checking.pageUnresponsive = new PageScriptBusyError(5_000);
@@ -311,9 +307,9 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
           release();
         }
         await bothChecking;
-        if (bytes.toString() === "captured-1") return 1;
+        if (bytes.toString() === "captured-1") return { db: 1, worstAreaDb: Infinity };
         await poolStopped;
-        return first === "frame 1" ? 2 : Infinity;
+        return { db: first === "frame 1" ? 2 : Infinity, worstAreaDb: Infinity };
       },
     }));
 

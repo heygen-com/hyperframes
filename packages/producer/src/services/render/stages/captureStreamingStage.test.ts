@@ -126,10 +126,16 @@ beforeEach(() => {
   parallelSegmentReplay = null;
   contiguousDistributeCalls.length = 0;
 });
-class DrawElementVerificationError extends Error {}
+class DrawElementVerificationError extends Error {
+  constructor(message: string, details?: object) {
+    super(message);
+    Object.assign(this, details);
+  }
+}
 // Ground truth the drawElement session arms, and the PSNR the fake comparison reports per frame.
 let sessionVerifyFrames: Map<number, Buffer> | undefined;
 let samplePsnr = (_frame: Buffer) => 50;
+let sampleWorstArea = Infinity;
 const psnrCalls: number[] = [];
 
 async function replaySlowCapture(
@@ -518,9 +524,16 @@ function fakeSession(screenshot: boolean) {
 mock.module("@hyperframes/engine", () => ({
   isPageScriptBusyError,
   calculateOptimalWorkers: () => 1,
-  psnrDb: async (frame: Buffer, truth: Buffer) => {
+  DE_VERIFY_MIN_AREA_DB: 15,
+  assertThreeDRedrawVerifiable: () => {},
+  compareWithDeVerifyTruth: async (
+    _session: unknown,
+    _frameIndex: number,
+    frame: Buffer,
+    truth: Buffer,
+  ) => {
     psnrCalls.push(Number(truth.toString().split("-")[1]));
-    return samplePsnr(frame);
+    return { db: samplePsnr(frame), worstAreaDb: sampleWorstArea };
   },
   resolveDeVerifyMinDb: () => 32,
   convertTransfer: () => {},
@@ -905,6 +918,18 @@ describe("runCaptureStreamingStage", () => {
     it("fails the render on a sample below the floor", async () => {
       const error = await run(() => 20);
       expect((error as { cause?: unknown }).cause).toBeInstanceOf(DrawElementVerificationError);
+    });
+
+    it("fails the render on one damaged small area in a frame that is good overall", async () => {
+      sampleWorstArea = 14;
+      try {
+        const { cause } = (await run(() => 45)) as { cause?: unknown };
+        expect(cause).toBeInstanceOf(DrawElementVerificationError);
+        // The limit tells usage data which of the two rules refused the frame.
+        expect(cause).toMatchObject({ failedDb: 14, verifyThresholdDb: 15 });
+      } finally {
+        sampleWorstArea = Infinity;
+      }
     });
   });
 

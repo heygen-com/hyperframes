@@ -22,6 +22,8 @@ import {
   getCapturePerfSummary,
   seekDeVerifyTruth,
   DrawElementVerificationError,
+  assertThreeDRedrawVerifiable,
+  compareWithDeVerifyTruth,
   isDrawElementVerificationError,
   type CaptureSession,
   type CaptureOptions,
@@ -31,7 +33,11 @@ import {
 import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
 import { retainCapturePerf } from "./pageTextBounds.js";
 import { pageText } from "../utils/withoutFileNames.js";
-import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
+import {
+  DE_VERIFY_MIN_AREA_DB,
+  resolveDeVerifyMinDb,
+  type PictureDifference,
+} from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
 import { MIN_WORKERS, calculateOptimalWorkers, workersWithinMemory } from "./workerSizing.js";
@@ -700,7 +706,7 @@ function logParDebug(message: () => string): void {
  * pass otherwise. Split from the sampling loop for the complexity gate.
  */
 function assertDiskSampleAboveFloor(
-  db: number,
+  { db, worstAreaDb }: PictureDifference,
   verifyMinDb: number,
   idx: number,
   workerId: number,
@@ -714,9 +720,22 @@ function assertDiskSampleAboveFloor(
       { kind: "psnr", frameIndex: idx, failedDb: db, verifyThresholdDb: verifyMinDb },
     );
   }
+  if (worstAreaDb < DE_VERIFY_MIN_AREA_DB) {
+    throw new DrawElementVerificationError(
+      `drawElement self-verify failed at frame ${idx} (disk path, worker ${workerId}): one area at ` +
+        `${worstAreaDb.toFixed(1)}dB < ${DE_VERIFY_MIN_AREA_DB}dB vs pre-injection screenshot`,
+      {
+        kind: "psnr",
+        frameIndex: idx,
+        failedDb: worstAreaDb,
+        verifyThresholdDb: DE_VERIFY_MIN_AREA_DB,
+      },
+    );
+  }
   console.error(
     `[Parallel] drawElement disk self-verify passed (worker ${workerId}, frame ${idx}, ` +
-      `${db === Infinity ? "inf" : db.toFixed(1)}dB)`,
+      `${db === Infinity ? "inf" : db.toFixed(1)}dB, worst area ` +
+      `${worstAreaDb === Infinity ? "inf" : worstAreaDb.toFixed(1)}dB)`,
   );
 }
 
@@ -752,12 +771,14 @@ export function isFfmpegInfrastructureFailure(err: unknown): boolean {
  * possibly run in that state, and continuing would silently ship every
  * remaining frame unverified.
  */
-async function psnrForDiskSample(
+async function compareDiskSample(
+  session: CaptureSession,
   framePath: string,
   truth: Buffer,
   workerId: number,
   idx: number,
-): Promise<number | null> {
+  verifyMinDb: number,
+): Promise<PictureDifference | null> {
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
@@ -773,7 +794,7 @@ async function psnrForDiskSample(
     return skipSample(err);
   }
   try {
-    return await psnrDb(frame, truth);
+    return await compareWithDeVerifyTruth(session, idx, frame, truth, verifyMinDb);
   } catch (err) {
     if (isFfmpegInfrastructureFailure(err)) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -791,7 +812,7 @@ async function psnrForDiskSample(
 }
 
 // Branches are the gate conditions themselves (mode/armed/streaming guards +
-// per-sample skip/breach) — already decomposed into psnrForDiskSample +
+// per-sample skip/breach) — already decomposed into compareDiskSample +
 // assertDiskSampleAboveFloor; further splitting obscures the check.
 // fallow-ignore-next-line complexity
 export async function verifyDiskDrawElementSamples(
@@ -801,6 +822,7 @@ export async function verifyDiskDrawElementSamples(
 ): Promise<void> {
   // Streaming capture verifies every sampled frame in the drain guard already.
   if (streaming || session.captureMode !== "drawelement") return;
+  assertThreeDRedrawVerifiable(session);
   const truths = session.deVerifyFrames;
   if (!truths || truths.size === 0) return;
   const verifyMinDb = resolveDeVerifyMinDb(session.config?.captureOverrides?.verifyMinDb);
@@ -810,9 +832,16 @@ export async function verifyDiskDrawElementSamples(
     const truth = truths.get(idx);
     if (!truth) continue;
     const framePath = join(task.outputDir, `frame_${String(idx - offset).padStart(6, "0")}.${ext}`);
-    const db = await psnrForDiskSample(framePath, truth, task.workerId, idx);
-    if (db === null) continue;
-    assertDiskSampleAboveFloor(db, verifyMinDb, idx, task.workerId);
+    const difference = await compareDiskSample(
+      session,
+      framePath,
+      truth,
+      task.workerId,
+      idx,
+      verifyMinDb,
+    );
+    if (difference === null) continue;
+    assertDiskSampleAboveFloor(difference, verifyMinDb, idx, task.workerId);
   }
 }
 
