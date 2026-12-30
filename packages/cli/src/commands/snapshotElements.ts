@@ -5,12 +5,13 @@ import {
 } from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { accessSync, constants, mkdirSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { Page } from "puppeteer-core";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parseGeometryCandidate } from "../utils/checkGeometryParse.js";
 import type { CheckGeometryCandidate, GeometryCandidateRequest } from "../utils/checkTypes.js";
 import type { LayoutRect } from "../utils/layoutAudit.js";
+import { sameFile } from "../utils/sameFile.js";
 import { loadBrowserScript } from "./browserScript.js";
 
 const LABEL_MAX_CHARS = 120;
@@ -115,7 +116,10 @@ export function writeElementsFile(
   replaceFileAtomically(file, `${JSON.stringify({ version: 1, frames: listed }, null, 2)}\n`);
 }
 
-export function prepareElementsFile(file: string): void {
+export function prepareElementsFile(file: string, input: string): void {
+  if (sameFile(file, input, false) || sameFile(file, join(input, "index.html"), false)) {
+    throw new CliUsageError("Choose a different --elements file to keep the input page.");
+  }
   try {
     mkdirSync(dirname(file), { recursive: true });
     accessSync(dirname(file), constants.W_OK);

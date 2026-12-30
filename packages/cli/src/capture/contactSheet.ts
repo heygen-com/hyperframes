@@ -18,6 +18,7 @@ interface ContactSheetOptions {
   labelMode?: "index" | "filename" | "custom";
   labels?: string[];
   quality?: number;
+  preserveExisting?: boolean;
   /** Target width per cell in pixels (default: 600) */
   cellWidth?: number;
   /** Cooperative boundary checked before starting each native Sharp page. */
@@ -116,9 +117,25 @@ export async function createContactSheet(
     extname(outputPath).toLowerCase() === ".png"
       ? await sheet.png().toBuffer()
       : await sheet.jpeg({ quality }).toBuffer();
+  if (opts.preserveExisting) return saveNewSheet(outputPath, encoded);
   writeCaptureFileSync(outputPath, encoded);
 
   return outputPath;
+}
+
+// A name like contact-sheet.jpg does not tell us who made the file.
+function saveNewSheet(path: string, data: Buffer): string {
+  const ext = extname(path);
+  const stem = path.slice(0, path.length - ext.length);
+  for (let n = 1; ; n++) {
+    const target = n === 1 ? path : `${stem} (${n})${ext}`;
+    try {
+      writeCaptureFileSync(target, data, { flag: "wx" });
+      return target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
 }
 
 function escapeXml(s: string): string {
@@ -229,7 +246,7 @@ export async function createSnapshotContactSheet(
   return createContactSheetPages(
     paths,
     outputPath,
-    { cols: 3, cellWidth: 600, pageSize: 9, ...budget },
+    { cols: 3, cellWidth: 600, pageSize: 9, ...budget, preserveExisting: true },
     0,
     labels,
   );

@@ -16,6 +16,7 @@ import {
   createContactSheet,
   createAssetContactSheet,
   createScrollContactSheet,
+  createSnapshotContactSheet,
   createSvgContactSheet,
 } from "./contactSheet.js";
 import { loadSharp } from "../utils/optionalPackages.js";
@@ -251,6 +252,30 @@ describe("createAssetContactSheet", () => {
     },
     60_000,
   );
+});
+
+it("preserves existing numbered sheets when a snapshot spans several pages", async () => {
+  const dir = tempDir();
+  try {
+    const frame = join(dir, "frame.png");
+    await sharp({ create: { width: 4, height: 2, channels: 3, background: "red" } })
+      .png()
+      .toFile(frame);
+    const existing = join(dir, "contact-sheet-2.jpg");
+    writeFileSync(existing, "original");
+    const sheets = await createSnapshotContactSheet(
+      Array(10).fill(frame),
+      join(dir, "contact-sheet.jpg"),
+    );
+    expect(readFileSync(existing, "utf8")).toBe("original");
+    expect(sheets).toEqual([
+      join(dir, "contact-sheet-1.jpg"),
+      join(dir, "contact-sheet-2 (2).jpg"),
+    ]);
+    for (const sheet of sheets) expect((await sharp(sheet).metadata()).format).toBe("jpeg");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe("contact-sheet capture budget", () => {

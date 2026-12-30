@@ -1,7 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import snapshotCommand from "./snapshot.js";
@@ -150,6 +159,40 @@ it("labels text split by a line break or a block with a space between its parts"
 it("leaves the elements key out of the envelope without --elements", async () => {
   expect(await run({})).not.toHaveProperty("elements");
 }, 120_000);
+
+it.each(["file", "relative path", "folder", "hard link", "single page"])(
+  "protects the input when --elements names it via a %s",
+  async (kind) => {
+    const project = mkdtempSync(join(dir, "collision-"));
+    const page = join(project, kind === "single page" ? "board.html" : "index.html");
+    const html = readFileSync(join(dir, "index.html"));
+    writeFileSync(page, html);
+    let elements = page;
+    if (kind === "relative path") elements = relative(process.cwd(), page);
+    if (kind === "hard link") {
+      elements = join(project, "items.json");
+      linkSync(page, elements);
+    }
+    await expect(run({ dir: kind === "folder" ? project : page, elements })).rejects.toMatchObject({
+      message: expect.stringContaining("--elements"),
+      result: { kind: "usage_error", exitCode: 2 },
+    });
+    expect(readFileSync(page)).toEqual(html);
+    expect(readFileSync(elements)).toEqual(html);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "clears a separate stale list when the input link loops",
+  async () => {
+    const loop = join(dir, "loop");
+    symlinkSync("loop", loop);
+    const stale = join(dir, "old-list.json");
+    writeFileSync(stale, "old");
+    await expect(run({ dir: loop, elements: stale })).rejects.toThrow();
+    expect(existsSync(stale)).toBe(false);
+  },
+);
 
 it("removes an older elements file before capturing, and rejects an unwritable path", async () => {
   const stale = join(dir, "stale.json");
