@@ -71,6 +71,7 @@ describe("the audio context opens at the first clip that needs it", () => {
         trackIndex: "1",
       });
       Object.defineProperty(video, "duration", {
+        configurable: true,
         value: start === 0 ? firstDuration : secondDuration,
       });
       video.play = vi.fn(() => Promise.resolve());
@@ -129,6 +130,94 @@ describe("the audio context opens at the first clip that needs it", () => {
     expect(built).toBe(0);
   });
 
+  const changeSpeed = (playbackRate: number) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: {
+          source: "hf-parent",
+          type: "control",
+          action: "set-playback-rate",
+          playbackRate,
+        },
+      }),
+    );
+
+  function mountDeferredSplit() {
+    const [first, second] = mountSplit(Number.NaN, Number.NaN);
+    first.dataset.start = "3";
+    second.dataset.start = "8";
+    const transport = WebAudioTransport.prototype;
+    const capture = vi
+      .spyOn(transport, "scheduleMediaElementPlayback")
+      .mockResolvedValue({} as never);
+    vi.spyOn(transport, "decodeAudioElement").mockResolvedValue({} as AudioBuffer);
+    const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
+    const load = (part: HTMLVideoElement, value = 10) => {
+      Object.defineProperty(part, "duration", { value });
+      part.dispatchEvent(new Event("loadedmetadata"));
+    };
+    return { first, second, capture, schedule, load };
+  }
+
+  it("joins both deferred pieces exactly once when the first metadata arrives during play", async () => {
+    const { first, second, capture, schedule, load } = mountDeferredSplit();
+    initSandboxRuntimeModular();
+    window.__player?.play();
+    await flush();
+    expect(built).toBe(0);
+    load(first);
+    load(first);
+    load(second);
+    await flush();
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(schedule).toHaveBeenCalledTimes(2);
+    expect(schedule.mock.calls.map(([, , start, offset]) => [start, offset])).toEqual(
+      expect.arrayContaining([
+        [3, 0],
+        [8, 5],
+      ]),
+    );
+  });
+
+  it.each([1, 1.5])(
+    "reuses a deferred clip's gain route after starting at %sx",
+    async (startRate) => {
+      const { first, second, capture, schedule, load } = mountDeferredSplit();
+      first.dataset.volume = "2";
+      initSandboxRuntimeModular();
+      changeSpeed(startRate);
+      window.__player?.play();
+      await flush();
+      expect(capture).toHaveBeenCalledTimes(1);
+      const generation = capture.mock.calls[0]![5];
+      changeSpeed(1);
+      load(second);
+      await flush();
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(schedule.mock.calls.map(([el]) => el)).toEqual(
+        expect.arrayContaining([first, second]),
+      );
+      expect(schedule.mock.calls.map((call) => call[6])).toEqual([generation, generation]);
+    },
+  );
+
+  it.each(["paused", "too long", "detached", "no longer adjacent"])(
+    "leaves deferred video on the elements when %s",
+    async (why) => {
+      const { first, second, capture, load } = mountDeferredSplit();
+      initSandboxRuntimeModular();
+      window.__player?.play();
+      if (why === "paused") window.__player?.pause();
+      if (why === "detached") first.parentElement?.remove();
+      if (why === "no longer adjacent") second.dataset.start = "9";
+      load(first, why === "too long" ? 600 : 10);
+      await flush();
+      expect(capture).not.toHaveBeenCalled();
+      expect(built).toBe(0);
+    },
+  );
+
   it("keeps element pitch when speed changes while a split decodes", async () => {
     mountSplit();
     const transport = WebAudioTransport.prototype;
@@ -168,18 +257,6 @@ describe("the audio context opens at the first clip that needs it", () => {
       vi.spyOn(transport, "decodeAudioElement").mockResolvedValue({} as AudioBuffer);
       const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
       initSandboxRuntimeModular();
-      const changeSpeed = (playbackRate: number) =>
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            source: window.parent,
-            data: {
-              source: "hf-parent",
-              type: "control",
-              action: "set-playback-rate",
-              playbackRate,
-            },
-          }),
-        );
       changeSpeed(startRate);
       window.__player?.play();
       await flush();

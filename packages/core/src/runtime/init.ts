@@ -759,11 +759,14 @@ export function initSandboxRuntimeModular(): void {
   state.transportClock = clock;
   const webAudio = new WebAudioTransport();
   const splitVideos = new WeakMap<HTMLMediaElement, HTMLVideoElement>();
+  const deferredSplits = new WeakSet<HTMLMediaElement>();
   const webAudioMediaIn = (root: ParentNode) => {
     const media = timedMediaIn(root);
     // A replaced source must leave the budget before its replacement is evaluated.
     if (root === document) webAudio.releaseDecodedExcept(media);
-    const splits = state.playbackRate === 1 ? adjacentVideoSplits(media, webAudio) : null;
+    for (const el of media) deferredSplits.delete(el);
+    const splits =
+      state.playbackRate === 1 ? adjacentVideoSplits(media, webAudio, deferredSplits) : null;
     return media.filter((el) => {
       const source = splits?.get(el);
       if (source) splitVideos.set(el, source);
@@ -3008,7 +3011,9 @@ export function initSandboxRuntimeModular(): void {
 
   const onMediaLoadedMetadataForRoute = (event: Event) => {
     const target = event.currentTarget;
-    if (isMediaElement(target)) reportWebAudioRoute(target);
+    if (!isMediaElement(target)) return;
+    reportWebAudioRoute(target);
+    if (deferredSplits.has(target)) joinDeferredSplit(target);
   };
 
   const unbindMedia = (mediaEl: HTMLMediaElement) => {
@@ -7604,6 +7609,37 @@ export function initSandboxRuntimeModular(): void {
       later.gen,
     );
   };
+  const joinDeferredSplit = (target: HTMLMediaElement) => {
+    const parent = target.parentElement;
+    if (
+      !parent?.isConnected ||
+      !clock.isPlaying() ||
+      state.playbackRate !== 1 ||
+      state.nativeMediaSyncDisabled ||
+      state.webAudioMediaDisabled
+    )
+      return;
+    const siblings = timedMediaIn(parent).filter((el) => el.parentElement === parent);
+    const splits = adjacentVideoSplits(siblings, webAudio);
+    if (!splits.has(target)) return;
+    const clips: HTMLMediaElement[] = [];
+    const gen = webAudio.currentGeneration();
+    for (const [el, source] of splits) {
+      if (!deferredSplits.delete(el)) continue;
+      splitVideos.set(el, source);
+      if (laterWebAudio.gen === gen && laterWebAudio.clips.some((clip) => clip.el === el)) continue;
+      clips.push(el);
+    }
+    if (clips.length && openWebAudio()) scheduleWebAudioFor(clips, gen);
+  };
+  // Gain or effects can capture a clip even before normal speed makes a split eligible.
+  const videoCaptures = new WeakMap<
+    HTMLMediaElement,
+    {
+      gen: number;
+      capture: Promise<boolean>;
+    }
+  >();
   // Within one play generation, so a clip added mid-play joins the mix without restarting it.
   const scheduleWebAudioFor = (clips: HTMLMediaElement[], gen: number) => {
     if (laterWebAudio.gen !== gen) laterWebAudio = { gen, clips: [] };
@@ -7645,22 +7681,28 @@ export function initSandboxRuntimeModular(): void {
       // The cross-origin verdict's BEST outcome is decode, since a CDN that
       // sends `Access-Control-Allow-Origin` (the author just never wrote the
       // `crossorigin` attribute) decodes fine and keeps the whole FX graph.
+      const splitSource = splitVideos.get(rawEl);
+      const existing = videoCaptures.get(rawEl);
       const capture =
-        route.kind === "web-audio"
-          ? webAudio.scheduleMediaElementPlayback(
-              rawEl,
-              compStart,
-              mediaStart,
-              clock.now(),
-              vol,
-              gen,
-              state.playbackRate,
-              clipDuration,
-            )
-          : Promise.resolve(null);
+        existing?.gen === gen
+          ? existing.capture
+          : route.kind === "web-audio"
+            ? webAudio.scheduleMediaElementPlayback(
+                rawEl,
+                compStart,
+                mediaStart,
+                clock.now(),
+                vol,
+                gen,
+                state.playbackRate,
+                clipDuration,
+              )
+            : Promise.resolve(null);
+      if (isVideoElement(rawEl) && !splitSource)
+        videoCaptures.set(rawEl, { gen, capture: capture.then(Boolean) });
+      else videoCaptures.delete(rawEl);
       void capture.then((scheduled) => {
         const replacedByNewerPass = gen !== webAudio.currentGeneration();
-        const splitSource = splitVideos.get(rawEl);
         if (scheduled && state.playbackRate === 1 && decodesFirst(rawEl, webAudio, splitSource)) {
           void webAudio.decodeAudioElement(splitSource ?? rawEl).then(async (buffer) => {
             if (

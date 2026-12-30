@@ -51,7 +51,7 @@ function canRoute(el: HTMLVideoElement, webAudio: WebAudioTransport, source: HTM
   return decodesFirst(el, webAudio, source) && classifyWebAudioMediaRoute(el).kind === "web-audio";
 }
 
-export function adjacentVideoSplits(media: HTMLMediaElement[], webAudio: WebAudioTransport) {
+function indexSplitCandidates(media: HTMLMediaElement[]) {
   const ends = new Map<Element, Map<string, HTMLVideoElement>>();
   const starts = new Map<HTMLVideoElement, { start: string; src: string }>();
   const loaded = new Map<string, HTMLVideoElement>();
@@ -65,17 +65,25 @@ export function adjacentVideoSplits(media: HTMLMediaElement[], webAudio: WebAudi
     starts.set(el, boundary);
     if (sourceLengthOf(el) > 0) loaded.set(boundary.src, el);
   }
+  return { ends, starts, loaded };
+}
+
+export function adjacentVideoSplits(
+  media: HTMLMediaElement[],
+  webAudio: WebAudioTransport,
+  deferred?: WeakSet<HTMLMediaElement>,
+) {
+  const { ends, starts, loaded } = indexSplitCandidates(media);
   const splits = new Map<HTMLMediaElement, HTMLVideoElement>();
   for (const [el, { start, src }] of starts) {
-    // Studio can defer metadata for every piece after the first.
-    const source = loaded.get(src) ?? el;
+    const source = loaded.get(src);
     const before = ends.get(el.parentElement!)?.get(start);
-    if (
-      before &&
-      before !== el &&
-      canRoute(before, webAudio, source) &&
-      canRoute(el, webAudio, source)
-    ) {
+    if (!before || before === el) continue;
+    // Studio can start playback with every piece of a later recording still unloaded.
+    if (!source) {
+      deferred?.add(before);
+      deferred?.add(el);
+    } else if (canRoute(before, webAudio, source) && canRoute(el, webAudio, source)) {
       splits.set(before, source);
       splits.set(el, source);
     }
