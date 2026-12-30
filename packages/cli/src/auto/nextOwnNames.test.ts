@@ -91,11 +91,11 @@ async function roundIn(names: string[]): Promise<unknown> {
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(dir, { recursive: true });
   for (const name of names) writeFileSync(join(dir, name), "x");
-  const state = { project: at, library: "/lib", clip: "c.mp4", run_id: "r1" };
+  const state = { project: at, library: at, clip: "c.mp4", run_id: "r1" };
   writeFileSync(join(dir, "state.json"), JSON.stringify(state));
   writeFileSync(join(dir, "next.json"), JSON.stringify({ note: "", project: at }));
   rmSync(join(dir, "base-index.html"), { force: true });
-  const args = { clip: "c.mp4", library: "/lib", runId: "r1", untilMs: 300 };
+  const args = { clip: "c.mp4", library: at, runId: "r1", untilMs: 300 };
   return nextRound({ ...args, work: ".hyperframes/auto", project: at }, () => {}).catch(
     (err: unknown) => err,
   );

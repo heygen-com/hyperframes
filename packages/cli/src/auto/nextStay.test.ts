@@ -56,7 +56,7 @@ const args = (at: string, stay: boolean) => ({
   work: ".hyperframes/auto",
   project: at,
   clip: "c.mp4",
-  library: "/lib",
+  library: at,
   runId: "r1",
   stay,
 });

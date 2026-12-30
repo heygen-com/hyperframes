@@ -27,15 +27,20 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** A later round's folder, as a first round left it, its state naming `library`. */
-const later = (library: string) => {
+const later = (library: string, style?: string) => {
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "state.json"),
-    JSON.stringify({ project: at, library, clip: "c.mp4", run_id: "r0" }),
+    JSON.stringify({ project: at, library, style, clip: "c.mp4", run_id: "r0" }),
   );
   writeFileSync(join(dir, "next.json"), JSON.stringify({ note: "", project: at }));
   writeFileSync(join(dir, "base-index.html"), "<html></html>");
+  writeFileSync(join(dir, "plan.json"), "{}");
+};
+const expectUnchanged = () => {
+  expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
+  expect(readFileSync(join(at, ".hyperframes", "auto", "plan.json"), "utf8")).toBe("{}");
 };
 const round = (library?: string) =>
   nextRound(
@@ -45,11 +50,26 @@ const round = (library?: string) =>
 
 it("keeps the edited page and prior plan when an external library needs --library", async () => {
   later(elsewhere);
-  const plan = join(at, ".hyperframes", "auto", "plan.json");
-  writeFileSync(plan, "{}");
   await expect(round()).rejects.toThrow(/--library/);
-  expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
-  expect(readFileSync(plan, "utf8")).toBe("{}");
+  expectUnchanged();
+});
+
+it("keeps the edited page and prior plan when --library names a missing folder", async () => {
+  later(elsewhere);
+  const ended = await round(join(elsewhere, "moved"));
+  expectUnchanged();
+  expect(ended).toMatchObject({
+    type: "error",
+    code: "runtime_error",
+    message: expect.stringContaining("moved"),
+  });
+});
+
+it("keeps both files and reports no_style when the library lost the saved preset", async () => {
+  later(elsewhere, "simple");
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "error", code: "refused", refusal: "no_style" });
 });
 
 it.skipIf(process.platform === "win32")(
@@ -58,7 +78,7 @@ it.skipIf(process.platform === "win32")(
     symlinkSync(elsewhere, join(at, ".hyperframes", "linked"));
     later(join(at, ".hyperframes", "linked"));
     await expect(round()).rejects.toThrow(/is a link/);
-    expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
+    expectUnchanged();
   },
 );
 

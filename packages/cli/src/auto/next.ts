@@ -1,6 +1,6 @@
 // `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, opendir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
@@ -182,6 +182,15 @@ function roundEnd(
   return { ended, stop: () => clearInterval(look) };
 }
 
+function errorLine(err: unknown): Line {
+  return {
+    type: "error",
+    code: err instanceof AskError ? err.code : err instanceof Refused ? "refused" : "runtime_error",
+    message: (err instanceof Error ? err.message : String(err)).slice(0, 600),
+    ...refusalOf(err),
+  };
+}
+
 /** One round, told as events and ended with the line the server acts on; one that stays goes on as needs are answered. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
@@ -195,6 +204,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
+  try {
+    const folder = await opendir(work.preset?.folder ?? work.state.library);
+    await folder.close();
+  } catch (err) {
+    return errorLine(err);
+  }
   await reset(project, dir);
   keepFramesIn(join(dir, FRAMES));
   const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
@@ -224,15 +239,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
       type: "done",
       render: failed ? { error: failed } : rendered,
     };
-  })().catch(
-    (err: unknown): Line => ({
-      type: "error",
-      code:
-        err instanceof AskError ? err.code : err instanceof Refused ? "refused" : "runtime_error",
-      message: (err instanceof Error ? err.message : String(err)).slice(0, 600),
-      ...refusalOf(err),
-    }),
-  );
+  })().catch(errorLine);
   try {
     return await Promise.race([ran, ended]);
   } finally {
