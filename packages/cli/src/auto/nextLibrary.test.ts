@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeEffect, writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
 import * as runner from "./run.js";
@@ -67,13 +67,14 @@ const later = (library: string, style?: string, note = "") => {
   writeFileSync(join(dir, "layout.json"), "previous");
   const answers = join(dir, "mailbox", "answers");
   mkdirSync(answers, { recursive: true });
-  writeFileSync(join(answers, "ask-pick-a0.json"), JSON.stringify({ text: "[]" }));
+  writeFileSync(pickAnswer(), JSON.stringify({ text: "[]" }));
   writeFileSync(join(dir, "cuts.json"), "[]");
   writeFileSync(
     join(dir, "motion.json"),
     JSON.stringify({ said: "", heads: [], hands: false, moves: [], fingers: [] }),
   );
 };
+const pickAnswer = () => join(at, ".hyperframes", "auto", "mailbox", "answers", "ask-pick-a0.json");
 const simplePreset = () => {
   const preset = join(elsewhere, "presets", "simple");
   mkdirSync(preset, { recursive: true });
@@ -172,23 +173,61 @@ it("cannot reset a page after the round ends during read", async () => {
 
 it("keeps both files while waiting for the pick to finish", async () => {
   later(elsewhere);
-  rmSync(join(at, ".hyperframes", "auto", "mailbox", "answers", "ask-pick-a0.json"));
+  rmSync(pickAnswer());
   const ended = await round(elsewhere);
   expectUnchanged();
   expect(ended).toMatchObject({ type: "waiting", needs: [{ id: "ask-pick-a0" }] });
 });
 
-it.each([
-  { footage: { covers: true }, duration_s: { min: 7 } },
-  { numbers: "needs" },
-  { footage: { people: 2 } },
-  { footage: { shots: 2 } },
-])("keeps both files when the scene or words exclude the only effect %j", async (meta) => {
+it("keeps the page and plan and reports a fatal pick answer", async () => {
   later(elsewhere);
-  writeFileSync(join(elsewhere, "example", "effect.json"), JSON.stringify(meta));
+  const error = { code: "insufficient_credits", message: "no credits" };
+  writeFileSync(pickAnswer(), JSON.stringify({ error }));
   const ended = await round(elsewhere);
   expectUnchanged();
-  expect(ended).toMatchObject({ type: "error", code: "refused" });
+  expect(ended).toMatchObject({ type: "error", ...error });
+});
+
+it("falls back to eligible effects after a nonfatal pick failure", async () => {
+  later(elsewhere);
+  const error = { code: "unavailable", message: "pick unavailable" };
+  writeFileSync(pickAnswer(), JSON.stringify({ error }));
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
+  expectReset();
+});
+
+describe.each(["preset", "library"])("%s effects", (kind) => {
+  it.each([
+    { footage: { covers: true }, duration_s: { min: 7 } },
+    { numbers: "needs" },
+    { footage: { people: 2 } },
+    { footage: { shots: 2 } },
+  ])("keeps both files when the scene or words exclude the only effect %j", async (meta) => {
+    later(elsewhere, kind === "preset" ? "simple" : undefined);
+    const library = kind === "preset" ? simplePreset() : elsewhere;
+    if (kind === "preset") {
+      writeFileSync(join(library, "STYLE.md"), "Use the simple look.");
+      writeEffect(library, "example");
+    }
+    writeFileSync(join(library, "example", "effect.json"), JSON.stringify(meta));
+    const ended = await round(elsewhere);
+    expectUnchanged();
+    expect(ended).toMatchObject({ type: "error", code: "refused" });
+  });
+});
+
+it("offers only eligible graphics from a mixed preset", async () => {
+  later(elsewhere, "simple");
+  const preset = simplePreset();
+  writeFileSync(join(preset, "STYLE.md"), "Use the simple look.");
+  writeEffect(preset, "headline");
+  const figure = writeEffect(preset, "figure");
+  writeFileSync(join(figure, "effect.json"), '{"numbers":"needs"}');
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
+  const ask = readFileSync(join(at, ".hyperframes", "auto", "plan-ask.json"), "utf8");
+  expect(ask).toContain("- headline (");
+  expect(ask).not.toContain("- figure (");
+  expectReset();
 });
 
 it.each(["preset", "library"])(

@@ -1,7 +1,7 @@
 // `auto run`: the steps one after another in one process, the model calls made through the Auto service, every change to
 // the timeline told as it happens. The steps are the same functions the offline commands run.
 import { readFile } from "node:fs/promises";
-import { type Asker, AskError, asked } from "./ask.js";
+import { type Asker, asked, unlessFatal } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
 import {
   afterPick,
@@ -108,10 +108,6 @@ async function runSteps(
     told = text;
   };
   const layers = async () => tellLayers(layersOf(await layHere(work)));
-  // A failure the person must act on (no credits, no login) stops the run; any other leaves the one effect out.
-  const unlessFatal = (err: unknown) => {
-    if (err instanceof AskError) throw err;
-  };
   const write = async (name: string, given: Json) => {
     await work.write(name, given);
     return work.file(name);
