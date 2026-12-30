@@ -52,6 +52,30 @@ describe("nodeToHtml", () => {
     expect(out.html).toContain("background-color: #0066FF");
   });
 
+  it("keeps corners that have their own radius", () => {
+    const corners = (over: Partial<FigmaNodeDocument>) =>
+      nodeToHtml(
+        frame([
+          {
+            id: "1:2",
+            name: "Card Header",
+            type: "RECTANGLE",
+            absoluteBoundingBox: BOX(140, 260, 120, 40),
+            fills: [SOLID_BLUE],
+            ...over,
+          },
+        ]),
+        { resolved: [], unresolved: [] },
+      ).html;
+    expect(corners({ rectangleCornerRadii: [24, 16, 0, 4.5] })).toContain(
+      "border-radius: 24px 16px 0px 4.5px",
+    );
+    expect(corners({ cornerRadius: 8, rectangleCornerRadii: [8, 8, 8, 8] })).toContain(
+      'border-radius: 8px"',
+    );
+    expect(corners({ rectangleCornerRadii: [0, 0, 0, 0] })).not.toContain("border-radius");
+  });
+
   it("positions nested children relative to their PARENT, not the root", () => {
     const out = nodeToHtml(
       frame([
