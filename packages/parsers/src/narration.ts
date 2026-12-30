@@ -258,10 +258,7 @@ export interface NarrationClipWindow {
   said: ReadonlyArray<number>;
 }
 
-/**
- * The clip (index, or -1) an untagged caption word at `at` belongs to. Where two windows meet: the
- * clip whose voice says a word nearest to it, or the later one when either has no timings.
- */
+/** Clip index (or -1) of an untagged word at `at`; at a seam, the nearest voiced word or later. */
 export function narrationClipOfWord(at: number, clips: ReadonlyArray<NarrationClipWindow>): number {
   const near = clips.flatMap((clip, index) =>
     at >= clip.start - NARRATION_CAPTION_EPS && at < clip.end ? [index] : [],
