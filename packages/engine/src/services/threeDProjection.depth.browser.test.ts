@@ -22,7 +22,10 @@ const planes = `<div class="space"><div class="p red"></div><div class="p blue">
 describe.skipIf(!hasBrowser)("the 3D redraw against Chrome's own picture", () => {
   let browser: Browser;
   beforeAll(async () => {
-    browser = await launchTestChrome(chromePath);
+    browser = await launchTestChrome(chromePath, [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+    ]);
   });
   afterAll(() => closeTestChrome(browser));
 
