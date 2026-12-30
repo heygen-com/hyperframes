@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
 import { PLAYER_FRAME_NAME } from "@hyperframes/core/studio-preview-mark";
-import { formatTime, formatSpeed, SPEED_PRESETS } from "./controls.js";
+import { createControls, formatTime, formatSpeed } from "./controls.js";
 import { ParentAudio, type ParentAudioHost } from "./parent-audio.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 
@@ -80,13 +80,35 @@ function createForeignFrameMediaDocument(): {
 
 // ── Controls unit tests ──
 
-describe("SPEED_PRESETS", () => {
-  it("contains logarithmic speed steps", () => {
-    expect(SPEED_PRESETS).toEqual([0.25, 0.5, 1, 1.5, 2, 4]);
-  });
-
-  it("includes 1x as default speed", () => {
-    expect(SPEED_PRESETS).toContain(1);
+describe("createControls speed menu", () => {
+  it("renders the default logarithmic speed steps with 1x active", () => {
+    const host = document.createElement("div");
+    const noop = () => {};
+    const controls = createControls(host, {
+      onPlay: noop,
+      onPause: noop,
+      onSeek: noop,
+      onSpeedChange: noop,
+      onMuteToggle: noop,
+      onVolumeChange: noop,
+    });
+    try {
+      const items = [...host.querySelectorAll<HTMLButtonElement>(".hfp-speed-option")];
+      expect(items.map((el) => Number(el.dataset.speed))).toEqual([0.25, 0.5, 1, 1.5, 2, 4]);
+      expect(items.map((el) => el.textContent)).toEqual([
+        "0.25x",
+        "0.5x",
+        "1x",
+        "1.5x",
+        "2x",
+        "4x",
+      ]);
+      expect(
+        items.filter((el) => el.classList.contains("hfp-active")).map((el) => el.textContent),
+      ).toEqual(["1x"]);
+    } finally {
+      controls.destroy();
+    }
   });
 });
 
@@ -3083,28 +3105,17 @@ describe("HyperframesPlayer audio lock — Claude desktop UA fallback", () => {
   // `audio-locked` attribute is lost. The player self-imposes the lock based
   // on UA detection so chat-host audio stays muted even without the attribute.
   let player: HTMLElement & { muted: boolean; audioLocked: boolean };
-  let originalUserAgent: PropertyDescriptor | undefined;
 
   function stubUserAgent(ua: string) {
-    Object.defineProperty(navigator, "userAgent", {
-      value: ua,
-      configurable: true,
-    });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
   }
 
   beforeEach(async () => {
-    originalUserAgent = Object.getOwnPropertyDescriptor(
-      Object.getPrototypeOf(navigator),
-      "userAgent",
-    );
     await import("./hyperframes-player.js");
     player = document.createElement("hyperframes-player") as typeof player;
   });
 
   afterEach(() => {
-    if (originalUserAgent) {
-      Object.defineProperty(Object.getPrototypeOf(navigator), "userAgent", originalUserAgent);
-    }
     vi.restoreAllMocks();
     document.body.innerHTML = "";
   });

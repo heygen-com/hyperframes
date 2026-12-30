@@ -68,6 +68,7 @@ import {
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
 } from "../utils";
 import { collectAllDeclaredVariableIds } from "./composition";
+import { findArrayTweenVars } from "./gsapVarsArray";
 
 // ── GSAP-specific types ────────────────────────────────────────────────────
 
@@ -2933,6 +2934,40 @@ export const gsapRules: LintRule<LintContext>[] = [
             "Assign the path's `d` synchronously at build time (top level, before measuring), or author a static " +
             "d attribute in the HTML.",
           snippet: truncateSnippet(match[0] + ")"),
+        });
+      }
+    }
+    return findings;
+  },
+
+  // gsap_vars_array — GSAP reads an array's index as CSS property "0"; once the element has an
+  // inline style, the strict-mode `style[0] = ...` write throws before the timeline registers.
+  ({ scripts, locate }) => {
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      for (const hit of findArrayTweenVars(script.content)) {
+        const single = hit.singleObjectSource?.replace(/\s+/g, " ");
+        const example = single && single.length <= 60 ? single : "{ opacity: 0 }";
+        const which =
+          hit.methodName === "fromTo"
+            ? hit.argIndex === 1
+              ? "from settings"
+              : "to settings"
+            : "settings";
+        findings.push({
+          ...locate(script, hit.callStart),
+          code: "gsap_vars_array",
+          severity: "error",
+          message:
+            `\`${hit.method}()\` gets its ${which} as an array. GSAP settings must be an object: ` +
+            `write \`${example}\`, not \`[${example}]\`. GSAP reads the array index as a CSS property ` +
+            'named "0", which throws once the element has an inline style and stops the ' +
+            "composition's timeline from registering.",
+          fixHint: single
+            ? "Remove the square brackets around the settings object."
+            : "Pass one settings object. For steps in sequence, put them in `keyframes: [...]` " +
+              "inside it, or write one tween per step.",
+          snippet: truncateSnippet(hit.callSource),
         });
       }
     }

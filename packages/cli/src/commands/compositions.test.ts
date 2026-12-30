@@ -33,6 +33,21 @@ describe("parseCompositions", () => {
     },
   );
 
+  it.each(["wide", "0", "-1", "Infinity", ""])(
+    "falls back to the default size when data-width is %s",
+    (value) => {
+      const html = `<div data-composition-id="host" data-width="${value}" data-height="${value}"></div>`;
+
+      expect(parseCompositions(html, ".")[0]).toMatchObject({ width: 1920, height: 1080 });
+    },
+  );
+
+  it.each(["1280px", "1280.5"])("reads data-width %s as the renderer does", (value) => {
+    const html = `<div data-composition-id="host" data-width="${value}" data-height="720"></div>`;
+
+    expect(parseCompositions(html, ".")[0]).toMatchObject({ width: 1280, height: 720 });
+  });
+
   it("resolves relative sub-composition starts when computing host duration", () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hyperframes-compositions-"));
 
@@ -92,6 +107,27 @@ describe("parseSubComposition", () => {
       expect(parseSubComposition(html, "fallback", 1920, 1080).duration).toBe(3);
     },
   );
+
+  it.each(["wide", "0", "-1", "Infinity", ""])(
+    "falls back to the parent size when sub-composition data-width is %s",
+    (value) => {
+      const html = `<template><div data-composition-id="scene" data-width="${value}" data-height="${value}"></div></template>`;
+
+      expect(parseSubComposition(html, "fallback", 1280, 720)).toMatchObject({
+        width: 1280,
+        height: 720,
+      });
+    },
+  );
+
+  it("reads a sub-composition data-width of 1920px as 1920, not the parent size", () => {
+    const html = `<template><div data-composition-id="scene" data-width="1920px" data-height="1080"></div></template>`;
+
+    expect(parseSubComposition(html, "fallback", 640, 360)).toMatchObject({
+      width: 1920,
+      height: 1080,
+    });
+  });
 
   it("reads template-wrapped sub-composition contents", () => {
     const html = `

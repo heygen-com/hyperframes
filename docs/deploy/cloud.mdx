@@ -59,7 +59,11 @@ hyperframes cloud render --resolution 4k
 
 ## Check what will upload
 
-When the project fits under the 200 MB project archive limit, it is sent as one zip. When it does not, media no page, script or variable names is left out first, then the largest media files the project names by path upload as HeyGen assets, eight at a time, just enough for the rest to fit, and are referenced by public, unsigned URL. Uploads are cached, so re-rendering uploads only new or changed media. Media is streamed from disk as it uploads, so a large file never has to fit in memory; editing one while the command is preparing it stops the run. Inspect what will upload before starting a render:
+The CLI aims to keep the project ZIP under 190 MiB. Above that target, it uploads the largest media files it can link to HeyGen assets first, up to eight at a time. It rewrites those references in the ZIP to public, unsigned URLs. Anyone with a URL can fetch the media. The CLI reuses cached uploads when possible.
+
+The ZIP can be up to 2 GiB. Files without a recognized reference stay in it because a script or variable may select them at runtime. If the ZIP is still too large, the CLI stops and lists the largest remaining files. Large ZIPs stream through a temporary file on disk.
+
+Check the ZIP size and planned asset uploads before rendering.
 
 ```bash
 hyperframes cloud render --dry-run

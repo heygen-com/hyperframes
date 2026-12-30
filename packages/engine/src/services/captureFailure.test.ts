@@ -41,30 +41,42 @@ describe("classifyCaptureFailure", () => {
     expect(classifyCaptureFailure(new Error(message)).kind).toBe(kind);
   });
 
-  it("lets the composed signal authoritatively classify cancellation", () => {
+  it("calls a failure cancelled only when it carries the stop's own reason", () => {
     const controller = new AbortController();
-    controller.abort();
-    expect(
-      classifyCaptureFailure(new Error("Target closed"), { signal: controller.signal }).kind,
-    ).toBe("cancelled");
+    controller.abort(new Error("stalled"));
+    const { signal } = controller;
+    expect(classifyCaptureFailure(new Error("Target closed"), { signal }).kind).toBe(
+      "transient_browser",
+    );
+    const fromStop = new Error("Target closed", { cause: signal.reason });
+    expect(classifyCaptureFailure(fromStop, { signal }).kind).toBe("cancelled");
   });
 
-  it("lets a later cancellation override an already typed transient failure", () => {
+  it("keeps an already typed failure a later stop did not cause, and reclassifies one it did", () => {
     const controller = new AbortController();
-    const transient = new CaptureFailure({
+    const diagnostics = [
+      { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
+    ];
+    controller.abort(new Error("stalled"));
+    const independent = new CaptureFailure({
       kind: "transient_browser",
       message: "Target closed",
-      workerDiagnostics: [
-        { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
-      ],
+      workerDiagnostics: diagnostics,
     });
-    controller.abort();
+    expect(classifyCaptureFailure(independent, { signal: controller.signal }).kind).toBe(
+      "transient_browser",
+    );
 
-    const cancelled = classifyCaptureFailure(transient, { signal: controller.signal });
-
+    const caused = new CaptureFailure({
+      kind: "transient_browser",
+      message: "Target closed",
+      cause: controller.signal.reason,
+      workerDiagnostics: diagnostics,
+    });
+    const cancelled = classifyCaptureFailure(caused, { signal: controller.signal });
     expect(cancelled.kind).toBe("cancelled");
-    expect(cancelled.cause).toBe(transient);
-    expect(cancelled.workerDiagnostics).toEqual(transient.workerDiagnostics);
+    expect(cancelled.cause).toBe(caused);
+    expect(cancelled.workerDiagnostics).toEqual(diagnostics);
   });
 
   it("preserves cause and immutable worker diagnostics", () => {

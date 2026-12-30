@@ -16,7 +16,12 @@ import {
 import type { DomEditSelection } from "./domEditingTypes";
 
 type KeyChord = Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey">;
-type Press = { clientX: number; clientY: number; currentTarget?: EventTarget | null };
+type Press = {
+  clientX: number;
+  clientY: number;
+  currentTarget?: EventTarget | null;
+  nativeEvent?: Event;
+};
 
 const pressedOnSelectionBox = (event: Press) =>
   event.currentTarget instanceof Element &&
@@ -38,7 +43,7 @@ const isPlainEnter = (event: KeyChord) =>
  */
 export function useInlineTextEditing(
   selectionRef: RefObject<DomEditSelection | null>,
-  { enterFromWindow = false }: { enterFromWindow?: boolean } = {},
+  { hostInput = false }: { hostInput?: boolean } = {},
 ): {
   editing: boolean;
   /** Open an edit when this press pairs with the last one. */
@@ -60,6 +65,8 @@ export function useInlineTextEditing(
     onPause: () => usePlayerStore.getState().setIsPlaying(false),
   });
   const lastPressRef = useRef<PressMark | null>(null);
+  /** The press the host-mode record already took, and the one before it: the box never pairs a press with itself. */
+  const recordedRef = useRef<{ event: Event; before: PressMark | null } | null>(null);
 
   /**
    * The element under this press, hit-tested now rather than read from state.
@@ -95,16 +102,42 @@ export function useInlineTextEditing(
     return { x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale };
   };
 
+  const markOf = (event: Press): PressMark => ({
+    x: event.clientX,
+    y: event.clientY,
+    at: Date.now(),
+    element: elementUnderPress(event),
+  });
+
   /** The element this press opens when it pairs with the last one, else null. */
   const pairedPress = (event: Press) => {
     const iframe = actions?.previewIframeRef?.current;
-    const element = elementUnderPress(event);
-    const press = { x: event.clientX, y: event.clientY, at: Date.now(), element };
+    const recorded = recordedRef.current;
+    const previous =
+      recorded && recorded.event === event.nativeEvent ? recorded.before : lastPressRef.current;
+    const press = markOf(event);
     const sealed = Boolean(iframe && previewFrameOpaque(iframe));
-    const paired = isDoublePress(lastPressRef.current, press, sealed);
+    const paired = isDoublePress(previous, press, sealed);
     lastPressRef.current = press;
-    return paired ? element : null;
+    return paired ? press.element : null;
   };
+  const recordPress = (event: PointerEvent) => {
+    recordedRef.current = { event, before: lastPressRef.current };
+    lastPressRef.current = markOf(event);
+  };
+  const recordPressRef = useRef(recordPress);
+  recordPressRef.current = recordPress;
+
+  // A host that takes the canvas' presses takes the first press of a double press too:
+  // record every press, before the host acts on it, so the second one has its pair.
+  useEffect(() => {
+    if (!hostInput) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button === 0) recordPressRef.current(event);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [hostInput]);
 
   const openTextAt = (element: HTMLElement, event: Press) => {
     const selection = selectionRef.current;
@@ -134,7 +167,7 @@ export function useInlineTextEditing(
   // A host-mode canvas takes no presses of its own, so it is rarely focused;
   // with nothing focused, Enter comes via the window.
   useEffect(() => {
-    if (!enterFromWindow) return;
+    if (!hostInput) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const { body, documentElement } = window.document;
       if (event.defaultPrevented || (event.target !== body && event.target !== documentElement))
@@ -143,7 +176,7 @@ export function useInlineTextEditing(
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [enterFromWindow]);
+  }, [hostInput]);
 
   return {
     editing: inlineText.session !== null,

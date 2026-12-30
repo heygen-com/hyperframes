@@ -115,7 +115,7 @@ export function scanPendingCompositionAssets(
         runtimeWindow?.__timelines ?? {},
       ),
     )
-    .filter((el) => el.readyState < HAVE_FUTURE_DATA);
+    .filter((el) => el.seeking || el.readyState < HAVE_FUTURE_DATA);
   // A lazy image off the first frame loads only once shown, so no scope can wait on it.
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
@@ -146,12 +146,16 @@ function collectPendingCompositionAssets(
           resolve();
           return;
         }
-        const onSettled = () => {
+        const onSettled = (event: Event) => {
+          if ((event.type === "canplay" || event.type === "seeked") && el.seeking) return;
+          if (event.type === "seeked" && el.readyState < HAVE_FUTURE_DATA) return;
+          el.removeEventListener("seeked", onSettled);
           el.removeEventListener("canplay", onSettled);
           el.removeEventListener("error", onSettled);
           signal.removeEventListener("abort", onSettled);
           resolve();
         };
+        el.addEventListener("seeked", onSettled);
         el.addEventListener("canplay", onSettled);
         el.addEventListener("error", onSettled);
         signal.addEventListener("abort", onSettled, { once: true });

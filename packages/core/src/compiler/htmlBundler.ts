@@ -94,7 +94,7 @@ import {
   resolveWithinProject,
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import { readTextFile } from "@hyperframes/parsers/asset-resolution";
+import { existingInAnyUnicodeForm, readTextFile } from "@hyperframes/parsers/asset-resolution";
 import {
   isHtmlTemplate,
   resolveBundleSourceDir,
@@ -1320,8 +1320,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     // document; project-root refs with no such sibling stay as authored.
     assetExists: (path: string) => {
       const resolved = resolveEntryPath(path);
-      if (resolved) noteRead(resolved);
-      return resolved !== null && existsSync(resolved);
+      if (!resolved) return false;
+      noteRead(resolved);
+      const found = existingInAnyUnicodeForm(projectDir, resolved);
+      return found !== null && isSafeProjectPath(found);
     },
     flattenInnerRoot: prepareFlattenedInnerRoot,
     tagScenes: options?.sceneParts === true,

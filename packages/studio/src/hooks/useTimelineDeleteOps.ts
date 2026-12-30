@@ -14,7 +14,11 @@ import {
 } from "../utils/studioHelpers";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import type { ApplyMarqueeSelection } from "./useTimelineEditingTypes";
-import { buildPatchTarget, syncCompositionDurationWithEnd } from "./timelineEditingHelpers";
+import {
+  buildPatchTarget,
+  requirePatchTarget,
+  syncCompositionDurationWithEnd,
+} from "./timelineEditingHelpers";
 import { timingGestureStep } from "./timelineTimingSync";
 import { captureDurationRollback, removeIframeTimelineElements } from "./previewTimingPatch";
 import { setLinkInSource } from "../components/editor/mediaLinkEdits";
@@ -215,13 +219,7 @@ export function useTimelineDeleteOps({
             rewrite: async (originalContent) => {
               // One request removes every selected element and rewrites the file once, so a
               // large selection is a single round trip and a single history entry.
-              const patchTargets = sameFile.map((target) => {
-                const patchTarget = buildPatchTarget(target);
-                if (!patchTarget) {
-                  throw new Error(`Timeline element ${target.id} is missing a patchable target`);
-                }
-                return patchTarget;
-              });
+              const patchTargets = sameFile.map(requirePatchTarget);
               const removeResponse = await studioApiFetch(
                 buildProjectApiPath(
                   pid,

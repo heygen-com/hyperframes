@@ -52,6 +52,10 @@ export const skillModuleCopies = [
     ],
   ],
   [
+    "skills/media-use/audio/scripts/trusted_program.py",
+    ["skills/community/agent-wrapped/scripts/trusted_program.py"],
+  ],
+  [
     "skills/hyperframes/scripts/lib/windows-exe-search.mjs",
     [
       "skills/media-use/scripts/lib/windows-exe-search.mjs",

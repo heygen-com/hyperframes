@@ -215,12 +215,21 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ],
   ];
 
+function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  for (let at = error, depth = 0; at !== undefined && depth < 8; depth++) {
+    if (at === signal.reason) return true;
+    at = at instanceof Error ? at.cause : undefined;
+  }
+  return false;
+}
+
 function classifyKind(
   error: unknown,
   message: string,
   signal: AbortSignal | undefined,
 ): CaptureFailureKind {
-  if (signal?.aborted || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
+  if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
     return "cancelled";
   }
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));

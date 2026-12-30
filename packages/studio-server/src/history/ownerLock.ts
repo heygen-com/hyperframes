@@ -6,6 +6,7 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { cannotHardLink, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { keptCreatedAt, windowsCreatedAt } from "./windowsProcessCreation.js";
 
 const run = promisify(execFile);
 
@@ -22,6 +23,9 @@ export class HistoryBusyError extends Error {
 const WINDOWS_BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
 const TAKING_MS = 2_000;
 const BOOT_SLACK_MS = 60_000;
+const CREATION_SLACK_MS = 60_000;
+const CLOCK_SET_BACK_MS = 24 * 60 * 60_000;
+const LET_GO_FIRST_MS = 500;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
@@ -54,7 +58,7 @@ export async function processStart(pid: number): Promise<string | null> {
       const fields = await readFile(`/proc/${pid}/stat`, "utf-8");
       return fields.slice(fields.lastIndexOf(")") + 2).split(" ")[19] ?? null;
     }
-    if (process.platform === "win32") return null;
+    if (process.platform === "win32") return (await windowsCreatedAt(pid))?.toString() ?? null;
     const ps = await run("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...process.env, LC_ALL: "C" },
@@ -75,10 +79,17 @@ export async function readPlainFile(path: string): Promise<string | null> {
   }
 }
 
+/** Versions that read no start on Windows take a bare pid's record as proof of life; they skip this line. */
+function recordHead(pid: number): string {
+  return process.platform === "win32" ? `${pid} created` : String(pid);
+}
+
 async function recordedStart(file: string, pid: number): Promise<string | null> {
   try {
-    const [owner, ...start] = ((await readPlainFile(`${file}.start`)) ?? "").split("\n");
-    return Number(owner) === pid && start.length > 0 ? start.join("\n") : null;
+    const record = `${file}.start`;
+    if ((await stat(record)).mtimeMs < (await stat(file)).mtimeMs) return null;
+    const [owner, ...start] = ((await readPlainFile(record)) ?? "").split("\n");
+    return owner === recordHead(pid) && start.length > 0 ? start.join("\n") : null;
   } catch {
     return null;
   }
@@ -91,19 +102,46 @@ export async function replaceOwnFile(path: string, content: string): Promise<voi
 
 async function recordStart(file: string): Promise<void> {
   const start = await processStart(process.pid);
-  if (start) await replaceOwnFile(`${file}.start`, `${process.pid}\n${start}`);
+  if (start) await replaceOwnFile(`${file}.start`, `${recordHead(process.pid)}\n${start}`);
 }
 
 /** Whether `pid` still runs the process that took `file`: its recorded start matches, else the lock postdates boot. */
 async function holdsLock(file: string, pid: number): Promise<boolean> {
   if (!alive(pid)) return false;
+  if (process.platform === "win32") {
+    // Read first: it is slow, and the record must be the one on disk when the answer is used.
+    const created = await keptCreatedAt(file, pid, await writtenAt(file));
+    return createdBeforeLock(file, await recordedStart(file, pid), created);
+  }
   const recorded = await recordedStart(file, pid);
   if (recorded !== null) {
     const now = await processStart(pid);
     return now === null || now === recorded;
   }
+  return createdBeforeLock(file, null, null);
+}
+
+async function writtenAt(file: string): Promise<number | null> {
   try {
-    return (await stat(file)).mtimeMs > Date.now() - uptime() * 1000 - BOOT_SLACK_MS;
+    return (await stat(file)).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+async function createdBeforeLock(
+  file: string,
+  recorded: string | null,
+  created: number | null,
+): Promise<boolean> {
+  if (created !== null && recorded !== null && /^\d{13}$/.test(recorded)) {
+    return created <= Number(recorded) + CREATION_SLACK_MS;
+  }
+  try {
+    const { mtimeMs } = await stat(file);
+    if (created !== null && created <= mtimeMs) return true;
+    if (mtimeMs <= Date.now() - uptime() * 1000 - BOOT_SLACK_MS) return false;
+    return created === null || created <= mtimeMs + CLOCK_SET_BACK_MS;
   } catch {
     return true;
   }
@@ -190,6 +228,7 @@ async function evictDeadOwner(file: string): Promise<boolean> {
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
     if (holder === null || !(await deadHolder(evictor, holder))) return false;
+    await rm(`${evictor}.start`, { force: true });
     await rm(evictor, { force: true });
     return true;
   }
@@ -243,13 +282,20 @@ async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   }
 }
 
-async function attemptClaim(file: string, urlFile: string, deadline: number): Promise<Attempt> {
+async function attemptClaim(
+  file: string,
+  urlFile: string,
+  judgeFrom: number,
+  deadline: number,
+): Promise<Attempt> {
   if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
+  if (Date.now() < judgeFrom && alive(pid)) return "wait";
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
-  if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
-  return "wait";
+  if (Date.now() < deadline) return "wait";
+  if (await claimOrBusy(file, urlFile)) return "claimed";
+  throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
 }
 
 /**
@@ -263,12 +309,15 @@ export async function takeHistoryOwnership(
 ): Promise<() => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
-  const deadline = Date.now() + waitMs;
+  const asked = Date.now();
+  const deadline = asked + waitMs;
+  const judgeFrom =
+    process.platform === "win32" ? asked + Math.min(waitMs, LET_GO_FIRST_MS) : asked;
   await mkdir(home, { recursive: true });
   for (;;) {
     let next: Attempt = "wait";
     try {
-      next = await attemptClaim(file, urlFile, deadline);
+      next = await attemptClaim(file, urlFile, judgeFrom, deadline);
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }

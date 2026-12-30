@@ -36,19 +36,56 @@ async function withTempDir(fn) {
   }
 }
 
+const CPU_SAMPLE_CAP_MS = 25_000;
+
+function buildStepScript({
+  lines,
+  code,
+  gapMs = 0,
+  busy = false,
+  cpuLog,
+  capMs = CPU_SAMPLE_CAP_MS,
+}) {
+  const rest = `for (const line of lines.slice(1)) console.log(line); process.exit(${code});`;
+  if (!busy) {
+    return `const lines = ${JSON.stringify(lines)};
+console.log(lines[0]);
+setTimeout(() => { ${rest} }, ${gapMs});`;
+  }
+  return `const fs = require("node:fs");
+const lines = ${JSON.stringify(lines)};
+const cpuLog = ${JSON.stringify(cpuLog)};
+const sampleLine = /\\d\\d:\\d\\d:\\d\\dZ total \\d+% of \\d+ cores: .*\\bnode \\d+ \\d+%/;
+const cap = Date.now() + ${capMs};
+console.log(lines[0]);
+function hasSample() {
+  try { return sampleLine.test(fs.readFileSync(cpuLog, "utf8")); } catch { return false; }
+}
+function tick() {
+  if (hasSample() || Date.now() >= cap) { ${rest} }
+  const burstEnd = Date.now() + 80;
+  while (Date.now() < burstEnd);
+  setTimeout(tick, 20);
+}
+tick();`;
+}
+
 // A step is one native command, as CI's are; the wrapper redirects that command's output into its log.
-// `busy` spends the gap on the CPU instead of waiting it out.
+// `busy` burns CPU in bursts until the wrapper writes its first CPU sample to deadline-cpu.log (capped at 25 s).
 async function runStep(lines, code, gapMs = 0, busy = false, dir) {
   const owned = !dir;
   const targetDir = dir ?? mkdtempSync(join(tmpdir(), "deadline-"));
   try {
-    const step = join(targetDir, "step.mjs");
-    const rest = `for (const line of lines.slice(1)) console.log(line); process.exit(${code});`;
+    const step = join(targetDir, "step.cjs");
     writeFileSync(
       step,
-      `const lines = ${JSON.stringify(lines)};
-console.log(lines[0]);
-${busy ? `const end = Date.now() + ${gapMs}; while (Date.now() < end); ${rest}` : `setTimeout(() => { ${rest} }, ${gapMs});`}`,
+      buildStepScript({
+        lines,
+        code,
+        gapMs,
+        busy,
+        cpuLog: join(targetDir, "deadline-cpu.log"),
+      }),
     );
     return await runPwsh(
       ["-NoProfile", "-File", script, "-Minutes", "1", "-Command", `node '${step}'`],
@@ -64,8 +101,8 @@ const STATE_LINE = /^\s*\d+ (Listen|Established|TimeWait|CloseWait|Bound|SynSent
 // A test that times out on a Windows runner (5 in a week, a different test each time) has no clue why on its own.
 const CPU = "CPU before a failing test";
 
-// Bounded to 3 on the 4-vCPU Windows runner so WMI/PerfMon sampling keeps a free core.
-describe("run-with-deadline on Windows", { ...onWindows, concurrency: 3 }, () => {
+// Bounded to 2 on the 4-vCPU Windows runner so WMI/PerfMon sampling keeps free cores under load.
+describe("run-with-deadline on Windows", { ...onWindows, concurrency: 2 }, () => {
   test("a step whose output says ENOBUFS gets the runner's TCP counts once and still fails", async () => {
     const step = await runStep(
       ["connect ENOBUFS 127.0.0.1:1", "net::ERR_NO_BUFFER_SPACE"],
@@ -195,3 +232,66 @@ test("every Windows test step runs under this script", () => {
     .map((step) => step.name);
   assert.deepEqual(bare, []);
 });
+
+// fails without the fix: busy steps exited after a fixed 7000 ms even when the first CPU sample had not landed yet.
+test("a busy step waits for the first node CPU sample in deadline-cpu.log and stops at its cap if none arrives", () =>
+  withTempDir(async (dir) => {
+    const cpuLog = join(dir, "deadline-cpu.log");
+    const step = join(dir, "step.cjs");
+    writeFileSync(
+      step,
+      buildStepScript({
+        lines: ["start", "failed line"],
+        code: 1,
+        gapMs: 50,
+        busy: true,
+        cpuLog,
+        capMs: 5_000,
+      }),
+    );
+    const child = spawn(process.execPath, [step], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let exited = false;
+    child.stdout.setEncoding("utf8");
+    const started = new Promise((resolve) => {
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+        if (stdout.includes("start")) resolve();
+      });
+    });
+    const closed = new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (status) => {
+        exited = true;
+        resolve(status);
+      });
+    });
+    await started;
+    // Wait past gapMs (50 ms) with no sample written: the child must still be waiting.
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.equal(exited, false, "step exited before deadline-cpu.log got a CPU sample");
+    writeFileSync(cpuLog, "05:18:35Z total 25% of 4 cores: node 1234 20%; disk 1% busy, queue 0\n");
+    const status = await closed;
+    assert.equal(status, 1);
+    assert.match(stdout, /failed line/);
+
+    // Without any sample, the cap terminates the step instead of hanging.
+    const capStep = join(dir, "cap.cjs");
+    writeFileSync(
+      capStep,
+      buildStepScript({
+        lines: ["start", "capped"],
+        code: 0,
+        gapMs: 50,
+        busy: true,
+        cpuLog: join(dir, "missing-cpu.log"),
+        capMs: 250,
+      }),
+    );
+    const capStatus = await new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, [capStep], { stdio: "ignore" });
+      p.on("error", reject);
+      p.on("close", resolve);
+    });
+    assert.equal(capStatus, 0);
+  }));

@@ -21,6 +21,7 @@ import {
 import {
   addTo,
   Aliases,
+  allItems,
   ANY,
   below,
   inside,
@@ -30,7 +31,7 @@ import {
   spread,
   step,
 } from "./editAliases.js";
-import { FANOUT, paramsOf } from "./editFlows.js";
+import { FANOUT, ITERATES, paramsOf } from "./editFlows.js";
 import {
   callSinks,
   framesWithin,
@@ -168,7 +169,10 @@ interface Scan {
   returns: Map<Ast, Source[]>;
   /** What a classic script's top-level names and undeclared names are given, shared by every script. */
   globals: Map<string, Source[]>;
-  callbacks: WeakMap<Ast, Source>;
+  callbacks: WeakMap<Ast, Source[]>;
+  heldNames: Map<object, Set<string>>;
+  boundTo: WeakMap<Ast, [string, object]>;
+  unresolved: Source[];
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
   markup: Kind;
@@ -190,6 +194,8 @@ interface Scan {
   partial: WeakSet<Ast>;
   tangled: WeakSet<Ast>;
   handing: Handing[];
+  tweened: Tweened[];
+  defaulted: { vars: unknown; frames: Frame[] }[];
   writes: [Ast, () => void][];
   run: WeakSet<Ast>;
   classes: Map<string, Ast[]>;
@@ -622,6 +628,11 @@ const taggedPlaces: Places = (node, frames, scan, seen) => [
   ...placesIn((node.quasi as Ast).expressions as unknown[], frames, scan, seen).flatMap(heldBy),
 ];
 
+const LOGICAL_ASSIGN = new Set(["||=", "&&=", "??="]);
+
+const assigned = (node: Ast): unknown[] =>
+  LOGICAL_ASSIGN.has(String(node.operator)) ? [node.left, node.right] : [node.right];
+
 const PLACES: Record<string, Places> = {
   Identifier: (node, frames, scan) => [whole(nameSlot(String(node.name), frames, scan))],
   ThisExpression: (_, frames, scan) => thisSlot(frames, scan).map(whole),
@@ -634,7 +645,7 @@ const PLACES: Record<string, Places> = {
   LogicalExpression: (node, ...rest) => placesIn([node.left, node.right], ...rest),
   SequenceExpression: (node, ...rest) =>
     placesIn((node.expressions as unknown[]).slice(-1), ...rest),
-  AssignmentExpression: (node, ...rest) => placesIn([node.right], ...rest),
+  AssignmentExpression: (node, ...rest) => placesIn(assigned(node), ...rest),
   ChainExpression: (node, ...rest) => placesIn([node.expression], ...rest),
   AwaitExpression: (node, ...rest) => placesIn([node.argument], ...rest),
   ArrayExpression: (node, ...rest) =>
@@ -780,7 +791,7 @@ const PARTS: Record<string, (node: Ast) => unknown[] | null> = {
   ConditionalExpression: (node) => [node.consequent, node.alternate],
   LogicalExpression: (node) => [node.left, node.right],
   SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
-  AssignmentExpression: (node) => [node.right],
+  AssignmentExpression: assigned,
   ChainExpression: (node) => [node.expression],
   AwaitExpression: (node) => [node.argument],
 };
@@ -845,8 +856,8 @@ function followed(sources: Source[] | undefined, trace: Trace, past = trace.past
 /** A callback's parameter is given what the call it is handed to reads. */
 function markupParam([fn, at]: [Ast, number], trace: Trace): void {
   const how = { shows: trace.shows, runs: trace.runs };
-  const call = mark(trace.kind, fn, at, trace.scan, how) ? trace.scan.callbacks.get(fn) : undefined;
-  if (call) followed([call], trace);
+  const marked = mark(trace.kind, fn, at, trace.scan, how);
+  if (marked) followed(trace.scan.callbacks.get(fn), trace);
 }
 
 const returnsOf = (fn: Ast, trace: Trace) =>
@@ -958,7 +969,7 @@ const partOf = (value: Ast, scan: Scan) => {
 };
 
 const MORE_CARRIED: Record<string, (node: Ast) => unknown[]> = {
-  AssignmentExpression: (node) => [node.right],
+  AssignmentExpression: assigned,
   ChainExpression: (node) => [node.expression],
   AwaitExpression: (node) => [node.argument],
 };
@@ -998,8 +1009,42 @@ function sunkInto(sunk: Sunk, frames: Frame[], scan: Scan, shows: boolean): void
 const localCall = (call: Call, frames: Frame[]) =>
   call.callee.type === "Identifier" && frameOf(call.name, frames) !== undefined;
 
-const libraryCall = (call: Call, fns: Ast[], frames: Frame[]) =>
-  !fns.length && !localCall(call, frames) && outside(call);
+const MADE = new Set([
+  "ObjectExpression",
+  "ClassExpression",
+  "NewExpression",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
+
+const madeAs = (one: Ast, name: string) =>
+  isAst(one.id) && one.id.name === name && isAst(one.init) && MADE.has(one.init.type);
+
+const madeConst = (frame: Frame, name: string) =>
+  statementsOf(frame.node).some(
+    (one) =>
+      one.type === "VariableDeclaration" &&
+      one.kind === "const" &&
+      (one.declarations as Ast[]).some((declared) => madeAs(declared, name)),
+  );
+
+function pageObject(callee: Ast, frames: Frame[], scan: Scan): boolean {
+  const object = callee.object;
+  if (!isAst(object)) return false;
+  if (object.type === "ThisExpression") return true;
+  if (object.type !== "Identifier") return false;
+  const name = String(object.name);
+  const frame = frameOf(name, frames);
+  if (frame && madeConst(frame, name)) return true;
+  return scan.classes.has(name) || (frame?.fns.get(name)?.length ?? 0) > 0;
+}
+
+const libraryMayRun = (call: Call, fns: Ast[], frames: Frame[], scan: Scan) =>
+  !fns.length ||
+  (call.callee.type === "MemberExpression" && !pageObject(call.callee, frames, scan));
+
+const libraryCall = (call: Call, fns: Ast[], frames: Frame[], scan: Scan) =>
+  libraryMayRun(call, fns, frames, scan) && !localCall(call, frames) && outside(call);
 
 const handing = (call: Call, fns: Ast[], frames: Frame[], receivers: unknown[]): Handing => ({
   fns,
@@ -1011,19 +1056,21 @@ const handing = (call: Call, fns: Ast[], frames: Frame[], receivers: unknown[]):
 });
 
 const REDUCERS = new Set(["reduce", "reduceRight"]);
+const TIMERS = new Set(["setTimeout", "setInterval"]);
 
 const handedFns = (fn: unknown, frames: Frame[], scan: Scan): Ast[] => {
   if (isFnNode(fn)) return [fn];
   return isAst(fn) && fn.type === "Identifier" ? fnsCalled(String(fn.name), frames, scan) : [];
 };
 
-/** A callback is handed each element of the call's object, the arguments ahead of it, and `reduce`'s start. */
+/** A callback is handed each element of the call's object, the arguments ahead of it, and what `reduce` or a timer adds. */
 function callbacksHanded(call: Call, frames: Frame[], scan: Scan): void {
   const own = call.callee.type === "MemberExpression" ? [call.callee.object] : [];
   call.args.forEach((fn, at) => {
     const fns = handedFns(fn, frames, scan);
     if (!fns.length) return;
-    const after = call.unknown || REDUCERS.has(call.name) ? call.args.slice(at + 1) : [];
+    const handsOn = call.unknown || REDUCERS.has(call.name) || TIMERS.has(call.name);
+    const after = handsOn ? call.args.slice(at + 1) : [];
     const args = [...call.args.slice(0, at), ...after];
     scan.handing.push({ fns, args, unknown: true, receivers: [], frames, elements: own });
   });
@@ -1081,20 +1128,30 @@ function unnamedCallee(call: Call, frames: Frame[], scan: Scan): boolean {
 
 const ANYWHERE = [ANY, ANY, ANY, ANY];
 
-// A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
-function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
-  const given = call.unknown ? (node.arguments as unknown[]) : call.args;
+function writesAnywhere(
+  node: Ast,
+  given: unknown[],
+  frames: Frame[],
+  scan: Scan,
+  when: () => boolean,
+): void {
   const args = given.map(argValue).filter(isData);
   if (!args.length) return;
   const source = { values: [node], frames, plain: false };
   scan.writes.push([
     scan.tree,
     () => {
-      if (!unnamedCallee(call, frames, scan)) return;
+      if (!when()) return;
       for (const object of placesIn(args, frames, scan, new Set()))
         scan.aliases.write(object, ANYWHERE, source, []);
     },
   ]);
+}
+
+// A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
+function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  const given = call.unknown ? (node.arguments as unknown[]) : call.args;
+  writesAnywhere(node, given, frames, scan, () => unnamedCallee(call, frames, scan));
 }
 
 function paramsHanded(node: Ast, frames: Frame[], scan: Scan): void {
@@ -1105,6 +1162,7 @@ function paramsHanded(node: Ast, frames: Frame[], scan: Scan): void {
 function paramHanded(at: Ast, fn: Ast, list: Ast, frames: Frame[], scan: Scan, quiet: boolean) {
   const fns = handedFns(fn, frames, scan);
   scan.handing.push({ fns, args: [], unknown: true, receivers: [], frames, elements: [list] });
+  handedOn(fn, { values: [list], frames, plain: false }, true, frames, scan);
   const call = { callee: fn, name: calledName(fn) ?? "", args: [list], unknown: false };
   if (!quiet && !isFnNode(fn)) unnamedWrites(at, call, frames, scan);
 }
@@ -1136,7 +1194,7 @@ function onNew(node: Ast, frames: Frame[], scan: Scan): void {
   nestedHanded(call, fns, frames, scan);
   unnamedWrites(node, call, frames, scan);
   sunkInto(
-    callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames)),
+    callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames, scan)),
     frames,
     scan,
     false,
@@ -1279,27 +1337,200 @@ function tweenSets(vars: unknown, frames = false): [string, unknown][] | null {
   return sets;
 }
 
-function tweenSet(target: unknown, key: string, value: unknown, frames: Frame[], scan: Scan): void {
-  if (!isFnNode(value)) return wroteInto(target, [key], [value], frames, scan);
+interface Tweened {
+  target: unknown;
+  frames: Frame[];
+  tree: Ast;
+}
+
+const LIST_COPIES = new Set([
+  "slice",
+  "filter",
+  "concat",
+  "flat",
+  "toSorted",
+  "toReversed",
+  "toSpliced",
+  "with",
+]);
+
+const listCopy = (value: Ast) =>
+  value.type === "CallExpression" && LIST_COPIES.has(calledName(value.callee) ?? "");
+
+type Target = [unknown, Frame[], boolean];
+type Seen = Set<unknown>;
+
+const KNOWN_RESULTS = new Set([
+  "assign",
+  "getElementById",
+  "querySelector",
+  "querySelectorAll",
+  "getElementsByClassName",
+  "getElementsByTagName",
+  "closest",
+  "createElement",
+  "createElementNS",
+]);
+
+const copiedArgs = (call: Ast) =>
+  calledName(call.callee) === "concat" ? (call.arguments as unknown[]) : [];
+
+const listShaped = (value: unknown): boolean =>
+  isAst(value) &&
+  (value.type in CHOSEN ||
+    value.type in MORE_CARRIED ||
+    [
+      "ArrayExpression",
+      "Identifier",
+      "CallExpression",
+      "NewExpression",
+      "MemberExpression",
+    ].includes(String(value.type)));
+
+function opaqueCall(call: Ast, frames: Frame[], scan: Scan): boolean {
+  const callee = call.callee as Ast;
+  const name = calledName(callee) ?? "";
+  if (call.type === "NewExpression" || callee.type !== "Identifier")
+    return !KNOWN_RESULTS.has(name);
+  return !fnsNamed(callee, name, frames, scan).length;
+}
+
+function unread(value: Ast, frames: Frame[], scan: Scan): boolean {
+  if (value.type === "MemberExpression") return Boolean(value.computed);
+  if (!isNamed(value)) return false;
+  const name = String(value.name);
+  return paramAt(name, frames) !== null || !writesOf(name, frames, scan).get(name)?.length;
+}
+
+function rootOf(node: unknown): unknown {
+  return isAst(node) && node.type === "MemberExpression" ? rootOf(node.object) : node;
+}
+
+function libraryRoot(node: unknown, frames: Frame[]): boolean {
+  const root = rootOf(node);
+  return isNamed(root) && root.name !== "arguments" && globalRoot(root, frames);
+}
+
+function opaqueTargets(call: Ast, frames: Frame[]): Target[] {
+  const callee = call.callee as Ast;
+  const own = callee.type === "MemberExpression" ? [callee.object] : [];
+  const handed = [...own, ...(call.arguments as unknown[])].filter(
+    (one) => !libraryRoot(one, frames),
+  );
+  return handed.map((one): Target => [argValue(one), frames, true]);
+}
+
+function flattenedTargets(target: unknown, frames: Frame[], scan: Scan, seen: Seen): Target[] {
+  const value = argValue(target);
+  if (!isAst(value)) return [];
+  const called =
+    (value.type === "CallExpression" && !listCopy(value)) || value.type === "NewExpression";
+  if (!called)
+    return [[value, frames, unread(value, frames, scan)], ...listsIn(value, frames, scan, seen)];
+  const opaque = opaqueCall(value, frames, scan) ? opaqueTargets(value, frames) : [];
+  return [...opaque, ...returnedLists(value, frames, scan, seen)];
+}
+
+const innerTargets = (one: unknown, frames: Frame[], scan: Scan, seen: Seen) =>
+  listShaped(argValue(one)) ? flattenedTargets(one, frames, scan, seen) : [];
+
+function listsIn(value: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] {
+  const inner = (one: unknown) => innerTargets(one, frames, scan, seen);
+  const parts = CHOSEN[value.type] ?? MORE_CARRIED[value.type];
+  if (parts) return parts(value).flatMap(inner);
+  if (value.type === "ArrayExpression") return (value.elements as unknown[]).flatMap(inner);
+  if (listCopy(value)) return [(value.callee as Ast).object, ...copiedArgs(value)].flatMap(inner);
+  const name = isNamed(value) ? String(value.name) : null;
+  if (name === null || seen.has(name)) return [];
+  seen.add(name);
+  return (writesOf(name, frames, scan).get(name) ?? []).flatMap((one) =>
+    one.values.flatMap((held) => innerTargets(held, one.frames, scan, seen)),
+  );
+}
+
+function returnedLists(call: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] {
+  const callee = call.callee as Ast;
+  const fns = fnsNamed(callee, calledName(callee) ?? "", frames, scan).filter(
+    (fn) => !seen.has(fn),
+  );
+  for (const fn of fns) seen.add(fn);
+  return fns.flatMap((fn) =>
+    (scan.returns.get(fn) ?? []).flatMap((one) =>
+      one.values.flatMap((held) => innerTargets(held, one.frames, scan, seen)),
+    ),
+  );
+}
+
+const tweenTargets = (tween: Tweened, scan: Scan): Target[] => [
+  [tween.target, tween.frames, false],
+  ...flattenedTargets(tween.target, tween.frames, scan, new Set()),
+];
+
+function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
+  const given = placesGiven(source, scan);
+  const held = each ? project(given, [ANY]) : given;
+  for (const [target, frames, opaque] of tweenTargets(tween, scan))
+    for (const object of placesOf(target, frames, scan)) {
+      scan.aliases.write(object, allItems(object.at) ? [...object.at, key] : [key], source, held);
+      if (opaque) scan.aliases.writeUnderItems(object, key, source);
+    }
+}
+
+function tweenSet(tween: Tweened, key: string, value: unknown, from: Frame[], scan: Scan): void {
+  const sources = () =>
+    isFnNode(value)
+      ? (scan.returns.get(value) ?? [])
+      : [{ values: [value].filter(isAst), frames: from, plain: false }];
   scan.writes.push([
-    scan.tree,
+    tween.tree,
     () => {
-      for (const one of scan.returns.get(value) ?? []) intoObject(target, frames, [key], one, scan);
+      for (const one of sources()) tweenInto(tween, key, one, scan);
     },
   ]);
 }
 
+function varsInto(tween: Tweened, vars: unknown, from: Frame[], scan: Scan): void {
+  const sets = tweenSets(vars);
+  if (sets) for (const [key, value] of sets) tweenSet(tween, key, value, from, scan);
+  else {
+    const source = { values: [vars].filter(isAst), frames: from, plain: false };
+    scan.writes.push([tween.tree, () => tweenInto(tween, ANY, source, scan, true)]);
+  }
+}
+
+const defaultsKey = (one: Ast) => one.type === "Property" && keyName(one) === "defaults";
+
+function timelineDefaults(vars: unknown): unknown[] {
+  const props = isAst(vars) && vars.type === "ObjectExpression" ? (vars.properties as Ast[]) : null;
+  if (!props?.every((one) => one.type === "Property" && !one.computed)) return [vars];
+  return props.filter(defaultsKey).map((one) => one.value);
+}
+
+function defaultsOf(call: Call, frames: Frame[], scan: Scan): void {
+  if (call.name !== "timeline" && call.name !== "defaults") return;
+  const given = call.unknown ? call.args : call.args.slice(0, 1);
+  for (const one of given)
+    for (const vars of call.name === "timeline" ? timelineDefaults(one) : [one])
+      scan.defaulted.push({ vars, frames });
+}
+
+// Every defaults on the page is judged on every tween, not only on its own timeline's: stricter than gsap.
+function defaultsInto(scan: Scan): void {
+  for (const tween of scan.tweened)
+    for (const { vars, frames } of scan.defaulted) varsInto(tween, vars, frames, scan);
+}
+
 function tweenWrites(call: Call, frames: Frame[], scan: Scan): void {
+  if (call.callee.type !== "MemberExpression") return;
+  defaultsOf(call, frames, scan);
   const at = TWEEN_VARS.get(call.name);
-  if (!at || call.callee.type !== "MemberExpression") return;
+  if (!at) return;
+  const tween = { target: call.args[0], frames, tree: scan.tree };
+  scan.tweened.push(tween);
   const held = call.unknown
     ? call.args.slice(1)
     : settingsAt(call.name, call.args, at).map((k) => call.args[k]);
-  for (const vars of held) {
-    const sets = tweenSets(vars);
-    if (sets) for (const [key, value] of sets) tweenSet(call.args[0], key, value, frames, scan);
-    else wroteInto(call.args[0], [ANY], [vars], frames, scan, true);
-  }
+  for (const vars of held) varsInto(tween, vars, frames, scan);
 }
 
 function returned(value: unknown, frames: Frame[], scan: Scan): void {
@@ -1323,9 +1554,114 @@ function callWrites(call: Call, frames: Frame[], scan: Scan): void {
   wroteInto(target, [into], values, frames, scan, assign);
 }
 
+function callbackGiven(fn: Ast, source: Source, scan: Scan): void {
+  const sources = scan.callbacks.get(fn) ?? [];
+  scan.callbacks.set(fn, sources);
+  sources.push(source);
+}
+
+const choices = (value: unknown): unknown[] =>
+  (isAst(value) ? CHOSEN[value.type]?.(value).flatMap(choices) : undefined) ?? [value];
+
+const HANDS_OWN = new Set([...ITERATES, "then", "replace", "replaceAll", "sort", "toSorted"]);
+
+// One handed by name is given the call's other arguments and, for a list's loop, the list.
 function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
-  const source = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
-  for (const one of call.args) if (isFnNode(one)) scan.callbacks.set(one, source);
+  const all = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
+  const member = call.callee.type === "MemberExpression";
+  const own = member && HANDS_OWN.has(call.name) ? [call.callee.object] : [];
+  const runs = RUNS_ARGS.has(call.name) || call.name === "delayedCall";
+  call.args.forEach((arg, at) => {
+    const rest = [...own, ...call.args.filter((_, k) => k !== at)].filter(isData);
+    const others = { values: rest, frames, plain: false };
+    for (const one of choices(arg))
+      if (isFnNode(one)) callbackGiven(one, all, scan);
+      else handedOn(one, others, runs, frames, scan);
+  });
+}
+
+function handedOn(one: unknown, source: Source, runs: boolean, frames: Frame[], scan: Scan): void {
+  const fns = handedFns(one, frames, scan);
+  for (const fn of fns) callbackGiven(fn, source, scan);
+  if (runs && !fns.length && carries(one)) scan.unresolved.push(source);
+}
+
+function unresolvedInto(scan: Scan): void {
+  const unbound = scan.seen.flatMap(([fn]) => (scan.bound.has(fn) ? [] : [fn]));
+  const loose = new Set([...scan.held.flatMap((one) => one.fns), ...unbound]);
+  for (const source of scan.unresolved) for (const fn of loose) callbackGiven(fn, source, scan);
+}
+
+const QUICK = new Set(["quickSetter", "quickTo"]);
+
+// interpolate with its mutate flag writes each key of its end onto its start; the flag is not read.
+function interpolated(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  if (call.unknown)
+    return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
+  const [start, end] = call.args;
+  wrote(start, [end], frames, scan, { named: true });
+  wroteInto(start, [ANY], [end], frames, scan, true);
+}
+
+const GLOBAL = {};
+
+function bindingOf(name: string, frames: Frame[]): object {
+  const frame = frameOf(name, frames);
+  return frame && !shared(frame.node) ? frame : GLOBAL;
+}
+
+function nameHeld(node: Ast, frames: Frame[], scan: Scan): void {
+  if (scan.called.has(node)) return;
+  const name = String(node.name);
+  const binding = bindingOf(name, frames);
+  scan.heldNames.set(binding, (scan.heldNames.get(binding) ?? new Set()).add(name));
+}
+
+function setterBound(node: Ast, frames: Frame[], scan: Scan): void {
+  const id = node.id;
+  if (isNamed(id) && isAst(node.init))
+    scan.boundTo.set(node.init, [String(id.name), bindingOf(String(id.name), frames)]);
+}
+
+const callsName = (site: Site, [name, binding]: [string, object]) =>
+  isNamed(site.call.callee) && site.call.name === name && bindingOf(name, site.frames) === binding;
+
+// A setter held other than by one name or a call at once may be given anything: the call that made it stands for that.
+function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
+  const bound = scan.boundTo.get(node);
+  const sites = scan.sites.filter(
+    (site) => site.call.callee === node || (bound !== undefined && callsName(site, bound)),
+  );
+  const held = bound ? scan.heldNames.get(bound[1])?.has(bound[0]) : !sites.length;
+  const unknown = { values: [node], frames, plain: false };
+  return [
+    ...(held ? [unknown] : []),
+    ...sites.map((site) =>
+      site.call.unknown
+        ? unknown
+        : { values: site.call.args.map(argValue).filter(isAst), frames: site.frames, plain: false },
+    ),
+  ];
+}
+
+function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  if (call.unknown)
+    return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
+  const key = step(literalKey(call.args[1]));
+  scan.writes.push([
+    scan.tree,
+    () => {
+      for (const source of setterGiven(node, frames, scan))
+        for (const path of [[key], [ITEM, key]])
+          intoObject(call.args[0], frames, path, source, scan);
+    },
+  ]);
+}
+
+function helperWrites(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
+  if (call.callee.type !== "MemberExpression" || !libraryMayRun(call, fns, frames, scan)) return;
+  if (call.name === "interpolate") interpolated(node, call, frames, scan);
+  if (QUICK.has(call.name)) quickWrites(node, call, frames, scan);
 }
 
 const listInto = (value: unknown, frames: Frame[], scan: Scan) =>
@@ -1407,9 +1743,10 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   if (call.callee.type === "MemberExpression")
     keyedInto(call.callee, "property", frames, scan, (texts) => markupArgs(call, texts));
   callWrites(call, frames, scan);
+  helperWrites(node, call, site.fns, frames, scan);
   callbacksOf(call, frames, scan);
   constArgs(call, frames, scan);
-  const library = libraryCall(call, site.fns, frames);
+  const library = libraryCall(call, site.fns, frames, scan);
   const shows = ATTR_CALLS.has(call.name);
   sunkInto(callSinks(call, node.arguments as unknown[], library), frames, scan, shows);
   listSinks(call, frames, scan);
@@ -1566,12 +1903,15 @@ function fieldGiven(node: Ast, frames: Frame[], scan: Scan): void {
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
   NewExpression: onNew,
-  Identifier: (node, frames, scan) =>
-    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan),
+  Identifier: (node, frames, scan) => {
+    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan);
+    nameHeld(node, frames, scan);
+  },
   MemberExpression: (node, _, scan) => onProperty(node, scan),
   ObjectPattern: (node, _, scan) => onPattern(node, scan),
   AssignmentExpression: onAssign,
   VariableDeclarator: (node, frames, scan) => {
+    setterBound(node, frames, scan);
     namedFrom(node.id, node.init, frames, scan);
     wrote(node.id, [node.init], frames, scan, { plain: true });
   },
@@ -1894,6 +2234,9 @@ export function makersOf(trees: Ast[]): Makers {
     returns: new Map(),
     globals: new Map(),
     callbacks: new WeakMap(),
+    heldNames: new Map(),
+    boundTo: new WeakMap(),
+    unresolved: [],
     consts: new WeakMap(),
     tags: kindOf(tagFrom, true),
     markup: kindOf(markupFrom, false, true),
@@ -1912,6 +2255,8 @@ export function makersOf(trees: Ast[]): Makers {
     partial: new WeakSet(),
     tangled: new WeakSet(),
     handing: [],
+    tweened: [],
+    defaulted: [],
     writes: [],
     run: new WeakSet(),
     classes: new Map(),
@@ -1927,8 +2272,10 @@ export function makersOf(trees: Ast[]): Makers {
     walk(tree, [], scan);
   }
   keysNamed(scan);
+  defaultsInto(scan);
   for (const [tree, write] of scan.writes) bounded([tree], scan, write);
   handingInto(scan);
+  unresolvedInto(scan);
   const named = [...trees.reduce((into, tree) => markupNames(tree, into), new Set<string>())];
   for (const one of scan.keyed)
     for (const value of one.sink(keyTexts(one.key, one.frames, scan) ?? named))

@@ -115,15 +115,8 @@ interface SurfacedComposition {
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
 
-// <template> content lives in an inert DocumentFragment that document-level
-// querySelectorAll does not traverse — and sub-compositions are REQUIRED to wrap
-// markup + script in <template>. Query the document and every template fragment
-// (including templates nested inside another template's fragment, walked
-// iteratively), or template-wrapped compositions surface zero tweens/keyframes.
-// Ordering contract: document-level matches come first, then template contents
-// in discovery order — NOT strict source order when a file mixes top-level and
-// template scripts. Spec-conformant sub-compositions keep everything in one
-// template, so mixed files only need to parse, not preserve interleaving.
+// Keep template contents detached so selectors and animated ancestors stop at the scene boundary.
+// Search the document first, then fragments in discovery order.
 function compositionRoots(html: string): Array<{ querySelectorAll(s: string): Iterable<Element> }> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const roots: Array<{ querySelectorAll(s: string): Iterable<Element> }> = [doc];

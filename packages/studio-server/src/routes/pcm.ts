@@ -1,3 +1,4 @@
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -20,7 +21,7 @@ async function projectFile(
   sub: string | null,
 ): Promise<string | null> {
   if (sub === null) return null;
-  const path = resolve(dir, sub);
+  const path = await fileInAnyUnicodeFormOff(dir, resolve(dir, sub));
   if (!(await servesProjectMedia(adapter, dir, path))) return null;
   return (await stat(path).catch(() => null)) ? path : null;
 }

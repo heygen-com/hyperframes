@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { usePlayerStore, type TimelineElement } from "../player";
 import { jsonResponse, requestUrl } from "./fetchStubTestUtils";
 import { useTimelineEditing } from "./useTimelineEditing";
+import { useLinkedClipPreferences } from "../utils/linkedClipPreferences";
 import {
   buildMissingCompositionElements,
   createTimelineElementFromManifestClip,
@@ -1089,6 +1090,173 @@ describe("useTimelineEditing: canEdit gate", () => {
 
     expect(writeProjectFile).not.toHaveBeenCalled();
     expect(recordEdit).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  // fails without the fix: the clip left the preview, then the write refused "missing a patchable target".
+  it("refuses a delete that holds a clip the source never names, before anything changes", async () => {
+    const { iframe, clip, del, elementsDelete, writeProjectFile, recordEdit, showToast, unmount } =
+      setupSingleClipHarness();
+    const nameless = {
+      ...clip,
+      id: "made",
+      domId: undefined,
+      hfId: undefined,
+      selector: undefined,
+    };
+
+    await act(async () => {
+      await del(nameless);
+      await elementsDelete([clip, nameless]);
+      await flushAsyncWork();
+    });
+
+    expect(writeProjectFile).not.toHaveBeenCalled();
+    expect(recordEdit).not.toHaveBeenCalled();
+    expect(iframe.contentDocument?.getElementById("clip")).not.toBeNull();
+    expect(showToast).toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    unmount();
+  });
+
+  // fails without the fix: the drop's stand-in slot has no handle, so every drop was refused.
+  it("still drops an asset onto the timeline: a drop's target is a new clip", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const showToast = vi.fn();
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: [],
+        showToast,
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await act(async () => {
+      await hook!.handleTimelineAssetDrop("assets/a.png", { start: 1, track: 0 }).catch(() => {});
+    });
+    expect(showToast).not.toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    expect(fetchMock, "the drop went on to write").toHaveBeenCalled();
+    unmount();
+  });
+
+  // fails without the fix: the group's volume writes the group, yet a member with no handle refused it.
+  it("sets an audio group's volume when one member has no handle", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    iframe.contentDocument!.body.innerHTML =
+      '<hf-audio-group id="g" data-volume="1"></hf-audio-group><audio data-audio-group="g" data-start="0" data-duration="2"></audio>';
+    const members: TimelineElement[] = [
+      { id: "audio-0", tag: "audio", start: 0, duration: 2, track: 0, audioGroup: "g" },
+    ];
+    usePlayerStore.setState({ elements: members });
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: members,
+        showToast: vi.fn(),
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 500 })),
+    );
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await hook!.setAudioGroupAttribute.setQuiet("g", "data-volume", "0.5", "Volume");
+    });
+    expect(outcome, "it went on to write, and the stand-in server failed it").toMatchObject({
+      status: "failed",
+    });
+    unmount();
+  });
+
+  // fails without the fix: the refusal came back undefined, which a caller reads as saved ("Normalized 2 clips").
+  it("reports a refused change to several clips as refused", async () => {
+    const { clip, setElementFxAttribute, writeProjectFile, unmount } = setupSingleClipHarness();
+    const nameless = {
+      ...clip,
+      id: "made",
+      domId: undefined,
+      hfId: undefined,
+      selector: undefined,
+    };
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await setElementFxAttribute.setMany(
+        [clip, nameless].map((element) => ({ element, value: "0.5" })),
+        "data-volume",
+        "Volume",
+      );
+    });
+    expect(outcome).toEqual({ status: "refused", reason: "Ask the agent to change this clip." });
+    expect(writeProjectFile).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  // fails without the fix: a linked partner the razor skips (no handle) refused the whole split.
+  it("splits a clip whose linked partner has no handle", async () => {
+    useLinkedClipPreferences.setState({ linkedSelection: true });
+    const iframe = createPreviewIframe([{ id: "clip", track: 0 }]);
+    const clip = {
+      ...timelineElement({ id: "clip", track: 0, zIndex: 0, tag: "video" }),
+      link: "L",
+    };
+    const partner: TimelineElement = {
+      id: "made",
+      tag: "audio",
+      start: 0,
+      duration: 2,
+      track: 1,
+      link: "L",
+      sourceFile: "index.html",
+    };
+    usePlayerStore.setState({ elements: [clip, partner] });
+    const showToast = vi.fn();
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: [clip, partner],
+        showToast,
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await act(async () => {
+      await hook!.handleRazorSplit(clip, 1).catch(() => {});
+    });
+    expect(showToast).not.toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    expect(fetchMock, "the split went on to write").toHaveBeenCalled();
     unmount();
   });
 

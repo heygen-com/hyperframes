@@ -93,6 +93,7 @@ import {
   STUDIO_MOTION_PATH,
 } from "../helpers/studioMotionRenderScript.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
 import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
 import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
@@ -1269,7 +1270,7 @@ export function registerPreviewRoutes(
     spendFrameTicket(c, subPath);
     // A link out of the project serves what a render of it brings in. Composition source files still
     // use resolveWithinProject because saves write their data-hf-id values.
-    const candidate = resolve(project.dir, subPath);
+    const candidate = await fileInAnyUnicodeFormOff(project.dir, resolve(project.dir, subPath));
     const file = (await servesProjectPath(adapter, project.dir, candidate)) ? candidate : null;
     if (!file) return c.text("not found", 404);
     if (await isPrivateProjectFileOff(project.dir, file)) {

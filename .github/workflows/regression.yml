@@ -111,6 +111,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.upload-image.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload-image.outputs.artifact-digest }}
     steps:
       # Dockerfile.test.dockerignore excludes packages/producer/tests, so no LFS download is needed here.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -135,18 +138,19 @@ jobs:
       - name: Compress test Docker image
         env:
           IMAGE_TAR: ${{ runner.temp }}/regression-image.tar
-          IMAGE_ZST: ${{ runner.temp }}/regression-image.tar.zst
+          IMAGE_ZST: ${{ runner.temp }}/regression-test-image
         run: |
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
           zstd -1 -T0 --rm "${IMAGE_TAR:?}" -o "${IMAGE_ZST:?}"
           ls -lh "${IMAGE_ZST:?}"
 
+      # Unzipped, so each shard streams it into docker load instead of downloading the whole file first.
       - name: Upload test Docker image
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: upload-image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: regression-test-image
-          path: ${{ runner.temp }}/regression-image.tar.zst
-          compression-level: 0
+          path: ${{ runner.temp }}/regression-test-image
+          archive: false
           retention-days: 1
 
   regression-shards:
@@ -154,6 +158,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       # Bin-packed at run time from packages/producer/tests/shard-schedule.json.
@@ -180,19 +187,38 @@ jobs:
             fi
           done
 
-      - name: Download test Docker image
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: regression-test-image
-          path: ${{ runner.temp }}
-
+      # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
       - name: Load test Docker image
+        timeout-minutes: 10
         env:
-          IMAGE_ZST: ${{ runner.temp }}/regression-image.tar.zst
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build-image.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.build-image.outputs.artifact-digest }}
         run: |
+          set -o pipefail
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
-          zstd -dc "${IMAGE_ZST:?}" | docker load
-          rm -f "${IMAGE_ZST:?}"
+          : "${ARTIFACT_ID:?missing build-image artifact-id output}"
+          : "${ARTIFACT_DIGEST:?missing build-image artifact-digest output}"
+          expected="${ARTIFACT_DIGEST#sha256:}"
+          stall_seconds="${STALL_SECONDS:-30}"
+          url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
+          tmp_dir=$(mktemp -d)
+          sha_pid=""
+          trap '[ -n "$sha_pid" ] && kill "$sha_pid" 2>/dev/null || true; rm -rf "${tmp_dir:?}"' EXIT
+          mkfifo "$tmp_dir/stream.fifo"
+          sha256sum < "$tmp_dir/stream.fifo" > "$tmp_dir/digest" &
+          sha_pid=$!
+          curl -fsSL --connect-timeout 15 --speed-time "$stall_seconds" --speed-limit 1024 "${url:?}" \
+            | tee "$tmp_dir/stream.fifo" | zstd -dc | docker load
+          wait "$sha_pid"
+          sha_pid=""
+          actual=$(awk '{print $1}' "$tmp_dir/digest")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::artifact digest mismatch: expected $expected, got ${actual:-empty}"
+            exit 1
+          fi
 
       - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
         run: |

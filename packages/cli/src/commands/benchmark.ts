@@ -258,8 +258,11 @@ export default defineCommand({
     }
 
     // ── Run benchmarks ───────────────────────────────────────────────────
-    const allowOutsideProjectAssets = outsideAssetsAllowed(project.dir, undefined, (line) =>
-      console.warn(c.warn(`  ${line}`)),
+    const allowOutsideProjectAssets = outsideAssetsAllowed(
+      project.dir,
+      undefined,
+      (line) => console.warn(c.warn(`  ${line}`)),
+      { ownProjectsOnly: true },
     );
     const results: ConfigResult[] = [];
     // Each run's producer trace is noise in a benchmark table; --debug brings it back.
