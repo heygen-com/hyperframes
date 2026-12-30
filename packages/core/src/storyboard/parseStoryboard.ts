@@ -87,9 +87,9 @@ function isFrameStatus(value: string): value is FrameStatus {
 // ── Frontmatter ───────────────────────────────────────────────────────────────
 
 /** Locate the `---`-delimited frontmatter block, or null when there is none. */
-function findFrontmatterRange(
+export function findFrontmatterRange(
   lines: string[],
-  warnings: StoryboardWarning[],
+  warnings: StoryboardWarning[] = [],
 ): { start: number; end: number } | null {
   let start = 0;
   while (start < lines.length && (lines[start] ?? "").trim() === "") start++;

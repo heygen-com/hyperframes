@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileContentVersion } from "../helpers/fileVersion";
 import { HistoryClosedError, openProjectHistory, readProjectHistory } from "./projectHistory";
@@ -148,11 +148,11 @@ describe("openProjectHistory", () => {
   it("keeps an older log's Undo that only reverted a hidden file, so its target stays undone", async () => {
     const { history, write, projectDir, historyRoot } = await project({
       "index.html": "A",
-      "turn-record": "H0",
+      "turn-record.txt": "H0",
     });
     const yours = await change(history, you, "Your edit", () => {
       write("index.html", "B");
-      write("turn-record", "H1");
+      write("turn-record.txt", "H1");
     });
     await change(history, agent, "Agent turn", () => write("index.html", "C"));
     const keep = { who: you, mode: "keep-later-edits" } as const;
@@ -162,9 +162,9 @@ describe("openProjectHistory", () => {
     const logFile = join(historyRoot, history.projectId, "log.jsonl");
     writeFileSync(
       logFile,
-      readFileSync(logFile, "utf-8").replaceAll('"turn-record"', '".turn-record"'),
+      readFileSync(logFile, "utf-8").replaceAll('"turn-record.txt"', '".turn-record.txt"'),
     );
-    renameSync(join(projectDir, "turn-record"), join(projectDir, ".turn-record"));
+    renameSync(join(projectDir, "turn-record.txt"), join(projectDir, ".turn-record.txt"));
     const reopened = await open(projectDir, historyRoot);
     expect(reopened.next("back", you)).toBeUndefined();
     expect(reopened.next("forward", you)).toBeUndefined();
@@ -811,17 +811,17 @@ describe("openProjectHistory", () => {
   );
 
   it("undoes and redoes a turn that turned a file into a folder", async () => {
-    const { history, projectDir, read } = await project({ a: "file" });
+    const { history, projectDir, read } = await project({ "a.txt": "file" });
     const turn = await change(history, agent, "Agent turn", () => {
-      rmSync(join(projectDir, "a"));
-      mkdirSync(join(projectDir, "a", "c"), { recursive: true });
-      writeFileSync(join(projectDir, "a", "c", "b.html"), "b");
+      rmSync(join(projectDir, "a.txt"));
+      mkdirSync(join(projectDir, "a.txt", "c"), { recursive: true });
+      writeFileSync(join(projectDir, "a.txt", "c", "b.html"), "b");
     });
 
     const undone = await history.undo(turn.id, { who: you });
-    expect(undone.ok && read("a")).toBe("file");
+    expect(undone.ok && read("a.txt")).toBe("file");
     const redone = await history.undo(undone.ok ? undone.entry!.id : "", { who: you });
-    expect(redone.ok && read("a/c/b.html")).toBe("b");
+    expect(redone.ok && read("a.txt/c/b.html")).toBe("b");
   });
 
   it("refuses an undo that would have to delete a file added since, and leaves the files alone", async () => {
@@ -937,14 +937,21 @@ describe("openProjectHistory", () => {
     },
   );
 
-  it("refuses the working folder as a checkout written as an empty path, and writes nothing there", async () => {
-    const name = `hf-checkout-probe-${process.pid}.html`;
-    cleanup.push(() => rmSync(join(process.cwd(), name), { force: true }));
-    const { history, write } = await project({ [name]: "v1" });
-    const entry = await change(history, you, "Second", () => write(name, "v2"));
-
+  it("refuses the working folder as a checkout written as an empty path, and writes nothing there", async ({
+    signal,
+  }) => {
+    const { history, write } = await project({ "index.html": "v1" });
+    const entry = await change(history, you, "Second", () => write("index.html", "v2"));
+    signal.throwIfAborted();
+    const cwd = resolve(tempDir("hf-history-cwd-"));
+    writeFileSync(join(cwd, "existing.html"), "keep");
+    const previous = process.cwd();
+    // Restore before tempDir removes the folder, even when Vitest times out a pending checkout.
+    cleanup.push(() => process.chdir(previous));
+    process.chdir(cwd);
     await expect(history.checkout(entry.id, "before", "")).rejects.toThrow("empty folder only");
-    expect(existsSync(join(process.cwd(), name))).toBe(false);
+    expect(readdirSync(cwd)).toEqual(["existing.html"]);
+    expect(inside(cwd, "existing.html")).toBe("keep");
   });
 
   // Windows needs a privilege to create symlinks.

@@ -236,7 +236,7 @@ describe("audio volume sampling with clips that share a walk", () => {
     const after = await openFixture(browser, TWEENS);
     try {
       const expected = await before.evaluate(perClipWalk, WALK_INPUT);
-      const actual = await discoverAudioVolumeAutomationFromTimeline(after, IDS, DURATION, FPS);
+      const actual = await discoverAudioVolumeAutomationFromTimeline(after, CLIPS, DURATION, FPS);
 
       expect(actual).toEqual(expected);
       // The fixture has to bite: every clip but the still one, and one held above full volume.
@@ -261,7 +261,7 @@ describe("audio volume sampling with clips that share a walk", () => {
       const reports: number[] = [];
       const actual = await discoverAudioVolumeAutomationFromTimeline(
         after,
-        IDS,
+        CLIPS,
         DURATION,
         FPS,
         (done) => reports.push(done),
@@ -329,15 +329,97 @@ describe("audio volume sampling with clips that share a walk", () => {
     const before = await openFixture(browser, tweens, clips, { second: "0.5" });
     const after = await openFixture(browser, tweens, clips, { second: "0.5" });
     try {
-      const ids = clips.map((clip) => clip.id);
       const expected = await before.evaluate(perClipWalk, { ...WALK_INPUT, clips });
-      const actual = await discoverAudioVolumeAutomationFromTimeline(after, ids, DURATION, FPS);
+      const actual = await discoverAudioVolumeAutomationFromTimeline(after, clips, DURATION, FPS);
 
       expect(actual).toEqual(expected);
       expect(await seekCount(after)).toBe(await seekCount(before));
     } finally {
       await before.close();
       await after.close();
+    }
+  }, 60_000);
+
+  it("keeps a scene fade at its final gain and a later static boost intact", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<div data-composition-id="root" data-duration="2" data-width="160" data-height="90">
+        <div data-composition-id="scene" data-start="0" data-duration="1">
+          <div data-composition-id="inner" data-start="0" data-duration="1">
+            <video id="fade" data-start="0" data-duration="1" data-volume="1"></video>
+          </div>
+        </div>
+        <audio id="outside" data-start="7" data-duration="1"></audio>
+        <div data-composition-id="next" data-start="1" data-duration="1">
+          <video id="steady" data-start="0" data-duration="1" data-volume="1.5"></video>
+        </div>
+      </div>`);
+      await page.addScriptTag({ path: GSAP_PATH });
+      await page.addScriptTag({
+        content: `
+        window.__HF_RENDER_CAPTURE_MODE = true;
+        window.__timelines = {
+          scene: gsap.timeline({paused:true}).to("#fade",{volume:0.2,ease:"none",duration:0.5},0),
+          next: gsap.timeline({paused:true}).to({}, {duration:1}, 0)
+        };`,
+      });
+      await page.addScriptTag({
+        path: resolve(import.meta.dirname, "../../../core/dist/hyperframe.runtime.iife.js"),
+      });
+      await page.waitForFunction(() => typeof window.__player?.renderSeek === "function");
+      const [fade, outside, steady] = [
+        { id: "fade", start: 0, end: 1 },
+        { id: "outside", start: 7, end: 8 },
+        { id: "steady", start: 1, end: 2 },
+      ] as const;
+      const expected = [
+        {
+          id: "fade",
+          keyframes: [
+            { time: 0, volume: 1 },
+            { time: 0.25, volume: 0.6 },
+            { time: 0.5, volume: 0.2 },
+            { time: 1, volume: 0.2 },
+          ],
+        },
+      ];
+      expect(
+        await discoverAudioVolumeAutomationFromTimeline(page, [fade, outside, steady], 2, 4),
+      ).toEqual(expected);
+      expect(await discoverAudioVolumeAutomationFromTimeline(page, [fade], 2, 4)).toEqual(expected);
+    } finally {
+      await page.close();
+    }
+  }, 60000);
+
+  it("lets a muted video cross full volume while sampling another track", async () => {
+    const clips = [{ id: "voice", start: 0, end: 4 }];
+    const timeline = `(() => {
+      const video = document.createElement("video");
+      video.id = "silent";
+      video.dataset.start = "0";
+      video.dataset.hasAudio = "true";
+      video.muted = true;
+      document.body.append(video);
+      return gsap.timeline({paused:true}).to(video,{volume:1.5,duration:1},0)
+        .to("#voice",{volume:0.25,duration:1},0);
+    })()`;
+    const page = await openFixture(browser, timeline, clips, {});
+    try {
+      const actual = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        clips,
+        DURATION,
+        FPS,
+        undefined,
+        ["silent"],
+      );
+      expect(actual.map((track) => track.id)).toEqual(["voice"]);
+      expect(
+        await page.evaluate(() => Object.hasOwn(document.querySelector("video")!, "volume")),
+      ).toBe(false);
+    } finally {
+      await page.close();
     }
   }, 60_000);
 
@@ -352,12 +434,7 @@ describe("audio volume sampling with clips that share a walk", () => {
     const page = await openFixture(browser, overshoot, both, {});
     try {
       const [expected] = await reference.evaluate(perClipWalk, { ...WALK_INPUT, clips: alone });
-      const actual = await discoverAudioVolumeAutomationFromTimeline(
-        page,
-        both.map((clip) => clip.id),
-        DURATION,
-        FPS,
-      );
+      const actual = await discoverAudioVolumeAutomationFromTimeline(page, both, DURATION, FPS);
 
       expect(Math.max(...expected!.keyframes.map((keyframe) => keyframe.volume))).toBeGreaterThan(
         1,
@@ -379,7 +456,7 @@ describe("audio volume sampling with clips that share a walk", () => {
     const page = await openFixture(browser, [["not-probed", null, 1.5, 2, 1]], clips, {});
     try {
       await expect(
-        discoverAudioVolumeAutomationFromTimeline(page, ["first", "second"], DURATION, FPS),
+        discoverAudioVolumeAutomationFromTimeline(page, clips.slice(0, 2), DURATION, FPS),
       ).rejects.toThrow(/Failed to set the 'volume' property/);
 
       const stillShadowed = await page.evaluate(() =>
@@ -406,7 +483,7 @@ describe("audio volume sampling with clips that share a walk", () => {
         if (sealed) Object.defineProperty(sealed, "volume", { value: 1, configurable: false });
       });
       await expect(
-        discoverAudioVolumeAutomationFromTimeline(page, ["first", "sealed"], DURATION, FPS),
+        discoverAudioVolumeAutomationFromTimeline(page, clips, DURATION, FPS),
       ).rejects.toThrow(/Cannot redefine property/);
 
       const firstStillShadowed = await page.evaluate(
@@ -437,7 +514,7 @@ describe("audio volume sampling with clips that share a walk", () => {
     const page = await openFixture(browser, timeline, SAME_WINDOW, {});
     try {
       await expect(
-        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+        discoverAudioVolumeAutomationFromTimeline(page, SAME_WINDOW, DURATION, FPS),
       ).rejects.toThrow(/non-finite/);
       expect(await stillShadowed(page)).toEqual([]);
     } finally {
@@ -468,7 +545,7 @@ describe("audio volume sampling with clips that share a walk", () => {
         });
       });
       await expect(
-        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+        discoverAudioVolumeAutomationFromTimeline(page, SAME_WINDOW, DURATION, FPS),
       ).rejects.toThrow(/b refuses its volume/);
       expect(await stillShadowed(page)).toEqual([]);
     } finally {
@@ -492,10 +569,19 @@ describe("audio volume sampling with clips that share a walk", () => {
     );
     const withoutTheWrite = await openFixture(browser, timeline(""), SAME_WINDOW, {});
     try {
-      const ids = ["a", "b", "c"];
-      const actual = await discoverAudioVolumeAutomationFromTimeline(page, ids, DURATION, FPS);
+      const actual = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        SAME_WINDOW,
+        DURATION,
+        FPS,
+      );
       expect(actual).toEqual(
-        await discoverAudioVolumeAutomationFromTimeline(withoutTheWrite, ids, DURATION, FPS),
+        await discoverAudioVolumeAutomationFromTimeline(
+          withoutTheWrite,
+          SAME_WINDOW,
+          DURATION,
+          FPS,
+        ),
       );
       expect(actual.map((clip) => clip.id)).toEqual(["a"]);
       expect(await stillShadowed(page)).toEqual([]);
@@ -514,8 +600,7 @@ describe("audio volume sampling with clips that share a walk", () => {
       const before = await openFixture(browser, tweens, clips, attrs);
       const after = await openFixture(browser, tweens, clips, attrs);
       try {
-        const ids = clips.map((clip) => clip.id);
-        const actual = await discoverAudioVolumeAutomationFromTimeline(after, ids, DURATION, FPS);
+        const actual = await discoverAudioVolumeAutomationFromTimeline(after, clips, DURATION, FPS);
         // A page the per-clip walk could not finish has nothing to compare with.
         const expected = await before
           .evaluate(perClipWalk, { ...WALK_INPUT, clips })

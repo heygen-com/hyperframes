@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { projectFingerprint, shareSourceFingerprint } from "@hyperframes/share";
+import { fileSha256Base64, projectFingerprint, shareSourceFingerprint } from "@hyperframes/share";
 import { writeRecord } from "../utils/projectRecords.js";
 
 export const shareContentFingerprint = shareSourceFingerprint;
@@ -52,14 +52,32 @@ export function latestShareRender(dir: string): ShareRender | null {
   }
 }
 
-export async function prepareShareRender(dir: string): Promise<void> {
+export const CHANGED_RETRY =
+  "The previous upload cannot be resumed. Run hyperframes share --update to upload the current project.";
+
+export async function prepareShareRender(
+  dir: string,
+  pending?: { fingerprint: string | null; checksum: string },
+): Promise<void> {
   const [before, content] = await Promise.all([
     projectFingerprint(dir),
     shareContentFingerprint(dir),
   ]);
   const previous = latestShareRender(dir);
-  if (content && previous?.fingerprint === before && previous.contentFingerprint === content)
+  if (content && previous?.fingerprint === before && previous.contentFingerprint === content) {
+    if (
+      pending &&
+      (pending.fingerprint !== before ||
+        (await fileSha256Base64(previous.path)) !== pending.checksum)
+    )
+      throw new Error(CHANGED_RETRY);
     return;
+  }
+  if (pending) throw new Error(CHANGED_RETRY);
+  await renderCurrentProject(dir, before, content);
+}
+
+async function shareRenderFolder(dir: string) {
   const stateFolder = join(dir, ".hyperframes");
   if (existsSync(stateFolder) && realpathSync(stateFolder) !== stateFolder)
     throw new Error("Sharing state must stay inside this project, without symlinks.");
@@ -70,6 +88,11 @@ export async function prepareShareRender(dir: string): Promise<void> {
   await mkdir(folder, { recursive: true });
   if (realpathSync(folder) !== folder)
     throw new Error("Sharing state must stay inside this project, without symlinks.");
+  return folder;
+}
+
+async function renderCurrentProject(dir: string, before: string, content: string | null) {
+  const folder = await shareRenderFolder(dir);
   const id = randomUUID();
   const output = join(folder, `${id}.mp4`);
   const [{ createRenderPlan }, { executeRenderPlan }, render] = await Promise.all([

@@ -100,6 +100,8 @@ declare global {
      * freshly-injected `__render_frame__` images. See `forceDispatchSeekEvent`.
      */
     __hfReseekGpu?: (time: number) => void;
+    /** Capture-only timeline measurement, before playback adjusts the media volume. */
+    __hfSeekAudioProbe?: (seconds: number) => void;
     /**
      * Await GPU work registered synchronously by `hf-seek` listeners through
      * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds, `offScreenCopies: false`
@@ -110,6 +112,8 @@ declare global {
       offScreenCopies?: boolean | "due";
       timeoutMs?: number;
     }) => Promise<void>;
+    /** What `__hfWaitForSeekCompletion()` would wait for now: open waits by kind. */
+    __hfPendingSeekHolds?: () => Partial<Record<string, number>>;
     /**
      * Canonical root-timeline start for a media element. Snapshot capture uses
      * this runtime-owned resolver so reference expressions, authored timing

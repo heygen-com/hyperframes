@@ -12,7 +12,7 @@ import {
   formatFfmpegSeconds,
   type AudioMetadata,
 } from "../utils/ffprobe.js";
-import { isNotMediaPayload } from "../utils/notMediaPayload.js";
+import { isNotMediaPayload, isStreamingPlaylist } from "../utils/notMediaPayload.js";
 import { assetRootsRefusal } from "../utils/assetRoots.js";
 import { urlInputArgs } from "../utils/urlInput.js";
 import { clampAudioGain, clipGain } from "@hyperframes/core/audio-gain";
@@ -55,9 +55,11 @@ import {
   isBentSegment,
   volumeSegmentSampleCount,
   parseAutomation,
+  parseAutomationTarget,
   resolveAutomation,
   sampleAutomationLane,
   VOLUME_TARGET,
+  type HfAutomation,
   type HfAutomationLane,
 } from "@hyperframes/core/audio-automation";
 import { chainTailSeconds } from "@hyperframes/core/audio-fx-tail";
@@ -173,15 +175,18 @@ function preparedAudioOutputArgs(
   duration: number,
   headFilter: string | null,
   stream: string | null,
+  preservePcm16Resampling = false,
 ): string[] {
   const channelFilter = metadata?.channels === 1 ? STEREO_CHANNEL_FILTER : null;
-  const outputArgs = channelFilter ? [] : ["-ac", "2"];
+  const outputArgs = channelFilter ? [] : ["-ac", "2", "-rematrix_maxval", "1"];
   if (typeof playbackRate === "object") {
+    const rematrix = channelFilter ?? "aresample=rematrix_maxval=1,aformat=channel_layouts=stereo";
+    const tailFilter = preservePcm16Resampling ? `${rematrix},aresample=48000:osf=s16` : rematrix;
     const graph = buildRampFilterComplex(
       playbackRate,
       duration,
       headFilter,
-      channelFilter,
+      tailFilter,
       stream ?? "0:a",
     );
     return ["-filter_complex", graph, "-map", "[out]", ...outputArgs];
@@ -538,6 +543,15 @@ function ffmpegFailure(
   };
 }
 
+function effectAutomation(automation: HfAutomation | null): { automation?: HfAutomation } {
+  if (!automation) return {};
+  const lanes = automation.lanes.filter(({ target }) => {
+    const kind = parseAutomationTarget(target)?.kind;
+    return kind === "fx" || kind === "preset";
+  });
+  return lanes.length ? { automation: { ...automation, lanes } } : {};
+}
+
 /**
  * A volume lane as keyframes for the PCM baker.
  *
@@ -709,10 +723,10 @@ export function parseAudioElements(html: string): AudioElement[] {
 
 const FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE = ["-xerror"];
 const SIDECAR_WARM_UP_SECONDS = 1;
+const MATROSKA_WARM_UP_SECONDS = 0.5;
 const LONGEST_OPUS_PACKET_SECONDS = 0.12;
 
-/** Decode `duration` s of audio from `mediaStart` in Chrome's media time. Until every stream has
- * started, an input seek snaps audio to the video's first keyframe, so read by timestamp instead. */
+/** Read by timestamp until all streams start. Seeking earlier snaps audio to the first video keyframe. */
 async function extractAudioSegment(
   srcPath: string,
   outputPath: string,
@@ -777,7 +791,7 @@ async function extractAudioSegment(
           cyclePath,
           "-vn",
           "-acodec",
-          "pcm_s16le",
+          "pcm_f32le",
           "-ar",
           "48000",
           ...outputArgs,
@@ -803,15 +817,19 @@ async function extractAudioSegment(
     }
   }
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
+  const canUseSidecar = audioSidecarUrl !== undefined && normalizedPlaybackRate === 1;
+  // Seeking right to a Matroska video keyframe can skip the audio packet spanning the cut.
+  const matroskaLead = !canUseSidecar && metadata?.hasMatroskaVideo ? MATROSKA_WARM_UP_SECONDS : 0;
+  const sourceSeek = ffmpegStart - matroskaLead;
   const seekDropsFirstWebmOpusPacket =
-    !audioSidecarUrl &&
+    (!audioSidecarUrl || matroskaLead > 0) &&
     metadata?.audioCodec === "opus" &&
-    ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
+    sourceSeek < LONGEST_OPUS_PACKET_SECONDS;
   const transportClockPeriodSeconds = 2 ** 33 / 90_000;
   const followTransportClock = metadata?.hasTransportVideo === true;
   const inputSeek =
     !followTransportClock &&
-    ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
+    sourceSeek >= (metadata?.latestStreamLeadSeconds ?? 0) &&
     !metadata?.misstatedByteRate &&
     !seekDropsFirstWebmOpusPacket;
   if (
@@ -844,20 +862,21 @@ async function extractAudioSegment(
   const start = formatFilterNumber(ffmpegStart);
   const timestampTrim = inputSeek
     ? null
-    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
-  const fromSidecar = audioSidecarUrl !== undefined && inputSeek && normalizedPlaybackRate === 1;
-  const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : 0;
+    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0:rematrix_maxval=1`;
+  const fromSidecar = canUseSidecar && inputSeek;
+  const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : matroskaLead;
   const outputArgs = preparedAudioOutputArgs(
     metadata,
     normalizedPlaybackRate,
     duration,
     [
-      warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : timestampTrim,
+      timestampTrim ?? (warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : null),
       ...(options?.padToDuration ? ["apad"] : []),
     ]
       .filter(Boolean)
       .join(",") || null,
     metadata ? `0:a:${metadata.audioStream}` : null,
+    metadata?.audioCodec === "pcm_s16le" || metadata?.audioCodec === "pcm_s16be",
   );
   const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
 
@@ -878,7 +897,7 @@ async function extractAudioSegment(
     "-i",
     readFrom,
   ];
-  args.push("-vn", "-acodec", "pcm_s16le", "-ar", "48000", ...outputArgs);
+  args.push("-vn", "-acodec", "pcm_f32le", "-ar", "48000", ...outputArgs);
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
@@ -1445,6 +1464,7 @@ async function mixThroughFloatSum(
   totalDuration: number,
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
+    audioBitrate?: string;
     keepEncoderInputAt?: string;
     window?: { startSeconds: number; durationSeconds: number };
   },
@@ -1503,6 +1523,7 @@ async function mixThroughFloatSum(
     {
       signal,
       timeout,
+      audioBitrate: config?.audioBitrate,
     },
   );
   if (!encoded.success) {
@@ -1610,7 +1631,7 @@ async function renderAudioGroupBus(
         {
           trackId: groupId,
           signal: effectiveSignal,
-          ...(automation ? { automation } : {}),
+          ...effectAutomation(automation),
           ...(envelope ? { envelope } : {}),
         },
       );
@@ -1671,6 +1692,7 @@ export async function processCompositionAudio(
     masterFxChain?: string;
     urlByAbsentLocalPath?: ReadonlyMap<string, string>;
     audioSidecarUrlByLocalPath?: ReadonlyMap<string, string>;
+    audioBitrate?: string;
     keepEncoderInputAt?: string;
     /** Folders a local source must be in; one outside them, or private there, is never opened. Unset allows any folder. */
     assetRoots?: readonly string[];
@@ -1792,15 +1814,16 @@ export async function processCompositionAudio(
 
           // A src that resolved to a text document is an authoring error, not an ffmpeg failure.
           if (await isNotMediaPayload(srcPath)) {
+            const found = (await isStreamingPlaylist(srcPath))
+              ? "streaming playlist"
+              : "text document (HTML/XML/JSON)";
             failures.push({
               stage: "source",
               reason: "invalid_media",
               owner: "user",
               retryable: false,
               elementId: element.id,
-              detail: boundedDetail(
-                `Audio element ${element.id} source is a text document (HTML/XML/JSON), not media`,
-              ),
+              detail: boundedDetail(`Audio element ${element.id} source is a ${found}, not media`),
             });
             return;
           }
@@ -1933,7 +1956,7 @@ export async function processCompositionAudio(
               {
                 trackId: element.id,
                 signal: effectiveSignal,
-                ...(automation ? { automation } : {}),
+                ...effectAutomation(automation),
                 ...(envelope ? { envelope } : {}),
                 ...(gainBeforeFx ? { inputGain: clipGain(element.volume ?? 1, tweened) } : {}),
               },
@@ -1942,7 +1965,7 @@ export async function processCompositionAudio(
             bakedEnvelope = fxResult.envelopeBaked;
           }
 
-          // Bake the envelope into the PCM samples; a non-16-bit WAV falls back to the ffmpeg expression.
+          // Bake the envelope into PCM; an unsupported WAV falls back to the ffmpeg expression.
           if (envelope && !bakedEnvelope) {
             bakedEnvelope = applyVolumeEnvelopeToWav(
               audioSrcPath,

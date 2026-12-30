@@ -355,6 +355,7 @@ export interface CheckAuditDriver {
     time: number,
     snapshotAnnotations?: CheckAnnotationBox[],
     skipInMotion?: boolean,
+    occludedSelectors?: string[],
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
@@ -393,6 +394,7 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  overlapSamples?: number[];
   finalFrameTime?: number;
   finalFrameSettledKeys?: string[];
   transitionSamples: number[];
@@ -462,6 +464,7 @@ export interface CheckSection<T extends CheckFinding = CheckFinding> {
 }
 
 export interface CheckReport {
+  entryFile?: string;
   scope?: {
     range?: [number, number];
     components?: string[];
@@ -502,8 +505,12 @@ export interface CheckReport {
 }
 
 export interface CheckDependencies {
-  lintProject(projectDir: string, options?: ProjectLintOptions): Promise<ProjectLintResult>;
-  resolveMotionSpec(projectDir: string): MotionSpecResolution;
+  lintProject(
+    projectDir: string,
+    options?: ProjectLintOptions,
+    entryFile?: string,
+  ): Promise<ProjectLintResult>;
+  resolveMotionSpec(project: ProjectDir): MotionSpecResolution;
   runBrowserCheck(
     project: ProjectDir,
     options: CheckOptions,

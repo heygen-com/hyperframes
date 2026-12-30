@@ -92,6 +92,68 @@ describe("runtime sub-composition placement", () => {
     },
   );
 
+  /** A scene at 3 s, played at half rate, whose timeline registers only after the film has loaded. */
+  function loadWithLateScene(root?: gsap.core.Timeline) {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    document.body.innerHTML =
+      `<div data-composition-id="main" data-root="true"><audio data-start="0"></audio>` +
+      `<div class="clip" data-composition-id="scene" data-start="3" data-duration="3" data-playback-rate="0.5">` +
+      `<div id="s"></div></div></div>`;
+    window.__timelines = (root ? { main: root } : {}) as Record<string, RuntimeTimelineLike>;
+    initSandboxRuntimeModular();
+    return () => {
+      const scene = gsap
+        .timeline({ paused: true })
+        .fromTo("#s", { opacity: 0 }, { opacity: 1, duration: 3, ease: "none" });
+      window.__timelines!.scene = scene as unknown as RuntimeTimelineLike;
+      return scene;
+    };
+  }
+  const emptyRoot = () => gsap.timeline({ paused: true });
+
+  // fails without the fix: nesting the late scene unpaused it, which put it at the film's second.
+  it.each([12, 7])(
+    "keeps a sought scene that registered late at its own second when the audio turns out %s s long",
+    (seconds) => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const register = loadWithLateScene(emptyRoot());
+      const audio = document.querySelector("audio")!;
+      const report = (length: number, event: string) => {
+        stubDuration(audio, length);
+        audio.dispatchEvent(new Event(event));
+        vi.advanceTimersByTime(100);
+      };
+      report(9, "loadedmetadata");
+      const scene = register();
+      window.__player?.seek(4.5);
+      expect(scene.time()).toBeCloseTo(0.75);
+
+      report(seconds, "durationchange");
+
+      expect(scene.time()).toBeCloseTo(0.75);
+      expect(Number(gsap.getProperty("#s", "opacity"))).toBeCloseTo(0.25);
+      expect(window.__player?.getDuration()).toBe(seconds);
+    },
+  );
+
+  it.each([
+    ["an empty root", emptyRoot],
+    ["a root with its own animation", () => emptyRoot().to({}, { duration: 1 })],
+    ["no root timeline", () => undefined],
+  ])("keeps a sought scene at its own second when a rebind nests it in %s", (_, root) => {
+    const register = loadWithLateScene(root());
+    const scene = register();
+    window.__player?.seek(4.5);
+
+    window.__hfForceTimelineRebind?.();
+
+    expect(scene.time()).toBeCloseTo(0.75);
+    expect(window.__player?.getTime()).toBeCloseTo(4.5);
+    // GSAP counts only scenes that are not paused: one resting too soon would stop its parent's clock.
+    expect(scene.parent?.time()).toBeCloseTo(4.5);
+  });
+
   // The root counts only scenes that are not paused: one left paused here would stop its clock early.
   it("keeps the film's clock running to its end after another scene moved", () => {
     document.body.innerHTML =

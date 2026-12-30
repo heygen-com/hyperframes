@@ -31,6 +31,7 @@ import {
 import { pythonInvocation } from "./python.mjs";
 import { synthesizeGemini } from "./gemini-tts.mjs";
 import { geminiConfigured } from "./gemini-auth.mjs";
+import { parseWords } from "./recording.mjs";
 
 // ── provider detection ────────────────────────────────────────────────────────
 export function heygenAvailable() {
@@ -273,7 +274,7 @@ function transcodeToWav(bytes, destWav) {
     replaceFile(destWav, readFileSync(wav));
     return true;
   } finally {
-    rmSync(td, { recursive: true, force: true });
+    removeTempDir(td);
   }
 }
 
@@ -412,7 +413,10 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
     }
     const words = Array.isArray(inner.word_timestamps)
       ? inner.word_timestamps
-          .filter((w) => w && typeof w.word === "string" && isFinite(w.start) && isFinite(w.end))
+          .filter(
+            (w) =>
+              w && typeof w.word === "string" && Number.isFinite(w.start) && Number.isFinite(w.end),
+          )
           .filter((w) => !/^<.*>$/.test(w.word.trim())) // drop <start>/<end> sentinels
           .map((w) => ({ text: w.word, start: w.start, end: w.end }))
       : [];
@@ -422,27 +426,24 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
   }
 }
 
-// ElevenLabs/Kokoro have no word timings — run Whisper over the wav. Returns the
-// flat [{id,text,start,end}] word array, or null. Each call uses a throwaway
-// --dir so parallel scenes don't collide on transcript.json.
+// A successful transcript can be empty. Reserve null for a failed command or
+// unusable output so the engine can name the affected line without dropping its audio.
 export async function transcribeWav({ wavRel, lang = "en", hyperframesDir }) {
   const model = lang === "en" ? "small.en" : "small";
-  const td = mkdtempSync(join(tmpdir(), "hf-trans-"));
-  const args = ["hyperframes", "transcribe", wavRel, "--model", model, "--dir", td];
-  if (lang !== "en") args.push("--language", lang);
-  const r = await spawnP("npx", args, { cwd: hyperframesDir });
-  let words = null;
-  if (r.status === 0) {
-    const src = join(td, "transcript.json");
-    if (existsSync(src)) {
-      try {
-        const arr = JSON.parse(readFileSync(src, "utf8"));
-        if (Array.isArray(arr) && arr.length) words = arr;
-      } catch {}
-    }
+  let td;
+  try {
+    td = mkdtempSync(join(tmpdir(), "hf-trans-"));
+    const args = ["hyperframes", "transcribe", wavRel, "--model", model, "--dir", td];
+    if (lang !== "en") args.push("--language", lang);
+    const r = await spawnP("npx", args, { cwd: hyperframesDir });
+    if (r.status !== 0) return null;
+    const words = JSON.parse(readFileSync(join(td, "transcript.json"), "utf8"));
+    return Array.isArray(words) && words.length === 0 ? [] : parseWords(words);
+  } catch {
+    return null;
+  } finally {
+    if (td) removeTempDir(td);
   }
-  rmSync(td, { recursive: true, force: true });
-  return words;
 }
 
 // ── tiny local utils ──────────────────────────────────────────────────────────
@@ -453,9 +454,15 @@ async function withTmpText(text, run) {
     writeFileSync(p, text);
     return await run(p);
   } finally {
-    // Cleanup must preserve the synthesis result or the original write/spawn error.
-    try {
-      rmSync(td, { recursive: true, force: true });
-    } catch {}
+    removeTempDir(td);
+  }
+}
+
+// Cleanup must preserve the voice or transcript result and any original error.
+function removeTempDir(td) {
+  try {
+    rmSync(td, { recursive: true, force: true });
+  } catch {
+    console.error("⚠ Could not remove temporary voice files.");
   }
 }

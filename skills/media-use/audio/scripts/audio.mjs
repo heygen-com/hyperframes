@@ -199,6 +199,7 @@ let voiceId = prev.voice_id ?? null;
 // Lines that asked for a voice (text or a recording) and how many of them came out empty-handed.
 let voiceAsked = 0;
 let voiceFailed = 0;
+const timingWarnings = [];
 if (only.has("tts") && lines.length) {
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
@@ -268,14 +269,19 @@ if (only.has("tts") && lines.length) {
       console.error(terminalText(`⚠ ${why}`));
       return null;
     }
-    let wordArr = words; // heygen: native; else transcribe
-    if (!wordArr) wordArr = await transcribeWav({ wavRel: rel, lang, hyperframesDir });
+    const wordArr = words ?? (await transcribeWav({ wavRel: rel, lang, hyperframesDir }));
     const dur = ffprobeDuration(abs);
     if (!isFinite(dur) || dur <= 0) {
       anomalies.push(`line ${id}: bad voice duration — omitted`);
       console.error(terminalText(`⚠ line ${id}: bad voice duration — omitted`));
       return null;
     }
+    if (wordArr === null)
+      timingWarnings.push(
+        `line ${id}: transcription failed. Kept the audio without word timings. See \`hyperframes transcribe --help\` for setup.`,
+      );
+    else if (words?.length === 0 && ttsProvider === "heygen" && !line.audio)
+      timingWarnings.push(`line ${id}: HeyGen returned no word timings. Kept the audio.`);
     return {
       id,
       path: rel,
@@ -449,7 +455,9 @@ const written = writtenAssets({
 });
 anomalies.push(...recordInManifest(hyperframesDir, written));
 
-console.log(terminalText(`${noVoiceMade ? "✗" : "✓"} audio engine → ${outPath}`));
+anomalies.push(...timingWarnings);
+const status = noVoiceMade ? "✗" : timingWarnings.length ? "⚠" : "✓";
+console.log(terminalText(`${status} audio engine → ${outPath}`));
 console.log(
   terminalText(
     `  tts: ${ttsProvider ?? "none"}  ·  heygen credential: ${heygenOK ? "yes" : "no"}  ·  ran: ${[...only].join(",")}`,

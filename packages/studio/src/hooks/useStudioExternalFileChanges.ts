@@ -10,6 +10,8 @@ import {
 import { studioEditPutBack } from "../utils/studioPendingEdits";
 import { readFileChangeField, readStudioFileChangePath } from "../components/editor/manualEdits";
 import { onExternalFileChange } from "./fileChangeFanout";
+import { readProjectFileContent } from "../utils/studioFileHistory";
+import { setTextEditFiles } from "./savedText";
 import { createSettledPaths } from "./settledPaths";
 import { notifyExternalFileReload } from "./externalFileReloadBus";
 import { useExternalFileChangeCoordinator } from "./useExternalFileChangeCoordinator";
@@ -90,10 +92,15 @@ export function useStudioExternalFileChanges({
       bumpThumbnailRevisions(["."]);
     };
   }, [bumpThumbnailRevisions, projectId]);
+  useEffect(() => {
+    if (!projectId) return undefined;
+    const read = (path: string) => readProjectFileContent(projectId, path);
+    return setTextEditFiles({ read, activeCompPath });
+  }, [projectId, activeCompPath]);
   const drainPendingChanges = useCallback(async () => {
     const source = await flushPendingSourceSave();
     if (source.status !== "clean") return source;
-    const drained = await drainPendingDomEditSaves();
+    const drained = await drainPendingDomEditSaves({ leaveTextEditsOpen: true });
     return drained.status === "failed" && studioEditPutBack(drained.error)
       ? { status: "clean" as const }
       : drained;

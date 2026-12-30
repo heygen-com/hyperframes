@@ -407,6 +407,7 @@ export interface VideoMetadata {
   colorRange?: string;
   pixelFormat?: string;
   sampleAspectRatio?: number;
+  rotatedSampleAspectRatio?: number;
   rotation?: number;
   /** Decoded frame count from the video stream's `nb_frames`. Omitted when the
    * container does not surface a reliable count (still images, malformed
@@ -429,6 +430,7 @@ export interface AudioMetadata {
   latestStreamLeadSeconds?: number;
   audioStreamLeadSeconds?: number;
   hasTransportVideo?: boolean;
+  hasMatroskaVideo?: boolean;
   mediaTimeOffsetSeconds?: number;
   audioStreamCount?: number;
   /** PCM whose header byte rate is not sample rate x channels x sample size: a seek by it lands at the wrong time. */
@@ -1271,9 +1273,18 @@ export function parseFrameRate(frameRateStr: string | undefined): number {
   return rounded > 0 ? rounded : 0.01;
 }
 
-function displayRotation(stream: FFProbeStream): { rotation?: number } {
+function displayGeometry(
+  stream: FFProbeStream,
+): Pick<VideoMetadata, "rotation" | "sampleAspectRatio" | "rotatedSampleAspectRatio"> {
   const rotation = streamRotation(stream);
-  return rotation === undefined ? {} : { rotation };
+  const turn = rotation === undefined ? {} : { rotation };
+  const sampleAspectRatio = parseSampleAspectRatio(stream.sample_aspect_ratio);
+  if (sampleAspectRatio === undefined) return turn;
+  if (rotation && Math.abs(rotation % 180) === 90 && stream.sample_aspect_ratio) {
+    const [num, den] = stream.sample_aspect_ratio.split(":");
+    return { rotation, sampleAspectRatio, rotatedSampleAspectRatio: Number(den) / Number(num) };
+  }
+  return { ...turn, sampleAspectRatio };
 }
 
 export function displaySize(
@@ -1404,7 +1415,6 @@ export async function extractMediaMetadata(
     const colorSpace =
       merged.colorTransfer || merged.colorPrimaries || merged.colorSpace ? merged : null;
     const pixelFormat = videoStream.pix_fmt || "";
-    const sampleAspectRatio = parseSampleAspectRatio(videoStream.sample_aspect_ratio);
     const hasAlpha = videoStreamHasAlpha(videoStream);
     const alphaDecoder = alphaDecoderFor(videoStream.codec_name);
     const alphaPlaneDecoded = alphaDecoder
@@ -1472,8 +1482,7 @@ export async function extractMediaMetadata(
       colorSpace,
       colorRange: videoStream.color_range,
       pixelFormat,
-      ...(sampleAspectRatio === undefined ? {} : { sampleAspectRatio }),
-      ...displayRotation(videoStream),
+      ...displayGeometry(videoStream),
       frames,
     };
   })();
@@ -1801,6 +1810,9 @@ async function probeAudioMetadata(
     }
   }
 
+  const hasVideo = output.streams.some(
+    (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
+  );
   return {
     durationSeconds,
     streamDurationSeconds: streamDuration && streamDuration > 0 ? streamDuration : undefined,
@@ -1810,11 +1822,8 @@ async function probeAudioMetadata(
     bitrate: output.format.bit_rate ? parseInt(output.format.bit_rate) : undefined,
     latestStreamLeadSeconds: latestStreamLeadSeconds(output),
     audioStreamLeadSeconds: streamLeadSeconds(output, audioStream),
-    hasTransportVideo:
-      output.format.format_name === "mpegts" &&
-      output.streams.some(
-        (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
-      ),
+    hasTransportVideo: hasVideo && output.format.format_name === "mpegts",
+    hasMatroskaVideo: hasVideo && /\b(matroska|webm)\b/.test(output.format.format_name ?? ""),
     mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
     audioStreamCount: audioStreams.length,
     audioStream: audioStreamIndex,

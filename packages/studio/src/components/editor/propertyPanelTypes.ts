@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../../player/components/timelineCallbacks";
 import type { RefObject } from "react";
 import type { ArcPathSegment, GsapAnimation } from "@hyperframes/parsers/gsap-parser";
 import type { DomEditSelection } from "./domEditing";
@@ -61,7 +62,7 @@ export interface PropertyPanelProps {
    *  value it just wrote to compute the next edit from. */
   onSetAttributeQuiet: (
     attr: string,
-    value: string | null,
+    value: TimelineAttributeValue,
     onSettled?: (ok: boolean) => void,
   ) => void | Promise<void>;
   onApplyColorGradingScope?: (

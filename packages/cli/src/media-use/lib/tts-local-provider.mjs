@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ffprobeBinary, selfContainedInput } from "./ff-binaries.mjs";
+import { discardReservationTemp } from "./manifest.mjs";
 import { discardPrivateOutput, privateOutputPath } from "./private-output.mjs";
 import { terminalLines } from "./terminal-text.mjs";
 import { resolveSpawnCommand } from "../../audio/scripts/lib/tts.mjs";
@@ -113,6 +114,8 @@ export async function localTtsGenerate(
     discardPrivateOutput(outPath);
     return null;
   }
+  // The audio may need to stay for recovery. Its input text does not.
+  discardReservationTemp(textPath);
   return {
     localPath: outPath,
     ext: ".wav",

@@ -29,7 +29,15 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { pathArg } from "../utils/shellArg.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
-import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
+import { withCliWrites } from "../utils/cliWrites.js";
+import {
+  historyDeps,
+  withOwner,
+  withPreviewCommit,
+  withReader,
+  writeTurn,
+  type Turn,
+} from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
 
 /** History's clock, a day ahead of the file system's, so each write is dated by the mtime it is stamped with. */
@@ -185,8 +193,155 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
       p.write(path, text);
       await held?.claim({ kind: "person", name: "You" }, "scan", []);
     };
-    return { ...p, personWrites, agentWrites };
+    return { ...p, personWrites, agentWrites, held };
   }
+
+  it("keeps a pending edit when the next treatment is undone", async () => {
+    const { dir, write, read, held } = await setup();
+    write("index.html", "X");
+    held?.noteChange("index.html");
+    await withCliWrites(dir, "media-treatment", () => write("index.html", "B"), {
+      path: "index.html",
+      version: fileContentVersion("X"),
+    });
+    await withOwner(dir, async (owner) => {
+      await owner.checkpoint();
+      const entry = (await owner.list()).find(
+        (item) => item.label === "hyperframes media-treatment",
+      );
+      expect(entry).toBeDefined();
+      const result = await owner.undo(entry!.id, { kind: "person", name: "You" });
+      expect(result.ok).toBe(true);
+    });
+    expect(read("index.html")).toBe("X");
+  });
+
+  it.runIf(mode === "preview")(
+    "keeps recording when the CLI cannot create its local lock",
+    async () => {
+      const { dir, write, held } = await setup();
+      writeFileSync(join(historyDeps.historyRoot, held!.projectId, "cli-write"), "unavailable");
+      await withCliWrites(dir, "media-treatment", () => write("index.html", "B"), {
+        path: "index.html",
+        version: fileContentVersion("A"),
+      });
+      await withOwner(dir, async (owner) => {
+        await owner.checkpoint();
+        expect((await owner.list()).map((item) => item.label)).toEqual([
+          "hyperframes media-treatment",
+        ]);
+      });
+    },
+  );
+
+  it.runIf(mode === "preview")(
+    "still closes the window if the preview commit lock times out",
+    async () => {
+      const { dir, write } = await setup();
+      await withOwner(dir, async (other) => {
+        const close = await other.window("hyperframes timeline move");
+        write("notes.html", "moved");
+        historyDeps.ownerWaitMs = 0;
+        await withPreviewCommit(dir, close);
+        expect((await other.list()).map((item) => item.label)).toEqual([
+          "hyperframes timeline move",
+        ]);
+      });
+    },
+  );
+
+  it.runIf(mode === "preview")("leaves a concurrent command's write alone on refusal", async () => {
+    const { dir, write } = await setup();
+    await withOwner(dir, async (other) => {
+      const close = await other.window("hyperframes timeline move");
+      try {
+        const save = withCliWrites(
+          dir,
+          "media-treatment",
+          () => {
+            write("index.html", "moved");
+            throw new Error("stale");
+          },
+          { path: "index.html", version: fileContentVersion("A") },
+        );
+        await expect(save).rejects.toThrow("stale");
+      } finally {
+        await close();
+      }
+      expect((await other.list()).map((item) => item.label)).toEqual(["hyperframes timeline move"]);
+    });
+  });
+
+  it.runIf(mode === "preview").each(["early", "late", "checkpoint"] as const)(
+    "keeps a treatment separate from a concurrent command (close order: %s)",
+    async (order) => {
+      const { dir, write, read } = await setup();
+      await withOwner(dir, async (other) => {
+        const close = await other.window("hyperframes timeline move");
+        let closing: Promise<void> | undefined;
+        const moveAndClose = () => {
+          write("notes.html", "moved");
+          return order === "checkpoint" ? other.checkpoint().then(close) : close();
+        };
+        try {
+          await withCliWrites(
+            dir,
+            "media-treatment",
+            () => {
+              write("index.html", "B");
+              if (order !== "late") closing = moveAndClose();
+            },
+            {
+              path: "index.html",
+              version: fileContentVersion("A"),
+            },
+          );
+        } finally {
+          await (closing ?? moveAndClose());
+        }
+        await other.checkpoint();
+        const log = await other.list();
+        const move = log.find((item) => item.label === "hyperframes timeline move");
+        expect(move?.files.map((file) => file.path)).toEqual(["notes.html"]);
+        expect(
+          log
+            .find((item) => item.label === "hyperframes media-treatment")
+            ?.files.map((file) => file.path),
+        ).toEqual(["index.html"]);
+        expect((await other.undo(move!.id, { kind: "person", name: "You" })).ok).toBe(true);
+        expect(read("notes.html")).toBe("N");
+        expect(read("index.html")).toBe("B");
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "only records a completed page write under the command (saved: %s)",
+    async (saved) => {
+      const { dir, write } = await setup();
+      const task = withCliWrites(
+        dir,
+        "media-treatment",
+        () => {
+          write(saved ? "notes.html" : "index.html", "outside");
+          if (!saved) throw new Error("stale");
+          write("index.html", "B");
+        },
+        { path: "index.html", version: fileContentVersion("A") },
+      );
+      if (saved) await task;
+      else await expect(task).rejects.toThrow("stale");
+      const log = await withOwner(dir, async (owner) => {
+        await owner.checkpoint();
+        return owner.list();
+      });
+      const changes = Object.fromEntries(
+        log.map((entry) => [entry.label, entry.files.map((file) => file.path)]),
+      );
+      expect(changes["Changed outside the app"]).toEqual([saved ? "notes.html" : "index.html"]);
+      expect(changes["hyperframes media-treatment"]).toEqual(saved ? ["index.html"] : undefined);
+    },
+  );
 
   it("refuses an empty start restore with exit 2 and leaves files intact", async () => {
     const p = project();

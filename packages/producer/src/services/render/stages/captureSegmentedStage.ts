@@ -636,7 +636,11 @@ async function retryAfterTargetLoss(
   segment: SegmentSlice,
   segmentPath: string,
 ): Promise<void> {
-  if (!isTargetLossError(err) || run.input.abortSignal?.aborted) throw err;
+  if (
+    !isTargetLossError(err, { pageCrashed: Boolean(worker.ctx.session.pageCrashed) }) ||
+    run.input.abortSignal?.aborted
+  )
+    throw err;
   run.totals.segmentRetries += 1;
   run.input.updateCaptureObservability?.({ segmentRetries: run.totals.segmentRetries });
   run.input.log.warn(

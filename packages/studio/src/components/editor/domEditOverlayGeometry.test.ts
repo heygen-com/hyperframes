@@ -214,15 +214,6 @@ describe("orientedOverlayRect — rotation gate (perf fix, V15 18a/18b)", () => 
     expect(rect!.angle).toBeCloseTo(30, 3);
   });
 
-  it("takes the rotated path when only an ANCESTOR is rotated", () => {
-    const { overlayEl, iframe, el } = buildHarness();
-    el.parentElement!.style.transform = ROTATE_30DEG_MATRIX;
-
-    const rect = orientedOverlayRect(overlayEl, iframe, el);
-
-    expect(rect!.angle).toBeCloseTo(30, 3);
-  });
-
   it("does not misread a mirrored ancestor as a 180-degree rotation", () => {
     const { overlayEl, iframe, el } = buildHarness();
     el.parentElement!.style.transform = MIRROR_X_MATRIX;

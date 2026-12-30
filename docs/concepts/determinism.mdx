@@ -108,7 +108,8 @@ HyperFrames enforces determinism across three runtime layers and an authoring-ti
    GIFs are pre-converted the same way.
 4. **Authoring-time lint rules.** `hyperframes lint` catches non-deterministic patterns
    before a render starts (`non_deterministic_code`, `timer_in_composition`,
-   `requestanimationframe_in_composition`, and `gsap_infinite_repeat`).
+   `seek_waits_on_timer`, `requestanimationframe_in_composition`, and
+   `gsap_infinite_repeat`).
 
 ### Parallel workers and frame-history verification
 

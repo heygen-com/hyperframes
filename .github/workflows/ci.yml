@@ -323,7 +323,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/buildkit-builder
-      - name: Build BeginFrame contract image
+      - name: Build the Cloud Run image
         # A hung bun install (Dockerfile.test, run 35468046055) would
         # otherwise eat the whole job timeout instead of failing at this step.
         timeout-minutes: 10
@@ -331,11 +331,18 @@ jobs:
         with:
           context: .
           file: packages/gcp-cloud-run/Dockerfile
-          target: beginframe-contract
-          push: false
+          load: true
+          tags: gcp-cloud-run:ci
           cache-from: type=gha,scope=gcp-beginframe-contract
-          # One writer (main): ~1 GB exports per PR run evict the bun cache, and a cold bun install can stall.
+          # Only main writes the cache so PR builds don't evict the Bun cache.
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=gcp-beginframe-contract' || '' }}
+      - name: Check the Cloud Run server with production dependencies
+        run: |
+          docker run -d --network none --name renderer gcp-cloud-run:ci
+          trap 'docker logs renderer; docker rm -f renderer' EXIT
+          docker exec renderer curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8080/healthz
+          docker exec renderer test ! -e node_modules/typescript
+          docker exec renderer test ! -e /app/packages/aws-lambda/node_modules/@aws-sdk/client-ecr
 
   build:
     name: Build
@@ -574,7 +581,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     # Scope write access to this single job — the rest of `ci.yml` keeps the
     # workflow-level `pull-requests: read` default so build / lint / test
     # tokens can't post or modify PR comments. Job-level permissions override
@@ -584,7 +591,9 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 8
         with:
+          # Keep file downloads in fetch, which retries a stalled transfer.
           # Full history so `--base origin/main` can diff against the merge
           # base on stacked PRs, not just the shallow tip.
           fetch-depth: 0
@@ -610,15 +619,14 @@ jobs:
           bun run --filter @hyperframes/inspector build
       - name: Run fallow audit
         id: audit
-        # `bun install` above made `bunx fallow` resolve from node_modules, so
-        # we don't re-download fallow each run. The script disables `errexit`
+        # The script disables `errexit`
         # so the audit's non-zero exit (on findings) doesn't abort before we
         # write the exit code to the step output. The size check guards
         # against fallow crashing before producing markdown (e.g. transient
         # parse failure) — without it we'd post a blank sticky comment.
         run: |
           set +e
-          bunx fallow audit --base origin/main --fail-on-issues \
+          bash scripts/ci/fallow-audit.sh \
             --format pr-comment-github \
             > /tmp/fallow-comment.md
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"

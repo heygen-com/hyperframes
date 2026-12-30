@@ -11,8 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { Readable, Writable } from "node:stream";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { spawnMock, processFrameMock, closeSessionMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
@@ -47,17 +47,17 @@ vi.mock("@hyperframes/engine", () => ({
 
 import { render } from "./pipeline.js";
 
+beforeEach(() => {
+  spawnMock.mockReset();
+});
+
 function fakeFfmpeg(stdout: Readable, output?: string) {
-  const proc = new EventEmitter() as EventEmitter & {
-    stdout: Readable;
-    stderr: EventEmitter;
-    stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
-    kill: ReturnType<typeof vi.fn>;
-  };
-  proc.stdout = stdout;
-  proc.stderr = new EventEmitter();
-  proc.stdin = Object.assign(new EventEmitter(), { write: vi.fn(() => true), end: vi.fn() });
-  proc.kill = vi.fn();
+  const proc = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr: new EventEmitter(),
+    stdin: new Writable({ write: (_chunk, _encoding, done) => done() }),
+    kill: vi.fn(),
+  });
   if (output) writeFileSync(output, "rendered");
   queueMicrotask(() => proc.emit("exit", 0, null));
   return proc;

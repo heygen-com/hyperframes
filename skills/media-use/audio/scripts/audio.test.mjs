@@ -417,25 +417,26 @@ test("a broken audio_meta.json prints its bytes with control characters as escap
   }
 });
 
-// HeyGen speech answered per line: text "ok" speaks one timed word (the audio is $TTS_AUDIO),
-// anything else is refused the way HeyGen refuses a voice that no longer exists.
-const speakingOnlyOk = `data:text/javascript,import { readFileSync } from "node:fs";
+// Only "ok" has usable timestamps. The missing voice response exercises the separate synthesis error.
+const speechResponses = `data:text/javascript,import { readFileSync } from "node:fs";
 globalThis.fetch = async (url, init) => {
   if (!String(url).endsWith("/voices/speech")) return new Response(readFileSync(process.env.TTS_AUDIO));
-  if (JSON.parse(init.body).text !== "ok")
+  const { text } = JSON.parse(init.body);
+  if (!["ok", "untimed", "invalid"].includes(text))
     return new Response(JSON.stringify({ error: { code: "voice_not_found", message: "Voice not found: v" } }),
       { status: 404, headers: { "content-type": "application/json" } });
-  return new Response(JSON.stringify({ data: { audio_url: "https://audio.example/a",
-    word_timestamps: [{ word: "ok", start: 0, end: 0.4 }] } }), { headers: { "content-type": "application/json" } });
+  const word_timestamps = text === "ok" ? [{ word: "ok", start: 0, end: 0.4 }]
+    : text === "invalid" ? [{ word: "invalid", start: null, end: null }] : undefined;
+  return new Response(JSON.stringify({ data: { audio_url: "https://audio.example/a", word_timestamps } }), { headers: { "content-type": "application/json" } });
 };
 const { mediaTransport } = await import(${JSON.stringify(new URL("../../scripts/lib/media-fetch.mjs", import.meta.url).href)});
 mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);`;
 
-function runTts(dir, lines, audio = "", args = []) {
+function runTts(dir, lines, audio = "", args = [], cli = "") {
   writeFileSync(join(dir, "audio_request.json"), JSON.stringify({ voice: "v", lines }));
   return spawnSync(
     process.execPath,
-    ["--import", speakingOnlyOk, join(HERE, "audio.mjs"), "--hyperframes", dir, ...args],
+    ["--import", speechResponses, join(HERE, "audio.mjs"), "--hyperframes", dir, ...args],
     {
       encoding: "utf8",
       env: {
@@ -445,6 +446,7 @@ function runTts(dir, lines, audio = "", args = []) {
         HYPERFRAMES_API_KEY: "",
         HEYGEN_ACCESS_TOKEN: "t",
         TTS_AUDIO: audio,
+        HYPERFRAMES_CLI_ENTRY: cli,
       },
     },
   );
@@ -510,6 +512,129 @@ test("--help and -h print usage and an unknown flag is refused, all before any r
 });
 
 const ffmpegHere = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
+
+function speechFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "audio-transcribe-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const audio = join(dir, "speech.wav");
+  const make = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=d=0.5", audio]);
+  assert.equal(make.status, 0, String(make.stderr));
+  return { dir, audio };
+}
+
+test(
+  "a failed transcription names just its line and keeps the recording and other timings",
+  { skip: !ffmpegHere },
+  (t) => {
+    const { dir, audio } = speechFixture(t);
+    const cli = join(dir, "cli.cjs");
+    writeFileSync(
+      cli,
+      `
+const fs = require("node:fs");
+const path = require("node:path");
+const [command, wav, ...args] = process.argv.slice(2);
+require("node:assert/strict").equal(command, "transcribe");
+if (wav === "assets/voice/middle.wav") {
+  fs.copyFileSync(wav, "before.wav");
+  process.exit(1);
+}
+const words = wav === "assets/voice/pause.wav" ? [] : [{ text: "end", start: 0, end: 0.3 }];
+fs.writeFileSync(path.join(args[args.indexOf("--dir")+1], "transcript.json"), JSON.stringify(words));
+`,
+    );
+    const lines = [
+      { id: "intro", text: "ok" },
+      { id: "middle", audio: "speech.wav" },
+      { id: "pause", audio: "speech.wav" },
+      { id: "outro", audio: "speech.wav" },
+    ];
+    const run = runTts(dir, lines, audio, ["--only", "tts"], cli);
+    assert.equal(run.status, 0, run.stderr);
+    const { voices } = JSON.parse(readFileSync(join(dir, "audio_meta.json"), "utf8"));
+    assert.deepEqual(
+      voices.map((v) => v.id),
+      lines.map((line) => line.id),
+    );
+    assert.deepEqual(
+      readFileSync(join(dir, voices[1].path)),
+      readFileSync(join(dir, "before.wav")),
+    );
+    assert.deepEqual(
+      voices.map((v) => v.words),
+      [
+        [{ id: "w0", text: "ok", start: 0, end: 0.4 }],
+        [],
+        [],
+        [{ id: "w0", text: "end", start: 0, end: 0.3 }],
+      ],
+    );
+    assert.match(run.stdout, /line middle: transcription failed.*hyperframes transcribe --help/);
+    assert.doesNotMatch(run.stdout, /line (intro|pause|outro):/);
+    assert.match(run.stdout, /^⚠ audio engine/m);
+  },
+);
+
+for (const transcript of ["[]", "[null]"]) {
+  test(
+    `a successful transcription process with transcript ${transcript}`,
+    { skip: !ffmpegHere },
+    (t) => {
+      const { dir, audio } = speechFixture(t);
+      const cli = join(dir, "cli.cjs");
+      writeFileSync(
+        cli,
+        `
+const dir = process.argv[process.argv.indexOf("--dir")+1];
+require("node:fs").writeFileSync(require("node:path").join(dir, "transcript.json"), "${transcript}");
+`,
+      );
+      const run = runTts(
+        dir,
+        [{ id: "quiet", audio: "speech.wav" }],
+        audio,
+        ["--only", "tts"],
+        cli,
+      );
+      assert.equal(run.status, 0, run.stderr);
+      if (transcript === "[]") {
+        assert.match(run.stdout, /^✓ audio engine/m);
+        assert.doesNotMatch(run.stdout, /line quiet:/);
+      } else {
+        assert.match(run.stdout, /line quiet: transcription failed/);
+      }
+    },
+  );
+}
+
+test(
+  "missing native timings are reported without blaming transcription",
+  { skip: !ffmpegHere },
+  (t) => {
+    const { dir, audio } = speechFixture(t);
+    const run = runTts(
+      dir,
+      [
+        { id: "intro", text: "untimed" },
+        { id: "outro", text: "invalid" },
+      ],
+      audio,
+      ["--only", "tts"],
+    );
+    assert.equal(run.status, 0, run.stderr);
+    const { voices } = JSON.parse(readFileSync(join(dir, "audio_meta.json"), "utf8"));
+    assert.match(run.stdout, /line intro: HeyGen returned no word timings/);
+    assert.match(run.stdout, /line outro: HeyGen returned no word timings/);
+    assert.deepEqual(
+      voices.map((voice) => voice.words),
+      [[], []],
+    );
+    for (const voice of voices) assert.ok(existsSync(join(dir, voice.path)));
+    assert.doesNotMatch(run.stdout, /transcription failed/);
+    assert.match(run.stdout, /^⚠ audio engine/m);
+  },
+);
+
 test("some TTS lines failing warns per line and still succeeds", { skip: !ffmpegHere }, () => {
   const dir = mkdtempSync(join(tmpdir(), "audio-tts-some-fail-"));
   try {
