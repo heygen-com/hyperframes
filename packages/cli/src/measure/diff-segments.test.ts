@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   clipFolder,
   diffVerdicts,
@@ -7,7 +7,45 @@ import {
   noTools,
   REF_ARGS,
 } from "./diff.test-helpers.js";
+import type { Frames } from "./media.js";
 import { parseSegments } from "./segments.js";
+
+// Each clip is written once. Reuse identical fixture reads, giving each comparison a private copy.
+function reuse<Args extends unknown[], T>(read: (...args: Args) => T, copy: (value: T) => T) {
+  const results = new Map<string, T>();
+  return (...args: Args) => {
+    const key = JSON.stringify(args);
+    if (!results.has(key)) {
+      const result = read(...args);
+      results.set(key, result);
+      // A failed face read belongs to this test alone. Its caller still receives the rejection.
+      if (result instanceof Promise) void result.catch(() => results.delete(key));
+    }
+    return copy(results.get(key)!);
+  };
+}
+
+vi.mock("./media.js", async (importOriginal) => {
+  const media = await importOriginal<typeof import("./media.js")>();
+  const copyFrames = (data: Frames) => ({
+    ...data,
+    frames: data.frames.map((frame) => Buffer.from(frame)),
+  });
+  return {
+    ...media,
+    probeVideo: reuse(media.probeVideo, structuredClone),
+    decode: reuse(media.decode, copyFrames),
+    readClip: reuse(media.readClip, copyFrames),
+  };
+});
+
+vi.mock("./face.js", async (importOriginal) => {
+  const face = await importOriginal<typeof import("./face.js")>();
+  return {
+    ...face,
+    faceBoxes: reuse(face.faceBoxes, async (boxes) => structuredClone(await boxes)),
+  };
+});
 
 const { dir, clip } = clipFolder("hf-diff-seg-test-");
 

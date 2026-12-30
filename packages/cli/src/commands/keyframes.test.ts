@@ -1,6 +1,7 @@
 import {
   existsSync,
   linkSync,
+  symlinkSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -179,6 +180,45 @@ describe("keyframes shot output", () => {
     expect(() => ensureShotOutputDir(aliasPath, sourcePath)).toThrow(
       /must not overwrite the composition source/,
     );
+  });
+
+  it.each(["direct", "hard link", "symlink", "mounted"])(
+    "protects a %s picture used by the page",
+    (kind) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-shot-picture-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const page = join(dir, "index.html");
+      const input = join(dir, "logo.png");
+      const asset = '<img src="logo.png">';
+      writeFileSync(input, "original");
+      if (kind === "mounted") {
+        writeFileSync(page, '<div data-composition-src="scene.html"></div>');
+        writeFileSync(join(dir, "scene.html"), asset);
+      } else writeFileSync(page, asset);
+      const alias = join(dir, "shot.png");
+      if (kind === "hard link") linkSync(input, alias);
+      if (kind === "symlink") symlinkSync(input, alias);
+      const dest = existsSync(alias) ? alias : input;
+      expect(() => ensureShotOutputDir(dest, page)).toThrow(/must not overwrite/);
+      expect(readFileSync(dest, "utf8")).toBe("original");
+      expect(readFileSync(input, "utf8")).toBe("original");
+    },
+  );
+
+  it.each([
+    ["logo.png", '<img src="logo.png">'],
+    ["hero,wide.png", '<img srcset="hero,wide.png 1x">'],
+  ])("keeps %s added to the page while the shot was rendering", (name, markup) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-shot-update-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const page = join(dir, "index.html");
+    const picture = join(dir, name);
+    writeFileSync(page, "<main></main>");
+    writeFileSync(picture, "original");
+    const check = ensureShotOutputDir(picture, page);
+    writeFileSync(page, markup);
+    expect(() => saveShot(picture, new Uint8Array([1]), check)).toThrow(/must not overwrite/);
+    expect(readFileSync(picture, "utf8")).toBe("original");
   });
 
   it("keeps included scenes and their aliases out of the shot destination", () => {

@@ -1,4 +1,5 @@
 import { createDecipheriv, createHash } from "node:crypto";
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { constants } from "node:fs";
 import { open as openFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -78,6 +79,16 @@ export class PlaylistLeavesFolderError extends NotMediaPayloadError {
   }
 }
 
+/** An HLS playlist whose every address is a web link: ffmpeg opens none of them from a file, so nothing of it plays. */
+export class StreamingPlaylistError extends NotMediaPayloadError {
+  constructor(elementFingerprints: readonly string[]) {
+    super(elementFingerprints);
+    this.message =
+      `${elementFingerprints.length} media source(s) are streaming playlists, which cannot be used ` +
+      "in a render. Use a video or audio file instead.";
+  }
+}
+
 /** Stable, bounded correlation key. Never the raw element id or source. */
 export function fingerprintElementId(elementId: string): string {
   return createHash("sha256").update(elementId).digest("hex").slice(0, 16);
@@ -128,6 +139,7 @@ async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
     const stats = await fh.stat();
+    if (stats.isFile()) assetReads.getStore()?.observe(fh.fd);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});
@@ -231,7 +243,8 @@ export async function isNotMediaPayload(filePath: string): Promise<boolean> {
     return (
       !sniffed ||
       startsWithDocumentByte(sniffed.head, sniffed.fileSize) ||
-      (await playlistLeavesItsFolder(filePath))
+      (await playlistLeavesItsFolder(filePath)) ||
+      (await isStreamingPlaylist(filePath))
     );
   } catch {
     return false;
@@ -246,9 +259,10 @@ export async function isNotMediaPayload(filePath: string): Promise<boolean> {
  * through its `svg_pipe` demuxer, so image sources must not be sniffed.
  */
 export async function assertMediaPayload(filePath: string, elementId: string): Promise<void> {
-  if (await isNotMediaPayload(filePath)) {
-    throw new NotMediaPayloadError([fingerprintElementId(elementId)]);
-  }
+  if (!(await isNotMediaPayload(filePath))) return;
+  const elements = [fingerprintElementId(elementId)];
+  if (await isStreamingPlaylist(filePath)) throw new StreamingPlaylistError(elements);
+  throw new NotMediaPayloadError(elements);
 }
 
 const IMAGE_SNIFF_BYTES = 64 * 1024;
@@ -453,6 +467,18 @@ function playlistEntries(text: string): Entry[] | true | undefined {
   if (body.startsWith("#EXTM3U")) return hlsEntries(body);
   if (/^ffconcat\s+version/i.test(body)) return concatEntries(body);
   return undefined;
+}
+
+/** True for an HLS playlist that names only web links. One local name is enough to keep it: ffmpeg plays that part. */
+export async function isStreamingPlaylist(filePath: string): Promise<boolean> {
+  const text = await readList(asBytes(filePath), false).catch(() => null);
+  if (typeof text !== "string" || !listBody(text).startsWith("#EXTM3U")) return false;
+  const entries = playlistEntries(text);
+  return (
+    Array.isArray(entries) &&
+    entries.length > 0 &&
+    entries.every((names) => names.every((name) => HTTP_URL.test(name)))
+  );
 }
 
 function entryLeavesFolder(entry: string, base: string, folder: string): boolean {

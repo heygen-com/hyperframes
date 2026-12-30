@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CaptureFailure, PageNotReadyError } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  PageCrashedError,
+  PageNotReadyError,
+  PageScriptBusyError,
+  sessionFailure,
+} from "@hyperframes/engine";
 import { getCaptureStageBrowserConsole, wrapCaptureStageError } from "./captureStageError.js";
 import {
   extractSafeRenderErrorCode,
@@ -105,6 +111,20 @@ describe("a font or picture that did not settle, under a capture stage error", (
     let deep: Error = new PageNotReadyError("font");
     for (let wraps = 0; wraps < 6; wraps++) deep = new Error("wrap", { cause: deep });
     expect(extractSafeRenderErrorCode(liftWrappedRenderErrorCode(deep))).toBeUndefined();
+  });
+});
+
+describe("a crashed page on the disk and streaming capture paths", () => {
+  it("is not rewritten as a busy composition script", () => {
+    const crashed = new PageCrashedError(new Error("Page crashed!"));
+    const closed = new Error("Target closed");
+    expect(sessionFailure({ pageCrashed: crashed }, closed)).toBe(crashed);
+    const wrapped = wrapCaptureStageError(sessionFailure({ pageCrashed: crashed }, closed), []);
+    expect(wrapped.message).toContain("Page crashed");
+    expect(wrapped.message).not.toContain("kept the page busy");
+    expect(
+      sessionFailure({ pageUnresponsive: new PageScriptBusyError(5_000) }, closed),
+    ).toBeInstanceOf(PageScriptBusyError);
   });
 });
 

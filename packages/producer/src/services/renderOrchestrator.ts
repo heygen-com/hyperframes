@@ -1,3 +1,4 @@
+import { projectInputs } from "@hyperframes/core/projects";
 import type { ExpectedOutputDimensions } from "./render/outputDimensions.js";
 import {
   DISABLE_FRAME_RATE_LIMIT_FLAG,
@@ -209,6 +210,7 @@ import {
   buildArtifactExpectation,
   commitArtifactTransaction,
 } from "./render/artifactTransaction.js";
+import { RenderInputs } from "./render/renderInputs.js";
 import { createRenderWorkDir, ensureFolder } from "./render/renderDirOwner.js";
 import {
   capturePathForPlanKind,
@@ -267,7 +269,12 @@ import {
   roundDb,
   worstSubTimelineWaitOutcome,
 } from "./render/perfSummary.js";
-import { CaptureStageError, getCaptureStageBrowserConsole } from "./render/captureStageError.js";
+import {
+  CaptureStageError,
+  failureAfterStall,
+  getCaptureStageBrowserConsole,
+  hasUntrustedFrames,
+} from "./render/captureStageError.js";
 import { resolveVideoCaptureBeyondViewport } from "./render/captureBeyondViewport.js";
 import {
   type CaptureCalibrationSample,
@@ -895,6 +902,8 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
   warnings: RenderWarning[];
   error?: string;
   outputPath?: string;
+  outputIndex?: number;
+  reservedOutputIndexes?: readonly number[];
   duration?: number;
   totalFrames?: number;
   /** The film frames a `range` render captures; `totalFrames` and `duration` then describe this window. */
@@ -1178,6 +1187,13 @@ function framesFirst(ranges: FrameRange[], frames: FrameRange, rangeStart: numbe
   return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
 }
 
+// Only split a single gap. Separate gaps need independent tasks so a smaller pool can defer them intact.
+function shareRetryRanges(ranges: FrameRange[], workers: number): FrameRange[] {
+  const [gap] = ranges;
+  if (!gap || ranges.length !== 1 || workers === 1) return ranges;
+  return distributeFrames(gap.endFrame - gap.startFrame, workers, "", gap.startFrame);
+}
+
 /** Batches of at most `maxWorkers` tasks that capture `ranges`; the frames of `startWith` come first. */
 export function buildMissingFrameRetryBatches(
   ranges: FrameRange[],
@@ -1228,7 +1244,10 @@ export function buildMissingFrameRetryBatches(
   // `WorkerTask`'s per-frame time math lands on the page's actual virtual
   // clock, and propagate `outputFrameOffset` so the retry captures back at
   // the same local file name `findMissingFrameRanges` was looking for.
-  const ordered = startWith ? framesFirst(ranges, startWith, rangeStart) : ranges;
+  const ordered = shareRetryRanges(
+    startWith ? framesFirst(ranges, startWith, rangeStart) : ranges,
+    workersPerBatch,
+  );
   for (let i = 0; i < ordered.length; i += workersPerBatch) {
     const batchIndex = batches.length;
     const batch = ordered.slice(i, i + workersPerBatch).map((range, workerId) => ({
@@ -1411,6 +1430,7 @@ export function frameStallRule(
   job: { framesRendered?: number },
   totalFrames: number,
   probeStartupMs: number | undefined,
+  drewFrames: () => boolean = () => false,
 ): StageStallRule {
   const noProgressMs = resolveCaptureStallTimeoutMs();
   return {
@@ -1419,7 +1439,13 @@ export function frameStallRule(
     firstProgressMs: Math.max(firstFrameWindowMs(probeStartupMs), noProgressMs),
     complete: () => (job.framesRendered ?? 0) >= totalFrames,
     tailMs: Math.max(TAIL_STALL_MS, noProgressMs),
-    detail: () => describeWorkerPhases(job),
+    detail: () =>
+      [
+        !job.framesRendered && drewFrames() && "Frames had been drawn earlier in this try.",
+        describeWorkerPhases(job),
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
     attemptOpened: () => forgetWorkerPhases(job),
     activity: () => captureActivity(job),
   };
@@ -1484,6 +1510,27 @@ function stoppedWorkerFrames(error: unknown): FrameRange | undefined {
   return cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
 }
 
+function retainVerifiedTasks(
+  error: unknown,
+  tasks: WorkerTask[],
+  useDrawElement: boolean,
+  log: ProducerLogger,
+) {
+  const rejected = hasUntrustedFrames(error);
+  if (!useDrawElement) return rejected ? [] : tasks;
+  if (!(error instanceof CaptureFailure)) return [];
+  // Only the settled pool reports worker outcomes. A raw rejection can leave peers writing.
+  const settled = new Set([
+    ...error.reusableWorkerIds,
+    ...error.workerDiagnostics.map(({ workerId }) => workerId),
+  ]);
+  return tasks.filter((task) => {
+    if (!rejected && error.reusableWorkerIds.includes(task.workerId)) return true;
+    if (settled.has(task.workerId)) removeIntermediate(task.outputDir, log);
+    return false;
+  });
+}
+
 /** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
 let nextCaptureAttemptDir = 0;
 
@@ -1498,7 +1545,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   captureOptions: CaptureOptions;
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
-  onProgress?: (progress: ParallelProgress) => void;
+  onProgress?: (progress: ParallelProgress, tasks: readonly WorkerTask[]) => void;
   onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
@@ -1542,14 +1589,6 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
 
   while (true) {
     const frameCount = missingRanges ? countFrameRanges(missingRanges) : options.totalFrames;
-    attempts.push({
-      attempt,
-      workers: currentWorkers,
-      frameCount,
-      reason: attempt === 0 ? "initial" : pendingTransientRetry ? "transient-retry" : "retry",
-    });
-    pendingTransientRetry = false;
-
     const attemptWorkDir = join(options.workDir, `capture-attempt-${nextCaptureAttemptDir++}`);
     const batches = missingRanges
       ? buildMissingFrameRetryBatches(
@@ -1570,6 +1609,15 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           ),
         ];
 
+    const summary: CaptureAttemptSummary = {
+      attempt,
+      workers: 0,
+      frameCount,
+      reason: attempt === 0 ? "initial" : pendingTransientRetry ? "transient-retry" : "retry",
+    };
+    attempts.push(summary);
+    pendingTransientRetry = false;
+
     // Reset before each attempt so a retry REPLACES (not accumulates) worker perf —
     // otherwise a frame captured in attempt 0 AND re-captured on retry would be counted
     // twice, inflating reused/predicted past totalFrames. The common no-retry path keeps
@@ -1578,8 +1626,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     let attemptSignal = options.abortSignal;
     // The engine shortens this when it runs fewer browsers than asked for.
     let poolTasks: WorkerTask[] = [];
+    let drewBeforeFailure = false;
     try {
-      for (const tasks of batches) {
+      for (const [batchIndex, tasks] of batches.entries()) {
         poolTasks = tasks;
         attemptSignal = options.openAttempt?.(options.abortSignal) ?? options.abortSignal;
         const capturedBeforeBatch = countCapturedFrames(
@@ -1590,6 +1639,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         const recorded = new Set<string>();
         const moves: Promise<boolean>[] = [];
         let capturing = true;
+        let mergeable = tasks;
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1611,14 +1661,17 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
                     ),
                   );
               }
-              options.onProgress?.({
-                ...progress,
-                totalFrames: options.totalFrames,
-                capturedFrames: Math.min(
-                  options.totalFrames,
-                  capturedBeforeBatch + progress.capturedFrames,
-                ),
-              });
+              options.onProgress?.(
+                {
+                  ...progress,
+                  totalFrames: options.totalFrames,
+                  capturedFrames: Math.min(
+                    options.totalFrames,
+                    capturedBeforeBatch + progress.capturedFrames,
+                  ),
+                },
+                tasks,
+              );
             },
             undefined,
             options.cfg,
@@ -1627,6 +1680,10 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
               knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              deferTasks: (deferred) => {
+                const next = deferred.map((task, workerId) => ({ ...task, workerId }));
+                batches.splice(batchIndex + 1, 0, next);
+              },
               knownSoftwareGpuVerified:
                 attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },
@@ -1635,10 +1692,13 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           if (options.pageErrorLines) pushWorkerPageErrors(workerResults, options.pageErrorLines);
           options.observedModes?.addPool(workerResults);
         } catch (error) {
+          drewBeforeFailure = recorded.size > 0;
+          mergeable = retainVerifiedTasks(error, tasks, options.cfg.useDrawElement, options.log);
           options.observedModes?.addPool(error);
           throw error;
         } finally {
           capturing = false;
+          summary.workers = Math.max(summary.workers, tasks.length);
           let inPlace = capturedBeforeBatch;
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {
@@ -1647,7 +1707,15 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
-          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
+          if (mergeable.length > 0) {
+            await mergeWorkerFrames(
+              attemptWorkDir,
+              mergeable,
+              options.framesDir,
+              recorded,
+              countMoved,
+            );
+          }
         }
       }
 
@@ -1681,12 +1749,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       missingRanges = remaining;
       attempt++;
     } catch (caught) {
-      // A stalled attempt fails like the per-call protocol timeout it stands in for, unless the composition caused it.
       const error =
-        attemptSignal?.aborted &&
-        !options.abortSignal?.aborted &&
-        classifyCaptureFailure(caught).kind !== "authoring"
-          ? attemptSignal.reason
+        attemptSignal?.aborted && !options.abortSignal?.aborted
+          ? failureAfterStall(caught, attemptSignal.reason)
           : caught;
       const failure = classifyCaptureFailure(error, { signal: options.abortSignal });
       // A cancelled render tears the browser down, which surfaces as a
@@ -1708,9 +1773,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       // CaptureFailure → worker CaptureFailure → DrawElementVerificationError
       // cause chain. Missing canvas/paint records also require this fresh-page
       // recovery; their completed prefix must not make the attempt look valid.
-      if (isDrawElementVerificationError(error) || isDrawElementCaptureError(error)) {
-        throw error;
-      }
+      if (hasUntrustedFrames(error)) throw error;
       const remaining = findMissingFrameRanges(
         options.totalFrames,
         options.framesDir,
@@ -1720,7 +1783,10 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         return attempts;
       }
       const remainingCount = countFrameRanges(remaining);
-      const madeProgress = captureAttemptMadeProgress(frameCount, remainingCount);
+      // Unchecked frames cannot be reused, but landing one still counts toward a bounded retry.
+      const madeProgress =
+        captureAttemptMadeProgress(frameCount, remainingCount) ||
+        (options.cfg.useDrawElement && drewBeforeFailure);
 
       // A browser that times out starting up or loading its page before any frame exists had too many pages
       // opening at once: retry with half the workers, down to one. Other zero-progress errors fail below.
@@ -3450,20 +3516,24 @@ async function renderJob(
   });
 
   try {
-    await executeRenderPipeline({
-      audioOnly,
-      job,
-      projectDir,
-      outputPath,
-      workDir,
-      logPath,
-      pipelineStart,
-      execution,
-      assertRenderActive,
-      preserveVideoOnly: (path) => {
-        preservedVideoPath = path;
-      },
-    });
+    const reads = new RenderInputs();
+    await reads.run(() =>
+      executeRenderPipeline({
+        reads,
+        audioOnly,
+        job,
+        projectDir,
+        outputPath,
+        workDir,
+        logPath,
+        pipelineStart,
+        execution,
+        assertRenderActive,
+        preserveVideoOnly: (path) => {
+          preservedVideoPath = path;
+        },
+      }),
+    );
   } finally {
     forgetWorkerPhases(job);
     await execution.dispose();
@@ -3481,6 +3551,7 @@ function loadResumeKeyOrWarn(resume: boolean, log: ProducerLogger): Buffer | nul
 }
 
 async function executeRenderPipeline(input: {
+  reads: RenderInputs;
   audioOnly: boolean;
   job: RenderJob;
   projectDir: string;
@@ -3576,6 +3647,9 @@ async function executeRenderPipeline(input: {
     undefined,
     input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,
+    () => projectInputs(projectDir, job.config.entryFile, [job.config.variables ?? {}]),
+    input.reads,
+    new Set(job.reservedOutputIndexes),
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
   const needsAlpha = outputNeedsAlpha(outputFormat);
@@ -4390,6 +4464,7 @@ async function executeRenderPipeline(input: {
       log.info("[Render] Capture: png (chromaSubsampling 444, lossless)");
     }
     const captureOptions: CaptureOptions = {
+      solidFineDashes: true,
       onSetupPassed,
       width,
       height,
@@ -6395,7 +6470,7 @@ async function executeRenderPipeline(input: {
           // Same recovery contract as the streaming drain: re-render on the
           // screenshot baseline. Anything else keeps its existing semantics.
           if (
-            (!isDrawElementVerificationError(err) && !isDrawElementCaptureError(err)) ||
+            !hasUntrustedFrames(err) ||
             err instanceof RenderCancelledError ||
             executionSignal.aborted === true
           ) {
@@ -6604,6 +6679,7 @@ async function executeRenderPipeline(input: {
       executionSignal,
     );
 
+    const publishedPath = artifactTransaction.destinationPath;
     const totalElapsed = Date.now() - pipelineStart;
 
     const tmpPeakBytes = existsSync(workDir) ? sampleDirectoryBytes(workDir) : 0;
@@ -6703,13 +6779,14 @@ async function executeRenderPipeline(input: {
       // directory, not a single file — the captured frames already live in
       // `framesDir` under workDir during a debug run anyway, and an HLS
       // render's pre-segmentation `video-only.mp4` is already in workDir.
-      if (!isPngSequence && !isHls && existsSync(outputPath)) {
+      if (!isPngSequence && !isHls && existsSync(publishedPath)) {
         const debugOutput = join(workDir, `output${videoExt}`);
-        copyFileSync(outputPath, debugOutput);
+        copyFileSync(publishedPath, debugOutput);
       }
     }
 
-    job.outputPath = outputPath;
+    job.outputPath = publishedPath;
+    job.outputIndex = artifactTransaction.outputIndex;
     updateJobStatus(job, "complete", "Render complete", 100, onProgress);
     await eventPublisher.flush();
   } catch (caught) {

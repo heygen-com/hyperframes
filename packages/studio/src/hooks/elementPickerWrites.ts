@@ -8,7 +8,7 @@ import {
 } from "../player/lib/previewElements";
 import { getSourceFileForElement } from "../components/editor/domEditingDom";
 
-const previewedPath = (iframe: HTMLIFrameElement) =>
+export const previewedPath = (iframe: HTMLIFrameElement) =>
   compositionPathOfPreviewUrl(iframe.getAttribute("src") ?? "");
 
 export interface PickedSource {
@@ -49,4 +49,46 @@ async function writeSealedPicked(
   if (!element || !(await editPreviewElement(iframe, element.handle, edit).drawn)) return null;
   const hfId = element.attributes.find(([name]) => name === "data-hf-id")?.[1] ?? null;
   return { hfId, ownFile: previewElementSourceFile(element, previewedPath(iframe)) };
+}
+
+export interface PendingWrite {
+  hostSource: string | undefined;
+  writes: string[];
+}
+
+export function settlePendingWrites(
+  pending: Map<string, PendingWrite>,
+  files: Record<string, string> | undefined,
+): void {
+  for (const [path, write] of pending) {
+    const hostSource = files?.[path];
+    if (hostSource === write.hostSource) continue;
+    const caughtUpTo = hostSource === undefined ? -1 : write.writes.indexOf(hostSource);
+    if (caughtUpTo < 0 || caughtUpTo === write.writes.length - 1) {
+      pending.delete(path);
+    } else {
+      write.hostSource = hostSource;
+      write.writes = write.writes.slice(caughtUpTo + 1);
+    }
+  }
+}
+
+export function withPendingWrites(
+  files: Record<string, string>,
+  pending: Map<string, PendingWrite>,
+): Record<string, string> {
+  const merged = { ...files };
+  for (const [path, write] of pending) merged[path] = write.writes.at(-1) ?? merged[path];
+  return merged;
+}
+
+export function recordPendingWrite(
+  pending: Map<string, PendingWrite>,
+  path: string,
+  hostSource: string | undefined,
+  after: string,
+): void {
+  const write = pending.get(path) ?? { hostSource, writes: [] };
+  write.writes.push(after);
+  pending.set(path, write);
 }

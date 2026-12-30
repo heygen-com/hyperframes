@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readAuthoredCompositionId } from "./compositionGraph.js";
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "./htmlAttributeSpans.js";
 import {
@@ -409,7 +410,23 @@ export function decodeTextHonoringBom(bytes: Buffer): string {
   return bytes.toString("utf-8").replace(/^\uFEFF/, "");
 }
 
-export const readTextFile = (path: string): string => decodeTextHonoringBom(readFileSync(path));
+// The producer installs an observer for one render. Concurrent jobs must not share reads.
+export const assetReads = new AsyncLocalStorage<{
+  observe(input: string | number): void;
+  ids: Set<string | null>;
+}>();
+
+export function readTextFile(path: string): string {
+  const observer = assetReads.getStore();
+  if (!observer) return decodeTextHonoringBom(readFileSync(path));
+  const fd = openSync(path, "r");
+  try {
+    observer.observe(fd);
+    return decodeTextHonoringBom(readFileSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** Reads through one descriptor, so the file-type check and the read see the same file. */
 export function readProjectFile(path: string): ProjectFileRead {
@@ -425,6 +442,7 @@ export function readProjectFile(path: string): ProjectFileRead {
   }
   try {
     if (!fstatSync(fd).isFile()) return { kind: "folder" };
+    assetReads.getStore()?.observe(fd);
     return { kind: "file", text: decodeTextHonoringBom(readFileSync(fd)) };
   } finally {
     closeSync(fd);

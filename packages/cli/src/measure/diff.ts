@@ -15,6 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import { projectInputs } from "@hyperframes/core/projects";
 import { fpsToNumber, parseFps } from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readCompositionFps } from "../utils/compositionFps.js";
@@ -41,6 +43,7 @@ import {
   runFfmpeg,
   sumOf,
   videoClip,
+  assertSeparateOutput,
   writeImage,
   type Clip,
   type Roi,
@@ -118,6 +121,7 @@ export interface DiffOptions {
   at?: number[];
   range?: [number, number];
   segments?: Segment[];
+  segmentsFile?: string;
   thresholds?: Partial<Thresholds>;
   worst?: number;
   sbs?: boolean;
@@ -1147,22 +1151,21 @@ function regionWarnings(segments: Segment[], ref: VideoInfo): string[] {
   });
 }
 
-function prepareDiffPictures(dir: string) {
+function diffPictures(dir: string, sources: readonly string[]) {
   const cells = join(dir, "worst-cells");
   const existing = lstatSync(cells, { throwIfNoEntry: false });
   if (existing && !existing.isDirectory())
     throw new Error("The worst-cells output must be a regular directory.");
-  if (!existing) mkdirSync(cells);
-  for (const entry of readdirSync(cells, { withFileTypes: true })) {
-    if (
-      entry.isFile() &&
-      /^worst-(?:0[1-9]|[1-9]\d+)-(?:cell|original|yours)\.png$/.test(entry.name)
-    )
-      rmSync(join(cells, entry.name), { force: true });
-  }
   const sheet = join(dir, "worst.jpg");
-  rmSync(sheet, { force: true });
-  return { cells, sheet };
+  assertSeparateOutput(sheet, sources);
+  const previous: string[] = [];
+  for (const entry of existing ? readdirSync(cells, { withFileTypes: true }) : []) {
+    if (!/^worst-(?:0[1-9]|[1-9]\d+)-(?:cell|original|yours)\.png$/i.test(entry.name)) continue;
+    const path = join(cells, entry.name);
+    assertSeparateOutput(path, sources);
+    if (entry.isFile() && entry.name === entry.name.toLowerCase()) previous.push(path);
+  }
+  return { cells, sheet, previous };
 }
 
 async function worstMoments(
@@ -1174,10 +1177,13 @@ async function worstMoments(
     ks: number[];
     ref: VideoInfo;
     outDir: string;
+    sources: readonly string[];
     offset: number;
   },
 ): Promise<{ worst: Moment[]; sheet?: string }> {
-  const { cells: outDir, sheet: sheetPath } = prepareDiffPictures(ctx.outDir);
+  const { cells: outDir, sheet: sheetPath, previous } = diffPictures(ctx.outDir, ctx.sources);
+  mkdirSync(outDir, { recursive: true });
+  for (const path of [...previous, sheetPath]) rmSync(path, { force: true });
   if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
   const sw = Math.min(SHEET_W, ref.width);
@@ -1185,13 +1191,12 @@ async function worstMoments(
   const [cw, ch] = cellSize(ref.width, ref.height);
   const refFull = framesOf(ctx.refClip, picks, ref.width, ref.height, ref.fpsText);
   const yoursFull = framesOf(ctx.yours, picks, ref.width, ref.height, ref.fpsText);
-  const sameSize = sw === ref.width && sh === ref.height;
-  const refSheet = sameSize
-    ? refFull.map((f) => new Uint8Array(f))
-    : framesOf(ctx.refClip, picks, sw, sh, ref.fpsText);
-  const yoursSheet = sameSize
-    ? yoursFull.map((f) => new Uint8Array(f))
-    : framesOf(ctx.yours, picks, sw, sh, ref.fpsText);
+  function sheetFrames(clip: Clip, full: Uint8Array[]) {
+    if (sw === ref.width && sh === ref.height) return full.map((f) => new Uint8Array(f));
+    return framesOf(clip, picks, sw, sh, ref.fpsText);
+  }
+  const refSheet = sheetFrames(ctx.refClip, refFull);
+  const yoursSheet = sheetFrames(ctx.yours, yoursFull);
   const worst: Moment[] = [];
   const images: string[] = [];
   const labels: string[] = [];
@@ -1312,6 +1317,7 @@ function sideBySide(
       ...["-c:a", "aac", "-shortest"],
     ],
     out,
+    [reference, yours],
   );
 }
 
@@ -1347,13 +1353,38 @@ export function projectRate(dir: string): number {
 export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
   // ffmpeg runs in a scratch folder (see ssimSeries), so every path it reads is absolute.
   const opts = { ...options, reference: resolve(options.reference), yours: resolve(options.yours) };
+  const mode = existsSync(opts.yours) && statSync(opts.yours).isDirectory() ? "project" : "video";
+  const project =
+    opts.project ??
+    (opts.ledger && basename(dirname(opts.ledger)) === ".media"
+      ? dirname(dirname(opts.ledger))
+      : undefined);
+  const ledgerText =
+    opts.ledger && existsSync(opts.ledger) ? readFileSync(opts.ledger, "utf8") : undefined;
+  const sources = [opts.reference, opts.yours];
+  if (mode === "project") sources.push(...projectInputs(opts.yours));
+  if (project && existsSync(project)) {
+    sources.push(...projectInputs(project));
+    for (const clip of generatedClips(ledgerText ?? "")) {
+      for (const name of [clip.path, clip.reference]) {
+        if (name && !namesAnotherNetworkRoot(project, resolve(project, name)))
+          sources.push(resolve(project, name));
+      }
+    }
+  }
+  if (opts.ledger) sources.push(opts.ledger);
+  if (opts.segmentsFile) sources.push(opts.segmentsFile);
+  diffPictures(opts.outDir, sources);
+  const logPath = join(opts.outDir, "ssim.log");
+  const framesPath = join(opts.outDir, "frames.tsv");
+  assertSeparateOutput(logPath, sources);
+  assertSeparateOutput(framesPath, sources);
   const ref = probeVideo(opts.reference);
   const warnings: string[] = [];
   if (ref.vfr)
     warnings.push(
       "the original's frame rate varies, so frame times drift: npx hyperframes measure probe makes a constant-rate copy",
     );
-  const mode = existsSync(opts.yours) && statSync(opts.yours).isDirectory() ? "project" : "video";
   if (mode === "project" && !existsSync(join(opts.yours, "index.html")))
     throw new Fix(`${opts.yours} has no index.html`, "pass a project folder or a rendered video");
   if (mode === "project" && !opts.at && !opts.range && opts.segments?.length)
@@ -1378,6 +1409,8 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       `the original has ${ref.frames} frames (${round(ref.duration, 2)} s)`,
       "pick times inside it",
     );
+  const sbsPath = opts.sbs && mode === "video" ? join(opts.outDir, "sbs.mp4") : undefined;
+  if (sbsPath) assertSeparateOutput(sbsPath, sources);
   const yoursInfo = mode === "video" ? probeVideo(opts.yours) : undefined;
   const offset = opts.offset ?? 0;
   const yoursFrames = yoursInfo && Math.round(yoursInfo.pictureDuration * ref.fps);
@@ -1429,7 +1462,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
 
   try {
     mkdirSync(opts.outDir, { recursive: true });
-    const logPath = join(opts.outDir, "ssim.log");
     const series = ssimSeries(refClip, yours, logPath);
     if (!series.frame.length)
       throw new Fix("ffmpeg compared no frames", "check both videos play and overlap in time");
@@ -1438,7 +1470,7 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
     const worstCell = series.cells.map((cells) => Math.min(...cells));
     // Every compared frame, to find the stretches that fail.
     replaceFileAtomically(
-      join(opts.outDir, "frames.tsv"),
+      framesPath,
       [
         "t\tframe\tssim\tworst_cell\tcell",
         ...series.frame.map((v, i) => {
@@ -1484,6 +1516,7 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       ks,
       ref,
       outDir: opts.outDir,
+      sources,
       offset,
     });
     const cuts = pick.kind === "at" ? undefined : cutReport(refClip, yours, ks[0]!, ref.fps);
@@ -1505,8 +1538,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
               pass: Math.abs(ref.pictureDuration - yoursInfo.pictureDuration) <= 1.5 / ref.fps,
             }
         : undefined;
-    const ledgerText =
-      opts.ledger && existsSync(opts.ledger) ? readFileSync(opts.ledger, "utf8") : undefined;
     const people = new Map<Segment, PersonVerdict>();
     let clips: Awaited<ReturnType<typeof placeClips>> = [];
     const regenerated = opts.segments?.some((s) => s.regenerated || s.pixels === "regenerated");
@@ -1515,11 +1546,6 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
         `--offset ${offset}: the person's framing, carried text and lip sync are not measured with an offset; motion and look are, on yours' shifted clock`,
       );
     if (opts.segments && yoursInfo && !offset) {
-      const project =
-        opts.project ??
-        (opts.ledger && basename(dirname(opts.ledger)) === ".media"
-          ? dirname(dirname(opts.ledger))
-          : undefined);
       const refCuts = cuts?.reference ?? [];
       const uses = project
         ? await clipUses(project).catch(() => new Map<string, never[]>())
@@ -1613,10 +1639,7 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
         `${Math.round(reuse.share * 100)}% of frames play the original's whole frame: pass --segments <file> to tell footage from copied drawings`,
       );
     const sound = whole ? soundOffset(opts.reference, opts.yours, ref, yoursInfo) : undefined;
-    const sbs =
-      opts.sbs && mode === "video"
-        ? sideBySide(opts.reference, opts.yours, ref, join(opts.outDir, "sbs.mp4"), offset)
-        : undefined;
+    const sbs = sbsPath ? sideBySide(opts.reference, opts.yours, ref, sbsPath, offset) : undefined;
 
     const judged = segments ? segments.every((s) => s.pass !== false) : passes(overall, t);
     const top = segments
@@ -1656,7 +1679,7 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       ...(sheet ? { sheet } : {}),
       ...(sbs ? { sbs } : {}),
       log: logPath,
-      frames: join(opts.outDir, "frames.tsv"),
+      frames: framesPath,
       ...(options.offset === undefined ? {} : { offset: options.offset }),
       warnings,
     };

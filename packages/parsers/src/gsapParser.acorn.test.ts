@@ -1,5 +1,6 @@
 /**
- * T6b — acorn vs golden differential harness.
+ * T6b — Acorn preservation and structural coverage.
+ * The shared corpus checks live in gsapParser.golden.test.ts.
  *
  * Each corpus script runs through `parseGsapScriptAcorn` and must produce
  * output identical to the T6a golden files (captured from the recast/babel
@@ -10,84 +11,7 @@
  * and a coverage check against the fromTo / chained-call patterns.
  */
 import { describe, expect, it } from "vitest";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
-
-const __goldens__ = join(fileURLToPath(import.meta.url), "..", "__goldens__");
-const g = (name: string) => join(__goldens__, name);
-
-// ---------------------------------------------------------------------------
-// Corpus scripts — identical to gsapParser.golden.test.ts so goldens are shared
-// ---------------------------------------------------------------------------
-
-const MINIMAL_SCRIPT = `\
-var tl = gsap.timeline({ paused: true });
-var notification = document.getElementById("notification");
-gsap.set(notification, { x: 420, opacity: 0 });
-tl.to(notification, { x: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.2);
-tl.to(notification, { x: 420, opacity: 0, duration: 0.3, ease: "power3.in" }, 4.2);
-window.__timelines["macos-notification"] = tl;`;
-
-const MODERATE_SCRIPT = `\
-window.__timelines = window.__timelines || {};
-var tl = gsap.timeline({ paused: true });
-var card = document.getElementById("card");
-var btn = document.getElementById("subscribe-btn");
-var textSub = document.getElementById("btn-subscribe");
-var textSubd = document.getElementById("btn-subscribed");
-gsap.set(card, { y: 300, opacity: 0 });
-tl.to(card, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.1);
-tl.to(btn, { scale: 0.92, duration: 0.15, ease: "power2.out" }, 1.0);
-tl.to(btn, { scale: 1, duration: 0.4, ease: "elastic.out(1, 0.4)" }, 1.15);
-tl.to(textSub, { opacity: 0, duration: 0.08, ease: "none" }, 1.15);
-tl.to(textSubd, { opacity: 1, duration: 0.08, ease: "none" }, 1.18);
-tl.to(card, { y: 300, opacity: 0, duration: 0.25, ease: "power3.in" }, 3.8);
-window.__timelines["yt-lower-third"] = tl;`;
-
-const COMPLEX_SCRIPT = `\
-window.__timelines = window.__timelines || {};
-gsap.defaults({ force3D: true });
-const tl = gsap.timeline({ paused: true, defaults: { duration: 0.45, ease: "power3.out" } });
-tl.from(".headline span", { y: 46, opacity: 0, stagger: 0.055, duration: 0.38, ease: "back.out(1.35)" }, 0.05)
-  .from(".headline .sub", { y: 20, opacity: 0, duration: 0.28 }, 0.2)
-  .from(".ambient-word", { scale: 0.92, opacity: 0, duration: 0.5 }, 0.08)
-  .from(".ambient-line", { scaleX: 0, opacity: 0, stagger: 0.08, duration: 0.42 }, 0.16);
-window.__timelines["vpn-youtube-spot"] = tl;`;
-
-const FROMTO_SCRIPT = `\
-var tl = gsap.timeline({ paused: true });
-var hero = document.getElementById("hero");
-var caption = document.getElementById("caption");
-tl.fromTo(hero, { x: -200, opacity: 0 }, { x: 0, opacity: 1, duration: 0.6, ease: "power3.out" }, 0.1);
-tl.fromTo(caption, { y: -30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45 }, 0.5);
-window.__timelines["hero-reveal"] = tl;`;
-
-// ---------------------------------------------------------------------------
-// T6b differential: acorn output must match T6a golden files
-// ---------------------------------------------------------------------------
-
-describe("T6b — acorn vs recast golden differential", () => {
-  it("minimal — matches golden (macos-notification)", async () => {
-    const result = parseGsapScriptAcorn(MINIMAL_SCRIPT);
-    await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot(g("minimal.parsed.json"));
-  });
-
-  it("moderate — matches golden (yt-lower-third)", async () => {
-    const result = parseGsapScriptAcorn(MODERATE_SCRIPT);
-    await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot(g("moderate.parsed.json"));
-  });
-
-  it("complex — matches golden (vpn-youtube-spot, chained .from() calls)", async () => {
-    const result = parseGsapScriptAcorn(COMPLEX_SCRIPT);
-    await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot(g("complex.parsed.json"));
-  });
-
-  it("fromTo — matches golden (hero-reveal, negative positions)", async () => {
-    const result = parseGsapScriptAcorn(FROMTO_SCRIPT);
-    await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot(g("fromto.parsed.json"));
-  });
-});
 
 // ---------------------------------------------------------------------------
 // T6b preservation test — the acorn claim: untouched code survives verbatim

@@ -1,9 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
+import { writeElementsFile } from "./snapshotElements.js";
 import snapshotCommand from "./snapshot.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-elements-"));
@@ -151,11 +162,127 @@ it("leaves the elements key out of the envelope without --elements", async () =>
   expect(await run({})).not.toHaveProperty("elements");
 }, 120_000);
 
+it.each(["file", "relative path", "folder", "hard link", "single page"])(
+  "protects the input when --elements names it via a %s",
+  async (kind) => {
+    const project = mkdtempSync(join(dir, "collision-"));
+    const page = join(project, kind === "single page" ? "board.html" : "index.html");
+    const html = readFileSync(join(dir, "index.html"));
+    writeFileSync(page, html);
+    let elements = page;
+    if (kind === "relative path") elements = relative(process.cwd(), page);
+    if (kind === "hard link") {
+      elements = join(project, "items.json");
+      linkSync(page, elements);
+    }
+    await expect(run({ dir: kind === "folder" ? project : page, elements })).rejects.toMatchObject({
+      message: expect.stringContaining("--elements"),
+      result: { kind: "usage_error", exitCode: 2 },
+    });
+    expect(readFileSync(page)).toEqual(html);
+    expect(readFileSync(elements)).toEqual(html);
+  },
+);
+
+it.each([
+  ["boards/board.html", "index.html", "index.html"],
+  [".", "compositions/scene.html", "compositions/scene.html"],
+  [".", "compositions/scene.HTM", "compositions/scene.HTM"],
+  ...(process.platform === "win32"
+    ? []
+    : [
+        ["boards/board.html", "index.html", "source.inc"],
+        ["boards/board.html", "boards/scene.html", "boards/source.inc"],
+        [".", "compositions/scene.html", "source.inc"],
+      ]),
+])("snapshot %s protects %s from --elements %s", async (input, page, output) => {
+  const project = mkdtempSync(join(dir, "other-page-"));
+  const scene = input === "." ? page : "compositions/scene.html";
+  mkdirSync(join(project, "boards"));
+  mkdirSync(join(project, "compositions"));
+  writeFileSync(
+    join(project, "boards/board.html"),
+    '<div data-composition-src="scene.html"></div>',
+  );
+  writeFileSync(join(project, "boards/scene.html"), "<div>Board scene</div>");
+  writeFileSync(join(project, scene), '<div data-composition-id="scene">Scene</div>');
+  writeFileSync(
+    join(project, "index.html"),
+    `<div data-composition-id="main" data-width="400" data-height="200" data-duration="4">
+      <div data-composition-id="scene" data-composition-src="${scene}" data-start="0" data-duration="4"></div>
+    </div>`,
+  );
+  const elements = join(project, output);
+  const source = join(project, page);
+  const original = readFileSync(source);
+  if (source !== elements) {
+    renameSync(source, elements);
+    symlinkSync(elements, source);
+  }
+  await expect(run({ dir: join(project, input), elements })).rejects.toMatchObject({
+    message: expect.stringContaining("--elements"),
+    result: { kind: "usage_error", exitCode: 2 },
+  });
+  expect(readFileSync(elements)).toEqual(original);
+  expect(readFileSync(source)).toEqual(original);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps a board outside the captured page's mounts",
+  async () => {
+    const project = mkdtempSync(join(dir, "unmounted-"));
+    writeFileSync(join(project, "index.html"), readFileSync(join(dir, "index.html")));
+    mkdirSync(join(project, "boards"));
+    const source = join(project, "boards/plan.src");
+    const board = join(project, "boards/plan.html");
+    writeFileSync(source, "<h1>Plan</h1>");
+    symlinkSync("plan.src", board);
+    await expect(run({ dir: project, elements: source })).rejects.toMatchObject({
+      result: { kind: "usage_error", exitCode: 2 },
+    });
+    expect(readFileSync(board, "utf8")).toBe("<h1>Plan</h1>");
+  },
+);
+
+it.each([
+  '{"version":1,"frames":[{"path":"draft","time":0,"width":1,"height":1,"elements":["notes"]}]}',
+  '{"version":1,"frames":[{"path":"draft","time":0,"width":1,"height":1,"elements":[],"title":"keep"}]}',
+  "notes",
+  '{"version":1,"frames":[{"title":"draft"}]}',
+  '{"version":2,"frames":[]}',
+])("preserves unrelated elements output containing %s", async (contents) => {
+  const file = join(dir, "other.json");
+  writeFileSync(file, contents);
+  await expect(run({ elements: file })).rejects.toMatchObject({
+    result: { kind: "usage_error", exitCode: 2 },
+  });
+  expect(readFileSync(file, "utf8")).toBe(contents);
+});
+
+it.skipIf(process.platform === "win32")(
+  "clears a separate stale list when the input link loops",
+  async () => {
+    const loop = join(dir, "loop");
+    symlinkSync("loop", loop);
+    const stale = join(dir, "old-list.json");
+    writeFileSync(stale, '{"version":1,"frames":[]}');
+    await expect(run({ dir: loop, elements: stale })).rejects.toThrow();
+    expect(existsSync(stale)).toBe(false);
+  },
+);
+
+it("keeps a file created while the snapshot was running", () => {
+  const file = join(dir, "arrived.json");
+  writeFileSync(file, "other writer");
+  expect(() => writeElementsFile(file, [], new Map())).toThrow();
+  expect(readFileSync(file, "utf8")).toBe("other writer");
+});
+
 it("removes an older elements file before capturing, and rejects an unwritable path", async () => {
   const stale = join(dir, "stale.json");
-  writeFileSync(stale, "old");
+  writeFileSync(stale, '{"version":1,"frames":[]}');
   await run({ elements: stale });
-  expect(readFileSync(stale, "utf8")).not.toBe("old");
+  expect(JSON.parse(readFileSync(stale, "utf8")).frames).toHaveLength(1);
   await run({ elements: stale, dir: join(dir, "missing-project") }).catch(() => undefined);
   expect(existsSync(stale)).toBe(false);
   const blocker = join(dir, "blocker");

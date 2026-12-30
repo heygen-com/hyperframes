@@ -673,6 +673,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
         ...videoHold,
+        solidFineDashes: true,
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
         width,

@@ -1,9 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureFailure, isMemoryExhaustionError } from "./captureFailure.js";
 import { createChromeMemorySampler, type ChromeMemorySampler } from "./chromeMemorySampler.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
+import * as frameCapture from "./frameCapture.js";
 import type { CaptureSession } from "./frameCapture.js";
 import { captureMemoryRetryWorkers, createCaptureMemoryWatch } from "./parallelCoordinator.js";
 import type { CaptureOptions } from "../types.js";
@@ -161,6 +163,7 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");
     vi.doUnmock("./systemMemory.js");
+    vi.doUnmock("../utils/psnr.js");
     vi.restoreAllMocks();
   });
 
@@ -256,6 +259,117 @@ describe("a parallel capture whose browsers keep growing while they capture", ()
       rmSync(root, { recursive: true, force: true });
     }
   }
+
+  async function failDiskComparison(first: "memory" | "frame 1" | "busy page") {
+    const root = mkdtempSync(join(tmpdir(), "hf-memory-verify-"));
+    const failures: CaptureFailure[] = [];
+    const samples: CaptureOptions["onMemorySample"][] = [];
+    const compared: string[] = [];
+    let checking!: CaptureSession;
+    let release!: () => void;
+    const bothChecking = new Promise<void>((resolve) => (release = resolve));
+    let stopped!: () => void;
+    const poolStopped = new Promise<void>((resolve) => (stopped = resolve));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      ...frameCapture,
+      createCaptureSession: async (_url: string, outputDir: string, options: CaptureOptions) => {
+        samples.push(options.onMemorySample);
+        return {
+          outputDir,
+          options,
+          captureMode: "drawelement",
+          deVerifyFrames: new Map(),
+          browserConsoleBuffer: [],
+        };
+      },
+      initializeSession: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      captureFrame: async (session: CaptureSession, frame: number) => {
+        const path = join(session.outputDir, `frame_${String(frame).padStart(6, "0")}.jpg`);
+        if (frame === 1) checking = session;
+        session.deVerifyFrames?.set(frame, Buffer.from(`truth-${frame}`));
+        writeFileSync(path, `captured-${frame}`);
+        return { path };
+      },
+      getCapturePerfSummary: () => ({ frames: 1 }),
+    }));
+    vi.doMock("../utils/psnr.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../utils/psnr.js")>()),
+      psnrDb: async (bytes: Buffer) => {
+        compared.push(bytes.toString());
+        if (compared.length === 2) {
+          if (first === "busy page") checking.pageUnresponsive = new PageScriptBusyError(5_000);
+          if (first === "memory") {
+            for (const sample of samples) sample?.({ samples: 1, rssLastMb: 10 * GIB });
+          }
+          release();
+        }
+        await bothChecking;
+        if (bytes.toString() === "captured-1") return 1;
+        await poolStopped;
+        return first === "frame 1" ? 2 : Infinity;
+      },
+    }));
+
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const error = await executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        distributeFrames(2, 2, root),
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          knownBrowserRssMb: 1,
+          onWorkerFailure: (failure) => {
+            failures.push(failure);
+            stopped();
+          },
+        },
+      ).catch((reason: unknown) => reason);
+      expect(compared.sort()).toEqual(["captured-0", "captured-1"]);
+      expect(failures).toHaveLength(1);
+      expect((error as Error).message).toContain(failures[0]!.message);
+
+      return { error, firstFailure: failures[0]! };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps a failed disk comparison when memory stops the pool during verification", async () => {
+    const { error, firstFailure } = await failDiskComparison("memory");
+    expect(firstFailure.kind).toBe("memory_exhaustion");
+    expect((error as Error).message).toContain("self-verify failed at frame 1");
+    expect(error).toMatchObject({ kind: "memory_exhaustion" });
+    expect(frameCapture.isDrawElementVerificationError(error)).toBe(true);
+    expect(frameCapture.getDrawElementVerificationDetails(error)).toMatchObject({
+      kind: "psnr",
+      frameIndex: 1,
+      failedDb: 1,
+    });
+  });
+
+  it("preserves disk damage when the page stops responding during comparison", async () => {
+    const { error } = await failDiskComparison("busy page");
+    expect(frameCapture.getDrawElementVerificationDetails(error)?.frameIndex).toBe(1);
+  });
+
+  it("keeps the first failed comparison even when a lower frame fails later", async () => {
+    const { error, firstFailure } = await failDiskComparison("frame 1");
+    expect(frameCapture.getDrawElementVerificationDetails(firstFailure)?.frameIndex).toBe(1);
+    expect((error as Error).cause).toBe(firstFailure);
+  });
 
   it("fails the pool as memory exhaustion before every frame is captured", async () => {
     // 4 browsers fit at 3 GiB each; at 500 MB a frame they pass 18 GiB together after a few frames each.

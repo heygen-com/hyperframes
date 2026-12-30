@@ -167,23 +167,21 @@ ok "local CLI: $(node "$HF_CLI_BIN" --version 2>/dev/null || echo unknown)"
 # --------- step 3: scaffold a fresh test project ---------
 TEST_PARENT="${TEST_PARENT:-/tmp}"
 TEST_NAME="skills-fresh-$(date +%H%M%S)"
-TEST_DIR="$TEST_PARENT/$TEST_NAME"
+say "Creating test project at $TEST_PARENT/$TEST_NAME ..."
 
-say "Creating test project at $TEST_DIR ..."
-
-mkdir -p "$TEST_PARENT"
-cd "$TEST_PARENT"
-[[ -e "$TEST_NAME" ]] && fail "$TEST_DIR already exists. Wait 1s and re-run."
+mkdir -p -- "$TEST_PARENT" || fail "Could not create $TEST_PARENT."
+CDPATH= cd -P -- "$TEST_PARENT" || fail "Could not enter $TEST_PARENT."
+TEST_DIR="${PWD%/}/$TEST_NAME"
+mkdir -- "$TEST_DIR" || fail "Could not create a fresh directory at $TEST_DIR."
+CDPATH= cd -P -- "$TEST_DIR" || fail "Could not enter $TEST_DIR."
+[[ "$PWD" == "$TEST_DIR" ]] || fail "$TEST_DIR changed during setup."
 
 # WORKSPACE ROOT, not a hyperframes project: the agent runs
 # `npx hyperframes init` inside their own subdirs, so a project at the root would
 # make a skill find a stray composition here. We only need a package.json with the
 # `file:` CLI dep so `npx hyperframes` (and the skills' init/render calls from
 # subdirs) resolve to the local build.
-mkdir -p "$TEST_NAME"
-cd "$TEST_NAME"
-
-cat > package.json <<JSON
+(set -o noclobber; cat > package.json) <<JSON || fail "Could not write $TEST_DIR/package.json."
 {
   "name": "$TEST_NAME",
   "private": true,
@@ -284,8 +282,8 @@ echo ""
 echo "To start, run (the env line is the npx-leak guard — without it, npx run outside"
 echo "the sandbox tree silently falls back to the PUBLISHED CLI in ~/.npm/_npx):"
 echo ""
-printf "  \033[1;37mcd %s\033[0m\n" "$TEST_DIR"
-printf "  \033[1;37mnpm_config_prefix=\"%s\" PATH=\"%s/bin:\$PATH\" %s\033[0m\n" "$NPM_GLOBAL_PREFIX" "$NPM_GLOBAL_PREFIX" "$LAUNCH"
+printf "  \033[1;37mcd %q\033[0m\n" "$TEST_DIR"
+printf "  \033[1;37mnpm_config_prefix=%q PATH=%q:\"\$PATH\" %s\033[0m\n" "$NPM_GLOBAL_PREFIX" "$NPM_GLOBAL_PREFIX/bin" "$LAUNCH"
 echo ""
 echo "Then type any request you want to test — /hyperframes picks it up. e.g.:"
 echo "  • \"make a product launch video for https://your-site.com/\"      (exercises capture)"

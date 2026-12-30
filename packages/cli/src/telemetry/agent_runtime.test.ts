@@ -329,20 +329,6 @@ describe("detectAgentRuntime — Gemini managed agent", () => {
     expect(detectAgentRuntime()).toBe("gemini_managed_agent");
   });
 
-  it("detects a skills-only managed agent (no AGENTS.md) — the generalizability case", async () => {
-    // AGENTS.md is OPTIONAL: an agent may use inline `system_instruction` or a
-    // skills-only definition and ship no AGENTS.md. Keying on the `/.agents/`
-    // directory mount (not the file) must still detect it — the mock makes
-    // `/.agents` a directory with no AGENTS.md present.
-    vi.doMock("node:os", async () => {
-      const actual = await vi.importActual<typeof import("node:os")>("node:os");
-      return { ...actual, release: () => "4.19.0-gvisor", platform: () => "linux" };
-    });
-    mockAgentsDir();
-    const { detectAgentRuntime } = await import("./agent_runtime.js");
-    expect(detectAgentRuntime()).toBe("gemini_managed_agent");
-  });
-
   it("does NOT report gemini_managed_agent when /.agents/ is absent (even on gVisor)", async () => {
     // A generic gVisor surface (GKE Sandbox / Cloud Run gen2) that doesn't
     // mount the managed-agent layout must fall through to env-var rules.

@@ -51,6 +51,15 @@ test("--remove-words resolves inclusive word-index ranges to time ranges", () =>
   ]);
 });
 
+test("--remove-words rejects malformed ranges instead of cutting other words", () => {
+  const transcript = [word("w0", "one", 0, 1), word("w1", "two", 1, 2), word("w2", "three", 2, 3)];
+
+  for (const removeWords of ["-1", "0-", "0-1-2", "2,0--1"]) {
+    assert.throws(() => compileCutList(transcript, { removeWords }), /invalid word range/);
+  }
+  assert.deepEqual(compileCutList(transcript, { removeWords: "0, 2 - 2" }), [{ start: 1, end: 2 }]);
+});
+
 test("--remove-fillers drops case-insensitive matching words", () => {
   const transcript = [
     word("w0", "Hello", 0, 0.5),
