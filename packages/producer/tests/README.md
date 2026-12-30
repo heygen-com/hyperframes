@@ -3,8 +3,15 @@
 Each subdirectory under this folder is a **regression fixture** for the
 HTML-to-video pipeline. The harness at
 `packages/producer/src/regression-harness.ts` walks every subdirectory,
-runs the composition, and PSNR-compares the rendered output against a
-checked-in golden baseline.
+renders each composition and normally compares the output against a checked-in
+golden baseline.
+
+The `known-colors` fixture uses its authored sRGB colors as the reference.
+Its `colorPatches` field in `meta.json` lists equal-sized patches as rows of
+`#RRGGBB` values, starting at the top left. The harness requires limited-range
+BT.709 tags and checks the center of each patch in the first decoded frame.
+Each 8-bit channel may differ by at most two levels. This chart has no golden
+files. Running `--update` checks the same values without rewriting them.
 
 ## Fixture layout
 
