@@ -54,7 +54,12 @@ Where privacy law expects consent, usage data is off until you say yes. The CLI
 tells your region apart offline, from your system time zone, so a computer set to
 a time zone outside these regions is treated as outside them, and one whose time
 zone cannot be read or is set to UTC (common on servers and containers) is treated
-as inside. It prints once that usage data is off, and sends nothing until you run:
+as inside. When you run a command in a terminal, the CLI asks once whether to share
+usage data. Type `y` or `n` and press Enter. Any other answer, or none within 60
+seconds, leaves usage data off, and the CLI does not ask again. The run that asks
+sends nothing, even after a yes. Where nobody can answer, such as in a script, in CI
+or under a coding agent, it prints once that usage data is off instead. You can say
+yes at any time:
 
 ```bash
 npx hyperframes telemetry enable

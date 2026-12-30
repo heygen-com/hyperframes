@@ -10,9 +10,11 @@ export function mockTelemetry(
     trackCommandFailure?: ReturnType<typeof vi.fn>;
     trackCliError?: ReturnType<typeof vi.fn>;
     showTelemetryNotice?: ReturnType<typeof vi.fn>;
+    askUsageData?: ReturnType<typeof vi.fn>;
   } = {},
 ): void {
   vi.doMock("./telemetry/index.js", () => ({
+    askUsageData: overrides.askUsageData ?? vi.fn(async () => "not_asked"),
     dropUnsent: vi.fn(),
     flush: vi.fn(async () => {}),
     flushSync: overrides.flushSync ?? vi.fn(),

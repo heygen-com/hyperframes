@@ -228,4 +228,12 @@ describe("config writes across processes", () => {
     const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
     expect(onDisk.telemetryConsent).toBe("yes");
   });
+
+  it("remembers that the usage data question was asked, whatever an earlier copy writes", async () => {
+    const { readConfig, readConfigFresh, writeConfig } = await import("./config.js");
+    const early = readConfig();
+    expect(writeConfig({ ...early, telemetryConsentAsked: true })).toBe(true);
+    writeConfig(early);
+    expect(readConfigFresh().telemetryConsentAsked).toBe(true);
+  });
 });

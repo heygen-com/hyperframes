@@ -469,6 +469,8 @@ export interface HyperframesConfig {
   telemetryConsent?: TelemetryConsent;
   /** Whether the notice that usage data is off until a yes has been shown */
   telemetryConsentNoticeShown?: boolean;
+  /** Whether the question that asks for that yes has been printed */
+  telemetryConsentAsked?: boolean;
   /** Stable anonymous identifier — no PII, just a random UUID */
   anonymousId: string;
   /** Whether the first-run telemetry notice has been shown */
@@ -768,6 +770,7 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     harnessUsageConsent: usageConsentFrom(parsed.harnessUsageConsent),
     telemetryConsent: telemetryConsentFrom(parsed.telemetryConsent),
     telemetryConsentNoticeShown: parsed.telemetryConsentNoticeShown === true ? true : undefined,
+    telemetryConsentAsked: parsed.telemetryConsentAsked === true ? true : undefined,
   };
 }
 
@@ -936,6 +939,8 @@ export function writeConfigWithResult(config: HyperframesConfig): ConfigWriteRes
         harnessUsageAllowed: consentOnDisk("harnessUsageAllowed", undefined),
         harnessUsageConsent: usageConsentOnDisk(),
         telemetryConsent: telemetryConsentOnDisk(),
+        telemetryConsentAsked:
+          config.telemetryConsentAsked || consentOnDisk("telemetryConsentAsked", undefined),
       }),
     );
   } catch (error) {
@@ -1078,7 +1083,7 @@ const telemetryConsentOnDisk = (): TelemetryConsent | undefined =>
   telemetryChoiceOnDisk()?.telemetryConsent;
 
 function consentOnDisk(
-  key: "localEmbeddingEnabled" | "harnessUsageAllowed",
+  key: "localEmbeddingEnabled" | "harnessUsageAllowed" | "telemetryConsentAsked",
   unreadable: false | undefined = false,
 ): boolean | undefined {
   try {

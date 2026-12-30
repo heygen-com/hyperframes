@@ -9,6 +9,7 @@ import type {
   SpinnerResult,
   TextOptions,
 } from "@clack/prompts";
+import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { isUnattended } from "../utils/attendedTerminal.js";
 import { CliUsageError } from "../utils/commandResult.js";
@@ -52,6 +53,39 @@ export function text(opts: TextOptions): Promise<string | symbol> {
 export function password(opts: PasswordOptions): Promise<string | symbol> {
   assertCanPrompt();
   return clack.password(opts);
+}
+
+type TypedAnswer = "yes" | "no" | "none" | "interrupted";
+
+const TYPED_ANSWERS = new Map<string, TypedAnswer>([
+  ["y", "yes"],
+  ["yes", "yes"],
+  ["n", "no"],
+  ["no", "no"],
+]);
+
+/** One typed line on stderr. Any other text, end of input and `waitMs` without a line are "none". */
+export function askTypedYesOrNo(question: string, waitMs: number): Promise<TypedAnswer> {
+  return new Promise((resolve) => {
+    const terminal = createInterface({ input: process.stdin, output: process.stderr });
+    let answer: TypedAnswer = "none";
+    let lineEnded = false;
+    const timer = setTimeout(() => terminal.close(), waitMs);
+    terminal.on("SIGINT", () => {
+      answer = "interrupted";
+      terminal.close();
+    });
+    terminal.on("close", () => {
+      clearTimeout(timer);
+      if (!lineEnded) process.stderr.write("\n");
+      resolve(answer);
+    });
+    terminal.question(question, (line) => {
+      lineEnded = true;
+      answer = TYPED_ANSWERS.get(line.trim().toLowerCase()) ?? "none";
+      terminal.close();
+    });
+  });
 }
 
 const PROGRESS_LINE_EVERY_MS = 30_000;

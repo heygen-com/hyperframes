@@ -1,5 +1,6 @@
 export { readConfig, writeConfig, incrementCommandCount, CONFIG_PATH } from "./config.js";
 export {
+  askUsageData,
   trackEvent,
   flush,
   flushSync,

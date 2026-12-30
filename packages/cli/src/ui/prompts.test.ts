@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { outlivesClosedStderr } from "../utils/stepLines.js";
 import { CliUsageError } from "../utils/commandResult.js";
@@ -34,6 +35,34 @@ describe("prompt wrapper", () => {
   it("asks when a person is at the terminal", async () => {
     state.unattended = false;
     await expect(prompts.confirm({ message: "?" })).resolves.toBe(true);
+  });
+
+  it.each([
+    ["y", "yes", "y\r"],
+    ["YES", "yes", "YES\r"],
+    ["No", "no", "No\r"],
+    ["Enter alone", "none", "\r"],
+    ["another word", "none", "constructor\r"],
+    ["end of input", "none", "\u0004"],
+    ["Ctrl-C", "interrupted", "\u0003"],
+    ["60 s without an answer", "none", ""],
+  ])("a typed question: %s is %s", async (_, expected, typed) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stdin = new PassThrough();
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as never);
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
+    vi.spyOn(process, "stderr", "get").mockReturnValue(stderr as never);
+    try {
+      const answer = prompts.askTypedYesOrNo("Share? ", 60_000);
+      if (typed) stdin.write(typed);
+      else vi.advanceTimersByTime(60_000);
+      await expect(answer).resolves.toBe(expected);
+      expect(stdin.isPaused()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it("confirmationRequired is a usage error that carries the hint", () => {
