@@ -1,3 +1,4 @@
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { existsSync } from "node:fs";
 import { redactUrlQueryStrings } from "@hyperframes/core";
 import {
@@ -80,7 +81,10 @@ export function urlInputArgs(
       ...proxiedLimits(),
       ...PROXY_THAT_REACHES_NOTHING,
     ];
-  if ((route ?? schemeRoute(input)) === "local") return mediaFormats();
+  if ((route ?? schemeRoute(input)) === "local") {
+    assetReads.getStore()?.observe(input);
+    return mediaFormats();
+  }
   if (!/^https:\/\//i.test(input)) return mediaFormats();
   const caFile = caBundles.find((path) => existsSync(path));
   if (!caFile) {

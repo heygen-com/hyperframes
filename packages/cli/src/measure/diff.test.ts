@@ -8,8 +8,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import { join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   cellsOutside,
   cutsBeyondMotion,
@@ -281,7 +282,7 @@ describe.skipIf(noTools)("diffVideos", () => {
     copyFileSync(ref, reference);
     const result = diffVerdicts({ reference, yours: ref, outDir, sbs: true });
     await expect(result).rejects.toThrow(/same file/);
-    expect(readFileSync(reference)).toEqual(readFileSync(ref));
+    expect(readFileSync(reference).equals(readFileSync(ref))).toBe(true);
   });
 
   it.each(["input link", "output link", "hard link", "relative path"])(
@@ -306,8 +307,8 @@ describe.skipIf(noTools)("diffVideos", () => {
       await expect(diffVerdicts({ reference: ref, yours, outDir, sbs: true })).rejects.toThrow(
         /same file/,
       );
-      expect(readFileSync(yours)).toEqual(readFileSync(ref));
-      expect(readFileSync(out)).toEqual(readFileSync(ref));
+      expect(readFileSync(yours).equals(readFileSync(ref))).toBe(true);
+      expect(readFileSync(out).equals(readFileSync(ref))).toBe(true);
       if (kind === "output link") expect(lstatSync(out).isSymbolicLink()).toBe(true);
       if (kind === "hard link") expect(lstatSync(out).nlink).toBe(2);
     },
@@ -323,7 +324,7 @@ describe.skipIf(noTools)("diffVideos", () => {
       const reference = join(outDir, "ref.mp4");
       symlinkSync(source, reference);
       await expect(diffVerdicts({ reference, yours: ref, outDir })).rejects.toThrow(/same file/);
-      expect(readFileSync(reference)).toEqual(readFileSync(ref));
+      expect(readFileSync(reference).equals(readFileSync(ref))).toBe(true);
     },
   );
 
@@ -418,7 +419,9 @@ describe.skipIf(noTools)("diffVideos", () => {
     expect(r.pass).toBe(false);
     const same = await diffVerdicts({ reference: page, yours: page, outDir: join(dir, "page") });
     expect(same.missing_content).toMatchObject({ share: 0, pass: true });
-    // A regenerated segment's picture is its own: what it leaves out is not missing.
+    // Reuse the loaded detector for this label instead of starting OpenCV workers for both clips.
+    const cores = vi.spyOn(os, "availableParallelism").mockReturnValue(1);
+    onTestFinished(() => cores.mockRestore());
     const regen = await diffVerdicts({
       reference: page,
       yours,

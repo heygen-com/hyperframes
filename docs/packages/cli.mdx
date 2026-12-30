@@ -2463,6 +2463,20 @@ Without `--library` it uses the recorded library only when it is a real folder
 inside the project. Otherwise the step stops and asks for the flag, since a
 work folder that came with someone else's project could name any folder.
 
+When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
+`--library <dir>` on every round if the effects library is outside the project.
+If you omit it, the command asks for the flag. The round also stops if it
+cannot open the library or read its style list, saved preset or preset
+instructions, or if no readable effect fits the starting clip and its
+speech. An empty style list also stops the round unless a saved preset
+or brand kit supplies the style.
+
+The round reads the starting clip without replacing your current page.
+While it waits for a pick, or if the scene rules leave no eligible effect
+or a required picture cannot be read, your `index.html` and previous plan
+stay intact. Once the request for a plan is ready, the round restores the
+starting page and clears the previous plan.
+
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
 snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an

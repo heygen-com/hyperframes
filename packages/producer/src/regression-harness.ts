@@ -13,12 +13,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join, extname } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { createRenderJob, executeRenderJob } from "./services/renderOrchestrator.js";
 import { compileForRender } from "./services/htmlCompiler.js";
 import { validateCompilation } from "./services/compilationTester.js";
+import { getFfprobeBinary } from "@hyperframes/engine";
+import { childBoxes, fileRange, readMp4Layout } from "./services/distributed/mp4Stitch.js";
 import { extractMediaMetadata, extractAudioMetadata } from "./utils/ffprobe.js";
 import {
   buildRmsEnvelope,
@@ -70,6 +72,8 @@ type TestMetadata = {
   name: string;
   description: string;
   tags: string[];
+  /** A chart uses authored sRGB values as its reference, with no golden files. */
+  colorPatches?: string[][];
   minPsnr: number;
   maxFrameFailures: number;
   minAudioCorrelation: number;
@@ -312,6 +316,24 @@ function validateMetadata(meta: unknown): TestMetadata {
   }
   if (!Array.isArray(m.tags)) {
     throw new Error("meta.json: 'tags' must be an array");
+  }
+  if (m.colorPatches !== undefined) {
+    const rows = m.colorPatches;
+    if (
+      !Array.isArray(rows) ||
+      !rows.length ||
+      !rows[0]?.length ||
+      !rows.every(
+        (row) =>
+          Array.isArray(row) &&
+          row.length === rows[0].length &&
+          row.every((color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)),
+      )
+    ) {
+      throw new Error(
+        "meta.json: 'colorPatches' must be a non-empty rectangular grid of #RRGGBB colors",
+      );
+    }
   }
   if (typeof m.minPsnr !== "number" || m.minPsnr < 0) {
     throw new Error("meta.json: 'minPsnr' must be a non-negative number");
@@ -562,6 +584,129 @@ function runFfmpeg(
     throw new Error(`${label} failed: ${stderr}`);
   }
   return { stdout: result.stdout, stderr };
+}
+
+// Older ffprobe can report the H.264 stream tags even when the MP4 container disagrees.
+async function chartColorBoxes(videoPath: string): Promise<Buffer[]> {
+  const { moov } = await readMp4Layout(fileRange(videoPath));
+  // stsd starts with version, flags and entry count. avc1 starts with VisualSampleEntry fields.
+  const prefix: Record<string, number> = { stsd: 8, avc1: 78 };
+  let boxes = childBoxes(moov);
+  for (const type of ["trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    const skip = prefix[type] ?? 0;
+    boxes = boxes
+      .filter((box) => box.type === type)
+      .flatMap((box) => childBoxes(moov, { ...box, bodyStart: box.bodyStart + skip }));
+  }
+  return boxes
+    .filter((box) => box.type === "colr")
+    .map((box) => moov.subarray(box.bodyStart, box.end));
+}
+
+interface ChartFrame {
+  width: number;
+  height: number;
+  color_space?: string;
+  color_primaries?: string;
+  color_transfer?: string;
+  color_range?: string;
+}
+
+export async function checkColorPatches(videoPath: string, rows: string[][]): Promise<void> {
+  const colors = await chartColorBoxes(videoPath);
+  // A decoder can inherit missing H.264 tags from the MP4. Probe the first packet on its own.
+  const { stdout: packet } = runFfmpeg(
+    [
+      "-v",
+      "error",
+      "-i",
+      videoPath,
+      "-map",
+      "0:v:0",
+      "-frames:v",
+      "1",
+      "-c:v",
+      "copy",
+      "-bsf:v",
+      "h264_mp4toannexb",
+      "-f",
+      "h264",
+      "-",
+    ],
+    "Extract color chart frame",
+  );
+  const probe = execFileSync(
+    getFfprobeBinary(),
+    [
+      "-v",
+      "error",
+      "-f",
+      "h264",
+      "-show_entries",
+      "frame=width,height,color_space,color_primaries,color_transfer,color_range",
+      "-of",
+      "json",
+      "-",
+    ],
+    { input: packet, encoding: "utf8", windowsHide: true },
+  );
+  const { frames } = JSON.parse(probe) as { frames?: ChartFrame[] };
+  const frame = frames?.[0];
+  if (!frame || !(frame.width > 0 && frame.height > 0))
+    throw new Error("Missing color chart frame");
+  const { width, height } = frame;
+  const tagErrors: string[] = [];
+  // nclx primaries, transfer and matrix are 16-bit BT.709 codes. The full-range bit is clear.
+  const limitedBt709 = Buffer.from([...Buffer.from("nclx"), 0, 1, 0, 1, 0, 1, 0]);
+  if (colors.length !== 1 || !colors[0]?.equals(limitedBt709)) {
+    tagErrors.push(`MP4 colr: ${colors.map((tag) => tag.toString("hex")).join(", ") || "missing"}`);
+  }
+  if (
+    frame.color_space !== "bt709" ||
+    frame.color_primaries !== "bt709" ||
+    frame.color_transfer !== "bt709" ||
+    frame.color_range !== "tv"
+  ) {
+    tagErrors.push(`ffprobe reported first frame ${JSON.stringify(frame)}`);
+  }
+  if (tagErrors.length)
+    throw new Error(`Expected limited-range BT.709 tags, got ${tagErrors.join("; ")}`);
+
+  // Let the decoder read the stream's matrix and range. Round to nearest at 8 bits.
+  const { stdout: rgb } = runFfmpeg(
+    [
+      "-v",
+      "error",
+      "-i",
+      videoPath,
+      "-frames:v",
+      "1",
+      "-vf",
+      "scale=flags=accurate_rnd+full_chroma_int",
+      "-pix_fmt",
+      "rgb24",
+      "-f",
+      "rawvideo",
+      "-",
+    ],
+    "Decode color chart",
+  );
+  if (rgb.length !== width * height * 3) throw new Error("Incomplete RGB frame for color chart");
+
+  const errors: string[] = [];
+  for (const [r, row] of rows.entries()) {
+    const y = Math.floor(((r + 0.5) * height) / rows.length);
+    for (const [c, color] of row.entries()) {
+      const x = Math.floor(((c + 0.5) * width) / row.length);
+      const index = 3 * (y * width + x);
+      const actual = rgb.subarray(index, index + 3);
+      const expected = Buffer.from(color.slice(1), "hex");
+      if (actual.some((value, channel) => Math.abs(value - expected[channel]!) > 2)) {
+        errors.push(`(${x}, ${y}) expected ${color}, got #${actual.toString("hex")}`);
+      }
+    }
+  }
+  if (errors.length) throw new Error(`Color patches outside ±2: ${errors.join("; ")}`);
 }
 
 function extractFrameAsImage(
@@ -1041,8 +1186,11 @@ export async function runTestSuite(
     const compiled = await compileForRender(suite.srcDir, inputHtmlPath, tempDownloadDir);
     compiledHtml = compiled.html;
 
-    // Update mode: save snapshot and pass
-    if (options.update) {
+    const { colorPatches } = suite.meta;
+    if (colorPatches) {
+      // This fixture checks the encoded result without generating its own reference.
+      result.compilation = { passed: true, errors: [], warnings: [] };
+    } else if (options.update) {
       if (!existsSync(snapshotDir)) {
         mkdirSync(snapshotDir, { recursive: true });
       }
@@ -1191,6 +1339,16 @@ export async function runTestSuite(
 
     console.log(JSON.stringify({ event: "rendering_complete", suite: suite.id }));
     logPretty("Render complete! Starting quality validation...", "✓");
+
+    if (colorPatches) {
+      result.visual = { passed: false, failedFrames: 1, checkpoints: [] };
+      await checkColorPatches(renderedOutputPath, colorPatches);
+      result.visual = { passed: true, failedFrames: 0, checkpoints: [] };
+      result.passed = true;
+      result.renderedOutputPath = options.keepTemp ? renderedOutputPath : undefined;
+      logPretty("Color patches match authored sRGB within ±2", "✓");
+      return result;
+    }
 
     // Update mode: save snapshot and pass
     if (options.update) {
@@ -1517,12 +1675,8 @@ export async function runTestSuite(
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
-async function run(): Promise<void> {
+export async function runRegressionHarness(testsDir: string): Promise<void> {
   const options = parseArgs(process.argv);
-  const moduleDir = dirname(fileURLToPath(import.meta.url));
-  const producerRoot = resolve(moduleDir, "..");
-  const testsDir = join(producerRoot, "tests");
-
   const suites = discoverTestSuites(testsDir, options.testNames, options.excludeTags);
 
   if (suites.length === 0) {
@@ -1599,13 +1753,15 @@ async function run(): Promise<void> {
 
   // Summary
   if (options.update) {
+    if (results.some((r) => !r.passed)) process.exitCode = 1;
+    const updated = results.filter((r) => r.passed && !r.suite.meta.colorPatches).length;
     console.log(
       JSON.stringify({
         event: "snapshots_updated",
-        total: results.length,
+        total: updated,
       }),
     );
-    logPretty(`Updated ${results.length} snapshot(s)`, "📸");
+    logPretty(`Updated ${updated} snapshot(s)`, "📸");
   } else {
     const skipped = results.filter((r) => r.skipped).length;
     const passed = results.filter((r) => r.passed && !r.skipped).length;
@@ -1660,7 +1816,8 @@ async function run(): Promise<void> {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  void run().catch((error) => {
+  const testsDir = resolve(dirname(fileURLToPath(import.meta.url)), "../tests");
+  void runRegressionHarness(testsDir).catch((error) => {
     console.error(
       JSON.stringify({
         event: "test_suite_fatal",

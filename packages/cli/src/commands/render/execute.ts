@@ -1,6 +1,11 @@
 // fallow-ignore-file code-duplication
 import { jsonFlagFile } from "../../utils/jsonFlag.js";
-import { checkRenderOutput, checkRenderOutputs, projectInputs } from "@hyperframes/core/projects";
+import {
+  checkRenderOutput,
+  checkRenderOutputs,
+  plannedOutputIndexes,
+  projectInputs,
+} from "@hyperframes/core/projects";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { CanvasResolution, OutputResolutionIssueKind } from "@hyperframes/core";
@@ -511,6 +516,10 @@ async function executeBatchRender(
   const batchQuiet = plan.quiet || plan.batchJson;
   const renderOptionsBase = batchRowRenderOptions(plan, browserPath);
   renderOptionsBase.refuseOutsideFiles ??= !outsideAssetsAllowedOnceForEveryRow(plan);
+  const reserved = plannedOutputIndexes(
+    [...preparedBatch.rows.map((row) => row.outputPath), preparedBatch.manifestPath],
+    plan.format,
+  );
   const manifest = await batchModule.runBatchRender({
     prepared: preparedBatch,
     concurrency: plan.batchConcurrency,
@@ -519,7 +528,11 @@ async function executeBatchRender(
     json: plan.batchJson,
     renderOne: (row) => {
       assertRenderActive(cancellation);
-      const options: RenderOptions = { ...renderOptionsBase, variables: row.variables };
+      const options: RenderOptions = {
+        ...renderOptionsBase,
+        variables: row.variables,
+        reservedOutputIndexes: reserved(row.outputPath),
+      };
       if (plan.useDocker) options.pageSideCompositing = plan.pageSideCompositing;
       const execute = plan.useDocker ? dependencies.renderDocker : dependencies.renderLocal;
       return execute(plan.project.dir, row.outputPath, options, cancellation);

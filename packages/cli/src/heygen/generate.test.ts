@@ -167,6 +167,21 @@ describe("generate", () => {
     ).toThrow(/--out/);
   });
 
+  it.each([
+    ["video", "video", "source.mp4"],
+    ["photo", "image", "portrait.png"],
+    ["firstFrame", "image", "frame.png"],
+    ["references", "music", "source.mp3"],
+  ] as const)(
+    "protects a supplied %s even when the route only uses the prompt",
+    (field, type, name) => {
+      const out = join(project, name);
+      writeFileSync(out, "original");
+      const media = field === "references" ? [out] : out;
+      expect(() => checkRequest({ type, prompt: "dot", [field]: media, out })).toThrow(/--out/);
+    },
+  );
+
   it("protects a motion guide from the generated video", () => {
     const video = join(project, "source.mp4");
     const audio = join(project, "speech.mp3");

@@ -105,6 +105,7 @@ import {
   isUnresolvedAssetPlaceholder,
   namesAnotherNetworkRoot,
   projectAssetExists,
+  assetReads,
   readProjectFile,
   readTextFile,
   resolveCompositionSrc,
@@ -2440,6 +2441,7 @@ function projectStylesheetFontFamilies(html: string, projectDir: string): string
     if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
     const sheet = resolve(projectDir, decodedUrlPath(href).replace(/^(?:\.?\/)+/, ""));
     if (!isPathInside(sheet, projectDir) || !existsSync(sheet)) continue;
+    assetReads.getStore()?.observe(sheet);
     for (const face of extractFontFaceBlocks(readFileSync(sheet, "utf8"))) {
       const family = /font-family\s*:\s*([^;}]+)/i
         .exec(face)?.[1]
@@ -2538,6 +2540,7 @@ type LocalFontRead = { kind: "file-backed" } | { kind: "inline"; buffer: Buffer 
 async function readLocalFont(absPath: string): Promise<LocalFontRead> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
+  assetReads.getStore()?.observe(absPath);
   for await (const chunk of createReadStream(absPath)) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;

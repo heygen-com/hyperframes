@@ -202,8 +202,8 @@ query each SDK composition separately when you need that wider view. `validateVa
 `--strict-variables` (`undeclared` / `type-mismatch` / `enum-out-of-range`).
 `getVariableUsage` statically scans every inline script for `getVariables()` reads
 and cross-references the schema: `{ usedIds, unusedDeclarations, undeclaredReads,
-scanIncomplete }` — `scanIncomplete` flips when scripts access variables dynamically,
-making `usedIds` a lower bound.
+scanIncomplete }` — `scanIncomplete` flips when scripts access variables dynamically or the
+composition loads a script file of its own (a `src` that is not a web address), making `usedIds` a lower bound.
 
 ### `setPreviewVariables`
 

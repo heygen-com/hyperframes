@@ -8,6 +8,7 @@ import { TIMELINE_VIEWPORT_BUDGETS } from "../../player/lib/timelineViewportBudg
 import { CompositionThumbnail } from "../../player/components/CompositionThumbnail";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { renderPosterForNextOpen } from "../nle/PreviewPoster";
+import { usePreviewVariablesStore } from "../../hooks/previewVariablesStore";
 import { FRAME_TOKEN, mountCompositionsTab, settleFrameToken } from "./compositionsTabTestUtils";
 
 class DecodingImage {
@@ -127,6 +128,19 @@ describe("composition card thumbnails", () => {
 
     act(() => usePlayerStore.getState().setTimelineReady(false));
     expect(shown(host)).toBe("blob:frame-1");
+  });
+
+  it("draw the previewed values on the shown composition's card only", () => {
+    mountCompositionsTab({
+      compositions: ["index.html", "compositions/headline.html"],
+      previewedComposition: "index.html",
+    });
+    const asked = () =>
+      renders.splice(0).map(({ url }) => [url.pathname, url.searchParams.get("variables")]);
+    asked();
+    act(() => usePreviewVariablesStore.getState().setValues({ TITLE: "After" }));
+    expect(asked()).toEqual([["/api/projects/demo/thumbnail/index.html", '{"TITLE":"After"}']]);
+    act(() => usePreviewVariablesStore.getState().setValues(null));
   });
 
   it("wait until a card is near the viewport, so an offscreen card never renders ahead of a visible one", () => {

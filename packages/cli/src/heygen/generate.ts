@@ -903,14 +903,19 @@ export function checkRequest(r: GenerateRequest) {
     throw new Fix(`--out ${r.out} does not fit a ${r.type}`, `--out assets/name${route.ext[0]}`);
   if (r.masks?.length && !r.motion)
     throw new Fix("--mask blanks regions of the --motion clip", "pass --motion with --mask");
-  const inputs: string[] = [];
   route.body(r, (path) => {
     needFile(path);
-    inputs.push(path);
     return NO_FILE;
   });
-  if (r.motion && !inputs.includes(r.motion)) inputs.push(r.motion);
-  if (r.audio && !inputs.includes(r.audio)) inputs.push(r.audio);
+  // The project record lists supplied files even when the selected route ignores them.
+  const inputs = [
+    r.video,
+    r.audio,
+    r.motion,
+    r.photo,
+    r.firstFrame,
+    ...(r.references ?? []),
+  ].filter((path): path is string => !!path);
   const out = resolve(r.out);
   const project = r.project ?? projectOf(dirname(out));
   checkGenerationFiles(out, project, inputs);
@@ -940,7 +945,12 @@ export async function generate(
 ): Promise<Generated> {
   const { inputs, out, project } = checkRequest(r);
   const route = routeOf(r.type);
-  await refusePlaylistLeavingItsFolder(inputs);
+  await refusePlaylistLeavingItsFolder([
+    ...assetsOf(r),
+    ...picturesOf(route, r),
+    r.motion,
+    r.audio,
+  ]);
   makeOutputFolder(dirname(out));
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
