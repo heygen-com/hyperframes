@@ -111,6 +111,27 @@ describe("createRenderPlan", () => {
     expect(readFileSync(output, "utf8")).toBe("original");
   });
 
+  it.each(["iframe", "template"])("protects video inside an embedded %s", (kind) => {
+    const output = join(projectDir, "original.mp4");
+    writeFileSync(output, "original");
+    const iframe = kind === "iframe";
+    writeFileSync(
+      join(projectDir, "index.html"),
+      iframe
+        ? '<iframe src="scene.html"></iframe>'
+        : '<div data-composition-src="outer.tpl"></div>',
+    );
+    if (!iframe)
+      writeFileSync(join(projectDir, "outer.tpl"), '<div data-composition-src="inner.tpl"></div>');
+    writeFileSync(
+      join(projectDir, iframe ? "scene.html" : "inner.tpl"),
+      '<video src="original.mp4"></video>',
+    );
+    expect(() => createRenderPlan({ dir: projectDir, output })).toThrow(CliUsageError);
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/input|project uses/i));
+    expect(readFileSync(output, "utf8")).toBe("original");
+  });
+
   it("keeps default outputs distinct for two ranges started together", () => {
     const now = new Date("2026-07-10T12:34:56Z");
     const first = createRenderPlan({ dir: projectDir, start: "0", end: "1" }, now);
