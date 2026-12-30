@@ -89,8 +89,7 @@ function knownPidScope(): ReturnType<typeof pidScope> | undefined {
   return unknown ? undefined : scope;
 }
 
-/** Windows work survives reboot. For an older stamp on this machine, still check the PID
- * so a clock correction or a reused PID never gets a running render reclaimed. */
+/** On Windows, check the PID even for an earlier boot on this machine in case the clock moved. */
 function canCheckBoot(stamped: unknown, current: string | undefined): boolean {
   if (stamped === current) return true;
   const seconds = (boot: unknown) =>
@@ -98,7 +97,6 @@ function canCheckBoot(stamped: unknown, current: string | undefined): boolean {
   const [a, b] = [seconds(stamped), seconds(current)];
   if (a === undefined || b === undefined) return false;
   const delta = Number(a) - Number(b);
-  // Uptime ticks in whole seconds, so estimates of the same boot can differ slightly.
   return Math.abs(delta) <= 2 || (process.platform === "win32" && delta < 0);
 }
 

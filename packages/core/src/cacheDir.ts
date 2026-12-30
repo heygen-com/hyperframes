@@ -108,9 +108,7 @@ function prepareWorkDir(work: string): void {
   const probe = createStagingDir(work, "hf-render-");
   try {
     rmdirSync(probe);
-  } catch {
-    // The write succeeded. Global cleanup can remove this empty render folder once idle.
-  }
+  } catch {}
 }
 
 function windowsWorkRoot(temp: string, local: string, cache: string, create: boolean): string {
@@ -152,7 +150,6 @@ export function renderWorkRoot(platform?: NodeJS.Platform, temp?: string, local?
   return selectRenderWorkRoot(true, platform, temp, local);
 }
 
-/** Predict the location for diagnostics without probing writes or committing to a choice. */
 export function previewRenderWorkRoot(): string {
   return selectRenderWorkRoot(false);
 }
