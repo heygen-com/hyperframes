@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { nextRound } from "./next.js";
 
+const edited = "<html>Edited between rounds</html>";
 let root = "";
 let at = "";
 let elsewhere = "";
@@ -21,7 +22,7 @@ beforeEach(() => {
   elsewhere = join(root, "elsewhere-lib");
   mkdirSync(join(elsewhere, "styles"), { recursive: true });
   mkdirSync(join(at, ".hyperframes", "effects"), { recursive: true });
-  writeFileSync(join(at, "index.html"), "<html></html>");
+  writeFileSync(join(at, "index.html"), edited);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -42,10 +43,13 @@ const round = (library?: string) =>
     () => {},
   );
 
-it("refuses a library from state.json outside the project, and asks for --library", async () => {
+it("keeps the edited page and prior plan when an external library needs --library", async () => {
   later(elsewhere);
+  const plan = join(at, ".hyperframes", "auto", "plan.json");
+  writeFileSync(plan, "{}");
   await expect(round()).rejects.toThrow(/--library/);
-  expect(readFileSync(join(at, "index.html"), "utf8")).toBe("<html></html>");
+  expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
+  expect(readFileSync(plan, "utf8")).toBe("{}");
 });
 
 it.skipIf(process.platform === "win32")(
@@ -54,6 +58,7 @@ it.skipIf(process.platform === "win32")(
     symlinkSync(elsewhere, join(at, ".hyperframes", "linked"));
     later(join(at, ".hyperframes", "linked"));
     await expect(round()).rejects.toThrow(/is a link/);
+    expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
   },
 );
 
@@ -67,4 +72,5 @@ it("takes the library given with --library, wherever it is", async () => {
   later(elsewhere);
   const ended = await round(elsewhere).catch((err: unknown) => err);
   expect(ended instanceof Error ? ended.message : "").not.toMatch(/--library/);
+  expect(readFileSync(join(at, "index.html"), "utf8")).toBe("<html></html>");
 });

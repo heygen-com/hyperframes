@@ -2463,6 +2463,12 @@ Without `--library` it uses the recorded library only when it is a real folder
 inside the project. Otherwise the step stops and asks for the flag, since a
 work folder that came with someone else's project could name any folder.
 
+When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
+`--library <dir>` on every round if the effects library is outside the project.
+If you omit it, the command asks for the flag and leaves your current
+`index.html` and previous plan intact. A valid resume restores the starting
+page before replaying the round.
+
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
 snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an

@@ -192,12 +192,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     if (args.runId && before !== args.runId) await rm(dir, { recursive: true, force: true });
   }
   if (!existsSync(join(dir, "state.json"))) await begin(args, project, dir);
-  await reset(project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
-  keepFramesIn(join(dir, FRAMES));
-  const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
   const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
+  await reset(project, dir);
+  keepFramesIn(join(dir, FRAMES));
+  const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
   let layers: Layers | null = null;
   let step: string | null = null;
   const told = (event: Event) => {
