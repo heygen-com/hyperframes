@@ -459,6 +459,51 @@ describe("GSAP rules", () => {
     expect(finding?.message).toContain("blank/white video");
   });
 
+  it.each([
+    ["width:150px;height:40px;margin:auto auto 0", false],
+    ["height:40px", false],
+    ["width:1920px;height:1080px", true],
+    ["width:100%;height:100%", true],
+    ["width:960px;transform:scale(2)", true],
+    ["width:150px;min-width:100%", true],
+    ["width:150px;width:100%", true],
+    ["width:150px;all:unset;position:fixed;inset:0;background:white", true],
+  ] as const)("checks the flash against the frame for %s", async (size, warns) => {
+    const result = await lintHyperframeHtml(`
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <div id="flash" style="position:fixed;inset:0;background:#fff;${size}"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to("#flash", { opacity: 0, duration: 0.18 }, 8);
+  </script>
+</body></html>`);
+    expect(result.findings.some((f) => f.code === "gsap_fullscreen_overlay_starts_visible")).toBe(
+      warns,
+    );
+  });
+
+  it.each([
+    [".flash { width:150px } .flash.other { width:100% }", false],
+    [".flash { width:150px } .flash.full { width:100% }", true],
+    [".flash { width:100%; .caption { height:40px } }", true],
+    [".flash { width:100% } @media print { .flash { height:40px } }", true],
+  ] as const)("checks which sizing rules apply to the flash for %s", async (css, warns) => {
+    const result = await lintHyperframeHtml(`
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <style>${css}</style>
+  <div id="flash" class="flash full" style="position:fixed;inset:0;background:white"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to("#flash", { opacity: 0, duration: 0.18 }, 8);
+  </script>
+</body></html>`);
+    expect(result.findings.some((f) => f.code === "gsap_fullscreen_overlay_starts_visible")).toBe(
+      warns,
+    );
+  });
+
   it("does not error when a full-frame transition flash is initially hidden", async () => {
     const html = `
 <html><body data-composition-id="c1" data-width="1920" data-height="1080">

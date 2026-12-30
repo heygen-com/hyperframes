@@ -1,6 +1,9 @@
 import { networkTimelineRegistrations } from "../networkTimeline";
 import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
+import { parseCss } from "@hyperframes/parsers/postcss";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { elementSelectors, isKeyframesRule } from "../cssRules";
 import { styleRoot } from "../styleRoots";
 import {
   gsapCallOffset,
@@ -59,6 +62,8 @@ import type { LintContext } from "../context";
 import type { HyperframeLintFinding, LintRule } from "../types";
 import type { OpenTag } from "../utils";
 import {
+  pixels,
+  stageOf,
   readAttr,
   readTagAttr,
   readDecodedAttr,
@@ -483,6 +488,55 @@ function styleHasOpaqueBackground(style: string): boolean {
   return true;
 }
 
+const SIMPLE_SELECTOR = /^[#.][A-Za-z0-9_-]+$/;
+const CAN_EXPAND_BOX =
+  /^(?:all$|min-|padding|border(?!-radius)|transform$|scale$|zoom$|inline-size$|block-size$)/i;
+
+function smallerOverlayCheck({ source, styles, rootTag }: LintContext) {
+  const stage = stageOf(rootTag);
+  let document: Document | undefined;
+  return (tag: OpenTag, selector: string, style: string): boolean => {
+    if (!stage || !/(?:width|height)\s*:/i.test(style)) return false;
+    const seen = new Set<string>();
+    let smaller = false;
+    let uncertain = false;
+    const inspect = (node: postcss.ChildNode) => {
+      if (node.type === "atrule") uncertain = true;
+      if (node.type !== "decl") return;
+      const prop = node.prop.toLowerCase();
+      if (CAN_EXPAND_BOX.test(prop)) uncertain = true;
+      if (prop !== "width" && prop !== "height") return;
+      // A conditional rule can override a size, but cannot prove the size on screen.
+      const nested = node.parent?.type === "rule" && node.parent.parent?.type !== "root";
+      if (seen.has(prop) || nested) uncertain = true;
+      seen.add(prop);
+      const size = pixels(node.value);
+      if (size !== undefined && size < stage[prop]) smaller = true;
+    };
+
+    try {
+      parseCss(readTagAttr(tag, "style") ?? "").each(inspect);
+      if (styles.length) {
+        // A compound selector can override a simple rule that made the overlay look small.
+        if (!SIMPLE_SELECTOR.test(selector)) return false;
+        document ??= parseHTML(source).document;
+        const matches = document.querySelectorAll(selector);
+        if (matches.length !== 1 || !matches[0]) return false;
+        const element = matches[0];
+        for (const block of styles) {
+          styleRoot(block).walkRules((rule) => {
+            if (isKeyframesRule(rule)) return;
+            if (elementSelectors(rule).some((token) => element.matches(token))) rule.each(inspect);
+          });
+        }
+      }
+    } catch {
+      return false;
+    }
+    return smaller && !uncertain;
+  };
+}
+
 function styleLooksFullFrameOverlay(style: string): boolean {
   const position = readStyleProperty(style, "position")?.toLowerCase();
   if (position !== "fixed" && position !== "absolute") return false;
@@ -527,7 +581,7 @@ function collectSimpleStyleRules(styles: LintContext["styles"]): Map<string, str
       if (!selectorList || !body) continue;
       for (const selector of selectorList.split(",")) {
         const token = selector.trim();
-        if (!/^[#.][A-Za-z0-9_-]+$/.test(token)) continue;
+        if (!SIMPLE_SELECTOR.test(token)) continue;
         rules.set(token, `${rules.get(token) || ""};${body}`);
       }
     }
@@ -1365,7 +1419,8 @@ export const gsapRules: LintRule<LintContext>[] = [
 
   // overlapping_gsap_tweens + gsap_animates_clip_element
   // fallow-ignore-next-line complexity
-  async ({ tags, scripts, styles }) => {
+  async (ctx) => {
+    const { tags, scripts, styles } = ctx;
     const findings: HyperframeLintFinding[] = [];
     const authoredHiddenSelectors = new Set(
       scripts.flatMap((script) => [...extractStandaloneHiddenSelectors(script.content)]),
@@ -1390,14 +1445,16 @@ export const gsapRules: LintRule<LintContext>[] = [
       }
     }
 
+    const isSmaller = smallerOverlayCheck(ctx);
     const styleRules = collectSimpleStyleRules(styles);
     const reportedVisibleOverlayKeys = new Set<string>();
     const visibleOverlays = tags.flatMap((tag) => {
       const selectors = tagSimpleSelectors(tag);
-      if (selectors.length === 0) return [];
+      if (!selectors[0]) return [];
       const authoredStyle = combinedTagStyle(tag, styleRules);
       if (!authoredStyle || !styleLooksFullFrameOverlay(authoredStyle)) return [];
-      if (styleHasHiddenInitialState(authoredStyle)) return [];
+      if (styleHasHiddenInitialState(authoredStyle) || isSmaller(tag, selectors[0], authoredStyle))
+        return [];
       return [{ tag, selectors, overlayKey: readTagAttr(tag, "id") || String(tag.index) }];
     });
     const overlaysByToken = new Map<string, number[]>();
