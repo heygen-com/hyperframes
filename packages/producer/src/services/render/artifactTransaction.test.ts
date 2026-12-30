@@ -30,6 +30,16 @@ import {
 } from "./artifactTransaction.js";
 import { createRenderWorkDir } from "./renderDirOwner.js";
 
+function expectPublishedNote(note: string, writer: number, content: string) {
+  const published = lstatSync(note, { bigint: true });
+  expect(compareFiles(fstatSync(writer, { bigint: true }), published)).not.toBe("different");
+  const expected = Buffer.from(content);
+  expect(published.size).toBe(BigInt(expected.length));
+  const actual = Buffer.alloc(expected.length);
+  expect(readSync(writer, actual, 0, actual.length, 0)).toBe(expected.length);
+  expect(actual).toEqual(expected);
+}
+
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
 }
@@ -363,13 +373,7 @@ describe("ArtifactTransaction", () => {
       writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
       await tx.commit();
       writeFileSync(writer, " two");
-      const published = lstatSync(note, { bigint: true });
-      expect(compareFiles(fstatSync(writer, { bigint: true }), published)).not.toBe("different");
-      const expected = Buffer.from("one two");
-      expect(published.size).toBe(BigInt(expected.length));
-      const actual = Buffer.alloc(expected.length);
-      expect(readSync(writer, actual, 0, actual.length, 0)).toBe(expected.length);
-      expect(actual).toEqual(expected);
+      expectPublishedNote(note, writer, "one two");
     } finally {
       closeSync(writer);
     }
@@ -457,22 +461,22 @@ describe("ArtifactTransaction", () => {
     const destination = join(tempDir(), "out");
     mkdirSync(destination);
     const note = join(destination, "notes.txt");
-    writeFileSync(note, "original");
     const tx = new ArtifactTransaction(destination, "png-sequence");
     mkdirSync(tx.stagingPath);
     writeFileSync(join(tx.stagingPath, "frame_000001.png"), "new");
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    const fd = openSync(note, "a");
+    const fd = openSync(note, "ax+");
     try {
+      writeFileSync(fd, "original");
       vi.mocked(linkSync).mockImplementationOnce((from, to) => {
         fs.linkSync(from, to);
         writeFileSync(fd, " updated");
       });
       await tx.commit();
+      expectPublishedNote(note, fd, "original updated");
     } finally {
       closeSync(fd);
     }
-    expect(readFileSync(note, "utf8")).toBe("original updated");
   });
 
   it.each(["collision", "failure", "late file"])(
