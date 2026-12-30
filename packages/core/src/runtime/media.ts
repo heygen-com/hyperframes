@@ -523,7 +523,6 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   return target;
 }
 
-/** A playing native loop can wrap a frame before or after the playhead. Use the nearest lap. */
 export function mediaTimeOffset(clip: RuntimeMediaClip, offset: number, playing: boolean): number {
   const lap = clip.sourceDuration;
   if (clip.loop && clip.mediaStart === 0 && lap != null && lap > 0 && playing && !clip.el.paused)
