@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,8 +17,11 @@ import {
   createContactSheet,
   createAssetContactSheet,
   createScrollContactSheet,
+  createSnapshotContactSheet,
   createSvgContactSheet,
 } from "./contactSheet.js";
+import * as files from "../utils/savedThisRun.js";
+import { writeReviewSheets } from "../commands/snapshotReview.js";
 import { loadSharp } from "../utils/optionalPackages.js";
 
 function tempDir(): string {
@@ -251,6 +255,100 @@ describe("createAssetContactSheet", () => {
     },
     60_000,
   );
+});
+
+it("preserves existing numbered sheets when a snapshot spans several pages", async () => {
+  const dir = tempDir();
+  try {
+    const frame = join(dir, "frame.png");
+    await sharp({ create: { width: 4, height: 2, channels: 3, background: "red" } })
+      .png()
+      .toFile(frame);
+    const existing = join(dir, "contact-sheet-2.jpg");
+    writeFileSync(existing, "original");
+    const sheets = await createSnapshotContactSheet(
+      Array(10).fill(frame),
+      join(dir, "contact-sheet.jpg"),
+    );
+    expect(readFileSync(existing, "utf8")).toBe("original");
+    expect(sheets).toEqual([
+      join(dir, "contact-sheet-1 (2).jpg"),
+      join(dir, "contact-sheet-2 (2).jpg"),
+    ]);
+    expect(existsSync(join(dir, "contact-sheet-1.jpg"))).toBe(false);
+    for (const sheet of sheets) expect((await sharp(sheet).metadata()).format).toBe("jpeg");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["untouched", "edited", "replaced"])(
+  "retries the entire set if another writer takes the last page (first page %s)",
+  async (firstPage) => {
+    const dir = tempDir();
+    const first = join(dir, "contact-sheet-1.jpg");
+    const last = join(dir, "contact-sheet-2.jpg");
+    const remember = files.rememberSavedFile;
+    const spy = vi.spyOn(files, "rememberSavedFile").mockImplementation((path) => {
+      remember(path);
+      if (path !== first) return;
+      if (firstPage === "replaced") renameSync(first, join(dir, "saved.jpg"));
+      if (firstPage !== "untouched") writeFileSync(first, "new work");
+      writeFileSync(last, "other writer", { flag: "wx" });
+    });
+    try {
+      const frame = join(dir, "frame.png");
+      await sharp({ create: { width: 4, height: 2, channels: 3, background: "red" } })
+        .png()
+        .toFile(frame);
+      const sheets = await createSnapshotContactSheet(
+        Array(10).fill(frame),
+        join(dir, "contact-sheet.jpg"),
+      );
+      expect(readFileSync(last, "utf8")).toBe("other writer");
+      if (firstPage !== "untouched") expect(readFileSync(first, "utf8")).toBe("new work");
+      else expect(existsSync(first)).toBe(false);
+      expect(sheets).toEqual([
+        join(dir, "contact-sheet-1 (2).jpg"),
+        join(dir, "contact-sheet-2 (2).jpg"),
+      ]);
+    } finally {
+      spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+it("keeps existing review sheets and numbers the whole new set together", async () => {
+  const dir = tempDir();
+  try {
+    const frame = join(dir, "frame.png");
+    await sharp({ create: { width: 4, height: 2, channels: 3, background: "red" } })
+      .png()
+      .toFile(frame);
+    const old = join(dir, "review-phone.jpg");
+    writeFileSync(old, "original");
+    const sheets = await writeReviewSheets(
+      dir,
+      [
+        { role: "beat", index: 1, time: 0, label: "Start", file: frame },
+        { role: "seam", index: 1, time: 1, label: "Cut", file: frame },
+      ],
+      () => frame,
+    );
+    expect(readFileSync(old, "utf8")).toBe("original");
+    expect(sheets).toEqual({
+      beats: [join(dir, "review-beats (2).jpg")],
+      seams: [join(dir, "review-seam-01 (2).jpg")],
+      phone: [join(dir, "review-phone (2).jpg")],
+    });
+    for (const sheet of Object.values(sheets).flat())
+      expect((await sharp(sheet).metadata()).format).toBe("jpeg");
+    expect(existsSync(join(dir, "review-beats.jpg"))).toBe(false);
+    expect(existsSync(join(dir, "review-seam-01.jpg"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe("contact-sheet capture budget", () => {

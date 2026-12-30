@@ -198,7 +198,9 @@ describe("media treatment routing documentation", () => {
     expect(treatments).toContain("Recipes are optional macros");
     expect(recipes).toContain("optional tested seeds");
     expect(treatments).toContain("hyperframes add <name> --dir <project>");
-    expect(treatments).toContain("snapshots/treatment-before/contact-sheet.jpg");
+    expect(treatments).toContain("--output snapshots/treatment-before --json");
+    expect(treatments).toContain("contactSheets[0]");
+    expect(treatments).not.toContain("snapshots/treatment-before/contact-sheet.jpg");
     expect(treatments).toMatch(/Do not report visual\s+quality from command success alone/);
   });
 

@@ -151,7 +151,8 @@ export function reclaimAbandonedRenderDirs(
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
   ensureFolder(workParent);
-  const roots = workParent === renderWorkRoot() ? renderCleanupRoots(workParent) : [workParent];
-  for (const parent of new Set([outputDir, ...roots])) reclaimAbandonedRenderDirs(parent);
+  const roots = workParent === renderWorkRoot() ? renderCleanupRoots() : [];
+  for (const parent of new Set([outputDir, workParent, ...roots]))
+    reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }

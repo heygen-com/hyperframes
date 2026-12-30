@@ -247,22 +247,25 @@ describe("resolveConfig", () => {
       );
     });
 
-    it("keeps extracted frames in Windows' temp folder", () => {
+    it("keeps Windows extracted frames in the profile cache", () => {
       unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
-      const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+      const home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+      const local = join(home, "AppData", "Local");
       const temp = join(local, "Temp");
       const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       try {
-        mkdirSync(temp);
+        mkdirSync(temp, { recursive: true });
+        setEnv("HOME", home);
+        setEnv("USERPROFILE", home);
         setEnv("LOCALAPPDATA", local);
         setEnv("TMPDIR", temp);
         setEnv("TEMP", temp);
         setEnv("TMP", temp);
         const cache = resolveConfig().extractCacheDir!;
-        expect(dirname(cache)).toBe(temp);
+        expect(dirname(cache)).toBe(join(home, ".cache", "hyperframes", "work"));
       } finally {
         platform.mockRestore();
-        rmSync(local, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
       }
     });
 

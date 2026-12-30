@@ -243,11 +243,17 @@ function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void
   });
 }
 
+function configuredFrameCache(): string | undefined {
+  if (process.platform === "win32" && process.env["HYPERFRAMES_EXTRACT_CACHE_DIR"] === undefined)
+    return undefined;
+  return resolveExtractCacheDir().dir;
+}
+
 function sweepWindowsFrameCache(sweep: Sweep, root: string): void {
   if (process.platform !== "win32") return;
   const dir = defaultExtractCacheDir(root);
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
-  const current = resolveExtractCacheDir().dir;
+  const current = configuredFrameCache();
   if (!current || !sameFile(current, dir)) sweepExtractCache(sweep, dir);
 }
 
@@ -310,7 +316,7 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     ownerlessIdleMs: OWNERLESS_IDLE_MS,
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
-  await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
+  await attempt(sweep, () => sweepExtractCache(sweep, configuredFrameCache()));
   for (const root of roots) await attempt(sweep, () => sweepWindowsFrameCache(sweep, root));
   return sweep.result;
 }
