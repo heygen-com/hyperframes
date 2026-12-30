@@ -1,5 +1,4 @@
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { join } from "node:path";
+import { measureOutput } from "../../measure/outputPath.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import {
@@ -124,7 +123,10 @@ export default defineCommand({
         throw new Fix(`under 3 frames between ${start}s and ${end}s`, "widen --start/--end");
       const dir = outDir(args.out, "measure/events");
       const name = `events-${start}-${round(end, 2)}s`;
-      const strip = found.shown.length ? drawStrip(found, join(dir, `${name}.png`)) : null;
+      const map = args.map ? measureOutput(info.path, dir, `${name}-map.json`) : null;
+      const strip = found.shown.length
+        ? measureOutput(info.path, dir, `${name}.png`).write(drawStrip(found))
+        : null;
       const holds = found.events.filter((e) => e.type === "hold");
       const head = {
         video: info.path,
@@ -133,7 +135,7 @@ export default defineCommand({
         end: round(end, 3),
         fps: round(info.fps, 3),
       };
-      if (!args.map) {
+      if (!map) {
         const lengths = holds.map((e) => e.seconds ?? 0).sort((a, b) => a - b);
         return {
           ...head,
@@ -154,9 +156,7 @@ export default defineCommand({
       const cuts = found.events.filter((e) => e.type === "cut").map((e) => e.t);
       const edges = [start, ...cuts, end];
       const windows = lookWindows(found.events, info.fps, sound?.onsets.map((o) => o.t) ?? []);
-      const file = join(dir, `${name}-map.json`);
-      replaceFileAtomically(
-        file,
+      const file = map.write(
         JSON.stringify({ ...head, events: found.events, sound, windows }, null, 1),
       );
       const strong = sound?.onsets.filter((o) => o.strength >= 0.5).map((o) => round(o.t, 3)) ?? [];

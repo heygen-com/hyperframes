@@ -1,11 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  linkSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "citty";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
+import events from "../commands/measure/events.js";
 import frames from "../commands/measure/frames.js";
 
 const ffmpeg = findFFmpeg();
@@ -37,6 +48,46 @@ describe.skipIf(!ffmpeg || !findFFprobe())("measure frames", () => {
       "libx264",
       clip,
     ]);
+  });
+
+  it.each([
+    { cmd: "frames", args: ["--at", "0,1"], name: "at-01.png" },
+    { cmd: "frames", args: ["--every", "0.04"], name: "every-0.04s-2.jpg" },
+    { cmd: "frames", args: ["--range", "0,1"], name: "range-0-1s.jpg" },
+    { cmd: "frames", args: ["--events"], name: "window-01-0.92s.jpg" },
+    { cmd: "events", args: [], name: "events-0-2s.png" },
+    { cmd: "events", args: ["--map"], name: "events-0-2s-map.json" },
+  ])("keeps the source video when a generated output is $name", async ({ cmd, args, name }) => {
+    const out = mkdtempSync(join(root, "collision-"));
+    const target = join(out, name);
+    const input = join(out, "input.mp4");
+    copyFileSync(clip, target);
+    if (process.platform === "win32") linkSync(target, input);
+    else symlinkSync(target, input);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const rawArgs = [input, "--out", out, ...args];
+    const run =
+      cmd === "frames" ? runCommand(frames, { rawArgs }) : runCommand(events, { rawArgs });
+    await expect
+      .soft(run)
+      .rejects.toMatchObject({ cause: { message: expect.stringContaining("same file") } });
+    expect(readFileSync(target).equals(readFileSync(clip))).toBe(true);
+    expect(readdirSync(out).sort()).toEqual([name, "input.mp4"].sort());
+  });
+
+  it("saves both event outputs over unrelated files", async () => {
+    const out = mkdtempSync(join(root, "events-"));
+    const strip = join(out, "events-0-2s.png");
+    const file = join(out, "events-0-2s-map.json");
+    for (const path of [file, strip]) writeFileSync(path, "previous export");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runCommand(events, { rawArgs: [clip, "--out", out, "--map"] });
+    expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({ ok: true, strip, file });
+    expect((await sharp(strip).metadata()).format).toBe("png");
+    expect(JSON.parse(readFileSync(file, "utf8")).events).toContainEqual(
+      expect.objectContaining({ type: "cut" }),
+    );
   });
 
   it.each([

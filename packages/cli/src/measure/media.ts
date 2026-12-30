@@ -88,6 +88,16 @@ export function assertSeparateOutput(out: string, sources: readonly string[], fl
     );
 }
 
+export function publishMediaFile(made: string, out: string, sources: readonly string[]) {
+  renameWithRetry(made, out, {
+    rename(from, to) {
+      assertSeparateOutput(to, sources);
+      renameSync(from, to);
+    },
+  });
+  return out;
+}
+
 export function ffmpegToFile(
   args: string[],
   out: string,
@@ -100,13 +110,7 @@ export function ffmpegToFile(
   try {
     const made = join(work, basename(out));
     runFfmpeg([...args, made], input);
-    renameWithRetry(made, out, {
-      rename(from, to) {
-        assertSeparateOutput(to, sources);
-        renameSync(from, to);
-      },
-    });
-    return out;
+    return publishMediaFile(made, out, sources);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -622,7 +626,7 @@ function pngChunk(type: string, data: Uint8Array): Buffer {
   return chunk;
 }
 
-function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
+export function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
   const rowBytes = w * (gray ? 1 : 3);
   if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || px.length < h * rowBytes)
     throw new Error(`invalid PNG buffer: ${px.length} bytes for ${w}x${h}`);

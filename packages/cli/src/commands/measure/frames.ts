@@ -1,4 +1,5 @@
-import { readdirSync, renameSync } from "node:fs";
+import { measureOutput } from "../../measure/outputPath.js";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
@@ -63,7 +64,7 @@ async function withFrames<T>(
   from: number,
   count: number,
   dir: string,
-  consume: (paths: string[]) => T | Promise<T>,
+  consume: (paths: string[], work: string) => T | Promise<T>,
 ): Promise<T> {
   // Stage beside the output so --at can rename files on the same filesystem.
   const work = createStagingDir(dir, ".frames-");
@@ -93,22 +94,28 @@ async function withFrames<T>(
     const paths = readdirSync(work)
       .sort()
       .map((name) => join(work, name));
-    return await consume(paths);
+    return await consume(paths, work);
   } finally {
     removeTreeBestEffort(work);
   }
 }
 
-function sheet(f: Frames, from: number, labels: string[], out: string): Promise<string | null> {
-  return withFrames(f, from, labels.length, dirname(out), async (paths) => {
+function sheet(
+  f: Frames,
+  from: number,
+  labels: string[],
+  out: ReturnType<typeof measureOutput>,
+): Promise<string | null> {
+  return withFrames(f, from, labels.length, dirname(out.path), async (paths, work) => {
     const { createContactSheet } = await import("../../capture/contactSheet.js");
-    return createContactSheet(paths, out, {
+    const made = await createContactSheet(paths, join(work, "sheet.jpg"), {
       cols: Math.min(6, paths.length),
       maxImages: paths.length,
       cellWidth: f.w,
       labelMode: "custom",
       labels,
     });
+    return made ? out.publish(made) : null;
   });
 }
 
@@ -192,6 +199,7 @@ export default defineCommand({
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const dir = outDir(args.out, "measure/frames");
       assertLiteralMediaOutput(dir);
+      const output = (name: string) => measureOutput(info.path, dir, name);
       const width = num(args.width, "--width", TILE_W);
       const max = num(args.max, "--max", STRIP_MAX);
       const last = info.frames - 1;
@@ -207,13 +215,10 @@ export default defineCommand({
             parseNumbers(args.at, "--at").map((t) => Math.min(last, frameAt(t, info.fps))),
           ),
         ].sort((a, b) => a - b);
+        const targets = ks.map((_, i) => output(`at-${String(i).padStart(2, "0")}.png`));
         const f = framesAt(info, ks, roi, num(args.width, "--width", 0));
         const paths = await withFrames(f, 0, ks.length, dir, (files) =>
-          files.map((file, i) => {
-            const to = join(dir, `at-${String(i).padStart(2, "0")}.png`);
-            renameSync(file, to);
-            return to;
-          }),
+          files.map((file, i) => targets[i]!.publish(file)),
         );
         return {
           ...head,
@@ -232,14 +237,18 @@ export default defineCommand({
           ),
         ];
         const f = framesAt(info, ks, roi, width);
+        const targets = Array.from({ length: Math.ceil(ks.length / SHEET_TILES) }, (_, i) =>
+          output(`every-${step}s-${i + 1}.jpg`),
+        );
         const sheets: string[] = [];
-        for (let s = 0; s < ks.length; s += SHEET_TILES) {
+        for (const [index, target] of targets.entries()) {
+          const s = index * SHEET_TILES;
           const part = ks.slice(s, s + SHEET_TILES);
           const out = await sheet(
             f,
             s,
             part.map((k) => `${round(k / info.fps, 2)}s`),
-            join(dir, `every-${step}s-${s / SHEET_TILES + 1}.jpg`),
+            target,
           );
           if (out) sheets.push(out);
         }
@@ -256,7 +265,7 @@ export default defineCommand({
           f,
           0,
           ks.map((k) => label(k, info.fps)),
-          join(dir, `range-${a}-${b}s.jpg`),
+          output(`range-${a}-${b}s.jpg`),
         );
         return { ...head, start: a, end: b, frames: ks.length, every_nth_frame: step, strip: out };
       }
@@ -287,6 +296,9 @@ export default defineCommand({
           note: "nothing changes on screen: one overview frame is enough (--every)",
         };
       const f = framesAt(info, all, roi, width);
+      const targets = windows.map((wnd, i) =>
+        output(`window-${String(i + 1).padStart(2, "0")}-${wnd.start}s.jpg`),
+      );
       const strips = [];
       for (const [i, wnd] of windows.entries()) {
         const { ks, step } = picks[i]!;
@@ -295,7 +307,7 @@ export default defineCommand({
           f,
           from,
           ks.map((k) => label(k, info.fps)),
-          join(dir, `window-${String(i + 1).padStart(2, "0")}-${wnd.start}s.jpg`),
+          targets[i]!,
         );
         strips.push({
           start: wnd.start,

@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG_PATH_ENV, FFPROBE_PATH_ENV, findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { cutClip, cutSound, cutStill } from "../commands/measure/extract.js";
 import { probeReport } from "../commands/measure/probe.js";
+import { measureOutput } from "./outputPath.js";
 import { probeVideo } from "./media.js";
 
 const ffmpeg = findFFmpeg();
@@ -111,6 +112,21 @@ describe.skipIf(!ffmpeg || !ffprobe)("keeping the original recording", () => {
       expect(readFileSync(target)).toEqual(readFileSync(original));
     },
     60_000,
+  );
+
+  it.each(["publish", "write"] as const)(
+    "checks again at %s when the destination becomes an input link",
+    (method) => {
+      const input = recording();
+      const output = measureOutput(input, dirname(input), "late.png");
+      linkSync(input, output.path);
+      const staged = input + ".tmp";
+      writeFileSync(staged, "new frame");
+
+      expect(() => output[method](staged)).toThrow(/same file/);
+      expect(lstatSync(output.path).nlink).toBe(2);
+      expect(readFileSync(output.path)).toEqual(readFileSync(original));
+    },
   );
 
   it("preserves a link to the input when extracting a still", async () => {
