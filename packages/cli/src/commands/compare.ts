@@ -333,11 +333,9 @@ async function renderCompareVariant(
 }
 
 async function renderCompareSheet(parsed: ParsedCompareArgs): Promise<CompareSuccessPayload> {
-  // Truncating the sheet must not leave later inputs open to being overwritten.
   const inputs = parsed.variants.flatMap(({ inputPath }) => {
     if (statSync(inputPath, { throwIfNoEntry: false })?.isDirectory())
       return [inputPath, join(inputPath, "index.html")];
-    // Staging resolves ".." before following links. The original spelling can name a different file.
     return [inputPath, resolve(inputPath)];
   });
   const checkOutput = comparisonOutputCheck(parsed.outPath, inputs);
