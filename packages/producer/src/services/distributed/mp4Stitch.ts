@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { removeWorkDir } from "./removeWorkDir.js";
 
@@ -32,7 +33,7 @@ function boxAt(src: Buffer, off: number, at: number, limit: number): Box {
   return { type: src.toString("latin1", off + 4, off + 8), start: at, bodyStart, end: at + size };
 }
 
-function childBoxes(buf: Buffer, parent: Box): Box[] {
+export function childBoxes(buf: Buffer, parent: Box = boxAt(buf, 0, 0, buf.length)): Box[] {
   const boxes: Box[] = [];
   for (let at = parent.bodyStart; at < parent.end; at = boxes.at(-1)!.end) {
     boxes.push(boxAt(buf, at, at, parent.end));
@@ -521,6 +522,7 @@ export async function writeStitchedMp4(
       await copyPayload(path, layouts[i]!, i, out, signal);
     out.end();
     await finished(out);
+    checkRenderOutput(outputPath, "file", sourcePaths);
     await publishUnlessCancelled(join(workDir, "out.mp4"), outputPath, {
       ...(signal && { signal }),
     });

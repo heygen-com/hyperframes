@@ -77,6 +77,7 @@ export interface ReviewVersion {
   exporting: ReviewExportProgress | null;
   /** The last run's sentence when it did not go up. */
   failure: string | null;
+  failedUpload?: boolean;
   /** False when the same video would be refused again (blocked, rejected, not available): no Try again. */
   retryable?: boolean;
   /** With `retryable` false: a smaller or shorter export can go up, so offer Export MP4. */

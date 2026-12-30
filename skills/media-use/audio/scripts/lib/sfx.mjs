@@ -22,12 +22,15 @@ export const BUNDLED_SFX_DIR = join(
   "sfx",
 );
 const SFX_VOLUME = 0.35;
+// Letters of every script stay, so "비" and "박수" are two effects. Empty for a name with none (an emoji).
 const slug = (s) =>
   s
+    .normalize("NFC")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40) || "x";
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+// Only the file name is cut short: two long names can share it, so it never says which effect a cue is.
+const fileStem = (name) => [...slug(name)].slice(0, 40).join("") || "x";
 const r3 = (x) => Number(x.toFixed(3));
 
 // Lookups by manifest key, file basename, and slug of either, so a cue can name
@@ -78,12 +81,12 @@ export async function resolveSfx({ cues, hyperframesDir, sfxLibDir = BUNDLED_SFX
   });
 
   async function fromOpenverse({ id, name }) {
-    const key = `openverse:${slug(name)}`;
+    const key = `openverse:${slug(name) || name}`;
     let entry = openverseFor.get(key);
     if (!entry) {
       const sound = await searchOpenverseSfx(name);
       if (!sound) return null;
-      const file = agentWritePath(hyperframesDir, `assets/sfx/${slug(name)}${sound.ext}`, {
+      const file = agentWritePath(hyperframesDir, `assets/sfx/${fileStem(name)}${sound.ext}`, {
         anomalies,
         taken: taken(),
       });

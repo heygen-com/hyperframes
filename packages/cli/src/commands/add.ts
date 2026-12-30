@@ -15,7 +15,7 @@ export const examples: Example[] = [
 import { existsSync, readFileSync } from "node:fs";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { firstTemplateContent } from "@hyperframes/parsers/sub-composition-validity";
-import { join, resolve, relative, sep } from "node:path";
+import { resolve, relative, sep } from "node:path";
 import {
   isProjectRootMissing,
   ITEM_TYPE_DIRS,
@@ -50,11 +50,7 @@ import {
   createProjectConfig,
 } from "../utils/projectConfig.js";
 import { copyToClipboard } from "../utils/clipboard.js";
-import {
-  forgetReceivedFiles,
-  receivedFiles,
-  recordReceivedFiles,
-} from "../utils/privateProjectFile.js";
+import { receivedFiles, writeReceivedFile } from "../utils/privateProjectFile.js";
 import { readJsonFlag } from "../utils/jsonFlag.js";
 import { trackRegistryItemAdded } from "../telemetry/events.js";
 import { withCliWrites } from "../utils/cliWrites.js";
@@ -321,6 +317,7 @@ export interface RunAddArgs {
   /** Current CLI version used for registry metadata compatibility checks. */
   cliVersion?: string;
   source?: "cli" | "studio";
+  transformHtml?: (html: string) => string;
 }
 
 export interface RunAddResult {
@@ -377,25 +374,9 @@ export function fromReceivedRegistry(projectDir: string, registry: string): bool
   return !isPublicRegistry(registry) && receivedFiles(projectDir)(PROJECT_CONFIG_FILENAME);
 }
 
-const PLAIN_WRITES = { guard: (_: string, write: () => void) => write(), undo: () => {} };
-
-// Lists each file as received just before it is written; undo() takes back what this install listed that is not on disk.
-function receivedWrites(root: string): typeof PLAIN_WRITES {
-  const listedHere: string[] = [];
-  return {
-    guard(destPath: string, write: () => void) {
-      listedHere.push(
-        ...recordReceivedFiles(root, [relative(root, destPath).split(sep).join("/")]),
-      );
-      write();
-    },
-    undo() {
-      forgetReceivedFiles(
-        root,
-        listedHere.filter((path) => !existsSync(join(root, path))),
-      );
-    },
-  };
+function receivedWrites(root: string) {
+  return (destPath: string, write: () => boolean) =>
+    writeReceivedFile(root, relative(root, destPath).split(sep).join("/"), write);
 }
 
 // Install a topologically-ordered plan (dependencies first, requested item
@@ -410,6 +391,7 @@ async function installAll(
   variableValues: Record<string, unknown> | null,
   installDirs: string[],
   received: boolean,
+  transformHtml: RunAddArgs["transformHtml"],
 ): Promise<{
   written: string[];
   preserved: string[];
@@ -420,7 +402,7 @@ async function installAll(
   const preserved: string[] = [];
   let variablesApplied: string[] = [];
   let variablesUnknown: string[] = [];
-  const writes = received ? receivedWrites(registryRoot(destDir)) : PLAIN_WRITES;
+  const guardWrite = received ? receivedWrites(registryRoot(destDir)) : undefined;
   try {
     const prepared: PreparedItem[] = [];
     for (const planItem of installPlan) {
@@ -429,6 +411,7 @@ async function installAll(
           destDir,
           baseUrl,
           publicOnly: received,
+          transformHtml,
           force,
           // Only the item the user named. A dependency dragged in behind it never
           // declared these variables and must not be rewritten by them.
@@ -438,7 +421,7 @@ async function installAll(
       );
     }
     for (const [i, planItem] of installPlan.entries()) {
-      const result = publishItem(prepared[i]!, writes.guard);
+      const result = publishItem(prepared[i]!, guardWrite);
       written.push(...result.written);
       preserved.push(...result.preserved);
       if (planItem.name === requestedName) {
@@ -447,7 +430,6 @@ async function installAll(
       }
     }
   } catch (err) {
-    writes.undo();
     if (isProjectRootMissing(err)) throw err;
     if (err instanceof InvalidVariableValuesError) throw new AddError(err.message, "invalid-vars");
     throw new AddError(describeInstallFailure(err, baseUrl), "install-failed");
@@ -663,6 +645,7 @@ export async function addToProject(
     variableValues,
     [config.paths.blocks, config.paths.components, config.paths.assets],
     received,
+    opts.transformHtml,
   );
   recordInstalledItems(projectDir, installPlan, item.name, opts.source);
 

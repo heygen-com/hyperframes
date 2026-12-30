@@ -81,6 +81,7 @@ export const examples: Example[] = [
   ],
 ];
 import { freemem, tmpdir } from "node:os";
+import { numberedOutput } from "@hyperframes/core/projects";
 import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
@@ -250,7 +251,7 @@ export default defineCommand({
         "(MOV/WebM render with transparency; png-sequence writes RGBA frames " +
         "to a directory for AE/Nuke/Fusion ingest; gif is best at 15fps for PRs/docs; " +
         "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding). " +
-        "PNG sequences and HLS replace files with their exact output names, including personal files such as frame_000001.png.",
+        "For PNG sequences and HLS, choose a new folder, an empty one or an unchanged previous export.",
       default: "mp4",
     },
     "gif-loop": {
@@ -533,7 +534,8 @@ export default defineCommand({
         `during long renders). Pass ${EXTRACT_CACHE_DIR_DISABLED_ALIASES.map((a) => `"${a}"`).join(" / ")} to ` +
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
-        "<tmpdir>/hyperframes-extract-cache-<uid>, on Windows in %LOCALAPPDATA%\\hyperframes\\work. " +
+        "<tmpdir>/hyperframes-extract-cache-<uid>. With the usual Windows temp folder, " +
+        "the cache uses a writable folder in your profile on the same drive. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },
@@ -652,6 +654,7 @@ async function renderInBackground(
 }
 
 export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
+  outputPath?: string;
   motionBlur?: PageMotionBlurSummary;
   durationMs?: number;
   renderTimeMs: number;
@@ -660,6 +663,7 @@ export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
 }
 
 export interface RenderOptions {
+  reservedOutputIndexes?: readonly number[];
   fps: Fps;
   quality: "draft" | "standard" | "high";
   /** Authoring workflow skill that drove this render (telemetry attribution). */
@@ -1044,8 +1048,7 @@ export async function renderDocker(
   outputPath: string,
   options: RenderOptions,
 ): Promise<SingleRenderResult> {
-  await registerRenderOutputOrWarn(projectDir, outputPath);
-  const capture = await captureArtifactRevision(projectDir).catch(() => undefined);
+  const capture = await captureArtifactRevision(projectDir, outputPath).catch(() => undefined);
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
 
@@ -1069,11 +1072,13 @@ export async function renderDocker(
 
   const outputDir = dirname(outputPath);
   const outputFilename = basename(outputPath);
+  const requested = outputPath;
   const dockerArgs = buildDockerRunArgs({
     imageTag,
     projectDir: resolve(projectDir),
     outputDir: resolve(outputDir),
     outputFilename,
+    reservedOutputIndexes: options.reservedOutputIndexes,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
     options: dockerRenderOptions(options),
@@ -1095,6 +1100,7 @@ export async function renderDocker(
           ? ["pipe", "ignore", "pipe"]
           : ["inherit", pipedStdout ? "pipe" : "inherit", "pipe"],
       });
+      let outputLine = "";
       let partialLine = "";
       let containerDiagnosed = false;
       child.stdout?.pipe(process.stdout, { end: false });
@@ -1106,6 +1112,13 @@ export async function renderDocker(
       child.stderr?.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
         stderrTail.push(chunk.toString());
+        const lines = (outputLine + chunk.toString()).split("\n");
+        outputLine = (lines.pop() ?? "").slice(-64);
+        for (const line of lines) {
+          const copy = /^@hf-output-index (\d{1,9})$/.exec(line);
+          if (copy && Number(copy[1]) >= 2)
+            outputPath = numberedOutput(requested, options.format, Number(copy[1]));
+        }
       });
       child.on("close", (code) => {
         if (code === 0) resolvePromise();
@@ -1125,6 +1138,7 @@ export async function renderDocker(
   // so any late throw here (telemetry flush, feedback prompt) cannot flip
   // the exit code.
   if (!options.embedded) markRenderSucceeded();
+  await registerRenderOutputOrWarn(projectDir, outputPath);
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(projectDir, outputPath, "completed", capture).then(() => {}),
   );
@@ -1167,7 +1181,7 @@ export async function renderDocker(
     warnIfWebmAlphaDropped(outputPath, options.format, options.quiet),
   );
   if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
-  return { renderTimeMs: elapsed };
+  return { renderTimeMs: elapsed, ...(requested !== outputPath && { outputPath }) };
 }
 
 export async function renderLocal(
@@ -1191,8 +1205,7 @@ async function executeLocalRender(
   options: RenderOptions,
   cancellation: ReturnType<typeof createRenderCancellationScope>,
 ): Promise<SingleRenderResult> {
-  await registerRenderOutputOrWarn(projectDir, outputPath);
-  const capture = await captureArtifactRevision(projectDir).catch(() => undefined);
+  const capture = await captureArtifactRevision(projectDir, outputPath).catch(() => undefined);
   cancellation.checkAncestors();
   cancellation.signal.throwIfAborted();
   let recoveredOrphanTrees = 0;
@@ -1399,6 +1412,10 @@ async function executeLocalRender(
     }),
   );
 
+  job.reservedOutputIndexes =
+    options.reservedOutputIndexes ??
+    process.env.HYPERFRAMES_DOCKER_RESERVED_INDEXES?.split(",").map(Number);
+
   const onProgress = options.quiet
     ? undefined
     : (progressJob: Pick<RenderJob, "progress" | "stageProgress">, message: string) => {
@@ -1433,12 +1450,21 @@ async function executeLocalRender(
     );
   }
 
+  if (job.outputIndex && job.outputPath) {
+    outputPath = job.outputPath;
+    if (process.env.HYPERFRAMES_DOCKER_OUTPUT_INDEX === "1") {
+      process.stderr.write(`@hf-output-index ${terminalText(String(job.outputIndex))}\n`);
+    }
+    console.warn(c.warn(`Kept the original. Saved the render as ${terminalText(outputPath)}.`));
+  }
+
   // Render resolved without throwing → producer's `artifact validated`
   // checkpoint fired AND the artifact was committed to disk. From this
   // point on, ANY thrown teardown error must not be allowed to override
   // the exit code. Field signal ts=1784169760 / ts=1784171150 / ts=1784172467
   // (win32/x64, CLI 0.7.58): valid MP4 on disk, exited 1 with no error print.
   if (!options.embedded) markRenderSucceeded();
+  await registerRenderOutputOrWarn(projectDir, outputPath);
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(
       projectDir,
@@ -1492,6 +1518,7 @@ async function executeLocalRender(
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
   return {
     ...producer.referenceBackgroundResult(job[producer.REFERENCE_BACKGROUND_FIELD]),
+    ...(job.outputIndex && { outputPath }),
     motionBlur: job.perfSummary?.motionBlur,
     renderTimeMs: elapsed,
     durationMs,

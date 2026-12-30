@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { MAX_AUDIO_GAIN } from "../audioGain.js";
 import { mediaElementTime } from "./mediaClock";
 import { reportMediaLoadFailure } from "./mediaLoadFailure";
+import { rememberSourceLength } from "./sourceLength";
 import { WebAudioTransport } from "./webAudioTransport";
 
 vi.mock("./mediaLoadFailure", async (importOriginal) => {
@@ -1967,6 +1968,125 @@ describe("WebAudioTransport", () => {
       (t as unknown as { _ctx: unknown })._ctx = { sampleRate: 48000, decodeAudioData: vi.fn() };
       return t;
     };
+
+    it.each([null, "33554432"])(
+      "leaves a split with content length %s on its element",
+      async (bytes) => {
+        const video = document.createElement("video");
+        video.src = "/assets/split.mp4";
+        Object.defineProperty(video, "duration", { value: 12 });
+        const response = new Response("video", {
+          headers: bytes ? { "content-length": bytes } : {},
+        });
+        const read = vi.spyOn(response, "arrayBuffer");
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+        try {
+          await expect(transport().decodeAudioElement(video)).resolves.toBeNull();
+          expect(read).not.toHaveBeenCalled();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+
+    function split(src: string, duration: number) {
+      const video = document.createElement("video");
+      video.src = src;
+      Object.defineProperty(video, "duration", { value: duration, configurable: true });
+      return video;
+    }
+
+    it("leaves a ten minute split on the video without a decode request", async () => {
+      const t = transport();
+      const video = split("/assets/long.mp4", 600);
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      try {
+        expect(t.fitsDecodeBudget(video)).toBe(false);
+        await expect(t.decodeAudioElement(video)).resolves.toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        t.destroy();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("shares 8 MiB across pending video decodes but keeps the audio budget separate", () => {
+      const t = transport();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise(() => {})),
+      );
+      try {
+        const first = split("/assets/first.mp4", 12);
+        expect(t.fitsDecodeBudget(first)).toBe(true);
+        void t.decodeAudioElement(first);
+        expect(t.fitsDecodeBudget(split("/assets/first.mp4", Number.NaN))).toBe(true);
+        expect(t.fitsDecodeBudget(split("/assets/other.mp4", 10))).toBe(false);
+        expect(t.fitsDecodeBudget(split("/assets/small.mp4", 9))).toBe(true);
+        expect(t.fitsDecodeBudget(audio("music.mp3", 60))).toBe(true);
+      } finally {
+        t.destroy();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("counts actual split channels until eviction and releases rejected decodes", async () => {
+      const t = transport();
+      const decode = (t as unknown as { _ctx: { decodeAudioData: ReturnType<typeof vi.fn> } })._ctx
+        .decodeAudioData;
+      const bytes = 8 * 1024 * 1024;
+      const exact = { length: bytes / 16, numberOfChannels: 4, duration: 10 };
+      decode
+        .mockResolvedValueOnce({ ...exact, length: exact.length + 1 })
+        .mockResolvedValueOnce(exact);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("test", { headers: { "content-length": "4" } })),
+      );
+      try {
+        const video = split("/assets/multi.mp4", 10);
+        await expect(t.decodeAudioElement(video)).resolves.toBeNull();
+        await expect(t.decodeAudioElement(video)).resolves.toBe(exact);
+        expect(t.fitsDecodeBudget(split("/assets/extra.mp4", 1))).toBe(false);
+        expect(t.fitsDecodeBudget(video)).toBe(true);
+        t.releaseDecodedExcept([]);
+        expect(t.fitsDecodeBudget(split("/assets/extra.mp4", 1))).toBe(true);
+      } finally {
+        t.destroy();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it.each(["released during decode", "shorter than remembered"])(
+      "drops a split buffer that is %s",
+      async (scenario) => {
+        const t = transport();
+        const video = split("/assets/old.mp4", 12);
+        rememberSourceLength(video);
+        Object.defineProperty(video, "duration", { value: Number.NaN });
+        const ctx = (t as unknown as { _ctx: { decodeAudioData: ReturnType<typeof vi.fn> } })._ctx;
+        const seconds = scenario === "released during decode" ? 12 : 11;
+        ctx.decodeAudioData.mockResolvedValue({
+          length: seconds * 48000,
+          duration: seconds,
+          numberOfChannels: 2,
+        });
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => new Response("test", { headers: { "content-length": "4" } })),
+        );
+        try {
+          const pending = t.decodeAudioElement(video);
+          if (scenario === "released during decode") t.releaseDecodedExcept([]);
+          await expect(pending).resolves.toBeNull();
+          expect(t.fitsDecodeBudget(split("/assets/new.mp4", 12))).toBe(true);
+        } finally {
+          t.destroy();
+          vi.unstubAllGlobals();
+        }
+      },
+    );
 
     it("takes a ten minute source and refuses a one hour one", () => {
       const t = transport();

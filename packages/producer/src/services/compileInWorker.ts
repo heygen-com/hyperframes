@@ -1,5 +1,6 @@
 import { existsSync, rmSync } from "node:fs";
 import { currentSourceEtags, withOwnerPaths, type SourceEtag } from "@hyperframes/engine";
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -303,6 +304,7 @@ interface WorkerMessage {
   message?: string;
   meta?: Record<string, unknown>;
   compiled?: CompiledComposition;
+  inputFileIds?: Set<string | null>;
   reusable?: boolean;
   error?: SerializedError;
   pid?: number;
@@ -343,6 +345,7 @@ function runCompileAttempt(
   warm: { thread: Worker; uses: number } | undefined,
 ): Promise<CompiledComposition> {
   const { log, abortSignal } = options;
+  const reads = assetReads.getStore();
   return new Promise<CompiledComposition>((resolve, reject) => {
     const thread = warm ? warm.thread : new Worker(entry, { workerData: payload });
     const uses = warm ? warm.uses : 1;
@@ -411,10 +414,14 @@ function runCompileAttempt(
         retire(ADVISORY_GRACE_MS);
       }
     };
+    const recordReads = (ids: WorkerMessage["inputFileIds"]) => {
+      if (reads && ids) for (const id of ids) reads.ids.add(id);
+    };
     const onMessage = (message: WorkerMessage) => {
       if (message.type === "log" && message.level) {
         log?.[message.level](message.message ?? "", message.meta);
       } else if (message.type === "result" && message.compiled) {
+        recordReads(message.inputFileIds);
         onResult(message.compiled, message.reusable);
       } else if (message.type === "error" && message.error) {
         settle(() => reject(rebuildError(message.error!)));

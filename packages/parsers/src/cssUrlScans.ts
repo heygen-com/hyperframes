@@ -179,23 +179,43 @@ function styleUrlArgument(
   return { end: badUrlEnd(source, i) };
 }
 
+function quotedImportArgument(source: string, start: number): UrlArgument | { end: number } {
+  const quote = source[start]!;
+  const close = cssStringEnd(source, start);
+  const end = close + 1;
+  if (source[close] !== quote) return { end };
+  return { end, quote, url: source.slice(start + 1, close) };
+}
+
+function styleAssetToken(
+  source: string,
+  open: RegExpExecArray,
+  f: UrlFinders,
+): UrlArgument | { end: number } | null {
+  const start = open.index + open[0].length;
+  if (open[0][0] === "\\") return null;
+  if (open[0] === "/*") {
+    const close = source.indexOf("*/", start);
+    return { end: close < 0 ? source.length : close + 2 };
+  }
+  if (isQuote(open[0])) return { end: cssStringEnd(source, open.index) + 1 };
+  if (open[0][0] === "@") return quotedImportArgument(source, start);
+  return styleUrlArgument(source, start, f);
+}
+
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
-export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
-  const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
+export function* styleAssetUrlMatches(
+  source: string,
+  mode: "rewrite" | "references" = "rewrite",
+): Generator<ScanMatch<UrlParts>> {
+  const pattern = /\\[\s\S]|\/\*|["']|\burl\(/g;
+  const token =
+    mode === "references"
+      ? new RegExp(pattern.source + String.raw`|@import\s+(?=["'])`, "gi")
+      : pattern;
   const f = urlFinders(source, /[^ \t\r\n\f]/g);
   for (let open = token.exec(source); open; open = token.exec(source)) {
-    if (open[0][0] === "\\") continue;
-    if (open[0] === "/*") {
-      const end = source.indexOf("*/", token.lastIndex);
-      if (end < 0) return;
-      token.lastIndex = end + 2;
-      continue;
-    }
-    if (isQuote(open[0])) {
-      token.lastIndex = cssStringEnd(source, open.index) + 1;
-      continue;
-    }
-    const arg = styleUrlArgument(source, token.lastIndex, f);
+    const arg = styleAssetToken(source, open, f);
     if (!arg) continue;
     token.lastIndex = arg.end;
     if (!("url" in arg)) continue;

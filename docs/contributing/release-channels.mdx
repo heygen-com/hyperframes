@@ -93,3 +93,24 @@ The publish workflow validates release channel boundaries before publishing:
 - The Lambda handler zip and arm64 video image are built by the run, and `@hyperframes/aws-lambda` pins those builds. Re-running the failed jobs reuses the bundle that run's pack job built, by its exact artifact ID. Re-running all jobs cannot: pack builds again and its upload fails on the existing bundle, so a release that already published some packages is recovered by re-running the failed jobs, or by hand. If the version is already on npm, its verified package must pin those same bytes before any release mutation. A separate immutable run receipt binds the release ID and asset digests; foreign releases and mismatched assets fail instead of being adopted or overwritten. See [publish recovery](/contributing/changelog-process) for retention and recovery limits.
 
 This prevents an alpha-only feature from being included in a stable hotfix by accident.
+
+## Compare the archives from a stable release
+
+Download `release-tarballs.zip` from the final release PR’s CI run and
+`release-bundle.zip` from the corresponding merged Publish run. Check the run
+identities, base, Git tree and lockfile first. Keep both ZIPs intact. From the
+matching release checkout, run this local report with the exact version.
+
+```bash
+python3 -I scripts/compare_release_archives.py 0.10.81 release-tarballs.zip release-bundle.zip
+```
+
+The report pairs the PR’s `@hyperframes/cli` with the published `hyperframes`.
+It compares SHA-512 over the original tarballs and lists file additions,
+removals and changes in content or mode. `archive_only` means that file paths,
+modes and contents match but the archive bytes differ. Differences are reported
+with exit code zero. Invalid or incomplete inputs fail. The expected packages
+come from the checkout’s size budgets. A match alone cannot establish who
+built the files or authorize their use in a release.
+
+Run the report tests with `python3 -I scripts/test_compare_release_archives.py`.
