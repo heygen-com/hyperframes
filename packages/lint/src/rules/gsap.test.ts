@@ -462,6 +462,19 @@ describe("GSAP rules", () => {
   it.each([
     ["width:150px;height:40px;margin:auto auto 0", false],
     ["height:40px", false],
+    ["width:960px", false],
+    ["width:961px", true],
+    ["width:1440px;height:720px", false],
+    ["width:1900px;height:1060px;margin:auto", true],
+    ["width:1919px;height:1080px", true],
+    ["width:1800px", true],
+    ["width:150px;height:var(--height)", true],
+    ["width:150px;height:40px;margin:auto;box-shadow:0 0 0 2000px white", true],
+    ["width:150px;height:40px;margin:auto;-webkit-box-shadow:0 0 0 2000px white", true],
+    ["width:150px;height:40px;margin:auto;outline:2000px solid white", true],
+    ["width:1080px;height:1920px;margin:auto;rotate:90deg", true],
+    ["width:150px;height:40px;rotate:45deg", true],
+    ["width:150px;height:40px;translate:10px", true],
     ["width:1920px;height:1080px", true],
     ["width:100%;height:100%", true],
     ["width:960px;transform:scale(2)", true],
@@ -484,6 +497,8 @@ describe("GSAP rules", () => {
   });
 
   it.each([
+    [".flash { width:1900px; height:1060px; margin:auto }", true],
+    [".flash { width:1800px }", true],
     [".flash { width:150px } .flash.other { width:100% }", false],
     [".flash { width:150px } .flash.full { width:100% }", true],
     [".flash { width:100%; .caption { height:40px } }", true],

@@ -60,7 +60,7 @@ async function loadGsapScriptMotionPathFirstUseIndex(): Promise<(script: string)
 }
 import type { LintContext } from "../context";
 import type { HyperframeLintFinding, LintRule } from "../types";
-import type { OpenTag } from "../utils";
+import type { OpenTag, Stage } from "../utils";
 import {
   pixels,
   stageOf,
@@ -489,29 +489,27 @@ function styleHasOpaqueBackground(style: string): boolean {
 }
 
 const SIMPLE_SELECTOR = /^[#.][A-Za-z0-9_-]+$/;
-const CAN_EXPAND_BOX =
-  /^(?:all$|min-|padding|border(?!-radius)|transform$|scale$|zoom$|inline-size$|block-size$)/i;
+const CAN_EXPAND_PAINT =
+  /^(?:all$|min-|padding|border(?!-radius)|transform$|scale$|rotate$|translate$|zoom$|inline-size$|block-size$|box-shadow$|outline|filter$|animation)/i;
 
 function smallerOverlayCheck({ source, styles, rootTag }: LintContext) {
   const stage = stageOf(rootTag);
   let document: Document | undefined;
   return (tag: OpenTag, selector: string, style: string): boolean => {
     if (!stage || !/(?:width|height)\s*:/i.test(style)) return false;
-    const seen = new Set<string>();
-    let smaller = false;
+    const box: Partial<Stage> = {};
     let uncertain = false;
     const inspect = (node: postcss.ChildNode) => {
       if (node.type === "atrule") uncertain = true;
       if (node.type !== "decl") return;
       const prop = node.prop.toLowerCase();
-      if (CAN_EXPAND_BOX.test(prop)) uncertain = true;
+      if (CAN_EXPAND_PAINT.test(prop.replace(/^-webkit-/, ""))) uncertain = true;
       if (prop !== "width" && prop !== "height") return;
       // A conditional rule can override a size, but cannot prove the size on screen.
       const nested = node.parent?.type === "rule" && node.parent.parent?.type !== "root";
-      if (seen.has(prop) || nested) uncertain = true;
-      seen.add(prop);
       const size = pixels(node.value);
-      if (size !== undefined && size < stage[prop]) smaller = true;
+      if (box[prop] !== undefined || nested || size === undefined) uncertain = true;
+      else box[prop] = size;
     };
 
     try {
@@ -533,7 +531,9 @@ function smallerOverlayCheck({ source, styles, rootTag }: LintContext) {
     } catch {
       return false;
     }
-    return smaller && !uncertain;
+    // Zero insets stretch an omitted side. Only exempt boxes covering at most half the frame.
+    const area = (box.width ?? stage.width) * (box.height ?? stage.height);
+    return !uncertain && area <= (stage.width * stage.height) / 2;
   };
 }
 
