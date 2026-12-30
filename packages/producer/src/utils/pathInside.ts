@@ -16,18 +16,7 @@ type IsPathInsideOptions = {
   pathModule?: PathModuleLike;
 };
 
-/**
- * Cross-platform containment check.
- *
- * `child.startsWith(parent + "/")` breaks on Windows because the path
- * separator is `\`, not `/`. This helper uses `path.relative()` which
- * normalises separators per-platform and returns `..`-prefixed output
- * for out-of-tree paths — the canonical way to ask "is `child` inside
- * `parent`?" on every supported OS.
- *
- * Both inputs are normalised via `resolve()` so callers don't need to.
- * Equality counts as "inside" (a directory contains itself).
- */
+/** A directory contains itself after both paths are resolved. */
 export function isPathInside(
   childPath: string,
   parentPath: string,
@@ -40,8 +29,6 @@ export function isPathInside(
   const absParent = resolvePath(parentPath);
   if (absChild === absParent) return true;
   const rel = relativePath(absParent, absChild);
-  // `relative()` returns "" when paths are equal, ".." or "..\\foo" when child
-  // is above the parent, and an absolute path when they live on different
-  // drives/volumes (Windows) — none of which count as "inside".
+  // Reject a parent segment (but allow names like ..cache) and absolute paths across Windows drives.
   return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
 }
