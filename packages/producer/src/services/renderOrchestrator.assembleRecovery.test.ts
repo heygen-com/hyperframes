@@ -249,7 +249,8 @@ vi.mock("./render/audioPadTrim.js", () => ({
   },
 }));
 
-vi.mock("./render/stages/captureStage.js", () => ({
+vi.mock("./render/stages/captureStage.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./render/stages/captureStage.js")>()),
   runCaptureStage: async ({ framesDir }: { framesDir: string }) => {
     harness.captureDirs.push({ dir: framesDir, before: readdirSync(framesDir) });
     writeFileSync(join(framesDir, "frame_000000.jpg"), `attempt ${harness.captureDirs.length}`);
