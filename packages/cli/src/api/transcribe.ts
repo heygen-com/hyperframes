@@ -1,5 +1,16 @@
 import { outputConflict, sameFile, unchangedFile } from "@hyperframes/core/file-id";
-import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { decodeJsonText } from "../utils/jsonFlag.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
@@ -203,9 +214,8 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   const sidecar = parseSidecar(options.captions, inputPath, dir);
 
   if (sidecar && isImport) return exportTranscript(inputPath, sidecar);
-  const transcript = isImport ? readTranscript(inputPath) : undefined;
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
-  prepareTranscriptOutput(inputPath, transcriptPath, transcript);
+  const transcript = prepareTranscriptOutput(inputPath, transcriptPath, isImport);
   if (transcript) {
     const { words, format } = transcript;
     const captionFiles = patchCaptionHtml(dir, words, inputPath);
@@ -222,21 +232,24 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   return transcribeAudio(inputPath, dir, sidecar, options);
 }
 
-function prepareTranscriptOutput(
-  inputPath: string,
-  transcriptPath: string,
-  transcript: ReturnType<typeof loadTranscript> | undefined,
-): void {
-  const inPlace = outputConflict(transcriptPath, [inputPath], "file") === "source";
-  if (inPlace && transcript?.format !== "words-json") {
+function prepareTranscriptOutput(inputPath: string, transcriptPath: string, isImport: boolean) {
+  const aliasesInput = () => outputConflict(transcriptPath, [inputPath], "file") === "source";
+  const wasInput = inputPath === transcriptPath || aliasesInput();
+  const transcript = isImport ? readTranscript(inputPath, transcriptPath) : undefined;
+  if (wasInput || (isImport && aliasesInput())) reimportWordList(transcriptPath, transcript);
+  else if (transcript)
+    replaceFileAtomically(transcriptPath, JSON.stringify(transcript.words, null, 2));
+  return transcript;
+}
+
+function reimportWordList(path: string, transcript: ReturnType<typeof readTranscript> | undefined) {
+  if (transcript?.format !== "words-json") {
     throw new TranscribeError(
       "invalid_option",
       "The transcript would overwrite the input. Choose another folder with --dir.",
     );
   }
-  if (!transcript) return;
-  if (!inPlace) replaceFileAtomically(transcriptPath, JSON.stringify(transcript.words, null, 2));
-  else if (transcript.missingIds) saveWordIds(inputPath, transcriptPath, transcript.missingIds);
+  if (transcript.missingIds) saveWordIds(path, transcript.missingIds, transcript.original);
 }
 
 function wordIdEncoding(bytes: Buffer, source: string) {
@@ -248,32 +261,54 @@ function wordIdEncoding(bytes: Buffer, source: string) {
   return { encoding, bom } as const;
 }
 
-function saveWordIds(input: string, path: string, missing: MissingWordIds): void {
-  const file = lstatSync(path, { bigint: true });
-  if (input !== path || !file.isFile() || file.nlink !== 1n) {
+type WordFile = { file: BigIntStats; bytes: Buffer; linked: boolean };
+
+function checkWordFile(file: BigIntStats, now: BigIntStats) {
+  if (
+    !unchangedFile(file, now) ||
+    now.nlink !== 1n ||
+    now.mode !== file.mode ||
+    now.ctimeNs !== file.ctimeNs
+  ) {
+    throw new Error("The transcript changed.");
+  }
+}
+
+function readWordFile(path: string, original?: WordFile): WordFile {
+  const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(path, original ? flags | (constants.O_NOFOLLOW ?? 0) : flags);
+  try {
+    const file = fstatSync(fd, { bigint: true });
+    if (!file.isFile())
+      throw new TranscribeError("invalid_transcript", "Expected a transcript file.");
+    if (original) checkWordFile(original.file, file);
+    const bytes = readFileSync(fd);
+    if (original && !original.bytes.equals(bytes)) throw new Error("The transcript changed.");
+    const named = lstatSync(path, { bigint: true });
+    if (original) checkWordFile(original.file, named);
+    return { file, bytes, linked: !named.isFile() };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function saveWordIds(path: string, missing: MissingWordIds, original: WordFile | undefined): void {
+  if (!original || original.file.nlink !== 1n || original.linked) {
     throw new TranscribeError(
       "invalid_option",
       "Cannot save word IDs through a link. Choose another folder with --dir.",
     );
   }
+  const { file, bytes } = original;
   if ((file.mode & 0o222n) === 0n) {
     throw new TranscribeError("failed", "Cannot save word IDs. The transcript is read-only.");
   }
-  const bytes = readFileSync(path);
   const { encoding, bom } = wordIdEncoding(bytes, missing.source);
   try {
     const updated = Buffer.from(bom + fillWordIds(missing), encoding);
-    const verifyName = () => {
-      const now = lstatSync(path, { bigint: true });
-      if (!unchangedFile(file, now) || now.nlink !== 1n || now.mode !== file.mode) {
-        throw new Error("The transcript changed.");
-      }
-    };
     replaceFileAtomically(path, updated, Number(file.mode & 0o777n), undefined, {
       beforeRename() {
-        verifyName();
-        if (!readFileSync(path).equals(bytes)) throw new Error("The transcript changed.");
-        verifyName();
+        readWordFile(path, original);
       },
     });
   } catch (cause) {
@@ -334,17 +369,19 @@ function overwriteProblem(outPath: string, keep: string[]): string | undefined {
 // Import and export existing transcripts
 // ---------------------------------------------------------------------------
 
-function readTranscript(inputPath: string): ReturnType<typeof loadTranscript> {
+function readTranscript(inputPath: string, destination?: string) {
+  let original: WordFile | undefined;
   let transcript: ReturnType<typeof loadTranscript>;
   try {
-    transcript = loadTranscript(inputPath);
+    if (inputPath === destination) original = readWordFile(inputPath);
+    transcript = loadTranscript(inputPath, original && decodeJsonText(original.bytes));
   } catch (err) {
     throw new TranscribeError("invalid_transcript", normalizeErrorMessage(err), { cause: err });
   }
   if (transcript.words.length === 0) {
     throw new TranscribeError("no_words", "No words found in transcript.");
   }
-  return transcript;
+  return { ...transcript, original };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {

@@ -629,7 +629,10 @@ function readSubtitleText(filePath: string): string {
  * - VTT subtitle files (phrase-level, not word-level)
  * - Pre-normalized JSON array ([{text, start, end}])
  */
-export function loadTranscript(filePath: string): {
+export function loadTranscript(
+  filePath: string,
+  json?: string,
+): {
   words: Word[];
   format: TranscriptFormat;
   missingIds?: MissingWordIds;
@@ -650,7 +653,7 @@ export function loadTranscript(filePath: string): {
     }));
     return { words, format: "vtt" };
   }
-  const content = readJsonFileText(filePath);
+  const content = json ?? readJsonFileText(filePath);
 
   // JSON formats — parse once, detect, then extract words
   const parsed = parseWhisperJson(content);

@@ -978,15 +978,21 @@ Render video. Built for agents.
     },
   );
 
-  it("keeps an editor save made during the last read before publishing word IDs", async () => {
+  it.each(["first", "linked", "last"])("keeps an editor save during the %s read", async (when) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
     dirs.push(dir);
-    const input = join(dir, "transcript.json");
+    const target = join(dir, "transcript.json");
+    const input = when === "linked" ? join(dir, "source.json") : target;
     const page = join(dir, "index.html");
     const html = "<script>const TRANSCRIPT = [];</script>";
     const newer = join(dir, "editor.json");
-    const saved = '{"words":[{"word":"new","start":0,"end":1,"speaker":"A"}]}';
-    writeFileSync(input, '[{"id":"","text":"old","start":0,"end":1}]');
+    const original = '[{"id":"","text":"old","start":0,"end":1}]';
+    const saved =
+      when === "first"
+        ? "\uFEFF" + original
+        : '{"words":[{"word":"new","start":0,"end":1,"speaker":"A"}]}';
+    writeFileSync(input, original);
+    if (when === "linked") fs.linkSync(input, target);
     writeFileSync(newer, saved);
     writeFileSync(page, html);
     const read = fs.readFileSync;
@@ -995,11 +1001,12 @@ Render video. Built for agents.
     ) => {
       const bytes = read(...args);
       if (
-        args[0] === input &&
+        Buffer.isBuffer(bytes) &&
+        bytes.equals(Buffer.from(original)) &&
         existsSync(newer) &&
-        fs.readdirSync(dir).some((file) => file.endsWith(".tmp"))
+        fs.readdirSync(dir).some((file) => file.endsWith(".tmp")) === (when === "last")
       ) {
-        fs.renameSync(newer, input);
+        fs.renameSync(newer, target);
       }
       return bytes;
     }) as typeof read);
@@ -1013,7 +1020,8 @@ Render video. Built for agents.
       syncBuiltinESMExports();
     }
     expect(existsSync(newer)).toBe(false);
-    expect(readFileSync(input, "utf8")).toBe(saved);
+    expect(readFileSync(target, "utf8")).toBe(saved);
+    if (when === "linked") expect(readFileSync(input, "utf8")).toBe(original);
     expect(readFileSync(page, "utf8")).toBe(html);
   });
 
