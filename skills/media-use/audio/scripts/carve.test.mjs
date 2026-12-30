@@ -822,7 +822,6 @@ test(
         () => saveComposition(comp, "carved", () => chmodSync(comp, 0o400), "old"),
         /changed/,
       );
-      assert.equal(lstatSync(comp).mode & 0o777, 0o400);
-      assert.equal(readFileSync(comp, "utf8"), "old");
+      assert.deepEqual(modeAndText(comp), [0o400, "old"]);
     }),
 );
