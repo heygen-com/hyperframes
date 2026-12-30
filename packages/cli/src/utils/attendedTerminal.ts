@@ -25,8 +25,7 @@ export function isUnattended(): boolean {
   return agentDetected;
 }
 
-/** Also true where `ps` is missing or refuses these options (BusyBox): nothing shows the terminal can be read. */
-export function isBackgroundJob(): boolean {
+export function mayBeBackgroundJob(): boolean {
   if (process.platform === "win32") return false;
   try {
     const state = execFileSync("ps", ["-o", "stat=", "-p", String(process.pid)], {

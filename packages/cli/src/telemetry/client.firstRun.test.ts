@@ -27,7 +27,7 @@ async function loadClient(stored: {
   };
   vi.doMock("../utils/attendedTerminal.js", async (original) => ({
     ...(await original<object>()),
-    isBackgroundJob: () => backgroundJob,
+    mayBeBackgroundJob: () => backgroundJob,
   }));
   vi.doMock("../ui/prompts.js", () => ({ askTypedYesOrNo }));
   vi.doMock("../utils/env.js", () => ({ isDevMode: () => false }));

@@ -84,8 +84,8 @@ function dropEarlierInput(): Promise<TypedAnswer | undefined> {
     };
     stdin.setRawMode(true);
     stdin.on("data", onData).on("end", onEnd);
-    // When other work holds the timer up, the immediate still lets waiting input be read first.
-    setTimeout(() => setImmediate(finish), DROP_EARLIER_INPUT_MS);
+    const onceWaitingInputIsRead = setImmediate;
+    setTimeout(() => onceWaitingInputIsRead(finish), DROP_EARLIER_INPUT_MS);
   });
 }
 

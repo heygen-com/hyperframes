@@ -17,7 +17,7 @@ import { signedInHeygenUsername } from "./signedInUser.js";
 import { heygenUserId } from "../auth/telemetryIdentity.js";
 import { enqueue, type EventProperties } from "./transport.js";
 import { configuredTelemetryStatus, telemetryRuntimeOverride } from "./policy.js";
-import { isBackgroundJob } from "../utils/attendedTerminal.js";
+import { mayBeBackgroundJob } from "../utils/attendedTerminal.js";
 
 // ---------------------------------------------------------------------------
 // CLI-facing telemetry policy: opt-out checks, system-metadata enrichment, and
@@ -189,7 +189,7 @@ export async function askUsageData(): Promise<"not_asked" | "asked" | "interrupt
   if (config.telemetryConsentAsked) return "not_asked";
   if (configuredTelemetryStatus(config).source !== "consent_required") return "not_asked";
   // The shell stops a job started with `&` when it reads the terminal, so the time limit could not end the wait.
-  if (isBackgroundJob()) return "not_asked";
+  if (mayBeBackgroundJob()) return "not_asked";
   config.telemetryConsentAsked = true;
   config.telemetryConsentNoticeShown = true;
   // A question that cannot be remembered would come back on every run.
