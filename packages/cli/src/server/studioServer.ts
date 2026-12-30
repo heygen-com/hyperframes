@@ -22,11 +22,9 @@ import {
   existsSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
   unlinkSync,
 } from "node:fs";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve, join, basename, relative, sep } from "node:path";
@@ -481,12 +479,7 @@ export async function loadPreviewServerBuildSignature(): Promise<string> {
   ]);
 }
 
-// Rewrite the viewport meta + inline width/height in every written .html to the
-// host composition's dimensions, so an installed fragment matches the host
-// canvas. Applies to ALL written files — including any .html a dependency ships,
-// not just the requested block's — which is intentional. No-op when the host
-// index.html is absent or carries no dimensions.
-function rewriteWrittenToHostViewport(projectDir: string, written: string[]): void {
+function hostViewportTransform(projectDir: string): ((html: string) => string) | undefined {
   const indexPath = join(projectDir, "index.html");
   if (!existsSync(indexPath)) return;
   const indexHtml = readFileSync(indexPath, "utf-8");
@@ -494,9 +487,7 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
   const hostH = indexHtml.match(/data-height="(\d+)"/)?.[1];
   if (!hostW || !hostH) return;
 
-  for (const absPath of written) {
-    if (!absPath.endsWith(".html")) continue;
-    let content = readFileSync(absPath, "utf-8");
+  return (content) => {
     content = content.replace(
       /(<meta\s+name="viewport"\s+content="width=)\d+(,\s*height=)\d+/i,
       `$1${hostW}$2${hostH}`,
@@ -510,8 +501,8 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
         return match;
       },
     );
-    replaceFileAtomically(absPath, content, statSync(absPath).mode);
-  }
+    return content;
+  };
 }
 
 function previewDocumentStore(projectDir: string): PreviewApiAdapter["previewDocuments"] {
@@ -971,21 +962,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
     async installRegistryBlock(opts) {
       const { addToProject, primaryInstalledTarget } = await import("../commands/add.js");
-      const { recordRewrittenInstall } = await import("../registry/installer.js");
       const { registryTargetPath } = await import("../registry/publication.js");
       const { result, item } = await addToProject({
         name: opts.blockName,
         projectDir: opts.project.dir,
         skipClipboard: true,
         source: "studio",
+        transformHtml: hostViewportTransform(opts.project.dir),
       });
       for (const warning of result.warnings) {
         process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);
       }
       const written = result.written;
-
-      rewriteWrittenToHostViewport(opts.project.dir, written);
-      recordRewrittenInstall(opts.project.dir, written);
 
       // The item's own file first, as add recorded it, since Studio mounts the first .html it gets.
       const root = realpath(opts.project.dir);
