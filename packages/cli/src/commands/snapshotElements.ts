@@ -4,13 +4,15 @@ import {
   RENDER_FRAME_ID_SUFFIX,
 } from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { accessSync, constants, mkdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Page } from "puppeteer-core";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parseGeometryCandidate } from "../utils/checkGeometryParse.js";
 import type { CheckGeometryCandidate, GeometryCandidateRequest } from "../utils/checkTypes.js";
 import type { LayoutRect } from "../utils/layoutAudit.js";
+import { projectCompositionFiles } from "../utils/mountedCompositions.js";
+import { projectRootForFile } from "../utils/project.js";
 import { sameFile } from "../utils/sameFile.js";
 import { loadBrowserScript } from "./browserScript.js";
 
@@ -116,9 +118,28 @@ export function writeElementsFile(
   replaceFileAtomically(file, `${JSON.stringify({ version: 1, frames: listed }, null, 2)}\n`);
 }
 
+function isSourcePage(file: string, input: string): boolean {
+  if (sameFile(file, input, false)) return true;
+  if (!existsSync(file) || !existsSync(input)) return false;
+  const containsPage = (root: string, entry?: string) =>
+    projectCompositionFiles(root, entry).some((page) => sameFile(file, join(root, page), false));
+  if (!statSync(input).isFile()) return containsPage(input);
+  if (!/\.html?$/i.test(input)) return false;
+  const root = projectRootForFile(input);
+  return (
+    containsPage(root) ||
+    (input !== join(root, "index.html") && containsPage(dirname(input), basename(input)))
+  );
+}
+
 export function prepareElementsFile(file: string, input: string): void {
-  if (sameFile(file, input, false) || sameFile(file, join(input, "index.html"), false)) {
-    throw new CliUsageError("Choose a different --elements file to keep the input page.");
+  if (/\.html?[. ]*$/i.test(file)) {
+    throw new CliUsageError(
+      "--elements writes JSON. Choose a file without an .html or .htm extension.",
+    );
+  }
+  if (isSourcePage(file, input)) {
+    throw new CliUsageError("Choose a different --elements file to keep the source page.");
   }
   try {
     mkdirSync(dirname(file), { recursive: true });

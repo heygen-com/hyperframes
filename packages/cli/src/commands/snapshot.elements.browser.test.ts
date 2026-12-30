@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -181,6 +182,49 @@ it.each(["file", "relative path", "folder", "hard link", "single page"])(
     expect(readFileSync(elements)).toEqual(html);
   },
 );
+
+it.each([
+  ["boards/board.html", "index.html", "index.html"],
+  [".", "compositions/scene.html", "compositions/scene.html"],
+  [".", "compositions/scene.HTM", "compositions/scene.HTM"],
+  ...(process.platform === "win32"
+    ? []
+    : [
+        ["boards/board.html", "index.html", "source.inc"],
+        ["boards/board.html", "boards/scene.html", "boards/source.inc"],
+        [".", "compositions/scene.html", "source.inc"],
+      ]),
+])("snapshot %s protects %s from --elements %s", async (input, page, output) => {
+  const project = mkdtempSync(join(dir, "other-page-"));
+  const scene = input === "." ? page : "compositions/scene.html";
+  mkdirSync(join(project, "boards"));
+  mkdirSync(join(project, "compositions"));
+  writeFileSync(
+    join(project, "boards/board.html"),
+    '<div data-composition-src="scene.html"></div>',
+  );
+  writeFileSync(join(project, "boards/scene.html"), "<div>Board scene</div>");
+  writeFileSync(join(project, scene), '<div data-composition-id="scene">Scene</div>');
+  writeFileSync(
+    join(project, "index.html"),
+    `<div data-composition-id="main" data-width="400" data-height="200" data-duration="4">
+      <div data-composition-id="scene" data-composition-src="${scene}" data-start="0" data-duration="4"></div>
+    </div>`,
+  );
+  const elements = join(project, output);
+  const source = join(project, page);
+  const original = readFileSync(source);
+  if (source !== elements) {
+    renameSync(source, elements);
+    symlinkSync(elements, source);
+  }
+  await expect(run({ dir: join(project, input), elements })).rejects.toMatchObject({
+    message: expect.stringContaining("--elements"),
+    result: { kind: "usage_error", exitCode: 2 },
+  });
+  expect(readFileSync(elements)).toEqual(original);
+  expect(readFileSync(source)).toEqual(original);
+});
 
 it.skipIf(process.platform === "win32")(
   "clears a separate stale list when the input link loops",
