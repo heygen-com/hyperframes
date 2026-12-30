@@ -352,6 +352,13 @@ describe("withMountedCompositions", () => {
     );
   });
 
+  it("stops when a file holds several templates and none names the composition", () => {
+    const dir = project({
+      "card.html": `<template id="a"><p data-composition-id="a">A</p></template><template id="b"><p data-composition-id="b">B</p></template>`,
+    });
+    assert.throws(() => withMountedCompositions(host, dir), /Cannot carry composition "card"/);
+  });
+
   it("leaves a page alone when its source is missing or already addressable", () => {
     const outside = host.replace("./card.html", "https://cdn.example.com/card.html");
     assert.equal(withMountedCompositions(host, project({})), host);

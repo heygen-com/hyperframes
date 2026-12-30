@@ -653,7 +653,11 @@ export function withBaseHref(html: string, href: string): string {
 /** The sub-composition as the template the runtime mounts for `id` in place of fetching its file. */
 function mountTemplate(source: string, id: string): string {
   const doc = parseHTMLContent(source);
-  const { template: authored } = selectMountedTemplate([...doc.querySelectorAll("template")], id);
+  const { template: authored, ambiguity } = selectMountedTemplate(
+    [...doc.querySelectorAll("template")],
+    id,
+  );
+  if (ambiguity) throw new Error(`Cannot carry composition "${id}": ${ambiguity}`);
   const template = authored ?? doc.createElement("template");
   if (!authored) {
     const head = [...doc.head.querySelectorAll("style, script, link")].map((el) => el.outerHTML);
