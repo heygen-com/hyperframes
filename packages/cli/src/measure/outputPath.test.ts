@@ -1,9 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  closeSync,
   copyFileSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -125,8 +128,14 @@ describe.skipIf(!ffmpeg || !ffprobe)("keeping the original recording", () => {
       writeFileSync(staged, "new frame");
 
       expect(() => output[method](staged)).toThrow(/same file/);
-      expect(lstatSync(output.path).nlink).toBe(2);
-      expect(readFileSync(output.path)).toEqual(readFileSync(original));
+      const fd = openSync(input, "r");
+      try {
+        const { dev, ino } = fstatSync(fd, { bigint: true });
+        expect(lstatSync(output.path, { bigint: true })).toMatchObject({ dev, ino, nlink: 2n });
+        expect(readFileSync(fd)).toEqual(readFileSync(original));
+      } finally {
+        closeSync(fd);
+      }
     },
   );
 
