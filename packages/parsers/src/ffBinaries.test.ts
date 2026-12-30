@@ -23,6 +23,9 @@ async function importFresh(): Promise<FfBinariesModule> {
   return import("./ffBinaries.js");
 }
 
+// Windows refuses to create a file whose name holds one of these, so a case built on one cannot be written there.
+const windowsCanName = (name: string) => process.platform !== "win32" || !/[<>:"|?*]/.test(name);
+
 describe("findFfBinary", () => {
   const originalFfmpegPath = process.env.HYPERFRAMES_FFMPEG_PATH;
   const originalPath = process.env.PATH;
@@ -61,9 +64,10 @@ describe("findFfBinary", () => {
     delete process.env.HYPERFRAMES_FFMPEG_PATH;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     process.env.PATH = "/tools";
+    const ffmpegPath = join("/tools", "ffmpeg.exe");
     vi.resetModules();
     vi.doMock("node:fs", () => {
-      const existsSync = (candidate: unknown) => candidate === "/tools/ffmpeg.exe";
+      const existsSync = (candidate: unknown) => candidate === ffmpegPath;
       const mocked = {
         existsSync,
         statSync: (candidate: unknown) => {
@@ -77,7 +81,7 @@ describe("findFfBinary", () => {
     });
     const { findFfBinary } = await importFresh();
 
-    expect(findFfBinary("ffmpeg")).toBe("/tools/ffmpeg.exe");
+    expect(findFfBinary("ffmpeg")).toBe(resolve(ffmpegPath));
   });
 
   it("discovers a Windows binary in a Unicode PATH directory without decoding console output", async () => {
@@ -107,7 +111,7 @@ describe("findFfBinary", () => {
     });
     const { findFfBinary } = await importFresh();
 
-    expect(findFfBinary("ffmpeg")).toBe(ffmpegPath);
+    expect(findFfBinary("ffmpeg")).toBe(resolve(ffmpegPath));
     expect(execFileSync).not.toHaveBeenCalled();
   });
 
@@ -1030,9 +1034,9 @@ describe("assertLiteralMediaInput against the installed ffprobe", () => {
         { encoding: "utf8" },
       ).stdout.trim();
     const tails = "!#$&'()*+,-.:;<=>?@[]^_`{|}~ adisx%";
-    const forms = ["", "1", "03"].flatMap((digits) =>
-      [...tails].map((tail) => `%${digits}${tail}`),
-    );
+    const forms = ["", "1", "03"]
+      .flatMap((digits) => [...tails].map((tail) => `%${digits}${tail}`))
+      .filter(windowsCanName);
     const misread: string[] = [];
     forms.forEach((form, index) => {
       const at = join(dir, `case${index}`);
@@ -1096,7 +1100,8 @@ describe("assertLiteralMediaInput against the installed ffprobe", () => {
     }
     cases.push(["x%ay.png", "x"], ["clip 100% done.png", "clip 100"], ["x{y}.png", "x{y}"]);
     const misread: string[] = [];
-    cases.forEach(([name, prefix], index) => {
+    const writable = cases.filter(([name]) => windowsCanName(name));
+    writable.forEach(([name, prefix], index) => {
       const at = join(dir, `case${index}`);
       const literal = join(at, name);
       const decoy = join(at, prefix);

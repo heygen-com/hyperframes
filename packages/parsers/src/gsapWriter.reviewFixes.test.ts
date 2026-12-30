@@ -17,7 +17,7 @@ import {
   updateAnimationInScript,
   convertToKeyframesFromScript,
 } from "./gsapWriterAcorn.js";
-import { parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
+import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
 
 // ── #2 — findKfPropByPct must hit the CLOSEST keyframe, not first-within-2% ──
 
@@ -156,6 +156,81 @@ function parses(src: string): boolean {
     return false;
   }
 }
+
+describe("unrollDynamicAnimations leaves a call chained to other code as written", () => {
+  const ELEMENTS = [
+    {
+      selector: "#a",
+      keyframes: [
+        { percentage: 0, properties: { opacity: 0 } },
+        { percentage: 100, properties: { opacity: 1 } },
+      ],
+    },
+    {
+      selector: "#b",
+      keyframes: [
+        { percentage: 0, properties: { opacity: 0 } },
+        { percentage: 100, properties: { opacity: 1 } },
+      ],
+    },
+  ];
+  const targetOf = (script: string) =>
+    parseGsapScriptAcorn(script).animations.find((a) => a.targetSelector !== "#sib")!.id;
+
+  it.each([
+    [
+      "a loop tween with a sibling chained after it",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+for (let i = 0; i < items.length; i++) {
+  tl.to(items[i], { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100, ["onComplete"]: () => {} }, ">");
+}`,
+    ],
+    [
+      "a loop tween chained after a sibling",
+      `const tl = gsap.timeline({ paused: true });
+["#a", "#b"].forEach((sel) => tl.to("#sib", { x: 100 }, 0).to(sel, { opacity: 1, duration: 1 }, ">"));`,
+    ],
+    [
+      "a class-selector tween with a sibling chained after it",
+      `const tl = gsap.timeline({ paused: true });
+tl.to(".dot", { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100 }, ">");`,
+    ],
+    [
+      "a concise-arrow tween inside a promise chain",
+      `const tl = gsap.timeline({ paused: true });
+Promise.resolve().then(() => tl.to(".dot", { opacity: 1, duration: 1 }, 0)).then(() => tl.to("#sib", { x: 1 }, 2));`,
+    ],
+    [
+      "a forEach arrow tween in a comma sequence with a sibling",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+items.forEach((s) => tl.to(s, { opacity: 1, duration: 1 }, 0)), tl.set("#sib", { x: 1 }, 2);`,
+    ],
+    [
+      "a map arrow tween with a sibling concatenated",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+items.map((s) => tl.to(s, { opacity: 1, duration: 1 }, 0)).concat(tl.set("#sib", { x: 1 }, 2));`,
+    ],
+    [
+      "a tween whose result is kept",
+      `const tl = gsap.timeline({ paused: true });
+const fade = tl.to(".dot", { opacity: 1, duration: 1 }, 0);`,
+    ],
+  ])("%s", (_label, script) => {
+    expect(unrollDynamicAnimations(script, targetOf(script), ELEMENTS)).toBe(script);
+  });
+
+  it("still unrolls a forEach arrow whose whole body is the tween", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+["#a", "#b"].forEach((sel) => tl.to(sel, { opacity: 1, duration: 1 }, 0));`;
+    const out = unrollDynamicAnimations(script, targetOf(script), ELEMENTS);
+    expect(out).not.toContain("forEach");
+    expect(out).toContain('tl.to("#a"');
+    expect(out).toContain('tl.to("#b"');
+  });
+});
 
 describe("R3 — unroll refuses (no-ops) when siblings can't be safely reproduced", () => {
   // R2 carried a forEach WITH a sibling tl.set to the blanket overwrite, which
@@ -320,5 +395,50 @@ tl.to(".a", { x: 100, duration: 1, delay: 0.3 }, 0);`;
     expect(out).toContain("keyframes:");
     expect(out).toContain("delay: 0.3"); // was lost → tween started 0.3s early
     expect(out).toContain("duration: 1");
+  });
+});
+
+// ── rebuilds keep methods and spreads as written ──
+
+describe("vars rebuilds preserve methods and spreads", () => {
+  const METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, onComplete() { return 1; } }, 0);`;
+
+  it("keeps a method in method form when another property changes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(METHOD, id, { properties: { x: 200 } });
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a method in method form when converting to keyframes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = convertToKeyframesFromScript(METHOD, id);
+    expect(out).toContain("keyframes:");
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a spread on a replace-properties edit", () => {
+    const SPREAD = `var tl = gsap.timeline({ paused: true });
+const more = { opacity: 0.5 };
+tl.to(".a", { ...more, x: 100, duration: 1 }, 0);`;
+    const id = parseGsapScriptAcornForWrite(SPREAD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(SPREAD, id, { properties: { x: 200 } });
+    expect(out).toContain("...more");
+    expect(out).toContain("x: 200");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a method-form ease valid on an ease-only edit", () => {
+    const EASE_METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, ease(t) { return t; } }, 0);`;
+    const id = parseGsapScriptAcornForWrite(EASE_METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(EASE_METHOD, id, { ease: "power2.out" });
+    expect(out).toContain('ease: "power2.out"');
+    expect(out).not.toContain('ease"power2.out"');
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
   });
 });

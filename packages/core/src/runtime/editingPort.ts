@@ -26,6 +26,7 @@ import {
   EDITING_ELEMENT_HANDLE,
   MAX_DESCRIBE_HANDLES,
   MAX_DRAFT_PX,
+  MAX_SELECTOR_LENGTH,
   type EditingElementDescription,
   type EditingElementHandle,
   type EditingElementHit,
@@ -250,6 +251,8 @@ export {
 
 export const EDITING_PROTOCOL_VERSION = 1 as const;
 export const DRAFT_CHROME = "draft-chrome";
+export const OFF_SCREEN_COPIES = "off-screen-copies";
+export const DUE_COPIES = "due-copies";
 /** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
@@ -390,7 +393,7 @@ export interface EditingRequests {
   };
   "runtime-snapshot": { params: NoParams; result: EditingRuntimeSnapshot };
   /** `waited` is false when the runtime has no seek-completion hook. */
-  "wait-for-seek": { params: NoParams; result: { waited: boolean } };
+  "wait-for-seek": { params: { offScreenCopies?: false | "due" }; result: { waited: boolean } };
   /** Where a looping playback wraps to; null stops looping from a custom start. */
   "set-loop-start": { params: { seconds: number | null }; result: { applied: boolean } };
   /** The element `selector` first matches, or `handle` names. `styles` is null for none; empty values are left out. */
@@ -557,7 +560,6 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_STYLE_PROPERTIES = 64;
 const MAX_STYLE_PROPERTY_LENGTH = 256;
 const STYLE_PROPERTY = /^(?:[a-z][a-z0-9-]*|--[\w\u0080-\uffff-]+)$/;
@@ -782,7 +784,12 @@ const PARAM_PARSERS: {
 } = {
   hello: noParams,
   "runtime-snapshot": noParams,
-  "wait-for-seek": noParams,
+  "wait-for-seek": (params) =>
+    isPlainRecord(params) &&
+    (params.offScreenCopies === false || params.offScreenCopies === "due") &&
+    Object.keys(params).length === 1
+      ? { offScreenCopies: params.offScreenCopies }
+      : noParams(params),
   "set-loop-start": (params) => {
     if (!isPlainRecord(params) || Object.keys(params).join() !== "seconds") return null;
     const { seconds } = params;

@@ -16,10 +16,11 @@ import { probeAudioTrack } from "./mediaMetadata.js";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { isProjectCacheFileAsync, readProjectCacheFileAsync } from "./safePath.js";
 import { mediaInputArgs } from "./mediaExtensions.js";
+import { endOnAbort, readWhileOpen } from "./servedFiles.js";
 
 const SAMPLE_RATE = 4000;
 const PEAK_COUNT = 4000;
-const WAVEFORM_CACHE_VERSION = "v2";
+const WAVEFORM_CACHE_VERSION = "v3";
 export const WAVEFORM_CACHE_LIMITS = { entries: 500, bytes: 256 * 1024 * 1024 };
 const WAVEFORM_CACHE_WRITE_TIMEOUT_MS = 3_000;
 const MAX_CONCURRENT_CACHE_WRITES = 2;
@@ -156,9 +157,8 @@ export function addSamples(bins: SampleBins, chunk: Buffer): void {
 }
 
 export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal): Promise<number[]> {
-  const track = await probeAudioTrack(audioPath);
+  const track = await probeAudioTrack(audioPath, undefined, signal);
   if (!track) throw new Error("no audio stream");
-  signal?.throwIfAborted();
   const ffmpeg = requireFfBinary("ffmpeg");
   return new Promise((resolvePromise, reject) => {
     const proc = spawn(
@@ -169,8 +169,6 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
         audioPath,
         "-map",
         `0:a:${track.stream}`,
-        "-af",
-        "atrim=start_sample=1152",
         "-f",
         "f32le",
         "-ac",
@@ -180,12 +178,14 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
         "-vn",
         "pipe:1",
       ],
-      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, signal },
+      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
     );
+    endOnAbort(proc, signal);
 
     const bins = createSampleBins();
     proc.stdout?.on("data", (chunk: Buffer) => addSamples(bins, chunk));
     proc.on("close", (code) => {
+      if (signal?.aborted) return reject(signal.reason);
       if (code !== 0 && bins.length === 0) {
         reject(new Error(`ffmpeg exited with code ${code}`));
         return;
@@ -200,17 +200,18 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
   });
 }
 
-export async function generateWaveformCache(projectDir: string, assetPath: string): Promise<void> {
+export function generateWaveformCache(projectDir: string, assetPath: string): Promise<void> {
   const audioPath = join(projectDir, assetPath);
-  const stats = await stat(audioPath).catch(() => null);
-  if (!stats) return;
+  return readWhileOpen(audioPath, async (signal) => {
+    const stats = await stat(audioPath).catch(() => null);
+    if (!stats) return;
 
-  const cacheDir = join(projectDir, ".waveform-cache");
-  const cachePath = join(cacheDir, buildWaveformCacheKey(assetPath, stats));
-  if (await isProjectCacheFileAsync(projectDir, cachePath)) return;
+    const cacheDir = join(projectDir, ".waveform-cache");
+    const cachePath = join(cacheDir, buildWaveformCacheKey(assetPath, stats));
+    if (await isProjectCacheFileAsync(projectDir, cachePath)) return;
 
-  const peaks = await decodeAudioPeaks(audioPath);
-  await writeWaveformCache(cachePath, peaks);
+    await writeWaveformCache(cachePath, await decodeAudioPeaks(audioPath, signal));
+  });
 }
 
 async function sameCacheDirectory(

@@ -65,6 +65,7 @@ describe("captureFrame in-place screenshot refusal recovery", () => {
         height: 1080,
         fps: { num: 30, den: 1 },
         format: "jpeg",
+        requiresWebGpu: false,
         onScreenshotRetry: () => {
           retries += 1;
         },

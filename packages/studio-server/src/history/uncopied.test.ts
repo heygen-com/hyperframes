@@ -116,6 +116,7 @@ describe("project history and media files", () => {
     await expect(history.undo(entry.id, { who: you })).rejects.toMatchObject(
       notKept("An earlier version of clip.mp4 is not kept"),
     );
+    expect(await history.undoNamed(entry.id, you)).toEqual({ ok: false, reason: "not_kept" });
     await expect(
       history.checkout(entry.id, "before", tempDir("hf-uncopied-out-")),
     ).rejects.toMatchObject(notKept("The version of clip.mp4 from then is not kept"));

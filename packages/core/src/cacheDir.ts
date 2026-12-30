@@ -7,7 +7,7 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
@@ -86,6 +86,32 @@ export function hyperframesCacheDir(...parts: string[]): string {
 
 export function namedCacheDir(...parts: string[]): string | undefined {
   return process.env["HYPERFRAMES_CACHE_DIR"] ? hyperframesCacheDir(...parts) : undefined;
+}
+
+export function renderWorkRoot(
+  _platform?: NodeJS.Platform,
+  temp: string = tmpdir(),
+  _localAppData?: string,
+): string {
+  return temp;
+}
+
+function legacyWindowsRenderRoot(): string | undefined {
+  const local = process.env["LOCALAPPDATA"];
+  if (process.platform !== "win32" || !local || !isAbsolute(local)) return undefined;
+  const parent = join(local, "hyperframes");
+  const work = join(parent, "work");
+  try {
+    if (lstatIfPresent(parent)?.isDirectory() && lstatIfPresent(work)?.isDirectory()) return work;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function renderCleanupRoots(root: string): string[] {
+  const legacy = legacyWindowsRenderRoot();
+  return legacy && legacy !== root ? [root, legacy] : [root];
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

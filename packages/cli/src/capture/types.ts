@@ -37,6 +37,7 @@ export interface CapturePhaseProgress {
     | "provider-error"
     | "internal-error"
     | "blocked"
+    | "non-html"
     | "webgl-disabled-retry"
     | "deadline";
 }

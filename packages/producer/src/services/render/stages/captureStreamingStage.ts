@@ -76,14 +76,17 @@ import {
   initializeSession,
   prepareCaptureSessionForReuse,
   PageScriptBusyError,
-  sessionFailure,
   createStallClock,
-  isPageScriptBusyError,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
+import {
+  CaptureStageError,
+  captureFailureBeforeClose,
+  wrapCaptureStageError,
+} from "../captureStageError.js";
 import {
   type ObservedCaptureModes,
   pushWorkerDedupPerfs,
@@ -215,6 +218,7 @@ export type StalledSession = {
   captureMode: CaptureSession["captureMode"];
   captureStep?: string;
   page?: Pick<CaptureSession["page"], "evaluate">;
+  pageCrashed?: Error;
 };
 
 /** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
@@ -305,14 +309,16 @@ export function raceAgainstStall<T>(
       reject(
         signal?.aborted
           ? abortError()
-          : answered
-            ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
-            : new PageScriptBusyError(stallTimeoutMs, {
-                frameIndex,
-                totalFrames,
-                step: session.captureStep,
-                setting: "HF_DE_STALL_MS",
-              }),
+          : session.pageCrashed
+            ? session.pageCrashed
+            : answered
+              ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
+              : new PageScriptBusyError(stallTimeoutMs, {
+                  frameIndex,
+                  totalFrames,
+                  step: session.captureStep,
+                  setting: "HF_DE_STALL_MS",
+                }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -1108,6 +1114,21 @@ export async function runCaptureStreamingStage(
         const stallTimer = setInterval(() => {
           if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
+        const resumeWithWorkers = async (nextWorkers: number, why: string) => {
+          if (segmentPool) await segmentPool.abortAll();
+          else await parallelQueue.waitForInFlightWrite();
+          const from = segmentPool
+            ? "restarting from frame 0"
+            : "resuming from the first unwritten frame";
+          log.warn(`[Render] ${why}; ${from} with fewer workers.`, {
+            fromWorkers: tasks.length,
+            toWorkers: nextWorkers,
+            resumeFrom: writtenFrames,
+          });
+          workerCount = nextWorkers;
+          resumeFrom = writtenFrames;
+          if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
+        };
         const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
         const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
         if (attemptSignal?.aborted) cancelOrStall();
@@ -1138,7 +1159,7 @@ export async function runCaptureStreamingStage(
                   canvasDrawElement: phase.canvasDrawElement,
                   gpuBackend: phase.gpuBackend,
                 });
-                if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
+                reportWorkerStartup(job, progress, onProgress);
                 return;
               }
               if (progress.capturedFrames > lastCapturedFrames) {
@@ -1185,8 +1206,30 @@ export async function runCaptureStreamingStage(
           const poolChoseDrainError =
             parallelDrainError === null ||
             (err instanceof Error && err.cause === parallelDrainError);
-          if (abortSignal?.aborted !== true && poolChoseDrainError && isPageScriptBusyError(err))
-            throw poolFailure(err, lastBrowserConsole);
+          if (
+            !stageOwnError &&
+            abortSignal?.aborted !== true &&
+            poolChoseDrainError &&
+            isPageBusyOnly(err)
+          ) {
+            if (!segmentPool && parallelQueue.isWriting())
+              await parallelQueue.waitForInFlightWrite();
+            const verdict = captureFailureBeforeClose(
+              stageOwnError ?? err,
+              segmentPool?.failedEncoder() ?? streamingEncoder,
+            );
+            // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
+            if (tasks.length > 1 && verdict === err) {
+              await resumeWithWorkers(
+                1,
+                "The composition's script kept the page busy beside other browsers",
+              );
+              continue;
+            }
+            throw poolFailure(verdict, lastBrowserConsole);
+          }
+          const drainFailure =
+            poolChoseDrainError && isPageBusyOnly(parallelDrainError) ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
           // writing falls through.
@@ -1219,22 +1262,11 @@ export async function runCaptureStreamingStage(
           const fitWorkers =
             memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
           if (workerCount > 1 && fitWorkers !== undefined) {
-            if (segmentPool) {
-              await segmentPool.abortAll();
-            } else {
-              await parallelQueue.waitForInFlightWrite();
-            }
             memoryRetryUsed = true;
-            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
-            log.warn(
-              segmentPool
-                ? "[Render] Capture stopped before memory ran out; restarting from frame 0 with fewer workers."
-                : "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
-              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            await resumeWithWorkers(
+              Math.min(fitWorkers, workerCount - 1),
+              "Capture stopped before memory ran out",
             );
-            workerCount = nextWorkers;
-            resumeFrom = writtenFrames;
-            if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
             continue;
           }
           if (memoryStop && memoryRetryUsed) {
@@ -1246,8 +1278,8 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (stageOwnError) throw poolFailure(stageOwnError, lastBrowserConsole);
-          if (parallelDrainError && !poolFailureAfterStall)
-            throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure && !poolFailureAfterStall)
+            throw poolFailure(drainFailure, lastBrowserConsole);
           // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
@@ -1259,7 +1291,7 @@ export async function runCaptureStreamingStage(
               phaseSummary: phaseSummary(),
             });
           }
-          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure) throw poolFailure(drainFailure, lastBrowserConsole);
           throw poolFailure(err, lastBrowserConsole);
         } finally {
           clearInterval(stallTimer);
@@ -1437,7 +1469,7 @@ export async function runCaptureStreamingStage(
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
         } catch (caught) {
-          const error = sessionFailure(session, caught);
+          const error = captureFailureBeforeClose(caught, streamingEncoder, session);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);

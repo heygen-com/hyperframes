@@ -1,4 +1,6 @@
 import { buildProjectApiPath } from "./projectRouting";
+import { mapStartTagsAndStyles } from "@hyperframes/core/compiler/html-document";
+import { parseCss } from "@hyperframes/parsers/postcss";
 import type { RegistryItem } from "@hyperframes/core/registry";
 import type { TimelineElement } from "../player";
 import {
@@ -8,12 +10,13 @@ import {
 import { collectHtmlIds } from "./studioHelpers";
 import { generateId } from "./generateId";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
-import { saveProjectFilesWithHistory } from "./studioFileHistory";
+import { saveProjectFilesWithHistory, type RecordEditInput } from "./studioFileHistory";
 import { serializeStudioFileMutation } from "./studioFileMutationCoordinator";
 import { extendRootDurationInSource } from "./rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { studioApiFetch } from "./studioApiFetch";
 import { previewRequest } from "../player/lib/previewChannel";
+import { trackedStudioEdit, openStudioEdit } from "./studioPendingEdits";
 
 async function previewMaxZIndex(iframe: HTMLIFrameElement | null): Promise<number> {
   const zIndex = iframe ? (await previewRequest(iframe, "max-z-index", {}))?.zIndex : undefined;
@@ -31,11 +34,7 @@ interface AddBlockOptions {
   timelineElements: TimelineElement[];
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  recordEdit: (entry: {
-    label: string;
-    coalesceKey?: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
   refreshFileTree: () => Promise<void>;
   reloadPreview: () => void;
   showToast: (msg: string) => void;
@@ -79,6 +78,24 @@ async function installRegistryItem({
   return { block, compositionFile };
 }
 
+function clearComponentBackdrop(css: string): string {
+  let sheet;
+  try {
+    sheet = parseCss(css);
+  } catch (error) {
+    if (error instanceof Error && error.name === "CssSyntaxError") return css;
+    throw error;
+  }
+  let changed = false;
+  sheet.walkDecls(/^(?:background|--hf-component-background)$/, (decl) => {
+    if (decl.parent?.type !== "rule" || decl.parent.selector !== "#root") return;
+    if (!/^(?:#(?:0a0a0a|000000|000|0a0805)|rgba?\([^)]*\))$/.test(decl.value)) return;
+    decl.value = "transparent";
+    changed = true;
+  });
+  return changed ? sheet.toString() : css;
+}
+
 async function makeComponentBackgroundTransparent(
   block: RegistryItem,
   compositionFile: string,
@@ -88,10 +105,10 @@ async function makeComponentBackgroundTransparent(
   if (block.type !== "hyperframes:component") return;
   await serializeStudioFileMutation(writeProjectFile, compositionFile, async () => {
     const content = await readProjectFile(compositionFile);
-    const transparentContent = content.replace(
-      /background:\s*(?:#(?:0a0a0a|000000|000|0a0805)|rgba?\([^)]*\))\s*;/g,
-      "background: transparent;",
-    );
+    const transparentContent = mapStartTagsAndStyles(content, {
+      tag: (tag) => tag,
+      style: clearComponentBackdrop,
+    });
     if (transparentContent !== content) await writeProjectFile(compositionFile, transparentContent);
   });
 }
@@ -166,87 +183,90 @@ function buildSubCompositionHtml({
   ].join("\n");
 }
 
-export async function addBlockToProject(
+export const addBlockToProject = trackedStudioEdit(async function addBlockToProject(
   opts: AddBlockOptions,
 ): Promise<{ block: RegistryItem; compositionPath: string; hostKey: string } | null> {
-  const {
-    projectId,
-    blockName,
-    activeCompPath,
-    placement,
-    visualPosition,
-    timelineElements,
-    readProjectFile,
-    writeProjectFile,
-    recordEdit,
-    refreshFileTree,
-    reloadPreview,
-    showToast,
-  } = opts;
-
-  try {
-    const installed = await installRegistryItem({ projectId, blockName, showToast });
-    if (!installed) return null;
-    const { block, compositionFile } = installed;
-    await makeComponentBackgroundTransparent(
-      block,
-      compositionFile,
+  return openStudioEdit(async (editIds) => {
+    const {
+      projectId,
+      blockName,
+      activeCompPath,
+      placement,
+      visualPosition,
+      timelineElements,
       readProjectFile,
       writeProjectFile,
-    );
-
-    const targetPath = activeCompPath || "index.html";
-    const relevantElements = timelineElements.filter(
-      (element) => (element.sourceFile || targetPath) === targetPath,
-    );
-    const { duration, isBlock, start, track } = resolveBlockPlacement({
-      block,
-      placement,
-      timelineElements: relevantElements,
-      currentTime: opts.currentTime ?? 0,
-    });
-    const zIndex = (await previewMaxZIndex(opts.previewIframe ?? null)) + 1;
-    let hostId = "";
-    const insertHost = (originalContent: string) => {
-      const { width, height } = resolveTimelineAssetCompositionSize(originalContent);
-      hostId = buildUniqueCompositionId(block.name, collectHtmlIds(originalContent));
-      const subComposition = buildSubCompositionHtml({
-        id: hostId,
-        compositionFile,
-        start,
-        duration,
-        track,
-        width,
-        height,
-        left: visualPosition ? Math.round(visualPosition.left) : 0,
-        top: visualPosition ? Math.round(visualPosition.top) : 0,
-        zIndex,
-      });
-      return extendRootDurationInSource(
-        insertTimelineAssetIntoSource(originalContent, subComposition),
-        start + duration,
-      );
-    };
-    await saveProjectFilesWithHistory({
-      projectId,
-      label: `Add ${isBlock ? "block" : "component"}: ${block.title}`,
-      files: { [targetPath]: insertHost },
-      readFile: readProjectFile,
-      writeFile: writeProjectFile,
       recordEdit,
-    });
+      refreshFileTree,
+      reloadPreview,
+      showToast,
+    } = opts;
 
-    await refreshFileTree();
-    reloadPreview();
+    try {
+      const installed = await installRegistryItem({ projectId, blockName, showToast });
+      if (!installed) return null;
+      const { block, compositionFile } = installed;
+      await makeComponentBackgroundTransparent(
+        block,
+        compositionFile,
+        readProjectFile,
+        writeProjectFile,
+      );
 
-    return {
-      block,
-      compositionPath: compositionFile,
-      hostKey: deriveTimelineStoreKeyForDomId(hostId, targetPath),
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to add block";
-    showToast(message);
-    return null;
-  }
-}
+      const targetPath = activeCompPath || "index.html";
+      const relevantElements = timelineElements.filter(
+        (element) => (element.sourceFile || targetPath) === targetPath,
+      );
+      const { duration, isBlock, start, track } = resolveBlockPlacement({
+        block,
+        placement,
+        timelineElements: relevantElements,
+        currentTime: opts.currentTime ?? 0,
+      });
+      const zIndex = (await previewMaxZIndex(opts.previewIframe ?? null)) + 1;
+      let hostId = "";
+      const insertHost = (originalContent: string) => {
+        const { width, height } = resolveTimelineAssetCompositionSize(originalContent);
+        hostId = buildUniqueCompositionId(block.name, collectHtmlIds(originalContent));
+        const subComposition = buildSubCompositionHtml({
+          id: hostId,
+          compositionFile,
+          start,
+          duration,
+          track,
+          width,
+          height,
+          left: visualPosition ? Math.round(visualPosition.left) : 0,
+          top: visualPosition ? Math.round(visualPosition.top) : 0,
+          zIndex,
+        });
+        return extendRootDurationInSource(
+          insertTimelineAssetIntoSource(originalContent, subComposition),
+          start + duration,
+        );
+      };
+      await saveProjectFilesWithHistory({
+        projectId,
+        label: `Add ${isBlock ? "block" : "component"}: ${block.title}`,
+        files: { [targetPath]: insertHost },
+        readFile: readProjectFile,
+        writeFile: writeProjectFile,
+        recordEdit,
+        editIds,
+      });
+
+      await refreshFileTree();
+      reloadPreview();
+
+      return {
+        block,
+        compositionPath: compositionFile,
+        hostKey: deriveTimelineStoreKeyForDomId(hostId, targetPath),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to add block";
+      showToast(message);
+      return null;
+    }
+  });
+});

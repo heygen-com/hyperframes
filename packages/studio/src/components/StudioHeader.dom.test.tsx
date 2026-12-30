@@ -7,6 +7,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { usePreviewVariablesStore } from "../hooks/previewVariablesStore";
 import { buttonSizes, buttonVariants } from "./ui";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../player/lib/playbackShortcuts";
@@ -19,12 +20,24 @@ const editHistory = {
   undoLabel: undefined as string | undefined,
   redoLabel: undefined as string | undefined,
 };
-const renderQueue = { isRendering: false, ffmpegMissing: false };
+const renderQueue = {
+  isRendering: false,
+  ffmpegMissing: false,
+  ffmpeg: null,
+  jobs: [],
+  startRender: vi.fn(),
+};
+const waitForPendingDomEditSaves = vi.fn();
+let activeCompPath = "parts/a.html";
+const setRightCollapsed = vi.fn();
 
 vi.mock("../contexts/StudioContext", () => ({
   useStudioShellContext: () => ({
     projectId: "demo",
     editHistory,
+    activeCompPath,
+    waitForPendingDomEditSaves,
+    compositionDimensions: null,
     handleUndo: vi.fn(),
     handleRedo: vi.fn(),
     renderQueue,
@@ -34,7 +47,7 @@ vi.mock("../contexts/StudioContext", () => ({
 vi.mock("../contexts/PanelLayoutContext", () => ({
   usePanelLayoutContext: () => ({
     rightCollapsed: false,
-    setRightCollapsed: vi.fn(),
+    setRightCollapsed,
     setRightPanelTab: vi.fn(),
   }),
 }));
@@ -43,6 +56,7 @@ vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 // Probes the preview server on mount; covered in OpenInDesktopButton.dom.test.tsx.
 vi.mock("./OpenInDesktopButton", () => ({ OpenInDesktopButton: () => null }));
 
+const { RenderQueuePanel } = await import("./renders/RenderQueuePanel");
 const { StudioHeader } = await import("./StudioHeader");
 const { ShowThemeToggle } = await import("./ThemeToggle");
 
@@ -66,7 +80,12 @@ afterEach(() => {
 });
 
 function mount(
-  props: { inspectorButtonActive?: boolean; themeToggle?: boolean } = {},
+  props: {
+    inspectorButtonActive?: boolean;
+    inspectorPanelActive?: boolean;
+    themeToggle?: boolean;
+    renders?: boolean;
+  } = {},
 ): HTMLElement {
   const host = document.createElement("div");
   document.body.append(host);
@@ -79,12 +98,14 @@ function mount(
       handleCaptureFrameClick={vi.fn()}
       refreshCaptureFrameTime={vi.fn()}
       inspectorButtonActive={props.inspectorButtonActive ?? false}
-      inspectorPanelActive={false}
+      inspectorPanelActive={props.inspectorPanelActive ?? false}
     />
   );
   act(() =>
     root.render(
-      props.themeToggle ? (
+      props.renders ? (
+        <RenderQueuePanel />
+      ) : props.themeToggle ? (
         <ShowThemeToggle.Provider value>{header}</ShowThemeToggle.Provider>
       ) : (
         header
@@ -109,6 +130,28 @@ function expectRecipe(el: HTMLElement, ...recipes: string[]): void {
     }
   }
 }
+
+it.each(["header-export", "renders-export"])(
+  "%s exports the preview at click time",
+  async (button) => {
+    const { setValues } = usePreviewVariablesStore.getState();
+    const saved = Promise.withResolvers<void>();
+    waitForPendingDomEditSaves.mockReturnValueOnce(saved.promise);
+    renderQueue.startRender.mockClear();
+    activeCompPath = "parts/a.html";
+    setValues({ title: "First" });
+    const host = mount({ renders: button === "renders-export" });
+    act(() => query(host, `[data-testid="${button}"]`).click());
+    expect(renderQueue.startRender).not.toHaveBeenCalled();
+    activeCompPath = "parts/b.html";
+    setValues({ title: "Second" });
+    await act(async () => saved.resolve());
+    expect(renderQueue.startRender).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ composition: "parts/a.html", variables: { title: "First" } }),
+    );
+    setValues(null);
+  },
+);
 
 it("renders Export as the shared primary Button at the medium size", () => {
   const host = mount();
@@ -162,6 +205,15 @@ it("shows Inspector pressed and filled only when on", () => {
   expect(off.getAttribute("aria-pressed")).toBe("false");
   expect(hasToken(off.className, "text-accent-ink")).toBe(false);
   expect(hasToken(off.className, "bg-on")).toBe(false);
+});
+
+it.each([
+  { active: true, collapsed: true },
+  { active: false, collapsed: false },
+])("asks for the right side collapsed: $collapsed after a click on Inspector", (state) => {
+  const host = mount({ inspectorPanelActive: state.active });
+  act(() => query(host, '[aria-label="Inspector"]').click());
+  expect(setRightCollapsed).toHaveBeenLastCalledWith(state.collapsed);
 });
 
 it("keeps Capture a real download link rather than a button", () => {

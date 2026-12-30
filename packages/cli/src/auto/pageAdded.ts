@@ -12,6 +12,7 @@ const PLAY_LOADERS = [...LOADERS].filter((tag) => !["script", "link", "meta"].in
 
 /** The page gained, as it played, a handler, a loader or an address that the pages it is made from do not write. */
 export class AddedInPlay extends OffOrigin {}
+export class NoPlayRecord extends AddedInPlay {}
 
 /**
  * Runs in the page's own world for the record before its scripts. Each note is `on <name>`, `tag <name>`,
@@ -104,6 +105,11 @@ export function noteAdded(
         )
           at(one, false);
   };
+  const sheet = (node: Node | null | undefined) => {
+    style(node?.textContent);
+    const own = Array.from(node?.childNodes ?? []).filter((one) => [3, 4].includes(one.nodeType));
+    style(own.map((one) => one.nodeValue ?? "").join(""));
+  };
   const meta = (el: Element) => {
     const equiv = el.getAttribute("http-equiv");
     if (equiv !== null)
@@ -126,7 +132,7 @@ export function noteAdded(
     shadow(el);
     if (loader.has(el.localName)) noted.add(`tag ${el.localName}`);
     if (el.localName === "script") script(el);
-    if (el.localName === "style") style(el.textContent);
+    if (el.localName === "style") sheet(el);
     if (el.localName === "meta") meta(el);
     for (const pair of Array.from(el.attributes)) {
       const key = pair.name.toLowerCase();
@@ -149,7 +155,7 @@ export function noteAdded(
     const parent = record.target.parentNode;
     if (isStyle(parent)) {
       style(record.oldValue);
-      style(parent?.textContent);
+      sheet(parent);
     }
     const el = isScript(parent) ? (parent as Element) : inScript.get(record.target);
     if (!el) return;
@@ -168,7 +174,7 @@ export function noteAdded(
     }
     if (isStyle(target)) {
       for (const gone of Array.from(record.removedNodes)) style(gone.textContent);
-      style(target.textContent);
+      sheet(target);
     }
     record.removedNodes.forEach(hosts);
     record.addedNodes.forEach(added);
@@ -284,7 +290,7 @@ export async function addedInPlay(
   const notes = await readOwnWorld(page, `globalThis[${JSON.stringify(NOTED)}]?.()`);
   const roots = Array.isArray(notes) ? await shadowRootsIn(page) : undefined;
   if (!Array.isArray(notes) || !roots)
-    throw new AddedInPlay(
+    throw new NoPlayRecord(
       "the page gave no record of what it made as it played, so the page is not kept",
     );
   if (roots.includes("closed"))

@@ -51,6 +51,24 @@ function runTests() {
     cleanup();
   });
 
+  test("matches a word in any script", () => {
+    setup();
+    drop("sfx/빗소리.mp3".normalize("NFD"));
+    drop("sfx/雨の音.mp3");
+    drop("sfx/爆炸声.mp3");
+    drop("sfx/박수.mp3");
+    drop("images/café.png");
+    const found = (intent, type) =>
+      findExistingAsset(tmp, intent, type)?.relativePath.normalize("NFC");
+    assert.equal(found("잔잔한 빗소리", "sfx"), "assets/sfx/빗소리.mp3");
+    assert.equal(found("雨の音", "sfx"), "assets/sfx/雨の音.mp3");
+    assert.equal(found("爆炸声", "sfx"), "assets/sfx/爆炸声.mp3");
+    assert.equal(found("박수 소리", "sfx"), "assets/sfx/박수.mp3");
+    assert.equal(found("Café", "image"), "assets/images/café.png");
+    assert.equal(found("천둥", "sfx"), undefined);
+    cleanup();
+  });
+
   test("a template's own pictures are not search hits", () => {
     setup();
     drop("halftone-collage/clip-paper.png");

@@ -48,8 +48,11 @@ function resolveLaneAnimation(
   nearestKeyframe: TimelinePropertyLane["keyframes"][number] | null,
   animationAtPlayhead: GsapAnimation | undefined,
 ) {
-  const animationId = navigation.currentKeyframe?.animationId ?? nearestKeyframe?.animationId;
-  return animationAtPlayhead ?? lane.animations.find((candidate) => candidate.id === animationId);
+  const animationId =
+    navigation.currentKeyframe?.animationId ??
+    animationAtPlayhead?.id ??
+    nearestKeyframe?.animationId;
+  return lane.animations.find((candidate) => candidate.id === animationId);
 }
 
 function resolveLaneTweenPercentage(

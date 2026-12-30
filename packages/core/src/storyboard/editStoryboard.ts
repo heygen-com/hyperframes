@@ -1,4 +1,4 @@
-import { FRAME_HEADING_RE, VOICEOVER_ALIASES } from "./parseStoryboard.js";
+import { findFrontmatterRange, FRAME_HEADING_RE, VOICEOVER_ALIASES } from "./parseStoryboard.js";
 import type { FrameStatus } from "./types.js";
 
 // Re-exported for back-compat: the canonical list now lives in parseStoryboard.ts.
@@ -39,8 +39,9 @@ interface FrameBounds {
 // fallow-ignore-next-line complexity
 function frameBounds(lines: string[]): FrameBounds[] {
   const bounds: FrameBounds[] = [];
+  const header = findFrontmatterRange(lines);
   let current: FrameBounds | null = null;
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = header ? header.end + 1 : 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
     const frameMatch = FRAME_HEADING_RE.exec(line);
     if (frameMatch) {
@@ -56,6 +57,23 @@ function frameBounds(lines: string[]): FrameBounds[] {
     }
   }
   return bounds;
+}
+
+function carriageReturn(line: string | undefined): string {
+  return line?.endsWith("\r") ? "\r" : "";
+}
+
+function insertAfterHeading(
+  source: string,
+  lines: string[],
+  heading: number,
+  inserted: string,
+): string {
+  if (heading === lines.length - 1) {
+    return source + carriageReturn(lines[heading - 1]) + "\n" + inserted;
+  }
+  lines.splice(heading + 1, 0, inserted + carriageReturn(lines[heading]));
+  return lines.join("\n");
 }
 
 function formatValue(value: string, quote: boolean): string {
@@ -86,7 +104,7 @@ export function setFrameField(
   value: string,
   opts: { aliases?: readonly string[]; quote?: boolean } = {},
 ): string {
-  const lines = source.split(/\r?\n/);
+  const lines = source.split("\n");
   const target = frameBounds(lines)[frameIndex - 1];
   if (!target) throw new Error(`storyboard frame ${frameIndex} not found`);
 
@@ -96,13 +114,12 @@ export function setFrameField(
   for (let i = target.start + 1; i < target.end; i++) {
     const match = META_LINE_RE.exec(lines[i] ?? "");
     if (match && aliases.has((match[2] ?? "").toLowerCase())) {
-      lines[i] = `${match[1]}${match[2]}${match[3]}${formatted}`;
+      lines[i] = `${match[1]}${match[2]}${match[3]}${formatted}${carriageReturn(lines[i])}`;
       return lines.join("\n");
     }
   }
 
-  lines.splice(target.start + 1, 0, `- ${key}: ${formatted}`);
-  return lines.join("\n");
+  return insertAfterHeading(source, lines, target.start, `- ${key}: ${formatted}`);
 }
 
 /** Set the voiceover (guide) line for a frame, matching any voiceover alias. */

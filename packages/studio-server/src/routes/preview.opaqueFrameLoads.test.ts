@@ -349,6 +349,7 @@ describe("an opaque preview frame's wait for a video's proxy copy", () => {
     expect(res.headers.get("access-control-expose-headers")?.split(/,\s*/)).toEqual([
       "Retry-After",
       "X-HF-Proxy-Progress",
+      "X-HF-Copy-Error",
       "Content-Range",
     ]);
   });

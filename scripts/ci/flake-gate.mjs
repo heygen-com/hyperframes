@@ -41,8 +41,9 @@ const INTEGRATION_RUNS = 2;
 // The job's 60 minutes less its setup; each file gets an equal share of what is left, and always one run.
 export const RERUN_BUDGET_MS = 40 * 60_000;
 
-// A run that hangs is a failing run, not a reason to wait for the job limit.
-const RUN_TIMEOUT_MS = 120_000;
+// A run that hangs is a failing run, not a reason to wait for the job limit. The CLI's history tests take about
+// 100 s here when nothing is wrong.
+const RUN_TIMEOUT_MS = 240_000;
 const KILL_GRACE_MS = 2_000;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -183,6 +184,10 @@ export function collectedInPackage(pkg, rels) {
     cwd: pkg,
     encoding: "utf8",
   });
+  if (list.error || list.status !== 0) {
+    const reason = list.error?.message ?? list.signal ?? `exit ${list.status}`;
+    throw new Error(`vitest list failed in ${pkg} (${reason})\n${list.stderr ?? ""}`);
+  }
   const listed = new Set(
     list.stdout
       .split("\n")

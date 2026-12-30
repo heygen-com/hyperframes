@@ -7,7 +7,7 @@
  * panel cannot offer a value the renderer would reject.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 import { Tooltip } from "../ui/Tooltip";
 import type {
   HfAudioFxDef,
@@ -103,54 +103,22 @@ export function AutomationToggle({
   );
 }
 
-export function FxParamRow({
-  param,
-  value,
-  liveValue,
-  onChange,
-  onCommit,
-  disabled,
-  automated,
-  onAutomate,
-  onRemoveAutomation,
-}: ParamRowProps) {
+// A failed save refreshes the selection with the same number the dial started at.
+export const FxSelectionContext = createContext<object | null>(null);
+
+function useFxNumberGesture({ param, value, liveValue, onChange, onCommit }: ParamRowProps) {
   // While dragging, the slider is driven locally. Waiting for the value to come
   // back through the element attribute makes the control feel laggy and fights
   // the pointer.
   const [dragging, setDragging] = useState(false);
   const [local, setLocal] = useState(value);
   const latest = useRef(value);
-  /**
-   * What the gesture last asked for, held until the world agrees.
-   *
-   * Releasing ends the drag, but the value only comes back after the attribute is
-   * written and the selection resynced — and for a carve, after the analysis it
-   * kicks off. In that gap the prop still holds the pre-drag number, so dropping
-   * straight back to it made the control snap to where it started and then jump to
-   * where it was dropped. Keeping the gesture's own number until a NEW one arrives
-   * is honest either way: it is what the audio is already doing, since the live
-   * write applied on the way down.
-   */
+  const selection = useContext(FxSelectionContext);
+  // Keep the released value visible until the panel reads back the selection.
   const [pending, setPending] = useState<number | null>(null);
-  /**
-   * What the number field is showing while it has focus.
-   *
-   * The field cannot be bound to the committed value: every keystroke is
-   * clamped into range and written live, and the live write does not refresh
-   * the prop — so React put the old number straight back and typing `5000` into
-   * a 20..20000 knob wrote 20 on the first keystroke and never got further. Held
-   * as TEXT, so a half-typed "-" or "" is a state the field can be in rather
-   * than a number to clamp and persist.
-   */
+  // Preserve partial numbers while the field has focus.
   const [typing, setTyping] = useState<string | null>(null);
-  /**
-   * Did this gesture actually change anything?
-   *
-   * `commit()` hangs off pointerup, keyup and blur, all of which fire without
-   * an edit — clicking a slider thumb without moving it, or tabbing through the
-   * field. Committing then re-persisted whatever `latest` happened to hold and
-   * silently reverted any change that had arrived meanwhile.
-   */
+  // Pointerup, keyup and blur can all end the same edit.
   const edited = useRef(false);
   useEffect(() => {
     if (!dragging) setLocal(value);
@@ -159,12 +127,12 @@ export function FxParamRow({
   // value that came back different from what was asked for, or an undo.
   useEffect(() => {
     setPending(null);
-  }, [value]);
+  }, [value, selection]);
 
   const handleNumber = useCallback(
     (raw: number) => {
-      const p = param as HfAudioFxNumberParam;
-      const next = Math.min(p.max, Math.max(p.min, raw));
+      if (param.kind === "enum") return;
+      const next = Math.min(param.max, Math.max(param.min, raw));
       latest.current = next;
       edited.current = true;
       setLocal(next);
@@ -175,6 +143,7 @@ export function FxParamRow({
 
   const commit = useCallback(() => {
     setDragging(false);
+    setTyping(null);
     // Nothing was edited, so there is nothing to persist. Without this a bare
     // focus/blur — or a click on the slider thumb that never moved — fired a
     // full persisting write: source patch, selection resync, preview reload and
@@ -184,6 +153,27 @@ export function FxParamRow({
     if (typeof latest.current === "number") setPending(latest.current);
     onCommit?.(param.key, latest.current);
   }, [onCommit, param.key]);
+
+  const slide = (position: number) => {
+    if (param.kind === "enum") return;
+    setDragging(true);
+    handleNumber(fromSlider(param, position));
+  };
+  const typeNumber = (text: string) => {
+    setTyping(text);
+    if (text.trim() === "") return;
+    const next = Number(text);
+    if (Number.isFinite(next)) handleNumber(next);
+  };
+  // An automated dial follows the envelope at the playhead.
+  const shown = dragging ? local : (liveValue ?? pending ?? value);
+  return { shown, typing, setTyping, slide, typeNumber, commit };
+}
+
+export function FxParamRow(props: ParamRowProps) {
+  const { param, value, onChange, onCommit, disabled, automated, onAutomate, onRemoveAutomation } =
+    props;
+  const { shown, typing, setTyping, slide, typeNumber, commit } = useFxNumberGesture(props);
 
   if (param.kind === "enum") {
     return (
@@ -218,11 +208,6 @@ export function FxParamRow({
     );
   }
 
-  // An envelope's value at the playhead outranks the one stored in the chain,
-  // because it is the one the audio is using — the stored number is only the seed
-  // the lane replaced. Safe against the pointer: an automated control is locked
-  // (see `locked` below), so there is no drag for this to fight.
-  const shown = dragging ? local : (liveValue ?? pending ?? value);
   const numeric = typeof shown === "number" ? shown : Number(shown);
   const current = Number.isFinite(numeric) ? numeric : param.default;
 
@@ -251,8 +236,8 @@ export function FxParamRow({
         value={toSlider(param, current)}
         disabled={locked}
         aria-label={param.label}
-        onPointerDown={() => setDragging(true)}
-        onChange={(e) => handleNumber(fromSlider(param, Number(e.target.value)))}
+        // The number field can blur after pointerdown, and change can fire after release.
+        onInput={(e) => slide(Number(e.currentTarget.value))}
         onPointerUp={commit}
         onKeyUp={commit}
         onBlur={commit}
@@ -266,22 +251,8 @@ export function FxParamRow({
         value={typing ?? display(param, current)}
         disabled={locked}
         onFocus={() => setTyping(display(param, current))}
-        onChange={(e) => {
-          const text = e.target.value;
-          setTyping(text);
-          // An empty field, a lone "-", or a trailing "." are all states on the
-          // way to a number, not numbers. `Number("")` is 0, which passes
-          // Number.isFinite — so clearing the field to retype used to clamp to
-          // the parameter MINIMUM and write it live: 20 Hz on a cutoff, -40 dB
-          // on a gain.
-          if (text.trim() === "") return;
-          const next = Number(text);
-          if (Number.isFinite(next)) handleNumber(next);
-        }}
-        onBlur={() => {
-          commit();
-          setTyping(null);
-        }}
+        onChange={(e) => typeNumber(e.target.value)}
+        onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") commit();
         }}

@@ -1,4 +1,4 @@
-import { lstatSync, chmodSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { mkdirWithinProject, realpath } from "@hyperframes/core";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
@@ -42,7 +42,11 @@ export function publishRegistryFile(
   root: string,
   target: string,
   bytes: Uint8Array | string,
-): string {
+  options?: {
+    canReplace: (destination: string) => boolean;
+    guard?: (destination: string, write: () => boolean) => void;
+  },
+): string | null {
   const path = registryTargetPath(root, target);
   mkdirWithinProject(root, dirname(path));
   const parent = realpath(dirname(path));
@@ -54,8 +58,20 @@ export function publishRegistryFile(
     writeFileSync(stagedFile, bytes, { flag: "wx" });
     const previous = lstatSync(destination, { throwIfNoEntry: false });
     if (previous?.isFile()) chmodSync(stagedFile, previous.mode & 0o777);
-    renameWithRetry(stagedFile, destination);
-    return destination;
+    let published = false;
+    const write = () => {
+      renameWithRetry(stagedFile, destination, {
+        rename(from, to) {
+          if (options && !options.canReplace(to)) return;
+          renameSync(from, to);
+          published = true;
+        },
+      });
+      return published;
+    };
+    if (!options?.guard) write();
+    else if (options.canReplace(destination)) options.guard(destination, write);
+    return published ? destination : null;
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

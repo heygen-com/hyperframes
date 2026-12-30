@@ -3,8 +3,9 @@
  * re-fetch from figma (design spec §5) — not Object.freeze.
  */
 
-import { copyFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { createFileAtomically } from "../atomicFile";
 
 // ponytail: bound the write so a hostile/runaway source can't fill the disk.
 export const MAX_FREEZE_BYTES = 256 * 1024 * 1024;
@@ -18,15 +19,7 @@ export function freezeBytes(bytes: Uint8Array, destPath: string): number {
   if (exceedsFreezeCap(bytes.length))
     throw new Error(`freeze failed: ${bytes.length} bytes exceeds ${MAX_FREEZE_BYTES} cap`);
   mkdirSync(dirname(destPath), { recursive: true });
-  // Exclusive create; on EEXIST remove and retry — never write through an
-  // existing file or planted symlink (CodeQL js/insecure-temporary-file).
-  try {
-    writeFileSync(destPath, bytes, { flag: "wx" });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    rmSync(destPath);
-    writeFileSync(destPath, bytes, { flag: "wx" });
-  }
+  createFileAtomically(destPath, bytes);
   return bytes.length;
 }
 
@@ -63,5 +56,5 @@ export function freezeLocalFile(srcPath: string, destPath: string): void {
   if (exceedsFreezeCap(size))
     throw new Error(`freeze failed: ${size} bytes exceeds ${MAX_FREEZE_BYTES} cap`);
   mkdirSync(dirname(destPath), { recursive: true });
-  copyFileSync(srcPath, destPath);
+  copyFileSync(srcPath, destPath, constants.COPYFILE_EXCL);
 }

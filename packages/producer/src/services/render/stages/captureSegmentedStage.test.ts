@@ -6,6 +6,7 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-segmented-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+import { PageScriptBusyError, isPageBusyOnly } from "@hyperframes/engine";
 import { createCapturePlan } from "../capturePlan.js";
 import { segmentOutputPath } from "../segmentPlan.js";
 import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
@@ -158,6 +159,11 @@ mock.module("@hyperframes/engine", () => ({
     Boolean(parallel),
   spawnStreamingEncoder,
   writeCapturedFrame: async () => {},
+  isPageCrashedError: (error: unknown) =>
+    error instanceof Error && error.name === "PageCrashedError",
+  isTransientScreenshotRefusal: (error: unknown) =>
+    error instanceof Error &&
+    /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i.test(error.message),
 }));
 
 mock.module("@hyperframes/core", () => ({
@@ -708,6 +714,30 @@ describe("runCaptureSegmentedStage", () => {
     expect(closeCaptureSession.mock.calls.map((c) => c[0])).toContain(input.probeSession);
   });
 
+  it("keeps a segment encoder failure when the page goes busy during close", async () => {
+    const input = fakeStageInput({ totalFrames: 2 });
+    await expect(
+      runCaptureSegmentedStage({
+        ...input,
+        segmentFrames: 2,
+        deps: {
+          captureFrame: async () => ({ buffer: Buffer.alloc(4) }),
+          spawnEncoder: async () => ({
+            writeFrame: async () => true,
+            close: async () => {
+              Object.assign(input.probeSession, {
+                pageUnresponsive: new PageScriptBusyError(5_000),
+              });
+              return { success: false, durationMs: 1, fileSize: 0, error: "disk full" };
+            },
+            getExitStatus: () => "error" as const,
+            getExitError: () => "disk full",
+          }),
+        },
+      }),
+    ).rejects.toThrow(/disk full/);
+  });
+
   it("throws when a later encoder fails to close cleanly", async () => {
     // A later segment cannot fall back: earlier segments are already encoded,
     // so the failure has to surface rather than silently drop frames.
@@ -906,6 +936,73 @@ describe("runCaptureSegmentedStage", () => {
     if (!result.success) throw new Error("unreachable");
     expect(result.segmentRetries).toBe(1);
     expect(captured).toEqual([0, 1, 2, 3]);
+    expect(next).toBe(2);
+  });
+
+  it("retries a segment once after a page crash or the Target closed that follows it", async () => {
+    for (const failure of [
+      new Error("Page crashed!"),
+      Object.assign(new Error("[Render] Page crashed: the browser page process crashed"), {
+        name: "PageCrashedError",
+      }),
+      new Error("Protocol error (Runtime.callFunctionOn): Target closed"),
+    ]) {
+      let next = 0;
+      const captured: number[] = [];
+      let failed = false;
+      const removed: string[] = [];
+      const segmentDir = join(fixtureRoot, `retry-crash-${failure.name}-${next}`);
+      const result = await runCaptureSegmentedStage({
+        ...fakeStageInput({ totalFrames: 4 }),
+        segmentFrames: 2,
+        segmentDir,
+        sessionFactory: { create: async () => fakeSession(next++) },
+        deps: {
+          spawnEncoder: mock(async () => okEncoder()),
+          captureFrame: mock(async (_s: unknown, i: number) => {
+            if (i === 2 && !failed) {
+              failed = true;
+              throw failure;
+            }
+            captured.push(i);
+            return { buffer: Buffer.alloc(1) };
+          }),
+          concat: mock(async () => ({ success: true as const })),
+          closeSession: mock(async () => {}),
+          removeFile: (p: string) => removed.push(p),
+        },
+      });
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error("unreachable");
+      expect(result.segmentRetries).toBe(1);
+      expect(captured).toEqual([0, 1, 2, 3]);
+      expect(removed).toEqual([segmentOutputPath(segmentDir, 1, ".mp4")]);
+      expect(next).toBe(2);
+    }
+  });
+
+  it("does not open a third session when the crash retry also fails", async () => {
+    let next = 0;
+    await expect(
+      runCaptureSegmentedStage({
+        ...fakeStageInput({ totalFrames: 4 }),
+        segmentFrames: 2,
+        segmentDir: join(fixtureRoot, "retry-crash-fail"),
+        sessionFactory: { create: async () => fakeSession(next++) },
+        deps: {
+          spawnEncoder: mock(async () => okEncoder()),
+          captureFrame: mock(async (_s: unknown, i: number) => {
+            if (i === 2) {
+              throw Object.assign(new Error("[Render] Page crashed"), { name: "PageCrashedError" });
+            }
+            return { buffer: Buffer.alloc(1) };
+          }),
+          concat: mock(async () => ({ success: true as const })),
+          closeSession: mock(async () => {}),
+          removeFile: () => {},
+        },
+      }),
+    ).rejects.toThrow(/Page crashed/);
     expect(next).toBe(2);
   });
 
@@ -1120,6 +1217,40 @@ describe("runCaptureSegmentedStage", () => {
       Array.from({ length: 7 }, (_, i) => segmentOutputPath(stableDir, i, ".mp4")),
     );
   });
+
+  for (const phase of ["open", "capture"]) {
+    for (const other of [0, 1, null]) {
+      it(`reports a busy page only when every segment worker was busy at ${phase} (other: ${other})`, async () => {
+        const failure = (id: number) =>
+          id === other ? new Error("disk is full") : new PageScriptBusyError(5_000);
+        const caught = await runCaptureSegmentedStage({
+          ...fakeStageInput({ totalFrames: 6 }),
+          probeSession: null,
+          segmentFrames: 3,
+          segmentDir: join(fixtureRoot, `busy-${phase}-${other}`),
+          workerCount: 2,
+          sessionFactoryForWorker: (id: number) => ({
+            create: async () => {
+              if (phase === "open") throw failure(id);
+              return fakeSession(id);
+            },
+          }),
+          deps: {
+            spawnEncoder: async () => okEncoder(),
+            captureFrame: async (session: unknown) => {
+              throw failure((session as { id: number }).id);
+            },
+            closeSession: async () => {},
+          },
+        }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(isPageBusyOnly(caught)).toBe(other === null);
+        if (other !== null) expect(String(caught)).toContain("disk is full");
+      });
+    }
+  }
 
   // fails without the fix: the session that opened was closed before its mode was recorded.
   it("names the mode of a session that opened when another worker's failed to", async () => {
@@ -1847,5 +1978,34 @@ describe("runCaptureSegmentedStage with segmentVideoFrames", () => {
 
     expect(result.success).toBe(true);
     expect(removed).toEqual([]);
+  });
+
+  it("with joinInAssemble, hands the segments on unjoined, and joins and removes them only when asked", async () => {
+    const events: string[] = [];
+    const segmentDir = join(fixtureRoot, "windowed-unjoined");
+
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 4 }),
+      segmentFrames: 2,
+      segmentDir,
+      joinInAssemble: true,
+      segmentVideoFrames: fakeVideoFrames([]).segmentVideoFrames,
+      deps: stageDeps({
+        spawnEncoder: loggingEncoder([]),
+        concat: mock(async () => {
+          events.push("concat");
+          return { success: true as const };
+        }),
+        removeFile: (path: string) => events.push(`remove ${path}`),
+      }),
+    });
+
+    const paths = [0, 1].map((i) => segmentOutputPath(segmentDir, i, ".mp4"));
+    if (!result.success) throw new Error("capture fell back");
+    expect(result.unjoined).toMatchObject({ segmentPaths: paths, frames: 4 });
+    expect(events).toEqual([]);
+
+    await result.unjoined?.join();
+    expect(events).toEqual(["concat", ...paths.map((path) => `remove ${path}`)]);
   });
 });

@@ -1062,6 +1062,7 @@ export const gravitationalLens: TransitionFn = (from, to, out, w, h, p) => {
   const pull03 = pull * 0.3;
   const pull002 = pull * 0.02;
   const horizonDenom = 1 - p * 0.85 + 0.001;
+  const horizonStrength = smoothstep(0, 0.3, p);
   const blend = smoothstep(0.3, 0.9, p);
   const row: RowSampleCtx = { r0: 0, r1: 0, fy: 0, ify: 0 };
   const sTo = new Int32Array(3);
@@ -1105,7 +1106,8 @@ export const gravitationalLens: TransitionFn = (from, to, out, w, h, p) => {
           2,
         );
 
-        const horizon = smoothstep(0, 0.3, dist / horizonDenom);
+        const horizon =
+          1 - horizonStrength + smoothstep(0, 0.3, dist / horizonDenom) * horizonStrength;
         sampleU16RgbRow(toU16, ux, w, row, sTo);
 
         const o = (y * w + x) * 3;
@@ -1360,9 +1362,9 @@ export const domainWarp: TransitionFn = (from, to, out, w, h, p) => {
         const em = smoothstep(0.1, 0, ed) * (1 - pStep);
         if (em > 0) {
           const ecBlend = smoothstep(0, 0.1, ed);
-          const ecR = 25000 + (65535 - 25000) * (1 - ecBlend);
-          const ecG = 8000 + (55000 - 8000) * (1 - ecBlend);
-          const ecB = 2000 + (35000 - 2000) * (1 - ecBlend);
+          const ecR = 25000 + (65535 - 25000) * ecBlend;
+          const ecG = 8000 + (55000 - 8000) * ecBlend;
+          const ecB = 2000 + (35000 - 2000) * ecBlend;
           r += Math.round(ecR * em * 2);
           g += Math.round(ecG * em * 2);
           b += Math.round(ecB * em * 2);

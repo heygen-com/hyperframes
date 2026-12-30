@@ -131,8 +131,11 @@ footage. See [Add captions to a video with AI](/guides/captions-and-recuts).
 
 ## Can I use my own fonts?
 
-Yes. Put the font file in the project and declare it with `@font-face`. A font
-the project does not declare can fall back to a default face in the render, and
+Yes. Put the font file in the project and declare it with `@font-face`. You can
+name the family in `font-family` or in the `font` shorthand, even if you split
+a `clamp()` or `var()` size across lines.
+
+A font the project does not declare can fall back to a default face in the render, and
 `npx hyperframes lint` reports it. See the
 [font lint rules](/reference/lint-rules#fonts).
 
@@ -148,9 +151,10 @@ Not when you preview and render locally: the project stays on your computer.
 Cloud rendering uploads the project to HeyGen, and the hosted connector builds it
 in your HeyGen account. The CLI sends usage data, such as command names and
 render performance, which stays pseudonymous until you sign in (a random id, no name or email). It never sends
-project names or video content. Turn it off with `npx hyperframes telemetry disable`. Your
+project names or video content. Turn it off with `npx hyperframes telemetry disable`. In the
+EU, EEA, UK and Switzerland it stays off until you run `npx hyperframes telemetry enable`. Your
 AI agent sends your prompts to its own provider. See
-[the telemetry reference](/packages/cli#telemetry).
+[Privacy and telemetry](/privacy).
 
 ## Something failed. What do I check first?
 

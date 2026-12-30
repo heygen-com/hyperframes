@@ -8,11 +8,7 @@
  */
 
 import { useEffect, useRef } from "react";
-import {
-  HF_AUDIO_FX_ATTR,
-  serializeAudioFxChain,
-  type HfAudioFxChain,
-} from "@hyperframes/core/audio-fx";
+import { cancelCarve, carveKey, removeCarve, runCarve, type WriteCarve } from "./carveEdit";
 import {
   clipsOverlap,
   DEFAULT_CARVE,
@@ -28,12 +24,13 @@ import {
   isPromiseLike,
   resolveNextCarveSettings,
 } from "./useFxCarveGrouping.js";
-import { type HfAutomation } from "@hyperframes/core/audio-automation";
+
 import { trackCarveChanged } from "./audioFxTelemetry.js";
 import type { DomEditSelection } from "./domEditingTypes";
 import { usePlayerStore } from "../../player";
-import { dropCarveOutput, resolveCarveVoices, withoutCarveLanes } from "./carveOutput.js";
-import { carveLanes, measureCarve, mintCarveNodes } from "./useFxCarveNodes.js";
+import { inStudioEdit, openTrackedStudioEdit } from "../../utils/studioPendingEdits";
+import { resolveCarveVoices } from "./carveOutput.js";
+import { measureCarve } from "./useFxCarveNodes.js";
 import { readClipClock } from "./clipAudioClock.js";
 import { spanOf } from "./propertyPanelAudioFxGroupUtils.js";
 import type { AudioTrackOption } from "./propertyPanelFxCarveModule.js";
@@ -76,13 +73,28 @@ function carveNeedsReanalysis(
   );
 }
 
+interface CarveWrites {
+  quiet: WriteCarve;
+  autoGroup: ((clipIds: readonly string[], groupId: string) => Promise<void>) | undefined;
+}
+
+async function saveCarveSetting(key: string, write: WriteCarve, next: HfCarveSettings | null) {
+  const setting = next ? JSON.stringify(next) : null;
+  const active = next?.enabled && next.sources.length > 0;
+  const value = active ? setting : removeCarve(() => setting);
+  let saved = true;
+  await write(HF_AUDIO_CARVE_ATTR, value, (ok) => {
+    saved = ok;
+  });
+  if (!saved) return null;
+  if (!active) cancelCarve(key);
+  return next;
+}
+
 export function useFxCarve(
   element: DomEditSelection,
-  chain: HfAudioFxChain,
   carve: HfCarveSettings | null,
-  automation: HfAutomation,
-  onSetAttributeQuiet: (attr: string, value: string | null) => void | Promise<void>,
-  writeAutomation: (next: HfAutomation) => void,
+  onSetAttributeQuiet: WriteCarve,
   setAnalysing: (value: boolean) => void,
   /**
    * Write `data-audio-group` on every named clip, atomically, one undo entry.
@@ -187,27 +199,17 @@ export function useFxCarve(
     return carve.sources.filter((id) => present.has(id) || groupIds.has(id));
   })();
 
-  /**
-   * Turn carve on or off.
-   *
-   * Switching off drops the filters it generated — left behind they keep dipping
-   * the bed with nothing in the panel to explain them — but that is a second
-   * attribute, and each write is a read-modify-write against the same source
-   * file. Fired together, both read the same content and the later one drops the
-   * earlier: either the carve settings went and the filters stayed, or the
-   * reverse. Awaiting the first means the second reads the file it produced.
-   *
-   * One commit carrying both would also close the window where a failure of just
-   * the second leaves them half-applied; that needs a multi-attribute quiet
-   * commit, which does not exist yet.
-   */
-  // fallow-ignore-next-line complexity
-  const setCarve = async (nextRaw: HfCarveSettings | null): Promise<void> => {
+  const projectId = usePlayerStore.getState().timelineProjectId;
+  const key = carveKey(projectId, element.sourceFile, element.id);
+  const carveInEdit = async (
+    nextRaw: HfCarveSettings | null,
+    write: CarveWrites,
+  ): Promise<void> => {
     const doc = element.element?.ownerDocument;
     // Plural voiceover ⇒ carve targets a group, always — auto-created here if
     // picking the second voice clip is what just named it. Not unconditionally
     // awaited: see resolveNextCarveSettings's own contract.
-    const resolved = resolveNextCarveSettings(nextRaw, doc, onAutoGroupCarveSources);
+    const resolved = resolveNextCarveSettings(nextRaw, doc, write.autoGroup);
     const next = isPromiseLike(resolved) ? await resolved : resolved;
     if (next === CARVE_ABORTED) return;
     // Which of the carve's settings moved. One event per change with the action
@@ -218,18 +220,22 @@ export function useFxCarve(
       strength: next?.strength,
       sourceCount: next?.sources.length,
     });
-    const generatedOutputStands = Boolean(next?.enabled) && (next?.sources.length ?? 0) > 0;
-    if (!generatedOutputStands) await dropCarveOutput(chain, automation, onSetAttributeQuiet);
-    await onSetAttributeQuiet(HF_AUDIO_CARVE_ATTR, next ? JSON.stringify(next) : null);
-
-    if (carveNeedsReanalysis(carve, next)) await analyse(next);
+    const saved = await saveCarveSetting(key, write.quiet, next);
+    if (carveNeedsReanalysis(carve, saved)) await analyse(saved, write);
   };
 
-  // Voice resolution, measurement, node-minting and lane-building are already
-  // their own functions (resolveCarveVoices, measureCarve, mintCarveNodes,
-  // carveLanes); what is left is the orchestration between them, including the
-  // two-attribute write order the comments below explain the reason for.
-  // fallow-ignore-next-line complexity
+  const setCarve = (nextRaw: HfCarveSettings | null): Promise<void> =>
+    openTrackedStudioEdit((editIds) =>
+      carveInEdit(nextRaw, {
+        quiet: (...args) => inStudioEdit(editIds, () => onSetAttributeQuiet(...args)),
+
+        autoGroup:
+          onAutoGroupCarveSources &&
+          ((clipIds, groupId) =>
+            inStudioEdit(editIds, () => onAutoGroupCarveSources(clipIds, groupId))),
+      }),
+    );
+
   /**
    * One auto-carve decision at a time.
    *
@@ -259,31 +265,7 @@ export function useFxCarve(
     });
   };
 
-  /**
-   * Write what a measurement compiled to: the chain first, then the lanes.
-   *
-   * The chain write is live, like every other one — the runtime swaps the graph
-   * in place, so a reload would only interrupt the audio to reach the same
-   * filters. It is AWAITED because the automation write is a second
-   * read-modify-write against the same file (fired together the later one drops
-   * the earlier), and because a lane naming a node the chain does not carry yet
-   * is pruned when it is read back.
-   */
-  const persistMeasuredCarve = async (
-    measured: NonNullable<Awaited<ReturnType<typeof measureCarve>>>,
-  ): Promise<void> => {
-    const { bands, carved, duck, voiceMix, sampleRate } = measured;
-    const { next, carvedNodes, duckNode } = mintCarveNodes(chain, carved, duck);
-    await onSetAttributeQuiet(HF_AUDIO_FX_ATTR, serializeAudioFxChain(next));
-
-    const lanes = carveLanes(carvedNodes, duckNode, duck, voiceMix, bands, sampleRate);
-    const carriedOver = withoutCarveLanes(automation, chain);
-    if (lanes.length > 0 || carriedOver.lanes.length !== automation.lanes.length) {
-      writeAutomation({ version: 1, lanes: [...carriedOver.lanes, ...lanes] });
-    }
-  };
-
-  const analyse = async (active: HfCarveSettings | null = carve): Promise<void> => {
+  const analyse = async (active: HfCarveSettings | null, write: CarveWrites): Promise<void> => {
     if (!active?.sources.length) return;
     const doc = element.element?.ownerDocument;
     if (!doc) return;
@@ -304,19 +286,23 @@ export function useFxCarve(
     if (voices.length === 0) return;
     setAnalysing(true);
     try {
-      const measured = await measureCarve(
-        doc,
-        voices,
-        active.strength,
-        {
-          src: element.element?.getAttribute("src"),
-          start: element.dataAttributes?.["start"],
-          clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
-        },
-        usePlayerStore.getState().timelineProjectId,
+      await runCarve(
+        key,
+        active,
+        () =>
+          measureCarve(
+            doc,
+            voices,
+            active.strength,
+            {
+              src: element.element?.getAttribute("src"),
+              start: element.dataAttributes?.["start"],
+              clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
+            },
+            projectId,
+          ),
+        write.quiet,
       );
-      if (!measured) return;
-      await persistMeasuredCarve(measured);
     } catch {
       // Leave the chain as it was; the button simply re-enables.
     } finally {

@@ -150,6 +150,26 @@ const PLAYS: Record<string, string> = {
   b.setAttribute("style", "background: url(pic.png); transform: translateX(4px); font-family: 'Sale Sans'");
   document.getElementById("card").append(b);
   b.style.transform = "translateX(8px)";`,
+  sheetSplit: `const s = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  g.textContent = "x/";
+  s.append("#card { background: url(", g, "https://elsewhere.example/v1.png) }");
+  document.querySelector("#card svg").append(s);`,
+  sheetSplitText: `const s = document.createElement("style");
+  const g = document.createElement("b");
+  g.textContent = "x/";
+  const tail = document.createTextNode("pic.png) }");
+  s.append("#card { background: url(", g, tail);
+  document.head.append(s);
+  document.addEventListener("DOMContentLoaded", () => {
+    tail.data = "https://elsewhere.example/v2.png) }";
+  });`,
+  sheetSplitChild: `const s = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  g.textContent = "x/";
+  s.append("#card { background: url(", g);
+  document.querySelector("#card svg").append(s);
+  document.addEventListener("DOMContentLoaded", () => s.append("https://elsewhere.example/v3.png) }"));`,
   styledOwn: `document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("style").textContent += "#card { background: url(pic.png); font-family: 'Sale Sans' }";
   });`,
@@ -287,6 +307,9 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["inlineStyled", /the address https:\/\/elsewhere\.example\/s1\.png/],
     ["inlineStyledMade", /the address https:\/\/elsewhere\.example\/s2\.png/],
     ["inlineStyledEscaped", /the address https:\/\/elsewhere\.example\/s3\.png/],
+    ["sheetSplit", /the address https:\/\/elsewhere\.example\/v1\.png/],
+    ["sheetSplitText", /the address https:\/\/elsewhere\.example\/v2\.png/],
+    ["sheetSplitChild", /the address https:\/\/elsewhere\.example\/v3\.png/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {

@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, writeStore } from "../../auth/store.js";
+import { deleteStore, readStore, removeLogin, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { heygenUserId } from "../../auth/telemetryIdentity.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
 // heygenUserId("alice"): the sha256-derived UUID the web app and Desktop also use.
@@ -18,6 +19,7 @@ const ALICE_USER_ID = "2bd806c9-7f0e-50af-9a1f-c3328fa763a9";
 const verifyState = vi.hoisted(
   () =>
     ({ reject: false, detail: "invalid token", user: { email: "alice@example.com" } }) as {
+      duringVerification?: () => Promise<void>;
       reject: boolean;
       detail: string;
       user: Record<string, unknown>;
@@ -94,6 +96,7 @@ vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
     async getCurrentUser(credential: { access_token?: string }): Promise<Record<string, unknown>> {
+      await verifyState.duringVerification?.();
       if (verifyState.reject) {
         const { ErrUnauthenticated: rej } = await import("../../auth/errors.js");
         throw rej(verifyState.detail);
@@ -169,6 +172,7 @@ describe("auth login", () => {
   });
 
   afterEach(async () => {
+    delete verifyState.duringVerification;
     vi.restoreAllMocks();
     await envFixture.restore();
     for (const [key, value] of Object.entries(runtimeEnv)) {
@@ -211,6 +215,69 @@ describe("auth login", () => {
     const { credentials } = await readStore();
     expect(credentials.api_key).toBe("hg_previous_good");
   });
+
+  it("leaves the store empty when logout wins during key verification", async () => {
+    await writeStore({ oauth: { access_token: "previous" } });
+    verifyState.duringVerification = async () => {
+      await deleteStore();
+      throw new Error("offline");
+    };
+    await expect(runLogin("hg_new_good_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect((await readStore()).source).toBe("absent");
+  });
+
+  it.each([true, false])(
+    "cannot restore a key after another login and logout leave the file absent (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ api_key: "hg_newer_key" });
+        await removeLogin(false);
+        if (offline) throw new Error("offline");
+      };
+      await expect(runLogin("hg_pending_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).source).toBe("absent");
+
+      delete verifyState.duringVerification;
+      await runLogin("hg_later_key");
+      expect((await readStore()).credentials.api_key).toBe("hg_later_key");
+    },
+  );
+
+  it("preserves a newer profile after an offline retry with the same key", async () => {
+    const key = { api_key: "hg_previous_good" };
+    await writeStore(key);
+    verifyState.duringVerification = async () => {
+      await writeStore({ ...key, user: { username: "verified" } });
+      throw new Error("offline");
+    };
+    await expect(runLogin(key.api_key)).rejects.toThrow("offline");
+    expect((await readStore()).credentials.user?.username).toBe("verified");
+  });
+
+  it("keeps a newer login when an earlier key is rejected", async () => {
+    verifyState.reject = true;
+    verifyState.duringVerification = () => writeStore({ api_key: "hg_newer_key" });
+    await expect(runLogin("hg_badnewkey")).rejects.toThrow(CliRuntimeError);
+    expect((await readStore()).credentials.api_key).toBe("hg_newer_key");
+  });
+
+  it.each([true, false])(
+    "keeps the OAuth profile during key verification (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ oauth: { access_token: "session" }, user: { username: "newer" } });
+        if (offline) throw new Error("offline");
+      };
+      const login = runLogin("hg_new_good_key");
+      if (offline) await expect(login).rejects.toThrow("offline");
+      else await login;
+      expect((await readStore()).credentials).toMatchObject({
+        api_key: "hg_new_good_key",
+        oauth: { access_token: "session" },
+        user: { username: "newer" },
+      });
+    },
+  );
 
   it("persists the key on a successful login", async () => {
     verifyState.reject = false;
@@ -286,19 +353,16 @@ describe("auth login", () => {
     verifyState.user = { email: "Alice@Example.com", username: "alice" };
     await runLogin("hg_goodkey456");
     expect(telemetry.identifyUser).toHaveBeenCalledWith(ALICE_USER_ID, {
-      email: "alice@example.com",
       heygen_username: "alice",
     });
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", ALICE_USER_ID);
   });
 
-  it("falls back to the email when the account has no username", async () => {
+  it("does not identify an account without a username, and never uses the email", async () => {
     verifyState.user = { email: "alice@example.com" };
     await runLogin("hg_goodkey456");
-    expect(telemetry.identifyUser).toHaveBeenCalledWith("alice@example.com", {
-      email: "alice@example.com",
-    });
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", "alice@example.com");
+    expect(telemetry.identifyUser).not.toHaveBeenCalled();
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", undefined);
   });
 
   it("does not identify when the identity probe returns nothing", async () => {
@@ -496,16 +560,20 @@ describe("auth login", () => {
   });
 
   it("verifies the device token before persisting it", async () => {
-    verifyState.user = { email: "device@example.com" };
+    verifyState.user = { email: "device@example.com", username: "device-user" };
     await runCommand({ device: true });
 
     expect(deviceAuth.start).toHaveBeenCalledOnce();
     expect(deviceAuth.persist).toHaveBeenCalledWith(
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
+      expect.any(Object),
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith(
+      "device",
+      heygenUserId("device-user"),
+    );
   });
 
   it("revokes and never persists a device token that identity verification rejects", async () => {
@@ -529,14 +597,14 @@ describe("auth login", () => {
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {
     process.env["HEYGEN_ACCESS_TOKEN"] = "env-at";
-    usersByToken["env-at"] = { email: "a@example.com" };
-    usersByToken["browser-at"] = { email: "b@example.com" };
+    usersByToken["env-at"] = { email: "a@example.com", username: "user-a" };
+    usersByToken["browser-at"] = { email: "b@example.com", username: "user-b" };
     await runCommand({});
 
     const { credentials } = await readStore();
     expect(credentials.oauth?.access_token).toBe("browser-at");
     expect(credentials.user?.email).toBe("b@example.com");
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", "b@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", heygenUserId("user-b"));
   });
 
   it("tells a timed-out browser login how to recover", async () => {

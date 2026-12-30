@@ -5,11 +5,12 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
-import { copyFile, readFile } from "fs/promises";
-import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
-import { join, resolve } from "path";
+import { copyFile, readFile, rename } from "fs/promises";
+import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { basename, join, resolve } from "path";
 
 import {
   createCaptureSession,
@@ -21,6 +22,7 @@ import {
   getCapturePerfSummary,
   seekDeVerifyTruth,
   DrawElementVerificationError,
+  isDrawElementVerificationError,
   type CaptureSession,
   type CaptureOptions,
   type CapturePerfSummary,
@@ -28,6 +30,7 @@ import {
 } from "./frameCapture.js";
 import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
 import { retainCapturePerf } from "./pageTextBounds.js";
+import { pageText } from "../utils/withoutFileNames.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
@@ -39,11 +42,14 @@ import { resolveHeadlessShellPath } from "./browserManager.js";
 import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
+import { noteStalledPage } from "./stallPageCounts.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -268,8 +274,13 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
+
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -347,9 +358,13 @@ export function distributeFramesInterleaved(
 
 /**
  * Re-split a contiguous or interleaved pool for its first `keep` workers, in place. Worker 0 keeps its task (its
- * page is loaded); the others keep their output folders. Returns false, unchanged, for any other shape of split.
+ * page is loaded). Others keep their folders. Shrinking separate gaps requires a queue for deferred work.
  */
-export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
+export function shrinkTasks(
+  tasks: WorkerTask[],
+  keep: number,
+  defer?: (tasks: WorkerTask[]) => void,
+): boolean {
   const first = tasks[0];
   if (!first || keep < 1 || keep >= tasks.length) return false;
   const stride = first.frameStride ?? 1;
@@ -369,7 +384,11 @@ export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
         task.startFrame === first.startFrame + i * blockSize &&
         task.endFrame === first.endFrame,
     );
-  if (!contiguous && !interleaved) return false;
+  if (!contiguous && !interleaved) {
+    if (!defer) return false;
+    defer(tasks.splice(keep));
+    return true;
+  }
   const end = contiguous ? tasks[tasks.length - 1]!.endFrame : first.endFrame;
   const split = contiguous
     ? distributeFrames(end - first.startFrame, keep, "", first.startFrame)
@@ -742,7 +761,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };
@@ -877,12 +896,13 @@ async function executeWorkerTask(
   };
 
   try {
+    signal?.throwIfAborted();
     const launch = createCaptureSession(
       serverUrl,
       task.outputDir,
       { ...captureOptions, staticDedupFrameRange: { start: task.startFrame, end: task.endFrame } },
       createBeforeCaptureHook(),
-      workerConfig,
+      { ...workerConfig, signal },
     );
     session = await runPhase("browser_launch", () => launch).catch(async (error: unknown) => {
       // Close a launch that lost to cancel or its deadline before settling: Puppeteer's exit hook skips browsers.
@@ -973,7 +993,9 @@ async function executeWorkerTask(
   } catch (error) {
     if (task.workerId === 0) gate?.fail(error);
     if (!prepared) preparation?.missed(task.workerId);
-    const diagnostics = session ? selectWorkerDiagnostics(session.browserConsoleBuffer) : [];
+    const diagnostics = selectWorkerDiagnostics(session?.browserConsoleBuffer ?? []).map((line) =>
+      pageText(session?.config, line),
+    );
     const workerDiagnostic: CaptureWorkerDiagnostic = {
       workerId: task.workerId,
       framesCaptured,
@@ -981,9 +1003,17 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const verdict = signal?.aborted
-      ? await stalledSessionFailure(session, error, signal.reason)
-      : sessionFailure(session, error);
+    const diskDamage =
+      !onFrameBuffer &&
+      session?.captureMode === "drawelement" &&
+      isDrawElementVerificationError(error);
+    const verdict = diskDamage
+      ? error
+      : signal?.aborted
+        ? await stalledSessionFailure(session, error, signal.reason)
+        : sessionFailure(session, error);
+    const pageAnswered = verdict === error;
+    if (signal?.aborted && pageAnswered) await noteStalledPage(session, signal.reason);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
@@ -1071,6 +1101,8 @@ export interface ParallelCaptureHooks {
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
   knownSoftwareGpuVerified?: boolean;
+  /** A disk retry can schedule the gaps that did not fit this pool in another batch. */
+  deferTasks?: (tasks: WorkerTask[]) => void;
 }
 
 interface SessionPreparation {
@@ -1115,8 +1147,8 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
  * first pool-fatal failure reaches `hooks.onWorkerFailure` with the ORIGINAL
  * `CaptureFailure` before the peers are aborted, and a hook that throws cannot
  * skip that abort (the pool still rejects with its own classified failure,
- * not the hook's error). Later failures are ignored: the first one owns the
- * abort reason. `onFailure` runs synchronously at the tail of a worker's
+ * not the hook's error). Only the first failure owns the abort reason.
+ * Disk comparison failures also reach screenshot recovery. `onFailure` runs synchronously at the tail of a worker's
  * catch, before that worker's promise settles, so the hook always precedes
  * the pool's rejection. Exported for tests.
  */
@@ -1127,11 +1159,21 @@ export function createPoolFailureHandler(args: {
 }): {
   onFailure: (failure: CaptureFailure) => void;
   firstFatalFailure: () => CaptureFailure | undefined;
+  rejectionCause: (fallback: CaptureFailure | undefined) => CaptureFailure | undefined;
 } {
   let firstFatalFailure: CaptureFailure | undefined;
+  let diskVerification: CaptureFailure | undefined;
   return {
     firstFatalFailure: () => firstFatalFailure,
+    rejectionCause: (fallback) => diskVerification ?? fallback,
     onFailure: (failure) => {
+      if (
+        !args.streaming &&
+        failure.kind === "verification" &&
+        isDrawElementVerificationError(failure)
+      ) {
+        diskVerification ??= failure;
+      }
       if (firstFatalFailure || !isPoolFatalWorkerFailure(failure, args.streaming)) return;
       firstFatalFailure = failure;
       try {
@@ -1226,13 +1268,14 @@ async function launchWithinMemory(
   ) => Promise<WorkerResult>,
   drawnRssMb: () => Promise<number | undefined>,
   knownBrowserRssMb?: number,
+  defer?: ParallelCaptureHooks["deferTasks"],
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
   const requested = tasks.length;
   if (knownBrowserRssMb !== undefined && knownBrowserRssMb > 0) {
     const keep = workersWithinMemory(requested, knownBrowserRssMb);
-    if (shrinkTasks(tasks, keep)) {
+    if (shrinkTasks(tasks, keep, defer)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
@@ -1250,7 +1293,7 @@ async function launchWithinMemory(
     // One worker is the floor: a probe could not lower it, and its browser would sit beside worker 0's.
     const drawn = keep > MIN_WORKERS && keep < requested ? await drawnRssMb() : undefined;
     keep = workersWithinMemory(keep, drawn);
-    if (shrinkTasks(tasks, keep)) {
+    if (shrinkTasks(tasks, keep, defer)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
@@ -1319,6 +1362,60 @@ function parallelKnownBrowserRssMb(
     shouldVerifyWorkerGpu(0, config) &&
     hooks?.knownSoftwareGpuVerified !== true;
   return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
+}
+
+function poolFailure(
+  results: WorkerResult[],
+  errors: WorkerResult[],
+  workerSignal: AbortSignal,
+  failureHandler: ReturnType<typeof createPoolFailureHandler>,
+  mustVerify: boolean,
+): CaptureFailure {
+  const causes = ownFailures(errors, workerSignal);
+  const errorMessages = formatPoolFailure(errors, causes);
+  const representative =
+    failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
+  const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
+  // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
+  const poolReason =
+    representative && !errors.some((result) => result.failure === representative)
+      ? `${representative.message}; `
+      : "";
+  return new CaptureFailure({
+    kind: representative?.kind ?? "io",
+    message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
+    cause: failureHandler.rejectionCause(representative),
+    pageBusy:
+      !poolReason && causes.length > 0 && causes.every((result) => isPageBusyOnly(result.failure)),
+    workerDiagnostics,
+    pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
+    ...poolModesAfterFailure(results, errors, mustVerify),
+  });
+}
+
+function poolModesAfterFailure(
+  results: WorkerResult[],
+  errors: WorkerResult[],
+  mustVerify: boolean,
+) {
+  // Only recorded screenshot and BeginFrame output can survive an unfinished worker without a check.
+  const kept = results.filter(
+    (result) =>
+      !mustVerify ||
+      !errors.includes(result) ||
+      result.frameCaptureMode === "screenshot" ||
+      result.frameCaptureMode === "beginframe",
+  );
+  return {
+    sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+    reusableWorkerIds: kept.map((result) => result.workerId),
+    frameModes: kept.flatMap((result) =>
+      result.frameCaptureMode ? [result.frameCaptureMode] : [],
+    ),
+    launchModes: kept.flatMap((result) =>
+      result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
+    ),
+  };
 }
 
 export async function executeParallelCapture(
@@ -1431,7 +1528,7 @@ export async function executeParallelCapture(
       preparation,
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
-      () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      () => tasks.length === 1 || shrinkTasks(tasks, 1, hooks?.deferTasks),
       hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
@@ -1461,74 +1558,69 @@ export async function executeParallelCapture(
         probeLimitMs,
       ),
     parallelKnownBrowserRssMb(hooks, config),
+    hooks?.deferTasks,
   );
 
   flagSilentWorkerExits(results);
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
-    const representative =
-      failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
-    const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
-    // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
-    const poolReason =
-      representative && !errors.some((result) => result.failure === representative)
-        ? `${representative.message}; `
-        : "";
-    throw new CaptureFailure({
-      kind: representative?.kind ?? "io",
-      message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
-      cause: representative,
-      workerDiagnostics,
-      pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
-      sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
-      frameModes: results.flatMap((result) =>
-        result.frameCaptureMode ? [result.frameCaptureMode] : [],
-      ),
-      launchModes: results.flatMap((result) =>
-        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
-      ),
-    });
+    throw poolFailure(
+      results,
+      errors,
+      workerSignal,
+      failureHandler,
+      !onFrameBuffer && !!config?.useDrawElement,
+    );
   }
 
   return results;
 }
+
+const MOVES_AHEAD_OF_ENCODER_READS = 8;
 
 export async function mergeWorkerFrames(
   workDir: string,
   tasks: WorkerTask[],
   outputDir: string,
   onlyPaths?: ReadonlySet<string>,
+  onMoved?: (done: number, total: number) => void,
 ): Promise<number> {
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
-  let totalFrames = 0;
-  const sortedTasks = [...tasks].sort((a, b) => a.startFrame - b.startFrame);
-
-  for (const task of sortedTasks) {
-    if (!existsSync(task.outputDir)) {
-      continue;
-    }
-
-    const files = readdirSync(task.outputDir)
-      .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
-      .filter((f) => !onlyPaths || onlyPaths.has(resolve(task.outputDir, f)))
-      .sort();
-    const copyTasks = files.map(async (file) => {
-      const sourcePath = join(task.outputDir, file);
-      const targetPath = join(outputDir, file);
+  const paths = [...tasks]
+    .sort((a, b) => a.startFrame - b.startFrame)
+    .filter((task) => existsSync(task.outputDir))
+    .flatMap((task) =>
+      readdirSync(task.outputDir)
+        .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
+        .map((f) => join(task.outputDir, f))
+        .filter((path) => !onlyPaths || onlyPaths.has(resolve(path)))
+        .sort(),
+    );
+  const left = paths.values();
+  let moved = 0;
+  let failure: { error: unknown } | undefined;
+  let renameUntilRefused: (from: string, to: string) => Promise<void> = renameWithRetryAsync;
+  const move = async () => {
+    for (const path of left) {
+      const target = join(outputDir, basename(path));
       try {
-        await renameWithRetryAsync(sourcePath, targetPath);
-      } catch {
-        await copyFile(sourcePath, targetPath);
+        await renameUntilRefused(path, target).catch(() => {
+          renameUntilRefused = rename;
+          return retryWindowsHold(() => copyFile(path, target));
+        });
+        if (!failure) onMoved?.(++moved, paths.length);
+      } catch (error) {
+        failure ??= { error };
       }
-    });
-    await Promise.all(copyTasks);
-    totalFrames += files.length;
-  }
-
-  return totalFrames;
+      if (failure) return;
+    }
+  };
+  // Each stops by itself, so that nothing still moves or reports once this has failed.
+  await Promise.all(Array.from({ length: MOVES_AHEAD_OF_ENCODER_READS }, move));
+  if (failure) throw failure.error;
+  return paths.length;
 }
 
 export function getSystemResources(): {

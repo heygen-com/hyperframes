@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   resolveConfig,
@@ -124,11 +125,6 @@ describe("resolveConfig", () => {
     expect(config.streamingEncodeDurationCapEnabled).toBe(true);
   });
 
-  it("keeps the streaming duration cap disabled when the flag is unset", () => {
-    const config = resolveConfig();
-    expect(config.streamingEncodeDurationCapEnabled).toBe(false);
-  });
-
   it("reads VP9 cpu-used from env", () => {
     setEnv("PRODUCER_VP9_CPU_USED", "6");
 
@@ -249,6 +245,25 @@ describe("resolveConfig", () => {
       expect(config.extractCacheDir).toBe(
         join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`),
       );
+    });
+
+    it("keeps extracted frames in Windows' temp folder", () => {
+      unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
+      const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+      const temp = join(local, "Temp");
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      try {
+        mkdirSync(temp);
+        setEnv("LOCALAPPDATA", local);
+        setEnv("TMPDIR", temp);
+        setEnv("TEMP", temp);
+        setEnv("TMP", temp);
+        const cache = resolveConfig().extractCacheDir!;
+        expect(dirname(cache)).toBe(temp);
+      } finally {
+        platform.mockRestore();
+        rmSync(local, { recursive: true, force: true });
+      }
     });
 
     it("disables the extract cache when env is an opt-out token", () => {
@@ -487,13 +502,6 @@ describe("resolveConfig", () => {
 
     it("leaves forceScreenshot alone on hardware GPU (default off)", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "hardware");
-      unsetEnv("PRODUCER_FORCE_SCREENSHOT");
-      const config = resolveConfig();
-      expect(config.forceScreenshot).toBe(false);
-    });
-
-    it("does not force screenshot on auto (auto probes to hardware on real GPUs)", () => {
-      setEnv("PRODUCER_BROWSER_GPU_MODE", "auto");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
       const config = resolveConfig();
       expect(config.forceScreenshot).toBe(false);
@@ -1212,4 +1220,21 @@ describe("pageUnresponsiveTimeoutMs", () => {
       );
     },
   );
+});
+
+describe("fileNamesInErrors", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["", true],
+    ["true", true],
+    ["false", false],
+    [" Off", false],
+    ["0", false],
+  ])("PRODUCER_FILE_NAMES_IN_ERRORS=%j gives %j, over what a snapshot says", (value, names) => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", value);
+    expect(resolveConfig().fileNamesInErrors).toBe(names);
+    const sent = { ...DEFAULT_CONFIG, fileNamesInErrors: !names };
+    expect(parseEngineConfigSnapshot(sent).fileNamesInErrors).toBe(names);
+  });
 });

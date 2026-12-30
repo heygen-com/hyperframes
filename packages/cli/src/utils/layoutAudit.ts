@@ -21,6 +21,7 @@ export type LayoutIssueCode =
   | "text_occluded"
   | "text_over_line"
   | "text_over_face"
+  | "graphic_over_face"
   | "canvas_covered"
   | "video_alpha_unread"
   | "text_not_painted"
@@ -48,7 +49,8 @@ export type LayoutIssueCode =
   | "motion_off_frame"
   | "motion_frozen"
   | "motion_selector_missing"
-  | "motion_selector_ambiguous";
+  | "motion_selector_ambiguous"
+  | "motion_hidden_in_window";
 
 export type LayoutIssueSeverity = "error" | "warning" | "info";
 
@@ -61,6 +63,7 @@ export interface LayoutIssue {
   lastSeen?: number;
   occurrences?: number;
   heldMs?: number;
+  captionOverlap?: boolean;
   selector: string;
   containerSelector?: string;
   text?: string;
@@ -69,7 +72,7 @@ export interface LayoutIssue {
   containerRect?: LayoutRect;
   overflow?: LayoutOverflow;
   /** 0-1. `text_occluded`: probe-grid share hit by an opaque occluder, or behind a transparent video
-   * the most covered word's share under its alpha. `text_over_face`: the share of `faceRect` covered. */
+   * the most covered word's share under its alpha. `text_over_face`, `graphic_over_face`: of `faceRect`. */
   coveredFraction?: number;
   faceRect?: { x: number; y: number; width: number; height: number };
   /** `text_occluded` only: the global window the element's own clip is on screen. */
@@ -300,6 +303,7 @@ export function collapseStaticLayoutIssues(
   totalSampleCount?: number,
   sampleTimes?: readonly number[],
   finalFrame?: FinalFrameAuditContext,
+  overlapSamples = sampleTimes,
 ): LayoutIssue[] {
   const groups = new Map<
     string,
@@ -344,14 +348,19 @@ export function collapseStaticLayoutIssues(
     finalFrame?.time,
   );
 
-  return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) =>
-    tierIssue(
+  // A clear frame between two flashes breaks a caption hold, even on an irregular grid.
+  const nextSample =
+    overlapSamples && new Map(overlapSamples.slice(1).map((time, i) => [overlapSamples[i]!, time]));
+  return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) => {
+    const run = longestContiguousRun(times, issue.captionOverlap ? nextSample : undefined);
+    return tierIssue(
       {
         ...issue,
         firstSeen,
         lastSeen,
         occurrences,
-        heldMs: longestContiguousRunMs(times),
+        heldMs: runDurationMs(run),
+        ...(issue.captionOverlap ? { time: run[Math.floor((run.length - 1) / 2)]! } : {}),
         times: [...new Set(times)].sort((a, b) => a - b),
       },
       multiSampleRun,
@@ -359,8 +368,8 @@ export function collapseStaticLayoutIssues(
       sampleTimes,
       finalFrame,
       finalFrameCovered,
-    ),
-  );
+    );
+  });
 }
 
 function hasTransientCoverAtFinalFrame(
@@ -378,18 +387,28 @@ function hasTransientCoverAtFinalFrame(
 }
 
 export function longestContiguousRunMs(times: number[]): number {
-  const run = longestContiguousRun(times);
+  return runDurationMs(longestContiguousRun(times));
+}
+
+function runDurationMs(run: number[]): number {
   return ((run.at(-1) ?? 0) - (run[0] ?? 0)) * 1000;
 }
 
-export function longestContiguousRun(times: number[]): number[] {
+export function longestContiguousRun(
+  times: number[],
+  nextSample?: ReadonlyMap<number, number>,
+): number[] {
   const sorted = [...new Set(times)].sort((a, b) => a - b);
   let longest: number[] = [];
   let run: number[] = [];
   const span = (values: number[]) => (values.at(-1) ?? 0) - (values[0] ?? 0);
   for (const current of sorted) {
     const previous = run.at(-1);
-    if (previous !== undefined && (current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS) {
+    if (
+      previous !== undefined &&
+      ((current - previous) * 1000 > CONTIGUOUS_SAMPLE_GAP_MS ||
+        (nextSample && nextSample.get(previous) !== current))
+    ) {
       if (longest.length === 0 || span(run) > span(longest)) longest = run;
       run = [];
     }
@@ -512,7 +531,7 @@ function isContentOverlapHeldLongEnough(issue: LayoutIssue, occurrences: number)
 }
 
 // Platform guidance, not a defect: it never fails --strict and is the first to go past --max-issues.
-export function isGuidanceIssue(issue: Pick<LayoutIssue, "code">): boolean {
+export function isGuidanceIssue(issue: { code: string }): boolean {
   return issue.code === "outside_safe_zone";
 }
 
@@ -567,7 +586,7 @@ function uniqueSortedTimes(times: number[]): number[] {
   return [...new Set(rounded)].sort((a, b) => a - b);
 }
 
-export const MAX_TRANSITION_SAMPLES = 1000;
+const MAX_TRANSITION_SAMPLES = 1000;
 
 export interface TransitionSampleOptions {
   duration: number;

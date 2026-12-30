@@ -1,3 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises";
+vi.mock("node:timers/promises", async (load) => {
+  const real = await load<typeof import("node:timers/promises")>();
+  return { ...real, setTimeout: vi.fn(real.setTimeout) };
+});
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
@@ -154,6 +159,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(sleep).mockReset();
   vi.mocked(globalThis.setTimeout).mockRestore();
   heldDeadlines.clear();
   vi.useRealTimers();
@@ -460,6 +466,197 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     );
     expect(readFileSync(path, "utf8")).toBe("complete");
     expect(temporaryDownloadEntries(dir)).toEqual([]);
+  });
+
+  // fails without the fix: a host limiting us got one immediate retry, so every 429 burst failed the render.
+  it("retries a 429 twice, as soon as Retry-After allows, and publishes the file", async () => {
+    const limited = () => new Response(null, { status: 429, headers: { "retry-after": "0" } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(new Response("complete"));
+    stubFetch(fetchMock);
+    const onTelemetry = vi.fn();
+    const dir = makeTempDir();
+
+    const path = await downloadToTemp(
+      "https://cdn.example/clips/limited.mp4",
+      dir,
+      1_000,
+      undefined,
+      undefined,
+      { onTelemetry },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "retrying", status: 429, retryAfterMs: 0 }),
+    );
+    expect(readFileSync(path, "utf8")).toBe("complete");
+  });
+
+  // fails without the fix: a host asking for a minute got asked again at once.
+  it("does not ask again sooner than a host's long Retry-After; the caller's retry takes it", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
+    stubFetch(fetchMock);
+
+    await expect(
+      downloadToTemp("https://cdn.example/clips/limited-long.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({
+      kind: "http_transient",
+      retryable: true,
+      status: 429,
+    } satisfies Partial<UrlDownloadError>);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits out the reported delay even if the first timer wakes early", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const start = performance.now();
+    const waits: number[] = [];
+    vi.mocked(sleep).mockImplementation(async (ms) => {
+      waits.push(Number(ms));
+      vi.advanceTimersByTime(Number(ms) - (waits.length === 1 ? 10 : 0));
+    });
+    const onTelemetry = vi.fn();
+    stubFetch(
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "1" } }))
+        .mockResolvedValueOnce(new Response("complete")),
+    );
+    await downloadToTemp(
+      "https://cdn.example/clips/wait.mp4",
+      makeTempDir(),
+      5_000,
+      undefined,
+      undefined,
+      { onTelemetry },
+    );
+    expect(waits[0]).toBeGreaterThanOrEqual(1_000);
+    expect(waits[1]).toBe(10);
+    expect(performance.now() - start).toBe(waits[0]);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "retrying", status: 429, waitMs: waits[0] }),
+    );
+  });
+
+  it("does not announce or send a retry cancelled during the wait", async () => {
+    const controller = new AbortController();
+    const retry = vi.fn();
+    const onTelemetry = vi.fn();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "5" } }));
+    stubFetch(fetchMock);
+    vi.mocked(sleep).mockImplementationOnce(async (_ms, _value, options) => {
+      expect(options?.signal).toBe(controller.signal);
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    await expect(
+      downloadToTemp(
+        "https://cdn.example/clips/cancel-wait.mp4",
+        makeTempDir(),
+        5_000,
+        controller.signal,
+        retry,
+        { onTelemetry },
+      ),
+    ).rejects.toMatchObject({ kind: "cancelled" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
+  });
+
+  it.each([429, 503])(
+    "waits before retrying a %i even when the redirect changes folders",
+    async (status) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      vi.mocked(sleep).mockImplementation(async (ms) => {
+        vi.advanceTimersByTime(Number(ms));
+      });
+      const calls: number[] = [];
+      const start = performance.now();
+      const link = "https://links.example/go/a";
+      let folder = 0;
+      stubFetch(
+        vi.fn(async (url: string) => {
+          calls.push(performance.now() - start);
+          if (url === link)
+            return new Response(null, {
+              status: 302,
+              headers: { location: `https://media.example/${++folder}/a.mp4` },
+            });
+          return folder === 1
+            ? new Response(null, { status, headers: { "retry-after": "3" } })
+            : new Response("complete");
+        }),
+      );
+      const onTelemetry = vi.fn();
+      const path = await downloadToTemp(link, makeTempDir(), 5_000, undefined, undefined, {
+        onTelemetry,
+      });
+      expect(readFileSync(path, "utf8")).toBe("complete");
+      expect(calls).toHaveLength(4);
+      expect(calls[2]).toBeGreaterThanOrEqual(3000);
+      expect(calls[2]).toBeLessThanOrEqual(8000);
+      expect(calls[3]).toBe(calls[2]);
+      expect(onTelemetry).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: "retrying", waitMs: calls[2] }),
+      );
+    },
+  );
+
+  it.each(["separate", "shared", "absent"])(
+    "a huge Retry-After leaves the next download free with %s signals",
+    async (scope) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { "retry-after": "999999999" } }),
+        )
+        .mockResolvedValueOnce(new Response("other render"));
+      stubFetch(fetchMock);
+      const first = scope === "absent" ? undefined : new AbortController().signal;
+      const second = scope === "separate" ? new AbortController().signal : first;
+      await expect(
+        downloadToTemp("https://media.example/clips/one.mp4", makeTempDir(), 1000, first),
+      ).rejects.toMatchObject({ status: 429, retryable: true });
+      const file = await downloadToTemp(
+        "https://media.example/clips/two.mp4",
+        makeTempDir(),
+        1000,
+        second,
+      );
+      expect(readFileSync(file, "utf8")).toBe("other render");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a refusal that is not pacing (404, or 500 with no Retry-After) does not hold back the next download", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response("complete"));
+    stubFetch(fetchMock);
+
+    await expect(
+      downloadToTemp("https://cdn.example/clips/gone.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      downloadToTemp("https://cdn.example/clips/broken.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 500 });
+    const path = await downloadToTemp("https://cdn.example/clips/fine.mp4", makeTempDir(), 1_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(readFileSync(path, "utf8")).toBe("complete");
   });
 
   it("does not expose a signed URL supplied through hostile HTTP status text", async () => {

@@ -104,6 +104,24 @@ function byTextButton(host: HTMLElement, text: string): HTMLButtonElement | unde
 
 const SAMPLE_RATE = 48000;
 
+function recordAttributes(
+  initial: Record<string, string>,
+  record: (attr: string, value: string | null) => void,
+): import("./carveEdit").WriteCarve {
+  const current = { ...initial };
+  return (attr, edit) => {
+    const updates =
+      edit !== null && typeof edit === "object"
+        ? edit.resolve((name) => current[name.slice(5)] ?? null)
+        : { [attr]: edit };
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null) delete current[key.slice(5)];
+      else current[key.slice(5)] = value;
+      record(key, value);
+    }
+  };
+}
+
 function mount(dataAttributes: Record<string, string>, alone = false, voices = 2) {
   // Every write is quiet: persisted without the preview reload that would
   // restart every playing track, but with a selection resync so the panel sees
@@ -117,7 +135,7 @@ function mount(dataAttributes: Record<string, string>, alone = false, voices = 2
     trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
-        onSetAttributeQuiet={onSetAttributeQuiet}
+        onSetAttributeQuiet={recordAttributes(dataAttributes, onSetAttributeQuiet)}
         onSetAttributeLive={onSetAttributeLive}
       />,
     );
@@ -175,6 +193,64 @@ const writeTo = (calls: unknown[][], attr: string): unknown[] | undefined =>
   calls.filter((c) => c[0] === attr).at(-1);
 
 describe("AudioFxGroup automation", () => {
+  it.each(["drag", "Enter"])(
+    "drops a failed %s when the saved dial setting comes back unchanged",
+    (gesture) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = trackedRoot(host);
+      const element = audioSelection({ "fx-chain": CHAIN }, true);
+      const quiet = vi.fn();
+      const live = vi.fn();
+      const render = (selection: DomEditSelection) =>
+        act(() => {
+          root.render(
+            <AudioFxGroup
+              element={selection}
+              onSetAttributeQuiet={quiet}
+              onSetAttributeLive={live}
+            />,
+          );
+        });
+      render(element);
+      const slider = host.querySelector<HTMLInputElement>(".hf-fx-slider")!;
+      const number = host.querySelector<HTMLInputElement>(".hf-fx-number")!;
+      const original = slider.value;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      if (gesture === "drag") {
+        act(() => {
+          number.focus();
+          slider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          slider.focus();
+          set.call(slider, "15000");
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(number.value).not.toBe("900");
+        act(() => slider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+        // Chromium sends change after pointerup, with the range rounded to a step.
+        act(() => {
+          set.call(slider, "15005");
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      } else {
+        act(() => {
+          number.focus();
+          set.call(number, "1800");
+          number.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        act(() =>
+          number.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+        );
+      }
+      expect(live).toHaveBeenCalledTimes(1);
+      render(element);
+      expect(quiet).toHaveBeenCalledTimes(1);
+      expect(number.value).not.toBe("900");
+      render({ ...element });
+      expect(number.value).toBe("900");
+      expect(slider.value).toBe(original);
+    },
+  );
+
   it("renders the chain's parameters", () => {
     const { host } = mount({ "fx-chain": CHAIN });
     // The one knob that carries the module is on the open face; the rest are one
@@ -2299,7 +2375,10 @@ describe("AudioFxGroup carve against a deleted voice", () => {
               element: bed,
             } as unknown as DomEditSelection
           }
-          onSetAttributeQuiet={onSetAttributeQuiet}
+          onSetAttributeQuiet={recordAttributes(
+            { "fx-carve": carve, "fx-chain": CARVED_CHAIN, automation: CARVED_AUTOMATION },
+            onSetAttributeQuiet,
+          )}
           onSetAttributeLive={vi.fn()}
         />,
       );

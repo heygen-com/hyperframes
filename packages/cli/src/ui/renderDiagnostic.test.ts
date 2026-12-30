@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CaptureFailure,
+  PageCrashedError,
+  PageScriptBusyError,
   processCompositionAudio,
   type AudioFailureDiagnostic,
 } from "@hyperframes/engine";
@@ -100,6 +102,7 @@ describe("render diagnostic wire", () => {
     expect(line).not.toContain(PRIVATE);
   });
 
+  const BUSY = new PageScriptBusyError(60_000).message;
   it.each([
     [
       new RenderQualityError([
@@ -162,6 +165,27 @@ describe("render diagnostic wire", () => {
       new CaptureFailure({ kind: "protocol_timeout", message: PRIVATE }),
       "CAPTURE_PROTOCOL_TIMEOUT",
     ],
+    [new PageScriptBusyError(60_000), "CAPTURE_PAGE_BUSY"],
+    [new PageCrashedError(new Error("Page crashed!")), "CAPTURE_PAGE_CRASHED"],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; diagnostics: ENOENT: no such file, open '${PRIVATE}'; Worker 1: ${BUSY}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: true,
+        pageErrorLines: [PRIVATE],
+      }),
+      "CAPTURE_PAGE_BUSY",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; Worker 1: Target closed ${PRIVATE}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: false,
+      }),
+      "CAPTURE_AUTHORING",
+    ],
     [new Error(PRIVATE), "RENDER_FAILED"],
     [
       Object.assign(new Error(PRIVATE), { name: "SegmentEncoderSpawnError" }),
@@ -176,6 +200,7 @@ describe("render diagnostic wire", () => {
     [new Error(`Faststart failed: FFmpeg exited with code 1 ${PRIVATE}`), "FASTSTART_FAILED"],
     [new Error(`Audio muxing failed: ${PRIVATE}`), "AUDIO_MUX_FAILED"],
     [new Error(`Encoding failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
+    [new Error(`Streaming encode failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
     [new Error(`Segment 2 encode failed: ${PRIVATE}`), "ENCODER_EXITED"],
     [
       new Error(`Streaming encoder exited before frame 0 was written: ${PRIVATE}`),
@@ -270,14 +295,16 @@ for (const scenario of cases) {
   it.skipIf(process.platform === "win32")(
     `carries a real ${scenario.name} through the mixer, producer policy and final CLI line`,
     async () => {
-      const root = mkdtempSync(join(tmpdir(), "hf-diagnostic-private-"));
+      const root = resolve(mkdtempSync(join(tmpdir(), "hf-diagnostic-private-")));
       roots.push(root);
       // A stand-in answering every call as an encode wrote "audio" to `-demuxers`, the listing's last argument.
-      const stray = join(process.cwd(), "-demuxers");
-      rmSync(stray, { force: true });
-      const executable = join(root, "ffmpeg-private");
+      const stray = join(root, "-demuxers");
+      const executable = join(root, "ffmpeg-private.cjs");
       if (scenario.script) {
-        writeFileSync(executable, `#!${process.execPath}\n${scenario.script}\n`);
+        writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.chdir(__dirname);\n${scenario.script}\n`,
+        );
         chmodSync(executable, 0o755);
       }
       vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", executable);

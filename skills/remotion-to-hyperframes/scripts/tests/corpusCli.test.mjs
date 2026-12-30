@@ -61,5 +61,16 @@ test(
     assert.match(refused.stderr, /HYPERFRAMES_CLI_ENTRY/);
     run({ HYPERFRAMES_CLI_ENTRY: handed });
     assert.equal(readFileSync(ran, "utf8"), "handed\nhanded\n");
+    writeFileSync(
+      handed,
+      `
+      if (process.argv[2] === "diff") {
+        console.log(JSON.stringify({ssim: {mean: 0.5}, sheet: "diff/worst-1.jpg"}));
+        process.exitCode = 1;
+      }
+    `,
+    );
+    const failed = run({ HYPERFRAMES_CLI_ENTRY: handed });
+    assert.match(failed.stdout, /sheet diff\/worst-1\.jpg/);
   },
 );

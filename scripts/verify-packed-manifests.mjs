@@ -718,12 +718,17 @@ export const CONSUMER_MIN_RELEASE_AGE_SECONDS = 24 * 60 * 60;
 const BLOCKED_BY_AGE =
   /No version matching "([^"]+)" found for specifier "([^"]+)" \(blocked by minimum-release-age/g;
 
-/** Packages bun refused as too new, or null when its output does not pair a name with a range. */
-export function ageBlockedPackages(stderr) {
+const MAX_AGE_RETRIES = 5;
+
+/** `allowed` plus the packages bun refused as too new, or null when it refused none new or names none. */
+export function ageBlockedPackages(stderr, allowed = []) {
   const names = [...stderr.matchAll(BLOCKED_BY_AGE)].map(([, a, b]) =>
     [a, b].find((name) => stderr.includes(`${name}@${name === a ? b : a} failed to resolve`)),
   );
-  return names.length && names.every(Boolean) ? names : null;
+  if (!names.length || !names.every(Boolean) || names.every((name) => allowed.includes(name))) {
+    return null;
+  }
+  return [...new Set([...allowed, ...names])];
 }
 
 export function installConsumer(dir, { args = [], env = process.env } = {}) {
@@ -738,19 +743,27 @@ export function installConsumer(dir, { args = [], env = process.env } = {}) {
       ],
       { cwd: dir, encoding: "utf8", stdio: "pipe", env },
     );
-  try {
-    install();
-  } catch (error) {
-    // A same-day dependency bump: every version its range allows is younger than the age, and the repo
-    // installed it already, so its tarball is served. Only those packages skip the age.
-    const blocked = ageBlockedPackages(`${error.stderr ?? ""}`);
-    if (!blocked) throw error;
-    console.log(`Consumer install: newer than the release age, allowed: ${blocked.join(", ")}`);
-    writeFileSync(
-      join(dir, "bunfig.toml"),
-      `[install]\nminimumReleaseAgeExcludes = ${JSON.stringify(blocked)}\n`,
-    );
-    install();
+  // A same-day dependency bump: every version its range allows is younger than the age, and the repo
+  // installed it already, so its tarball is served. Only those packages skip the age, and each
+  // one allowed can pull in another fresh package.
+  let allowed = [];
+  for (let retries = 0; ; retries++) {
+    try {
+      install();
+      return;
+    } catch (error) {
+      const next =
+        retries < MAX_AGE_RETRIES ? ageBlockedPackages(`${error.stderr ?? ""}`, allowed) : null;
+      if (!next) throw error;
+      console.log(
+        `Consumer install: newer than the release age, allowed: ${next.filter((name) => !allowed.includes(name)).join(", ")}`,
+      );
+      allowed = next;
+      writeFileSync(
+        join(dir, "bunfig.toml"),
+        `[install]\nminimumReleaseAgeExcludes = ${JSON.stringify(allowed)}\n`,
+      );
+    }
   }
 }
 
