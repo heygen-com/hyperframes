@@ -32,7 +32,8 @@ import {
   RENDER_READY_WARNING_SUFFIX,
   createPageDriver,
 } from "./checkBrowser.js";
-import { CheckDeadline } from "./checkDeadline.js";
+import { CheckDeadline, CheckDeadlineError } from "./checkDeadline.js";
+import { SCENE_START_WINDOW_MS } from "./checkSceneStart.js";
 import { framePixels } from "./framePixels.js";
 import { closeManagedBrowser } from "../browser/launch.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
@@ -2804,6 +2805,92 @@ describe("motion blur findings in the check output (T6)", () => {
       runAuditGrid,
     );
     expect(blurCodes(result.runtimeFindings)).toEqual([]);
+  });
+});
+
+describe("slow scene start deadline progress", () => {
+  function mountSlowScenes(count: number): void {
+    const scenes = Array.from({ length: count }, (_, index) => ({
+      id: `scene-${index}`,
+      label: `Scene ${index}`,
+      start: index * 2,
+      duration: 2,
+    }));
+    const seeks = scenes.map(({ start }) => ({ time: start, at: start * 1000 }));
+    const scripts = scenes.map(({ id, start }) => ({
+      url: "http://127.0.0.1:3000/scenes/engine.js",
+      invoker: "",
+      name: id,
+      start: start * 1000 + 10,
+      ms: 400,
+    }));
+    Reflect.set(window, "__clipManifest", { scenes });
+    Reflect.set(window, "__hfSceneStarts", { seeks, scripts, usesWebgl: false, readyAt: 0 });
+  }
+
+  /** Runs the check on fake time until it settles, and returns its result or the error that ended it. */
+  async function checkSlowScenes(count: number, deadline: CheckDeadline) {
+    vi.useFakeTimers();
+    mountCanvasFixture();
+    mountSlowScenes(count);
+    installSessionMock(Object.assign(fakePage(), { url: () => "http://127.0.0.1:3000/" }));
+    let settled = false;
+    const outcome = deadline
+      .run(() =>
+        runBrowserCheck(
+          PROJECT,
+          { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, craft: false },
+          { kind: "none" },
+          runAuditGrid,
+          deadline,
+        ),
+      )
+      .catch((error: unknown) => error)
+      .finally(() => (settled = true));
+    for (let step = 0; step < 300 && !settled; step++)
+      await vi.advanceTimersByTimeAsync(SCENE_START_WINDOW_MS);
+    if (!settled) throw new Error("check did not settle");
+    return outcome;
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__clipManifest");
+    Reflect.deleteProperty(window, "__hfSceneStarts");
+    vi.mocked(seekCompositionTimeline).mockImplementation(async () => undefined);
+  });
+
+  it("finishes a film whose slow scenes together outlast the idle window", async () => {
+    const deadline = new CheckDeadline();
+    const enter = vi.spyOn(deadline, "enter");
+    try {
+      const result = await checkSlowScenes(70, deadline);
+      expect(result).toMatchObject({ runtimeFindings: expect.any(Array) });
+      // `checkSlowScenes` also returns errors; the line above ruled those out.
+      const { runtimeFindings } = result as Awaited<ReturnType<typeof runBrowserCheck>>;
+      const slow = runtimeFindings.filter(({ code }) => code === "slow_scene_start");
+      expect(slow.map(({ time }) => time)).toEqual(Array.from({ length: 70 }, (_, i) => i * 2));
+      const phases = enter.mock.calls.map(([phase]) => phase);
+      expect(phases[phases.lastIndexOf("sceneStarts") + 1]).toBe("analysis");
+    } finally {
+      vi.useRealTimers();
+      await deadline.close().catch(() => undefined);
+    }
+  });
+
+  it("still ends when a scene read alone hangs, naming that scene", async () => {
+    vi.mocked(seekCompositionTimeline).mockImplementation(async (_page, time) => {
+      const readingAlone = vi.mocked(openSettledCompositionPage).mock.calls.length > 1;
+      if (readingAlone && time === 2) await new Promise<never>(() => undefined);
+    });
+    const deadline = new CheckDeadline();
+    try {
+      const error = await checkSlowScenes(2, deadline);
+      expect(error).toBeInstanceOf(CheckDeadlineError);
+      expect(String(error)).toContain("timing slow scene starts (scene at 2s)");
+    } finally {
+      vi.useRealTimers();
+      await deadline.close().catch(() => undefined);
+    }
   });
 });
 
