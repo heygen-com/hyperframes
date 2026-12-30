@@ -2,6 +2,9 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  rmdirSync,
+  statSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -9,6 +12,8 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+import { compareFiles } from "./fileId.js";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
 
@@ -88,17 +93,46 @@ export function namedCacheDir(...parts: string[]): string | undefined {
   return process.env["HYPERFRAMES_CACHE_DIR"] ? hyperframesCacheDir(...parts) : undefined;
 }
 
-export function renderWorkRoot(
-  _platform?: NodeJS.Platform,
-  temp: string = tmpdir(),
-  _localAppData?: string,
-): string {
-  return temp;
+function profileWorkDir(cache: string, local: string, create: boolean): string | undefined {
+  const work = join(cache, "work");
+  if (!isAbsolute(cache) || within(work, local)) return undefined;
+  if (within(resolvedPath(work), resolvedPath(local))) return undefined;
+  for (const dir of [dirname(cache), cache, work]) {
+    if (create) mkdirSync(dir, { recursive: true });
+    if (!lstatIfPresent(dir)?.isDirectory()) return undefined;
+  }
+  return work;
 }
 
-function legacyWindowsRenderRoot(): string | undefined {
-  const local = process.env["LOCALAPPDATA"];
-  if (process.platform !== "win32" || !local || !isAbsolute(local)) return undefined;
+function windowsWorkRoot(temp: string, local: string, cache: string): string {
+  try {
+    const used = statSync(temp, { bigint: true });
+    if (compareFiles(used, statSync(join(local, "Temp"), { bigint: true })) !== "same") return temp;
+    const work = profileWorkDir(cache, local, true);
+    if (!work || statSync(work, { bigint: true }).dev !== used.dev) return temp;
+    rmdirSync(mkdtempSync(join(work, "trial-")));
+    return work;
+  } catch {
+    return temp;
+  }
+}
+
+let selected: { temp: string; local: string; cache: string; root: string } | undefined;
+
+export function renderWorkRoot(
+  platform: NodeJS.Platform = process.platform,
+  temp: string = tmpdir(),
+  local: string | undefined = process.env["LOCALAPPDATA"],
+): string {
+  if (platform !== "win32" || !local || !isAbsolute(local)) return temp;
+  const cache = userCacheRoot();
+  if (selected?.temp !== temp || selected.local !== local || selected.cache !== cache) {
+    selected = { temp, local, cache, root: windowsWorkRoot(temp, local, cache) };
+  }
+  return selected.root;
+}
+
+function legacyWindowsRenderRoot(local: string): string | undefined {
   const parent = join(local, "hyperframes");
   const work = join(parent, "work");
   try {
@@ -109,9 +143,19 @@ function legacyWindowsRenderRoot(): string | undefined {
   return undefined;
 }
 
-export function renderCleanupRoots(root: string): string[] {
-  const legacy = legacyWindowsRenderRoot();
-  return legacy && legacy !== root ? [root, legacy] : [root];
+export function renderCleanupRoots(temp: string = tmpdir()): string[] {
+  const local = process.env["LOCALAPPDATA"];
+  if (process.platform !== "win32" || !local || !isAbsolute(local)) return [temp];
+  const roots = new Set([temp]);
+  const legacy = legacyWindowsRenderRoot(local);
+  if (legacy) roots.add(legacy);
+  try {
+    const work = profileWorkDir(userCacheRoot(), local, false);
+    if (work) roots.add(work);
+  } catch {
+    return [...roots];
+  }
+  return [...roots];
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

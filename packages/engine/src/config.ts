@@ -286,8 +286,8 @@ export interface EngineConfig {
   /**
    * Directory where the content-addressed extraction cache persists frame
    * bundles keyed on (path, mtime, size, mediaStart, duration, fps, format).
-   * Defaults on under the OS temp directory:
-   * `hyperframes-extract-cache-<uid>` in the render work root.
+   * Defaults on under the render work root:
+   * `hyperframes-extract-cache-<uid>`.
    *
    * New entries publish atomically: frames are extracted into a unique
    * partial directory, the `.hf-complete` sentinel is written there, and the
