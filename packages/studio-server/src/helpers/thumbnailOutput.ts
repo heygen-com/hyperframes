@@ -23,7 +23,8 @@ export function thumbnailDeviceScaleFactor({
 
 export function thumbnailFailureWithoutValues(error: unknown, previewUrl: string): string {
   const text = error instanceof Error ? error.message : String(error);
-  return text.replaceAll(previewUrl, previewUrl.split("?")[0]!);
+  const shown = previewUrl.split("?")[0]!;
+  return text.replaceAll(previewUrl, shown).replaceAll(new URL(previewUrl).href, shown);
 }
 
 const PLATFORM_NAMES: Record<string, string> = {

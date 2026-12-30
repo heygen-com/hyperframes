@@ -60,4 +60,14 @@ describe("thumbnailFailureWithoutValues", () => {
     );
     expect(text).toBe(`net::ERR_ABORTED at ${page}`);
   });
+
+  it("also when a page script reports the address as the browser spells it", () => {
+    const page = "http://127.0.0.1:3002/api/projects/demo/preview";
+    const address = `${page}?variables=${encodeURIComponent(JSON.stringify({ NAME: "it's" }))}`;
+    const spelled = new URL(address).href;
+    expect(spelled).not.toBe(address);
+    expect(thumbnailFailureWithoutValues(new Error(`failed at ${spelled}`), address)).toBe(
+      `failed at ${page}`,
+    );
+  });
 });
