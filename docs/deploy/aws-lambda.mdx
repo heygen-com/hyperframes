@@ -200,7 +200,9 @@ hyperframes lambda progress my-render-id
 ```
 
 The cost number is an estimate: Lambda duration comes from the handler result,
-and S3 transfer is not included. Use AWS billing data for actual spend.
+or for a failed attempt from the time between its start and its failure. Not
+included are S3 transfer, failed attempts of a chunk that a retry then rendered,
+and failed chunks past the first five. Use AWS billing data for actual spend.
 
 ## Troubleshooting
 
