@@ -9,6 +9,11 @@ import {
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 import type { ProjectHistory } from "./projectHistory";
 
+vi.mock("../helpers/projectSignature", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../helpers/projectSignature")>()),
+  affectsProjectSignature: () => true,
+}));
+
 const { project, reset } = createHistoryHarness();
 afterEach(reset);
 
