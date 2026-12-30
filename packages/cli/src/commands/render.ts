@@ -1453,7 +1453,7 @@ async function executeLocalRender(
   if (job.outputIndex && job.outputPath) {
     outputPath = job.outputPath;
     if (process.env.HYPERFRAMES_DOCKER_OUTPUT_INDEX === "1") {
-      process.stderr.write(`@hf-output-index ${job.outputIndex}\n`);
+      process.stderr.write(`@hf-output-index ${terminalText(String(job.outputIndex))}\n`);
     }
     console.warn(c.warn(`Kept the original. Saved the render as ${terminalText(outputPath)}.`));
   }
