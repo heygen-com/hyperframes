@@ -143,7 +143,6 @@ function assertConfirmedReview(reviewId: string | null, input: ShareAction) {
   if (input.confirmedReview !== undefined && reviewId !== input.confirmedReview)
     throw new ReviewFailed(409, "review_binding_changed");
 }
-// A link restored while rendering must not turn a new share into an update.
 function firstShareConfirmation(state: ShareState, input: ShareAction) {
   return state.reviewId === null ? null : input.confirmedReview;
 }
