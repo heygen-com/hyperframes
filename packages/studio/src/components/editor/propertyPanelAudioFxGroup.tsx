@@ -1,3 +1,5 @@
+import { FxSelectionContext } from "./propertyPanelFxControls";
+import type { WriteCarve } from "./carveEdit";
 /**
  * The audio FX panel's bridge to the element/attribute world.
  *
@@ -105,7 +107,7 @@ export function AudioFxGroup({
    * edit is computed from the current attribute, so without the resync a second
    * edit would work from a pre-edit value and appear to do nothing.
    */
-  onSetAttributeQuiet: (attr: string, value: string | null) => void | Promise<void>;
+  onSetAttributeQuiet: WriteCarve;
   /** Continuous, non-persisting write for a dial being dragged. */
   onSetAttributeLive: (attr: string, value: string | null) => void | Promise<void>;
   /** Write `data-audio-group` on every named clip, atomically, one undo entry. */
@@ -293,11 +295,8 @@ export function AudioFxGroup({
 
   const { carvedAgainstBy, sourceOptions, setCarve } = useFxCarve(
     element,
-    chain,
     carve,
-    automation,
     onSetAttributeQuiet,
-    writeAutomation,
     setAnalysing,
     onAutoGroupCarveSources,
   );
@@ -312,7 +311,7 @@ export function AudioFxGroup({
       setAnalysing,
     );
 
-  return (
+  const rack = (
     <FxSection
       // A lane's reveal request, but only when it names THIS element: the rack
       // shows one element, and a request aimed at another must not reopen
@@ -392,4 +391,5 @@ export function AudioFxGroup({
       analysing={analysing}
     />
   );
+  return <FxSelectionContext.Provider value={element}>{rack}</FxSelectionContext.Provider>;
 }

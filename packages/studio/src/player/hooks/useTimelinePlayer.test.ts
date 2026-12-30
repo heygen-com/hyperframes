@@ -119,6 +119,23 @@ describe("readTimelineDurationFromDocument", () => {
     expect(readTimelineDurationFromDocument(doc)).toBe(3);
   });
 
+  it.each(["2-intro", "intro"])("includes the last clip starting after %s", (id) => {
+    const doc = createDocument(`
+      <div data-composition-id="main">
+        <section id="${id}" data-start="0" data-duration="2"></section>
+        <div data-composition-id="scene" data-start="${id}" data-duration="3">
+          <div id="title" data-start="1" data-duration="1"></div>
+        </div>
+      </div>
+    `);
+
+    const end = readTimelineDurationFromDocument(doc);
+    expect(end).toBe(5);
+    expect(parseTimelineFromDOM(doc, end)).toContainEqual(
+      expect.objectContaining({ domId: "title", start: 3, duration: 1 }),
+    );
+  });
+
   it("falls back to the maximum child end time", () => {
     const doc = createDocument(`
       <div data-composition-id="main">

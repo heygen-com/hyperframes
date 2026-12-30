@@ -21,7 +21,12 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
-import { createCheckCommand, parseCheckRange, parseSafeZone } from "./check.js";
+import {
+  createCheckCommand,
+  parseCheckRange,
+  parseSafeZone,
+  resolveCheckProject,
+} from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
@@ -701,13 +706,13 @@ describe("skip contrast in motion", () => {
   it("asks the driver to skip in-motion contrast only when enabled", async () => {
     const off = fakeDriver();
     await runScenario(off);
-    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(1);
+    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(4);
 
     const on = fakeDriver();
     await runScenario(on, { skipContrastInMotion: true });
     expect(vi.mocked(on.collectContrast).mock.calls.length).toBeGreaterThan(0);
     for (const call of vi.mocked(on.collectContrast).mock.calls) {
-      expect(call).toEqual([expect.any(Number), undefined, true]);
+      expect(call).toEqual([expect.any(Number), undefined, true, []]);
     }
   });
 });
@@ -1891,7 +1896,34 @@ it("keeps contrast and snapshot sampling on the pre-gate layout grid", async () 
   expect(report.layout.samples).toEqual([5, 10]);
   expect(report.contrast.samples).toEqual([5]);
   expect(collectContrast).toHaveBeenCalledTimes(1);
-  expect(collectContrast).toHaveBeenCalledWith(5);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, []);
+});
+
+it("hands text the layout audit flagged as occluded to the contrast audit", async () => {
+  const collectContrast = vi.fn(async () => ({ entries: [], pngBase64: PNG_BASE64 }));
+  const { report } = await runScenario(
+    fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) => [
+        {
+          ...layoutIssue("error", { time, code: "text_occluded" }),
+          selector: "#label",
+          message: "Text is hidden beneath an opaque element.",
+        },
+        layoutIssue("error", { time, code: "container_overflow" }),
+      ]),
+      collectContrast,
+    }),
+    {
+      samples: 1,
+      captionZone: { x0: 0, y0: 0.8, x1: 1, y1: 1 },
+    },
+  );
+
+  expect(collectContrast).toHaveBeenCalledTimes(1);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, ["#label"]);
+  // The occlusion finding itself stays: only the duplicate contrast finding goes away.
+  expect(report.layout.findings.some((issue) => issue.code === "text_occluded")).toBe(true);
 });
 
 it("waits for paint only on the grid seeks a contrast screenshot follows", async () => {
@@ -2402,6 +2434,43 @@ describe("check pipeline", () => {
     expect(lineOf("held on screen")).toContain("2.39:1 (need 3:1");
   });
 
+  // fails without the fix: a failed report ended on "Check failed" alone, so its last lines named no cause
+  it("ends a failed report by naming the sections and codes that failed it", async () => {
+    const said = async (report: CheckReport) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const command = createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: vi.fn(async () => report),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      });
+      await runViaCli(command, { rawArgs: [] });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      return lines.filter((line) => line.includes("Check ")).pop() ?? "";
+    };
+    const passed = reportWithFindings();
+    const failed = reportWithFindings({
+      ok: false,
+      layout: {
+        ...passed.layout,
+        findings: [layoutIssue("error"), layoutIssue("error", { time: 2 })],
+        errorCount: 2,
+      },
+      audio: {
+        ...emptySection([
+          checkFindingOf("audio_unreadable", "error", { x: 0, y: 0, width: 10, height: 10 }),
+        ]),
+        errorCount: 1,
+      },
+    });
+
+    expect(await said(failed)).toContain(
+      "Check failed: Layout 2 errors (clipped_text ×2); Audio 1 error (audio_unreadable)",
+    );
+    expect(await said(passed)).toMatch(/Check passed$/);
+  });
+
   describe("remembers the newest check for hyperframes feedback", () => {
     const run = (runPipeline: () => Promise<CheckReport>) =>
       runViaCli(
@@ -2449,6 +2518,32 @@ describe("check pipeline", () => {
       finish(report);
       await running;
     });
+  });
+
+  it("warns when a motion sidecar sits next to a sub-composition", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-check-nested-motion-"));
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      mkdirSync(join(dir, "compositions"));
+      writeFileSync(
+        join(dir, "compositions", "scene-b.motion.json"),
+        JSON.stringify({ assertions: [{ kind: "appearsBy", selector: "#x", bySec: 1 }] }),
+      );
+      const { deps } = dependencies(fakeDriver());
+
+      const report = await runCheckPipeline(
+        { dir, name: "nested-motion", indexPath: join(dir, "index.html") },
+        DEFAULT_CHECK_OPTIONS,
+        deps,
+      );
+
+      const warning = report.motion.findings.find((f) => f.code === "motion_spec_ignored");
+      expect(warning?.severity).toBe("warning");
+      expect(warning?.message).toContain("compositions/scene-b.motion.json");
+      expect(report.motion.warningCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("marks browserSkipped true when the linter itself crashes", async () => {
@@ -3957,6 +4052,54 @@ describe("check pipeline", () => {
       expect(report.craft).toMatchObject({ enabled: false, findings: [] });
     });
 
+    it("keeps a text_below_floor finding spanning files when --components selects any of its elements", async () => {
+      const label = (scene: string, from: number): CraftFrame["parts"][number] => ({
+        key: from,
+        block: from,
+        selector: `#${scene}-l`,
+        blockSelector: `#${scene}-l`,
+        sourceFile: `compositions/${scene}.html`,
+        text: "Incheon · 1950.9",
+        blockText: "Incheon · 1950.9",
+        opacity: 1,
+        fontPx: 27,
+        rect: { left: 80, top: 960, width: 400, height: 32 },
+        captions: false,
+      });
+      const matchComponents = vi.fn(
+        async (_components: string[], findings: { selector: string }[]) =>
+          findings.map((finding) => finding.selector === "#V02-l"),
+      );
+      const driver = craftDriver({
+        matchComponents,
+        collectCraftFrame: vi.fn(async (time: number) => {
+          const frame = craftFrame(time);
+          const labels = [
+            time >= 1 && time < 4 ? label("V01", 1) : [],
+            time >= 5 && time < 8 ? label("V02", 5) : [],
+          ];
+          return { ...frame, parts: [...frame.parts, ...labels.flat()] };
+        }),
+      });
+      const { report } = await runScenario(driver, { components: ["#V02"] });
+      const small = report.craft.findings.filter((finding) => finding.code === "text_below_floor");
+
+      expect(small).toHaveLength(1);
+      expect(small[0]?.selector).toBe("#V01-l");
+      expect(small[0]?.elements?.map((entry) => entry.sourceFile)).toEqual([
+        "compositions/V01.html",
+        "compositions/V02.html",
+      ]);
+
+      matchComponents.mockImplementation(async (_components, findings) =>
+        findings.map(() => false),
+      );
+      const unmatched = await runScenario(driver, { components: ["#V03"] });
+      expect(unmatched.report.craft.findings.some((f) => f.code === "text_below_floor")).toBe(
+        false,
+      );
+    });
+
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {
       const driver = craftDriver({
         collectLayoutGeometry: vi.fn(async () => "frozen"),
@@ -4668,6 +4811,57 @@ describe("dense motion-overlap re-sampling", () => {
     expect(vi.mocked(driver.seekGeometry).mock.calls.length).toBeLessThanOrEqual(240);
   });
 
+  it("breaks a caption hold on a clear dense probe between full layout samples", async () => {
+    const sample = async (time: number) =>
+      time === 0.375
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({
+        getDuration: async () => 0.75,
+        collectLayout: sample,
+        collectOverlap: sample,
+      }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "warning", heldMs: 250 }),
+    );
+  });
+
+  it("breaks a caption hold when the closing frame probe sees a clear gap", async () => {
+    const sample = async (time: number) =>
+      time < 0.18 || (time >= 0.58 && time < 0.624)
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 0.75, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "content_overlap",
+        severity: "warning",
+        heldMs: expect.closeTo(375),
+      }),
+    );
+  });
+
+  it("shows the middle of the held caption collision even when flashes follow it", async () => {
+    const sample = async (time: number) =>
+      time <= 0.5 || time % 0.25 === 0
+        ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+        : [];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 2, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "error", heldMs: 500 }),
+    );
+    expect(selectFindingFrames(report).findings[0]?.time).toBe(0.25);
+  });
+
   it("still promotes an overlap held on a long film", async () => {
     const held = (time: number): boolean => time >= 200 && time <= 260;
     const driver = fakeDriver({
@@ -4733,6 +4927,20 @@ describe("scoped check", () => {
     expect(overlapTimes.every((time) => (String(time).split(".")[1]?.length ?? 0) <= 3)).toBe(true);
     expect(report.scope?.range).toEqual([7.8, 8.2]);
   });
+  it("filters a caption seen only on the earlier closing-frame probe by component", async () => {
+    const driver = fakeDriver({
+      getDuration: async () => 0.75,
+      collectLayout: async (time) =>
+        time === 0.617
+          ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+          : [layoutIssue("warning", { time, code: "clipped_text" })],
+      matchComponents: async (_components, findings) => findings.map(() => false),
+    });
+    const { report } = await runScenario(driver, { components: ["#selected"], samples: 2 });
+    expect(report.layout.findings).toHaveLength(0);
+    expect(report.scope?.hiddenFindings).toBe(2);
+  });
+
   it("keeps the full-check failure when the only error is hidden by filtering", async () => {
     const driver = fakeDriver({
       collectLayout: async () => [layoutIssue("error")],
@@ -4862,7 +5070,7 @@ describe("check cache", () => {
     writeFileSync(join(dir, "index.html"), "<html>one</html>");
     const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
     const command = createCheckCommand({
-      resolveProject: () => ({ dir, name: "p", indexPath: join(dir, "index.html") }),
+      resolveProject: (arg) => resolveCheckProject(arg ?? dir),
       runPipeline,
       prepareMedia: vi.fn(async () => []),
       withMeta: (value) => value,
@@ -4882,6 +5090,15 @@ describe("check cache", () => {
     await run();
     await run();
     expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a selected index page separate from a directory's motion checks", async () => {
+    const { dir, runPipeline, run } = setup(reportWithFindings());
+    writeFileSync(join(dir, "film.motion.json"), "{}");
+    await run();
+    await run(join(dir, "index.html"));
+    await run(join(dir, "index.html"));
+    expect(runPipeline).toHaveBeenCalledTimes(2);
   });
 
   it("re-runs after one byte of the composition changes", async () => {
@@ -5157,4 +5374,19 @@ describe("final resting frame layout sampling", () => {
       ["text_occluded", "info"],
     ]);
   });
+});
+
+it("names the selected entry in root findings and keeps nested scene paths", async () => {
+  const { deps } = dependencies(fakeDriver({}), {
+    runtime: [{ ...runtimeError(), sourceFile: "index.html" }, runtimeError()],
+  });
+  const report = await runCheckPipeline(
+    { ...PROJECT, indexPath: "/project/portrait.html" },
+    DEFAULT_CHECK_OPTIONS,
+    deps,
+  );
+  expect(report.runtime.findings.map((finding) => finding.sourceFile)).toEqual([
+    "portrait.html",
+    "compositions/scene.html",
+  ]);
 });

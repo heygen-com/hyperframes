@@ -54,6 +54,7 @@ import {
   PROXY_STILL_EXTENSION,
   PROXY_VARIANT_CONFIG,
   probeAssetCodec,
+  type CachedAssetProbe,
   type ProxyVariant,
 } from "./mediaCodecMap.js";
 import {
@@ -252,12 +253,21 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
+async function proxySourceSize(sourcePath: string, version: string, probe?: CachedAssetProbe) {
+  if (probe?.target === sourcePath && probe.version === version && probe.facts)
+    return probe.facts.source;
+  return (await probeAssetCodec(sourcePath))?.source;
+}
+
 async function shrinkingBox(
   sourcePath: string,
+  version: string,
   box: PreviewProxyBox | undefined,
+  probe?: CachedAssetProbe,
 ): Promise<PreviewProxyBox | undefined> {
-  const size = box && (await probeAssetCodec(sourcePath))?.source;
-  if (!box || !size) return box;
+  if (!box) return undefined;
+  const size = await proxySourceSize(sourcePath, version, probe);
+  if (!size) return box;
   const [width, height] =
     Math.abs(size.rotation ?? 0) % 180 === 90
       ? [size.height, size.width]
@@ -279,7 +289,7 @@ async function getCanonicalProxyCachePath(
     checked,
     PROXY_PARAMS_VERSION,
     keyVariant(variant, limitSeconds, fromSeconds),
-    await shrinkingBox(source.sourcePath, box),
+    box,
   );
   const made = join(
     source.projectDir,
@@ -305,11 +315,12 @@ export async function getProxyCachePath(
   fromSeconds?: number,
 ): Promise<string> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
+  const version = await sameVersion(source.sourcePath);
   return getCanonicalProxyCachePath(
     source,
-    await sameVersion(source.sourcePath),
+    version,
     variant,
-    box,
+    await shrinkingBox(source.sourcePath, version, box),
     limitSeconds,
     fromSeconds,
   );
@@ -343,8 +354,6 @@ export async function proxyWindowSeconds(
 }
 
 // --- global concurrency limiter -------------------------------------------
-// ponytail: counters + one wait queue are the whole semaphore. Priority copies (the one a viewer waits on) queue
-// ahead and are never refused; while none runs, one starts past the cap, so other copies cannot starve it.
 
 /** One copy per cache key, shared by every caller asking for it. */
 interface ProxyJob {
@@ -358,7 +367,6 @@ interface ProxyJob {
   callers: number;
   /** Set while the job waits for a slot. */
   queued?: { start: () => void; drop: () => void };
-  holdsPrioritySlot?: boolean;
   abandoned: AbortController;
   progress: Set<(progress: ProxyProgress) => void>;
   lastProgress?: ProxyProgress;
@@ -390,8 +398,8 @@ async function sameVersion(sourcePath: string, expected?: string): Promise<strin
   return version;
 }
 
-let activeTranscodes = 0;
-let activePriority = 0;
+// A clip can reach the playhead after its background copy has already started.
+const activeJobs = new Set<ProxyJob>();
 let playbackActiveUntil = 0;
 let playbackResumeTimer: NodeJS.Timeout | undefined;
 const waitQueue: ProxyJob[] = [];
@@ -415,14 +423,8 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  activeTranscodes < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
-  (job.priority && activePriority === 0);
-
-function takeSlot(job: ProxyJob): void {
-  activeTranscodes++;
-  job.holdsPrioritySlot = job.priority;
-  if (job.priority) activePriority++;
-}
+  activeJobs.size < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
+  (job.priority && ![...activeJobs].some((active) => active.priority));
 
 function startWaiting(): void {
   while (waitQueue[0] && hasRoom(waitQueue[0])) waitQueue.shift()?.queued?.start();
@@ -440,14 +442,14 @@ function dequeue(job: ProxyJob): void {
 
 function acquireSlot(job: ProxyJob): Promise<void> {
   if (hasRoom(job)) {
-    takeSlot(job);
+    activeJobs.add(job);
     return Promise.resolve();
   }
   return new Promise((resolveSlot, reject) => {
     job.queued = {
       start: () => {
         job.queued = undefined;
-        takeSlot(job);
+        activeJobs.add(job);
         resolveSlot();
       },
       drop: () => {
@@ -462,12 +464,11 @@ function acquireSlot(job: ProxyJob): Promise<void> {
 }
 
 function queueIsFull(): boolean {
-  return activeTranscodes >= MAX_CONCURRENT_TRANSCODES && waitQueue.length >= MAX_QUEUED_TRANSCODES;
+  return activeJobs.size >= MAX_CONCURRENT_TRANSCODES && waitQueue.length >= MAX_QUEUED_TRANSCODES;
 }
 
 function releaseSlot(job: ProxyJob): void {
-  activeTranscodes--;
-  if (job.holdsPrioritySlot) activePriority--;
+  activeJobs.delete(job);
   startWaiting();
 }
 
@@ -1697,15 +1698,14 @@ export async function proxyCopyProgress(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  probe?: CachedAssetProbe,
 ): Promise<number | undefined> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const checked = await sameVersion(source.sourcePath);
+  const copyBox = await shrinkingBox(source.sourcePath, checked, box, probe);
   const making =
-    inFlight.get(await getCanonicalProxyCachePath(source, checked, variant, box)) ??
-    coveringJob(
-      copySourceKey(source.sourcePath, checked, variant),
-      await shrinkingBox(source.sourcePath, box),
-    );
+    inFlight.get(await getCanonicalProxyCachePath(source, checked, variant, copyBox)) ??
+    coveringJob(copySourceKey(source.sourcePath, checked, variant), copyBox);
   const progress = making?.job.lastProgress;
   return progress?.totalSeconds
     ? Math.min(1, progress.doneSeconds / progress.totalSeconds)
@@ -1717,10 +1717,12 @@ export async function retryProxyCopy(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  probe?: CachedAssetProbe,
 ): Promise<void> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const checked = await sameVersion(source.sourcePath);
-  failedTranscodes.delete(await getCanonicalProxyCachePath(source, checked, variant, box));
+  const copyBox = await shrinkingBox(source.sourcePath, checked, box, probe);
+  failedTranscodes.delete(await getCanonicalProxyCachePath(source, checked, variant, copyBox));
 }
 
 let proxyActivity = 0;
@@ -1770,7 +1772,7 @@ async function lookUpCopy(
     source.sourcePath,
     options.checkedSource && sourceVersion(options.checkedSource),
   );
-  const copyBox = await shrinkingBox(source.sourcePath, box);
+  const copyBox = await shrinkingBox(source.sourcePath, version, box, options.sourceProbe);
   const cachePath = await getCanonicalProxyCachePath(
     source,
     version,
@@ -2126,6 +2128,7 @@ async function makeStill(
 }
 
 export interface ResolveProxyOptions {
+  sourceProbe?: CachedAssetProbe;
   checkedSource?: BigIntStats;
   limitSeconds?: number;
   fromSeconds?: number;

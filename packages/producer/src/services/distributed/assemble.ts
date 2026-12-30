@@ -24,7 +24,7 @@ import {
  * for moving `outputPath` to its orchestration-level storage.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { basename, dirname, join } from "node:path";
@@ -41,6 +41,7 @@ import {
   runFfmpeg,
   appendSoftwareEncoderThreadsArg,
 } from "@hyperframes/engine";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { fpsToFfmpegArg } from "@hyperframes/core";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
@@ -51,6 +52,7 @@ import {
   type ProbeVideoFrameInfo,
   runFfprobeJson,
 } from "../render/audioPadTrim.js";
+import { ArtifactTransaction } from "../render/artifactTransaction.js";
 import { encoderFailureError } from "../render/encoderInterruption.js";
 import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { DISTRIBUTED_RENDER_CAPABILITIES, readPlanProtocolV1 } from "./planProtocol.js";
@@ -169,6 +171,8 @@ export async function assemble(
     };
   }
 
+  const inputs = audioPath ? [...chunkPaths, audioPath] : chunkPaths;
+  checkRenderOutput(outputPath, "file", inputs);
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
     await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
@@ -216,8 +220,8 @@ export async function assemble(
     await assertChunksShareColour(chunkPaths, containerOf(ctx.format), ctx.signal);
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
-    const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
-    await writeJoined(ctx, videoSources, audio, finalPath);
+    await writeJoined(ctx, videoSources, audioPath, finalPath);
+    checkRenderOutput(outputPath, "file", inputs);
     await publishUnlessCancelled(finalPath, outputPath, { signal: ctx.signal });
     log.info("[assemble] stage timings", {
       ...stageMs,
@@ -652,17 +656,28 @@ async function mergePngFrameDirs(
   startTimeMs: number,
   { signal, log }: { signal: AbortSignal | undefined; log: ProducerLogger },
 ): Promise<Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD>> {
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const staging = createStagingDir(dirname(outputPath), `${basename(outputPath)}.assemble-work-`);
+  const transaction = new ArtifactTransaction(
+    outputPath,
+    "png-sequence",
+    undefined,
+    undefined,
+    log,
+    () => (audioPath === null ? chunkPaths : [...chunkPaths, audioPath]),
+  );
+  const staging = transaction.stagingPath;
   try {
-    const globalIdx = await copyPngFrames(chunkPaths, staging, audioPath, signal);
-    warnOnFrameCountMismatch(globalIdx, totalFrames);
+    mkdirSync(staging, { mode: 0o700 });
+    const framesEncoded = await copyPngFrames(chunkPaths, staging, audioPath, signal);
+    warnOnFrameCountMismatch(framesEncoded, totalFrames);
+    const fileSize = readdirSync(staging).reduce(
+      (size, name) => size + statSync(join(staging, name)).size,
+      0,
+    );
     signal?.throwIfAborted();
-    rmSync(outputPath, { recursive: true, force: true });
-    await publishUnlessCancelled(staging, outputPath, { signal });
-    return pngSequenceResult(outputPath, globalIdx, startTimeMs);
+    await transaction.commit(signal);
+    return { outputPath, framesEncoded, fileSize, durationMs: Date.now() - startTimeMs };
   } finally {
-    removeWorkDir(staging, log);
+    transaction.rollback();
   }
 }
 
@@ -696,7 +711,7 @@ async function copyPngFrames(
   // Pad-or-trim is encoder-side (audio length normalization for muxed
   // containers); png-sequence has no encoder, so we copy the audio
   // verbatim. The sidecar matches the in-process png-sequence convention.
-  if (audioPath !== null && existsSync(audioPath)) {
+  if (audioPath !== null) {
     await copyFile(audioPath, join(staging, MIXED_AUDIO_FILENAME));
   }
   return globalIdx;
@@ -714,26 +729,4 @@ function warnOnFrameCountMismatch(globalIdx: number, totalFrames: number): void 
         `plan.totalFrames=${totalFrames}. Using on-disk count.`,
     );
   }
-}
-
-function pngSequenceResult(
-  outputPath: string,
-  globalIdx: number,
-  startTimeMs: number,
-): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
-  let fileSize = 0;
-  for (const name of readdirSync(outputPath)) {
-    try {
-      fileSize += statSync(join(outputPath, name)).size;
-    } catch {
-      // ignore
-    }
-  }
-
-  return {
-    outputPath,
-    durationMs: Date.now() - startTimeMs,
-    framesEncoded: globalIdx,
-    fileSize,
-  };
 }

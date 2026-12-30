@@ -1,7 +1,10 @@
 import type { BrowserInstallFacts } from "../browser/installFacts.js";
 import type { StopCode } from "../utils/checkPipeline.js";
 import type { OutputResolutionIssueKind } from "@hyperframes/core";
-import { redactTelemetryString } from "@hyperframes/core/telemetry-redaction";
+import {
+  redactTelemetryString,
+  withoutStalledPageCounts,
+} from "@hyperframes/core/telemetry-redaction";
 import type { SubTimelineWaitOutcome } from "@hyperframes/engine";
 import { FEEDBACK_RATING_SCALE } from "../utils/feedbackRating.js";
 import type { CatalogUsage } from "../utils/catalogUsage.js";
@@ -284,7 +287,7 @@ function renderCpuEventProperties(props: RenderCpuTelemetryPayload) {
 const FEEDBACK_TEXT_MAX = 2000;
 
 function redactTelemetryMessage(value: string): string {
-  return redactTelemetryString(value);
+  return redactTelemetryString(withoutStalledPageCounts(value));
 }
 
 export function trackCommand(command: string, runId?: string): void {
@@ -740,7 +743,7 @@ export function trackRenderError(
       workers: props.workers,
       gpu: props.gpu,
       source: props.source ?? "cli",
-      failed_stage: props.failedStage,
+      failed_stage: props.failedStage && withoutStalledPageCounts(props.failedStage),
       error_name: props.errorName,
       failed_stage_code: props.failedStageCode,
       missing_path_kind: props.missingPathKind,

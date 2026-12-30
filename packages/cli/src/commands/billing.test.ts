@@ -475,6 +475,29 @@ describe("billing when the page may already have been paid", () => {
     expect(error.mock.calls.flat().join("\n")).toContain("Could not read this account's plan");
   });
 
+  it.each([
+    ["unchanged", 4000, 124],
+    ["increased", 4100, 0],
+  ] as const)(
+    "uses the first recovered balance as the baseline before an %s reading",
+    async (_, credits, exitCode) => {
+      held.reads = [null, null, null, { plan: "pro", credits: 4000 }, { plan: "pro", credits }];
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      const done = runCommand(billing, { rawArgs: ["add-credits", "--timeout", "8"] });
+      await vi.advanceTimersByTimeAsync(10000);
+      await done;
+      vi.useRealTimers();
+
+      expect(terminal.checkouts).toBe(0);
+      expect(consumeCommandResult().exitCode).toBe(exitCode);
+      const printed = log.mock.calls.flat().join("\n");
+      expect(printed).not.toContain("Done: pro plan, 4,000");
+      if (exitCode === 0) expect(printed).toContain("Done: pro plan, 4,100");
+    },
+  );
+
   it("prices from the balance when the first plan read fails once, not from zero", async () => {
     never.paid = false;
     held.reads = [null, { plan: "pro", credits: 4000 }];

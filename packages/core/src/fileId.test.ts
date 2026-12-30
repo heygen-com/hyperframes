@@ -1,8 +1,18 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  symlinkSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type BigIntStats,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { compareFiles, fileId, unchangedFile } from "./fileId.js";
+import { checkRenderOutputs, recordExport } from "./exportFolder.js";
+import { compareFiles, fileId, outputConflict, unchangedFile } from "./fileId.js";
 
 const ids = (dev: bigint, ino: bigint) => ({ dev, ino }) as BigIntStats;
 let dir = "";
@@ -43,5 +53,51 @@ describe("file identity", () => {
     const read = (name: string) => statSync(join(dir, name), { bigint: true });
     expect(compareFiles(read("a"), read("a"))).toBe("same");
     expect(compareFiles(read("a"), read("b"))).toBe("different");
+  });
+});
+
+describe("output conflicts", () => {
+  it("recognizes linked sources without reserving unrelated files", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-source-"));
+    const file = join(dir, "source");
+    writeFileSync(file, "original");
+    const link = join(dir, "link");
+    linkSync(file, link);
+    expect(outputConflict(link, [file], "file")).toBe("source");
+    expect(outputConflict(file, [join(dir, "other"), link], "file")).toBe("source");
+    expect(outputConflict(file, [join(dir, "other")], "file")).toBeUndefined();
+  });
+
+  it("protects an input from another row in a batch of videos or frame folders", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-batch-source-"));
+    const other = join(dir, "other");
+    const source = join(dir, "clip.mp4");
+    const alias = join(dir, "alias.mp4");
+    writeFileSync(source, "clip");
+    linkSync(source, alias);
+    expect(() => checkRenderOutputs([other, alias], "mp4", [source])).toThrow(/input/);
+    const frames = join(dir, "frames");
+    mkdirSync(frames);
+    const frame = join(frames, "frame_000001.png");
+    writeFileSync(frame, "picture");
+    recordExport(frames, "png-sequence");
+    expect(() => checkRenderOutputs([other, frames], "png-sequence", [source])).not.toThrow();
+    expect(() => checkRenderOutputs([other, frames], "png-sequence", [frame])).toThrow(/input/);
+  });
+
+  it("allows a new or empty child but refuses a source, a link or a regular file", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-folder-"));
+    const out = join(dir, "frames");
+    const conflict = (path: string) => outputConflict(path, [dir], "directory");
+    expect(conflict(dir)).toBe("source");
+    expect(conflict(out)).toBeUndefined();
+    mkdirSync(out);
+    expect(conflict(out)).toBeUndefined();
+    const link = join(dir, "link");
+    symlinkSync(out, link, "junction");
+    expect(conflict(link)).toBe("occupied");
+    const frame = join(out, "frame_000001.png");
+    writeFileSync(frame, "source");
+    expect(conflict(frame)).toBe("occupied");
   });
 });

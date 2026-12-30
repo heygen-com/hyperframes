@@ -22,7 +22,11 @@ import {
   resolveWithinProject,
 } from "../helpers/safePath.js";
 import { proxyActivityMark } from "../helpers/proxyTranscoder.js";
-import { PREVIEW_CAPTURE_PARAM } from "./preview.js";
+import {
+  PREVIEW_CAPTURE_PARAM,
+  previewVariablesFromRequest,
+  variablesEtagSalt,
+} from "./preview.js";
 import { thumbnailPreviewOrigin } from "../helpers/serverOrigin.js";
 
 const THUMBNAIL_CACHE_VERSION = "v5";
@@ -219,6 +223,8 @@ export function registerThumbnailRoutes(
     const selectorIndex =
       Number.isFinite(rawSelectorIndex) && rawSelectorIndex > 0 ? rawSelectorIndex : undefined;
     const urlVersion = url.searchParams.get("v") || "";
+    const variables = previewVariablesFromRequest(c.req.query("variables"));
+    if (variables.error !== undefined) return c.json({ error: variables.error }, 400);
 
     // Determine composition dimensions from HTML
     let compW = vpWidth || 1920;
@@ -254,7 +260,8 @@ export function registerThumbnailRoutes(
       compPath === "index.html"
         ? `${projectUrl}/${preview}`
         : `${projectUrl}/${preview}/comp/${compPath.split("/").map(encodeURIComponent).join("/")}`;
-    const previewUrl = `${previewPath}?${PREVIEW_CAPTURE_PARAM}=1`;
+    const variablesQuery = variables.raw ? `&variables=${encodeURIComponent(variables.raw)}` : "";
+    const previewUrl = `${previewPath}?${PREVIEW_CAPTURE_PARAM}=1${variablesQuery}`;
 
     // Cache
     const cacheDir = join(project.dir, ".thumbnails");
@@ -264,6 +271,7 @@ export function registerThumbnailRoutes(
     const urlVersionKey = urlVersion
       ? `_${urlVersion.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 32)}`
       : "";
+    const variablesKey = variablesEtagSalt(variables.raw).replace(/:/g, "_");
     const inputSignatureKey = `_${createHash("sha1").update(inputSignature).digest("hex").slice(0, 16)}`;
     const outputScale =
       outputMode === "source"
@@ -271,7 +279,7 @@ export function registerThumbnailRoutes(
         : Math.min(1, THUMBNAIL_MAX_OUTPUT_WIDTH / compW, THUMBNAIL_MAX_OUTPUT_HEIGHT / compH);
     const outputWidth = Math.max(1, Math.round(compW * outputScale));
     const outputHeight = Math.max(1, Math.round(compH * outputScale));
-    const cacheKey = `${THUMBNAIL_CACHE_VERSION}${urlVersionKey}${inputSignatureKey}${manualEdits.key}${motion.key}${sourceKey}_${format}_${outputMode}_${compPath.replace(/\//g, "_")}_${compW}x${compH}_${outputWidth}x${outputHeight}_${sourceMtime}_${seekTime.toFixed(2)}${selectorKey}.${format === "png" ? "png" : "jpg"}`;
+    const cacheKey = `${THUMBNAIL_CACHE_VERSION}${urlVersionKey}${inputSignatureKey}${manualEdits.key}${motion.key}${sourceKey}_${format}_${outputMode}_${compPath.replace(/\//g, "_")}_${compW}x${compH}_${outputWidth}x${outputHeight}_${sourceMtime}_${seekTime.toFixed(2)}${selectorKey}${variablesKey}.${format === "png" ? "png" : "jpg"}`;
     const cachePath = join(cacheDir, cacheKey);
     if (!prunedCacheDirs.has(cacheDir)) {
       prunedCacheDirs.add(cacheDir);

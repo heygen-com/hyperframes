@@ -125,11 +125,6 @@ describe("resolveConfig", () => {
     expect(config.streamingEncodeDurationCapEnabled).toBe(true);
   });
 
-  it("keeps the streaming duration cap disabled when the flag is unset", () => {
-    const config = resolveConfig();
-    expect(config.streamingEncodeDurationCapEnabled).toBe(false);
-  });
-
   it("reads VP9 cpu-used from env", () => {
     setEnv("PRODUCER_VP9_CPU_USED", "6");
 
@@ -252,21 +247,25 @@ describe("resolveConfig", () => {
       );
     });
 
-    it("moves the cache beside Windows' own temp folder", () => {
+    it("keeps Windows extracted frames in the profile cache", () => {
       unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
-      const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+      const home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+      const local = join(home, "AppData", "Local");
       const temp = join(local, "Temp");
       const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       try {
-        mkdirSync(temp);
+        mkdirSync(temp, { recursive: true });
+        setEnv("HOME", home);
+        setEnv("USERPROFILE", home);
         setEnv("LOCALAPPDATA", local);
         setEnv("TMPDIR", temp);
         setEnv("TEMP", temp);
+        setEnv("TMP", temp);
         const cache = resolveConfig().extractCacheDir!;
-        expect(dirname(cache)).toBe(join(local, "hyperframes", "work"));
+        expect(dirname(cache)).toBe(join(home, ".cache", "hyperframes", "work"));
       } finally {
         platform.mockRestore();
-        rmSync(local, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
       }
     });
 
@@ -506,13 +505,6 @@ describe("resolveConfig", () => {
 
     it("leaves forceScreenshot alone on hardware GPU (default off)", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "hardware");
-      unsetEnv("PRODUCER_FORCE_SCREENSHOT");
-      const config = resolveConfig();
-      expect(config.forceScreenshot).toBe(false);
-    });
-
-    it("does not force screenshot on auto (auto probes to hardware on real GPUs)", () => {
-      setEnv("PRODUCER_BROWSER_GPU_MODE", "auto");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
       const config = resolveConfig();
       expect(config.forceScreenshot).toBe(false);

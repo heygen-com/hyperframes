@@ -96,6 +96,18 @@ describe("text fields — spaces between child elements", () => {
     return unstamped(document.getElementById("title")!.innerHTML);
   };
 
+  it("keeps loose text and existing layer keys distinct from copies", () => {
+    const element = heading(
+      'From <span data-hf-text-key="text-node:0">A</span><span data-hf-text-key="text-node:0">B</span><span data-hf-text-key="text-node:0:copy:1">C</span>',
+    );
+    const keys = () => collectDomEditTextFields(element).map((field) => field.key);
+    const first = keys();
+    expect(new Set(first).size).toBe(4);
+    expect(first[0]).toBe("text-node:0");
+    expect(first[3]).toBe("text-node:0:copy:1");
+    expect(keys()).toEqual(first);
+  });
+
   it.each([SPANS, "Hello <span>big</span> <span>world</span>"])(
     "writes %s back with its spaces",
     (markup) => {

@@ -14,6 +14,7 @@ type AttributeValueFor = (current: string | undefined) => string | null;
 
 /** Writes a speed attribute on the selection and every `data-link` partner as one undo step. */
 export interface LinkedSpeedCommit {
+  partnerAutomation: readonly (string | undefined)[];
   commitAttribute: (attr: string, valueFor: AttributeValueFor, label: string) => Promise<boolean>;
 }
 
@@ -25,18 +26,16 @@ function isSelected(el: TimelineElement, selection: PatchTarget): boolean {
   return selection.id != null && (el.domId ?? el.id) === selection.id;
 }
 
-export function linkedPartnerTargets(
-  selection: PatchTarget,
-  elements: readonly TimelineElement[],
-): PatchTarget[] {
+export function linkedPartners(selection: PatchTarget, elements: readonly TimelineElement[]) {
   const self = elements.find((el) => isSelected(el, selection));
   if (!self?.link) return [];
   const members = expandToLinkedMembers([keyOf(self)], elements, isLinkedSelectionOn());
   members.delete(keyOf(self));
-  return elements
-    .filter((el) => members.has(keyOf(el)))
-    .map(buildPatchTarget)
-    .filter((target): target is NonNullable<typeof target> => target !== null);
+  return elements.flatMap((el) => {
+    if (!members.has(keyOf(el))) return [];
+    const target = buildPatchTarget(el);
+    return target ? [{ target, automation: el.automation }] : [];
+  });
 }
 
 export function fanOutAttributeInSource(
@@ -64,9 +63,11 @@ export function useLinkedSpeedCommit(
 ): LinkedSpeedCommit | null {
   const elements = usePlayerStore((s) => s.elements);
   if (!commit) return null;
-  const partners = linkedPartnerTargets(selection, elements);
+  const members = linkedPartners(selection, elements);
+  const partners = members.map(({ target }) => target);
   if (partners.length === 0) return null;
   return {
+    partnerAutomation: members.map(({ automation }) => automation),
     commitAttribute: (attr, valueFor, label) => {
       const property = dataProperty(attr);
       return commit(

@@ -123,6 +123,22 @@ describe("buildAnimatedGifTranscodeArgs", () => {
 });
 
 describe("prepareAnimatedGifInputs", () => {
+  it("prefers the decoded image URL but still finds a literal percent escape", () => {
+    const projectDir = makeProject();
+    try {
+      const options = { projectDir, downloadDir: join(projectDir, "downloads") };
+      const literal = join(projectDir, "take%201.gif");
+      const decoded = join(projectDir, "take 1.gif");
+      writeFileSync(literal, "literal");
+      expect(resolveLocalImageSourcePath("take%201.gif", options)).toBe(literal);
+      writeFileSync(decoded, "decoded");
+      expect(resolveLocalImageSourcePath("take%201.gif?v=2#clip", options)).toBe(decoded);
+      expect(resolveLocalImageSourcePath("/take%201.gif", options)).toBe(decoded);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([".git/sticker.gif", ".hyperframes/sticker.gif", ".claude/sticker.gif"])(
     "never transcodes the private project file %s",
     async (src) => {

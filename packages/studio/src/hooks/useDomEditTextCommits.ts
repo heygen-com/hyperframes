@@ -1,5 +1,10 @@
 import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
-import { parseSavedSource, savedMarkupElseLive } from "../utils/authoredSource";
+import {
+  outsideTextChange,
+  sameTextAsWritten,
+  sayingTypedWords,
+  TEXT_CHANGED_OUTSIDE,
+} from "./savedText";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
@@ -23,11 +28,12 @@ import {
   drawFileAgain,
   resyncDomTextSelectionFromPreview,
   textWriteSteps,
+  textEditNotSaved,
+  selectionAtTurn,
 } from "./domEditTextWriteSteps";
 import {
   claimTextWrite,
   textWriteOrder,
-  type TextWriteClaim,
   type TextWriteOrder,
   domEditCommitDeclined,
   runDomEditCommit,
@@ -35,15 +41,12 @@ import {
   type DomEditCommitOutcome,
 } from "./domEditCommitRunner";
 import { commitDomStyles } from "./domStyleCommit";
-import {
-  afterSealedDraw,
-  describePreviewElements,
-  editPreviewElement,
-} from "../player/lib/previewElements";
+import { afterSealedDraw, editPreviewElement } from "../player/lib/previewElements";
 import { useDomEditAttributeCommits } from "./useDomEditAttributeCommits";
 import { endInlineEditOn, textSaveEnded, type InlineTextEditCommit } from "./useInlineTextEdit";
 import {
   fieldSave,
+  landedFields,
   type TextSaveBookkeeping,
   landedTextFor,
   nextTextSaveOrder,
@@ -52,26 +55,6 @@ import {
   requestedOrder,
 } from "./textSaves";
 import type { UseDomSelectionReturn } from "./useDomSelectionTypes";
-
-const SILENT = "script, style, template, noscript";
-
-function sameTextAsWritten(file: string, selection: DomEditSelection, drawn: string): string {
-  const shown = inert(`<div>${drawn}</div>`);
-  if (selection.hfId) shown.setAttribute("data-hf-id", selection.hfId);
-  if (selection.id) shown.id = selection.id;
-  const saved = savedMarkupElseLive(parseSavedSource(file), shown, selection.sourceFile);
-  if (!saved.readFrom) return drawn;
-  const written = inert(saved.html);
-  if (!shown.querySelector(SILENT))
-    for (const silent of written.querySelectorAll(SILENT)) silent.remove();
-  return written.textContent === shown.textContent ? written.innerHTML : drawn;
-}
-
-function inert(markup: string): Element {
-  const page = document.createElement("template");
-  page.innerHTML = markup;
-  return page.content.firstElementChild!;
-}
 
 // ── Types ──
 
@@ -90,7 +73,7 @@ export interface UseDomEditTextCommitsParams {
   reloadPreview: () => void;
 }
 
-export const textEditNotSaved = (reason: string) => `Couldn't save the text edit: ${reason}`;
+export { textEditNotSaved };
 
 function claimTextFor(
   order: TextWriteOrder,
@@ -103,25 +86,6 @@ function claimTextFor(
   if (claim) rememberTextTarget(element, order, key);
   return claim;
 }
-/** At its turn, a save that followed another on the element reads it as that save left it. */
-const selectionAtTurn = (
-  claim: TextWriteClaim,
-  snapshot: DomEditSelection,
-  build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
-) => (claim.followed() ? selectionAsLanded(snapshot, build) : snapshot);
-
-async function selectionAsLanded(
-  snapshot: DomEditSelection,
-  build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
-): Promise<DomEditSelection> {
-  const sealed = previewStandIn(snapshot.element);
-  const target = sealed
-    ? (await describePreviewElements(sealed.iframe, [sealed.handle]))?.[0]
-    : snapshot.element;
-  const fresh = target ? await build(target, { exactTarget: true, skipSourceProbe: true }) : null;
-  return fresh?.element === snapshot.element ? fresh : snapshot;
-}
-
 // ── Hook ──
 
 export function useDomEditTextCommits({
@@ -223,8 +187,18 @@ export function useDomEditTextCommits({
         true,
       );
       if (!claim) return { ok: true, changed: false };
-      await claim.turn();
-      const landed = await selectionAtTurn(claim, selection, buildDomSelectionFromTarget);
+      const save = fieldSave(writesRef.current.newestFieldSave, field, number);
+      const landed = await selectionAtTurn(
+        claim,
+        selection,
+        buildDomSelectionFromTarget,
+        showToast,
+        fieldKey,
+      );
+      if (!landed) {
+        save.done();
+        return domEditCommitDeclined("preview-stale");
+      }
       const nextTextFields = buildNextDomTextFields(landed.textFields, value, fieldKey);
       const textCommit = planDomTextCommit(landed.textFields, nextTextFields, value);
       const write = textWriteSteps({
@@ -247,7 +221,6 @@ export function useDomEditTextCommits({
         ...write.steps,
         persist: () =>
           claim.write(async () => {
-            const save = fieldSave(writesRef.current.newestFieldSave, field, number);
             const result = await afterSealedDraw(write.sealedEdit(), (drawn) =>
               persist(landed, textCommit.operations, {
                 label: "Edit text",
@@ -255,7 +228,7 @@ export function useDomEditTextCommits({
                 shouldSave: save.shouldSave,
               }),
             );
-            if (save.landed()) claim.landed(write.drawn());
+            if (save.landed()) landedFields(claim, selection, nextTextFields, write.drawn());
             save.done();
             return result;
           }),
@@ -287,16 +260,7 @@ export function useDomEditTextCommits({
     [domEditSelection, handleDomTextCommitForSelection],
   );
 
-  /**
-   * Persist an element's own markup, for a text edit that styled part of it.
-   *
-   * Its own commit rather than a mode of the one above: that one plans a change
-   * to the text-field model, which escapes markup on the way out and refuses a
-   * change in child structure, and both of those are correct for the design
-   * panel. Styling a run of characters is neither of those things. The element
-   * already holds what the user typed, so there is nothing to apply, only
-   * something to save and something to put back if saving fails.
-   */
+  // An inline edit has already drawn its markup. Persist it directly so styled runs survive.
   const commitRichText = useCallback(
     async (
       element: HTMLElement,
@@ -306,6 +270,7 @@ export function useDomEditTextCommits({
       openedOn?: DomEditSelection,
     ) => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
+      const outside = outsideTextChange(element);
       const sealed = previewStandIn(element);
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
@@ -357,6 +322,7 @@ export function useDomEditTextCommits({
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
+              onReplaced: outside.onReplaced,
               onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
             });
             if (landed !== html && claim()) {
@@ -370,11 +336,19 @@ export function useDomEditTextCommits({
             claim.landed(landed);
             return saved;
           });
-          if (result?.changed) trackPreviewFeatureUsed("text_edit", "field");
+          if (!result?.changed) return;
+          trackPreviewFeatureUsed("text_edit", "field");
+          if (await outside.found(selection)) showToast(TEXT_CHANGED_OUTSIDE, "info");
         },
         shouldRevert: () => claim(),
         revert: putBack,
-        onError: (error) => reportDomEditPersistFailure(selection, operations, error, showToast),
+        onError: (error) =>
+          reportDomEditPersistFailure(
+            selection,
+            operations,
+            error,
+            sayingTypedWords(showToast, html),
+          ),
         // Re-select only what is still selected: the selection may have moved on, or a host cleared it.
         shouldResync: () => claim() && latestRef.current.selection?.element === element,
         resync: () =>
@@ -418,7 +392,11 @@ export function useDomEditTextCommits({
     async (
       snapshot: DomEditSelection,
       change: (fields: DomEditTextField[]) => DomEditTextField[],
-      options?: { importedFont?: ImportedFontAsset | null; fontFamily?: boolean },
+      options?: {
+        fieldKey?: string;
+        importedFont?: ImportedFontAsset | null;
+        fontFamily?: boolean;
+      },
     ) => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
       const ending = endInlineEditOn(snapshot.element);
@@ -432,8 +410,14 @@ export function useDomEditTextCommits({
         true,
       );
       if (!claim) return;
-      await claim.turn();
-      const selection = await selectionAtTurn(claim, snapshot, buildDomSelectionFromTarget);
+      const selection = await selectionAtTurn(
+        claim,
+        snapshot,
+        buildDomSelectionFromTarget,
+        showToast,
+        options?.fieldKey,
+      );
+      if (!selection) return;
       const nextTextFields = change(selection.textFields);
       const textCommit = planDomTextCommit(
         selection.textFields,
@@ -469,7 +453,7 @@ export function useDomEditTextCommits({
                 importedFont: importedFont ?? undefined,
               }),
             );
-            claim.landed(write.drawn());
+            landedFields(claim, snapshot, nextTextFields, write.drawn());
           });
         },
       });
@@ -486,12 +470,9 @@ export function useDomEditTextCommits({
     ],
   );
 
-  const commitDomTextFields = useCallback(
-    (
-      snapshot: DomEditSelection,
-      change: (fields: DomEditTextField[]) => DomEditTextField[],
-      options?: { importedFont?: ImportedFontAsset | null; fontFamily?: boolean },
-    ) => queueTextSave(snapshot.element, commitTextFields(snapshot, change, options)),
+  const commitDomTextFields = useCallback<typeof commitTextFields>(
+    (snapshot, change, options) =>
+      queueTextSave(snapshot.element, commitTextFields(snapshot, change, options)),
     [commitTextFields],
   );
 
@@ -527,6 +508,7 @@ export function useDomEditTextCommits({
         );
 
       await commitDomTextFields(domEditSelection, styled, {
+        fieldKey,
         importedFont,
         fontFamily: property === "font-family",
       });
@@ -572,8 +554,10 @@ export function useDomEditTextCommits({
         return;
       }
 
-      await commitDomTextFields(domEditSelection, (fields) =>
-        fields.filter((entry) => entry.key !== fieldKey),
+      await commitDomTextFields(
+        domEditSelection,
+        (fields) => fields.filter((entry) => entry.key !== fieldKey),
+        { fieldKey },
       );
     },
     [commitDomTextFields, domEditSelection, handleDomTextCommit],

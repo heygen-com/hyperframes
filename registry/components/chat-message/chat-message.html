@@ -37,7 +37,8 @@
             overflow: hidden;
             container-type: size;
             isolation: isolate;
-            background: #000;
+            --hf-component-background: #000;
+            background: var(--hf-component-background);
             font-family: var(
               --font-body,
               -apple-system,
@@ -97,7 +98,7 @@
             bottom: -0.3cqmin;
             width: 3cqmin;
             height: 4.6cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-right-radius: 2.4cqmin;
           }
           .cm-tail-sent::before {
@@ -117,7 +118,7 @@
             bottom: -0.3cqmin;
             width: 3cqmin;
             height: 4.6cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-left-radius: 2.4cqmin;
           }
           .cm-delivered {

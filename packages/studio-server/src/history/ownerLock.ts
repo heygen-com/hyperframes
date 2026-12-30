@@ -1,6 +1,7 @@
 import {
   claimedBy,
   claimUnreadable,
+  pidFileId,
   reclaim,
   reserve,
   setClaimAside,
@@ -99,9 +100,14 @@ function recordHead(pid: number): string {
 async function recordedStart(file: string, pid: number): Promise<string | null> {
   try {
     const record = `${file}.start`;
-    if ((await stat(record)).mtimeMs < (await stat(file)).mtimeMs) return null;
+    const stamp = await stat(record, { bigint: true });
+    const lock = await stat(file, { bigint: true });
     const [owner, ...start] = ((await readPlainFile(record)) ?? "").split("\n");
-    return owner === recordHead(pid) && start.length > 0 ? start.join("\n") : null;
+    if (owner !== recordHead(pid) || !start.length) return null;
+    if (process.platform === "win32" && start.length === 2) {
+      return start[1] === pidFileId(lock) ? start[0]! : null;
+    }
+    return stamp.mtimeNs < lock.mtimeNs ? null : start.join("\n");
   } catch {
     return null;
   }
@@ -203,15 +209,13 @@ async function evictDeadOwner(file: string, reservation: OwnerClaim): Promise<bo
   if (!(await reservation.publish(true))) {
     const holder = await ownerOf(evictor);
     if (holder === null || !(await deadHolder(evictor, holder))) return false;
-    await reservation.record(evictor + ".start");
-    await reservation.record(evictor);
+    await reservation.withdrawPid(evictor);
     return true;
   }
   if (reservation.start) await reservation.record(evictor + ".start", reservation.start);
   const pid = await ownerOf(file);
   if (pid !== null && (await deadHolder(file, pid))) {
-    await reservation.record(file + ".start");
-    await reservation.record(file);
+    await reservation.withdrawPid(file);
   }
   return true;
 }

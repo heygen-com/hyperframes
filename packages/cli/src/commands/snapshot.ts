@@ -69,6 +69,7 @@ import {
   openSettledCompositionPage,
   parseZoomTarget,
   prelaunchCompositionBrowser,
+  type CaptureGpuDecision,
   type PrelaunchedBrowser,
   resolveCropRegion,
   runFfmpegOnce,
@@ -244,7 +245,7 @@ export function snapshotsOnDisk(projectDir: string, paths: string[]) {
 }
 
 export const SNAPSHOT_IMAGE_NAME =
-  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png|(?:contact-sheet|review-beats|review-phone)(?:-\d+)?\.jpg|review-seam-\d+\.jpg)$/;
+  /^(?:(?:frame-\d+-|ref-(?:\d+-)?)?at-[\d.]+s\.png|pair-(?:\d+-)?at-[\d.]+s\.jpg|(?:beat-\d+|seam-\d+-\d+)-at-[\d.]+s\.png)$/;
 
 /** Removes the stills an earlier run left in the folder, so two runs never mix; returns what it removed. */
 export function clearEarlierStills(snapshotDir: string): string[] {
@@ -999,7 +1000,7 @@ export async function createVideoFrameSource(opts: {
     if (known) return known;
     const checked = projectVideoFile(serveDir, src).then((project) => {
       if (project?.refused) {
-        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+        const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, a streaming playlist, or a playlist naming files outside its folder`;
         warnings.push(message);
         console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
       }
@@ -1325,6 +1326,17 @@ export function computeSnapshotTimes(
   return { times: times.map(round), appendedTail: false };
 }
 
+function unregisteredGsapRoot(): string | null {
+  const root = document.querySelector("[data-composition-id]");
+  const id = root?.getAttribute("data-composition-id");
+  if (!id || root?.hasAttribute("data-no-timeline")) return null;
+  // The runtime can bind a sole timeline under another key or compose registered children.
+  if (Object.values(Reflect.get(window, "__timelines") ?? {}).some(Boolean)) return null;
+  const children: { paused(): boolean; duration(): number }[] =
+    Reflect.get(window, "gsap")?.globalTimeline?.getChildren?.(false, false, true) ?? [];
+  return children.some((timeline) => timeline.paused() && timeline.duration() > 0) ? id : null;
+}
+
 export function compositionFps(html: string): number {
   const root = parseHTML(html).document.querySelector("[data-composition-id]");
   const declared = parseFpsWithDefault(root?.getAttribute("data-fps") ?? undefined);
@@ -1451,11 +1463,14 @@ async function captureSnapshotsFrom(
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
+    const gpuDecision: CaptureGpuDecision = {};
     const openPage = (transitions: "as-render" | "as-preview") =>
       openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
+        probeOnCapturePage: true,
+        gpuDecision,
         prelaunched,
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
@@ -1780,6 +1795,14 @@ async function captureSnapshotsFrom(
           stageMs[b] > stageMs[a] ? b : a,
         ),
       });
+      const missingRoot = await page.evaluate(unregisteredGsapRoot).catch(() => null);
+      if (typeof missingRoot === "string") {
+        const message =
+          "A paused GSAP animation has no registered root timeline. These frames may be blank or frozen. " +
+          `Register the timeline at window.__timelines[${JSON.stringify(missingRoot)}] and run hyperframes check.`;
+        warnings.push(message);
+        console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+      }
       completed = true;
     } finally {
       await chromeBrowser.close();
@@ -2002,9 +2025,7 @@ function parseElementsFile(value: unknown, zoom: unknown): string | undefined {
   if (file === "") throw new CliUsageError("--elements requires a file path");
   if (zoom !== undefined)
     throw new CliUsageError("--elements lists the elements of the full frame; drop --zoom");
-  const target = resolve(file);
-  prepareElementsFile(target);
-  return target;
+  return resolve(file);
 }
 
 function printReview(
@@ -2205,6 +2226,7 @@ export default defineCommand({
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
     const elementsFile = parseElementsFile(args.elements, args.zoom);
+    if (elementsFile) prepareElementsFile(elementsFile, resolve(args.dir ?? "."));
     const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
     const lintResult = await lintProject(
       project.dir,

@@ -559,7 +559,8 @@ export function useAutomationLaneGestures({
         return;
       }
       const { t, v } = pointAt(e.clientX, e.clientY);
-      commitPoints(mergeInsertPoint(lane.points, t, v), true);
+      const next = mergeInsertPoint(lane.points, t, v);
+      if (next) commitPoints(next, true);
     },
     [lane, pointAt, commitPoints, readOnly, timelineReadOnlyPress, hitIndex, segmentIndex],
   );

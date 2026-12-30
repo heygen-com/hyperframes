@@ -13,6 +13,7 @@ import { useMemo, useState } from "react";
 import type { Composition, CompositionVariable } from "@hyperframes/sdk";
 import type { DomEditSelection } from "../editor/domEditingTypes";
 
+import { isImeComposing } from "../../utils/imeComposition";
 import { variableDefaultText, VARIABLES_INPUT_CLASS } from "./VariablesValueControls";
 
 // <source> is deliberately excluded: rewriting a <source> child's src after
@@ -211,7 +212,7 @@ export function VariablesBindElement({
             type="text"
             value={idDraft}
             onChange={(e) => setIdDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && setActiveKey(null)}
+            onKeyDown={(e) => e.key === "Escape" && !isImeComposing(e) && setActiveKey(null)}
             className={`${VARIABLES_INPUT_CLASS} font-mono`}
           />
           {existingDecl && (

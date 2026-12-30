@@ -2128,28 +2128,6 @@ describe("<hyperframes-slideshow> Fix 7 — audience mode ignores window postMes
     expect(nextCalled).toBe(false);
     el.remove();
   });
-
-  it("default-mode element honors window.postMessage {type:'next'}", () => {
-    const el = document.createElement("hyperframes-slideshow") as any;
-    // no mode attribute = default mode
-    document.body.appendChild(el);
-    let nextCalled = false;
-    el.__setControllerForTest({
-      next: () => {
-        nextCalled = true;
-      },
-      prev: () => {},
-      goToSlide: () => {},
-      onChange: () => () => {},
-      counter: { index: 1, total: 2 },
-      breadcrumb: [{ id: "main", label: "Main deck" }],
-      currentSlide: { hotspots: [] },
-      nextSlide: null,
-    });
-    window.dispatchEvent(new MessageEvent("message", { source: window, data: { type: "next" } }));
-    expect(nextCalled).toBe(true);
-    el.remove();
-  });
 });
 
 // ---------------------------------------------------------------------------

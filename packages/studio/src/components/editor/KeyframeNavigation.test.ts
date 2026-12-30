@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipToTweenPercentage } from "./KeyframeNavigation";
+import { clipToTweenPercentage, getKeyframeNavigationState } from "./KeyframeNavigation";
 
 /**
  * Regression: keyframe add/remove are keyed by TWEEN-relative percentage (what the
@@ -32,5 +32,34 @@ describe("clipToTweenPercentage", () => {
   it("falls back to the input when there's no usable mapping", () => {
     expect(clipToTweenPercentage([], 40)).toBe(40);
     expect(clipToTweenPercentage([{ percentage: 10 }], 40)).toBe(40);
+  });
+});
+
+describe("current keyframe", () => {
+  const a = { percentage: 30, properties: { x: 500 } };
+  const b = { percentage: 30.4, properties: { x: 200 } };
+
+  it("uses the nearest candidate in either order", () => {
+    expect(getKeyframeNavigationState([a, b], 30.35).currentKeyframe).toBe(b);
+    expect(getKeyframeNavigationState([b, a], 30.05).currentKeyframe).toBe(a);
+  });
+
+  it("filters by property before choosing the closest keyframe", () => {
+    const other = { percentage: 30.4, properties: { y: 1 } };
+    expect(getKeyframeNavigationState([a, other], 30.4, "x").currentKeyframe).toBe(a);
+  });
+
+  it("chooses the earlier point on an exact tie in either row order", () => {
+    expect(getKeyframeNavigationState([a, b], 30.2).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([b, a], 30.2).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([b, a], 30.199).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([a, b], 30.201).currentKeyframe).toBe(b);
+  });
+
+  it("includes the half-percent boundary", () => {
+    const later = { ...b, percentage: 31 };
+    expect(getKeyframeNavigationState([a, later], 30.5).currentKeyframe).toBe(a);
+    expect(getKeyframeNavigationState([a], 30.501).currentKeyframe).toBeNull();
+    expect(getKeyframeNavigationState([], 30).currentKeyframe).toBeNull();
   });
 });
