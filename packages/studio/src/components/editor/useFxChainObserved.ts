@@ -1,3 +1,4 @@
+import type { WriteCarve } from "./carveEdit";
 /**
  * Report the shape of a chain this panel did not write.
  *
@@ -40,14 +41,14 @@ export function useFxChainObserved(
   chain: HfAudioFxChain,
   carve: HfCarveSettings | null,
   automation: HfAutomation,
-  onSetAttributeQuietRaw: (attr: string, value: string | null) => void | Promise<void>,
-): (attr: string, value: string | null) => void | Promise<void> {
+  onSetAttributeQuietRaw: WriteCarve,
+): WriteCarve {
   const lastShape = useRef<string | null>(null);
   const panelEdits = useRef(0);
 
-  const onSetAttributeQuiet = (attr: string, value: string | null): void | Promise<void> => {
+  const onSetAttributeQuiet: WriteCarve = (...args) => {
     panelEdits.current += 1;
-    return onSetAttributeQuietRaw(attr, value);
+    return onSetAttributeQuietRaw(...args);
   };
 
   useEffect(() => {

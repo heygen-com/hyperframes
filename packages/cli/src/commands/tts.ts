@@ -1,5 +1,6 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { failCommand, failUsage } from "../utils/commandResult.js";
+import { sameFile } from "../utils/sameFile.js";
 import { isShareTextFilePath, isTextFile } from "../utils/textFile.js";
 // fallow-ignore-file code-duplication
 import { defineCommand } from "../utils/defineCommand.js";
@@ -109,9 +110,15 @@ export default defineCommand({
       failUsage();
     }
 
+    const output = resolve(args.output ?? "speech.wav");
     let text: string;
     if (args["text-file"] !== undefined || isTextFile(input)) {
-      text = readFileSync(resolve(input), "utf-8").trim();
+      const source = resolve(input);
+      text = readFileSync(source, "utf-8").trim();
+      if (sameFile(output, source, false)) {
+        console.error(c.error("Choose a different --output file to keep the input text."));
+        failUsage();
+      }
       if (!text) {
         console.error(c.error("File is empty."));
         failCommand();
@@ -125,8 +132,6 @@ export default defineCommand({
       failCommand();
     }
 
-    // ── Resolve output path ───────────────────────────────────────────
-    const output = resolve(args.output ?? "speech.wav");
     const voice = args.voice ?? DEFAULT_VOICE;
     const speed = args.speed === undefined ? 1.0 : Number(args.speed);
 

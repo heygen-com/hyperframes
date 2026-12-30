@@ -146,6 +146,7 @@ import {
   FfprobeInterruptedError,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  StreamingPlaylistError,
   RENDER_FOLDERS,
   shownFile,
   shownText,
@@ -961,9 +962,10 @@ async function resolveMediaDuration(
     // audio sources resolve to zero duration and are excluded by the compiler.
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
+        const streaming = outcome.error instanceof StreamingPlaylistError;
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a text document, not a media ` +
-            "file, so the element is dropped from the render. Point it at a rendered media file.",
+          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a ${streaming ? "streaming playlist" : "text document"}, not a media ` +
+            "file, so a render that uses it stops. Point it at a rendered media file.",
         );
       }
       return { duration: null, resolvedPath: filePath };
@@ -1530,6 +1532,7 @@ function inlineSubCompositions(
       // Mirrors the preview bundler: a sub-composition's SIBLING assets resolve
       // against its own directory, project-root refs stay as authored.
       assetExists: projectAssetExists(projectDir),
+      rewriteInlineStyles: true,
       // Preserve the authored root wrapper as a child of the host, matching
       // the preview bundler's shape (htmlBundler.ts's prepareFlattenedInnerRoot,
       // which the runtime compositionLoader mirrors with its own copy for the

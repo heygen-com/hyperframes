@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/studio",
-  "version": "0.10.78",
+  "version": "0.10.82",
   "description": "",
   "repository": {
     "type": "git",
@@ -10,7 +10,11 @@
   "files": [
     "src",
     "!src/**/*.test.*",
-    "dist"
+    "dist",
+    "!dist/index.html",
+    "!dist/assets",
+    "!dist/icons",
+    "!dist/favicon.svg"
   ],
   "type": "module",
   "main": "./src/index.ts",

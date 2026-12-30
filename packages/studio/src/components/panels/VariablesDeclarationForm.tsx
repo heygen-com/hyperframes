@@ -5,7 +5,7 @@
  */
 
 import { useState } from "react";
-import type { CompositionVariable, CompositionVariableType } from "@hyperframes/sdk";
+import type { CompositionVariable, CompositionVariableType, EnumVariable } from "@hyperframes/sdk";
 import { variableDefaultText, VARIABLES_INPUT_CLASS } from "./VariablesValueControls";
 
 const VARIABLE_TYPES: CompositionVariableType[] = [
@@ -43,6 +43,34 @@ export const EMPTY_DRAFT: DeclarationDraft = {
   optionsRaw: "",
 };
 
+type EnumOption = EnumVariable["options"][number];
+
+function optionFields(option: EnumOption | string): EnumOption {
+  return typeof option === "string" ? { value: option, label: option } : option;
+}
+
+function needsOptionQuotes(value: string): boolean {
+  return value.includes(":") || value.startsWith('"');
+}
+
+function optionLine(option: EnumOption | string): string {
+  const { value, label } = optionFields(option);
+  const text = String(value);
+  const key = needsOptionQuotes(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return `${key}:${label}`;
+}
+
+function optionFromLine(line: string): EnumOption {
+  const quoted = /^"((?:[^"]|"")*)"(?:\s*:(.*))?$/.exec(line);
+  if (quoted && needsOptionQuotes(quoted[1]!)) {
+    const value = quoted[1]!.replaceAll('""', '"');
+    return { value, label: quoted[2]?.trim() || value };
+  }
+  const [raw, ...rest] = line.split(":");
+  const value = (raw ?? "").trim();
+  return { value, label: rest.join(":").trim() || value };
+}
+
 // Per-type field mapping — one ternary per optional field.
 // fallow-ignore-next-line complexity
 export function draftFromDeclaration(decl: CompositionVariable): DeclarationDraft {
@@ -58,8 +86,7 @@ export function draftFromDeclaration(decl: CompositionVariable): DeclarationDraf
     min: numeric?.min !== undefined ? String(numeric.min) : "",
     max: numeric?.max !== undefined ? String(numeric.max) : "",
     step: numeric?.step !== undefined ? String(numeric.step) : "",
-    optionsRaw:
-      decl.type === "enum" ? decl.options.map((o) => `${o.value}:${o.label}`).join("\n") : "",
+    optionsRaw: decl.type === "enum" ? decl.options.map(optionLine).join("\n") : "",
   };
 }
 
@@ -90,19 +117,18 @@ function enumDeclFromDraft(
   base: { id: string; label: string; description?: string },
   draft: DeclarationDraft,
 ): CompositionVariable | string {
-  const options = draft.optionsRaw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [value, ...rest] = line.split(":");
-      const v = (value ?? "").trim();
-      return { value: v, label: rest.join(":").trim() || v };
-    })
-    .filter((o) => o.value.length > 0);
+  const original = draft.original?.type === "enum" ? draft.original.options : [];
+  const options =
+    draft.optionsRaw === original.map(optionLine).join("\n")
+      ? original
+      : draft.optionsRaw
+          .split("\n")
+          .map((line) => optionFromLine(line.trim()))
+          .filter((o) => o.value.length > 0);
   if (options.length === 0) return "Enum needs at least one option (one per line, value:Label).";
-  const value = draft.defaultRaw.trim() || (options[0]?.value ?? "");
-  if (!options.some((o) => o.value === value)) return "Default must be one of the options.";
+  const value = draft.defaultRaw.trim() || (options[0] ? optionFields(options[0]).value : "");
+  if (!options.some((o) => optionFields(o).value === value))
+    return "Default must be one of the options.";
   return { ...base, type: "enum", default: value, options };
 }
 

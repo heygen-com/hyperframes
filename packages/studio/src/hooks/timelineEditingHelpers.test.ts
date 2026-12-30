@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleToSingleHtml } from "@hyperframes/core/compiler";
 import { parseAutomation } from "@hyperframes/core/audio-automation";
 import { parseRateLane, sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,11 +17,13 @@ import {
   persistTimelineEdit,
   readTargetAttribute,
   requirePatchTarget,
+  syncCompositionDurationWithEnd,
   type PersistTimelineBatchChange,
 } from "./timelineEditingHelpers";
 import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
 import { patchIframeDomTiming } from "./previewTimingPatch";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
 import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
 import type { TimelineElement } from "../player/store/playerStore";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
@@ -765,4 +771,183 @@ describe("requirePatchTarget", () => {
       selectorIndex: undefined,
     });
   });
+});
+
+it.each([
+  ["audio", '<audio src="bed.mp3" data-start="0"></audio>'],
+  [
+    "a followed video",
+    '<video src="v.mp4" id="v" data-start="0"></video><div data-start="v + 1" data-duration="2"></div>',
+  ],
+  ["a long clip", '<div data-start="0" data-duration="40"></div>'],
+])("keeps the saved end when a mounted scene contains %s", async (_, clips) => {
+  const source = `<div data-composition-id="main" data-duration="30">
+    <div data-start="0" data-duration="25"></div>
+    <div data-composition-src="scene.html" data-start="0"></div>
+    <div data-start="v + 1" data-duration="2"></div>
+  </div>`;
+  const dir = mkdtempSync(join(tmpdir(), "mounted-scene-"));
+  try {
+    writeFileSync(join(dir, "index.html"), source);
+    writeFileSync(
+      join(dir, "scene.html"),
+      `<div data-composition-id="scene" data-duration="40">${clips}</div>`,
+    );
+    const html = await bundleToSingleHtml(dir, {
+      runtime: "placeholder",
+      inlineAssets: false,
+      staticGuard: false,
+      sceneParts: true,
+    });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("[data-composition-file] [data-start]")).not.toBeNull();
+    const first = syncCompositionDurationWithEnd(source);
+    expect(first.contentEnd).toBe(25);
+    expect(syncCompositionDurationWithEnd(first.source)).toEqual(first);
+    expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    const media = doc.querySelector("audio,video");
+    if (media) {
+      Object.defineProperty(media, "duration", { value: 60 });
+      expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("does not grow the movie on each save when a clip follows the movie's own end", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div data-start="0" data-duration="8"></div>
+    <div id="outro" data-start="main - 1" data-duration="2"></div>
+  </div>`;
+
+  const first = syncCompositionDurationWithEnd(source);
+  const second = syncCompositionDurationWithEnd(first.source);
+
+  expect([first.contentEnd, second.contentEnd]).toEqual([8, 8]);
+  expect(second.source).toBe(source);
+});
+
+it.each([
+  ["intro + 2", 1],
+  ["intro", 1],
+  ["9", 1],
+  ["intro + 2", 0],
+])("limits a clip starting at %s to a scene with in-point %s", (start, inPoint) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+      <div data-composition-id="scene" data-start="5" data-duration="3"${inPoint ? ' data-playback-start="1"' : ""}>
+        <div id="intro" data-start="1" data-duration="2"></div>
+        <div data-start="${start}" data-duration="2"></div>
+      </div>
+    </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it.each([
+  '<img id="last" src="last.png" data-start="intro + 1">',
+  '<div id="last" data-start="intro + 1" data-end="8"></div>',
+  '<div id="last" data-start="intro + 1" data-hf-authored-end="8"></div>',
+])("keeps a relative final clip with no duration attribute: %s", (clip) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    ${clip}
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it("bounds a relative title by the timed section that hides it", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <section id="scene" data-start="0" data-duration="8">
+      <div id="intro" data-start="6" data-duration="2"></div>
+      <div id="title" data-start="intro + 2" data-duration="2"></div>
+    </section>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it.each(["audio", "video"])(
+  "keeps the declared end while a referenced %s awaits metadata",
+  (tag) => {
+    const source = `<div data-composition-id="main" data-duration="8">
+    <${tag} id="intro" src="intro.mp4" data-start="0" muted></${tag}>
+    <div id="title" data-start="intro + 1" data-duration="3"></div>
+  </div>`;
+
+    expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+    const extended = source.replace(
+      "</div>",
+      '</div><div id="last" data-start="8" data-duration="2"></div>',
+    );
+    expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+  },
+);
+
+it.each(["audio", "video"])("keeps the declared end while the last %s awaits metadata", (tag) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    <${tag} src="last.mp4" data-start="intro + 1"></${tag}>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+  const extended = source.replace(
+    "</div>",
+    '</div><div id="last" data-start="8" data-duration="2"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+});
+
+it("can shorten the movie to a scene that bounds a video awaiting metadata", () => {
+  const source = `<div data-composition-id="main" data-duration="10">
+    <div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="clip" data-start="1" src="scene.mp4"></video>
+    </div>
+  </div>`;
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(4);
+  const dependent = source.replace(
+    "</div>",
+    '</div><div id="after" data-start="clip + 1" data-duration="3"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(dependent).contentEnd).toBe(10);
+});
+
+it.each([
+  {
+    name: "long audio",
+    root: 30,
+    loaded: 120,
+    clips: `<audio src="intro.mp3" data-start="0"></audio><div data-start="0" data-duration="25"></div>`,
+    end: 30,
+  },
+  {
+    name: "a followed video",
+    root: 10,
+    loaded: 4,
+    clips: `<video id="v" src="intro.mp4" data-start="0"></video><div data-start="v + 1" data-duration="3"></div>`,
+    end: 10,
+  },
+  {
+    name: "a title following a video inside a shorter scene",
+    root: 10,
+    loaded: 4,
+    clips: `<div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="v" src="intro.mp4" data-start="1"></video></div>
+      <div data-start="v + 1" data-duration="8"></div>`,
+    end: 10,
+  },
+  {
+    name: "a followed video with an explicit end",
+    root: 10,
+    loaded: 120,
+    clips: `<video id="v" src="intro.mp4" data-start="2" data-end="6"></video><div data-start="v + 1" data-duration="2"></div>`,
+    end: 9,
+  },
+])("keeps preview and save in sync after loading $name", ({ root, loaded, clips, end }) => {
+  const source = `<div data-composition-id="main" data-duration="${root}">${clips}</div>`;
+  const preview = new DOMParser().parseFromString(source, "text/html");
+  Object.defineProperty(preview.querySelector("audio,video")!, "duration", { value: loaded });
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(end);
+  expect(furthestClipEndFromDocument(preview)).toBe(end);
 });

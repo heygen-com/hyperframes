@@ -206,6 +206,13 @@ describe("what the design panel does not list stays as it is", () => {
     expect(commit(line, onCopy, copyBlue)).toMatchObject({ matched: false, file: asWritten(line) });
   });
 
+  it("leaves a keyed layer alone when a script copied it in the preview", () => {
+    const line = 'Hello <span data-hf-text-key="title">blue</span> world';
+    expect(commit(line, change("Hello ", "New "), copyBlue).file).toBe(
+      line.replace("Hello ", "New "),
+    );
+  });
+
   it("changes the film's own word beside a script's copy of it", () => {
     const line = `Hello ${LISTED} world`;
     expect(commit(line, change("blue", "green"), copyBlue).file).toBe(

@@ -1,4 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import {
+  RenderStageStalledError,
+  sanitizeObservationMessage,
+} from "../../../producer/src/services/render/observability.js";
 import { CliRuntimeError } from "../utils/commandResult.js";
 
 const trackEvent = vi.fn();
@@ -1303,6 +1307,46 @@ describe("render telemetry events", () => {
         message: "Navigation failed for [path]",
       }),
     );
+  });
+
+  it("keeps what a stalled page held out of render_error, render_observation and cli_error", () => {
+    const stall = new RenderStageStalledError("capture_chunk", 60_000, 74, "Last phase: x.");
+    const withoutCounts = stall.message;
+    stall.notePage({
+      shapes: 3,
+      dashedShapes: 3,
+      mostDashes: 578_072,
+      filters: 1,
+      canvases: 0,
+      videos: 0,
+      elements: 29,
+      waits: { "hf-seek": 1 },
+      openRequests: { image: 2 },
+    });
+    expect(stall.message).toContain("578072");
+    const cutShort = sanitizeObservationMessage(stall.message);
+    expect(cutShort).toContain("578072");
+
+    trackRenderError({
+      fps: 30,
+      quality: "standard",
+      docker: false,
+      errorMessage: stall.message,
+      failedStage: `Failed: ${stall.message}`,
+    });
+    trackRenderObservation({ status: "error", message: cutShort });
+    trackCliError({ error_name: "Error", error_message: stall.message, kind: "command_error" });
+
+    const sent = trackEvent.mock.calls.map(([event, props]) => [
+      event,
+      props.error_message ?? props.message,
+    ]);
+    expect(sent).toEqual([
+      ["render_error", withoutCounts],
+      ["render_observation", withoutCounts],
+      ["cli_error", withoutCounts],
+    ]);
+    expect(trackEvent.mock.calls[0]?.[1].failed_stage).toBe(`Failed: ${withoutCounts}`);
   });
 
   it("carries capture_parallel_stream on render_error via the shared payload", () => {

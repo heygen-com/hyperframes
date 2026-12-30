@@ -22,7 +22,10 @@ import { gateRegistryItemsCompatibility } from "../registry/compatibility.js";
  * aborts before a single file is written.
  */
 export async function fetchRemoteTemplate(templateId: string, destDir: string): Promise<void> {
-  const items = await resolveItemWithDependencies(templateId, { types: ["hyperframes:example"] });
+  const items = await resolveItemWithDependencies(templateId, {
+    types: ["hyperframes:example"],
+    requireFresh: true,
+  });
   const warnings = gateRegistryItemsCompatibility(items);
   for (const warning of warnings) {
     process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);

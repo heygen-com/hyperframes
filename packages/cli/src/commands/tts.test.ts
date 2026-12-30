@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
@@ -43,6 +43,25 @@ describe("tts command", () => {
       expect.stringMatching(/speech\.wav$/),
       expect.objectContaining({ lang: "en-us" }),
     );
+  });
+
+  it.each([
+    ["default output", "speech.wav", ["--text-file", "speech.wav"]],
+    ["explicit output", "script.txt", ["script.txt", "--output", "./script.txt"]],
+    ["linked output", "script.txt", ["script.txt", "--output", "speech.wav"]],
+  ] as const)("keeps the input when it is also the %s", async (kind, file, args) => {
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const input = join(dir, file);
+    writeFileSync(input, "Original text\n");
+    if (kind === "linked output") linkSync(input, join(dir, "speech.wav"));
+
+    await expect(runCommand(ttsCommand, { rawArgs: [...args, "--json"] })).rejects.toThrow(
+      CliUsageError,
+    );
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(readFileSync(input, "utf8")).toBe("Original text\n");
+    expect(errors.mock.calls.flat().join(" ")).toContain("--output");
   });
 
   it("refuses a missing --text-file before passing its path to synthesis", async () => {

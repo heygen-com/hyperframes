@@ -577,7 +577,7 @@ npx hyperframes transcribe video.mp4 --to vtt
 
 | Flag              | Description                                                                                                                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dir, -d`       | Project directory (default: current directory)                                                                                                                                                     |
+| `--dir, -d`       | Output project directory (default: directory containing the input file)                                                                                                                            |
 | `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), or `whisper`. Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
 | `--model, -m`     | Whisper model (default `small.en`): `tiny.en`, `base.en`, `small.en`, `medium.en`, `small`, `medium`, `large-v3`                                                                                                       |
 | `--language, -l`  | Language code (`en`, `es`, `ja`, …). Whisper transcribes as this language; Parakeet detects the language itself, so it only takes a non-English `--language` when whisper is not installed. |
@@ -596,7 +596,9 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
+in `transcript.json`. With whisper.cpp, `--output-json` gives you one entry per
+timed segment. Use `--output-json-full` for word-level timing.
+SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
 and text style such as `{\an8}`. It keeps an override when removing it would turn literal text into markup, and it keeps
 comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
 example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
@@ -1604,6 +1606,7 @@ did, in one command and one browser session.
 
 ```bash
 npx hyperframes check [dir]
+npx hyperframes check index.9x16.html --snapshots  # Check another page in the same project
 npx hyperframes check [dir] --json         # {ok, browserSkipped, scope, lint, runtime, layout, motion, contrast, craft, audio, hdr, snapshots}
 npx hyperframes check [dir] --snapshots
 npx hyperframes check [dir] --at 1.5,4,7.25
@@ -1891,12 +1894,15 @@ edge, on any aspect ratio. Mark text that may sit outside them with
 
 Layout sampling cannot catch a render-≠-preview bug: an entrance the seek lands
 past, a broken stagger order, an element that drifts off-frame mid-tween, a shot
-that freezes. Motion assertions can. Drop a `*.motion.json` sidecar next to the
-entry composition (`index.html`) and `check` evaluates it automatically — no flag,
-no changes to your HTML. A sidecar next to a sub-composition is not evaluated
-yet: `check` reports it as an ignored warning, so move those assertions into
-`index.motion.json` with root-timeline selectors and times. Without a sidecar,
-nothing changes.
+that freezes. Motion assertions can. When you check an HTML file, only
+the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
+uses `index.9x16.motion.json` and `check compositions/scene.html` uses
+`compositions/scene.motion.json`. If the matching file is missing, no motion
+assertions run. If the project root contains other motion files, `check` warns
+about each one it skipped and names the file the selected page expects.
+
+Checking a folder still looks for a motion file at the project root. To run a
+nested scene’s assertions, check that scene directly.
 
 ```json
 {
@@ -1983,7 +1989,7 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--frames`              | Evenly spaced frames instead (default 5)                                                                                                                            |
 | `--range <start,end>`   | Spread `--frames` across this interval only, in root-timeline seconds, with no end-of-timeline frame added                                                          |
 | `--composition <id>`    | Spread `--frames` across the visible interval of the element with this `data-composition-id`. Use one of `--at`, `--range` or `--composition`.                      |
-| `--output, -o`          | Where the PNGs go (default: a new `<project>/.hyperframes/artifacts/snapshots/<id>` per run)                                                                       |
+| `--output, -o`          | Where the PNGs go (default: a new `<project>/.hyperframes/artifacts/snapshots/<id>` per run). If a sheet name is taken, every sheet in the new set gets the same number, such as `contact-sheet-1 (2).jpg`. This includes `--review` sheets. Use `contactSheets` in the JSON result for the current paths. |
 | `--end` / `--no-end`    | Always add a readable end-of-timeline frame (default: on). `--no-end` captures only your `--at` times.                                                              |
 | `--keep`                | Add to `--output` instead of clearing it, naming each still for its time: `at-0s.png`, `at-1.5s.png`, `at-12.25s.png` (no trailing zeros). Snapshotting one moment again replaces only that still. No contact sheet. |
 | `--zoom`                | Crop to a CSS selector or an exact `x,y,w,h` region, using a raised device scale factor. Layout is untouched — never CSS zoom or a resized viewport. A selector that matches nothing is an error. |
@@ -1992,7 +1998,7 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--angle`               | Orthogonal 3D camera for depth and occlusion checks: `front`, `iso`, `top`, `side`, or `yaw,pitch` in degrees. Tilts the whole stage, so you get real pixels.        |
 | `--review`              | Capture the frames that show the film over time instead of evenly spaced ones: `review-beats.jpg` (each scene at its start + 0.3 s and at its middle, and each timed `data-beat="name"` element at its start + 0.3 s), `review-seam-NN.jpg` (−0.2 to +0.2 s around every cut) and `review-phone.jpg` (the beat frames 360 px wide). Scenes are the top-level timed clips and sub-composition hosts; `--composition` scopes to one. |
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
-| `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. The file is removed at the start of the run, so a failed run leaves no old one. Not with `--zoom`. |
+| `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. Choose a separate file without an `.html` or `.htm` extension. Snapshot removes a previous elements list at the start of the run and refuses to replace other files. Not with `--zoom`. |
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
@@ -2242,6 +2248,9 @@ graphics (3)
 | `[dir]`  | Project directory (default: current)                          |
 | `--json` | Every track and clip with its start, duration, file and track |
 
+For a scene mounted at `/scenes/take%201.html?v=2#cut`, `timeline --json`
+lists its clips under `scenes/take 1.html`. Edits to those clips go to that file.
+
 The edit commands take a clip ref, such as `#outro`, and write the change to the
 file that holds the clip:
 
@@ -2454,6 +2463,20 @@ Without `--library` it uses the recorded library only when it is a real folder
 inside the project. Otherwise the step stops and asks for the flag, since a
 work folder that came with someone else's project could name any folder.
 
+When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
+`--library <dir>` on every round if the effects library is outside the project.
+If you omit it, the command asks for the flag. The round also stops if it
+cannot open the library or read its style list, saved preset or preset
+instructions, or if no readable effect fits the starting clip and its
+speech. An empty style list also stops the round unless a saved preset
+or brand kit supplies the style.
+
+The round reads the starting clip without replacing your current page.
+While it waits for a pick, or if the scene rules leave no eligible effect
+or a required picture cannot be read, your `index.html` and previous plan
+stay intact. Once the request for a plan is ready, the round restores the
+starting page and clears the previous plan.
+
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
 snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an
@@ -2493,7 +2516,7 @@ The flags that come up most:
 
 | Flag                | Default                       | Description                                                                                                                                       |
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
+| `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>_<id>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
@@ -2536,7 +2559,7 @@ How it uses the machine, and when it gives up:
 | `--browser-gpu` / `--no-browser-gpu`                     | auto locally, off in Docker                | Host GPU for Chrome and WebGL capture, or software rendering. Auto probes WebGL once and falls back. When calibration finds the GPU slow, auto also times software capture and renders in software if it is faster. `render` measures this once per machine, GPU driver and HyperFrames version (even with `--workers`), keeps the answer in `gpu-choice.json` under `HYPERFRAMES_CONFIG_DIR`, and reuses it. |
 | `--page-side-compositing` / `--no-page-side-compositing`  | on                                         | Page-side WebGL for SDR shader transitions in mp4, hls and gif, ~6× faster. webm and mov use the layered path; gif always uses page-side WebGL, even with `--no-page-side-compositing`. |
 | `--experimental-fast-capture`                            | on where it can engage                     | Chrome's draw-element capture, ~2× faster; falls back to screenshots on its own. Env: `PRODUCER_EXPERIMENTAL_FAST_CAPTURE`. |
-| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames cache. On Windows with its usual temp folder: `%LOCALAPPDATA%\hyperframes\work` instead. `off`, `none`, `false`, or `0` disables it. `doctor` reports the live value.   |
+| `--frames-cache-dir`                                     | `<tmpdir>/hyperframes-extract-cache-<uid>` | Where extracted source frames are cached. See the Windows default below. `off`, `none`, `false`, or `0` disables it. `doctor` reports the expected location. |
 | `--max-concurrent-renders`                               | `2`                                        | Concurrent jobs on the Producer server, 1–10                                                                       |
 | `--best-effort` / `--no-best-effort`                     | on                                         | Finish with capture-readiness warnings, or fail when media is missing or unready                                   |
 | `--wait` / `--no-wait`                                   | on                                         | One local render at a time per user account: wait while another runs, or fail at once. Env: `HYPERFRAMES_RENDER_LOCK=off` renders side by side. |
@@ -2548,6 +2571,16 @@ How it uses the machine, and when it gives up:
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
+
+With the usual Windows Temp folder, render work and cached frames go under
+`~/.cache/hyperframes/work` or the `work` folder in `HYPERFRAMES_CACHE_DIR`.
+If that folder is inside local app data, on another drive or unwritable, renders
+use Temp. A custom Temp folder or explicit frame cache still takes precedence.
+
+On a roaming Windows profile, cached frames and interrupted renders can sync at
+sign-out and count against your profile quota. Set `HYPERFRAMES_CACHE_DIR` to
+a writable local folder outside the roaming profile on the same drive as Temp
+to keep those files on this computer.
 
 Source video is decoded on the processor, except on macOS, where VideoToolbox
 decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
@@ -2736,6 +2769,12 @@ does not.
   injected and `page` is the composition's own code, whose file and function
   names are left out. Reading that line takes up to 2 s more before the page is
   closed.
+- **The browser page process crashed.** If Chrome's page process dies or is
+  killed, often from running out of memory, the render treats that as a browser
+  failure. Segmented capture retries the segment once on a fresh browser. After
+  that retry is exhausted, the error says the page crashed and suggests
+  `--workers 1` or `--low-memory-mode`. This is not the busy-script failure
+  above: the composition did not keep the page in a loop.
 
 #### Long renders and the capture path
 
@@ -3480,6 +3519,8 @@ it is pseudonymous until you sign in. Nothing calls it by hand.
 Sign into your HeyGen account through the dedicated HyperFrames OAuth client.
 Credentials live in `~/.hyperframes/credentials` (mode `0600`), independently
 of the `heygen` CLI. A previous shared login requires a fresh HyperFrames sign-in.
+Concurrent HyperFrames commands take turns updating this file. Signing out
+leaves a later sign-in in place even if the old session takes time to end.
 
 First match wins:
 
@@ -3561,9 +3602,13 @@ hyperframes auth refresh
 
 Removes the stored credential, with a confirmation on a TTY.
 
+When you sign out with `--keep-api-key`, the CLI keeps the API key and clears the
+signed-out account’s saved name and email. If only an API key is stored, its
+profile stays unchanged.
+
 ```bash
 hyperframes auth logout
-hyperframes auth logout --keep-api-key   # clear only the OAuth session
+hyperframes auth logout --keep-api-key   # keep the saved API key
 hyperframes auth logout --yes            # no prompt
 ```
 
@@ -3909,6 +3954,19 @@ And these drive `render` and `render-batch`:
 | `--wait`                | off                                 | Block until the render finishes, streaming per-chunk progress                                                     |
 | `--wait-interval-ms`    | `5000`                              | Poll cadence while `--wait` is set                                                                                |
 | `--json`                | off                                 | Machine-readable output                                                                                            |
+
+For Lambda and Cloud Run integer flags, use a complete base-10 safe integer
+within JavaScript's exact integer range (±9,007,199,254,740,991). This applies
+to distributed render dimensions, FPS, chunk and batch limits, and wait
+intervals, plus Lambda deploy `--memory` and numeric `--concurrency` values
+(`none` remains the unreserved-concurrency sentinel), and Cloud Run deploy
+`--max-instances` and `--timeout`. Decimal, partial, and larger values fail with a usage error
+before they can be rounded or passed to a provider. This is a CLI precision
+limit; providers may accept a smaller range. Empty optional values are treated
+as omitted, while an empty required dimension still fails its required-value
+check. Omit an optional flag entirely to use its default. Omit `--fps` to use
+the composition's supported frame rate, or the `30` fps fallback; a supplied
+FPS must still be `24`, `25`, `30`, or `60`.
 
 ### `lambda deploy`
 

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { WebAudioTransport } from "./webAudioTransport";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
@@ -869,19 +870,24 @@ it("a video a little behind the film is not sought when it starves or when it re
   expect(seeks).not.toHaveBeenCalled();
 });
 
-it("the film waits for a playing video stuck waiting, even with the bytes buffered", () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/140.0 AppleWebKit/537.36");
-  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
-  voiceReady.value = 4;
-  playFor(0.5);
-  expect(voice.paused).toBe(false);
+it.each([false, true])(
+  "the film waits for a stalled picture even with bytes buffered (decoded audio %s)",
+  (decoded) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/140.0 AppleWebKit/537.36");
+    const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+    if (decoded)
+      vi.spyOn(WebAudioTransport.prototype, "ownsElement").mockImplementation((el) => el === voice);
+    voiceReady.value = 4;
+    playFor(0.5);
+    expect(voice.paused).toBe(false);
 
-  voiceReady.value = 2;
-  voiceReady.bufferedTo = 5;
-  playFor(0.1);
+    voiceReady.value = 2;
+    voiceReady.bufferedTo = 5;
+    playFor(0.1);
 
-  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
-});
+    expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  },
+);
 
 it("a hold reloads each clip on screen that has played at preload metadata, and waits for it too", () => {
   const { music, voice, voiceReady, playFor } = playPodcast();

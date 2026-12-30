@@ -169,7 +169,18 @@ node <SKILL_DIR>/scripts/transcript-cut.mjs \
 resolve --from talk.cut.mp4 --type video
 ```
 
-Use `--plan` first when you want to inspect the kept segment JSON before encoding.
+Use `--plan` with the source file in `--input` to inspect the kept segments before encoding.
+Without an available recording, the plan uses the requested `--keep` times as written
+and estimates the end of removal edits from the last word.
+The cut uses the audio and video tracks selected for playback. A longer alternate
+track or a late subtitle does not extend the cut. Use the same `--out` extension for
+planning and export so an audio-only cut stops at the end of the audio.
+Audio-only cuts skip video decoding.
+
+If the recording cannot be measured reliably, the command warns on stderr and
+makes the original transcript-based cut. The last word then limits both kept
+and removed ranges. Check the plan if you need material beyond that word.
+A readable part of a recording can look complete. Use a finished copy as input.
 
 ## Ducking (declare in-composition / bake for export)
 

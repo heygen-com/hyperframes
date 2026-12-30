@@ -8,6 +8,7 @@
 import type { OverlayOptions } from "sharp";
 import { readdirSync, readFileSync, unlinkSync, existsSync } from "node:fs";
 import { loadSharp } from "../utils/optionalPackages.js";
+import { writeSheetSet } from "./sheetSet.js";
 import { writeCaptureFileSync } from "./captureFile.js";
 import { join, extname, basename, dirname } from "node:path";
 
@@ -226,13 +227,16 @@ export async function createSnapshotContactSheet(
   });
 
   // 3 cols, 9 per page (3×3)
-  return createContactSheetPages(
-    paths,
-    outputPath,
-    { cols: 3, cellWidth: 600, pageSize: 9, ...budget },
-    0,
-    labels,
-  );
+  const { sheets } = await writeSheetSet(dirname(outputPath), async (stage) => ({
+    sheets: await createContactSheetPages(
+      paths,
+      join(stage, basename(outputPath)),
+      { cols: 3, cellWidth: 600, pageSize: 9, ...budget },
+      0,
+      labels,
+    ),
+  }));
+  return sheets;
 }
 
 /**

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
 import { parseCompositionEntryArg } from "./compositionEntry.js";
-import { outsideAssetsAllowed } from "./receivedRender.js";
+import { leftOutScriptHint, outsideAssetsAllowed } from "./receivedRender.js";
 import { addOwnProject } from "./ownProjects.js";
 import { shellArg } from "./shellArg.js";
 import { terminalText } from "@hyperframes/core";
@@ -855,5 +855,54 @@ describe("outsideAssetsAllowed", () => {
         }
       },
     );
+  });
+});
+
+// Reproduce: load GSAP from a folder next to the project, linked or by a parent path, and render without --include-outside-files.
+describe("leftOutScriptHint", () => {
+  const FLAG = "--include-outside-files";
+
+  function withScript(src: string): string {
+    root = mkdtempSync(join(tmpdir(), "hf-left-out-script-"));
+    const dir = join(root, "film");
+    write(join(root, "shared", "gsap.min.js"), "window.gsap = {};");
+    write(join(dir, "own.js"), "window.own = 1;");
+    write(join(dir, "index.html"), `<script src="own.js"></script><script src="${src}"></script>`);
+    return dir;
+  }
+
+  it.runIf(process.platform !== "win32")("names a script a linked folder brings in", () => {
+    const dir = withScript("assets/gsap.min.js");
+    symlinkSync("../shared", join(dir, "assets"));
+    const hint = leftOutScriptHint(dir, undefined, ["assets/gsap.min.js"]);
+    expect(hint).toContain("assets/gsap.min.js is a script outside the project folder");
+    expect(hint).toContain(FLAG);
+  });
+
+  it("names a script referenced above the project, which the page asks for without the ../", () => {
+    const dir = withScript("../shared/gsap.min.js?v=3");
+    const hint = leftOutScriptHint(dir, undefined, ["shared/gsap.min.js"]);
+    expect(hint).toContain("shared/gsap.min.js");
+    expect(hint).toContain(FLAG);
+  });
+
+  it("does not offer the flag where it would change nothing", () => {
+    const dir = withScript("../shared/gsap.min.js");
+    const failed = ["shared/gsap.min.js"];
+    const refused = leftOutScriptHint(dir, undefined, failed, { refuseOutsideFiles: true });
+    expect(refused).toContain("Move it into the project.");
+    expect(refused).not.toContain(FLAG);
+    write(join(dir, ".hyperframes", "received-files.json"), "not json");
+    const received = leftOutScriptHint(dir, undefined, failed, { includeOutsideFiles: true });
+    expect(received).toContain("Move it into the project.");
+    expect(received).not.toContain(FLAG);
+  });
+
+  it("says nothing when the render took the script, or another file failed", () => {
+    const dir = withScript("../shared/gsap.min.js");
+    const taken = { includeOutsideFiles: true };
+    expect(leftOutScriptHint(dir, undefined, ["shared/gsap.min.js"], taken)).toBeNull();
+    expect(leftOutScriptHint(dir, undefined, ["own.js"])).toBeNull();
+    expect(leftOutScriptHint(dir, undefined, [])).toBeNull();
   });
 });

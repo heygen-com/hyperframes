@@ -21,7 +21,12 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
-import { createCheckCommand, parseCheckRange, parseSafeZone } from "./check.js";
+import {
+  createCheckCommand,
+  parseCheckRange,
+  parseSafeZone,
+  resolveCheckProject,
+} from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
@@ -701,13 +706,13 @@ describe("skip contrast in motion", () => {
   it("asks the driver to skip in-motion contrast only when enabled", async () => {
     const off = fakeDriver();
     await runScenario(off);
-    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(1);
+    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(4);
 
     const on = fakeDriver();
     await runScenario(on, { skipContrastInMotion: true });
     expect(vi.mocked(on.collectContrast).mock.calls.length).toBeGreaterThan(0);
     for (const call of vi.mocked(on.collectContrast).mock.calls) {
-      expect(call).toEqual([expect.any(Number), undefined, true]);
+      expect(call).toEqual([expect.any(Number), undefined, true, []]);
     }
   });
 });
@@ -1891,7 +1896,34 @@ it("keeps contrast and snapshot sampling on the pre-gate layout grid", async () 
   expect(report.layout.samples).toEqual([5, 10]);
   expect(report.contrast.samples).toEqual([5]);
   expect(collectContrast).toHaveBeenCalledTimes(1);
-  expect(collectContrast).toHaveBeenCalledWith(5);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, []);
+});
+
+it("hands text the layout audit flagged as occluded to the contrast audit", async () => {
+  const collectContrast = vi.fn(async () => ({ entries: [], pngBase64: PNG_BASE64 }));
+  const { report } = await runScenario(
+    fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) => [
+        {
+          ...layoutIssue("error", { time, code: "text_occluded" }),
+          selector: "#label",
+          message: "Text is hidden beneath an opaque element.",
+        },
+        layoutIssue("error", { time, code: "container_overflow" }),
+      ]),
+      collectContrast,
+    }),
+    {
+      samples: 1,
+      captionZone: { x0: 0, y0: 0.8, x1: 1, y1: 1 },
+    },
+  );
+
+  expect(collectContrast).toHaveBeenCalledTimes(1);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, ["#label"]);
+  // The occlusion finding itself stays: only the duplicate contrast finding goes away.
+  expect(report.layout.findings.some((issue) => issue.code === "text_occluded")).toBe(true);
 });
 
 it("waits for paint only on the grid seeks a contrast screenshot follows", async () => {
@@ -4779,6 +4811,57 @@ describe("dense motion-overlap re-sampling", () => {
     expect(vi.mocked(driver.seekGeometry).mock.calls.length).toBeLessThanOrEqual(240);
   });
 
+  it("breaks a caption hold on a clear dense probe between full layout samples", async () => {
+    const sample = async (time: number) =>
+      time === 0.375
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({
+        getDuration: async () => 0.75,
+        collectLayout: sample,
+        collectOverlap: sample,
+      }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "warning", heldMs: 250 }),
+    );
+  });
+
+  it("breaks a caption hold when the closing frame probe sees a clear gap", async () => {
+    const sample = async (time: number) =>
+      time < 0.18 || (time >= 0.58 && time < 0.624)
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 0.75, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "content_overlap",
+        severity: "warning",
+        heldMs: expect.closeTo(375),
+      }),
+    );
+  });
+
+  it("shows the middle of the held caption collision even when flashes follow it", async () => {
+    const sample = async (time: number) =>
+      time <= 0.5 || time % 0.25 === 0
+        ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+        : [];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 2, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "error", heldMs: 500 }),
+    );
+    expect(selectFindingFrames(report).findings[0]?.time).toBe(0.25);
+  });
+
   it("still promotes an overlap held on a long film", async () => {
     const held = (time: number): boolean => time >= 200 && time <= 260;
     const driver = fakeDriver({
@@ -4844,6 +4927,20 @@ describe("scoped check", () => {
     expect(overlapTimes.every((time) => (String(time).split(".")[1]?.length ?? 0) <= 3)).toBe(true);
     expect(report.scope?.range).toEqual([7.8, 8.2]);
   });
+  it("filters a caption seen only on the earlier closing-frame probe by component", async () => {
+    const driver = fakeDriver({
+      getDuration: async () => 0.75,
+      collectLayout: async (time) =>
+        time === 0.617
+          ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+          : [layoutIssue("warning", { time, code: "clipped_text" })],
+      matchComponents: async (_components, findings) => findings.map(() => false),
+    });
+    const { report } = await runScenario(driver, { components: ["#selected"], samples: 2 });
+    expect(report.layout.findings).toHaveLength(0);
+    expect(report.scope?.hiddenFindings).toBe(2);
+  });
+
   it("keeps the full-check failure when the only error is hidden by filtering", async () => {
     const driver = fakeDriver({
       collectLayout: async () => [layoutIssue("error")],
@@ -4973,7 +5070,7 @@ describe("check cache", () => {
     writeFileSync(join(dir, "index.html"), "<html>one</html>");
     const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
     const command = createCheckCommand({
-      resolveProject: () => ({ dir, name: "p", indexPath: join(dir, "index.html") }),
+      resolveProject: (arg) => resolveCheckProject(arg ?? dir),
       runPipeline,
       prepareMedia: vi.fn(async () => []),
       withMeta: (value) => value,
@@ -4993,6 +5090,15 @@ describe("check cache", () => {
     await run();
     await run();
     expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a selected index page separate from a directory's motion checks", async () => {
+    const { dir, runPipeline, run } = setup(reportWithFindings());
+    writeFileSync(join(dir, "film.motion.json"), "{}");
+    await run();
+    await run(join(dir, "index.html"));
+    await run(join(dir, "index.html"));
+    expect(runPipeline).toHaveBeenCalledTimes(2);
   });
 
   it("re-runs after one byte of the composition changes", async () => {
@@ -5268,4 +5374,19 @@ describe("final resting frame layout sampling", () => {
       ["text_occluded", "info"],
     ]);
   });
+});
+
+it("names the selected entry in root findings and keeps nested scene paths", async () => {
+  const { deps } = dependencies(fakeDriver({}), {
+    runtime: [{ ...runtimeError(), sourceFile: "index.html" }, runtimeError()],
+  });
+  const report = await runCheckPipeline(
+    { ...PROJECT, indexPath: "/project/portrait.html" },
+    DEFAULT_CHECK_OPTIONS,
+    deps,
+  );
+  expect(report.runtime.findings.map((finding) => finding.sourceFile)).toEqual([
+    "portrait.html",
+    "compositions/scene.html",
+  ]);
 });

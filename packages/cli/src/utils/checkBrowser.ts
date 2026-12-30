@@ -134,7 +134,7 @@ import type {
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
-import type { ProjectDir } from "./project.js";
+import { selectedEntry, type ProjectDir } from "./project.js";
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import {
   bufferLongFramesInPage,
@@ -468,9 +468,13 @@ function proxyFailedDraft(message: string): RuntimeDraft {
   return { code: "media_proxy_failed", severity: "warning", message, time: 0 };
 }
 
-async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
+async function loadCheckHtmlWithDeferredMedia(project: ProjectDir): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
+  const entryFile = selectedEntry(project);
+  const html = entryFile
+    ? await bundleWithLocalizedFonts(project.dir, undefined, { entryFile })
+    : await bundleWithLocalizedFonts(project.dir);
+  return withCapturePreviewMark(withNamedRuntime(html));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -520,7 +524,7 @@ export async function runBrowserCheck(
   deadline?: CheckDeadline,
   prelaunched?: PrelaunchedBrowser,
 ): Promise<CheckBrowserResult> {
-  const html = await loadCheckHtmlWithDeferredMedia(project.dir);
+  const html = await loadCheckHtmlWithDeferredMedia(project);
   const held = await heldVideosFor(project.dir, html, options, deadline);
   deadline?.enter("copies");
   let mediaCopies: MediaCopyFacts | undefined;
@@ -893,7 +897,10 @@ export async function captureFindingFrames(
     ? await prepareFindingInspector(project.dir, async (bundleOptions) => {
         const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
         return withCapturePreviewMark(
-          await bundleWithLocalizedFonts(project.dir, undefined, bundleOptions),
+          await bundleWithLocalizedFonts(project.dir, undefined, {
+            ...bundleOptions,
+            entryFile: selectedEntry(project),
+          }),
         );
       })
     : undefined;
@@ -963,7 +970,7 @@ async function withFindingCapturePage<T>(
   ) => Promise<T>,
   pageHtml?: string,
 ): Promise<T> {
-  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project.dir));
+  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project));
   const held = await heldVideosFor(project.dir, html, options, deadline);
   const server = await serveStaticProjectHtml(
     project.dir,
@@ -1539,9 +1546,16 @@ export function createPageDriver(
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
     anchorMotionIssues: (issues) => anchorLayoutIssues(page, issues),
-    collectContrast: async (time, annotations, skipInMotion) => {
+    collectContrast: async (time, annotations, skipInMotion, occludedSelectors) => {
       if (missingFrame) return { entries: [] };
-      const result = await collectContrast(page, time, annotations, skipInMotion, held);
+      const result = await collectContrast(
+        page,
+        time,
+        annotations,
+        skipInMotion,
+        held,
+        occludedSelectors,
+      );
       return held.missedAt(time) ? { entries: [] } : result;
     },
     collectCraftFrame: (time) => collectCraftFrame(page, time),
@@ -1834,7 +1848,7 @@ async function seekGridInPage<T>(
   const channel = grid.runsQueuedTasks ? new MessageChannel() : undefined;
   const queuedTasks = (ports: MessageChannel) =>
     new Promise<void>((done) => {
-      ports.port1.onmessage = () => setTimeout(done, 1);
+      ports.port1.onmessage = () => setTimeout(() => done(), 1);
       ports.port2.postMessage(null);
     });
   const samples: T[] = [];
@@ -2354,10 +2368,11 @@ async function collectContrast(
   snapshotAnnotations?: CheckAnnotationBox[],
   skipInMotion = false,
   held: HeldVideos = NO_HELD_VIDEOS,
+  occludedSelectors?: string[],
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
-    const raw = await prepareContrast(page, time);
+    const raw = await prepareContrast(page, time, occludedSelectors);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
     prepared = parsePreparedContrast(raw, motion, time);
     if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
@@ -2474,96 +2489,106 @@ async function injectAnnotationOverlay(page: Page, boxes: CheckAnnotationBox[]):
   }, boxes);
 }
 
-async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
+async function prepareContrast(
+  page: Page,
+  time: number,
+  occludedSelectors?: string[],
+): Promise<unknown[]> {
   // Candidate-to-element provenance must be captured while the prepare restore list is live.
   // fallow-ignore-next-line complexity
-  return page.evaluate((sampleTime: number) => {
-    const prepare = Reflect.get(window, "__contrastAuditPrepare");
-    const candidates = typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
-    if (!Array.isArray(candidates)) return [];
-    const restores = Reflect.get(window, "__contrastAuditRestores");
-    const restoreList = Array.isArray(restores) ? restores : [];
-    const escape = (value: string) =>
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(value)
-        : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
-    const nthOfType = (current: Element): string => {
-      const tag = escape(current.tagName.toLowerCase());
-      const siblings = current.parentElement
-        ? Array.from(current.parentElement.children).filter(
-            (item) => item.tagName === current.tagName,
-          )
-        : [];
-      return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag;
-    };
-    const anchoredSelector = (
-      parts: string[],
-      anchorIndex: number,
-      anchorId: string,
-      full: string,
-    ): string => {
-      if (anchorIndex < 0) return full;
-      const anchored = parts.slice(parts.length - 1 - anchorIndex);
-      anchored[0] = `#${escape(anchorId)}`;
-      const selector = anchored.join(" > ");
-      try {
-        return document.querySelectorAll(selector).length === 1 ? selector : full;
-      } catch {
-        return full;
-      }
-    };
-    const selectorFor = (element: Element | null, fallback: string): string => {
-      if (!element) return fallback;
-      if (element.id) return `#${escape(element.id)}`;
-      const parts: string[] = [];
-      let anchorIndex = -1;
-      let anchorId = "";
-      for (
-        let current: Element | null = element;
-        current && current !== document.body;
-        current = current.parentElement
-      ) {
-        if (anchorIndex < 0 && current.id) {
-          anchorIndex = parts.length;
-          anchorId = current.id;
-        }
-        parts.push(nthOfType(current));
-      }
-      const full = parts.reverse().join(" > ") || fallback;
-      return anchoredSelector(parts, anchorIndex, anchorId, full);
-    };
-    // Part of the serialized evaluate body above; cannot delegate to Node helpers.
-    // fallow-ignore-next-line complexity
-    return candidates.map((candidate, index) => {
-      const restore = restoreList[index];
-      const candidateObject = typeof candidate === "object" && candidate !== null ? candidate : {};
-      const elementValue =
-        typeof restore === "object" && restore !== null ? Reflect.get(restore, "el") : null;
-      const element = elementValue instanceof Element ? elementValue : null;
-      const fallback = Reflect.get(candidateObject, "selector");
-      const selector = selectorFor(
-        element,
-        typeof fallback === "string" ? fallback : "[data-composition-id]",
-      );
-      const dataAttributes: Record<string, string> = {};
-      for (const attribute of Array.from(element?.attributes ?? [])) {
-        if (attribute.name.startsWith("data-")) dataAttributes[attribute.name] = attribute.value;
-      }
-      const source = element
-        ?.closest("[data-composition-file]")
-        ?.getAttribute("data-composition-file");
-      return {
-        candidate: { ...candidateObject, selector },
-        anchor: {
-          selector,
-          dataAttributes,
-          sourceFile: source || "index.html",
-          bbox: Reflect.get(candidateObject, "bbox"),
-          time: sampleTime,
-        },
+  return page.evaluate(
+    (sampleTime: number, occluded: string[] | undefined) => {
+      const prepare = Reflect.get(window, "__contrastAuditPrepare");
+      const candidates =
+        typeof prepare === "function" ? Reflect.apply(prepare, window, [occluded]) : [];
+      if (!Array.isArray(candidates)) return [];
+      const restores = Reflect.get(window, "__contrastAuditRestores");
+      const restoreList = Array.isArray(restores) ? restores : [];
+      const escape = (value: string) =>
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(value)
+          : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+      const nthOfType = (current: Element): string => {
+        const tag = escape(current.tagName.toLowerCase());
+        const siblings = current.parentElement
+          ? Array.from(current.parentElement.children).filter(
+              (item) => item.tagName === current.tagName,
+            )
+          : [];
+        return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag;
       };
-    });
-  }, time);
+      const anchoredSelector = (
+        parts: string[],
+        anchorIndex: number,
+        anchorId: string,
+        full: string,
+      ): string => {
+        if (anchorIndex < 0) return full;
+        const anchored = parts.slice(parts.length - 1 - anchorIndex);
+        anchored[0] = `#${escape(anchorId)}`;
+        const selector = anchored.join(" > ");
+        try {
+          return document.querySelectorAll(selector).length === 1 ? selector : full;
+        } catch {
+          return full;
+        }
+      };
+      const selectorFor = (element: Element | null, fallback: string): string => {
+        if (!element) return fallback;
+        if (element.id) return `#${escape(element.id)}`;
+        const parts: string[] = [];
+        let anchorIndex = -1;
+        let anchorId = "";
+        for (
+          let current: Element | null = element;
+          current && current !== document.body;
+          current = current.parentElement
+        ) {
+          if (anchorIndex < 0 && current.id) {
+            anchorIndex = parts.length;
+            anchorId = current.id;
+          }
+          parts.push(nthOfType(current));
+        }
+        const full = parts.reverse().join(" > ") || fallback;
+        return anchoredSelector(parts, anchorIndex, anchorId, full);
+      };
+      // Part of the serialized evaluate body above; cannot delegate to Node helpers.
+      // fallow-ignore-next-line complexity
+      return candidates.map((candidate, index) => {
+        const restore = restoreList[index];
+        const candidateObject =
+          typeof candidate === "object" && candidate !== null ? candidate : {};
+        const elementValue =
+          typeof restore === "object" && restore !== null ? Reflect.get(restore, "el") : null;
+        const element = elementValue instanceof Element ? elementValue : null;
+        const fallback = Reflect.get(candidateObject, "selector");
+        const selector = selectorFor(
+          element,
+          typeof fallback === "string" ? fallback : "[data-composition-id]",
+        );
+        const dataAttributes: Record<string, string> = {};
+        for (const attribute of Array.from(element?.attributes ?? [])) {
+          if (attribute.name.startsWith("data-")) dataAttributes[attribute.name] = attribute.value;
+        }
+        const source = element
+          ?.closest("[data-composition-file]")
+          ?.getAttribute("data-composition-file");
+        return {
+          candidate: { ...candidateObject, selector },
+          anchor: {
+            selector,
+            dataAttributes,
+            sourceFile: source || "index.html",
+            bbox: Reflect.get(candidateObject, "bbox"),
+            time: sampleTime,
+          },
+        };
+      });
+    },
+    time,
+    occludedSelectors,
+  );
 }
 
 // The smallest whole-pixel rect holding every box contrast samples; undefined means the full frame.
@@ -2619,6 +2644,9 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
 }
 
 function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, unknown>): void {
+  if (issue.code === "content_overlap" && booleanValue(value, "captionOverlap") === true) {
+    issue.captionOverlap = true;
+  }
   assignOptionalString(issue, value, "containerSelector");
   assignOptionalString(issue, value, "text");
   assignOptionalString(issue, value, "fixHint");
@@ -2629,8 +2657,9 @@ function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, un
   const coveredFraction = numberValue(value, "coveredFraction");
   if (coveredFraction !== null) issue.coveredFraction = coveredFraction;
   const lifetime = recordField(value, "lifetime");
-  const start = lifetime ? numberValue(lifetime, "start") : null;
-  const end = lifetime ? numberValue(lifetime, "end") : null;
+  if (!lifetime) return;
+  const start = numberValue(lifetime, "start");
+  const end = numberValue(lifetime, "end");
   if (start !== null && end !== null) issue.lifetime = { start, end };
 }
 

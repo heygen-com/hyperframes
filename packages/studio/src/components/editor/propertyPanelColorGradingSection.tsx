@@ -164,6 +164,7 @@ export function ColorGradingSection({
     applyBusy,
     runtimeStatus,
     mediaMetadata,
+    lutChoiceVersion,
     commitColorGrading,
     commitCompare,
     setApplyScope,
@@ -209,6 +210,7 @@ export function ColorGradingSection({
         grading={grading}
         assets={assets}
         onImportAssets={onImportAssets}
+        lutChoiceVersion={lutChoiceVersion}
         onCommitColorGrading={commitColorGrading}
       />
       {onApplyScope && (

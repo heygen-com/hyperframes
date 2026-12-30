@@ -541,10 +541,10 @@ describe.skipIf(!HAS_BROWSER)("browser render", () => {
   }, 180_000);
 
   it("round-trips a track larger than one transfer chunk", async () => {
-    // The PCM used to cross in a single evaluate pair, so a stereo track past
-    // ~8.7 minutes blew puppeteer's 256 MB frame cap and failed the render.
-    // It now goes a chunk at a time; this clip is 45 s stereo, so each plane
-    // spans two chunks and the seam is inside the audio rather than at its end.
+    // One evaluate pair per track would blow puppeteer's 256 MB frame cap past
+    // ~8.7 minutes of stereo, so the PCM goes a chunk at a time. This clip is
+    // 45 s stereo, so each plane spans nine 1 MiB chunks and the seams sit
+    // inside the audio rather than at its end.
     //
     // A ramp, not a tone: every sample is a unique position marker, so a chunk
     // dropped, reordered or over-read shows up as a value at the wrong place
@@ -583,7 +583,7 @@ describe.skipIf(!HAS_BROWSER)("browser render", () => {
     // A dropped tail chunk shows up here first.
     expect(out.samples.length).toBe(frames * 2);
 
-    // Probe across the whole clip and tightly around the 8 MiB seam.
+    // Probe across the whole clip and tightly around the eighth seam.
     const seam = (8 * 1024 * 1024) / 4;
     const probes = [
       ...Array.from({ length: 60 }, (_, k) => Math.floor((k * (frames - 1)) / 59)),
@@ -1017,6 +1017,26 @@ describe("windowed rendering of a long input", () => {
       },
     ],
   };
+
+  it.each(["fmt ", "data"])("renders a file with over 64 KiB of tags before `%s`", async (id) => {
+    const plain = join(dir, "plain.wav");
+    writeWav(plain, new Float32Array(SR).fill(0.25), SR, 2, true);
+    const bytes = readFileSync(plain);
+    const at = bytes.indexOf(id);
+    const tags = Buffer.alloc(8 + 70_001 + 1);
+    tags.write("LIST", 0, "ascii");
+    tags.writeUInt32LE(70_001, 4);
+    const tagged = join(dir, "tagged.wav");
+    writeFileSync(tagged, Buffer.concat([bytes.subarray(0, at), tags, bytes.subarray(at)]));
+
+    expect(readWav(tagged)).toEqual(readWav(plain));
+    for (const options of [{}, { streaming: limits }, { inputGain: 0.5 }]) {
+      const [want, got] = [join(dir, "want.wav"), join(dir, "got.wav")];
+      await applyAudioFxChain(plain, limiter, want, { trackId: "plain", ...options });
+      await applyAudioFxChain(tagged, limiter, got, { trackId: "tagged", ...options });
+      expect(readFileSync(got).equals(readFileSync(want))).toBe(true);
+    }
+  });
 
   it.skipIf(!HAS_BROWSER)(
     "renders a long mix window by window, never reading the file whole, and matches the whole render",

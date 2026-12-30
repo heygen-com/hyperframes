@@ -1306,6 +1306,31 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  it("counts a visible reload under its host's click layer but waits behind a panel", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { live, root } = beginReload({ onPreviewReloadFailed });
+    const host = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => host.remove());
+    host.setAttribute("data-preview-stage", "");
+    const pane = host.appendChild(document.createElement("div"));
+    pane.setAttribute("aria-label", "Composition preview");
+    pane.append(live);
+    pane.getBoundingClientRect = live.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    const overlay = host.appendChild(document.createElement("div"));
+    overlay.setAttribute("data-preview-overlay", "");
+    const panel = host.appendChild(document.createElement("aside"));
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(panel);
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    hit.mockReturnValue(overlay);
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
+    unmount(root);
+  });
+
   // Zoomed in and panned toward an edge, the stage's own centre lies past the pane, over a neighbouring panel, while
   // the stage still fills the pane: that is a seen stage, so a silent reload still gives up.
   it("still gives up on a silent reload when a zoomed stage's centre lies past the pane", () => {
@@ -1954,16 +1979,6 @@ describe("useTimelinePlayer scene swap", () => {
 
     expect(fetches).toBe(6);
     expect(swap).toHaveBeenCalledWith("<html>vN</html>", expect.anything());
-  });
-
-  it("falls back to the full reload when the preview refuses the swap", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<html>v2</html>"));
-    const { getApi } = liveFilm(async () => {
-      throw new Error("the film changed outside its scenes");
-    });
-    act(() => getApi().refreshPlayer());
-    await settle();
-    expect(roles(getApi())).toEqual(["live", "shadow"]);
   });
 
   it("reloads the whole film at once when the preview cannot swap", () => {

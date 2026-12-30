@@ -1,22 +1,27 @@
 import {
   moveIntoSyncStart,
+  resolveSyncTiming,
   slipIntoSyncMediaStart,
   syncOffsetFrames,
   type SyncTiming,
 } from "@hyperframes/core/media-link";
 import { sameCompositionScope, type TimelineElement } from "../store/timelineElement";
+import { clipRateSpec } from "./timelineGroupEditing";
 
 type SyncElement = Pick<
   TimelineElement,
   "id" | "key" | "tag" | "start" | "duration" | "playbackStart" | "playbackRate" | "syncOrigin"
 > &
-  Pick<TimelineElement, "sourceFile" | "compositionScope">;
+  Pick<TimelineElement, "sourceFile" | "compositionScope" | "automation">;
 
 const keyOf = (el: Pick<TimelineElement, "id" | "key">) => el.key ?? el.id;
 const kindOf = (el: Pick<TimelineElement, "tag">) => el.tag.trim().toLowerCase();
 
-function syncTimingOf(el: SyncElement): SyncTiming {
-  return { start: el.start, mediaStart: el.playbackStart ?? 0, playbackRate: el.playbackRate ?? 1 };
+function syncTimingOf(el: SyncElement): SyncTiming | null {
+  return resolveSyncTiming(
+    { start: el.start, mediaStart: el.playbackStart ?? 0, duration: el.duration },
+    clipRateSpec(el),
+  );
 }
 
 function overlap(a: SyncElement, b: SyncElement): number {
@@ -69,6 +74,7 @@ export function clipSyncState<T extends SyncElement>(
   if (!partner) return null;
   const self = syncTimingOf(el);
   const other = syncTimingOf(partner);
+  if (!self || !other) return null;
   const frames = syncOffsetFrames(self, other, fps);
   if (frames === null || frames === 0) return null;
   return {

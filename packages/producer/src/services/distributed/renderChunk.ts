@@ -850,6 +850,7 @@ export async function renderChunk(
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
   let setupPassedEarlier = encoder.setupChecked === true;
+  let drewFrames = false;
   const missingFiles = new MissingFileRequests();
   const assertNoLinkedFileNeeded = () =>
     missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
@@ -1389,6 +1390,7 @@ export async function renderChunk(
                 frameRange: range,
                 onFrameLanded: (frame) => {
                   setupPassedEarlier = true;
+                  drewFrames = true;
                   overlap.current?.onFrameLanded(frame);
                 },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
@@ -1401,7 +1403,7 @@ export async function renderChunk(
                 prepareSession: forceScreenshot || !verifyInWorker ? rememberSetup : measureShare,
                 onSessionUnprepared: () => sharedBoxes.fullSize(),
               }),
-            { stall: frameStallRule(job, framesInChunk, undefined) },
+            { stall: frameStallRule(job, framesInChunk, undefined, () => drewFrames) },
           ).catch(async (captureError: unknown) => {
             await overlap.current?.abort();
             overlap.current = null;
@@ -1425,6 +1427,7 @@ export async function renderChunk(
           capturePerfs.length = 0;
           observedModes.reset();
           captureAttempts.length = 0;
+          drewFrames ||= (job.framesRendered ?? 0) > 0;
           job.framesRendered = 0;
         },
         onFallback: (error) => {

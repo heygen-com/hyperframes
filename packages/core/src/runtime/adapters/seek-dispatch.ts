@@ -164,6 +164,12 @@ export function hasPendingSeekCompletion(needsCopy?: NeedsCopy): boolean {
   return pendingForTimeline(needsCopy).length > 0;
 }
 
+export function pendingSeekHolds(): Partial<Record<SeekHold, number>> {
+  const counts: Partial<Record<SeekHold, number>> = {};
+  for (const [, { hold }] of pendingForTimeline()) counts[hold] = (counts[hold] ?? 0) + 1;
+  return counts;
+}
+
 /** All of `pending` settled, null once `deadline` (epoch ms) passes first, or "dropped" once the waits are dropped. */
 async function settledBy(
   pending: Promise<SeekCompletionResult>[],
