@@ -140,7 +140,7 @@ const slotsOf = (template: string): string[] => [
 ];
 
 // fallow-ignore-next-line complexity
-export function* libraryEffects(library: string): Generator<Effect> {
+function* libraryEffects(library: string): Generator<Effect> {
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const folder = join(library, entry.name);

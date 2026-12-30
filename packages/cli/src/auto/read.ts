@@ -64,8 +64,8 @@ export const pickedMoments = async (work: Work): Promise<Moment[]> => {
 export const NO_SPEECH =
   "No speech was found in this clip. AutoEdits adds effects and captions to someone talking, so it needs a clip where a person speaks.";
 
-async function refuseUnspoken(work: Work): Promise<void> {
-  if (!work.preset && (await work.words()).length === 0) refuse(NO_SPEECH);
+export async function refuseUnspoken(work: Work, speech?: boolean): Promise<void> {
+  if (!work.preset && !(speech ?? (await work.words()).length > 0)) refuse(NO_SPEECH);
 }
 
 export async function readStep(

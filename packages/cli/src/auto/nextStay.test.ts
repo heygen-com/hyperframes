@@ -15,6 +15,11 @@ import type { Asker, AskRequest } from "./ask.js";
 import { ANSWER_EVERY_MS } from "./mailbox.js";
 import { type Line, nextRound } from "./next.js";
 
+vi.mock("./clip.js", async (original) => ({
+  ...(await original<typeof import("./clip.js")>()),
+  clipFromPage: async () => ({ width: 540, height: 960, sound: true }),
+}));
+
 vi.mock("./run.js", () => ({
   run: async (_work: unknown, asker: Asker) => {
     const ask = (job: AskRequest["job"]) =>
@@ -50,6 +55,10 @@ const project = () => {
   const at = join(root, "project");
   writeLibrary(at);
   writeFileSync(join(at, "index.html"), "<html></html>");
+  writeFileSync(
+    join(at, "words.json"),
+    JSON.stringify({ words: [{ word: "Word", start: 0, end: 1 }] }),
+  );
   return at;
 };
 
@@ -58,6 +67,7 @@ const args = (at: string, stay: boolean) => ({
   project: at,
   clip: "c.mp4",
   library: at,
+  transcript: "words.json",
   runId: "r1",
   stay,
 });

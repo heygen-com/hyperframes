@@ -4,12 +4,13 @@ import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
-import { keepFramesIn } from "./clip.js";
+import { clipFromPage, keepFramesIn, wordsIn } from "./clip.js";
 import { brandIn } from "./brand.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
-import { copyOver, copyOwn, workFolderIn, writeOver } from "./output.js";
+import { refuseUnspoken } from "./read.js";
+import { copyOver, copyOwn, ownOrMissing, workFolderIn, writeOver } from "./output.js";
 import { Refused, refusalOf } from "./refused.js";
 import { type Event, run } from "./run.js";
 import { Work } from "./work.js";
@@ -183,13 +184,17 @@ function roundEnd(
   return { ended, stop: () => clearInterval(look) };
 }
 
-async function checkLibrary(work: Work, note: string): Promise<void> {
+async function checkLibrary(work: Work, note: string, page: string): Promise<void> {
   const preset = work.preset;
   if (preset) work.presetText(preset);
   const styles = await work.styles();
   if (!styles.length && !preset && !brandIn(note).block)
     throw new Refused("The effects library has no styles in styles/styles.json.", "no_style");
-  work.checkEffects();
+  const clip = await clipFromPage(work.state.project, page, work.state.clip);
+  const speech = clip.sound && wordsIn(ownOrMissing(work.file("transcript.json"))).length > 0;
+  await refuseUnspoken(work, speech);
+  if (!work.graphicsFor(clip, speech).size)
+    throw new Refused("No readable effects in this library fit the clip.");
 }
 
 function errorLine(err: unknown): Line {
@@ -215,8 +220,9 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const note = String(input.note ?? "");
   const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
+  const page = await readFile(ownOrMissing(join(dir, BASE_PAGE)), "utf8");
   try {
-    await checkLibrary(work, note);
+    await checkLibrary(work, note, page);
   } catch (err) {
     return errorLine(err);
   }
