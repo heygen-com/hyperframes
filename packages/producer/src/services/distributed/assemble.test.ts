@@ -1,3 +1,4 @@
+import { recordExport } from "@hyperframes/core/projects";
 /**
  * Unit tests for `services/distributed/assemble.ts`.
  *
@@ -1212,6 +1213,19 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  it.skipIf(NO_FFMPEG)(
+    "keeps a video chunk when it is also the final output",
+    async () => {
+      const dir = buildPlanDir("mp4", [{ index: 0, startFrame: 0, endFrame: 5 }], 5, false);
+      const chunk = join(dir, "chunk.mp4");
+      makeMp4Chunk(chunk, 5);
+      const original = readFileSync(chunk);
+      await expect(assemble(dir, [chunk], null, chunk)).rejects.toThrow(/input/);
+      expect(readFileSync(chunk)).toEqual(original);
+    },
+    TIMEOUT_MS,
+  );
+
   function previousSequence() {
     const dir = buildPlanDir("png-sequence", [{ index: 0, startFrame: 0, endFrame: 1 }], 1, false);
     const chunk = join(dir, "chunk");
@@ -1221,14 +1235,27 @@ describe("assemble()", () => {
     writeFileSync(join(chunk, "frame_000000.png"), "new");
     writeFileSync(join(output, "frame_000001.png"), "old");
     writeFileSync(join(output, "frame_000002.png"), "old tail");
-    writeFileSync(join(output, "notes.txt"), "keep");
+    recordExport(output, "png-sequence");
     return { dir, chunk, output };
   }
 
-  it("keeps unrelated files when replacing an assembled sequence", async () => {
+  it("refuses an assembled sequence with unrelated files", async () => {
+    const { chunk, output, dir } = previousSequence();
+    writeFileSync(join(output, "notes.txt"), "keep");
+    await expect(assemble(dir, [chunk], null, output)).rejects.toThrow(/output folder/);
+    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+  });
+
+  it("refuses to publish an assembled sequence onto a source chunk", async () => {
+    const { output, dir } = previousSequence();
+    await expect(assemble(dir, [output], null, output)).rejects.toThrow(/input/);
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+  });
+
+  it("replaces a recorded assembled sequence", async () => {
     const { chunk, output, dir } = previousSequence();
     const result = await assemble(dir, [chunk], null, output);
-    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
     expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("new");
     expect(existsSync(join(output, "frame_000002.png"))).toBe(false);
     expect(result.fileSize).toBe(3);
@@ -1256,7 +1283,6 @@ describe("assemble()", () => {
     });
     try {
       await expect(assemble(dir, [chunk], null, output)).rejects.toThrow("promotion failed");
-      expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
       expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
       expect(readFileSync(join(output, "frame_000002.png"), "utf8")).toBe("old tail");
     } finally {
@@ -1268,7 +1294,6 @@ describe("assemble()", () => {
     const { chunk, output, dir } = previousSequence();
     await expect(assemble(dir, [chunk], join(dir, "missing.m4a"), output)).rejects.toThrow();
     expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
-    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
   });
 
   it.skipIf(NO_FFMPEG)(
@@ -1301,6 +1326,7 @@ describe("assemble()", () => {
     const outputPath = join(outputDir, "merged");
     mkdirSync(outputPath);
     writeFileSync(join(outputPath, "frame_000001.png"), "finished render");
+    recordExport(outputPath, "png-sequence");
     const controller = new AbortController();
     // The cancel lands the moment the join has made its staging folder.
     const realStaging = atomicFile.createStagingDir;
@@ -1315,7 +1341,10 @@ describe("assemble()", () => {
       ).rejects.toThrow("render cancelled");
       expect(staging).toHaveBeenCalled();
       expect(readdirSync(outputDir)).toEqual(["merged"]);
-      expect(readdirSync(outputPath)).toEqual(["frame_000001.png"]);
+      expect(readdirSync(outputPath).sort()).toEqual([
+        ".hyperframes-export.json",
+        "frame_000001.png",
+      ]);
       expect(readFileSync(join(outputPath, "frame_000001.png"), "utf8")).toBe("finished render");
     } finally {
       staging.mockRestore();
@@ -1367,6 +1396,7 @@ describe("assemble()", () => {
         expect(result.framesEncoded).toBe(7);
         const merged = readdirSync(outputPath).sort();
         expect(merged).toEqual([
+          ".hyperframes-export.json",
           "frame_000001.png",
           "frame_000002.png",
           "frame_000003.png",

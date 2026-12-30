@@ -132,6 +132,20 @@ describe("outsideAssetsAllowed under Windows rules", () => {
     expect(disk.touched).toContain("D:\\media\\pic.png");
   });
 
+  it("keeps Windows separators in CSS imports and drive paths", () => {
+    const css = `@import "\\\\host\\share\\theme.css"; body { background: url("D:\\media\\pic.png") }`;
+    const { line } = decide(PROJECT, '<link rel="stylesheet" href="style.css">', css);
+    expect(line).toContain(`\\\\host\\share\\theme.css`);
+    expect(line).toContain(`D:\\media\\pic.png`);
+    expect(disk.touched.filter(onAShare)).toEqual([]);
+  });
+
+  it("decodes an escaped space when the CSS also escapes the drive separators", () => {
+    const css = String.raw`body { background: url(D:\\media\\draft\ 1.gif) }`;
+    decide(PROJECT, '<link rel="stylesheet" href="style.css">', css);
+    expect(disk.touched).toContain(String.raw`D:\media\draft 1.gif`);
+  });
+
   it("still checks a file on the share the project itself lives on", () => {
     const project = "\\\\nas\\films\\project";
     const { line } = decide(project, `<img src="\\\\NAS\\films\\shared\\pic.png">`);

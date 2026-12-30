@@ -28,7 +28,10 @@ vi.mock("./services/renderOrchestrator.js", () => ({
     warnings: [],
   }),
   executeRenderJob: async (job: Record<string, unknown>, _projectDir: string, output: string) => {
-    writeFileSync(output, "rendered video");
+    if (basename(output) === "input.mp4") {
+      job.outputPath = join(dirname(output), "input (2).mp4");
+      writeFileSync(job.outputPath as string, "rendered video");
+    } else writeFileSync(output, "rendered video");
     job.outcome = "completed";
   },
 }));
@@ -77,6 +80,16 @@ describe("producer outputs: download tokens", () => {
     expect(await res.text()).toBe("rendered video");
     await vi.waitFor(() => expect(existsSync(outputPath)).toBe(false));
     expect((await download(app, outputUrl)).status).toBe(404);
+  });
+
+  it("registers the film actually published and leaves the input private", async () => {
+    const { app, rendersDir } = setup();
+    const original = join(rendersDir, "input.mp4");
+    mkdirSync(rendersDir, { recursive: true });
+    writeFileSync(original, "source");
+    const result = await render(app, { outputPath: original });
+    expect(await (await download(app, result.outputUrl)).text()).toBe("rendered video");
+    expect(result.outputPath).toBe(join(rendersDir, "input (2).mp4"));
   });
 
   it("gives two renders of one project a file each", async () => {

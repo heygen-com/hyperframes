@@ -46,7 +46,7 @@ import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tag
 import { openRangeEnd } from "@hyperframes/studio-server/media-range";
 import { getVerifiedHyperframeRuntimeSource } from "./hyperframeRuntimeLoader.js";
 import { servedPath } from "./servedPath.js";
-import { existingInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
+import { assetReads, existingInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
 import { HF_BRIDGE_SCRIPT } from "../bridge.js";
 import { getHfEarlyStub } from "../generated/hf-early-stub-inline.js";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
@@ -764,6 +764,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     return c.text("Forbidden", 403);
   });
 
+  const reads = assetReads.getStore();
   app.get("/*", async (c) => {
     let requestPath = c.req.path;
     if (requestPath === "/") requestPath = "/index.html";
@@ -809,6 +810,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     const { fd, stat, filePath } = file;
     let streamOwnsFd = false;
     try {
+      reads?.observe(fd);
       const ext = extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
 

@@ -77,6 +77,7 @@ function normalize(info: VideoInfo, out: string): { path: string; fps: string } 
       ...["-c:v", "libx264", "-crf", "12", "-preset", "medium", "-c:a", "aac", "-b:a", "192k"],
     ],
     out,
+    [info.path],
   );
   return { path: out, fps };
 }
