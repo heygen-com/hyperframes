@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
 import { keepFramesIn } from "./clip.js";
+import { brandIn } from "./brand.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
@@ -182,6 +183,16 @@ function roundEnd(
   return { ended, stop: () => clearInterval(look) };
 }
 
+async function checkLibrary(work: Work, note: string): Promise<void> {
+  const preset = work.preset;
+  const folder = await opendir(preset?.folder ?? work.state.library);
+  await folder.close();
+  if (preset) work.presetText(preset);
+  const styles = await work.styles();
+  if (!styles.length && !preset && !brandIn(note).block)
+    throw new Refused("The effects library has no styles in styles/styles.json.", "no_style");
+}
+
 function errorLine(err: unknown): Line {
   return {
     type: "error",
@@ -202,14 +213,11 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   }
   if (!existsSync(join(dir, "state.json"))) await begin(args, project, dir);
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
+  const note = String(input.note ?? "");
   const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
   try {
-    const preset = work.preset;
-    const folder = await opendir(preset?.folder ?? work.state.library);
-    await folder.close();
-    if (preset) work.presetText(preset);
-    await work.styles();
+    await checkLibrary(work, note);
   } catch (err) {
     return errorLine(err);
   }
@@ -231,7 +239,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   }));
   const ran = (async (): Promise<Line> => {
     const done = await run(work, new MailboxAsker(mailbox), told, {
-      note: String(input.note ?? ""),
+      note,
       layoutCheck: true,
       mailbox,
     });

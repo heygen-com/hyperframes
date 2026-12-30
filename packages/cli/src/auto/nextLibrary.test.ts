@@ -29,14 +29,14 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** A later round's folder, as a first round left it, its state naming `library`. */
-const later = (library: string, style?: string) => {
+const later = (library: string, style?: string, note = "") => {
   const dir = join(at, ".hyperframes", "auto");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "state.json"),
     JSON.stringify({ project: at, library, style, clip: "c.mp4", run_id: "r0" }),
   );
-  writeFileSync(join(dir, "next.json"), JSON.stringify({ note: "", project: at }));
+  writeFileSync(join(dir, "next.json"), JSON.stringify({ note, project: at }));
   writeFileSync(join(dir, "base-index.html"), "<html></html>");
   writeFileSync(join(dir, "plan.json"), "{}");
 };
@@ -110,8 +110,29 @@ it("keeps both files when the saved library has a malformed style list", async (
   expect(ended).toMatchObject({ type: "error", code: "runtime_error" });
 });
 
-it("restores the starting page when the saved style and its instructions are present", async () => {
+it.each(["[]", "{}", "[null]"])(
+  "keeps both files when %s gives the plan no styles",
+  async (list) => {
+    later(elsewhere);
+    writeFileSync(join(elsewhere, "styles", "styles.json"), list);
+    const ended = await round(elsewhere);
+    expectUnchanged();
+    expect(ended).toMatchObject({ type: "error", code: "refused", refusal: "no_style" });
+  },
+);
+
+it("accepts an empty style list when the saved note supplies a brand kit", async () => {
+  const note =
+    "Brand kit for this message, picked in Desktop: Simple. Use its look.\nColors: #123456";
+  later(elsewhere, undefined, note);
+  writeFileSync(join(elsewhere, "styles", "styles.json"), "[]");
+  await round(elsewhere);
+  expectReset();
+});
+
+it("accepts an empty style list when the saved preset supplies the style", async () => {
   later(elsewhere, "simple");
+  writeFileSync(join(elsewhere, "styles", "styles.json"), "[]");
   writeFileSync(join(simplePreset(), "STYLE.md"), "Use the simple look.");
   await round(elsewhere);
   expectReset();
