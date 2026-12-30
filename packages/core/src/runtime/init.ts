@@ -629,17 +629,17 @@ const joinsWebAudio = (el: Element): el is HTMLMediaElement =>
       masterChain: readMasterFxChain(el.ownerDocument),
     }));
 const WEB_AUDIO_MEDIA = "audio[data-start], video[data-start]";
+const timedMediaIn = (root: ParentNode) =>
+  Array.from(root.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement);
 const ADAPTERS_PAINTING_CANVAS_ON_HF_SEEK: ReadonlySet<string> = new Set(["three", "typegpu"]);
 
 const listedCopyKeys = new WeakMap<HTMLMediaElement, string>();
 const parentCopies = (layered: ReturnType<typeof parentCopyLayers>) => {
   const mastered = Boolean(readMasterFxChain(document));
-  return layered(Array.from(document.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement)).map(
-    ({ el, copy }) => {
-      listedCopyKeys.set(el, parentCopyKey(copy));
-      return mastered ? { ...copy, mastered } : copy;
-    },
-  );
+  return layered(timedMediaIn(document)).map(({ el, copy }) => {
+    listedCopyKeys.set(el, parentCopyKey(copy));
+    return mastered ? { ...copy, mastered } : copy;
+  });
 };
 
 /** Studio's lazy images in `root` load now: a hidden clip has no layout box, so lazy ones would never fetch. */
@@ -760,7 +760,9 @@ export function initSandboxRuntimeModular(): void {
   const webAudio = new WebAudioTransport();
   const splitVideos = new WeakMap<HTMLMediaElement, HTMLVideoElement>();
   const webAudioMediaIn = (root: ParentNode) => {
-    const media = Array.from(root.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement);
+    const media = timedMediaIn(root);
+    // A replaced source must leave the budget before its replacement is evaluated.
+    if (root === document) webAudio.releaseDecodedExcept(media);
     const splits = state.playbackRate === 1 ? adjacentVideoSplits(media, webAudio) : null;
     return media.filter((el) => {
       const source = splits?.get(el);
@@ -5259,6 +5261,7 @@ export function initSandboxRuntimeModular(): void {
     const pageAnimations = seekTimelineAndAdapters(state.currentTime);
     runAdapters("pause", 0, pageAnimations);
     runAdapters("play");
+    webAudio.releaseDecodedExcept(timedMediaIn(document));
     const clips = hosts.flatMap(webAudioMediaIn);
     const mayRoute =
       clips.length > 0 && !state.nativeMediaSyncDisabled && !state.webAudioMediaDisabled;

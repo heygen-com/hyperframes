@@ -22,6 +22,7 @@ describe("the audio context opens at the first clip that needs it", () => {
       suspend = () => Promise.resolve();
       close = () => Promise.resolve();
       createGain = () => ({ gain: { value: 1 }, connect() {}, disconnect() {} });
+      decodeAudioData = async () => ({ duration: 15, length: 720000, numberOfChannels: 2 });
       createMediaElementSource = () => ({ connect() {}, disconnect() {} });
     };
   });
@@ -56,7 +57,7 @@ describe("the audio context opens at the first clip that needs it", () => {
     for (let turn = 0; turn < 4; turn++) await Promise.resolve();
   };
 
-  function mountSplit(secondDuration = 10) {
+  function mountSplit(secondDuration = 10, firstDuration = 10) {
     mount(false);
     const root = document.querySelector("[data-root]")!;
     const part = (start: number) => {
@@ -69,7 +70,9 @@ describe("the audio context opens at the first clip that needs it", () => {
         hasAudio: "true",
         trackIndex: "1",
       });
-      Object.defineProperty(video, "duration", { value: start === 0 ? 10 : secondDuration });
+      Object.defineProperty(video, "duration", {
+        value: start === 0 ? firstDuration : secondDuration,
+      });
       video.play = vi.fn(() => Promise.resolve());
       video.load = vi.fn();
       root.appendChild(video);
@@ -189,6 +192,33 @@ describe("the audio context opens at the first clip that needs it", () => {
       }
     },
   );
+
+  it("makes room for a replacement split before deciding whether to route it", async () => {
+    const parts = mountSplit(15, 15);
+    const transport = WebAudioTransport.prototype;
+    vi.spyOn(transport, "scheduleMediaElementPlayback").mockResolvedValue({} as never);
+    const schedule = vi.spyOn(transport, "schedulePlayback").mockResolvedValue({} as never);
+    const decode = vi.spyOn(transport, "decodeAudioElement");
+    const body = vi.fn(async () => new Response("test", { headers: { "content-length": "4" } }));
+    vi.stubGlobal("fetch", body);
+    try {
+      initSandboxRuntimeModular();
+      window.__player?.play();
+      await flush();
+      await decode.mock.results[0]?.value;
+      await flush();
+      expect(schedule).toHaveBeenCalledTimes(2);
+      window.__player?.pause();
+      for (const part of parts) part.src = "/assets/replacement.mp4";
+      window.__player?.play();
+      await flush();
+      await decode.mock.results[2]?.value;
+      await flush();
+      expect(schedule).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("keeps the routed audio playing if decoding the split fails", async () => {
     mountSplit();

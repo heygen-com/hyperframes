@@ -392,6 +392,7 @@ export class WebAudioTransport {
 
   /** Drops decoded audio no listed element still points at. A playing source holds its own buffer. */
   releaseDecodedExcept(els: readonly HTMLMediaElement[]): void {
+    if (!this._bufferCache.size && !this._splitDecodes.size) return;
     const live = new Set(els.map(decodeKey));
     for (const [src, reservation] of this._splitDecodes) reservation.retired = !live.has(src);
     for (const src of [...this._bufferCache.keys()]) {
