@@ -19,6 +19,7 @@ import process from "node:process";
 import { createRenderJob, executeRenderJob } from "./services/renderOrchestrator.js";
 import { compileForRender } from "./services/htmlCompiler.js";
 import { validateCompilation } from "./services/compilationTester.js";
+import { runFfprobeJson } from "./services/render/audioPadTrim.js";
 import { childBoxes, fileRange, readMp4Layout } from "./services/distributed/mp4Stitch.js";
 import { extractMediaMetadata, extractAudioMetadata } from "./utils/ffprobe.js";
 import {
@@ -602,9 +603,36 @@ async function chartColorBoxes(videoPath: string): Promise<Buffer[]> {
     .map((box) => moov.subarray(box.bodyStart, box.end));
 }
 
+interface ChartFrame {
+  width: number;
+  height: number;
+  color_space?: string;
+  color_primaries?: string;
+  color_transfer?: string;
+  color_range?: string;
+}
+
 export async function checkColorPatches(videoPath: string, rows: string[][]): Promise<void> {
   const colors = await chartColorBoxes(videoPath);
-  const { width, height, colorSpace, colorRange } = await extractMediaMetadata(videoPath);
+  // Newer ffprobe can take stream tags from the container. Read the decoded frame instead.
+  const { frames } = await runFfprobeJson<{ frames?: ChartFrame[] }>([
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-read_intervals",
+    "%+#1",
+    "-show_entries",
+    "frame=width,height,color_space,color_primaries,color_transfer,color_range",
+    "-of",
+    "json",
+    "--",
+    videoPath,
+  ]);
+  const frame = frames?.[0];
+  if (!frame || !(frame.width > 0 && frame.height > 0))
+    throw new Error("Missing color chart frame");
+  const { width, height } = frame;
   const tagErrors: string[] = [];
   // nclx primaries, transfer and matrix are 16-bit BT.709 codes. The full-range bit is clear.
   const limitedBt709 = Buffer.from([...Buffer.from("nclx"), 0, 1, 0, 1, 0, 1, 0]);
@@ -612,12 +640,12 @@ export async function checkColorPatches(videoPath: string, rows: string[][]): Pr
     tagErrors.push(`MP4 colr: ${colors.map((tag) => tag.toString("hex")).join(", ") || "missing"}`);
   }
   if (
-    colorSpace?.colorSpace !== "bt709" ||
-    colorSpace.colorPrimaries !== "bt709" ||
-    colorSpace.colorTransfer !== "bt709" ||
-    colorRange !== "tv"
+    frame.color_space !== "bt709" ||
+    frame.color_primaries !== "bt709" ||
+    frame.color_transfer !== "bt709" ||
+    frame.color_range !== "tv"
   ) {
-    tagErrors.push(`ffprobe reported ${JSON.stringify({ colorSpace, colorRange })}`);
+    tagErrors.push(`ffprobe reported first frame ${JSON.stringify(frame)}`);
   }
   if (tagErrors.length)
     throw new Error(`Expected limited-range BT.709 tags, got ${tagErrors.join("; ")}`);

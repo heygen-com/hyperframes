@@ -83,6 +83,17 @@ describe("authored color patches", () => {
         writeFileSync(file, changed);
         await expect(checkColorPatches(file, [["#000000"]])).rejects.toThrow("MP4 colr");
       }
+      // Newer ffprobe can report the MP4 tags for the stream. Keep the H.264 frame BT.601.
+      const mismatch = encode("mismatch.mp4", [
+        "-vf",
+        "scale=out_color_matrix=smpte170m:out_range=tv,setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m:range=tv",
+      ]);
+      const bytes = readFileSync(mismatch);
+      const box = bytes.indexOf("colrnclx");
+      expect(box).toBeGreaterThan(0);
+      original.copy(bytes, box + 8, colr + 8, colr + 15);
+      writeFileSync(mismatch, bytes);
+      await expect(checkColorPatches(mismatch, [["#000000"]])).rejects.toThrow("smpte170m");
       await expect(checkColorPatches(encode("untagged.mp4", []), [["#000000"]])).rejects.toThrow(
         "ffprobe reported",
       );
