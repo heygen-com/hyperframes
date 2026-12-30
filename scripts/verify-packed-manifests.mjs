@@ -20,7 +20,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { extname, join, posix } from "node:path";
+import { basename, extname, join, posix } from "node:path";
 import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -527,6 +527,7 @@ async function verifyPackedWorkspaceWithSizeAsync(workspace, sourcePackage, file
     );
     return {
       packedPackage,
+      packedFiles,
       sizes: {
         packed: statSync(filename).size,
         unpacked: measureDirectoryBytes(packageDir),
@@ -877,13 +878,13 @@ async function packAndVerifyWorkspaceAsync(workspace, packDir) {
 
   assertPublishedExportsMatchSource(workspace, sourcePackageJson);
   const filename = await packWorkspaceAsync(workspace, packDir);
-  const { packedPackage, sizes } = await verifyPackedWorkspaceWithSizeAsync(
+  const { packedPackage, packedFiles, sizes } = await verifyPackedWorkspaceWithSizeAsync(
     workspace,
     sourcePackageJson,
     filename,
   );
   console.log(`Verified ${workspace}: packed manifest is publish-safe.`);
-  return { workspace, filename, packedPackage, sizes };
+  return { workspace, filename, packedPackage, packedFiles, sizes };
 }
 
 const LAMBDA_PIN_ASSETS = [
@@ -936,11 +937,32 @@ function pinStandInLambdaAssets() {
   return restore;
 }
 
-/** Copy the packed tarballs out of the temp pack directory, for a job that uploads them. */
-export function keepPackedTarballs(packDir, keepDir) {
+// pnpm inherits the root license only when packing from the workspace root.
+export function keepPackedTarballs(packedWorkspaces, keepDir) {
   mkdirSync(keepDir, { recursive: true });
-  for (const name of readdirSync(packDir).filter((file) => file.endsWith(".tgz"))) {
-    copyFileSync(join(packDir, name), join(keepDir, name));
+  const targets = [];
+  const filters = [];
+  for (const { filename, packedFiles, packedPackage } of packedWorkspaces) {
+    const retained = join(keepDir, basename(filename));
+    if (
+      packedPackage.name === "@hyperframes/cli" ||
+      [...packedFiles].some((file) => /licen[cs]e/i.test(file))
+    ) {
+      copyFileSync(filename, retained);
+    } else {
+      filters.push("--filter", packedPackage.name);
+      targets.push(retained);
+    }
+  }
+  if (!targets.length) return;
+  execFileSync("pnpm", [...filters, "pack", "--pack-destination", keepDir], {
+    cwd: ROOT,
+    maxBuffer: EXEC_MAX_BUFFER,
+  });
+  const license = readFileSync(join(ROOT, "LICENSE"));
+  for (const name of targets) {
+    const retained = execFileSync("tar", ["-xOf", name, "package/LICENSE"]);
+    if (!retained.equals(license)) throw new Error(`${name} has a different workspace license`);
   }
 }
 
@@ -955,7 +977,7 @@ async function main() {
     ).filter(Boolean);
     await verifyPackedConsumerAsync(packDir, packedWorkspaces);
     verifyPackageSizes(packedWorkspaces);
-    if (process.env.PACK_KEEP_DIR) keepPackedTarballs(packDir, process.env.PACK_KEEP_DIR);
+    if (process.env.PACK_KEEP_DIR) keepPackedTarballs(packedWorkspaces, process.env.PACK_KEEP_DIR);
   } finally {
     unpinLambda();
     rmSync(packDir, { force: true, recursive: true });

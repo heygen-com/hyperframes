@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 import {
@@ -697,15 +697,84 @@ describe("packed consumer install", () => {
 });
 
 describe("keepPackedTarballs", () => {
-  it("copies the tarballs and nothing else", () => {
+  it("retains the workspace license without changing the checked tarballs", (t) => {
+    if (process.platform === "win32") return t.skip("POSIX pnpm shim");
+    const dir = mkdtempSync(join(tmpdir(), "license-pack-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const to = join(dir, "retained");
+    const packed = ["lint", "core"].map((id) => {
+      const packedPackage = { name: "@hyperframes/" + id, version: "1.0.0" };
+      const filename = join(dir, "hyperframes-" + id + "-1.0.0.tgz");
+      mkdirSync(join(dir, id, "package"), { recursive: true });
+      writeFileSync(join(dir, id, "package/package.json"), JSON.stringify(packedPackage));
+      execFileSync("tar", ["-czf", filename, "package/package.json"], { cwd: join(dir, id) });
+      return { filename, packedPackage, packedFiles: new Set(["package.json"]) };
+    });
+    const before = packed.map(({ filename }) => readFileSync(filename));
+    const pnpm = join(dir, "pnpm");
+    writeFileSync(
+      pnpm,
+      `#!/bin/sh
+set -eu
+test "$1 $2 $3 $4" = "--filter @hyperframes/lint --filter @hyperframes/core"
+test "$5 $6" = "pack --pack-destination"
+for id in lint core; do
+  source="$(dirname "$0")/$id"
+  cp LICENSE "$source/package/LICENSE"
+  tar -czf "$7/hyperframes-$id-1.0.0.tgz" -C "$source" package
+done
+`,
+      { mode: 0o755 },
+    );
+    const prevPath = process.env.PATH;
+    t.after(() => {
+      process.env.PATH = prevPath;
+    });
+    process.env.PATH = `${dir}${delimiter}${prevPath}`;
+    keepPackedTarballs(packed, to);
+    const expected = readFileSync(join(import.meta.dirname, "../LICENSE"));
+    for (const [i, { filename }] of packed.entries()) {
+      const retained = join(to, basename(filename));
+      assert.deepEqual(execFileSync("tar", ["-xOf", retained, "package/LICENSE"]), expected);
+      assert.deepEqual(readFileSync(filename), before[i]);
+    }
+    writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace("cp LICENSE", "echo wrong >"));
+    assert.throws(
+      () => keepPackedTarballs(packed, join(dir, "bad")),
+      /different workspace license/,
+    );
+  });
+
+  it("keeps only verified CLI and already licensed archives without repacking them", (t) => {
     const from = mkdtempSync(join(tmpdir(), "keep-from-"));
-    const to = join(mkdtempSync(join(tmpdir(), "keep-to-")), "out");
-    writeFileSync(join(from, "a-1.0.0.tgz"), "a");
+    t.after(() => rmSync(from, { recursive: true, force: true }));
+    const to = join(from, "out");
+    const cli = join(from, "hyperframes-cli-1.0.0.tgz");
+    const share = join(from, "hyperframes-share-1.0.0.tgz");
+    writeFileSync(cli, "cli");
+    writeFileSync(share, "share");
     writeFileSync(join(from, "notes.txt"), "x");
-    keepPackedTarballs(from, to);
-    assert.deepEqual(readdirSync(to), ["a-1.0.0.tgz"]);
-    assert.equal(readFileSync(join(to, "a-1.0.0.tgz"), "utf8"), "a");
-    rmSync(from, { recursive: true, force: true });
+    keepPackedTarballs(
+      [
+        {
+          filename: cli,
+          packedFiles: new Set(["package.json"]),
+          packedPackage: { name: "@hyperframes/cli" },
+        },
+        {
+          filename: share,
+          packedFiles: new Set(["src/LICENSE-Unicode.txt"]),
+          packedPackage: { name: "@hyperframes/share" },
+        },
+      ],
+      to,
+    );
+    assert.deepEqual(readdirSync(to).sort(), [
+      "hyperframes-cli-1.0.0.tgz",
+      "hyperframes-share-1.0.0.tgz",
+    ]);
+    assert.equal(readFileSync(join(to, "hyperframes-cli-1.0.0.tgz"), "utf8"), "cli");
+    assert.equal(readFileSync(join(to, "hyperframes-share-1.0.0.tgz"), "utf8"), "share");
   });
 });
 
