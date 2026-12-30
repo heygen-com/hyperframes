@@ -52,7 +52,6 @@ import {
   copyFileSync,
   appendFileSync,
 } from "fs";
-import { tmpdir } from "node:os";
 import {
   type CanvasResolution,
   type Fps,
@@ -66,6 +65,7 @@ import {
   redactTelemetryString,
   toFps,
 } from "@hyperframes/core";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import type { CompileForRenderOptions } from "./htmlCompiler.js";
 import {
@@ -340,7 +340,11 @@ import {
   runEncodeStage,
   type VideoEncodeInput,
 } from "./render/stages/encodeStage.js";
-import { recordLimiterAttenuation, runAssembleStage } from "./render/stages/assembleStage.js";
+import {
+  recordLimiterAttenuation,
+  runAssembleStage,
+  type UnjoinedVideo,
+} from "./render/stages/assembleStage.js";
 import { shouldUseLayeredComposite } from "./hdrCompositor.js";
 import { resolveCaptureSurface } from "./render/captureImageFormat.js";
 import { assertMotionBlurSupported, pageMotionBlurForRoute } from "./render/motionBlurRoute.js";
@@ -1337,9 +1341,9 @@ export function resolveRenderWorkDirPrefix(
   outputPath: string,
   jobId: string,
   platform: NodeJS.Platform = process.platform,
-  systemTempDir: string = tmpdir(),
+  workRoot: string = renderWorkRoot(),
 ): string {
-  if (platform === "win32" || platform === "darwin") return join(systemTempDir, "hf-render-");
+  if (platform === "win32" || platform === "darwin") return join(workRoot, "hf-render-");
   return join(dirname(outputPath), `work-${jobId}-`);
 }
 
@@ -3370,6 +3374,7 @@ export async function exportAudioMix(
     signal?: AbortSignal;
     allowOutsideProjectAssets?: boolean;
     logger?: ProducerLogger;
+    onProgress?: ProgressCallback;
   } = {},
 ): Promise<void> {
   if (extname(outputPath).toLowerCase() !== ".m4a")
@@ -3386,7 +3391,7 @@ export async function exportAudioMix(
       job,
       resolve(projectDir),
       resolve(outputPath),
-      undefined,
+      options.onProgress,
       options.signal,
       undefined,
       true,
@@ -4003,7 +4008,8 @@ async function executeRenderPipeline(input: {
       });
       assertNotAborted();
       if (!composition.audios.length) throw new Error("No audio tracks in this composition");
-      const result = await mix();
+      const audioWait = audioWaitReporter(job, onProgress);
+      const result = await audioWait.wait(mix(audioWait.progressed));
       if (!result.hasAudio || result.audioFailures?.length)
         throw new Error(
           result.audioFailures?.[0]?.detail ?? result.audioError ?? "Audio mix failed",
@@ -5331,6 +5337,8 @@ async function executeRenderPipeline(input: {
     };
     const videoExt = FORMAT_EXT[outputFormat] ?? ".mp4";
     const videoOnlyPath = join(workDir, `video-only${videoExt}`);
+    let unjoined: UnjoinedVideo | undefined;
+    let dropJoinedSegments: (() => void) | undefined;
     // (nativeHdrIds / hasHdrContent are computed above, ahead of worker
     // resolution, for the DE inversion eligibility check.)
     // Page-side compositing opt-in: when the engine is configured to run the
@@ -5855,6 +5863,7 @@ async function executeRenderPipeline(input: {
                 workDir,
                 framesDir,
                 videoOnlyPath,
+                joinInAssemble: true,
                 job,
                 totalFrames,
                 cfg,
@@ -5982,19 +5991,25 @@ async function executeRenderPipeline(input: {
           perfStages.encodeMs = segmentedRes.encodeMs;
           perfStages.encoderDrainWaitMs = segmentedRes.encoderDrainWaitMs ?? 0;
           videoEncoder = segmentedRes.videoEncoder;
-          log.info(
-            `[Render] Segmented capture complete: ${segmentedRes.segments} segment(s) concatenated.`,
-            {
-              segmentRetries: segmentedRes.segmentRetries,
-              browserRecycles: segmentedRes.browserRecycles,
-            },
-          );
+          log.info(`[Render] Segmented capture complete: ${segmentedRes.segments} segment(s).`, {
+            segmentRetries: segmentedRes.segmentRetries,
+            browserRecycles: segmentedRes.browserRecycles,
+          });
           updateCaptureObservability({ segmentRetries: segmentedRes.segmentRetries });
-          // Only after a successful capture: a failure leaves the directory
+          // Only once the segments are in one file: a failure leaves the directory
           // in place, because that is exactly what --resume reads next time.
-          if (job.config.keepSegments !== true) {
-            removeIntermediate(segmentDir, log);
-          }
+          const dropSegmentDir = () => {
+            if (job.config.keepSegments !== true) removeIntermediate(segmentDir, log);
+          };
+          const parts = segmentedRes.unjoined;
+          unjoined = parts && {
+            ...parts,
+            join: async () => {
+              await parts.join();
+              dropSegmentDir();
+            },
+          };
+          dropJoinedSegments = dropSegmentDir;
         } else {
           // Only the first segment's encoder can fail to spawn this way, so
           // nothing was captured: drop to the plain streaming plan and let
@@ -6518,6 +6533,7 @@ async function executeRenderPipeline(input: {
             return await runAssembleStage({
               job,
               videoOnlyPath,
+              unjoined,
               audioOutputPath,
               audioPeakVerified,
               audioPcmPath: deliverySourcePath,
@@ -6547,6 +6563,7 @@ async function executeRenderPipeline(input: {
         },
       );
       perfStages.assembleMs = assembleRes.assembleMs;
+      dropJoinedSegments?.();
     } else {
       observability.checkpoint("assemble", `skipped for ${outputFormat}`);
     }

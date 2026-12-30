@@ -303,6 +303,7 @@ export type MotionSpecResolution =
 
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
+  planPictures?(times: readonly number[]): void;
   markSamples?(phase: "start" | "end" | "drop"): void;
   matchComponents?(components: string[], findings: ComponentFinding[]): Promise<boolean[]>;
   getDuration(): Promise<number>;
@@ -365,7 +366,7 @@ export interface CheckAuditDriver {
   ): Promise<StageLook>;
 }
 
-export type StageLook = "stage" | "plain" | "content";
+export type StageLook = "stage" | "plain" | "content" | "unavailable";
 
 export interface CheckScreenshot {
   time: number;

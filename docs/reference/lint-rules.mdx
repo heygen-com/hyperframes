@@ -374,6 +374,12 @@ For a state of your own, toggle a class or data attribute from your script and s
 
 **Fix:** Precompute the value once at build time and pass a constant, or seed and freeze it.
 
+### `duplicate_script_id`
+
+**Warning.** Several elements share an ID that a script looks up with `document.getElementById("id")` or `document.querySelector("#id")`. Only the first matching element receives the edit or animation.
+
+**Fix.** Give each element a unique ID and update the script to target the intended element.
+
 ### `repeated_id_descendant_selector`
 
 **Error.** A selector requires an id to be nested inside another element with the same id. Ids must be unique, so the selector can never match.

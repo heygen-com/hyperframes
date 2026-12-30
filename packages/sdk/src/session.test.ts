@@ -303,6 +303,29 @@ describe("override-set replay on open", () => {
     expect((await openComposition(saved)).serialize()).toBe(saved);
   });
 
+  it("keeps a group's shapes beside each other when its deletion is undone", async () => {
+    const group = '<g data-hf-id="hf-in"><circle r="1"/><rect width="2" height="2"/></g>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    expect(comp.getElement("hf-in")).toBeFalsy();
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    const added = comp.addElement("hf-in", 2, '<g><path d="M0 0"/><circle r="3"/></g>');
+    expect(comp.getElement(added)?.children).toHaveLength(2);
+  });
+
+  it("restores the comments around a drawing label when undo puts a group back", async () => {
+    const group =
+      '<g data-hf-id="hf-in"><title><!---->Close banner<!----></title><desc/><path/></g>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    expect(comp.getElement("hf-in")).toBeFalsy();
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+  });
+
   // linkedom ends a style at its first "</style>", a browser reads on to the end of the section.
   const UNLIKE = `<style><![CDATA[.a{font-family:"</style><img src=x>"}]]></style>`;
   it.each([
@@ -333,6 +356,19 @@ describe("override-set replay on open", () => {
     expect(id).not.toBe("");
     const opened = await openComposition(comp.serialize());
     expect(opened.serialize()).toContain(`data-hf-id="${id}"`);
+  });
+
+  it.each([
+    ["two roots in a drawing", "hf-in", "<circle r='1'/><rect/>", ""],
+    ["two roots in the stage", "hf-stage", "<p>a</p><p>b</p>", ""],
+    ["an unclosed tag in a drawing", "hf-in", "<circle", ""],
+    ["a doctype before a shape", "hf-in", "<!DOCTYPE html><circle r='1'/>", ""],
+    ["one group with two shapes", "hf-in", "<g><circle r='1'/><rect/></g>", "g"],
+  ])("says before adding whether it can: %s", async (_, parent, html, added) => {
+    const comp = await openComposition(DRAWN);
+    expect(comp.can({ type: "addElement", parent, index: 0, html }).ok).toBe(added !== "");
+    const id = comp.addElement(parent, 0, html);
+    expect(comp.getElement(id)?.tag ?? "").toBe(added);
   });
 
   it("keeps identical clips in a template independently editable", async () => {

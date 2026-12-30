@@ -18,6 +18,8 @@ import type {
   PausedVideoFrameRequest,
 } from "./pausedVideoFrames";
 
+const COVERED = "video[data-hf-preview-video-frame]";
+
 function decoder(video: HTMLVideoElement, initiallyReady: boolean) {
   let time = 0;
   let ready = initiallyReady ? 4 : 0;
@@ -569,7 +571,34 @@ it("keeps the complete picture and buffers beyond the handoff cap until native f
   for (const video of old) video.land();
   await vi.advanceTimersByTimeAsync(0);
   expect(window.__player!.isPlaying()).toBe(true);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
+});
+
+it("keeps a picture under each video that Play uncovers until the browser has drawn it", async () => {
+  const { old, next } = film();
+  const { pending } = frameProvider([...old, ...next]);
+  const landed = window.__player!.seek(1);
+  pending.shift()!();
+  await landed;
+  const steps: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((step) => steps.push(step));
+  const drawn: Array<() => void> = [];
+  for (const { video } of old) {
+    video.requestVideoFrameCallback = vi.fn((callback) =>
+      drawn.push(() => callback(0, {} as VideoFrameCallbackMetadata)),
+    );
+    video.cancelVideoFrameCallback = vi.fn();
+  }
+  window.__player!.play();
+  for (const video of old) video.land();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const under = () => old.map(({ video }) => video.previousElementSibling?.tagName === "CANVAS");
+  expect(window.__player!.isPlaying()).toBe(true);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
+  expect(under()).toEqual([true, true]);
+  for (const callback of drawn) callback();
+  for (const step of steps.splice(0)) step(0);
+  expect(under()).toEqual([false, false]);
 });
 
 it("settles a stalled paused fallback while retaining the last complete picture", async () => {
@@ -631,7 +660,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(4900);
     expect(window.__player!.isPlaying()).toBe(true);
     expect(main.time?.()).toBeGreaterThanOrEqual(3);
-    expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(1);
+    expect(document.querySelectorAll(COVERED)).toHaveLength(1);
     const held = document.querySelector("[data-hf-preview-video-canvas]")!;
     expect([held.getAttribute("width"), held.getAttribute("height")]).toEqual(["64", "36"]);
   },
@@ -684,7 +713,7 @@ it("reveals a delayed playing frame without chasing the moving clock with more s
     stalled.presentAt(3 + (i + 1) / 30);
   }
   expect(stalled.seeks).toHaveLength(seeks);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
   expect(window.__player!.isPlaying()).toBe(true);
 });
 
@@ -726,7 +755,7 @@ it.each([1500, 2500].flatMap((lateMs) => [25, 40, 100, 600].map((seekMs) => ({ l
     expect(window.__player!.getTime() - target).toBeCloseTo(seekMs / 1000, 2);
     stalled.land();
     stalled.presentAt(target + 1 / 30);
-    expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+    expect(document.querySelectorAll(COVERED)).toHaveLength(0);
     expect(stalled.seeks).toHaveLength(seeks + 1);
     expect(Math.abs(stalled.video.currentTime - window.__player!.getTime())).toBeLessThan(
       Math.max(0.1, seekMs / 1000),
@@ -760,7 +789,7 @@ it("keeps a paused recovery covered until its static target seek lands", async (
   expect(stalled.video.previousElementSibling).toBe(picture);
   expect(stalled.video.currentTime).toBeCloseTo(3.5, 2);
   stalled.land();
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
 });
 
 it("publishes a late native recovery after a paused fallback wait has settled", async () => {
@@ -825,7 +854,7 @@ it("resumes a pending Play after its frame provider is replaced", async () => {
   for (const video of old) video.land();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(window.__player!.isPlaying()).toBe(true);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
 });
 
 it("cancels the hard Play deadline when Pause restores provider ownership", async () => {

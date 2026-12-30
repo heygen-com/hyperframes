@@ -66,7 +66,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
-import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
+import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
@@ -119,6 +119,7 @@ import {
   DANGEROUS_URI_SCHEMES,
   DANGEROUS_DATA_URI,
 } from "@hyperframes/core/html-attr-safety";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 export interface MutationResult {
   forward: JsonPatchOp[];
@@ -857,19 +858,6 @@ function handleRemoveElement(
 // ─── addElement handler ───────────────────────────────────────────────────────
 
 /**
- * Resolve all existing hf-ids in the document into `assigned` so that
- * mintHfId cannot issue an id that already exists in the composition.
- */
-function collectDocumentHfIds(document: Document): Set<string> {
-  const assigned = new Set<string>();
-  for (const el of querySelectorAllDeep(document, "[data-hf-id]")) {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  }
-  return assigned;
-}
-
-/**
  * Stamp data-hf-id onto every un-stamped element in `root` and its
  * descendants, minting ids against `assigned` (the live document's id set).
  * Returns the minted id of `root` (or its existing id if already stamped).
@@ -902,9 +890,9 @@ function mintFragmentIds(root: Element, assigned: Set<string>): string {
  * The dispatch path skips validateOp, so these guards are re-enforced here:
  * never insert raw <script>, never silently drop extra roots.
  */
-function parseInsertableFragment(document: Document, html: string): Element | null {
-  // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
-  const tmp = document.createElement("div");
+function parseInsertableFragment(parent: Element, html: string): Element | null {
+  // Same holder as apply-patches.ts to avoid cross-document issues.
+  const tmp = holderUnder(parent);
   tmp.innerHTML = html;
   if (queryIncludingTemplates(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
@@ -952,13 +940,13 @@ function handleAddElement(
       : resolveEditable(parsed.document, parent);
   if (!parentEl || !opensInAPage(html, parentEl)) return EMPTY;
 
-  const node = parseInsertableFragment(parsed.document, html);
+  const node = parseInsertableFragment(parentEl, html);
   if (!node) return EMPTY;
 
   // Mint ids against the LIVE doc's existing id set (the #1 landmine — a fresh
   // ensureHfIds(fragment) is blind to existing doc ids and can collide).
   // Order: mint → capture outerHTML → insert → build patch (id needed for path).
-  const assigned = collectDocumentHfIds(parsed.document);
+  const assigned = hfIdsOf(parsed.document);
   const newId = mintFragmentIds(node, assigned);
   const stampedHtml = node.outerHTML;
 
@@ -1946,11 +1934,12 @@ export function validateOp(
       if (!op.html || op.html.trim().length === 0)
         return canErr("E_INVALID_HTML", "html must not be empty.");
       // Parse to check for <script> and zero-element fragments.
-      // Use the same temp-div pattern as apply-patches.ts for consistency.
-      const tmp = parsed.document.createElement("div");
+      const tmp = holderUnder(parent ?? parsed.document.body);
       tmp.innerHTML = op.html;
       if (tmp.firstElementChild === null)
         return canErr("E_INVALID_HTML", "html parses to zero element nodes.");
+      if (tmp.firstElementChild.nextElementSibling !== null)
+        return canErr("E_INVALID_HTML", "html must have one root element.", "Wrap it in one.");
       if (queryIncludingTemplates(tmp, "script").length > 0)
         return canErr(
           "E_INVALID_HTML",

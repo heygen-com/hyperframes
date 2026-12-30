@@ -795,10 +795,19 @@ export function createPausedVideoFrames() {
   const clear = (
     keep?: Set<HTMLVideoElement>,
     current?: (video: HTMLVideoElement, presented: boolean) => boolean,
+    onUncovered?: (video: HTMLVideoElement) => void,
   ) => {
+    const uncover = (entry: Presented) => {
+      remove(entry);
+      onUncovered?.(entry.video);
+    };
     for (const entry of [...presented.values()]) {
-      if (!keep?.has(entry.video)) {
+      if (!keep) {
         remove(entry);
+        continue;
+      }
+      if (!keep.has(entry.video)) {
+        uncover(entry);
         continue;
       }
       entry.nativeSkipped = true;
@@ -810,7 +819,7 @@ export function createPausedVideoFrames() {
           (current && !current(entry.video, nativeFrame))
         )
           return false;
-        remove(entry);
+        uncover(entry);
         return true;
       };
       const ready = () => {
