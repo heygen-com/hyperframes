@@ -212,7 +212,6 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   }
   if (transcript) {
     const { words, format } = transcript;
-    // Corrected words already in the project only need to be applied to the captions.
     if (!inPlace) replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
     const captionFiles = patchCaptionHtml(dir, words, inputPath);
     return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
