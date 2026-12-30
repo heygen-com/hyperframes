@@ -3236,11 +3236,13 @@ on the next run, unless you turned telemetry off in between. In the EU, EEA, UK 
 Switzerland, told apart by the system time zone (a computer set to UTC counts as inside), nothing is sent until you say
 yes. In a terminal the CLI asks once, before the command starts: type `y` or `n` and press Enter. Any other
 answer, or none within 60 seconds, leaves usage data off, and the run that asks sends nothing. Without a
-terminal, in CI, under a coding agent or with `--json` it prints a notice once instead. `telemetry enable`
+terminal, in a background job, under a coding agent, with `--json` or for `feedback` it prints a notice once
+instead, as it does where `ps` is missing or cannot tell whether the job is in the background. `telemetry enable`
 and `telemetry disable` change the answer at any time; `HYPERFRAMES_TELEMETRY_REGION=consent`
 or `=other` sets the region yourself. [Privacy and telemetry](/privacy) has the summary. A machine that
 does not keep its settings folder between runs (a fresh container per job, for
-example) shows the notice every time and so never sends.
+example) shows the notice every time and so never sends. If such a container has a terminal, the CLI can ask on
+every run and wait up to 60 seconds for an answer; `HYPERFRAMES_NO_TELEMETRY=1` skips the question.
 
 Telemetry collects command names, render performance, render checkpoint and
 error names, aggregate browser diagnostic counts, browser initialization

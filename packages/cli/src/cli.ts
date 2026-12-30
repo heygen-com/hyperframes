@@ -306,8 +306,10 @@ const telemetryRun =
   command !== "usage" &&
   command !== "unknown";
 // Only a run that may ask about usage data waits for `telemetryReady` before its command starts.
+// `feedback` never asks: the asking run sends nothing, so its report would be dropped right after a yes.
 const mayAskUsageData =
   telemetryRun &&
+  command !== "feedback" &&
   !hasJsonFlag &&
   process.stderr.isTTY === true &&
   !isUnattended() &&

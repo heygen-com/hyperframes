@@ -46,16 +46,22 @@ describe("prompt wrapper", () => {
     ["end of input", "none", "\u0004"],
     ["Ctrl-C", "interrupted", "\u0003"],
     ["60 s without an answer", "none", ""],
-  ])("a typed question: %s is %s", async (_, expected, typed) => {
+    ["Ctrl-C just before it", "interrupted", undefined, "\u0003"],
+    ["input that ends just before it", "none", undefined, ""],
+  ])("a typed question: %s is %s", async (_, expected, typed, earlier = "y\ry") => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const stdin = new PassThrough();
+    const stdin = Object.assign(new PassThrough(), { setRawMode: vi.fn() });
     vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as never);
     const stderr = Object.assign(new PassThrough(), { isTTY: true });
     vi.spyOn(process, "stderr", "get").mockReturnValue(stderr as never);
     try {
+      if (earlier) stdin.write(earlier);
+      else stdin.end();
       const answer = prompts.askTypedYesOrNo("Share? ", 60_000);
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise(setImmediate);
       if (typed) stdin.write(typed);
-      else vi.advanceTimersByTime(60_000);
+      else if (typed === "") vi.advanceTimersByTime(60_000);
       await expect(answer).resolves.toBe(expected);
       expect(stdin.isPaused()).toBe(true);
       expect(vi.getTimerCount()).toBe(0);

@@ -35,6 +35,12 @@ describe("isCI", () => {
   });
 });
 
+it.skipIf(process.platform === "win32")("no ps counts as a background job", async () => {
+  vi.stubEnv("PATH", "/nonexistent");
+  expect((await load()).isBackgroundJob()).toBe(true);
+  vi.unstubAllEnvs();
+});
+
 describe("isUnattended", () => {
   beforeEach(() => {
     vi.stubEnv("CI", "");

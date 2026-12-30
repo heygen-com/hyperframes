@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const enqueue = vi.fn();
 const notices: string[] = [];
-const setTelemetryChoice = vi.fn(() => ({ ok: true }));
+let disk: Record<string, unknown> = {};
+const setTelemetryChoice = vi.fn((enabled: boolean) => {
+  disk.telemetryConsent = enabled ? "yes" : "no";
+  return { ok: true };
+});
 let backgroundJob = false;
 const askTypedYesOrNo = vi.fn(async () => "none");
 
@@ -17,7 +21,7 @@ async function loadClient(stored: {
   vi.resetModules();
   vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "");
   vi.stubEnv("DO_NOT_TRACK", "");
-  const disk: Record<string, unknown> = {
+  disk = {
     telemetryNoticeShown: stored.telemetryNoticeShown,
     ...stored.saved,
   };
@@ -145,16 +149,21 @@ describe("first-run telemetry notice", () => {
     ["interrupted", [], "interrupted", "Details:"],
   ])("answer %s saves %j, and that run sends nothing", async (answer, saves, outcome, said) => {
     vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", "consent");
-    askTypedYesOrNo.mockResolvedValueOnce(answer);
+    let saved: typeof disk = {};
+    askTypedYesOrNo.mockImplementationOnce(async () => {
+      saved = { ...disk };
+      return answer;
+    });
     const client = await loadClient({ telemetryNoticeShown: true, writeLands: true });
 
     expect(await client.askUsageData()).toBe(outcome);
+    expect([saved.telemetryConsentAsked, saved.telemetryConsentNoticeShown]).toEqual([true, true]);
     expect(setTelemetryChoice.mock.calls).toEqual(saves);
     expect(notices.join("\n")).toContain(said);
     client.resetTelemetryPostureCache();
     client.trackEvent("cli_command", {});
+    expect(enqueue).not.toHaveBeenCalled();
     expect(client.showTelemetryNotice()).toBe(false);
     expect(process.env.HYPERFRAMES_NO_TELEMETRY).toBe("1");
-    expect(enqueue).not.toHaveBeenCalled();
   });
 });

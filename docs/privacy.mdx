@@ -57,16 +57,16 @@ zone cannot be read or is set to UTC (common on servers and containers) is treat
 as inside. When you run a command in a terminal, the CLI asks once whether to share
 usage data. Type `y` or `n` and press Enter. Any other answer, or none within 60
 seconds, leaves usage data off, and the CLI does not ask again. The run that asks
-sends nothing, even after a yes. Where nobody can answer, such as in a script, in CI
-or under a coding agent, it prints once that usage data is off instead. You can say
+sends nothing, even after a yes. Where nobody can answer, such as in a script or
+under a coding agent, it prints once that usage data is off instead. You can say
 yes at any time:
 
 ```bash
 npx hyperframes telemetry enable
 ```
 
-`telemetry status` reports the source `consent_required` until then, and
-`hyperframes feedback` sends nothing either. media-use
+`telemetry status` reports the source `consent_required` until you say yes or no, and
+`hyperframes feedback` sends nothing without a yes. media-use
 follows the same rule, and Studio in one of these time zones sends only when a
 CLI that has your yes launched it. To set the region yourself, use
 `HYPERFRAMES_TELEMETRY_REGION=consent` or `HYPERFRAMES_TELEMETRY_REGION=other`.

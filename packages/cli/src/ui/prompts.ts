@@ -64,8 +64,35 @@ const TYPED_ANSWERS = new Map<string, TypedAnswer>([
   ["no", "no"],
 ]);
 
-/** One typed line on stderr. Any other text, end of input and `waitMs` without a line are "none". */
-export function askTypedYesOrNo(question: string, waitMs: number): Promise<TypedAnswer> {
+const DROP_EARLIER_INPUT_MS = 100;
+
+/** Drops what was typed before the question, an unfinished line too. The end of input or Ctrl-C settles it here. */
+function dropEarlierInput(): Promise<TypedAnswer | undefined> {
+  const { stdin } = process;
+  return new Promise((resolve) => {
+    let settled: TypedAnswer | undefined;
+    const onData = (typed: Buffer) => {
+      if (typed.includes("\u0003")) settled = "interrupted";
+    };
+    const onEnd = () => {
+      settled ??= "none";
+    };
+    const finish = () => {
+      stdin.off("data", onData).off("end", onEnd).pause();
+      stdin.setRawMode(false);
+      resolve(settled);
+    };
+    stdin.setRawMode(true);
+    stdin.on("data", onData).on("end", onEnd);
+    // When other work holds the timer up, the immediate still lets waiting input be read first.
+    setTimeout(() => setImmediate(finish), DROP_EARLIER_INPUT_MS);
+  });
+}
+
+/** One line typed after the question. Any other text, end of input and `waitMs` without a line are "none". */
+export async function askTypedYesOrNo(question: string, waitMs: number): Promise<TypedAnswer> {
+  const settled = await dropEarlierInput();
+  if (settled) return settled;
   return new Promise((resolve) => {
     const terminal = createInterface({ input: process.stdin, output: process.stderr });
     let answer: TypedAnswer = "none";

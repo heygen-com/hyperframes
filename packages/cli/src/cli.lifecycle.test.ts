@@ -914,6 +914,7 @@ describe("CLI lifecycle", () => {
     ["stderr is not a terminal", ["init"], false, false, "asked", ["command"]],
     ["--json", ["init", "--json"], false, true, "asked", ["command"]],
     ["telemetry", ["telemetry"], false, true, "asked", ["command"]],
+    ["feedback", ["feedback"], false, true, "asked", ["command"]],
   ])("usage data question, %s", async (_, argv, unattended, stderrIsTty, outcome, expected) => {
     const order: string[] = [];
     const name = argv[0];
@@ -929,8 +930,13 @@ describe("CLI lifecycle", () => {
       ...(await original<object>()),
       isUnattended: () => unattended,
     }));
+    const launchBackgroundChecks = vi.fn();
+    vi.doMock("./utils/backgroundChecks.js", () => ({ launchBackgroundChecks }));
+    const asks = expected.includes("question");
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
     const askUsageData = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (asks) await answered;
       order.push("question");
       return outcome;
     });
@@ -941,13 +947,23 @@ describe("CLI lifecycle", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       process.argv = ["node", "cli.ts", ...argv];
-      await import("./cli.js");
+      const ended = import("./cli.js");
+      if (asks) {
+        await vi.waitFor(() => expect(askUsageData).toHaveBeenCalled());
+        await new Promise(setImmediate);
+        expect(order).toEqual([]);
+        answer();
+      }
+      await ended;
+      await vi.dynamicImportSettled();
       expect(order).toEqual(expected);
+      if (asks) expect(launchBackgroundChecks).not.toHaveBeenCalled();
       if (outcome === "interrupted") {
         await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(130));
         expect(errorSpy).not.toHaveBeenCalled();
       }
     } finally {
+      answer();
       process.stderr.isTTY = realIsTty;
       errorSpy.mockRestore();
       exitSpy.mockRestore();
