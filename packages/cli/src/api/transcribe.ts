@@ -1,5 +1,5 @@
-import { outputConflict, sameFile } from "@hyperframes/core/file-id";
-import { existsSync, statSync } from "node:fs";
+import { outputConflict, sameFile, unchangedFile } from "@hyperframes/core/file-id";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
@@ -11,11 +11,13 @@ import {
 import { DEFAULT_MODEL, findWhisper, isWhisperUnavailable } from "../whisper/manager.js";
 import { initialModelForLanguage } from "../whisper/modelForLanguage.js";
 import {
+  fillWordIds,
   formatSrt,
   formatVtt,
   loadTranscript,
   patchCaptionHtml,
   type CaptionPatch,
+  type MissingWordIds,
   type TranscriptFormat,
   type Word,
 } from "../whisper/normalize.js";
@@ -203,16 +205,9 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   if (sidecar && isImport) return exportTranscript(inputPath, sidecar);
   const transcript = isImport ? readTranscript(inputPath) : undefined;
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
-  const inPlace = outputConflict(transcriptPath, [inputPath], "file") === "source";
-  if (inPlace && transcript?.format !== "words-json") {
-    throw new TranscribeError(
-      "invalid_option",
-      "The transcript would overwrite the input. Choose another folder with --dir.",
-    );
-  }
+  prepareTranscriptOutput(inputPath, transcriptPath, transcript);
   if (transcript) {
     const { words, format } = transcript;
-    if (!inPlace) replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
     const captionFiles = patchCaptionHtml(dir, words, inputPath);
     return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
   }
@@ -225,6 +220,69 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
     );
   }
   return transcribeAudio(inputPath, dir, sidecar, options);
+}
+
+function prepareTranscriptOutput(
+  inputPath: string,
+  transcriptPath: string,
+  transcript: ReturnType<typeof loadTranscript> | undefined,
+): void {
+  const inPlace = outputConflict(transcriptPath, [inputPath], "file") === "source";
+  if (inPlace && transcript?.format !== "words-json") {
+    throw new TranscribeError(
+      "invalid_option",
+      "The transcript would overwrite the input. Choose another folder with --dir.",
+    );
+  }
+  if (!transcript) return;
+  if (!inPlace) replaceFileAtomically(transcriptPath, JSON.stringify(transcript.words, null, 2));
+  else if (transcript.missingIds) saveWordIds(inputPath, transcriptPath, transcript.missingIds);
+}
+
+function wordIdEncoding(bytes: Buffer, source: string) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "utf8";
+  const bom = bytes.toString(encoding, 0, encoding === "utf8" ? 3 : 2) === "\uFEFF" ? "\uFEFF" : "";
+  if (!bytes.equals(Buffer.from(bom + source, encoding))) {
+    throw new TranscribeError("failed", "Cannot save word IDs because the transcript changed.");
+  }
+  return { encoding, bom } as const;
+}
+
+function saveWordIds(input: string, path: string, missing: MissingWordIds): void {
+  const file = lstatSync(path, { bigint: true });
+  if (input !== path || !file.isFile() || file.nlink !== 1n) {
+    throw new TranscribeError(
+      "invalid_option",
+      "Cannot save word IDs through a link. Choose another folder with --dir.",
+    );
+  }
+  if ((file.mode & 0o222n) === 0n) {
+    throw new TranscribeError("failed", "Cannot save word IDs. The transcript is read-only.");
+  }
+  const bytes = readFileSync(path);
+  const { encoding, bom } = wordIdEncoding(bytes, missing.source);
+  try {
+    const updated = Buffer.from(bom + fillWordIds(missing), encoding);
+    const verifyName = () => {
+      const now = lstatSync(path, { bigint: true });
+      if (!unchangedFile(file, now) || now.nlink !== 1n || now.mode !== file.mode) {
+        throw new Error("The transcript changed.");
+      }
+    };
+    replaceFileAtomically(path, updated, Number(file.mode & 0o777n), undefined, {
+      beforeRename() {
+        verifyName();
+        if (!readFileSync(path).equals(bytes)) throw new Error("The transcript changed.");
+        verifyName();
+      },
+    });
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    const reason = ["EACCES", "EPERM", "EROFS"].includes(code ?? "")
+      ? "The transcript is read-only."
+      : normalizeErrorMessage(cause);
+    throw new TranscribeError("failed", `Cannot save word IDs. ${reason}`, { cause });
+  }
 }
 
 function parseExportFormat(value: string | undefined): CaptionFormat | undefined {
@@ -276,8 +334,8 @@ function overwriteProblem(outPath: string, keep: string[]): string | undefined {
 // Import and export existing transcripts
 // ---------------------------------------------------------------------------
 
-function readTranscript(inputPath: string): { words: Word[]; format: TranscriptFormat } {
-  let transcript: { words: Word[]; format: TranscriptFormat };
+function readTranscript(inputPath: string): ReturnType<typeof loadTranscript> {
+  let transcript: ReturnType<typeof loadTranscript>;
   try {
     transcript = loadTranscript(inputPath);
   } catch (err) {

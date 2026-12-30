@@ -18,6 +18,11 @@ export interface Word {
   end: number;
 }
 
+export interface MissingWordIds {
+  source: string;
+  ids: Map<number, string>;
+}
+
 export interface Cue {
   text: string;
   start: number;
@@ -624,7 +629,11 @@ function readSubtitleText(filePath: string): string {
  * - VTT subtitle files (phrase-level, not word-level)
  * - Pre-normalized JSON array ([{text, start, end}])
  */
-export function loadTranscript(filePath: string): { words: Word[]; format: TranscriptFormat } {
+export function loadTranscript(filePath: string): {
+  words: Word[];
+  format: TranscriptFormat;
+  missingIds?: MissingWordIds;
+} {
   const ext = extname(filePath).toLowerCase();
 
   if (ext === ".srt") {
@@ -660,15 +669,44 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
           }));
 
   const authoredIds = new Set(format === "words-json" ? words.map((word) => word.id) : []);
+  const ids = new Map<number, string>();
   let nextId = words.length;
   for (const [index, word] of words.entries()) {
     if (word.id) continue;
     let id = `w${index}`;
     while (authoredIds.has(id)) id = `w${nextId++}`;
     word.id = id;
+    if (format === "words-json") ids.set(index, id);
   }
 
+  if (ids.size) return { words, format, missingIds: { source: content, ids } };
   return { words, format };
+}
+
+/** Only splice the assigned IDs. Reserializing the list can round numbers in unrelated fields. */
+export function fillWordIds({ source, ids }: MissingWordIds): string {
+  const array = parseExpressionAt(source, 0, { ecmaVersion: "latest" });
+  if (array.type !== "ArrayExpression") throw new Error("Expected a word list.");
+  const parts: string[] = [];
+  let at = 0;
+  for (const [index, id] of ids) {
+    const word = array.elements[index];
+    if (word?.type !== "ObjectExpression") throw new Error("Expected a word.");
+    const field = word.properties
+      .slice()
+      .reverse()
+      .find((p) => p.type === "Property" && p.key.type === "Literal" && p.key.value === "id");
+    const value = field?.type === "Property" ? field.value : undefined;
+    if (value && (value.type !== "Literal" || (value.value !== "" && value.value !== null))) {
+      throw new Error("Expected a blank word ID.");
+    }
+    parts.push(
+      source.slice(at, value?.start ?? word.start + 1),
+      value ? JSON.stringify(id) : `"id":${JSON.stringify(id)},`,
+    );
+    at = value?.end ?? word.start + 1;
+  }
+  return parts.join("") + source.slice(at);
 }
 
 type CaptionArray = { keyword: "const" | "var"; name: "script" | "TRANSCRIPT" | "WORDS" };
