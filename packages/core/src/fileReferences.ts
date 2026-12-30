@@ -3,7 +3,11 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { styleAssetUrlMatches } from "@hyperframes/parsers/css-url-scans";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { decodeCssEscapes, isNonRelativeUrl } from "@hyperframes/parsers/asset-paths";
+import {
+  decodeCssEscapes,
+  isNonRelativeUrl,
+  splitUrlSuffix,
+} from "@hyperframes/parsers/asset-paths";
 import { resolveCompositionSrc } from "@hyperframes/parsers/asset-resolution";
 import { boundMediaSrc } from "./runtime/applyVariableBindings.js";
 import { parseHostVariableValues, readDeclaredDefaults } from "./runtime/getVariables.js";
@@ -29,12 +33,9 @@ function cssPath(value: string): string {
 
 export function cssReferences(css: string): Reference[] {
   const refs: Reference[] = [];
-  for (const { parts } of styleAssetUrlMatches(css, true)) {
+  for (const { parts } of styleAssetUrlMatches(css, "references")) {
     const raw = cssPath(parts[2]);
     if (raw) refs.push({ raw, composition: false, follow: true });
-  }
-  for (const [, , raw] of css.matchAll(/@import\s+(["'])(.+?)\1/gi)) {
-    if (raw?.trim()) refs.push({ raw: cssPath(raw.trim()), composition: false, follow: true });
   }
   return refs;
 }
@@ -120,7 +121,7 @@ const WINDOWS_DEVICE_PREFIX = /^[\\/]{2}[?.][\\/]/;
 
 function withoutQuery(raw: string): string {
   const device = WINDOWS_DEVICE_PREFIX.exec(raw)?.[0] ?? "";
-  return device + raw.slice(device.length).replace(/[?#].*$/, "");
+  return device + splitUrlSuffix(raw.slice(device.length)).basePath;
 }
 
 export function localPath(raw: string, fromDir: string): string | null {

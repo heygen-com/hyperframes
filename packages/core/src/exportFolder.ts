@@ -1,7 +1,11 @@
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
+  openSync,
   statSync,
-  readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   writeFileSync,
@@ -14,7 +18,7 @@ import {
   readTextFile,
 } from "@hyperframes/parsers/asset-resolution";
 import { isPathInside } from "@hyperframes/parsers/asset-paths";
-import { fileId, outputConflict } from "./fileId.js";
+import { fileId, outputConflict, unchangedFile } from "./fileId.js";
 import {
   type Reference,
   cssReferences,
@@ -147,12 +151,29 @@ export function checkRenderOutputs(
 function verifyRecord(dir: string, names: string[], format: FolderFormat) {
   const files = names.filter((name) => name !== RECORD);
   if (!files.length || files.length === names.length) occupied();
-  const receipt = join(dir, RECORD);
-  const stat = lstatSync(receipt);
-  if (!stat.isFile() || stat.nlink !== 1) occupied();
-  const expected = record(dir, format, files);
-  if (stat.size !== Buffer.byteLength(expected) || readFileSync(receipt, "utf8") !== expected)
-    occupied();
+  verifyRecordBytes(join(dir, RECORD), Buffer.from(record(dir, format, files)));
+}
+
+function verifyRecordBytes(receipt: string, expected: Buffer) {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(receipt, flags);
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.size !== BigInt(expected.length))
+      occupied();
+    // Windows lacks O_NOFOLLOW. Check that the name still identifies the open file.
+    const verifyName = () => {
+      const named = lstatSync(receipt, { bigint: true });
+      if (!named.isFile() || named.nlink !== 1n || !unchangedFile(opened, named)) occupied();
+    };
+    verifyName();
+    const bytes = Buffer.alloc(expected.length);
+    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || !bytes.equals(expected))
+      occupied();
+    verifyName();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function checkRenderOutput(
@@ -167,8 +188,10 @@ export function checkRenderOutput(
   if (!folder) return [];
   const dir = toWin32LongPath(out);
   if (!lstatSync(dir, { throwIfNoEntry: false })) return [];
-  const names = readdirSync(dir);
-  if (!names.length) return [];
+  const entries = readdirSync(dir, { withFileTypes: true });
+  if (!entries.length) return [];
+  if (entries.some((entry) => !entry.isFile())) occupied();
+  const names = entries.map((entry) => entry.name);
   verifyRecord(dir, names, format);
   const actual = realpathSync(out);
   for (const input of inputs) {
