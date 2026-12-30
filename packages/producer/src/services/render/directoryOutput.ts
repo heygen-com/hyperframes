@@ -1,6 +1,6 @@
-import { linkSync, lstatSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { cannotHardLink, toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { cannotHardLink, createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { quotedFilePath } from "@hyperframes/core/terminal-text";
 import {
   HLS_AUDIO_PLAYLIST,
@@ -86,14 +86,13 @@ export function restoreDirectoryFiles(
         rename(from, to);
         continue;
       }
-      // A writer may still have the old folder open. Unlink only a private name.
-      holding ??= mkdtempSync(toWin32LongPath(join(backup, "kept-")));
+      holding ??= createStagingDir(backup, "kept-");
       const saved = join(holding, name);
       rename(from, saved);
       if (!linkKeptFile(saved, to)) rename(saved, to);
     }
-    if (holding) rmdirSync(holding);
-    // Never recursively remove the old folder. A writer may have added a file during the moves.
+    if (holding) rmdirSync(toWin32LongPath(holding));
+    // A writer may still use the old folder. Unlink only private names and previous output files.
     for (const name of previous) unlinkSync(toWin32LongPath(join(backup, name)));
     rmdirSync(toWin32LongPath(backup));
   } catch (cause) {
