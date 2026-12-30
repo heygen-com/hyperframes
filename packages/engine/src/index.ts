@@ -154,6 +154,7 @@ export {
 export { forcePreservedDrawingBuffer } from "./services/drawElementService.js";
 export {
   createCaptureSession,
+  createStaticVerificationPage,
   initializeSession,
   closeCaptureSession,
   captureFrame,

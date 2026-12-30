@@ -136,6 +136,7 @@ export function sseFileChangeChannel(
   // Reopening the stream does not replay changes missed during a disconnect.
   let opened = false;
   eventSource.addEventListener("open", () => {
+    if (opened) announceExternalFileChange({ path: "." });
     if (opened) onReconnect();
     opened = true;
   });

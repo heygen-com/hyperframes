@@ -84,6 +84,7 @@ export interface InlineTextEditSession {
    * restore the colours it replaced, not just the letters.
    */
   original: string;
+  before?: Element;
   /** The element's own outline, to put back when the session ends. */
   outline: string;
   /** The element's own outline offset, restored with the outline. */
@@ -374,6 +375,7 @@ export function useInlineTextEdit({
       const open = {
         element,
         original: element.innerHTML,
+        before: element.cloneNode(true) as Element,
         outline: element.style.outline,
         outlineOffset: element.style.outlineOffset,
         gesture: beginStudioManualEditGesture(element, "edit"),
@@ -390,6 +392,7 @@ export function useInlineTextEdit({
         if (openRef.current !== open) return;
         notYetEditable.delete(open);
         open.original = element.innerHTML;
+        open.before = element.cloneNode(true) as Element;
         element.setAttribute("contenteditable", EDITABLE);
         // Focused and selected on the next frame, not now. The press that opened
         // this is still in flight: the canvas overlay takes focus on its own
@@ -457,7 +460,7 @@ export function useInlineTextEdit({
     if (notYetEditable.has(open)) return void teardown();
     // Sanitised here, in the element, so the preview shows exactly what will be
     // saved rather than something the server will quietly cut down.
-    sanitizeRichTextChildren(open.element);
+    sanitizeRichTextChildren(open.element, open.before);
     const html = takeDraft(open);
     if (html === open.original) return void teardown();
     // Counted and pending before the edit closes, so a reload waits for the save, not the mark.

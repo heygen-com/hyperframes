@@ -4,6 +4,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import {
   STUDIO_KEY_HEADER,
   STUDIO_KEY_PARAM,
+  STUDIO_TICKET_PARAM,
   studioLinkCodeState,
 } from "@hyperframes/core/preview-proof";
 
@@ -26,6 +27,28 @@ export interface StudioKeys {
 }
 
 export const newStudioSessionKey = () => randomBytes(32).toString("hex");
+
+const TICKET_LIFETIME_MS = 60_000;
+
+export function createLaunchTickets() {
+  const expiries = new Map<string, number>();
+  return {
+    issue(): string {
+      const now = Date.now();
+      for (const [ticket, expires] of expiries) if (expires <= now) expiries.delete(ticket);
+      const ticket = randomBytes(32).toString("hex");
+      expiries.set(ticket, now + TICKET_LIFETIME_MS);
+      return ticket;
+    },
+    redeem(ticket: string): boolean {
+      const expires = expiries.get(ticket);
+      expiries.delete(ticket);
+      return expires !== undefined && expires > Date.now();
+    },
+  };
+}
+
+type LaunchTickets = ReturnType<typeof createLaunchTickets>;
 
 const needsNoKey = (path: string) =>
   KEYLESS_PATHS.has(path) ||
@@ -69,10 +92,14 @@ function loadsAPage(c: Context, url: URL): boolean {
   return (c.req.header("accept") ?? "").includes("text/html");
 }
 
-const addressWithoutCode = (url: URL) => {
+const LEADING_SLASHES_A_BROWSER_READS_AS_ANOTHER_HOST = /^[/\\\t\n\r]+/;
+
+export const addressWithoutCode = (url: URL) => {
   const target = new URL(url);
   target.searchParams.delete(STUDIO_KEY_PARAM);
-  return `${target.pathname}${target.search}`;
+  target.searchParams.delete(STUDIO_TICKET_PARAM);
+  const path = target.pathname.replace(LEADING_SLASHES_A_BROWSER_READS_AS_ANOTHER_HOST, "/");
+  return `${path}${target.search}`;
 };
 
 function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKeys): Response {
@@ -119,12 +146,30 @@ function refusalFor(c: Context, url: URL, keys: StudioKeys, now: number): Respon
   return code === "valid" ? null : refuse(c, code === "expired" || headerCode === "expired");
 }
 
-export function requireStudioKey(keys: StudioKeys, now: () => number = Date.now) {
+function onlyPreparesAPage(c: Context): boolean {
+  const purpose = `${c.req.header("sec-purpose") ?? ""} ${c.req.header("purpose") ?? ""}`;
+  return c.req.method === "HEAD" || purpose.includes("prefetch");
+}
+
+function redeemsTicket(c: Context, url: URL, tickets: LaunchTickets): boolean {
+  const ticket = url.searchParams.get(STUDIO_TICKET_PARAM);
+  if (!ticket || !loadsAPage(c, url) || onlyPreparesAPage(c)) return false;
+  return tickets.redeem(ticket);
+}
+
+export function requireStudioKey(
+  keys: StudioKeys,
+  tickets: LaunchTickets,
+  now: () => number = Date.now,
+) {
   return async function refuseCallersWithoutTheStudioKey(c: Context, next: Next) {
     const url = new URL(c.req.url);
-    const pageWithCode = url.searchParams.has(STUDIO_KEY_PARAM) && loadsAPage(c, url);
+    const pageWithCode =
+      (url.searchParams.has(STUDIO_KEY_PARAM) || url.searchParams.has(STUDIO_TICKET_PARAM)) &&
+      loadsAPage(c, url);
     if (needsNoKey(url.pathname)) return pageWithCode ? sendKeylessPageWithoutCode(c, url) : next();
-    const refusal = refusalFor(c, url, keys, now());
+    const ticketUsed = redeemsTicket(c, url, tickets);
+    const refusal = ticketUsed ? null : refusalFor(c, url, keys, now());
     if (refusal) return refusal;
     if (pageWithCode) return keepSessionAndDropCodeFromAddress(c, url, keys);
     // A valid code also serves any other route directly, for its hour.

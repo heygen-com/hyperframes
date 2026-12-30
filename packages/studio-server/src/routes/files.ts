@@ -26,7 +26,7 @@ import { isAudioFile } from "../helpers/mime.js";
 import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { catchHeldRename, isWindowsHold, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { generateWaveformCache } from "../helpers/waveform.js";
 import { validateUploadedMediaBuffer } from "../helpers/mediaValidation.js";
 import {
@@ -789,32 +789,50 @@ function directoryReal(entry: Dirent, full: string): string | null {
  * After a rename, update all references to the old path in project files.
  * Scans HTML, CSS, JS, and JSON files for the old path and replaces it where it names that path.
  */
-function updateReferences(
+async function updateReferences(
   projectDir: string,
   oldPath: string,
   newPath: string,
   isDirectory: boolean,
-): { updated: number; unchanged: string[] } {
+): Promise<{ updated: number; unchanged: string[] }> {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
   const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
-  for (const file of textFiles) {
-    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) continue;
+  const update = (file: string) => {
+    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) return;
     const content = readableText(file);
-    if (content === null) continue;
+    if (content === null) return;
 
     const at = projectRelativePath(projectDir, file);
     const updated = rewrite(content, at);
-    if (updated === content) continue;
+    if (updated === content) return;
     if (!isWritableProjectFile(projectDir, file)) {
       unchanged.push(at);
-      continue;
+      return;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
     updatedCount++;
+  };
+
+  let pending = textFiles;
+  for (const ms of [0, ...HELD_EDIT_WAITS]) {
+    if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+    const held: string[] = [];
+    for (const file of pending) {
+      try {
+        if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
+      } catch (error) {
+        if (!isWindowsHold(error)) throw error;
+        if ((error as NodeJS.ErrnoException).code === "EBUSY") held.push(file);
+        else unchanged.push(projectRelativePath(projectDir, file));
+      }
+    }
+    pending = held;
+    if (held.length === 0) break;
   }
+  unchanged.push(...pending.map((file) => projectRelativePath(projectDir, file)));
   return { updated: updatedCount, unchanged };
 }
 
@@ -2602,7 +2620,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if (refusedWrite) c.res = refusedWrite;
   });
 
-  const heldEdits = new Map<string, Promise<Response | null>>();
+  const heldEdits = new Map<string, Promise<unknown>>();
   api.use("/projects/:id/*", async (c, next) => {
     if (!isEdit(c.req.raw)) return next();
     const project = c.req.param("id") ?? "";
@@ -2615,6 +2633,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       c.res = new Response(null, { status: 423, headers: { [HELD]: "1" } });
       return;
     }
+    while (heldEdits.has(project)) await heldEdits.get(project);
     const waiting = sendAgainOnceFree(api, replay);
     heldEdits.set(project, waiting);
     const again = await waiting.finally(() => {
@@ -3543,6 +3562,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
   // ── Rename / Move ──
 
+  api.patch("/projects/:id/files/*", async (c, next) => {
+    const project = c.req.param("id");
+    while (heldEdits.has(project)) await heldEdits.get(project);
+    const moving = next();
+    const settled = moving.catch(() => {});
+    heldEdits.set(project, settled);
+    await moving.finally(() => heldEdits.delete(project));
+  });
+
   api.patch("/projects/:id/files/*", async (c) => {
     const res = await resolveProjectFile(c, adapter, { mustExist: true, write: "file-or-folder" });
     if ("error" in res) return res.error;
@@ -3577,7 +3605,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     renameSync(res.absPath, newAbs);
 
     // Update references to the old path across all project files
-    const references = updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
+    const references = await updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
 
     return c.json({
       ok: true,

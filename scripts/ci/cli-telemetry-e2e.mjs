@@ -154,6 +154,22 @@ require("node:module").syncBuiltinESMExports();
 `,
 );
 
+// Telemetry is off whenever one of these is set, so a CI runner's own values must not reach the CLI.
+const CI_ENV_VARS = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "BUILDKITE",
+  "TRAVIS",
+  "CODEBUILD_BUILD_ID",
+];
+function withoutCiEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !CI_ENV_VARS.includes(k)));
+}
+
 /** One captured PostHog request per line, each a `{ batch: [...] }` payload. */
 function readBatches(capture) {
   const raw = existsSync(capture) ? readFileSync(capture, "utf-8").trim() : "";
@@ -191,10 +207,11 @@ function runAdd(name, { optOut = "", doNotTrack = "" } = {}) {
       ["--require", hookPath, cliPath, "add", name, "--dir", projectDir, "--no-clipboard"],
       {
         env: {
-          ...process.env,
+          ...withoutCiEnv(process.env),
           HYPERFRAMES_NO_TELEMETRY: optOut,
           DO_NOT_TRACK: doNotTrack,
           TELEMETRY_CAPTURE_FILE: capture,
+          HYPERFRAMES_TELEMETRY_REGION: "other",
         },
         stdio: ["ignore", "ignore", "pipe"],
       },
@@ -268,6 +285,17 @@ for (const [label, env] of [
   // request at all, not a request that happens to omit this one event.
   check(`${label} sends nothing`, optedOut.batches.length === 0, optedOut.batches.length);
 }
+
+console.log("CI");
+const ciStatus = spawnSync(process.execPath, [cliPath, "telemetry", "status", "--json"], {
+  env: { ...withoutCiEnv(process.env), HYPERFRAMES_NO_TELEMETRY: "", DO_NOT_TRACK: "", CI: "true" },
+  encoding: "utf-8",
+});
+check(
+  "telemetry status reports CI as the source",
+  ciStatus.status === 0 && JSON.parse(ciStatus.stdout).source === "ci",
+  ciStatus.stdout,
+);
 
 console.log("unknown item");
 const unknown = await runAdd("e2e-item-that-does-not-exist");
@@ -377,7 +405,11 @@ function runRender(fixtureDir, { extraEnv = {}, skill } = {}) {
   if (skill) args.push("--skill", skill);
   return new Promise((done) => {
     const child = spawn(process.execPath, ["--require", hookPath, cliPath, ...args], {
-      env: { ...withoutHfEnv(process.env), TELEMETRY_CAPTURE_FILE: capture, ...extraEnv },
+      env: {
+        ...withoutHfEnv(withoutCiEnv(process.env)),
+        TELEMETRY_CAPTURE_FILE: capture,
+        ...extraEnv,
+      },
       stdio: "ignore",
     });
     child.on("close", (status) => {

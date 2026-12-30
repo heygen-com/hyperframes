@@ -178,6 +178,13 @@ jobs:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: bun run test:browser-sealed-audio
 
+      - name: Verify returning clips keep a picture through seek and replay
+        if: matrix.shard == 'parity'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-video-return
+
       - name: Run player perf — ${{ matrix.shard }} (measure mode)
         if: matrix.scenarios
         working-directory: packages/player

@@ -1,0 +1,78 @@
+---
+title: "Privacy and telemetry"
+sidebarTitle: "Privacy and telemetry"
+description: "What usage data the HyperFrames CLI, media-use and Studio send, where it goes, when it waits for your yes, and every way to turn it off."
+keywords: ['privacy', 'telemetry', 'usage data', 'opt out', 'GDPR', 'consent', 'DO_NOT_TRACK']
+---
+
+HyperFrames sends usage data so we can see which commands work and which fail.
+This page lists what is sent, where, and how to stop it. The full field list is in
+[the `telemetry` reference](/packages/cli#telemetry).
+
+## What is sent
+
+- **CLI:** command names and outcomes (`cli_command`), render performance and
+  checkpoints, error names, registry items added, skills installed, example choices,
+  and system info: OS, CPU and memory shape, Node and CLI versions, sandbox runtime,
+  and the name of a coding agent driving the CLI.
+- **media-use:** which provider resolved a media request, transcription and
+  audio-duck runs, and misses, as `media_use_*` events with coarse properties.
+- **Studio:** session start, first preview frame, render start, timeline
+  performance, editing actions (`studio_*`, `studio:*`), share actions and the
+  feedback bar.
+
+Never sent: file paths, project names, composition content, prompts, video, or the
+values of your environment variables (apart from the short agent and app names
+the reference lists).
+
+## Where it goes
+
+- Usage events go to PostHog's US cloud. IP addresses are not stored with them.
+- Feedback rides the usage events. Comments and catalog search misses from
+  `hyperframes feedback` also go to HeyGen's feedback endpoints.
+- Update and skills checks read the npm registry and GitHub. They send no usage
+  data.
+
+Data is kept under HeyGen's privacy policy.
+
+## Who it is linked to
+
+Until you sign in, usage is tied to a random install id. Once you sign in to
+HeyGen, it is linked to your account through an id derived from your username,
+the same id the HyperFrames web app and Desktop use. Your email is not sent.
+Feedback carries an email only when the app that launched the CLI sets
+`HYPERFRAMES_FEEDBACK_EMAIL` for a signed-in person
+([About feedback data](/help#about-feedback-data)).
+
+## In the EU, EEA, UK and Switzerland
+
+Where privacy law expects consent, usage data is off until you say yes. The CLI
+tells your region apart offline, from your system time zone, so a computer set to
+a time zone outside these regions is treated as outside them, and one whose time
+zone cannot be read is treated as inside. It prints once that
+usage data is off, and sends nothing until you run:
+
+```bash
+npx hyperframes telemetry enable
+```
+
+`telemetry status` reports the source `consent_required` until then, and
+`hyperframes feedback` sends nothing either. media-use
+follows the same rule, and Studio in one of these time zones sends only when a
+CLI that has your yes launched it. To set the region yourself, use
+`HYPERFRAMES_TELEMETRY_REGION=consent` or `HYPERFRAMES_TELEMETRY_REGION=other`.
+An app that embeds Studio should set `window.__HF_CLI_TELEMETRY_CONSENT = true` only
+once it has the person's own consent.
+Everywhere else usage data is on after the first-run notice.
+
+## Turn it off
+
+- `npx hyperframes telemetry disable`
+- `HYPERFRAMES_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`
+- In Studio: the browser's Do Not Track setting, or
+  `localStorage.setItem('hyperframes-studio:telemetryDisabled', '1')`
+- A Studio build with `VITE_HYPERFRAMES_NO_TELEMETRY=1`
+
+It is always off in CI, in development builds, and in ChatGPT and Codex cloud
+sandboxes. Turning it off also takes the install out of
+[canary rollouts](/contributing/canary-rollouts).

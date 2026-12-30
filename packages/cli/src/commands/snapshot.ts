@@ -78,6 +78,11 @@ import {
   type ZoomTarget,
 } from "../capture/captureCompositionFrame.js";
 import {
+  drawTransitionsAsRender,
+  seekTransitions,
+  onlyPreviewShowsTransitions,
+} from "../capture/renderTransitions.js";
+import {
   firstFrameColourArgs,
   exportClipWindow,
   hdrToSdrToneMapFilter,
@@ -152,6 +157,7 @@ import {
 } from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { pathArg } from "../utils/shellArg.js";
 
 const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
@@ -401,9 +407,11 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     const runtimeWindow = window as Window & {
       __hf_page_composite_prepare?: () => Promise<boolean>;
       __hf_page_composite_resolve?: () => boolean;
+      __hfTransitionDue?: boolean;
     };
     if (typeof runtimeWindow.__hf_page_composite_resolve !== "function") return false;
-    await runtimeWindow.__hf_page_composite_prepare?.();
+    if (runtimeWindow.__hfTransitionDue !== false)
+      await runtimeWindow.__hf_page_composite_prepare?.();
     return true;
   });
   if (hasPageComposite) {
@@ -417,8 +425,10 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     await page.evaluate(() => {
       const runtimeWindow = window as Window & {
         __hf_page_composite_resolve?: () => boolean;
+        __hfStageTransition?: (due: boolean) => void;
       };
       runtimeWindow.__hf_page_composite_resolve?.();
+      runtimeWindow.__hfStageTransition?.(false);
     });
   }
 }
@@ -1416,31 +1426,38 @@ async function captureSnapshotsFrom(
       console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
     }
     server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const pageUrl = server.url;
     const fps = compositionFps(html);
     const heldVideoIds = localVideoRenderIds(html);
     const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
-    const {
-      browser: chromeBrowser,
-      page,
-      renderReadyTimedOut,
-    } = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
-      renderReadyWarningSuffix: "snapshots may be inaccurate",
-      browserGpuMode: opts.browserGpuMode,
-      prelaunched,
-      beforeNavigate: async (target) => {
-        if (heldVideoIds.length > 0)
-          await target.evaluateOnNewDocument(
-            holdRenderFrameVideos,
-            heldVideoIds,
-            MEDIA_RENDER_ID_ATTR,
-          );
-      },
-      onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
-    });
+    const openPage = (transitions: "as-render" | "as-preview") =>
+      openSettledCompositionPage(html, pageUrl, {
+        renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
+        renderReadyWarningSuffix: "snapshots may be inaccurate",
+        browserGpuMode: opts.browserGpuMode,
+        prelaunched,
+        beforeNavigate: async (target) => {
+          if (transitions === "as-render") await drawTransitionsAsRender(target);
+          if (heldVideoIds.length > 0)
+            await target.evaluateOnNewDocument(
+              holdRenderFrameVideos,
+              heldVideoIds,
+              MEDIA_RENDER_ID_ATTR,
+            );
+        },
+        onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
+      });
+    const stageIsTilted = opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0);
+    let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
+    const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
+    if (needsPreview && !opened.renderReadyTimedOut) {
+      await opened.browser.close().catch(() => {});
+      opened = await openPage("as-preview");
+    }
+    const { browser: chromeBrowser, page, renderReadyTimedOut } = opened;
 
     try {
       if (renderReadyTimedOut)
@@ -1563,10 +1580,9 @@ async function captureSnapshotsFrom(
 
       // Orthogonal camera (FINDING [10]) — re-applied after each seek inside the
       // loop, since renderSeek may touch the stage's inline transform.
-      const cameraExpr =
-        opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0)
-          ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
-          : null;
+      const cameraExpr = stageIsTilted
+        ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
+        : null;
 
       const snapshotDir = opts.outputDir ?? artifactDirectory(projectDir, "snapshots");
       if (!projectFolder(projectDir, snapshotDir))
@@ -1610,6 +1626,7 @@ async function captureSnapshotsFrom(
         await atStep(`seeking to ${time}s, frame ${i + 1} of ${positions.length}`, () =>
           seekCompositionTimelineOnly(page, time, seekOptions),
         );
+        await seekTransitions(page, time);
         seekMs += performance.now() - seekStartedAt;
 
         if (cameraExpr) await page.evaluate(cameraExpr);
@@ -2169,15 +2186,19 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = terminalText(`<project>/${candidateDir}`);
+        const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
         log(
           c.dim(
-            `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+            `  Move or mount the authored file, or snapshot its directory directly, from the project folder: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
           ),
         );
       } else if (candidate) {
-        const target = terminalText(`<project>/${candidate}`);
-        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
+        const target = pathArg(`./${candidate}`) ?? "<the file>";
+        log(
+          c.dim(
+            `  Snapshot the authored file directly, from the project folder: hyperframes snapshot ${target}`,
+          ),
+        );
       }
       log("");
       if (asJson) {

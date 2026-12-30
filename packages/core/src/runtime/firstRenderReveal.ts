@@ -32,10 +32,12 @@ export function clipsFirstRenderedIn(
   timeline: RuntimeTimelineChildLike,
   from: number,
   to: number,
+  hasOwnClock: (nested: object) => boolean = () => false,
 ): Set<Element> | null {
   const clips = new Set<Element>();
   const overlaps = (start: number, end: number) => end > from && start <= to;
-  const timelinesIn = (parent: Child) => parent.getChildren?.(false, false, true) ?? [];
+  const timelinesIn = (parent: Child) =>
+    (parent.getChildren?.(false, false, true) ?? []).filter((nested) => !hasOwnClock(nested));
   // ignoreBeforeTime leaves out tweens that started before the span, which were drawn already.
   const tweensIn = (parent: Child, offset: number) =>
     parent.getChildren?.(false, true, false, from - offset) ?? [];

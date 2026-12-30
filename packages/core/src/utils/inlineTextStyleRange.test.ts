@@ -551,7 +551,7 @@ describe("applyInlineStyle keeps what the design panel tracks", () => {
   });
 
   it("does not carry style properties that the persistence sanitizer will remove", () => {
-    const host = mount('<span style="color: red; text-transform: uppercase">abc</span>');
+    const host = mount('<span style="color: red; position: relative">abc</span>');
 
     applyInlineStyle(rangeOver(host, 0, 3), { "font-weight": "700" });
 
@@ -687,5 +687,20 @@ describe("readFirstPaintedElement", () => {
 
     expect(readInlineStyleSpread(range, "color")).toEqual(["lime"]);
     expect(readFirstPaintedElement(range, "color")).toBe(host.querySelectorAll("span")[1]);
+  });
+});
+
+describe("colouring part of a word that has a class", () => {
+  it("keeps the class on every piece and the id on one", () => {
+    const host = mount('a <span class="hl" id="w">blue</span>');
+    applyInlineStyle(rangeOver(host, 2, 4), { color: "red" });
+    expect(Array.from(host.querySelectorAll(".hl"), (el) => el.textContent)).toEqual(["bl", "ue"]);
+    expect(host.querySelectorAll("#w")).toHaveLength(1);
+  });
+
+  it("does not merge two neighbouring words", () => {
+    const host = mount('<span class="w">one</span><span class="w">two</span>');
+    applyInlineStyle(rangeOver(host, 0, 6), { color: "red" });
+    expect(Array.from(host.querySelectorAll(".w"), (el) => el.textContent)).toEqual(["one", "two"]);
   });
 });

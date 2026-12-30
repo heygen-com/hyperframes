@@ -66,6 +66,27 @@ it("reports restored timing before an off-screen copy loads while capture still 
   expect(capture).toHaveBeenCalledOnce();
 });
 
+it("a refreshed preview does not wait for the copy of a clip off screen", async () => {
+  const { video } = await preview();
+  const offScreen = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: false }).then(offScreen);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(video.preload).toBe("none");
+  expect(offScreen).toHaveBeenCalledOnce();
+});
+
+it("a refreshed preview waits until the copy of a clip off screen is served", async () => {
+  const { video } = await preview(false);
+  const refreshed = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: false }).then(refreshed);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(refreshed).not.toHaveBeenCalled();
+  vi.stubGlobal("fetch", async () => new Response("copy", { status: 206 }));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(video.src).toContain("hf-proxy");
+  expect(refreshed).toHaveBeenCalledOnce();
+});
+
 it("releases the timeline when a later seek leaves the waiting clip", async () => {
   const { timeline } = await preview(false);
   window.__player!.seek(4);

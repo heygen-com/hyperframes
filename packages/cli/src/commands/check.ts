@@ -268,6 +268,12 @@ const CHECK_COMMAND_ARGS = {
     description: "Run the WCAG AA contrast pass (enabled by default)",
     default: true,
   },
+  faces: {
+    type: "boolean",
+    description:
+      "Look for text and graphics over a face in a video (enabled by default). --no-faces skips it",
+    default: true,
+  },
   craft: {
     type: "boolean",
     description:
@@ -520,6 +526,7 @@ function parseCheckOptions(args: Record<string, unknown>): CheckOptions {
     cache: args.cache !== false,
     contrast: args.contrast !== false,
     craft: args.craft !== false,
+    faces: args.faces !== false,
     ...(checkReview()?.skipContrastInMotion ? { skipContrastInMotion: true } : {}),
     strict: args.strict === true,
     snapshots: args.snapshots === true,

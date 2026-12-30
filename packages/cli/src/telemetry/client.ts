@@ -13,7 +13,7 @@ import { canaryEventProperties } from "./canary.js";
 import { signedInHeygenUsername } from "./signedInUser.js";
 import { heygenUserId } from "../auth/telemetryIdentity.js";
 import { enqueue, type EventProperties } from "./transport.js";
-import { telemetryRuntimeOverride } from "./policy.js";
+import { configuredTelemetryStatus, telemetryRuntimeOverride } from "./policy.js";
 
 // ---------------------------------------------------------------------------
 // CLI-facing telemetry policy: opt-out checks, system-metadata enrichment, and
@@ -31,19 +31,14 @@ let telemetryEnabled: boolean | null = null;
 /**
  * Check if telemetry should be active.
  * Disabled when: a privacy env var is set, this is a development or
- * telemetry-disabled build, the persisted preference is off, or this is the
- * run that printed the first-run notice.
+ * telemetry-disabled build, the persisted preference is off, consent is required
+ * and not given, or this is the run that printed the first-run notice.
  */
 export function shouldTrack(): boolean {
   if (telemetryEnabled !== null) return telemetryEnabled;
 
-  if (telemetryRuntimeOverride() !== null) {
-    telemetryEnabled = false;
-    return false;
-  }
-
-  const config = readConfig();
-  telemetryEnabled = config.telemetryEnabled;
+  telemetryEnabled =
+    telemetryRuntimeOverride() === null && configuredTelemetryStatus(readConfig()).enabled;
   return telemetryEnabled;
 }
 
@@ -144,12 +139,48 @@ export function hasShownTelemetryNotice(): boolean {
   return shouldTrack() && readConfig().telemetryNoticeShown;
 }
 
+const PRIVACY_PAGE = "https://hyperframes.heygen.com/privacy";
+
+function printCollectedLines(): void {
+  diag.notice(
+    `  ${c.dim("Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.")}`,
+  );
+  diag.notice(`  ${c.dim("File paths and composition content are never collected.")}`);
+  diag.notice(
+    `  ${c.dim("If you sign in to HeyGen, your usage is linked to your account through an id derived from your")}`,
+  );
+  diag.notice(
+    `  ${c.dim("username, so HeyGen can see CLI, web and Desktop use together. Your email is not sent.")}`,
+  );
+}
+
+/** Where usage data waits for a yes: say once that it is off and how to turn it on. Sends nothing. */
+function showConsentNotice(): boolean {
+  if (telemetryRuntimeOverride() !== null) return false;
+  const config = readConfig();
+  if (config.telemetryConsentNoticeShown) return false;
+  if (configuredTelemetryStatus(config).source !== "consent_required") return false;
+
+  config.telemetryConsentNoticeShown = true;
+  writeConfig(config);
+
+  diag.notice();
+  diag.notice(`  ${c.dim("Usage data is off in your region until you turn it on.")}`);
+  printCollectedLines();
+  diag.notice();
+  diag.notice(`  ${c.dim("To share usage data:")} ${c.accent("hyperframes telemetry enable")}`);
+  diag.notice(`  ${c.dim(`Details: ${PRIVACY_PAGE}`)}`);
+  diag.notice();
+  return true;
+}
+
 /**
  * Show the first-run telemetry notice if it hasn't been shown yet.
  * The run that prints it sends nothing; events start on the next run unless
  * the person turned telemetry off in between.
  */
 export function showTelemetryNotice(): boolean {
+  if (showConsentNotice()) return true;
   if (!shouldTrack()) return false;
 
   const config = readConfig();
@@ -166,16 +197,12 @@ export function showTelemetryNotice(): boolean {
   // --json (the guard in cli.ts filters by command only), so a stdout banner
   // would corrupt the JSON envelope of the very first `check --json` etc.
   diag.notice();
-  diag.notice(
-    `  ${c.dim("Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.")}`,
-  );
-  diag.notice(`  ${c.dim("File paths and composition content are never collected.")}`);
-  diag.notice(
-    `  ${c.dim("If you sign in to HeyGen, your account (email and username) is linked to your usage.")}`,
-  );
+  printCollectedLines();
   diag.notice();
   diag.notice(`  ${c.dim("Nothing is sent on this first run. To keep it that way:")}`);
   diag.notice(`  ${c.accent("hyperframes telemetry disable")}`);
+  diag.notice(`  ${c.dim("or set HYPERFRAMES_NO_TELEMETRY=1")}`);
+  diag.notice(`  ${c.dim(`Details: ${PRIVACY_PAGE}`)}`);
   diag.notice();
 
   return true;

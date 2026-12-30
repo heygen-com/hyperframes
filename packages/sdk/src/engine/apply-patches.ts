@@ -15,6 +15,7 @@ import {
   findRoot,
   scopedIdForElement,
   declarationElement,
+  isStylePropertyName,
   variableCssValue,
   keepsVariableStyleBoundary,
   setElementStyles,
@@ -173,7 +174,9 @@ function variableMirrorPatch(
 ): JsonPatchOp | null {
   if (!rootId || !key.startsWith("var.") || (value !== null && typeof value === "object"))
     return null;
-  const path = stylePath(rootId, `--${key.slice("var.".length)}`);
+  const id = key.slice("var.".length);
+  if (!isStylePropertyName(id)) return null;
+  const path = stylePath(rootId, `--${id}`);
   const css = variableCssValue(value);
   return css === null ? { op: "remove", path } : { op: "replace", path, value: css };
 }

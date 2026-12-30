@@ -65,7 +65,13 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
-import { freezesIfSoughtBeforeFirstPicture, isIOS, isWebKit, seekMediaElement } from "./mediaClock";
+import {
+  freezesIfSoughtBeforeFirstPicture,
+  isIOS,
+  isMutedForVolume,
+  isWebKit,
+  seekMediaElement,
+} from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -526,6 +532,19 @@ function flattenCachedGsapElements(root: ParentNode): void {
     const cache = (el as Element & { _gsap?: { force3D?: boolean | "auto" } })._gsap;
     if (cache?.force3D === "auto") cache.force3D = false;
     if (el.shadowRoot) flattenCachedGsapElements(el.shadowRoot);
+  }
+}
+
+// A put-off (lazy) write lands over an earlier move at the next seek. Building scripts may still measure before it.
+export function stopPutOffWrites(timeline: RuntimeTimelineLike, seen = new Set<unknown>()): void {
+  if (seen.has(timeline)) return;
+  seen.add(timeline);
+  const tweens: unknown = timeline.getChildren?.(true, true, false);
+  if (!Array.isArray(tweens)) return;
+  for (const tween of tweens) {
+    if (tween?.vars) tween.vars.lazy ??= false;
+    const keyframesOrStagger = tween?.timeline;
+    if (keyframesOrStagger) stopPutOffWrites(keyframesOrStagger, seen);
   }
 }
 
@@ -1767,8 +1786,36 @@ export function initSandboxRuntimeModular(): void {
     }
   };
 
+  type RestingScene = { timeline: RuntimeTimelineLike; at: number };
+  const restingWhereTransportPutIt = (timeline: RuntimeTimelineLike): RestingScene[] => {
+    const at = sceneRestingAt(timeline);
+    try {
+      const rests =
+        at !== undefined &&
+        (timeline.paused as () => unknown)() === true &&
+        Math.abs(Number(timeline.totalTime?.()) - at) < 1e-4;
+      return rests ? [{ timeline, at }] : [];
+    } catch {
+      return [];
+    }
+  };
+  const restAgain = ({ timeline, at }: RestingScene): void => {
+    try {
+      timeline.pause();
+      timeline.totalTime?.(at);
+    } catch (err) {
+      swallow("runtime.init.restAgain", err);
+    }
+  };
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
+    for (const timeline of Object.values(timelines)) {
+      try {
+        if (timeline) stopPutOffWrites(timeline);
+      } catch (err) {
+        swallow("runtime.init.site18", err);
+      }
+    }
     // DX fallback (#6): when the root timeline cannot be resolved by id but
     // EXACTLY ONE usable timeline is registered, bind it rather than silently
     // rendering the frozen t=0 DOM. Safe because with a single registered
@@ -1841,11 +1888,12 @@ export function initSandboxRuntimeModular(): void {
     const followHostStart = (
       root: RuntimeTimelineLike,
       candidate: { compositionId: string; timeline: RuntimeTimelineLike },
-    ): void => {
+    ): boolean => {
       const placed = placedIn(root, candidate);
-      if (!placed || atHostStart(placed, candidate)) return;
+      if (!placed || atHostStart(placed, candidate)) return false;
       // GSAP takes a child out of its parent before adding it; the rebind's unpause aligns it to the root.
       nestAtHostStart(root, candidate);
+      return true;
     };
     const createCompositeTimelineFromCandidates = (
       candidates: Array<{
@@ -1919,19 +1967,20 @@ export function initSandboxRuntimeModular(): void {
         timeline: RuntimeTimelineLike;
         durationSeconds: number;
       }>,
-    ): { addedIds: string[]; nested: typeof candidates } => {
+    ): { addedIds: string[]; nested: typeof candidates; resting: RestingScene[] } => {
       const rootWithChildren = rootTimeline as RuntimeTimelineLike & {
         getChildren?: (...args: unknown[]) => unknown[];
       };
-      const none = { addedIds: [], nested: [] };
+      const none = { addedIds: [], nested: [], resting: [] };
       if (typeof rootWithChildren.getChildren !== "function") return none;
       try {
         const existingChildren = rootWithChildren.getChildren(true, true, true) ?? [];
         if (!Array.isArray(existingChildren)) return none;
         const addedIds: string[] = [];
+        const movedIds: string[] = [];
         for (const candidate of candidates) {
           if (existingChildren.includes(gsapTimelineOf(candidate.timeline))) {
-            followHostStart(rootTimeline, candidate);
+            if (followHostStart(rootTimeline, candidate)) movedIds.push(candidate.compositionId);
             continue;
           }
           try {
@@ -1942,7 +1991,11 @@ export function initSandboxRuntimeModular(): void {
             swallow("runtime.init.site4", err);
           }
         }
-        return { addedIds, nested: nestedCandidates(rootTimeline, candidates) };
+        const nested = nestedCandidates(rootTimeline, candidates);
+        const resting = nested
+          .filter(({ compositionId }) => ![...addedIds, ...movedIds].includes(compositionId))
+          .flatMap(({ timeline }) => restingWhereTransportPutIt(timeline));
+        return { addedIds, nested, resting };
       } catch {
         return none;
       }
@@ -2012,7 +2065,7 @@ export function initSandboxRuntimeModular(): void {
       const nesting =
         rootChildCandidates.length > 0
           ? addMissingChildCandidatesToRootTimeline(rootTimeline, rootChildCandidates)
-          : { addedIds: [], nested: [] };
+          : { addedIds: [], nested: [], resting: [] };
       const autoNestedChildren = nesting.addedIds;
       ensureChildCandidatesActive(nesting.nested);
       // Mark children as bound so the polling loop stops re-resolving
@@ -2036,6 +2089,8 @@ export function initSandboxRuntimeModular(): void {
       }
       dropRuntimeFillers(rootTimeline);
       const rootDurationSeconds = getTimelineDurationSeconds(rootTimeline);
+      // Unpausing moved them to the root's second, without in-point and rate; the length needed them unpaused.
+      nesting.resting.forEach(restAgain);
       if (!isUsableTimelineDuration(rootDurationSeconds) && rootChildCandidates.length > 0) {
         const selectedTimelineIds = rootChildCandidates.map((candidate) => candidate.compositionId);
         const compositeTimeline = createCompositeTimelineFromCandidates(rootChildCandidates);
@@ -5950,7 +6005,7 @@ export function initSandboxRuntimeModular(): void {
   };
   // Engine and CLI capture wait here once the page is final (the engine's injected video frames
   // land after renderSeek), so a blurred engine frame is captured now, not at the seek.
-  const waitForFinalFrame: typeof waitForSeekCompletion = (options) => {
+  const waitForFinalFrame: NonNullable<Window["__hfWaitForSeekCompletion"]> = (options) => {
     colorGrading.flushDeferredVideos();
     if (deferredGpuSeekTime !== null) {
       const t = deferredGpuSeekTime;
@@ -5960,7 +6015,10 @@ export function initSandboxRuntimeModular(): void {
       forceDispatchSeekEvent(t);
     }
     releaseCaptureMotionBlurFrame();
-    return waitForSeekCompletion(options);
+    return waitForSeekCompletion(
+      options,
+      options?.offScreenCopies === false ? needsCopy : undefined,
+    );
   };
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
   runtimeCleanupCallbacks.push(() => {
@@ -6219,30 +6277,48 @@ export function initSandboxRuntimeModular(): void {
         !!entry[1] && typeof entry[1] === "object" && entry[0] !== rootCompositionId,
     );
   };
+  const sceneTimeAt = (scene: SceneClock, timeSeconds: number): number => {
+    const sourceTime =
+      scene.playbackStart +
+      sourceTimeAt(scene.rate, Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start));
+    const { timelineDuration } = scene;
+    const ends = timelineDuration != null && timelineDuration > 0 ? timelineDuration : Infinity;
+    return Math.max(0, Math.min(ends, sourceTime));
+  };
+  const clipsFirstRenderedBy = (root: RuntimeTimelineLike, from: number, to: number) => {
+    const scenes = new Map<object, SceneClock>();
+    for (const [compositionId, timeline] of sceneTimelines()) {
+      const scene = sceneClockOf(compositionId, timeline);
+      if (scene) scenes.set(timeline, scene);
+    }
+    const hasOwnClock = (nested: object) => scenes.has(nested);
+    // GSAP renders at times rounded like this, so a tween due at 0.3 also runs at 0.2999999999999998.
+    const rounded = (time: number) => Math.round(time * 1e7) / 1e7;
+    const clips = clipsFirstRenderedIn(root, from, to, hasOwnClock);
+    for (const [timeline, scene] of scenes) {
+      const sceneFrom = Number.isFinite(from) ? rounded(sceneTimeAt(scene, from)) : from;
+      const sceneTo = rounded(sceneTimeAt(scene, to));
+      if (!clips || sceneFrom === sceneTo) continue;
+      const own = clipsFirstRenderedIn(
+        timeline as RuntimeTimelineLike,
+        sceneFrom,
+        sceneTo,
+        hasOwnClock,
+      );
+      if (!own) return null;
+      for (const clip of own) clips.add(clip);
+    }
+    return clips;
+  };
   const seekStandaloneRegisteredTimelines = (
     timeSeconds: number,
     revision: number,
     options?: RuntimeSeekOptions,
   ) => {
-    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
-      sceneClocks = new WeakMap();
-      sceneClocksRevision = revision;
-    }
     for (const [compositionId, timeline] of sceneTimelines()) {
       const scene = sceneClockOf(compositionId, timeline);
       if (!scene) continue;
-      const sourceTime =
-        scene.playbackStart +
-        sourceTimeAt(
-          scene.rate,
-          Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start),
-        );
-      const localTime = Math.max(
-        0,
-        scene.timelineDuration != null && scene.timelineDuration > 0
-          ? Math.min(scene.timelineDuration, sourceTime)
-          : sourceTime,
-      );
+      const localTime = sceneTimeAt(scene, timeSeconds);
       // A scene before or after its clip rests where the last frame left it: no redraw.
       const redrawDue = takeSceneRedrawDue(timeline);
       if (!redrawDue && !renderCaptureSeekStarted && restsAt(timeline, localTime)) continue;
@@ -6345,10 +6421,14 @@ export function initSandboxRuntimeModular(): void {
     if (revision !== tweensRenderedThrough.revision)
       tweensRenderedThrough = { revision, time: Number.NEGATIVE_INFINITY };
     styleClipsDueVisibleOnce(t, revision);
+    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
+      sceneClocks = new WeakMap();
+      sceneClocksRevision = revision;
+    }
     const firstRenders = t > tweensRenderedThrough.time;
     // Only clips holding a tween that renders for the first time on this seek need their authored style read.
     const firstRendered =
-      firstRenders && tl ? clipsFirstRenderedIn(tl, tweensRenderedThrough.time, t) : null;
+      firstRenders && tl ? clipsFirstRenderedBy(tl, tweensRenderedThrough.time, t) : null;
     // An empty set, or a page with no timeline, means no tween draws for the first time: no page-wide query.
     const hideClipsAgain =
       firstRenders && firstRendered?.size !== 0 && (tl || sceneTimelines().length > 0)
@@ -7322,7 +7402,7 @@ export function initSandboxRuntimeModular(): void {
       const mediaEls = document.querySelectorAll("video, audio");
       for (const el of mediaEls) {
         if (!isMediaElement(el)) continue;
-        el.muted = effective || el.defaultMuted;
+        el.muted = effective || el.defaultMuted || isMutedForVolume(el);
       }
     },
     onSetVolume: (volume) => {
@@ -7352,7 +7432,7 @@ export function initSandboxRuntimeModular(): void {
       const mediaEls = document.querySelectorAll("video, audio");
       for (const el of mediaEls) {
         if (!isMediaElement(el)) continue;
-        el.muted = effective || el.defaultMuted;
+        el.muted = effective || el.defaultMuted || isMutedForVolume(el);
       }
     },
     onSetNativeMediaSyncDisabled: (disabled) => {
@@ -7381,7 +7461,7 @@ export function initSandboxRuntimeModular(): void {
       for (const el of parentMuted) {
         if (claimedByParent(el)) continue;
         parentMuted.delete(el);
-        el.muted = false;
+        el.muted = isMutedForVolume(el);
       }
       if (!state.parentCopiesPosted) {
         state.parentCopiesPosted = true;

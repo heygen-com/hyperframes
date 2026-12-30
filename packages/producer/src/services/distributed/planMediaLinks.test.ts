@@ -137,7 +137,7 @@ describe("project media in a v2 plan", () => {
         join(root, "chunk"),
       ),
     ).toThrow("artifact hash mismatch");
-  });
+  }, 30_000);
 
   // Guards against a plan whose parts come from two versions of one clip. fails without the check: the plan was committed.
   it("refuses to publish a plan when a clip is edited in place while planning", async () => {

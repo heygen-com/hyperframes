@@ -27,7 +27,7 @@ vi.mock("../server/studioServer.js", async () => ({
   loadPreviewServerBuildSignature: async () => "test",
   originForListeningAddress: (await import("@hyperframes/studio-server")).originForListeningAddress,
   createStudioServer: () => ({
-    app: { fetch: () => new Response() },
+    app: { fetch: () => Response.json({ ticket: "a".repeat(64) }) },
     watcher: { close: vi.fn() },
     shutdown: vi.fn(),
   }),

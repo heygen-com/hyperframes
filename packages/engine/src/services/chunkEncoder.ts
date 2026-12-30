@@ -31,6 +31,7 @@ import {
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
+  gpuQualityArgs,
   mapPresetForGpuEncoder,
 } from "../utils/gpuEncoder.js";
 import {
@@ -386,7 +387,7 @@ export function buildEncoderArgs(
         case "nvenc":
           args.push("-preset", mapPresetForGpuEncoder("nvenc", preset, nvencPresets));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-cq", String(quality));
+          else args.push(...gpuQualityArgs("nvenc", quality));
           break;
         case "videotoolbox":
           args.push(
@@ -403,16 +404,16 @@ export function buildEncoderArgs(
           args.unshift("-vaapi_device", "/dev/dri/renderD128");
           args.push("-vf", "format=nv12,hwupload");
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-qp", String(quality));
+          else args.push(...gpuQualityArgs("vaapi", quality));
           break;
         case "qsv":
           args.push("-preset", mapPresetForGpuEncoder("qsv", preset));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-global_quality", String(quality));
+          else args.push(...gpuQualityArgs("qsv", quality));
           break;
         case "amf":
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality));
+          else args.push(...gpuQualityArgs("amf", quality));
           break;
       }
 

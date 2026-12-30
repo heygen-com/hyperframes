@@ -66,6 +66,12 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
   };
 });
 
+vi.mock("../capture/renderTransitions.js", () => ({
+  drawTransitionsAsRender: async () => undefined,
+  onlyPreviewShowsTransitions: async () => false,
+  seekTransitions: async () => undefined,
+}));
+
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
     url: "http://127.0.0.1:1",
@@ -214,14 +220,14 @@ describe("snapshot lint preflight", () => {
   it("suggests snapshotting a standalone file that is not index.html directly", async () => {
     const output = await runEntryMismatch("compositions/card.html");
 
-    expect(output).toContain("hyperframes snapshot <project>/compositions/card.html");
+    expect(output).toContain("hyperframes snapshot ./compositions/card.html");
     expect(output).not.toContain("assets are self-contained under that directory");
   });
 
   it("suggests the reported index.html directory with the re-rooting caveat", async () => {
     const output = await runEntryMismatch("compositions/index.html");
 
-    expect(output).toContain("hyperframes snapshot <project>/compositions");
+    expect(output).toContain("hyperframes snapshot ./compositions");
     expect(output).toContain("assets are self-contained under that directory");
   });
 });

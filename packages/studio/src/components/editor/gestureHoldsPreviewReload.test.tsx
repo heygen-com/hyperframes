@@ -22,7 +22,11 @@ import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
 import { readDragStamp } from "../../hooks/draggedGsapPosition";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { whileScriptWrites } from "../../player/previewReloading";
-import { cancelNewestStudioWaitingPress } from "../../utils/studioPendingEdits";
+import {
+  cancelNewestStudioWaitingPress,
+  flushStudioPendingEdits,
+  studioEditPutBack,
+} from "../../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -289,6 +293,55 @@ describe("a reload during a drag", () => {
     },
   );
 
+  // fails without the fix: the refused edit settled as saved, so an export went on without it.
+  it.each([
+    ["move", false],
+    ["move", true],
+    ["resize", false],
+    ["rotate", false],
+  ] as const)(
+    "a refused %s (group: %s) is a failure to whoever waits for it",
+    async (kind, group) => {
+      const refusal = new Error("disk full");
+      let refuse: () => void = () => {};
+      const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+      const { overlay } = mountEditor(group, { landed });
+      const edit = group
+        ? {
+            ...edits.move(overlay),
+            press: handle(overlay, '[data-dom-edit-group-box="true"]'),
+          }
+        : edits[kind](overlay);
+      drag(edit);
+      pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
+      const drained = flushStudioPendingEdits();
+      await act(async () => refuse());
+      await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
+    },
+  );
+
+  it.each(["move", "resize", "rotate"] as const)(
+    "a refused %s counts as put back, unless a newer gesture holds the element",
+    async (kind) => {
+      for (const newer of [false, true]) {
+        const refusal = new Error("disk full");
+        let refuse: () => void = () => {};
+        const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+        const { live, overlay } = mountEditor(false, { landed });
+        const edit = edits[kind](overlay);
+        drag(edit);
+        pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
+        const drained = flushStudioPendingEdits();
+        const [held] = marked(live.contentDocument!);
+        if (newer) held!.setAttribute(STUDIO_MANUAL_EDIT_GESTURE_ATTR, "newer");
+        await act(async () => refuse());
+        await drained;
+        expect(studioEditPutBack(refusal)).toBe(!newer);
+      }
+    },
+  );
+
   it("requested while the drop is still saving shows the drop from a fresh load", async () => {
     let land: () => void = () => {};
     const { live, overlay } = mountEditor(false, { landed: new Promise((r) => (land = r)) });
@@ -506,6 +559,26 @@ describe("a press while a script write is out", () => {
     // The save rounds to whole px.
     expect(drawn[0]).toBeCloseTo(saved, 0);
     expect(drawn[1]).toBeCloseTo((saved * RECT.height) / RECT.width, 0);
+  });
+
+  // fails without the fix: the outline stood still until the save had landed.
+  it("turns a waiting rotate's outline with the pointer", async () => {
+    const editor = mountEditor(false);
+    let land: () => void = () => {};
+    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const turn = editor.overlay.querySelector('[aria-label="Rotate selection"]')!;
+    // The box's centre is (200, 150): a quarter turn goes from above it to its right.
+    pointer(turn, "pointerdown", 200, 50);
+    pointer(editor.overlay, "pointermove", 300, 150);
+    const turned = editor.box.closest<HTMLElement>('[style*="rotate("]')?.style.transform;
+    pointer(editor.overlay, "pointerup", 300, 150);
+
+    await act(async () => {
+      land();
+      await write;
+    });
+    await settle();
+    expect(turned).toBe("rotate(90deg)");
   });
 
   it("stops waiting on a write that never lands, and runs on the page shown", async () => {

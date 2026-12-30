@@ -359,9 +359,13 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
   return result;
 }
 
+export function isStylePropertyName(name: string): boolean {
+  return /^[\w\u0080-\uFFFF-]+$/.test(name) && name.trim() === name;
+}
+
 // Undo tracks one property per patch. A second declaration would survive it.
 export function isSingleStyleEntry(prop: string, value: string | null): boolean {
-  if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
+  if (!isStylePropertyName(prop)) return false;
   if (value === null) return true;
   if (typeof value !== "string") return false;
   // Escaped function names can turn a normal block into a raw URL.
@@ -396,7 +400,7 @@ export function setElementStyles(el: Element, updates: Record<string, string | n
     const key = toCamel(prop);
     if (value === null) {
       delete current[key];
-    } else {
+    } else if (isStylePropertyName(key)) {
       current[key] = value;
     }
   }

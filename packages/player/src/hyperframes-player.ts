@@ -5,7 +5,7 @@ import { adoptShadowStyles, createCompositionIframe, scaleIframeToFit } from "./
 import { DirectTimelineClock } from "./direct-timeline-clock.js";
 import { ParentMediaManager } from "./parent-media.js";
 import type { ParentAudio } from "./parent-audio.js";
-import { isWebKit } from "@hyperframes/core/runtime/media-clock";
+import { isMutedForVolume, isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
@@ -1131,7 +1131,7 @@ class HyperframesPlayer extends HTMLElement {
     const iframeDoc = this._getSameOriginIframeDocument();
     if (!iframeDoc) return;
     for (const el of iframeDoc.querySelectorAll("video, audio")) {
-      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted;
+      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted || isMutedForVolume(el);
     }
   }
 

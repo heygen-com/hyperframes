@@ -1,4 +1,4 @@
-import { setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
+import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -7,7 +7,9 @@ import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
 import {
   playInPage,
   hasKeptSeek,
+  isMutedForVolume,
   isWebKit,
+  markMutedForVolume,
   mediaElementTime,
   seekMediaElement,
   startsSoundOnlyInsideATap,
@@ -337,6 +339,44 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
+let tapIsActive = false;
+let taps = 0;
+function countTaps(playing: boolean): void {
+  const active = navigator.userActivation?.isActive === true;
+  if (active && !tapIsActive) taps++;
+  // Nothing looks while the film is paused, so the next tap must count without this one seen to end.
+  tapIsActive = active && playing;
+}
+
+/** Clips the browser stopped for sounding without a tap, with the last tap that did not help. */
+const stoppedForSounding = new WeakMap<HTMLMediaElement, number>();
+const unmutedHere = new WeakSet<HTMLMediaElement>();
+
+/** Once for each tap: asking on every tick would stop the clip on every tick. */
+const maySoundAgain = (el: HTMLMediaElement): boolean =>
+  !stoppedForSounding.has(el) || (tapIsActive && stoppedForSounding.get(el) !== taps);
+
+function silenceUntilTap(el: HTMLMediaElement): void {
+  stoppedForSounding.set(el, tapIsActive ? taps : 0);
+  markMutedForVolume(el, true);
+  el.muted = true;
+}
+
+/** An iPhone stops a clip that starts to sound without a tap, at once. Then it plays on without its sound. */
+function soundsAgain(el: HTMLMediaElement): boolean {
+  const played = !el.paused;
+  markMutedForVolume(el, false);
+  el.muted = false;
+  if (played && el.paused) {
+    silenceUntilTap(el);
+    playInPage(el).catch(() => {});
+    return false;
+  }
+  stoppedForSounding.delete(el);
+  unmutedHere.add(el);
+  return true;
+}
+
 const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
 function warnScriptVolume(el: HTMLMediaElement): void {
   if (warnedScriptVolume.has(el)) return;
@@ -624,6 +664,7 @@ export function syncRuntimeMedia(params: {
   getCompositionDuration: () => number;
 }): void {
   const forceMuteAll = !!(params.outputMuted || params.userMuted);
+  countTaps(params.playing);
   lastPlayheadSeconds = params.timeSeconds;
   const startWeight = playheadWasRunning ? 1 : 0.5;
   playheadWasRunning = params.playing && params.clockAdvancing !== false;
@@ -704,6 +745,7 @@ export function syncRuntimeMedia(params: {
       const laneGain = elementVolumeLaneGain(el, params.timeSeconds - origin);
       const routed = params.isWebAudioRouted?.(el) === true;
       const tweened = laneGain === null && (clip.volumeKeyframes?.length ?? 0) > 0;
+      const volumeLocked = !routed && isVolumeLocked(el);
       const preFxGain = routed ? clipGain(fallbackAuthorVolume, tweened) : 1;
       if (laneGain !== null) {
         authorVolume = routed ? 1 : gainTimesLane(fallbackAuthorVolume, laneGain);
@@ -720,6 +762,9 @@ export function syncRuntimeMedia(params: {
       } else if (routed) {
         if (volumeChangedOutsideRuntime(el)) warnScriptVolume(el);
         authorVolume = 1;
+      } else if (volumeLocked) {
+        // The element always reads 1, which says nothing about what the author or a script wants.
+        authorVolume = fallbackAuthorVolume;
       } else if (previousRuntimeVolume === undefined) {
         // First tick this clip is active. The transport has already seeked GSAP
         // to the current time (seekTimelineAndAdapters runs before syncRuntimeMedia),
@@ -761,14 +806,16 @@ export function syncRuntimeMedia(params: {
       // A data-hidden ancestor is silent in the export (audioMixer.ts drops
       // it), so preview matches. Folded into the per-tick volume, not
       // el.muted (RULES trap: el.muted is the transport's ownership flag).
-      const effectiveVolume = isSilencedByHidden(el) ? 0 : clampVolume(authorVolume * userVol);
+      const hidden = isSilencedByHidden(el);
+      const effectiveVolume = hidden ? 0 : clampVolume(authorVolume * userVol);
       const preserveProbeVolume =
         unfadedVolume !== authorVolume &&
         typeof window !== "undefined" &&
         (window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG !=
           null;
       if (!preserveProbeVolume) {
-        if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
+        if (!volumeLocked && Math.abs(el.volume - effectiveVolume) > 1e-6)
+          setRuntimeVolume(el, effectiveVolume);
         lastRuntimeAppliedVolume.set(el, effectiveVolume);
       }
       if (unfadedVolume === authorVolume)
@@ -776,7 +823,17 @@ export function syncRuntimeMedia(params: {
       else params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain, unfadedVolume);
       // Mute only when force-muted or the transport owns this element; an unclaimed
       // track stays audible via the HTMLMedia fallback.
-      if ((forceMuteAll || params.isWebAudioOwned?.(el)) && !el.muted) el.muted = true;
+      const mutedElsewhere = forceMuteAll || params.isWebAudioOwned?.(el) === true;
+      if (mutedElsewhere && !el.muted) el.muted = true;
+      // Only a level that stays 0: without a tap, a fade or an envelope that passes through 0 would stay silent.
+      const staysSilent =
+        volumeLocked && (hidden || userVol === 0 || (fallbackAuthorVolume === 0 && !tweened));
+      if (staysSilent) {
+        if (!el.muted || (forceMuteAll && !el.defaultMuted)) markMutedForVolume(el, true);
+        el.muted = true;
+      } else if (!mutedElsewhere && isMutedForVolume(el) && maySoundAgain(el)) {
+        if (!soundsAgain(el)) params.onAutoplayBlocked?.();
+      }
       // Ensure full preload for every active media element. Streaming
       // formats (MP3) may arrive with preload="metadata", which only
       // buffers the first few seconds and causes seeks to silently fail
@@ -1013,7 +1070,9 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            noteRefusal(el);
+            // The picture can still play on, without the sound given back here.
+            if (unmutedHere.delete(el) && !el.muted) silenceUntilTap(el);
+            else noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

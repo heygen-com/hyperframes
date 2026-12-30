@@ -6,6 +6,7 @@ import {
   adoptingStudioPendingEdit,
   beginStudioPendingEdit,
   beginStudioShownRestore,
+  holdDrainsUntilEditStarts,
   flushStudioPendingEdits,
   afterStudioPendingEdits,
   hasStudioPendingEdits,
@@ -18,6 +19,20 @@ import {
 } from "./studioPendingEdits";
 import { StudioFileConflictError } from "./studioSaveDiagnostics";
 import { revertNewestStudioPendingEdit as hostRevert } from "../index";
+
+// fails when edits are ordered by when they were made: history undoes the one that started last.
+it("paints back the edit that started last, even when its keys were pressed first", () => {
+  const drag = vi.fn(() => () => undefined);
+  const keys = vi.fn(() => () => undefined);
+  const dragged = beginStudioPendingEdit(drag);
+  const nudged = beginStudioPendingEdit(keys);
+  nudged.madeAt(0);
+  paintBackNewestStudioPendingEdit();
+  dragged.settle();
+  nudged.settle();
+  expect(keys).toHaveBeenCalledOnce();
+  expect(drag).not.toHaveBeenCalled();
+});
 
 it("paints back the gesture while its delayed preview write is pending", async () => {
   const revert = vi.fn(() => () => undefined);
@@ -580,4 +595,29 @@ describe("every pending edit settled", () => {
       setStudioPendingEditsSettled(null);
     }
   });
+});
+
+// fails without the fix: the put-back failure answered at once, and the preview reloaded under the edit still starting.
+it("waits for an edit still starting even after a gesture that was put back failed", async () => {
+  const refusal = new Error("disk full");
+  let land!: () => void;
+  let refuse!: () => void;
+  void beginStudioPendingEdit(null).save(
+    () => new Promise<void>((_, reject) => (refuse = () => reject(refusal))),
+    { onRefused: () => true },
+  );
+  let answered = false;
+  const drained = flushStudioPendingEdits().finally(() => (answered = true));
+  const started = holdDrainsUntilEditStarts();
+  refuse();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(answered).toBe(false);
+  void beginStudioPendingEdit(null).save(() => new Promise<void>((resolve) => (land = resolve)), {
+    onRefused: () => true,
+  });
+  started();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(answered).toBe(false);
+  land();
+  await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
 });

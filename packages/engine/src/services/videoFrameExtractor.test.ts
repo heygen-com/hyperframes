@@ -1,5 +1,13 @@
 import { vi, afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -1161,6 +1169,41 @@ describe("FrameLookupTable", () => {
       framePaths,
     };
   }
+
+  // A read-only folder refuses the removal of its files; root and Windows ignore the mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "cleanup removes the other videos' frames when one folder can't be removed",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-lookup-cleanup-"));
+      const videos = ["held", "free"].map((id) => {
+        const outputDir = join(root, id);
+        mkdirSync(outputDir);
+        writeFileSync(join(outputDir, "frame-0.jpg"), "frame");
+        return { ...fakeExtracted(1, 30), videoId: id, outputDir };
+      });
+      const table = createFrameLookupTable(
+        videos.map(({ videoId }) => ({
+          id: videoId,
+          src: "clip.webm",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          loop: false,
+          hasAudio: false,
+        })),
+        videos,
+      );
+      chmodSync(join(root, "held"), 0o555);
+      try {
+        expect(() => table.cleanup()).not.toThrow();
+        expect(existsSync(join(root, "held"))).toBe(true);
+        expect(existsSync(join(root, "free"))).toBe(false);
+      } finally {
+        chmodSync(join(root, "held"), 0o755);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("wraps active frame payloads for looped clips whose display window exceeds source frames", () => {
     const table = createFrameLookupTable(

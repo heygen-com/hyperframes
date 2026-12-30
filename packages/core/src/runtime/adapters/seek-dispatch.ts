@@ -30,7 +30,7 @@ export type SeekHold =
   | "motion-blur"
   | "vfx"
   | "image-decode";
-type PendingHold = { hold: SeekHold; copy?: HTMLVideoElement };
+type PendingHold = { hold: SeekHold; copy?: HTMLVideoElement; untilServed: boolean };
 let _pendingCompletions = new Map<Promise<SeekCompletionResult>, PendingHold>();
 let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
@@ -95,11 +95,12 @@ export function registerSeekCompletion(
   promise: Promise<unknown>,
   hold: SeekHold,
   copy?: HTMLVideoElement,
+  untilServed = false,
 ): void {
   const completion = promise
     .then<SeekCompletionResult>(() => ({ status: "fulfilled" }))
     .catch<SeekCompletionResult>((reason: unknown) => ({ status: "rejected", reason }));
-  _pendingCompletions.set(completion, { hold, copy });
+  _pendingCompletions.set(completion, { hold, copy, untilServed });
   void completion.then((result) => {
     if (!_pendingCompletions.delete(completion)) return;
     if (result.status === "rejected" && _pendingFailure === undefined) {
@@ -135,8 +136,10 @@ export function isSeekCompletionBarrierActive(): boolean {
 
 type NeedsCopy = (video: HTMLVideoElement) => boolean;
 
-function pendingForTimeline(needsCopy?: NeedsCopy) {
-  return [..._pendingCompletions].filter(([, { copy }]) => !copy || !needsCopy || needsCopy(copy));
+function pendingForTimeline(needsCopy?: NeedsCopy, offScreenServed = false) {
+  return [..._pendingCompletions].filter(([, { copy, untilServed }]) =>
+    untilServed ? offScreenServed : !copy || !needsCopy || needsCopy(copy),
+  );
 }
 
 export async function seekCompletionsSettled(
@@ -173,12 +176,12 @@ async function settledBy(
 }
 
 /** `videoFrames: false` skips only video-frame holds. Past a caller's `timeoutMs` it throws, naming what is pending. */
-export async function waitForSeekCompletion(options?: {
-  videoFrames?: boolean;
-  timeoutMs?: number;
-}): Promise<void> {
+export async function waitForSeekCompletion(
+  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: boolean },
+  needsCopy?: NeedsCopy,
+): Promise<void> {
   const awaited = () =>
-    [..._pendingCompletions].filter(
+    pendingForTimeline(needsCopy, options?.offScreenCopies === false).filter(
       ([, { hold }]) => options?.videoFrames !== false || hold !== "video-frame",
     );
   const timeoutMs = options?.timeoutMs;

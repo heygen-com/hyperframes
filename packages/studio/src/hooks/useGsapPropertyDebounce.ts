@@ -51,6 +51,7 @@ interface SdkPropertyDeps {
   sdkSession?: Composition | null;
   sdkDeps?: CutoverDeps | null;
   activeCompPath?: string | null;
+  commitMutation?: SafeGsapCommitMutation;
   onFlushError?: (
     error: unknown,
     selection: DomEditSelection,
@@ -96,12 +97,12 @@ export function useGsapPropertyDebounce(
 
   // fallow-ignore-next-line complexity
   const persistPendingPropertyEdit = useCallback(
-    async (pending: PendingPropertyEdit) => {
+    (pending: PendingPropertyEdit) => {
       const { selection, animationId, property, value } = pending;
       const mutation = { type: "update-property", animationId, property, value };
       const label = `Edit GSAP ${property}`;
-      const commit = inCapturedStudioEdit(commitMutationSafely);
-      try {
+      const save = async () => {
+        const commit = inCapturedStudioEdit(sdkRef.current?.commitMutation ?? commitMutationSafely);
         const sdkOptions = { label, coalesceKey: `gsap:${animationId}:${property}` };
         const edited = { [property]: value };
         const sdkWrite = sdkSetTween(
@@ -118,9 +119,13 @@ export function useGsapPropertyDebounce(
           coalesceKey: `gsap:${animationId}:${property}`,
           softReload: true,
         });
-      } catch (error) {
-        sdkRef.current?.onFlushError?.(error, selection, mutation, label);
-      }
+      };
+      return pending.edit.save(save, {
+        onRefused: (error) => {
+          sdkRef.current?.onFlushError?.(error, selection, mutation, label);
+          return false;
+        },
+      });
     },
     [commitMutationSafely],
   );
@@ -131,13 +136,7 @@ export function useGsapPropertyDebounce(
     pendingPropertyEditRef.current = null;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = null;
-    let saved: Promise<unknown> | undefined;
-    try {
-      saved = pending.edit.adopt(() => persistPendingPropertyEdit(pending));
-      return saved;
-    } finally {
-      pending.edit.settle(saved);
-    }
+    return persistPendingPropertyEdit(pending);
   }, [persistPendingPropertyEdit]);
   const flushRef = useRef(flushPendingPropertyEdit);
   flushRef.current = flushPendingPropertyEdit;

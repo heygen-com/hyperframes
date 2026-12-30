@@ -21,6 +21,11 @@ describe("clipsFirstRenderedIn", () => {
     expect(ids(clipsFirstRenderedIn(tl, 0, 10.5))).toEqual([]);
   });
 
+  it("leaves out a nested timeline that runs on a clock of its own", () => {
+    const tl = root as unknown as RuntimeTimelineChildLike;
+    expect(ids(clipsFirstRenderedIn(tl, 5, 11.5, (nested) => nested === scene))).toEqual([]);
+  });
+
   it("cannot tell for a nested timeline that repeats", () => {
     const looped = gsap.timeline({ paused: true });
     looped.add(gsap.timeline({ repeat: 2 }).to("#text", { x: 1, duration: 1 }), 0);

@@ -76,6 +76,8 @@ const beginFrameProbeCalls: Array<{
   frameTimeTicks: number;
   intervalMs: number;
 }> = [];
+type OnWalked = (done: number, total: number) => void;
+let walkVolumes: (onWalked: OnWalked) => void = () => {};
 const createdSessions: MockSession[] = [];
 const closedSessions: MockSession[] = [];
 const durationProbeSessions: MockSession[] = [];
@@ -90,6 +92,7 @@ function resetRetryMocks() {
   closeCaptureSessionCallCount = 0;
   probeBeginFrameAlive = true;
   beginFrameProbeCalls.length = 0;
+  walkVolumes = () => {};
   createdSessions.length = 0;
   closedSessions.length = 0;
   durationProbeSessions.length = 0;
@@ -230,7 +233,16 @@ mock.module("../../htmlCompiler.js", () => ({
     if (browserMediaError) throw browserMediaError;
     return browserMediaResults;
   },
-  discoverAudioVolumeAutomationFromTimeline: async () => [],
+  discoverAudioVolumeAutomationFromTimeline: async (
+    _page: unknown,
+    _ids: unknown,
+    _duration: unknown,
+    _fps: unknown,
+    onWalked: OnWalked,
+  ) => {
+    walkVolumes(onWalked);
+    return [];
+  },
   discoverVideoVisibilityFromTimeline: async () => [],
   recompileWithResolutions: async (c: unknown) => c,
   resolveCompositionDurations: async () => [],
@@ -239,6 +251,7 @@ mock.module("../../htmlCompiler.js", () => ({
 const notedStaticDedupActivity: object[] = [];
 mock.module("../shared.js", () => ({
   noteCaptureActivity: (job: object) => notedStaticDedupActivity.push(job),
+  reportFilmWalkProgress: () => {},
   BROWSER_MEDIA_EPSILON: 0.0001,
   projectBrowserEndToCompositionTimeline: (
     existingStart: number,
@@ -1055,6 +1068,39 @@ describe("runProbeStage — forceScreenshot threading", () => {
       expect(input.composition.audios[0]?.mediaStart).toBe(expected);
     },
   );
+
+  it("closes its browser and file server when cancelled half way through a walk over the film", async () => {
+    resetRetryMocks();
+    let cancelled = false;
+    let walked = 0;
+    walkVolumes = (onWalked) => {
+      for (; walked < 10; walked++) {
+        cancelled = walked === 5;
+        onWalked(walked, 10);
+      }
+    };
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    input.composition.audios.push({
+      id: "music",
+      src: "music.m4a",
+      start: 0,
+      end: 5,
+      mediaStart: 0,
+      layer: 0,
+      type: "audio",
+    });
+    input.assertNotAborted = () => {
+      if (cancelled) throw new Error("render_cancelled");
+    };
+
+    await expect(runProbeStage(input)).rejects.toThrow("render_cancelled");
+
+    expect(walked).toBe(5);
+    expect(createdSessions.length).toBe(1);
+    expect(closedSessions).toEqual(createdSessions);
+    expect(fileServerCloseCallCount).toBe(1);
+  });
 
   it("does not add back clips the collector dropped", async () => {
     resetRetryMocks();
