@@ -523,6 +523,14 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   return target;
 }
 
+/** A playing native loop can wrap a frame before or after the playhead. Use the nearest lap. */
+export function mediaTimeOffset(clip: RuntimeMediaClip, offset: number, playing: boolean): number {
+  const lap = clip.sourceDuration;
+  if (clip.loop && clip.mediaStart === 0 && lap != null && lap > 0 && playing && !clip.el.paused)
+    return offset - Math.round(offset / lap) * lap;
+  return offset;
+}
+
 const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 
 /** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
@@ -941,19 +949,7 @@ export function syncRuntimeMedia(params: {
       const STRICT_REQUIRED_SAMPLES = 2;
 
       const currentElTime = el.currentTime || 0;
-      const nativeLoopLap =
-        clip.loop &&
-        clip.mediaStart === 0 &&
-        clip.sourceDuration != null &&
-        params.playing &&
-        !el.paused
-          ? clip.sourceDuration
-          : 0;
-      const offsetWithLaps = relTime - currentElTime;
-      const offset =
-        nativeLoopLap > 0
-          ? offsetWithLaps - Math.round(offsetWithLaps / nativeLoopLap) * nativeLoopLap
-          : offsetWithLaps;
+      const offset = mediaTimeOffset(clip, relTime - currentElTime, params.playing);
       const drift = Math.abs(offset);
       const prevOffset = lastOffset.get(el);
       lastOffset.set(el, offset);
