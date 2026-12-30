@@ -2,7 +2,7 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { styleRoot } from "../styleRoots";
 import type { LintContext, HyperframeLintFinding } from "../context";
-import { readAttr, readJsonAttr, truncateSnippet } from "../utils";
+import { pixels, readAttr, readJsonAttr, stageOf, truncateSnippet, type Stage } from "../utils";
 
 // A 3D-transformed layer is rasterized close to whole, not clipped to the stage. Measured in a 1920x1080 preview: an
 // 11000x5200 rotateX floor took layer area from 32 to 87 Mpx and the host app's own panels went blank.
@@ -12,12 +12,6 @@ const THREE_D_TRANSFORM =
   /\b(?:rotate[XY]|rotate3d|translateZ|scaleZ|scale3d|matrix3d|perspective)\s*\(/i;
 
 type Box = { width?: number; height?: number; transform?: string };
-type Stage = { width: number; height: number };
-
-function pixels(value: string): number | undefined {
-  const match = /^\s*(\d+(?:\.\d+)?)px\s*$/i.exec(value);
-  return match ? Number(match[1]) : undefined;
-}
 
 function boxOf(container: postcss.Container): Box {
   const box: Box = {};
@@ -53,12 +47,6 @@ function finding(
     fixHint: `Size it to what the camera can see (at most ${MAX_STAGE_MULTIPLE}x the stage), or use a repeating background on a stage-sized element.`,
     ...where,
   };
-}
-
-function stageOf(rootTag: LintContext["rootTag"]): Stage | undefined {
-  const width = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-width") ?? "", 10);
-  const height = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-height") ?? "", 10);
-  return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
 function parsed(read: () => postcss.Root): postcss.Root | undefined {
