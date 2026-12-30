@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 import {
@@ -745,22 +745,74 @@ done
     );
   });
 
-  it("keeps only verified CLI and already licensed archives without repacking them", (t) => {
+  it("packs the CLI under its public name without changing the workspace or the verified tarball", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "public-cli-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const workspace = join(dir, "cli");
+    const to = join(dir, "retained");
+    const filename = join(dir, "hyperframes-cli-1.0.0.tgz");
+    const source = {
+      name: "@hyperframes/cli",
+      version: "1.0.0",
+      files: ["dist"],
+      devDependencies: { example: "workspace:*" },
+    };
+    const checked = { ...source, devDependencies: { example: "1.0.0" } };
+    for (const [name, manifest, mode] of [
+      ["cli", source, 0o755],
+      ["package", checked, 0o644],
+    ]) {
+      mkdirSync(join(dir, name, "dist"), { recursive: true });
+      writeFileSync(join(dir, name, "package.json"), JSON.stringify(manifest));
+      writeFileSync(join(dir, name, "dist/cli.js"), `#!/usr/bin/env node\n// ${name}\n`, { mode });
+    }
+    execFileSync("tar", ["-czf", filename, "package/package.json", "package/dist/cli.js"], {
+      cwd: dir,
+    });
+    const before = readFileSync(filename);
+    const packed = [
+      {
+        workspace: relative(join(import.meta.dirname, ".."), workspace),
+        filename,
+        packedPackage: checked,
+        packedFiles: new Set(["package.json", "dist/cli.js"]),
+      },
+    ];
+    const cwd = process.cwd();
+    try {
+      process.chdir(dir);
+      keepPackedTarballs(packed, "retained");
+    } finally {
+      process.chdir(cwd);
+    }
+    assert.deepEqual(readdirSync(to), ["hyperframes-1.0.0.tgz"]);
+    const archive = join(to, "hyperframes-1.0.0.tgz");
+    const manifest = JSON.parse(execFileSync("tar", ["-xOf", archive, "package/package.json"]));
+    const script = execFileSync("tar", ["-xOf", archive, "package/dist/cli.js"], {
+      encoding: "utf8",
+    });
+    assert.equal(script, "#!/usr/bin/env node\n// package\n");
+    assert.deepEqual(manifest, { ...source, name: "hyperframes" });
+    if (process.platform !== "win32")
+      assert.match(
+        execFileSync("tar", ["-tvf", archive, "package/dist/cli.js"], { encoding: "utf8" }),
+        /^-rwx/,
+      );
+    assert.equal(readFileSync(join(workspace, "package.json"), "utf8"), JSON.stringify(source));
+    assert.deepEqual(readFileSync(filename), before);
+    writeFileSync(join(workspace, "package.json"), JSON.stringify({ ...source, files: ["bin"] }));
+    assert.throws(() => keepPackedTarballs(packed, join(dir, "incomplete")), /different files/);
+  });
+
+  it("keeps already licensed archives without repacking them", (t) => {
     const from = mkdtempSync(join(tmpdir(), "keep-from-"));
     t.after(() => rmSync(from, { recursive: true, force: true }));
     const to = join(from, "out");
-    const cli = join(from, "hyperframes-cli-1.0.0.tgz");
     const share = join(from, "hyperframes-share-1.0.0.tgz");
-    writeFileSync(cli, "cli");
     writeFileSync(share, "share");
     writeFileSync(join(from, "notes.txt"), "x");
     keepPackedTarballs(
       [
-        {
-          filename: cli,
-          packedFiles: new Set(["package.json"]),
-          packedPackage: { name: "@hyperframes/cli" },
-        },
         {
           filename: share,
           packedFiles: new Set(["src/LICENSE-Unicode.txt"]),
@@ -769,11 +821,7 @@ done
       ],
       to,
     );
-    assert.deepEqual(readdirSync(to).sort(), [
-      "hyperframes-cli-1.0.0.tgz",
-      "hyperframes-share-1.0.0.tgz",
-    ]);
-    assert.equal(readFileSync(join(to, "hyperframes-cli-1.0.0.tgz"), "utf8"), "cli");
+    assert.deepEqual(readdirSync(to).sort(), ["hyperframes-share-1.0.0.tgz"]);
     assert.equal(readFileSync(join(to, "hyperframes-share-1.0.0.tgz"), "utf8"), "share");
   });
 });
