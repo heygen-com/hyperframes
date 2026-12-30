@@ -1,3 +1,5 @@
+import { isVideoElement } from "./domRealm";
+import { LONG_SOURCE_BYTES } from "./preloadMedia";
 import { setRuntimeVolume } from "./runtimeVolume.js";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
@@ -216,7 +218,12 @@ function isBufferSource(
   return source.sourceKind === "buffer";
 }
 
-const decodeKey = (el: HTMLMediaElement): string | null => {
+function fitsVideoDecode(response: Response) {
+  const bytes = Number(response.headers.get("content-length"));
+  return bytes > 0 && bytes < LONG_SOURCE_BYTES && !response.headers.has("content-encoding");
+}
+
+export const decodeKey = (el: HTMLMediaElement): string | null => {
   const src = el.currentSrc || el.getAttribute("src");
   if (!src) return null;
   try {
@@ -457,6 +464,10 @@ export class WebAudioTransport {
       if (!response.ok) {
         swallow("webAudioTransport.fetch", new Error(`${response.status} ${src}`));
         reportMediaLoadFailure(el, "fetch", response.status);
+        return null;
+      }
+      if (isVideoElement(el) && !fitsVideoDecode(response)) {
+        await response.body?.cancel();
         return null;
       }
       return await response.arrayBuffer();

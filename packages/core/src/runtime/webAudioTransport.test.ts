@@ -1968,6 +1968,26 @@ describe("WebAudioTransport", () => {
       return t;
     };
 
+    it.each([null, "33554432"])(
+      "leaves a split with content length %s on its element",
+      async (bytes) => {
+        const video = document.createElement("video");
+        video.src = "/assets/split.mp4";
+        Object.defineProperty(video, "duration", { value: 12 });
+        const response = new Response("video", {
+          headers: bytes ? { "content-length": bytes } : {},
+        });
+        const read = vi.spyOn(response, "arrayBuffer");
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+        try {
+          await expect(transport().decodeAudioElement(video)).resolves.toBeNull();
+          expect(read).not.toHaveBeenCalled();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+
     it("takes a ten minute source and refuses a one hour one", () => {
       const t = transport();
       expect(t.fitsDecodeBudget(audio("a.mp4", 600))).toBe(true);
