@@ -36,6 +36,7 @@ export interface DownloadOptions {
   partBytes?: number;
   /** Replace a link at `destPath` with the download instead of writing to the file it points at. */
   replaceLink?: boolean;
+  beforeRename?: (destination: string) => undefined;
 }
 
 export interface DownloadResult {
@@ -156,6 +157,7 @@ export async function downloadToFile(
     if (firstError !== undefined) throw firstError;
     options.signal?.throwIfAborted();
     if (previous?.isFile()) chmodSync(stagedFile, previous.mode & 0o777);
+    options.beforeRename?.(destination);
     renameSync(stagedFile, destination);
   } catch (error) {
     const reason = options.signal?.reason;

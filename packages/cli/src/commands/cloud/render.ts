@@ -60,8 +60,10 @@ import { c } from "../../ui/colors.js";
 import { errorBox, formatBytes, formatDuration, formatGigabytes } from "../../ui/format.js";
 import { describeUnresolvedFontUse } from "../../cloud/fontFailure.js";
 import { resolveDefaultFpsArg } from "../../utils/renderArgs.js";
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
 import { resolveProject, type ProjectDir } from "../../utils/project.js";
-import { readProjectConfig } from "../../utils/projectConfig.js";
+import { projectConfigPath, readProjectConfig } from "../../utils/projectConfig.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import {
   archiveKey,
@@ -124,6 +126,7 @@ import { statSync } from "node:fs";
 import {
   compositionEntryErrorMessage,
   parseCompositionEntryArg,
+  resolveCompositionEntryArg,
 } from "../../utils/compositionEntry.js";
 import { wordArg } from "../../utils/shellArg.js";
 
@@ -325,6 +328,15 @@ export default defineCommand({
       return;
     }
 
+    const checkOutput = args.wait
+      ? downloadOutputCheck(
+          project,
+          args.composition,
+          variables,
+          args.variables ?? args["variables-file"],
+          args.output,
+        )
+      : undefined;
     const client = await createCloudClient();
     let uploadedOffloadBytes = 0;
     const preparedArchive =
@@ -426,7 +438,8 @@ export default defineCommand({
     }
 
     const outputPath = resolveOutputPath(args.output, renderId, detail.format);
-    const downloadResult = await streamVideo(detail.video_url, outputPath, asJson);
+    checkOutput?.(outputPath);
+    const downloadResult = await streamVideo(detail.video_url, outputPath, asJson, checkOutput);
 
     if (asJson) {
       console.log(
@@ -1408,6 +1421,37 @@ function handleFailedRender(
   failCommand();
 }
 
+function downloadOutputCheck(
+  source: ProjectInputSource,
+  composition: string | undefined,
+  variables: Record<string, unknown> | undefined,
+  jsonArg: string | undefined,
+  output: string | undefined,
+) {
+  const dir = source.kind === "dir" ? resolvePath(source.dir ?? ".") : undefined;
+  const entry = dir ? resolveCompositionEntryArg(composition, dir, statSync) : undefined;
+  const file = jsonArg && jsonFlagFile(jsonArg);
+  function inputs(current?: Record<string, unknown>) {
+    if (!dir) return [];
+    const rows = current ? [{}, current] : [{}];
+    return [
+      projectConfigPath(dir),
+      resolvePath(dir, ".hyperframesignore"),
+      ...projectInputs(dir, entry, rows),
+    ];
+  }
+  const refreshFile = file && dir && statSync(file).isFile();
+  const original = inputs(variables);
+  if (file) original.push(resolvePath(file));
+  if (output) checkRenderOutput(resolvePath(output), "file", original);
+  return (destination: string): undefined => {
+    if (refreshFile && !statSync(file).isFile())
+      throw new Error("The variables file changed during the render.");
+    const current = refreshFile ? resolveVariablesArg(undefined, file) : variables;
+    checkRenderOutput(destination, "file", [...original, ...inputs(current)]);
+  };
+}
+
 function resolveOutputPath(output: string | undefined, renderId: string, format: string): string {
   if (output) {
     return isAbsolute(output) ? output : resolvePath(process.cwd(), output);
@@ -1421,6 +1465,7 @@ async function streamVideo(
   url: string,
   destPath: string,
   asJson: boolean,
+  beforeRename?: (destination: string) => undefined,
 ): Promise<{ bytes: number }> {
   // `downloadToFile` creates the parent directory and preserves existing output on failure.
   if (!asJson) {
@@ -1428,7 +1473,7 @@ async function streamVideo(
     console.log(`${c.accent("◆")}  Downloading to ${c.accent(terminalText(destPath))}`);
   }
   try {
-    const result = await downloadToFile(url, destPath, { replaceLink: true });
+    const result = await downloadToFile(url, destPath, { replaceLink: true, beforeRename });
     if (!asJson) {
       console.log(c.dim(`   ${formatBytes(result.bytes)} written`));
     }
