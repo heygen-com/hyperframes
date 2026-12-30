@@ -23,13 +23,22 @@ it.each([
   const frames: number[] = [];
   const tl = gsap.timeline({ paused: true }).to({}, { duration: 12 });
   const renderAt = (time: number) => frames.push(time);
-  const host = { dataset: { start: "0" } };
+  const host: { dataset: { start?: string } } = { dataset: {} };
   const root = { closest: () => host };
   const renderGlass = () => renderAt(tl.time());
   tl.eventCallback("onUpdate", renderGlass);
+  const references = new Map<string | undefined, number>([
+    ["intro", 7],
+    ["intro + 0.5", 7.5],
+    ["intro - 0.5", 6.5],
+    // An inner root inherits its host's start. A nested clip adds its own offset.
+    [undefined, 7],
+    ["0.5", 7.5],
+  ]);
   const window = Object.assign(new EventTarget(), {
     __timelines: { [block]: tl },
     __gstRender: renderGlass,
+    __hfResolveMediaStartSeconds: (element: typeof host) => references.get(element.dataset.start),
   });
   try {
     runInNewContext(source, {
@@ -43,8 +52,8 @@ it.each([
       DUR: 12,
       clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
     });
-    for (const offset of [0, 7]) {
-      host.dataset.start = String(offset);
+    for (const [start, offset] of [["0", 0], ["7", 7], ...references] as const) {
+      host.dataset.start = start;
       for (const time of [0, 1, 4, 1, 31 / 30, 62 / 30, 77 / 30]) {
         tl.totalTime(time, true);
         window.dispatchEvent(new CustomEvent("hf-seek", { detail: { time: offset + time } }));

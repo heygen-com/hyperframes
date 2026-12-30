@@ -507,7 +507,9 @@
           if (!timeline) return;
           const local = timeline.time();
           const host = root.closest("[data-composition-id]");
-          const precise = event.detail?.time - Number(host?.dataset.start ?? 0);
+          const start = host && window.__hfResolveMediaStartSeconds?.(host);
+          const offset = start ?? Number(host?.dataset.start ?? 0);
+          const precise = event.detail?.time - offset;
           renderAt(Math.round(precise * 1e7) / 1e7 === local ? precise : local);
         }
         window.addEventListener("hf-seek", seek);
