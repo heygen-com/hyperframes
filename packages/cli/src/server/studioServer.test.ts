@@ -270,6 +270,8 @@ describe("createStudioServer project history (D-491)", () => {
       server = createStudioServer({ projectDir, historyRoot: tmpProject() });
       const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
       expect((await server.app.request(historyUrl)).status).toBe(404);
+      writeFileSync(join(projectDir, "index.html"), "changed");
+      await new Promise((settle) => setTimeout(settle, 500));
       expect(opens).toEqual([]);
       await server.shutdown();
     } finally {

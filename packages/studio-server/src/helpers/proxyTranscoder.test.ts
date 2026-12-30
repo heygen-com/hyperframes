@@ -4310,9 +4310,12 @@ describe("resolveProxy", () => {
 
     const result = resolveProxy(projectDir, sourcePath);
     await flush();
-    calls[0]!.proc.emit("error", new Error("EACCES"));
+    const refused = Object.assign(new Error(`spawn ${FFMPEG_PATH} EACCES`), { code: "EACCES" });
+    calls[0]!.proc.emit("error", refused);
 
     await expect(result).rejects.toBeInstanceOf(FfmpegUnavailableError);
+    // fails without the fix: the reason carried ffmpeg's full path to the page.
+    await expect(result).rejects.toThrow(/^failed to spawn ffmpeg: EACCES$/);
   });
 });
 

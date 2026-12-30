@@ -3369,6 +3369,39 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(isProxied(el)).toBe(true);
     });
 
+    // fails without the fix: the report said "failed" whatever the server answered, a full disk included.
+    it.each([
+      ["disk_full", "disk_full"],
+      ["<b>/Users/me</b>", "failed"],
+    ])("reports why a copy could not be made: the server's %s reads %s", async (word, error) => {
+      vi.useFakeTimers();
+      const failing = async () =>
+        new Response("no", { status: 502, headers: { "X-HF-Copy-Error": word } });
+      vi.stubGlobal("fetch", vi.fn(failing));
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      video();
+
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 1, error } });
+    });
+
+    it("a copy that fails again without a word is not blamed on the disk", async () => {
+      vi.useFakeTimers();
+      const full = new Response("no", {
+        status: 502,
+        headers: { "X-HF-Copy-Error": "disk_full" },
+      });
+      const later = async () => new Response("no", { status: 502 });
+      vi.stubGlobal("fetch", vi.fn(later).mockResolvedValueOnce(full));
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      video();
+
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { failed: 1, error: "failed" } });
+    });
+
     // fails without the fix: stepping down queued every video in the film at once and blocked copiesReady()
     // until all off-screen clips finished transcoding.
     it("steps down on-screen clips first and drains off-screen clips one at a time without blocking copiesReady", async () => {

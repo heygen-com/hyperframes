@@ -43,6 +43,7 @@ import {
   createFrameComparer,
   cropFrame,
   framePixels,
+  hasEdges,
   isOneColor,
   type FramePixels,
 } from "./framePixels.js";
@@ -1066,7 +1067,7 @@ const IMAGE_DECODE_CAP_MS = 5000;
 const NETWORK_RECHECK_TIMEOUT_MS = 5000;
 const MAX_NETWORK_RECHECK_REDIRECTS = 5;
 const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-export const MAX_NETWORK_RECHECKS = 100;
+const MAX_NETWORK_RECHECKS = 100;
 
 function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
   if (!raw) return undefined;
@@ -1408,13 +1409,16 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageIsEmpty: async (capture) => {
+    stageLook: async (capture, onlyStage) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
-      return color !== null && isOneColor(framePixels(await capture()), color);
+      if (color === null && onlyStage) return "content";
+      const pixels = framePixels(await capture());
+      if (color !== null && isOneColor(pixels, color)) return "stage";
+      return hasEdges(pixels) ? "content" : "plain";
     },
   });
 }

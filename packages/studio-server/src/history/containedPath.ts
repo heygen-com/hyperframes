@@ -1,8 +1,10 @@
 import { lstatSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { lstat, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
-import { inTheWay } from "./historyRefused.js";
+import { missingAsUndefined } from "../helpers/safePath.js";
+import { ChangedMeanwhileError, inTheWay, stoppedWriting } from "./historyRefused.js";
 
 const DRIVE = /^[a-z]:/i;
 
@@ -23,8 +25,7 @@ export function isRelativeProjectPath(path: string): boolean {
   return !path.includes("\\") && path.split("/").every(isPlainName);
 }
 
-const changedWhileWriting = (folder: string) =>
-  new Error(`${folder} changed while history was writing to it, so it stopped.`);
+const changedWhileWriting = (folder: string) => new Error(stoppedWriting(folder));
 
 /** The real folder for `path` under `root`, walked folder by folder with no link; null when missing and not `make`. */
 export function folderWithin(root: string, path: string, make: boolean): string | null {
@@ -76,30 +77,31 @@ export function assertLandedIn(folder: string, path: string): void {
     throw changedWhileWriting(folder);
 }
 
-/** Renames the file aside in its own folder, checks it stayed in `folder`, then lets `keep` take it and removes it. */
+/** Renames the file aside in its own folder and removes it, unless `check` throws: then it goes back. */
 export async function removeWithin(
   folder: string,
   path: string,
-  keep?: (aside: string) => Promise<void>,
+  check: (aside: string) => Promise<void>,
 ): Promise<void> {
   const at = join(folder, basename(path));
   const standing = lstatSync(at, { throwIfNoEntry: false });
-  if (!standing) return;
+  if (!standing) throw new ChangedMeanwhileError(path);
   if (standing.isDirectory()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder);
   try {
     renameSync(at, aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ChangedMeanwhileError(path);
     throw error;
   }
   try {
     assertLandedIn(folder, aside);
-    await keep?.(aside);
+    await check(aside);
   } catch (error) {
     try {
-      renameSync(aside, at);
+      if (await lstat(at).catch(missingAsUndefined)) await rm(aside, { force: true });
+      else renameSync(aside, at);
     } catch {
       // The error that brought it here says why.
     }

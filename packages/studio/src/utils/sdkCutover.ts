@@ -195,6 +195,7 @@ export async function sdkTimingBatchPersist(
       "timing",
       isResolverDisagreement(sdkSession, unresolved.hfId),
     );
+  const edited = { hfId: changes[0]?.hfId ?? null, opCount: changes.length };
   try {
     const serializedBefore = sdkSession.serialize();
     const result = await persistSdkCandidateMutation(
@@ -203,28 +204,20 @@ export async function sdkTimingBatchPersist(
       serializedBefore,
       deps,
       (session) => {
+        const untimedFrames = changes.filter((c) => session.getElement(c.hfId)?.start == null);
+        for (const { hfId } of untimedFrames) session.setTiming(hfId, { start: 0 });
         for (const change of changes) session.setTiming(change.hfId, change.timingUpdate);
       },
       options,
       serializedBefore,
     );
     if (result.status === "failed") {
-      return failedCutover(result.error, "timing", {
-        hfId: changes[0]?.hfId ?? null,
-        opCount: changes.length,
-      });
+      return failedCutover(result.error, "timing", edited);
     }
-    trackStudioEvent("sdk_cutover_success", {
-      hfId: changes[0]?.hfId ?? null,
-      opCount: changes.length,
-      family: "timing",
-    });
+    trackStudioEvent("sdk_cutover_success", { ...edited, family: "timing" });
     return result;
   } catch (error) {
-    return failedCutover(error, "timing", {
-      hfId: changes[0]?.hfId ?? null,
-      opCount: changes.length,
-    });
+    return failedCutover(error, "timing", edited);
   }
 }
 

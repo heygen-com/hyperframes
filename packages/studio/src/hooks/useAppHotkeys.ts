@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../utils/modalDialog";
 import { useCallback, useEffect, useRef } from "react";
 import { usePlayerStore } from "../player";
 import type { TimelineElement } from "../player";
@@ -90,6 +91,7 @@ interface UseAppHotkeysParams {
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   showToast: (message: string, tone?: "error" | "info") => void;
+  dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
   settlePendingEdits: () => Promise<void>;
@@ -132,6 +134,7 @@ export function useAppHotkeys({
   readProjectFile,
   writeProjectFile,
   showToast,
+  dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   settlePendingEdits,
@@ -159,6 +162,7 @@ export function useAppHotkeys({
     readProjectFile,
     writeProjectFile,
     showToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
     waitForPendingDomEditSaves: settlePendingEdits,
@@ -225,6 +229,7 @@ export function useAppHotkeys({
   // ── Keydown dispatch ──
 
   const handleAppKeyDown = useCallback((event: KeyboardEvent) => {
+    if (isModalDialogOpen()) return;
     const cb = cbRef.current;
     const key = event.key.toLowerCase();
     if (dispatchLinkShortcut(event, cb)) return;

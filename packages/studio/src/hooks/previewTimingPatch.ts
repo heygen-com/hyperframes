@@ -49,7 +49,7 @@ export function patchIframeDomTiming(
   }
 }
 
-function findSealedTimelineElement(
+export function findSealedTimelineElement(
   iframe: HTMLIFrameElement,
   element: TimelineElement,
   activeCompositionPath: string | null,

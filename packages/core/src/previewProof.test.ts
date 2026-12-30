@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   chmodSync,
   linkSync,
@@ -11,12 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  historyReleaseProof,
   newPreviewNonce,
   previewProof,
   previewToken,
   previewTokenDir,
   previewTokenPath,
   provesPreviewOwner,
+  sameDigest,
 } from "./previewProof";
 
 const KNOWN = "a".repeat(64);
@@ -97,5 +100,34 @@ describe("preview proof", () => {
     for (const nonce of [null, "", "short", "../x", "G".repeat(32)]) {
       expect(previewProof(nonce, endpoint, config, token)).toBeNull();
     }
+  });
+});
+
+describe("history release proof", () => {
+  const request = { historyId: "h1", holderPid: 7, challenge: "c1" };
+  const proof = historyReleaseProof(request, endpoint, KNOWN);
+
+  it("holds for one request, endpoint and token", () => {
+    expect(sameDigest(historyReleaseProof({ ...request }, endpoint, KNOWN), proof)).toBe(true);
+    for (const other of [
+      historyReleaseProof({ ...request, historyId: "h2" }, endpoint, KNOWN),
+      historyReleaseProof({ ...request, holderPid: 8 }, endpoint, KNOWN),
+      historyReleaseProof({ ...request, challenge: "c2" }, endpoint, KNOWN),
+      historyReleaseProof(request, { ...endpoint, port: 3003 }, KNOWN),
+      historyReleaseProof(request, endpoint, "b".repeat(64)),
+    ])
+      expect(sameDigest(other, proof)).toBe(false);
+  });
+
+  it("is made with a key of its own, not with the token the config proof uses", () => {
+    const lines = ["release", "127.0.0.1:3002", 7, "h1", "c1"].join("\n");
+    expect(proof).not.toBe(createHmac("sha256", KNOWN).update(lines).digest("hex"));
+  });
+
+  it("is missing without a token, and a missing proof matches nothing", () => {
+    expect(historyReleaseProof(request, endpoint, null)).toBeNull();
+    expect(sameDigest(null, proof)).toBe(false);
+    expect(sameDigest(proof, undefined)).toBe(false);
+    expect(sameDigest(proof, "é".repeat(64))).toBe(false);
   });
 });

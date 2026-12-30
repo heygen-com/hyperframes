@@ -1099,8 +1099,10 @@ export function generateItemMdx(
   // HTML search engines read. A `<header>` element is dropped by Mintlify; a div keeps it.
   const lines: string[] = [
     "---",
-    `title: ${yamlString(manifest.title)}`,
-    `description: ${yamlString(manifest.description)}`,
+    // An optional seoTitle / seoDescription sets the search result; the H1, standfirst and nav label keep the short name.
+    `title: ${yamlString(manifest.seoTitle ?? manifest.title)}`,
+    ...(manifest.seoTitle ? [`sidebarTitle: ${yamlString(manifest.title)}`] : []),
+    `description: ${yamlString(manifest.seoDescription ?? manifest.description)}`,
     'mode: "frame"',
     "---",
     "",

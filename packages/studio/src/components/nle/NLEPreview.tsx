@@ -540,7 +540,7 @@ export const NLEPreview = memo(function NLEPreview({
                 // Loads hidden behind the live slot until promoted.
                 <Player
                   key={`${activeKey}-${slot.gen}`}
-                  ref={setShadowIframeNode}
+                  ref={(node) => setShadowIframeNode(node, slot.gen)}
                   directUrl={slot.url}
                   onLoad={() => onShadowIframeLoad(slot.gen)}
                   onReadyToShowChange={(ready) => onShadowReadyChange(slot.gen, ready)}

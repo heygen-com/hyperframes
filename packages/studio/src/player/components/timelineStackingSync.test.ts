@@ -236,7 +236,7 @@ describe("computeStackingPatches", () => {
   });
 });
 
-describe("computeStackingPatches — only the moved clip changes", () => {
+describe("computeStackingPatches — a clip nobody moved keeps what it painted over", () => {
   it("a full-frame scene on the top row stays behind a caption moved up a row under it", () => {
     // Agent-made films often put the scene on track 0. The caption (z1, later in the
     // file) moves from track 3 to 2, still under the scene's row: nothing is below
@@ -250,31 +250,30 @@ describe("computeStackingPatches — only the moved clip changes", () => {
     expect(patchMap(elements, ["caption"], "up")).toEqual({ caption: 6 });
   });
 
-  it("moved down under a z-0 clip earlier in the file: drops to 0 and the neighbour stays", () => {
-    // z never goes negative (it could paint behind the composition's background),
-    // and neighbours never move, so this order cannot be fully expressed.
+  it("moved down under a z-0 clip earlier in the file: drops to 0, and the clip above rises over it", () => {
+    // z never goes negative (it could paint behind the composition's background).
     const elements = [el("r", 0, 0, 10, 0, false, 0), el("v", 1, 0, 10, 2, false, 1)];
-    expect(patchMap(elements, ["v"], "down")).toEqual({ v: 0 });
+    expect(patchMap(elements, ["v"], "down")).toEqual({ v: 0, r: 1 });
   });
 
-  it("moved down when it cannot go lower → no patch", () => {
+  it("moved down when it cannot go lower: the clip above rises over it", () => {
     const elements = [el("r", 0, 0, 10, 0, false, 0), el("v", 1, 0, 10, 0, false, 1)];
-    expect(patchMap(elements, ["v"], "down")).toEqual({});
+    expect(patchMap(elements, ["v"], "down")).toEqual({ r: 1 });
   });
 
-  it("moved down never goes under a clip on a lower row it paints over now", () => {
+  it("moved down never goes under a clip on a lower row it paints over now; the clip above rises instead", () => {
     // v cannot get under r (z0, earlier in the file); dropping it to 0 would hide it under w.
     const elements = [
       el("r", 0, 0, 10, 0, false, 0),
       el("v", 1, 0, 10, 2, false, 1),
       el("w", 2, 0, 10, 1, false, 2),
     ];
-    expect(patchMap(elements, ["v"], "down")).toEqual({});
+    expect(patchMap(elements, ["v"], "down")).toEqual({ r: 3 });
   });
 
-  it("moved down sinks only as far as the clips on lower rows allow", () => {
+  it("moved down sinks only as far as the clips on lower rows allow, and the clip above rises the rest", () => {
     const elements = [el("s", 0, 0, 10, 5), el("v", 1, 0, 10, 9), el("w", 2, 0, 10, 7)];
-    expect(patchMap(elements, ["v"], "down")).toEqual({ v: 8 });
+    expect(patchMap(elements, ["v"], "down")).toEqual({ v: 8, s: 9 });
   });
 
   it("moved down with equal z: the clip above, later in the file, already paints over it", () => {
@@ -282,14 +281,15 @@ describe("computeStackingPatches — only the moved clip changes", () => {
     expect(patchMap(elements, ["v"], "down")).toEqual({});
   });
 
-  it("#2198: an untouched pair keeps its order because neighbours never move", () => {
+  it("#2198: an untouched pair keeps its order when the clip above rises", () => {
     // e overlaps n [5,10); n overlaps m [12,15); e does not overlap m.
     const elements = [
       el("m", 0, 12, 8, 1, false, 0),
       el("n", 1, 5, 10, 0, false, 1),
       el("e", 2, 0, 10, 2, false, 2),
     ];
-    expect(patchMap(elements, ["e"], "down")).toEqual({ e: 0 });
+    // n rises over e; m painted over n, so it rises with it.
+    expect(patchMap(elements, ["e"], "down")).toEqual({ e: 0, n: 1, m: 2 });
   });
 
   it("equal z broken by file order: the clip later in the file already paints above", () => {
@@ -300,5 +300,90 @@ describe("computeStackingPatches — only the moved clip changes", () => {
   it("equal z with no file order is ambiguous → the move still writes a z", () => {
     const elements = [el("b", 1, 0, 10, 3), el("e", 0, 0, 10, 3)];
     expect(patchMap(elements, ["e"], "up")).toEqual({ e: 4 });
+  });
+});
+
+describe("computeStackingPatches — moved down under a clip it cannot get below", () => {
+  // Two scenes at z 0 overlap; the one later in the file paints on top whatever its row. Moved down, it cannot go
+  // under 0, so the scenes now above it rise instead, and each clip that painted over a risen one rises with it.
+  it("the upper row's scene shows: Midday moved down under Morning, then back up", () => {
+    const down = [el("morning", 0, 0, 5, 0, false, 0), el("midday", 1, 3, 5, 0, false, 1)];
+    expect(patchMap(down, ["midday"], "down")).toEqual({ morning: 1 });
+    const up = [el("morning", 1, 0, 5, 1, false, 0), el("midday", 0, 3, 5, 0, false, 1)];
+    expect(patchMap(up, ["midday"], "up")).toEqual({ midday: 2 });
+  });
+
+  it("a caption on the row above both still paints over the scene that rose", () => {
+    const elements = [
+      el("caption", 0, 0, 8, 0, false, 2),
+      el("morning", 1, 0, 5, 0, false, 0),
+      el("midday", 2, 3, 5, 0, false, 1),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1, caption: 2 });
+  });
+
+  it("a clip the risen scene painted over before stays under it", () => {
+    // Midday sinks to 0 under Morning; the logo on row 0 rises over Midday, and stays under Morning as it was.
+    const elements = [
+      el("logo", 0, 0, 8, 0, false, 0),
+      el("morning", 1, 0, 5, 3, false, 1),
+      el("midday", 2, 3, 5, 3, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ midday: 0, logo: 1 });
+  });
+
+  it("the risen scene stays over a scene on a lower row it painted over, and nothing else moves", () => {
+    const elements = [
+      el("night", 2, 0, 3, 0, false, 0),
+      el("morning", 0, 0, 10, 0, false, 1),
+      el("midday", 1, 4, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a caption on a row below both, which painted over both, rises with the scene", () => {
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      el("midday", 1, 3, 5, 0, false, 1),
+      el("caption", 2, 0, 10, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1, caption: 2 });
+  });
+
+  it("a clip that was already under the risen scene stays under it", () => {
+    const elements = [
+      el("badge", 0, 0, 2, 0, false, 0),
+      el("morning", 1, 0, 5, 0, false, 1),
+      el("midday", 2, 3, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a clip in another stacking context does not rise", () => {
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      { ...el("card", 0, 0, 10, 0, false, 1), stackingContextId: "card" },
+      el("midday", 1, 3, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a clip clear of the moved scene's time still rises with a scene it painted over", () => {
+    const elements = [
+      el("morning", 0, 0, 10, 0, false, 0),
+      el("tail", 2, 7, 3, 0, false, 1),
+      el("midday", 1, 3, 2, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1, tail: 2 });
+  });
+
+  it("a clip the moved scene must stay over does not rise, so it goes under the risen scene", () => {
+    // It painted over Morning and under Midday; Morning now paints over Midday, so it cannot keep both.
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      el("lower", 2, 0, 10, 0, false, 1),
+      el("midday", 1, 3, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
   });
 });

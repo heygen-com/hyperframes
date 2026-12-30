@@ -134,6 +134,7 @@ import {
   syncRuntimeMedia,
   MEDIA_PRESEEK_SECONDS,
   type RuntimeMediaClip,
+  stoppedByRefusal,
 } from "./media";
 import {
   PREVIEW_QUALITY_LEVELS,
@@ -2979,8 +2980,14 @@ export function initSandboxRuntimeModular(): void {
       // fires after the timeline has been captured (every 30 transport ticks).
       probeAndCacheVolumeKeyframes(mediaEl, bindMovers);
     }
-    if (nearPlayheadPending.length > 0)
-      syncTimedElementVisibility(state.currentTime, nearPlayheadPending);
+    if (nearPlayheadPending.length === 0) return;
+    const pending =
+      playerFrame && !studioPreview && nearPlayheadPending.length > 1
+        ? withTimingResolver(() =>
+            inPrefetchOrder(nearPlayheadPending).map(({ element }) => element),
+          )
+        : nearPlayheadPending;
+    syncTimedElementVisibility(state.currentTime, pending);
   };
 
   const probeAndCacheVolumeKeyframes = (mediaEl: HTMLMediaElement, movers?: () => VolumeMovers) => {
@@ -3325,12 +3332,14 @@ export function initSandboxRuntimeModular(): void {
     const difference = left.start - right.start;
     return Number.isNaN(difference) ? 0 : difference;
   };
-  const refreshWaitingForSlotOrder = (revision: number) => {
-    if (waitingForSlotRevision === revision) return;
-    waitingForSlotOrder = Array.from(waitingForSlot.values(), ({ element }) => ({
+  const inPrefetchOrder = (elements: Iterable<HTMLMediaElement>) =>
+    Array.from(elements, (element) => ({
       element,
       start: preloadStart(element),
     })).sort(comparePrefetchStart);
+  const refreshWaitingForSlotOrder = (revision: number) => {
+    if (waitingForSlotRevision === revision) return;
+    waitingForSlotOrder = inPrefetchOrder(waitingForSlot.keys());
     waitingForSlotHead = 0;
     for (const entry of waitingForSlotOrder) waitingForSlot.set(entry.element, entry);
     waitingForSlotRevision = revision;
@@ -6663,6 +6672,7 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
+              !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&

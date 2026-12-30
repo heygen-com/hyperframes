@@ -132,6 +132,7 @@ export function sseFileChangeChannel(
 ): () => void {
   const eventSource = new EventSource("/api/events");
   eventSource.addEventListener("file-change", onDelivery);
+  eventSource.addEventListener("history-away", () => dispatchEvent(new Event("history-away")));
   // Reopening the stream does not replay changes missed during a disconnect.
   let opened = false;
   eventSource.addEventListener("open", () => {

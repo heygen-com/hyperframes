@@ -40,6 +40,7 @@ import { LinkedSelectionToggle } from "./LinkedSelectionToggle";
 import { useProjectHasAudio } from "../utils/audioMeterMath";
 import { canAddBeatAt, addBeatAtCompositionTime } from "../utils/beatEditActions";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
+import { isModalDialogOpen } from "../utils/modalDialog";
 import { keyHint, matchesKey, useStudioKeys } from "../player/components/studioShortcuts";
 import type { TimelineProps } from "../player/components/TimelineTypes";
 
@@ -221,7 +222,7 @@ export const TimelineToolbar = memo(function TimelineToolbar({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!matchesKey(e, "timelineSnap")) return;
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isModalDialogOpen()) return;
       const store = usePlayerStore.getState();
       store.setTimelineSnapEnabled(!store.timelineSnapEnabled);
     };

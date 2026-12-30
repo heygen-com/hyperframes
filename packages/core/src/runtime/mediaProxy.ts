@@ -355,6 +355,7 @@ function requestBox(
   const wanted = () =>
     pendingUpgrades.get(el) === href && el.isConnected && el.getAttribute("src") === copy.href;
   if (track()) noteCopy(el, "making", null, copy.light);
+  let reason: string | undefined;
   void waitForServedProxy(
     href,
     wanted,
@@ -363,10 +364,11 @@ function requestBox(
     background,
     undefined,
     isPreviewPlaying,
+    (word) => (reason = word),
   )
     .then((served) => {
       if (wanted()) {
-        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light);
+        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light, reason);
         if (served) loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
       } else if (pendingUpgrades.get(el) === href) {
         dropCopy(el);
@@ -920,6 +922,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   if (still) stillsWhenDue.set(el, still);
   const releaseFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : null;
   let served = false;
+  let reason: string | undefined;
   try {
     if (!light || level < 1 || releaseFullTurn !== null) {
       served = await waitForServedProxy(
@@ -930,6 +933,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
         background,
         still,
         isPreviewPlaying,
+        (word) => (reason = word),
       );
     }
   } finally {
@@ -957,7 +961,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   }
   if (!served) {
     dropStill(el, forThisSource);
-    if (track()) noteCopy(el, "failed", null, light);
+    if (track()) noteCopy(el, "failed", null, light, reason);
     emitUnavailableDiagnostic(el, "proxy_playback_failed", originalSrc);
     finishCopy();
     return;

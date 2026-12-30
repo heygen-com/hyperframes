@@ -1,4 +1,4 @@
-import { createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +12,12 @@ import {
   zipPublishFileMap,
   type StagedFile,
 } from "../utils/publishProject.js";
+import { loadProducer } from "../utils/producer.js";
 
 const STORE_AS_IS = /\.(mp4|m4v|mov|webm|mp3|png|jpe?g|webp|zip)$/i;
 export const DIRECT_UPLOAD_LIMIT_BYTES = 2 ** 31;
 export const ZIP_BUDGET_BYTES = 190 * 1024 * 1024;
+export const CLOUD_ZIP_DIR = /^hf-cloud-[A-Za-z0-9]{6}$/;
 export type CloudArchive = { bytes: Buffer } | { path: string; size: number; cleanup: () => void };
 
 // Check the same descriptor before and after reading, just as readStaged does.
@@ -54,7 +56,12 @@ function limitOutput(limit: number) {
   });
 }
 
-async function writeArchive(files: Map<string, StagedFile>, path: string, limit: number) {
+async function writeArchive(
+  files: Map<string, StagedFile>,
+  path: string,
+  limit: number,
+  signal: AbortSignal,
+) {
   const zip = new ZipFile();
   const output = zip.outputStream as Readable;
   let active: Readable | undefined;
@@ -63,6 +70,7 @@ async function writeArchive(files: Map<string, StagedFile>, path: string, limit:
     output,
     limitOutput(limit),
     createWriteStream(path, { flags: "wx", mode: 0o600 }),
+    { signal },
   );
   try {
     for (const [name, file] of files) {
@@ -94,6 +102,34 @@ async function writeArchive(files: Map<string, StagedFile>, path: string, limit:
   }
 }
 
+async function openZipDir() {
+  const [{ registerBrowserSessionCleanup }, { createOwnedRenderDir, reclaimAbandonedRenderDirs }] =
+    await Promise.all([import("../browser/launch.js"), loadProducer()]);
+  reclaimAbandonedRenderDirs(tmpdir(), { names: CLOUD_ZIP_DIR });
+  const stop = new AbortController();
+  let dir: string | undefined;
+  let writing: Promise<void> | undefined;
+  const cleanup = () => {
+    forget();
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  };
+  const forget = registerBrowserSessionCleanup(async () => {
+    stop.abort();
+    await Promise.allSettled([writing]);
+    cleanup();
+  });
+  dir = createOwnedRenderDir(join(tmpdir(), "hf-cloud-"));
+  const path = join(dir, "project.zip");
+  const write = async (files: Map<string, StagedFile>, limit: number) => {
+    writing = writeArchive(files, path, limit, stop.signal);
+    await Promise.allSettled([writing]);
+    // A stopped CLI is on its way out: its own abort is not a failure to report.
+    if (stop.signal.aborted) await new Promise<never>(() => {});
+    await writing;
+  };
+  return { path, cleanup, write };
+}
+
 export async function zipWithinUploadLimit(
   files: Map<string, StagedFile>,
   limit = DIRECT_UPLOAD_LIMIT_BYTES,
@@ -116,11 +152,9 @@ export async function zipWithinUploadLimit(
     );
     return { archive: { bytes: buffer }, sizeBytes: buffer.byteLength };
   }
-  const dir = mkdtempSync(join(tmpdir(), "hf-cloud-"));
-  const cleanup = () => rmSync(dir, { recursive: true, force: true });
-  const path = join(dir, "project.zip");
+  const { path, cleanup, write } = await openZipDir();
   try {
-    await writeArchive(files, path, limit);
+    await write(files, limit);
     const size = statSync(path).size;
     return { archive: { path, size, cleanup }, sizeBytes: size };
   } catch (error) {

@@ -183,6 +183,13 @@ interface ExpandCtx {
   budget: { left: number };
 }
 
+export function childNodes(node: Node): Node[] {
+  return Object.keys(node)
+    .filter((key) => !SKIP_KEYS.has(key))
+    .flatMap((key) => node[key])
+    .filter(isNode);
+}
+
 function walkNodes(node: Node, fn: (n: Node) => void): void {
   if (!isNode(node)) return;
   fn(node);

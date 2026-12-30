@@ -1,4 +1,5 @@
 import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import { existsSync } from "node:fs";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
@@ -100,7 +101,7 @@ export function registerLoudnessRoutes(
   adapter: StudioApiAdapter,
   measure: MeasureLoudness = defaultMeasure,
 ): void {
-  api.post("/projects/:id/loudness/normalize", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/loudness/normalize", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
     const body: unknown = await c.req.json().catch(() => null);

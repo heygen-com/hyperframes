@@ -1,5 +1,5 @@
 // fallow-ignore-file complexity
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { STUDIO_MOTION_PATH } from "../components/editor/studioMotion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import type { RestoreFiles } from "../utils/gsapUndoRestore";
@@ -45,6 +45,7 @@ export interface UseEditHistoryActionsOptions {
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   showToast: (message: string, tone?: "error" | "info") => void;
+  dismissToastsSaying?: (message: string) => void;
   syncHistoryPreviewAfterApply: (restore: Pick<HistoryResult, "paths" | "files">) => Promise<void>;
   showHistoryRestoreNow?: (files: RestoreFiles) => (() => void) | null;
   waitForPendingDomEditSaves: () => Promise<void>;
@@ -62,6 +63,7 @@ export function useEditHistoryActions({
   readProjectFile,
   writeProjectFile,
   showToast,
+  dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   waitForPendingDomEditSaves,
@@ -69,6 +71,7 @@ export function useEditHistoryActions({
   activeCompPath,
   forceReloadSdkSession,
 }: UseEditHistoryActionsOptions) {
+  const heldToastRef = useRef<string | null>(null);
   const readHistoryFile = useCallback(
     (path: string): Promise<string> =>
       path === STUDIO_MOTION_PATH ? readOptionalProjectFile(path) : readProjectFile(path),
@@ -123,9 +126,18 @@ export function useEditHistoryActions({
         );
         return;
       }
+      if (!result.ok && result.reason === "held-elsewhere" && result.message) {
+        heldToastRef.current = result.message;
+        showToast(result.message, "error");
+        return;
+      }
       if (!result.ok && result.reason === "failed") {
         showToast(`${noun} failed: ${result.message}`, "error");
         return;
+      }
+      if (result.ok && heldToastRef.current) {
+        dismissToastsSaying?.(heldToastRef.current);
+        heldToastRef.current = null;
       }
       if (result.ok && result.label) {
         const files =
@@ -145,6 +157,7 @@ export function useEditHistoryActions({
       editHistory,
       readHistoryFile,
       showToast,
+      dismissToastsSaying,
       syncHistoryPreviewAfterApply,
       showHistoryRestoreNow,
       waitForPendingDomEditSaves,

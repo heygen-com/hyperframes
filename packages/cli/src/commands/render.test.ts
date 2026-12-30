@@ -758,9 +758,16 @@ describe("renderLocal browser GPU config", () => {
 
   it.each([
     { name: "a received entry", files: ["index.html"], allowed: false },
-    { name: "a record listing only an image", files: ["assets/in.png"], allowed: true },
+    { name: "a record listing only an image", files: ["assets/in.png"], allowed: false },
+    {
+      name: "a record listing only an image, own",
+      files: ["assets/in.png"],
+      own: true,
+      allowed: true,
+    },
     { name: "a record listing a received stylesheet", files: ["style.css"], allowed: false },
-    { name: "a record listing no files", files: [], allowed: true },
+    { name: "a record listing no files", files: [], allowed: false },
+    { name: "a record listing no files, own", files: [], own: true, allowed: true },
     { name: "no received-files record, not the person's own", files: undefined, allowed: false },
     { name: "no received-files record, own", files: undefined, own: true, allowed: true },
     {
@@ -2646,6 +2653,10 @@ describe("render command explicit composition", () => {
           String(line).includes("Render cancelled: render_cancelled_parent_exited"),
         ),
       ).toEqual([["Render cancelled: render_cancelled_parent_exited\n"]]);
+      const printed = stderr.mock.calls.map(([line]) => String(line));
+      expect(
+        printed[printed.indexOf("Render cancelled: render_cancelled_parent_exited\n") + 1],
+      ).toContain("HYPERFRAMES_RENDER_DETACHED=1");
     } finally {
       releasePreparation();
       const { consumeCommandResult } = await import("../utils/commandResult.js");

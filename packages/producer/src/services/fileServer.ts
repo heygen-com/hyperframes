@@ -8,6 +8,7 @@
  * all relative URLs (compositions, CSS, JS, assets) resolving correctly.
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
@@ -35,7 +36,6 @@ import {
 } from "node:fs";
 import { promisify } from "node:util";
 
-import { Readable } from "node:stream";
 import { join, extname, resolve, sep } from "node:path";
 import { injectScriptsAtHeadStart, injectScriptsIntoHtml } from "@hyperframes/core/compiler";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
@@ -827,6 +827,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const htmlCache = new Map<string, { key: string; html: string }>();
   const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
   const outsidePolicy = { includeScripts: includeOutsideScripts };
@@ -1003,8 +1004,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       });
       streamOwnsFd = true;
       try {
-        const webStream = Readable.toWeb(stream) as unknown as ReadableStream;
-        return new Response(webStream, responseOptions);
+        return new Response(responseBody(stream), responseOptions);
       } catch (error) {
         stream.destroy();
         throw error;

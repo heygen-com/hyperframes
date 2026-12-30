@@ -199,6 +199,38 @@ function formEncodingPlayer(src: string): string {
   return `${src.slice(0, index)}?${new URLSearchParams(src.slice(index + 1)).toString()}`;
 }
 
+describe("search title and description", () => {
+  const base = {
+    name: "seo-test",
+    type: "hyperframes:component" as const,
+    title: "Text Match Cut",
+    description: "The standfirst under the H1.",
+    files: [],
+  };
+  const frontmatter = (mdx: string) => mdx.split("---")[1] ?? "";
+
+  it("uses the short title and description when no seo fields are set", () => {
+    const fm = frontmatter(generateItemMdx("component", base));
+    assert.match(fm, /^title: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "The standfirst under the H1\."$/m);
+    assert.doesNotMatch(fm, /sidebarTitle/);
+  });
+
+  it("puts seoTitle and seoDescription in the frontmatter, keeping the H1, standfirst and nav label", () => {
+    const mdx = generateItemMdx("component", {
+      ...base,
+      seoTitle: "Text Match Cut Template: Free Animated Text Effect",
+      seoDescription: "A free text match cut template.",
+    });
+    const fm = frontmatter(mdx);
+    assert.match(fm, /^title: "Text Match Cut Template: Free Animated Text Effect"$/m);
+    assert.match(fm, /^sidebarTitle: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "A free text match cut template\."$/m);
+    assert.match(mdx, /<h1>Text Match Cut<\/h1>/);
+    assert.match(mdx, /<p>The standfirst under the H1\.<\/p>/);
+  });
+});
+
 describe("hfv round trip", () => {
   const assertDeclaredSurvives = (demoSrc: string): void => {
     const read = runBootstrap(queryOf(demoSrc));

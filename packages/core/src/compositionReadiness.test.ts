@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeReadinessInput,
   mediaReadinessInput,
@@ -213,6 +213,101 @@ describe("mediaReadinessInput", () => {
     expect(mediaReadinessInput(doc, new AbortController().signal, { scope: "all" })).not.toBeNull();
     expect(later.decode).toHaveBeenCalled();
     expect(lazy.decode).not.toHaveBeenCalled();
+  });
+});
+
+describe("media iOS loads no further than its metadata", () => {
+  const iphone =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+  const mac =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15";
+  const chrome =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
+  afterEach(() => vi.unstubAllGlobals());
+
+  type State = { readyState: number; networkState: number; seeking?: boolean; paused?: boolean };
+  function clip(userAgent: string, state: State, maxTouchPoints = 0) {
+    vi.stubGlobal("navigator", { userAgent, maxTouchPoints });
+    const doc = docWith('<video src="clip.mp4"></video>');
+    const video = doc.querySelector("video")!;
+    const now = { seeking: false, paused: true, ...state };
+    for (const key of ["readyState", "networkState", "seeking", "paused"] as const)
+      Object.defineProperty(video, key, { get: () => now[key] });
+    const done = vi.fn();
+    return {
+      pending: () => scanPendingCompositionAssets(doc).pendingMedia.length > 0,
+      wait: () => {
+        void mediaReadinessInput(doc, new AbortController().signal)?.then(done);
+        return done;
+      },
+      turns: async (type: string, next: Partial<State> = {}) => {
+        Object.assign(now, next);
+        video.dispatchEvent(new Event(type));
+        await flushMicrotasks();
+      },
+    };
+  }
+
+  const stopped = { readyState: 1, networkState: 1 };
+  it.each([
+    ["stopped at its metadata", stopped, false],
+    ["stopped with an opening seek asked for", { ...stopped, seeking: true }, false],
+    ["stopped at its picture", { ...stopped, readyState: 2 }, false],
+    ["still loading its metadata", { readyState: 0, networkState: 1 }, true],
+    ["still loading", { ...stopped, networkState: 2 }, true],
+    ["playing and short of data", { ...stopped, readyState: 2, paused: false }, true],
+  ])("on iPhone, a clip %s", (_, state, pending) => {
+    expect(clip(iphone, state).pending()).toBe(pending);
+  });
+
+  it("treats an iPad that calls itself a Mac as iOS", () => {
+    expect(clip(mac, stopped, 5).pending()).toBe(false);
+  });
+
+  it.each([
+    ["Safari on a Mac", mac],
+    ["Chromium", chrome],
+  ])("%s still waits for a stopped clip and its opening seek", async (_, userAgent) => {
+    const { wait, turns } = clip(userAgent, { readyState: 0, networkState: 2 });
+    const done = wait();
+    await turns("loadedmetadata", { ...stopped, seeking: true });
+    await turns("suspend");
+    expect(done).not.toHaveBeenCalled();
+    await turns("seeked", { readyState: 4, seeking: false });
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["Safari on a Mac", mac],
+    ["Chromium", chrome],
+  ])("%s holds for a clip already stopped when the wait starts", (_, userAgent) => {
+    expect(clip(userAgent, stopped).pending()).toBe(true);
+    expect(clip(userAgent, { ...stopped, readyState: 4, seeking: true }).pending()).toBe(true);
+  });
+
+  it.each([
+    ["Safari on a Mac", mac],
+    ["Chromium", chrome],
+  ])("%s settles at canplay, not at metadata that comes with data", async (_, userAgent) => {
+    const { wait, turns } = clip(userAgent, { readyState: 0, networkState: 2 });
+    const done = wait();
+    await turns("loadedmetadata", { readyState: 4 });
+    await turns("suspend", { networkState: 1 });
+    expect(done).not.toHaveBeenCalled();
+    await turns("canplay");
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["suspend", "loadedmetadata"],
+    ["loadedmetadata", "suspend"],
+  ])("settles on iPhone when %s comes before %s", async (first, last) => {
+    const { wait, turns } = clip(iphone, { readyState: 0, networkState: 2 });
+    const done = wait();
+    await turns(first, first === "suspend" ? { networkState: 1 } : { readyState: 1 });
+    expect(done).not.toHaveBeenCalled();
+    await turns(last, stopped);
+    expect(done).toHaveBeenCalledOnce();
   });
 });
 

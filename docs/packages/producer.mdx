@@ -100,9 +100,13 @@ const job = createRenderJob({
 });
 ```
 
-Segments are exactly `hlsSegmentSeconds` long except the last, because the
-encoder GOP is locked to `round(fps × hlsSegmentSeconds)` frames so every
-segment starts on a keyframe. HLS is SDR only (`hdrMode: "force-hdr"` is
+`hlsSegmentSeconds` sets the target duration (default 4 seconds). The encoder
+places keyframes every `round(fps × hlsSegmentSeconds)` frames. Video segments
+start on keyframes, so their durations can differ from the target, and the final
+segment may be shorter. Read the `#EXTINF` entries in `video.m3u8` for the actual
+durations.
+
+HLS is SDR only (`hdrMode: "force-hdr"` is
 rejected), refuses GPU encoding (GPU encoders ignore the keyframe lock), and is
 not available in distributed rendering, Lambda, or Cloud Run.
 

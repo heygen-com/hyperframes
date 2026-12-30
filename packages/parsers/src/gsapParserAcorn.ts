@@ -25,7 +25,12 @@ import {
   EXTRAS_KEYS,
   GSAP_DEFAULT_DURATION,
 } from "./gsapConstants.js";
-import { buildArcPath, distributeArrayKeyframes } from "./gsapSerialize.js";
+import {
+  buildArcPath,
+  distributeArrayKeyframes,
+  isPlainWaypointNode,
+  UNREADABLE_MOTION_PATH,
+} from "./gsapSerialize.js";
 import { inlineComputedTimelines, readProvenance } from "./gsapInline.js";
 import { getObjectArrayKeyframeTiming } from "./gsapObjectArrayTiming.js";
 
@@ -694,7 +699,7 @@ function propKeyName(prop: any): string | undefined {
   return prop?.key?.name ?? prop?.key?.value;
 }
 
-function findPropertyNode(varsArgNode: any, key: string): any | undefined {
+export function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
   for (let index = properties.length - 1; index >= 0; index--) {
@@ -1268,7 +1273,7 @@ function parseMotionPathNode(
   node: any,
   scope: ScopeBindings,
   source: string,
-): MotionPathParseResult | undefined {
+): MotionPathParseResult | typeof UNREADABLE_MOTION_PATH | undefined {
   if (!node) return undefined;
 
   let pathNode: any;
@@ -1301,11 +1306,10 @@ function parseMotionPathNode(
   const elements = pathNode.elements ?? [];
   const coords: Array<{ x: number; y: number }> = [];
   for (const elem of elements) {
-    if (!elem || elem.type !== "ObjectExpression") continue;
+    if (!isPlainWaypointNode(elem)) return UNREADABLE_MOTION_PATH;
     const rec = objectExpressionToRecord(elem, scope, source);
-    const x = typeof rec.x === "number" ? rec.x : undefined;
-    const y = typeof rec.y === "number" ? rec.y : undefined;
-    if (x !== undefined && y !== undefined) coords.push({ x, y });
+    if (typeof rec.x !== "number" || typeof rec.y !== "number") return UNREADABLE_MOTION_PATH;
+    coords.push({ x: rec.x, y: rec.y });
   }
 
   return buildArcPath(coords, curviness, autoRotate, isCubic);
@@ -1341,7 +1345,9 @@ function tweenCallToAnimation(
 
     if (key === "motionPath") {
       const mpNode = findPropertyNode(call.varsArg, "motionPath");
-      motionPathResult = parseMotionPathNode(mpNode, scope, source);
+      const parsedPath = parseMotionPathNode(mpNode, scope, source);
+      if (parsedPath === UNREADABLE_MOTION_PATH) hasUnresolvedKeyframes = true;
+      else motionPathResult = parsedPath;
       continue;
     }
 
@@ -1962,6 +1968,7 @@ function assignStableIds(anims: Omit<GsapAnimation, "id">[]): GsapAnimation[] {
 
 export interface ParsedGsapAcornForWrite {
   ast: any;
+  resolve: (node: any) => number | string | boolean | undefined;
   timelineVar: string;
   hasTimeline: boolean;
   timelineDeclaration?: TimelineDetection["declaration"];
@@ -2007,6 +2014,7 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     );
     return {
       ast,
+      resolve: (node) => resolveNode(node, scope),
       timelineVar,
       hasTimeline: detection.ref !== null,
       timelineDeclaration: detection.declaration,

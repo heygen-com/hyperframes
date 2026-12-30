@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CaptureFailure, classifyCaptureFailure, isFatalCaptureFailure } from "./captureFailure.js";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  isFatalCaptureFailure,
+  isPageBusyOnly,
+} from "./captureFailure.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
@@ -153,6 +158,35 @@ describe("classifyCaptureFailure page errors", () => {
 describe("a page whose script never returns", () => {
   it("is the composition's failure, not the browser's", () => {
     expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
+  });
+
+  it("is the whole failure only when no other failure stands beside it", () => {
+    const busy = new PageScriptBusyError(45_000);
+    expect(isPageBusyOnly(busy)).toBe(true);
+    expect(isPageBusyOnly(classifyCaptureFailure(busy))).toBe(true);
+    expect(isPageBusyOnly(new Error("Target closed"))).toBe(false);
+    const mixed = new CaptureFailure({
+      kind: "authoring",
+      message: `[Parallel] Capture failed: Worker 0: ${busy.message}; Worker 1: Target closed`,
+      cause: busy,
+      pageBusy: false,
+    });
+    expect(isPageBusyOnly(mixed)).toBe(false);
+    expect(isPageBusyOnly(classifyCaptureFailure(mixed, { workerDiagnostics: [] }))).toBe(false);
+    expect(isPageBusyOnly(new Error("render failed", { cause: mixed }))).toBe(false);
+  });
+
+  it("is not a copy of its sentence, nor a worker stopped after it", () => {
+    const busy = classifyCaptureFailure(new PageScriptBusyError(45_000));
+    expect(isPageBusyOnly(new Error(busy.message))).toBe(false);
+    const stop = new AbortController();
+    stop.abort(busy);
+    const stopped = classifyCaptureFailure(
+      new Error("Parallel worker cancelled", { cause: stop.signal.reason }),
+      { signal: stop.signal },
+    );
+    expect(stopped.kind).toBe("cancelled");
+    expect(isPageBusyOnly(stopped)).toBe(false);
   });
 });
 

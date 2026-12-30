@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
@@ -68,15 +69,12 @@ export function registerPcmRoutes(api: Hono, adapter: StudioApiAdapter): void {
       }, c.req.raw.signal).catch(gone);
     }).catch(() => null);
     if (!proc?.stdout) return new Response(null, { status: 499 });
-    return new Response(
-      Readable.toWeb(endsWithFfmpeg(proc, proc.stdout)) as unknown as ReadableStream,
-      {
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-sample-rate": String(rate),
-          "x-channels": String(all ? track.channels : 1),
-        },
+    return new Response(responseBody(endsWithFfmpeg(proc, proc.stdout)), {
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-sample-rate": String(rate),
+        "x-channels": String(all ? track.channels : 1),
       },
-    );
+    });
   });
 }

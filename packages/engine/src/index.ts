@@ -196,6 +196,7 @@ export {
   classifyCaptureFailure,
   isCompositionScriptStartupError,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,

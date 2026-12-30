@@ -1,13 +1,24 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createStudioApi,
   fileContentVersion,
+  HELD_ELSEWHERE_MESSAGE,
+  HISTORY_HELD_ELSEWHERE,
+  createHeldHistory,
   identifyFileWrite,
   openProjectHistory,
   type StudioApiAdapter,
@@ -17,13 +28,17 @@ import {
   beginStudioPendingEdit,
   paintBackNewestStudioPendingEdit,
 } from "../utils/studioPendingEdits";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 import { usePersistentEditHistory } from "./usePersistentEditHistory";
+
+vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const cleanup: Array<() => unknown> = [];
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
   vi.unstubAllGlobals();
+  vi.mocked(trackStudioEvent).mockClear();
 });
 
 function tempDir(prefix: string): string {
@@ -32,20 +47,13 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-/** The hook over the real history routes and engine, on a project whose index.html reads "A". */
-async function studio({ withHistory = true } = {}) {
+/** The hook over `api`, on a project whose index.html reads "A". */
+async function render(dir: string, adapter: Partial<StudioApiAdapter>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const dir = tempDir("hf-studio-history-");
-  writeFileSync(join(dir, "index.html"), "A");
-  const history = await openProjectHistory({
-    projectDir: dir,
-    historyRoot: tempDir("hf-studio-history-root-"),
-  });
-  cleanup.push(() => history.close());
   const api = createStudioApi({
     listProjects: () => [],
     resolveProject: (id: string) => (id === "demo" ? { id, dir } : null),
-    ...(withHistory && { history: () => history }),
+    ...adapter,
   } as unknown as StudioApiAdapter);
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
     api.request(url.replace(/^\/api/, ""), init),
@@ -61,7 +69,37 @@ async function studio({ withHistory = true } = {}) {
   const file = () => readFileSync(join(dir, "index.html"), "utf8");
   const save = (content: string) => writeFileSync(join(dir, "index.html"), content);
   const readFile = async (path: string) => readFileSync(join(dir, path), "utf8");
-  return { dir, history, hook: () => hook, file, save, readFile };
+  return { dir, hook: () => hook, file, save, readFile };
+}
+
+/** The hook over the real history routes and engine, on a project whose index.html reads "A". */
+async function studio({ withHistory = true, isHeldElsewhere = () => false } = {}) {
+  const dir = tempDir("hf-studio-history-");
+  writeFileSync(join(dir, "index.html"), "A");
+  const history = await openProjectHistory({
+    projectDir: dir,
+    historyRoot: tempDir("hf-studio-history-root-"),
+  });
+  cleanup.push(() => history.close());
+  const host = await render(dir, {
+    ...(withHistory && {
+      history: () => (isHeldElsewhere() ? HISTORY_HELD_ELSEWHERE : history),
+    }),
+  });
+  return { ...host, history };
+}
+
+/** The hook over a host that opens the history only when asked to act, as the preview server does. */
+async function idleStudio() {
+  const dir = tempDir("hf-studio-history-");
+  writeFileSync(join(dir, "index.html"), "A");
+  const historyRoot = tempDir("hf-studio-history-root-");
+  const options = { projectDir: dir, historyRoot };
+  const kept = createHeldHistory(options);
+  cleanup.push(() => kept.close());
+  const startHost = () =>
+    render(dir, { history: () => kept.get(), historyState: () => kept.state() });
+  return { options, kept, startHost };
 }
 
 it("an edit Studio saved is undone and redone by the project's history, with the preview's before and after", async () => {
@@ -508,9 +546,295 @@ it("without a history on the server an edit still saves, and there is nothing to
   expect(file()).toBe("B");
 });
 
+it("undo says why while another app holds the history, and comes back by itself each time it is free", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, file, save, readFile } = await studio({ isHeldElsewhere: () => held });
+  for (const round of [1, 2, 3]) {
+    const label = `Edit ${round}`;
+    save("B");
+    await act(() =>
+      hook().recordEdit({ label, files: { "index.html": { before: "A", after: "B" } } }),
+    );
+    await vi.waitFor(() => expect(hook().undoLabel).toBe(label));
+
+    held = true;
+    expect(await act(() => hook().undo({ readFile }))).toEqual({
+      ok: false,
+      reason: "held-elsewhere",
+      message: HELD_ELSEWHERE_MESSAGE,
+    });
+    await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+    expect(file()).toBe("B");
+
+    held = false;
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await vi.waitFor(() => expect(hook().undoLabel).toBe(label));
+    expect(await act(() => hook().undo({ readFile }))).toMatchObject({ ok: true });
+    expect(file()).toBe("A");
+  }
+});
+
+it("turns undo off as soon as the server says another app took the history over", async () => {
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+});
+
+it("does not let a read begun before the history went away turn undo back on", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let deliver = () => {};
+  let delayed = true;
+  const reads: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const reply = await real(url, init);
+    if (!url.endsWith("/history/state")) return reply;
+    reads.push(((await reply.clone().json()) as { state: string }).state);
+    if (!delayed) return reply;
+    delayed = false;
+    await new Promise<void>((done) => (deliver = done));
+    return reply;
+  });
+  act(() => hook().noteOutsideChange());
+  await vi.waitFor(() => expect(reads).toEqual(["open"]));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toEqual(["open", "held"]));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+
+  await act(async () => deliver());
+  expect(hook().canUndo).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  expect(reads.length).toBeGreaterThan(2);
+  expect(hook().canUndo).toBe(false);
+});
+
+it("keeps checking after the first read following a hand-over fails, and gets undo back without a reload", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let failNext = true;
+  let reads = 0;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/history/state")) return real(url, init);
+    reads += 1;
+    if (!failNext) return real(url, init);
+    failNext = false;
+    return Promise.reject(new Error("network"));
+  });
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toBe(1));
+  expect(hook().canUndo).toBe(false);
+
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+});
+
+it("counts a step refused because another app holds the history, and no other refusal", async () => {
+  const { hook, readFile } = await studio({ isHeldElsewhere: () => true });
+  await act(() => hook().undo({ readFile }));
+  expect(vi.mocked(trackStudioEvent).mock.calls).toEqual([
+    ["undo_refused", { reason: "held_elsewhere", direction: "undo" }],
+  ]);
+  answer("/history/step", 500, { error: "disk full" });
+  await act(() => hook().undo({ readFile }));
+  expect(trackStudioEvent).toHaveBeenCalledTimes(1);
+});
+
+it("an idle tab gets Undo back from the saved log without taking the history, and its first Undo opens it", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  const { options, startHost } = await idleStudio();
+  const other = await openProjectHistory(options);
+  writeFileSync(join(options.projectDir, "index.html"), "B");
+  await other.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+
+  const { hook, file, readFile } = await startHost();
+  expect(hook().canUndo).toBe(false);
+
+  await other.close();
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+  expect(hook().undoLabel).toBeUndefined();
+  expect(hook().redoLabel).toBeUndefined();
+
+  for (const round of [1, 2]) {
+    const again = await openProjectHistory(options);
+    await again.close();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(hook().canUndo, `round ${round}`).toBe(true);
+  }
+
+  expect(await act(() => hook().undo({ readFile }))).toMatchObject({ ok: true });
+  expect(file()).toBe("A");
+  await vi.waitFor(() => expect(hook().canRedo).toBe(true));
+  expect(await act(() => hook().redo({ readFile }))).toMatchObject({ ok: true });
+  expect(file()).toBe("B");
+});
+
+it.skipIf(process.platform === "win32")(
+  "lets another app open the history, move the folder and open it again while an idle tab is visible",
+  async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    cleanup.push(() => vi.useRealTimers());
+    const { options, startHost } = await idleStudio();
+    const first = await openProjectHistory(options);
+    const { hook } = await startHost();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(hook().canUndo).toBe(false);
+    await first.close();
+
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    const moved = `${options.projectDir}-moved`;
+    renameSync(options.projectDir, moved);
+    cleanup.push(() => rmSync(moved, { recursive: true, force: true }));
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    const second = await openProjectHistory({ ...options, projectDir: moved });
+    await second.close();
+  },
+);
+
+it("opens the history when the page loads while it is free, so outside edits are recorded after", async () => {
+  const { kept, startHost } = await idleStudio();
+  await startHost();
+  await vi.waitFor(async () => expect(await kept.state()).toMatchObject({ state: "open" }));
+});
+
+/** Counts the reads of the history the hook sends from here on. */
+function countHistoryReads() {
+  const real = globalThis.fetch;
+  let reads = 0;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (url.endsWith("/history/state")) reads += 1;
+    return real(url, init);
+  });
+  return () => reads;
+}
+
+/** Makes the next read of the history's state fail as `fail` says: a rejected request, or an answer with a status. */
+function failNextStateRead(fail: "reject" | 503) {
+  const real = globalThis.fetch;
+  let pending = true;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (!pending || !url.endsWith("/history/state")) return real(url, init);
+    pending = false;
+    return fail === "reject"
+      ? Promise.reject(new Error("offline"))
+      : Promise.resolve(new Response("unavailable", { status: 503 }));
+  });
+}
+
+async function editedStudio(isHeldElsewhere: () => boolean) {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  const host = await studio({ isHeldElsewhere });
+  host.save("B");
+  await act(() =>
+    host.hook().recordEdit({
+      label: "Moved Title",
+      files: { "index.html": { before: "A", after: "B" } },
+    }),
+  );
+  await vi.waitFor(() => expect(host.hook().canUndo).toBe(true));
+  return host;
+}
+
+it("keeps rechecking when the read right after a held undo fails", async () => {
+  let held = false;
+  const { hook, readFile } = await editedStudio(() => held);
+  held = true;
+  failNextStateRead("reject");
+  expect(await act(() => hook().undo({ readFile }))).toMatchObject({ reason: "held-elsewhere" });
+  expect(hook().canUndo).toBe(false);
+
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+});
+
+it("keeps rechecking through a failed read while held, and stops on a valid answer", async () => {
+  let held = false;
+  const { hook } = await editedStudio(() => held);
+  held = true;
+  await act(() => hook().noteOutsideChange());
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+
+  failNextStateRead(503);
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+});
+
+it("does not recheck a project that has no history", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  await studio({ withHistory: false });
+  const reads = countHistoryReads();
+  await act(() => vi.advanceTimersByTimeAsync(9_000));
+  expect(reads()).toBe(0);
+});
+
+function pageHidden(hidden: boolean) {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  cleanup.push(() => Reflect.deleteProperty(document, "hidden"));
+}
+
+it("rereads a held history only while the page is visible, and stops once the history is back", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = true;
+  await studio({ isHeldElsewhere: () => held });
+  const reads = countHistoryReads();
+
+  pageHidden(true);
+  await act(() => vi.advanceTimersByTimeAsync(9_000));
+  expect(reads()).toBe(0);
+
+  pageHidden(false);
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  expect(reads()).toBe(1);
+
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  expect(reads()).toBe(2);
+  await act(() => vi.advanceTimersByTimeAsync(9_000));
+  expect(reads()).toBe(2);
+});
+
 /** Answers requests to `route` with `reply` instead of the engine, every other request as before; returns the undo. */
 function answer(
-  route: "/history" | "/history/step" | "/history/claim",
+  route: "/history/state" | "/history/step" | "/history/claim",
   status: number,
   reply: object | string,
 ) {
@@ -630,7 +954,7 @@ it("an edit whose history reply cannot be read is still saved, and the reply is 
   const { hook, file, save } = await studio();
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   cleanup.push(() => logged.mockRestore());
-  answer("/history", 200, "<html>");
+  answer("/history/state", 200, "<html>");
   save("B");
   await act(() =>
     hook().recordEdit({

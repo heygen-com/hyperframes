@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { resolveProject } from "../utils/project.js";
 import { loadProducer } from "../utils/producer.js";
 import { producerLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { c } from "../ui/colors.js";
 import { formatBytes, formatDuration, errorBox } from "../ui/format.js";
 import * as clack from "../ui/prompts.js";
@@ -258,12 +258,7 @@ export default defineCommand({
     }
 
     // ── Run benchmarks ───────────────────────────────────────────────────
-    const allowOutsideProjectAssets = outsideAssetsAllowed(
-      project.dir,
-      undefined,
-      (line) => console.warn(c.warn(`  ${line}`)),
-      { ownProjectsOnly: true },
-    );
+    const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(project.dir, undefined);
     const results: ConfigResult[] = [];
     // Each run's producer trace is noise in a benchmark table; --debug brings it back.
     requestTraceLogs({ debug: args.debug });

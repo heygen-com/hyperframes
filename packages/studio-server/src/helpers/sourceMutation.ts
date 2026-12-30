@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { replacementTimelineAssetId } from "@hyperframes/core/timeline-asset-id";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { removeElementWithGsapCascade } from "@hyperframes/parsers";
@@ -143,7 +144,7 @@ function findByHfId(document: Document, hfId: string): Element | null {
       // id drift. Don't silently patch an arbitrary one — surface it.
       // eslint-disable-next-line no-console
       console.warn(
-        `sourceMutation: data-hf-id "${hfId}" matched ${matches.length} elements; using the first. ids must be unique per document.`,
+        `sourceMutation: data-hf-id "${terminalText(hfId)}" matched ${matches.length} elements; using the first. ids must be unique per document.`,
       );
     }
     return matches[0] ?? null;

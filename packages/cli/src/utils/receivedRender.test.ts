@@ -9,13 +9,16 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  statSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
+import { parseCompositionEntryArg } from "./compositionEntry.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
 import { addOwnProject } from "./ownProjects.js";
+import { shellArg } from "./shellArg.js";
 import { terminalText } from "@hyperframes/core";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
@@ -109,15 +112,55 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
   });
 
   it("leaves outside files out of a project with no record that is not on the list, and names them", () => {
-    const { allowed, warn } = ownOnly(project());
+    const dir = project();
+    const { allowed, warn } = ownOnly(dir);
     expect(allowed()).toBe(false);
     const line = String(warn.mock.calls[0]?.[0] ?? "");
-    expect(line).toContain("has no received-files record and is not one you made on this machine");
-    expect(line).toContain("--include-outside-files");
+    expect(line).toContain("This project is not one you made on this machine");
+    expect(line).toContain(`hyperframes render ${shellArg(dir)} --include-outside-files`);
     for (const ref of ["../outside/pic.png", "../../outside/clip.mp4", "../outside/bg.png"]) {
       expect(line).toContain(ref);
     }
   });
+
+  it.each([
+    "unused.html",
+    "scenes/one.html",
+    "-scene one.html",
+    "--help.html",
+    "=x.html",
+    " a.html",
+  ])(
+    "puts the composition being rendered in the command it gives, as the CLI reads it back: %j",
+    (page) => {
+      const dir = project();
+      write(join(dir, page), `<img src="../outside/pic.png"><img src="../../outside/pic.png">`);
+      const { warn } = ownOnly(dir);
+      outsideAssetsAllowed(dir, page, warn, { ownProjectsOnly: true });
+      expect(String(warn.mock.calls[0]?.[0])).toContain(
+        `hyperframes render ${shellArg(dir)} --composition ${shellArg(`./${page}`)} --include-outside-files once`,
+      );
+      expect(parseCompositionEntryArg(`./${page}`, dir, statSync)).toEqual({
+        ok: true,
+        value: page,
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "gives no command to paste for a folder name no terminal can show",
+    () => {
+      const dir = join(project(), "..", "pro\u001bject");
+      write(join(dir, "index.html"), `<img src="../outside/pic.png">`);
+      const { allowed, warn } = ownOnly(dir);
+      expect(allowed()).toBe(false);
+      const line = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(line).toContain(
+        "run hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder once",
+      );
+      expect(line).toBe(terminalText(line));
+    },
+  );
 
   it("keeps outside files for a project on the list", () => {
     const dir = project();
@@ -127,8 +170,17 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("keeps outside files for a project off the list whose record lists only media", () => {
-    expect(ownOnly(project(received("assets/in.png"))).allowed()).toBe(true);
+  // Reproduce: ship a folder with an empty .hyperframes/received-files.json and render it.
+  it.each([
+    ["no files", received()],
+    ["only media", received("assets/in.png")],
+  ])("asks the list whatever record the folder came with: one that lists %s", (_, record) => {
+    const dir = project(record);
+    const { allowed, warn } = ownOnly(dir);
+    expect(allowed()).toBe(false);
+    expect(warn.mock.calls[0]?.[0]).toContain("is not one you made on this machine");
+    addOwnProject(dir);
+    expect(allowed()).toBe(true);
   });
 
   it("refuses outside files for a project on the list whose record lists a received entry", () => {

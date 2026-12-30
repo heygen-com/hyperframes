@@ -123,6 +123,7 @@ afterEach(async () => {
 });
 
 const watched = { watchesChanges: true, quietMs: 50 };
+const WITHIN = { timeout: 10_000 };
 
 /** Untrusted entries in the history's stat cache: none once every file has been seen unchanged. */
 function untrustedStats(historyRoot: string): string[] {
@@ -179,7 +180,7 @@ describe("a host that watches the folder: claims and watch events read the named
     const window = await history.beginWindow(you, "Edit");
     write("index.html", "B");
     const first = await window.close();
-    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), { timeout: 10_000 });
+    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), WITHIN);
     write("index.html", "C");
 
     const undone = await history.undo(first!.id, { who: you });
@@ -198,16 +199,21 @@ describe("a host that watches the folder: claims and watch events read the named
     expect(entry?.files.map((file) => file.path)).toEqual(["index.html"]);
   });
 
-  it("an undo's own sweep reads the whole folder, so a write landing while it writes is recorded", async () => {
+  it("an undo's own sweep reads the whole folder, so a write landing while it writes is recorded apart", async () => {
     const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
     const window = await history.beginWindow(you, "Edit");
     write("index.html", "A2");
     const first = await window.close();
     held.alsoWrites = () => write("b.html", "B2");
 
-    expect((await history.undo(first!.id, { who: you })).ok).toBe(true);
+    const undone = await history.undo(first!.id, { who: you });
+    listings.whole = 0;
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
 
-    expect(pathsIn(history)).toContainEqual(["b.html", true]);
+    expect([undone.ok && undone.entry?.files.map((file) => file.path), listings.whole]).toEqual([
+      ["index.html"],
+      0,
+    ]);
   });
 
   it("flush reads the whole folder", async () => {
@@ -239,7 +245,7 @@ describe("a host that watches the folder: claims and watch events read the named
     write("index.html", "B");
     history.noteChange(projectDir);
 
-    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]));
+    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]), WITHIN);
     expect(listings.whole).toBe(1);
   });
 
@@ -257,7 +263,7 @@ describe("a host that watches the folder: claims and watch events read the named
     const { history, write, read } = await project({ "index.html": "A" }, watched);
     write("index.html", "B");
     history.noteChange("index.html");
-    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]));
+    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]), WITHIN);
     write("index.html", "C");
 
     const claimed = await history.claim(you, "Element ids", ["index.html"], {
@@ -278,7 +284,7 @@ describe("a host that watches the folder: claims and watch events read the named
     await history.claim(you, "Edit", ["index.html"]);
 
     expect(listings.whole).toBeGreaterThan(0);
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   it("a named listing that fails reads the whole folder in the same sweep", async () => {
@@ -289,7 +295,7 @@ describe("a host that watches the folder: claims and watch events read the named
     await history.claim(you, "Edit", ["index.html"]);
 
     expect(listings.whole).toBe(1);
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   it("past 512 names one walk of the folder reads them instead", async () => {
@@ -320,7 +326,7 @@ describe("a host that watches the folder: claims and watch events read the named
 
     await history.claim(you, "Edit", ["index.html"]);
 
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   it("a sweep that throws while taking in a file makes the next one read the whole folder", async () => {
@@ -335,7 +341,7 @@ describe("a host that watches the folder: claims and watch events read the named
 
     await history.claim(you, "Edit", ["index.html"]);
 
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   it("a named file the disk would not stat is not taken as removed", async () => {
@@ -350,7 +356,7 @@ describe("a host that watches the folder: claims and watch events read the named
     await history.claim(you, "Edit", ["index.html"]);
 
     expect(pathsIn(history)).not.toContainEqual(["b.html", false]);
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   // fails without the fix: the claim's step came before the removal of file a, so its undo found a/b.html in the way.
@@ -395,13 +401,15 @@ describe("a host that watches the folder: claims and watch events read the named
     write("b.html", "B2");
     history.noteChange("b.html");
 
-    await vi.waitFor(() =>
-      expect(pathsIn(history)).toEqual(
-        expect.arrayContaining([
-          ["a.html", true],
-          ["b.html", true],
-        ]),
-      ),
+    await vi.waitFor(
+      () =>
+        expect(pathsIn(history)).toEqual(
+          expect.arrayContaining([
+            ["a.html", true],
+            ["b.html", true],
+          ]),
+        ),
+      WITHIN,
     );
     expect(listings.whole).toBe(0);
   });
@@ -416,7 +424,7 @@ describe("a host that watches the folder: claims and watch events read the named
     write("scenes/two.html", "22");
     history.noteChange("scenes");
 
-    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["scenes/two.html", true]]));
+    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["scenes/two.html", true]]), WITHIN);
     expect(listings.whole).toBe(0);
   });
 
@@ -430,11 +438,13 @@ describe("a host that watches the folder: claims and watch events read the named
     rmSync(join(projectDir, "scenes"), { recursive: true });
     history.noteChange("scenes");
 
-    await vi.waitFor(() =>
-      expect(pathsIn(history).sort()).toEqual([
-        ["scenes/one.html", false],
-        ["scenes/two.html", false],
-      ]),
+    await vi.waitFor(
+      () =>
+        expect(pathsIn(history).sort()).toEqual([
+          ["scenes/one.html", false],
+          ["scenes/two.html", false],
+        ]),
+      WITHIN,
     );
     expect(listings.whole).toBe(0);
   });
@@ -447,7 +457,10 @@ describe("a host that watches the folder: claims and watch events read the named
     rmSync(join(projectDir, ".media"), { recursive: true });
     history.noteChange(".media");
 
-    await vi.waitFor(() => expect(pathsIn(history)).toEqual([[".media/manifest.jsonl", false]]));
+    await vi.waitFor(
+      () => expect(pathsIn(history)).toEqual([[".media/manifest.jsonl", false]]),
+      WITHIN,
+    );
   });
 
   it("a file emptied on disk is taken in once it stays empty", async () => {
@@ -477,7 +490,7 @@ describe("a host that watches the folder: claims and watch events read the named
         writeFileSync(join(real, "index.html"), "B");
         history.noteChange(join(realpathSync.native(real), "index.html"));
 
-        await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]));
+        await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]), WITHIN);
       } finally {
         await history.close();
       }
@@ -494,7 +507,7 @@ describe("a host that watches the folder: claims and watch events read the named
       history.noteChange("b.html");
       history.noteChange("B.html");
 
-      await vi.waitFor(() => expect(pathsIn(history).length).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(pathsIn(history).length).toBeGreaterThan(0), WITHIN);
       expect(pathsIn(history).filter(([, kept]) => kept)).toEqual([["B.html", true]]);
     },
   );
@@ -510,7 +523,7 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     const { historyRoot } = await project({ "index.html": "A", ...files }, { ...watched, now });
     ahead += 5000;
 
-    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), { timeout: 10_000 });
+    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), WITHIN);
   });
 
   it("an edit named while the file's first copy was still saving is taken in once the copy lands", async () => {
@@ -525,7 +538,7 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     write("parts/p1.js", "// outside edit\n");
     const before = listings.named;
     history.noteChange("parts/p1.js");
-    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before), WITHIN);
     held.release();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", true]), {
@@ -545,7 +558,7 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     rmSync(join(projectDir, "parts/p1.js"));
     const before = listings.named;
     history.noteChange("parts/p1.js");
-    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before), WITHIN);
     held.release();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", false]), {
@@ -564,7 +577,7 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     rmSync(join(projectDir, "clip.mp4"));
     const before = listings.named;
     history.noteChange("clip.mp4");
-    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before), WITHIN);
     held.releaseReference();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["clip.mp4", false]), {

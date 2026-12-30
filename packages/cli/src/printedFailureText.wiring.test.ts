@@ -9,6 +9,7 @@ const SRC = fileURLToPath(new URL(".", import.meta.url));
 const SHOWS_TEXT_AS_WRITTEN = new Set([
   "terminalText",
   "terminalLines",
+  "terminalFailure",
   "terminalTextDeep",
   "errorBox",
   "stringify",
@@ -21,7 +22,7 @@ const WRITES_TO_A_PIPE_ITS_PARENT_READS: Record<string, string> = {
   "utils/cancellableProcess.ts": "passes on its own worker's stderr, as an inherited stream would",
   "whisper/sherpaWorker.ts": "`whisper/sherpa.ts` reads the prefixed line and builds the failure",
 };
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "info", "debug"]);
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "info", "debug", "dir", "table", "trace"]);
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -248,9 +249,9 @@ it("finds a value printed as it came in a file that runs before a command", () =
   expect(found).toEqual(["sample.ts:1", "sample.ts:5", "sample.ts:7"]);
 });
 
-// The CLI's print calls, counted per file: `console` prints, `clack.log` lines, `clack.intro`,
-// `outro`, `note` and `cancel`, the lines of a spinner (a name that says so: `s`, `spin`, `spinner`,
-// `…Spinner`), and writes to the process's own stdout and stderr (as `process.stdout` or a bare
+// The print calls of the CLI and of the packages it runs, counted per file: `console` prints, `clack.log` lines,
+// `clack.intro`, `outro`, `note` and `cancel`, the lines of a spinner (a name that says so: `s`, `spin`,
+// `spinner`, `…Spinner`), and writes to the process's own stdout and stderr (as `process.stdout` or a bare
 // `stdout`). A print made any other way is not seen here.
 //
 // A print call is "plain" when all it prints is text the CLI wrote, by shape: literals, counts,
@@ -454,10 +455,31 @@ function movedCounts(counted: Counts, baseline: Counts, forAnotherProgram: Count
   });
 }
 
+const PACKAGES = join(SRC, "..", "..");
+const RUN_BY_THE_CLI = ["core", "engine", "lint", "parsers", "producer", "studio-server"];
+const slashed = (path: string) => path.split(sep).join("/");
+const RUNS_IN_THE_PAGE = /^core\/src\/runtime\//;
+
+/** Every checked file by the name its count is kept under: from `src` for the CLI, from `packages` for the others. */
+function checkedFiles(): [string, string][] {
+  const studio = join(PACKAGES, "studio");
+  const others = [
+    ...RUN_BY_THE_CLI.flatMap((name) => sources(join(PACKAGES, name, "src"))),
+    ...readdirSync(studio)
+      .filter((name) => /^vite\..*(?<!\.test)\.ts$/.test(name))
+      .map((name) => join(studio, name)),
+  ];
+  return [
+    ...sources(SRC).map((path): [string, string] => [slashed(relative(SRC, path)), path]),
+    ...others
+      .map((path): [string, string] => [slashed(relative(PACKAGES, path)), path])
+      .filter(([name]) => !RUNS_IN_THE_PAGE.test(name)),
+  ];
+}
+
 function countsOfEveryFile(): Counts {
   const counts: Counts = {};
-  for (const path of sources(SRC)) {
-    const name = relative(SRC, path).split(sep).join("/");
+  for (const [name, path] of checkedFiles()) {
     const count = countedPrints(name, readFileSync(path, "utf8"));
     if (count > 0) counts[name] = count;
   }
@@ -552,4 +574,20 @@ it("says what to do when a file's count moves, and counts output meant for anoth
   expect(moved({ "a.ts": 2 }, { "tool.ts": 2 })).toEqual([
     expect.stringMatching(/^tool\.ts: 0 print call\(s\) counted, fewer than the 2 listed /),
   ]);
+});
+
+const ANSWERED_BY_ITS_HOST: Record<string, string> = {
+  "studio-server/src/createStudioApi.ts": "a host that mounts it keeps its own error answer",
+  "server/shareRoutes.ts": "mounted on the Studio server's app",
+};
+
+it("answers a failed route and a failed file read through core's failedResponse, on every local server", () => {
+  const missing = checkedFiles().flatMap(([name, path]) => {
+    const text = readFileSync(path, "utf8");
+    const raw = /\bReadable\.toWeb\(/.test(text) && name !== "core/src/failedResponse.ts";
+    const made = text.match(/= new Hono\b|= (mod\.)?createStudioApi\(/g)?.length ?? 0;
+    const answered = text.match(/\.onError\(answerFailedRoute\);/g)?.length ?? 0;
+    return raw || made !== answered + (name in ANSWERED_BY_ITS_HOST ? 1 : 0) ? [name] : [];
+  });
+  expect(missing).toEqual([]);
 });
