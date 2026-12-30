@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -186,12 +188,56 @@ test("--help and -h print usage and exit 0 without a request; unknown flags and 
 });
 
 // Speech with one timed word; the audio itself is the file named by $TTS_AUDIO.
-const speaking = `data:text/javascript,import { readFileSync } from "node:fs";
-globalThis.fetch = async (url) => String(url).endsWith("/voices/speech")
-  ? new Response(JSON.stringify({ data: { audio_url: "https://audio.example/a",
+const speaking = `data:text/javascript,import { existsSync, readFileSync, renameSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import fs from "node:fs";
+import { resolve } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TTS_LINK === "missing") {
+  const mkdir = fs.mkdirSync;
+  fs.mkdirSync = (path, ...args) => {
+    const made = mkdir(path, ...args);
+    if (path === resolve("project")) {
+      renameSync("project", "old");
+      console.error("folder moved");
+    }
+    return made;
+  };
+  syncBuiltinESMExports();
+} else if (process.env.TTS_LINK === "serialize") {
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (file, ...args) => {
+    if (existsSync("old") && String(file).includes("words.json")) console.error("staged timings");
+    return write(file, ...args);
+  };
+  syncBuiltinESMExports();
+}
+globalThis.fetch = async (url) => {
+  if (!String(url).endsWith("/voices/speech")) return new Response(readFileSync(process.env.TTS_AUDIO));
+  console.error("speech requested");
+  if (process.env.TTS_LINK === "serialize") {
+    const stringify = JSON.stringify;
+    JSON.stringify = (value, ...rest) => {
+      if (Array.isArray(value) && value[0]?.id === "w0") {
+        renameSync("project", "old");
+        renameSync("other", "project");
+        console.error("folder swapped");
+      }
+      return stringify(value, ...rest);
+    };
+  } else if (process.env.TTS_LINK === "missing") {
+    renameSync("other", "project");
+  } else if (process.env.TTS_LINK === "swap") {
+    renameSync("project", "old");
+    renameSync("other", "project");
+  } else if (process.env.TTS_LINK) {
+    if (process.env.TTS_LINK === "move") unlinkSync("out");
+    else if (existsSync("out")) rmdirSync("out");
+    symlinkSync(process.cwd(), "out", "dir");
+  }
+  return new Response(JSON.stringify({ data: { audio_url: "https://audio.example/a",
       word_timestamps: [{ word: "Hello", start: 0, end: 0.4 }] } }),
-      { headers: { "content-type": "application/json" } })
-  : new Response(readFileSync(process.env.TTS_AUDIO));
+      { headers: { "content-type": "application/json" } });
+};
 const { mediaTransport } = await import(${JSON.stringify(new URL("../../scripts/lib/media-fetch.mjs", import.meta.url).href)});
 mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);`;
 
@@ -208,7 +254,7 @@ const canLink = (() => {
   }
 })();
 
-function speak(dir, args, audio) {
+function speak(dir, args, audio, link = "") {
   return spawnSync(process.execPath, ["--import", speaking, script, "Hello", ...args], {
     cwd: dir,
     encoding: "utf8",
@@ -218,6 +264,7 @@ function speak(dir, args, audio) {
       HYPERFRAMES_API_KEY: "",
       HEYGEN_ACCESS_TOKEN: "t",
       TTS_AUDIO: audio,
+      TTS_LINK: link,
     },
   });
 }
@@ -278,3 +325,193 @@ test(
     }
   },
 );
+
+for (const alias of [
+  "same name",
+  "same file",
+  "linked folder",
+  "new file in linked folder",
+  "folder linked during speech",
+]) {
+  test(
+    `speech and timing files must be separate: ${alias}`,
+    {
+      skip: alias.includes("folder") && !canLink,
+    },
+    (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const source = join(dir, "source.mp3");
+      const narration = join(dir, "take.mp3");
+      writeFileSync(source, "new speech");
+      const missing = alias === "new file in linked folder";
+      if (!missing) writeFileSync(narration, "previous speech");
+      const late = alias === "folder linked during speech";
+      if (alias === "linked folder" || missing) symlinkSync(dir, join(dir, "out"), "dir");
+      if (alias === "same file") linkSync(narration, join(dir, "words.json"));
+      const words = alias.includes("folder")
+        ? "out/take.mp3"
+        : alias === "same file"
+          ? "words.json"
+          : "./take.mp3";
+      const run = speak(
+        dir,
+        ["--voice", "v1", "-o", "take.mp3", "--words", words],
+        source,
+        late ? "add" : "",
+      );
+      if (missing) assert.equal(existsSync(narration), false);
+      else assert.equal(readFileSync(narration, "utf8"), "previous speech");
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /--words/);
+      assert.equal(run.stderr.includes("speech requested"), late);
+    },
+  );
+}
+
+for (const exists of [false, true]) {
+  test(
+    `timing output cannot replace a linked speech folder: exists=${exists}`,
+    { skip: !canLink },
+    (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const source = join(dir, "source.mp3");
+      writeFileSync(source, "new speech");
+      const target = exists ? dir : join(dir, "assets");
+      symlinkSync(target, join(dir, "out"), "dir");
+      const speech = exists ? "out/take.mp3" : "assets/take.mp3";
+      const words = exists ? "out" : "out/take.mp3";
+      const run = speak(dir, ["--voice", "v1", "-o", speech, "--words", words], source);
+      assert.doesNotMatch(run.stderr, /speech requested/);
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /--words/);
+      assert.ok(lstatSync(join(dir, "out")).isSymbolicLink());
+      assert.equal(existsSync(join(target, "take.mp3")), false);
+    },
+  );
+}
+
+for (const ext of ["mp3", "wav"]) {
+  test(
+    `a moved speech folder cannot replace the timing file with ${ext}`,
+    {
+      skip: !canLink || (ext === "wav" && !hasFfmpeg),
+    },
+    (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const source = join(dir, "source.wav");
+      if (ext === "wav") {
+        assert.equal(
+          spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=d=0.1", source]).status,
+          0,
+        );
+      } else writeFileSync(source, "speech");
+      const words = "take." + ext;
+      writeFileSync(join(dir, words), "previous timings");
+      mkdirSync(join(dir, "audio"));
+      symlinkSync(join(dir, "audio"), join(dir, "out"), "dir");
+      const run = speak(
+        dir,
+        ["--voice", "v1", "-o", "out/" + words, "--words", words],
+        source,
+        "move",
+      );
+      assert.match(run.stderr, /speech requested/);
+      assert.ok(readFileSync(join(dir, words)).equals(Buffer.from("previous timings")));
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /--words/);
+    },
+  );
+}
+
+for (const moved of ["speech", "words"]) {
+  test(`redirecting the ${moved} folder leaves unrelated files intact`, { skip: !canLink }, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const source = join(dir, "source.mp3");
+    writeFileSync(source, "new speech");
+    mkdirSync(join(dir, "audio"));
+    symlinkSync(join(dir, "audio"), join(dir, "out"), "dir");
+    const speech = moved === "speech" ? "out/take.mp3" : "audio/take.mp3";
+    const words = moved === "words" ? "out/words.json" : "audio/words.json";
+    writeFileSync(join(dir, "take.mp3"), "unrelated speech");
+    writeFileSync(join(dir, "words.json"), "unrelated words");
+    const run = speak(dir, ["--voice", "v1", "-o", speech, "--words", words], source, "move");
+    assert.match(run.stderr, /speech requested/);
+    assert.equal(readFileSync(join(dir, "take.mp3"), "utf8"), "unrelated speech");
+    assert.equal(readFileSync(join(dir, "words.json"), "utf8"), "unrelated words");
+    assert.equal(run.status, 1);
+  });
+}
+
+for (const moved of ["speech", "words"]) {
+  test(`a swapped parent cannot redirect a new ${moved} folder`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const source = join(dir, "source.mp3");
+    writeFileSync(source, "new speech");
+    mkdirSync(join(dir, "project"));
+    mkdirSync(join(dir, "other", "exports"), { recursive: true });
+    const name = moved === "speech" ? "take.mp3" : "words.json";
+    writeFileSync(join(dir, "other", "exports", name), "previous file");
+    const target = join("project", "exports", name);
+    const args = moved === "speech" ? ["-o", target] : ["-o", "take.mp3", "--words", target];
+    const run = speak(dir, ["--voice", "v1", ...args], source, "swap");
+    assert.match(run.stderr, /speech requested/);
+    assert.equal(readFileSync(join(dir, target), "utf8"), "previous file");
+    assert.equal(run.status, 1);
+  });
+}
+
+test("a swapped parent never gets a temporary speech folder", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, "source.mp3");
+  writeFileSync(source, "new speech");
+  mkdirSync(join(dir, "project"));
+  mkdirSync(join(dir, "other"));
+  const run = speak(dir, ["--voice", "v1", "-o", "project/exports/take.mp3"], source, "swap");
+  assert.match(run.stderr, /speech requested/);
+  assert.equal(existsSync(join(dir, "project", "exports")), false);
+  assert.equal(run.status, 1);
+});
+
+test("a project replaced while encoding words gets no temporary transcript", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, "source.mp3");
+  writeFileSync(source, "new speech");
+  mkdirSync(join(dir, "project"));
+  mkdirSync(join(dir, "other"));
+  const run = speak(
+    dir,
+    ["--voice", "v1", "-o", "take.mp3", "--words", "project/words.json"],
+    source,
+    "serialize",
+  );
+  assert.match(run.stderr, /folder swapped/);
+  assert.doesNotMatch(run.stderr, /staged timings/);
+  assert.equal(run.status, 1);
+});
+
+test("a timing folder missing while recording its identity stops speech before the request", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, "source.mp3");
+  writeFileSync(source, "new speech");
+  mkdirSync(join(dir, "other"));
+  writeFileSync(join(dir, "other/words.json"), "previous file");
+  const run = speak(
+    dir,
+    ["--voice", "v1", "-o", "take.mp3", "--words", "project/words.json"],
+    source,
+    "missing",
+  );
+  assert.match(run.stderr, /folder moved/);
+  const folder = existsSync(join(dir, "other")) ? "other" : "project";
+  assert.equal(readFileSync(join(dir, folder, "words.json"), "utf8"), "previous file");
+  assert.doesNotMatch(run.stderr, /speech requested/);
+  assert.equal(run.status, 1);
+});
