@@ -1316,10 +1316,15 @@
       }
 
       function onSeek(event) {
-        const time = clamp(Number(event.detail?.time) || 0, 0, DUR);
-        const timeline = window.__timelines["canopy-part-title"];
-        timeline.totalTime(time, true);
-        renderAt(time);
+        repaint(event.detail?.time);
+      }
+      function repaint(time) {
+        const local = tl ? tl.time() : 0;
+        const host = renderer.domElement.closest("[data-composition-id]");
+        const start = host && window.__hfResolveMediaStartSeconds?.(host);
+        const offset = start ?? Number(host?.dataset.start ?? 0);
+        const precise = time - offset;
+        renderAt(Math.abs(precise - local) < 1e-6 ? precise : local);
       }
       window.addEventListener("hf-seek", onSeek);
       window.__cptInstance = {
@@ -1353,7 +1358,7 @@
       for (const { group } of leaves) group.visible = true;
       renderer.compile(scene, camera);
       renderAt(0);
-      renderAt(window.__hfThreeTime ?? (tl ? tl.time() : 0));
+      repaint(window.__hfThreeTime);
       /* Draw across the timeline and flush the GPU before ready, so shader links
          and texture uploads land in the readiness gate, not the first visible frames. */
       async function warmGpu() {

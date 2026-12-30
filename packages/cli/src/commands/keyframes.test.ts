@@ -205,15 +205,18 @@ describe("keyframes shot output", () => {
     },
   );
 
-  it("keeps an image added to the page while the shot was rendering", () => {
+  it.each([
+    ["logo.png", '<img src="logo.png">'],
+    ["hero,wide.png", '<img srcset="hero,wide.png 1x">'],
+  ])("keeps %s added to the page while the shot was rendering", (name, markup) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-shot-update-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const page = join(dir, "index.html");
-    const picture = join(dir, "logo.png");
+    const picture = join(dir, name);
     writeFileSync(page, "<main></main>");
     writeFileSync(picture, "original");
     const check = ensureShotOutputDir(picture, page);
-    writeFileSync(page, '<img src="logo.png">');
+    writeFileSync(page, markup);
     expect(() => saveShot(picture, new Uint8Array([1]), check)).toThrow(/must not overwrite/);
     expect(readFileSync(picture, "utf8")).toBe("original");
   });

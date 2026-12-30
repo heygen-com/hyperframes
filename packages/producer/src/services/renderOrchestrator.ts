@@ -210,6 +210,7 @@ import {
   buildArtifactExpectation,
   commitArtifactTransaction,
 } from "./render/artifactTransaction.js";
+import { RenderInputs } from "./render/renderInputs.js";
 import { createRenderWorkDir, ensureFolder } from "./render/renderDirOwner.js";
 import {
   capturePathForPlanKind,
@@ -901,6 +902,8 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
   warnings: RenderWarning[];
   error?: string;
   outputPath?: string;
+  outputIndex?: number;
+  reservedOutputIndexes?: readonly number[];
   duration?: number;
   totalFrames?: number;
   /** The film frames a `range` render captures; `totalFrames` and `duration` then describe this window. */
@@ -3513,20 +3516,24 @@ async function renderJob(
   });
 
   try {
-    await executeRenderPipeline({
-      audioOnly,
-      job,
-      projectDir,
-      outputPath,
-      workDir,
-      logPath,
-      pipelineStart,
-      execution,
-      assertRenderActive,
-      preserveVideoOnly: (path) => {
-        preservedVideoPath = path;
-      },
-    });
+    const reads = new RenderInputs();
+    await reads.run(() =>
+      executeRenderPipeline({
+        reads,
+        audioOnly,
+        job,
+        projectDir,
+        outputPath,
+        workDir,
+        logPath,
+        pipelineStart,
+        execution,
+        assertRenderActive,
+        preserveVideoOnly: (path) => {
+          preservedVideoPath = path;
+        },
+      }),
+    );
   } finally {
     forgetWorkerPhases(job);
     await execution.dispose();
@@ -3544,6 +3551,7 @@ function loadResumeKeyOrWarn(resume: boolean, log: ProducerLogger): Buffer | nul
 }
 
 async function executeRenderPipeline(input: {
+  reads: RenderInputs;
   audioOnly: boolean;
   job: RenderJob;
   projectDir: string;
@@ -3640,6 +3648,8 @@ async function executeRenderPipeline(input: {
     input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,
     () => projectInputs(projectDir, job.config.entryFile, [job.config.variables ?? {}]),
+    input.reads,
+    new Set(job.reservedOutputIndexes),
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
   const needsAlpha = outputNeedsAlpha(outputFormat);
@@ -6669,6 +6679,7 @@ async function executeRenderPipeline(input: {
       executionSignal,
     );
 
+    const publishedPath = artifactTransaction.destinationPath;
     const totalElapsed = Date.now() - pipelineStart;
 
     const tmpPeakBytes = existsSync(workDir) ? sampleDirectoryBytes(workDir) : 0;
@@ -6768,13 +6779,14 @@ async function executeRenderPipeline(input: {
       // directory, not a single file — the captured frames already live in
       // `framesDir` under workDir during a debug run anyway, and an HLS
       // render's pre-segmentation `video-only.mp4` is already in workDir.
-      if (!isPngSequence && !isHls && existsSync(outputPath)) {
+      if (!isPngSequence && !isHls && existsSync(publishedPath)) {
         const debugOutput = join(workDir, `output${videoExt}`);
-        copyFileSync(outputPath, debugOutput);
+        copyFileSync(publishedPath, debugOutput);
       }
     }
 
-    job.outputPath = outputPath;
+    job.outputPath = publishedPath;
+    job.outputIndex = artifactTransaction.outputIndex;
     updateJobStatus(job, "complete", "Render complete", 100, onProgress);
     await eventPublisher.flush();
   } catch (caught) {

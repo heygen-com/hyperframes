@@ -492,7 +492,7 @@ function parsePreviewVariablesParam(
 }
 
 /** ETag salt so cached previews revalidate when the variable values change. */
-function variablesEtagSalt(raw: string | undefined): string {
+export function variablesEtagSalt(raw: string | undefined): string {
   if (!raw) return "";
   return `:vars:${createHash("sha1").update(raw).digest("hex").slice(0, 12)}`;
 }
@@ -502,7 +502,7 @@ function variablesEtagSalt(raw: string | undefined): string {
  * route should 400; otherwise `values` is the override object (or null when
  * the param is absent) and `raw` feeds the ETag salt.
  */
-function previewVariablesFromRequest(rawVariables: string | undefined):
+export function previewVariablesFromRequest(rawVariables: string | undefined):
   | { error: string }
   | {
       error?: undefined;
@@ -1429,20 +1429,28 @@ export function registerPreviewRoutes(
     let servedPath = keptForOldPage?.path ?? file;
     let servedContentType = keptForOldPage?.contentType ?? contentType;
     if (proxyVariant !== undefined) {
+      const sourceProbe = proxyBox && mediaCodecProbeCache.get(file);
       try {
         // A cached copy settles before any timer; a transcode never holds one of
         // the browser's few connections to this host. 202 until the copy lands.
         if (c.req.query(PREVIEW_PROXY_RETRY_PARAM) !== undefined) {
-          await retryProxyCopy(project.dir, file, proxyVariant, proxyBox);
+          await retryProxyCopy(project.dir, file, proxyVariant, proxyBox, sourceProbe);
         }
         const urgency = parseProxyPriorityHeader(c.req.header(PREVIEW_PROXY_PRIORITY_HEADER));
         servedPath = await resolveProxy(project.dir, file, proxyVariant, proxyBox, {
           ...urgency,
+          ...(sourceProbe && { sourceProbe }),
           waitMs: 0,
         });
       } catch (err) {
         if (err instanceof ProxyWaitTimeoutError) {
-          const progress = await proxyCopyProgress(project.dir, file, proxyVariant, proxyBox);
+          const progress = await proxyCopyProgress(
+            project.dir,
+            file,
+            proxyVariant,
+            proxyBox,
+            sourceProbe,
+          );
           return c.text("media proxy is being made", 202, {
             "Retry-After": progress === undefined ? String(PROXY_PENDING_RETRY_AFTER_SECONDS) : "1",
             "Cache-Control": "no-store",

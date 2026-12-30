@@ -3,17 +3,22 @@ import React, { act, isValidElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../player/store/playerStore";
+import { usePreviewVariablesStore } from "./previewVariablesStore";
 import { useRenderClipContent } from "./useRenderClipContent";
 
 vi.mock("../player", async (original) => ({
   ...(await original<typeof import("../player")>()),
-  CompositionThumbnail: ({ contentRevision }: { contentRevision?: number }) =>
-    React.createElement("i", { "data-revision": String(contentRevision) }),
+  CompositionThumbnail: (props: { contentRevision?: number; previewUrl: string }) =>
+    React.createElement("i", {
+      "data-revision": String(props.contentRevision),
+      "data-values": String(new URL(props.previewUrl, "http://x").searchParams.get("variables")),
+    }),
 }));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
+  usePreviewVariablesStore.getState().setValues(null);
   usePlayerStore.setState({ thumbnailMode: "hidden", thumbnailRevisions: {} });
   document.body.innerHTML = "";
 });
@@ -48,6 +53,34 @@ describe("useRenderClipContent and thumbnail revisions", () => {
 
     expect(new Set(renderers).size).toBe(1);
   });
+
+  it.each([null, "/api/projects/my-project/preview/comp/compositions/open.html"])(
+    "draws the shown composition's clips with the previewed values, and a nested scene without (%s)",
+    (activePreviewUrl) => {
+      usePlayerStore.setState({ thumbnailMode: "adaptive" });
+      const canvas = { id: "canvas", tag: "canvas", start: 0, duration: 4, track: 1 };
+      function Harness() {
+        const render = useRenderClipContent({
+          projectIdRef: { current: "my-project" },
+          compIdToSrc: new Map(),
+          activePreviewUrl,
+          effectiveTimelineDuration: 12,
+        });
+        const style = { clip: "#222", label: "#fff" };
+        return React.createElement("div", null, render(canvas, style), render(nested, style));
+      }
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(host);
+      act(() => root.render(React.createElement(Harness)));
+      const values = () =>
+        [...host.querySelectorAll("[data-values]")].map((el) => el.getAttribute("data-values"));
+      expect(values()).toEqual(["null", "null"]);
+
+      act(() => usePreviewVariablesStore.getState().setValues({ BACK: "#22aa44" }));
+      expect(values()).toEqual(['{"BACK":"#22aa44"}', "null"]);
+      act(() => root.unmount());
+    },
+  );
 
   it("draws a composition clip's thumbnail at its own revision, and again when that revision is bumped", () => {
     usePlayerStore.setState({

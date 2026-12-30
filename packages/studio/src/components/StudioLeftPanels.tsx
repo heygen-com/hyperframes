@@ -49,7 +49,8 @@ export const StudioLeftPanels = memo(function StudioLeftPanels({
   onAddAssetToTimeline,
   onAddCompositionToTimeline,
 }: StudioLeftPanelsProps) {
-  const { projectId, renderQueue, showToast, waitForPendingDomEditSaves } = useStudioShellContext();
+  const { projectId, activeCompPath, renderQueue, showToast, waitForPendingDomEditSaves } =
+    useStudioShellContext();
   const {
     compositions,
     assets,
@@ -103,6 +104,7 @@ export const StudioLeftPanels = memo(function StudioLeftPanels({
             projectId={projectId}
             compositions={compositions}
             activeComposition={editingFile?.path ?? null}
+            previewedComposition={activeCompPath}
             onSelect={onSelectComposition}
             onAddToTimeline={onAddCompositionToTimeline}
             onRenderComposition={handleRenderComposition}

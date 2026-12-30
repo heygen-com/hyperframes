@@ -33,7 +33,7 @@ function boxAt(src: Buffer, off: number, at: number, limit: number): Box {
   return { type: src.toString("latin1", off + 4, off + 8), start: at, bodyStart, end: at + size };
 }
 
-function childBoxes(buf: Buffer, parent: Box): Box[] {
+export function childBoxes(buf: Buffer, parent: Box = boxAt(buf, 0, 0, buf.length)): Box[] {
   const boxes: Box[] = [];
   for (let at = parent.bodyStart; at < parent.end; at = boxes.at(-1)!.end) {
     boxes.push(boxAt(buf, at, at, parent.end));
