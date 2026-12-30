@@ -14,13 +14,23 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeEffect, writeLibrary } from "./__fixtures__/nextLibrary.js";
 import { nextRound } from "./next.js";
+import * as runner from "./run.js";
 
-vi.mock("./run.js", () => ({ run: async () => ({}) }));
+// Run the real mailbox and planning request with a local clip and saved analysis.
+vi.mock("./scene.js", async (original) => ({
+  ...(await original<typeof import("./scene.js")>()),
+  peopleIn: async () => 1,
+}));
+const clip = { width: 540, height: 960, sound: true, path: "c.mp4", seconds: 10, src: "c.mp4" };
 vi.mock("./clip.js", async (original) => ({
   ...(await original<typeof import("./clip.js")>()),
   clipFromPage: async (_project: string, page: string) => {
     if (page !== starting) throw new Error("Expected the starting page");
-    return { width: 540, height: 960, sound: true };
+    return clip;
+  },
+  sheet: async (_path: string, _at: number[], file: string) => {
+    writeFileSync(file, "picture");
+    return ["0"];
   },
 }));
 
@@ -54,6 +64,15 @@ const later = (library: string, style?: string, note = "") => {
     JSON.stringify({ words: [{ word: "Word", start: 0, end: 1 }] }),
   );
   writeFileSync(join(dir, "plan.json"), "{}");
+  writeFileSync(join(dir, "layout.json"), "previous");
+  const answers = join(dir, "mailbox", "answers");
+  mkdirSync(answers, { recursive: true });
+  writeFileSync(join(answers, "ask-pick-a0.json"), JSON.stringify({ text: "[]" }));
+  writeFileSync(join(dir, "cuts.json"), "[]");
+  writeFileSync(
+    join(dir, "motion.json"),
+    JSON.stringify({ said: "", heads: [], hands: false, moves: [], fingers: [] }),
+  );
 };
 const simplePreset = () => {
   const preset = join(elsewhere, "presets", "simple");
@@ -63,15 +82,18 @@ const simplePreset = () => {
 };
 const expectUnchanged = () => {
   expect(readFileSync(join(at, "index.html"), "utf8")).toBe(edited);
+  expect(readFileSync(join(at, ".hyperframes", "auto", "layout.json"), "utf8")).toBe("previous");
   expect(readFileSync(join(at, ".hyperframes", "auto", "plan.json"), "utf8")).toBe("{}");
 };
 const expectReset = () => {
   expect(readFileSync(join(at, "index.html"), "utf8")).toBe(starting);
+  expect(existsSync(join(at, ".hyperframes", "auto", "layout.json"))).toBe(false);
+  expect(existsSync(join(at, ".hyperframes", "auto", "plan-ask.json"))).toBe(true);
   expect(existsSync(join(at, ".hyperframes", "auto", "plan.json"))).toBe(false);
 };
 const round = (library?: string) =>
   nextRound(
-    { work: ".hyperframes/auto", project: at, untilMs: 300, ...(library ? { library } : {}) },
+    { work: ".hyperframes/auto", project: at, untilMs: 4000, ...(library ? { library } : {}) },
     () => {},
   );
 
@@ -124,9 +146,68 @@ it("keeps both files if the only readable effect does not fit the starting clip"
   expectUnchanged();
   expect(ended).toMatchObject({ type: "error", code: "refused" });
   writeFileSync(join(tall, "effect.json"), '{"footage":{"aspect":["9:16"]}}');
-  expect(await round(elsewhere)).toMatchObject({ type: "continue" });
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });
+
+it("cannot reset a page after the round ends during read", async () => {
+  later(elsewhere);
+  const run = vi
+    .spyOn(runner, "run")
+    .mockImplementationOnce(() => new Promise<never>(() => undefined));
+  try {
+    const ended = await nextRound(
+      { project: at, library: elsewhere, work: ".hyperframes/auto", untilMs: 0 },
+      () => {},
+    );
+    expect(ended.type).toBe("continue");
+    const resume = run.mock.calls[0]?.[3]?.beforePlan;
+    if (!resume) throw new Error("No replay to resume");
+    await expect(resume()).rejects.toThrow(/round has ended/);
+    expectUnchanged();
+  } finally {
+    run.mockRestore();
+  }
+});
+
+it("keeps both files while waiting for the pick to finish", async () => {
+  later(elsewhere);
+  rmSync(join(at, ".hyperframes", "auto", "mailbox", "answers", "ask-pick-a0.json"));
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "waiting", needs: [{ id: "ask-pick-a0" }] });
+});
+
+it.each([
+  { footage: { covers: true }, duration_s: { min: 7 } },
+  { numbers: "needs" },
+  { footage: { people: 2 } },
+  { footage: { shots: 2 } },
+])("keeps both files when the scene or words exclude the only effect %j", async (meta) => {
+  later(elsewhere);
+  writeFileSync(join(elsewhere, "example", "effect.json"), JSON.stringify(meta));
+  const ended = await round(elsewhere);
+  expectUnchanged();
+  expect(ended).toMatchObject({ type: "error", code: "refused" });
+});
+
+it.each(["preset", "library"])(
+  "keeps both files when a %s picture cannot be read",
+  async (kind) => {
+    later(elsewhere, kind === "preset" ? "simple" : undefined);
+    if (kind === "preset") {
+      const preset = simplePreset();
+      writeFileSync(join(preset, "STYLE.md"), "Use the simple look.");
+      writeEffect(preset, "example");
+      mkdirSync(join(preset, "looks.jpg"));
+    } else {
+      mkdirSync(join(elsewhere, "looks", "looks-1.jpg"), { recursive: true });
+    }
+    const ended = await round(elsewhere);
+    expectUnchanged();
+    expect(ended).toMatchObject({ type: "error", code: "runtime_error" });
+  },
+);
 
 it("keeps both files when a preset only offers effects requiring speech and there are no words", async () => {
   later(elsewhere, "simple");
@@ -157,7 +238,7 @@ it("skips a broken effect when the library still has a usable one", async () => 
   later(elsewhere);
   writeFileSync(join(elsewhere, "example", "effect.json"), "[");
   writeEffect(elsewhere, "working");
-  expect(await round(elsewhere)).toMatchObject({ type: "continue" });
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });
 
@@ -232,7 +313,7 @@ it("accepts an empty style list when the saved note supplies a brand kit", async
     "Brand kit for this message, picked in Desktop: Simple. Use its look.\nColors: #123456";
   later(elsewhere, undefined, note);
   writeFileSync(join(elsewhere, "styles", "styles.json"), "[]");
-  expect(await round(elsewhere)).toMatchObject({ type: "continue" });
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });
 
@@ -242,7 +323,7 @@ it("accepts an empty style list when the saved preset supplies the style", async
   const preset = simplePreset();
   writeFileSync(join(preset, "STYLE.md"), "Use the simple look.");
   writeEffect(preset, "example");
-  expect(await round(elsewhere)).toMatchObject({ type: "continue" });
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });
 
@@ -265,12 +346,12 @@ it.skipIf(process.platform === "win32")(
 
 it("takes a library from state.json that is a folder inside the project", async () => {
   later(join(at, ".hyperframes", "effects"));
-  expect(await round()).toMatchObject({ type: "continue" });
+  expect(await round()).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });
 
 it("takes the library given with --library, wherever it is", async () => {
   later(elsewhere);
-  expect(await round(elsewhere)).toMatchObject({ type: "continue" });
+  expect(await round(elsewhere)).toMatchObject({ type: "waiting", needs: [{ id: "ask-plan-a0" }] });
   expectReset();
 });

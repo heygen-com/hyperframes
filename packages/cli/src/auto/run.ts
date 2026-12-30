@@ -64,6 +64,7 @@ export interface RunOptions {
   layoutCheck?: boolean;
   /** Cut-outs asked of the server that started the run, not made here. */
   mailbox?: Mailbox;
+  beforePlan?: () => Promise<void>;
 }
 
 const NOT_WRITTEN = "its page could not be edited";
@@ -137,7 +138,8 @@ async function runSteps(
   work.words().catch(() => undefined);
   emit({ type: "step", step: "read", message: "Listening to what you say" });
   const { asks } = await (async () => {
-    const read = await readStep(work, options.note ?? "", pick);
+    const read = await readStep(work, options.note ?? "", pick, !!options.beforePlan);
+    await options.beforePlan?.();
     emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
     const begun = await work.timed("write plan", async () =>
       asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given, last) =>

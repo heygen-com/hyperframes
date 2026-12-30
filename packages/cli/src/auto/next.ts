@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
-import { clipFromPage, keepFramesIn, wordsIn } from "./clip.js";
+import { keepFramesIn, wordsIn } from "./clip.js";
 import { brandIn } from "./brand.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
@@ -78,11 +78,15 @@ function noteOf(project: string, args: NextArgs): string {
   return [args.note?.trim() ?? "", brand ?? ""].filter(Boolean).join("\n\n");
 }
 
-/** The folder as the first round left it, with what the server answered since. */
-async function reset(project: string, dir: string): Promise<void> {
-  await copyOwn(join(dir, BASE_PAGE), join(project, "index.html"));
-  for (const name of await readdir(dir))
-    if (!keptAcrossRounds(name)) await rm(join(dir, name), { recursive: true, force: true });
+// Read can wait on a pick or fail on a picture. The previous plan and its outputs stay until read succeeds.
+const READ_OUTPUT =
+  /^(?:(?:asks|times|notes)\.jsonl|(?:brand|scene|plan-ask|pick-ask|picked)\.json|start\.md|clip\.jpg|scan|looks-picked-\d+\.jpg)$/;
+
+async function reset(dir: string, stage: "read" | "plan"): Promise<void> {
+  for (const name of await readdir(dir)) {
+    if (keptAcrossRounds(name) || READ_OUTPUT.test(name) !== (stage === "read")) continue;
+    await rm(join(dir, name), { recursive: true, force: true });
+  }
 }
 
 export const keptAcrossRounds = (name: string): boolean => KEPT.test(name);
@@ -92,10 +96,10 @@ const N = String.raw`\d+(?:\.\d+)?`;
 // Every name Auto writes at the top of a work folder; anything else is someone else's, and the folder is not Auto's.
 const OWN = new RegExp(
   `^(?:${[
-    String.raw`(?:asks|times|notes)\.jsonl`,
-    String.raw`(?:brand|chosen|scene|here|plan|plan-ask|pick-ask|picked|mended|parts|filled|layout|report|loops|looked|look|look-ask|review|captions|captions-shown|captions-review|faces|auto-plan)\.json`,
-    String.raw`start\.md|clip\.jpg|scan|made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
-    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}(?:-look)?\.jpg`,
+    READ_OUTPUT.source,
+    String.raw`(?:chosen|here|plan|mended|parts|filled|layout|report|loops|looked|look|look-ask|review|captions|captions-shown|captions-review|faces|auto-plan)\.json`,
+    String.raw`made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
+    String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|plan-\d+\.jpg|${P}(?:-look)?\.jpg`,
     String.raw`(?:book|layout|layout-ask|look|look-ask|again|again-ask)-${P}\.json|review-ask-\d+-${P}\.json`,
     String.raw`(?:edit-${P}\.html|passed-${P}\.json)|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
   ].join("|")})$`,
@@ -190,7 +194,7 @@ async function checkLibrary(work: Work, note: string, page: string): Promise<voi
   const styles = await work.styles();
   if (!styles.length && !preset && !brandIn(note).block)
     throw new Refused("The effects library has no styles in styles/styles.json.", "no_style");
-  const clip = await clipFromPage(work.state.project, page, work.state.clip);
+  const clip = await work.clip(page);
   const speech = clip.sound && wordsIn(ownOrMissing(work.file("transcript.json"))).length > 0;
   await refuseUnspoken(work, speech);
   if (!work.graphicsFor(clip, speech).size)
@@ -226,7 +230,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   } catch (err) {
     return errorLine(err);
   }
-  await reset(project, dir);
+  await reset(dir, "read");
   keepFramesIn(join(dir, FRAMES));
   const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
   let layers: Layers | null = null;
@@ -242,10 +246,20 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     layers,
     step,
   }));
+  let stopped = false;
+  let resetting: Promise<void> | undefined;
+  const beforePlan = async () => {
+    if (stopped) throw new Refused("This round has ended.");
+    resetting = copyOwn(join(dir, BASE_PAGE), join(project, "index.html")).then(() =>
+      reset(dir, "plan"),
+    );
+    await resetting;
+  };
   const ran = (async (): Promise<Line> => {
     const done = await run(work, new MailboxAsker(mailbox), told, {
       note,
       layoutCheck: true,
+      beforePlan,
       mailbox,
     });
     const rendered = await mailbox.need("render", "final", { project: "." });
@@ -257,7 +271,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
     };
   })().catch(errorLine);
   try {
-    return await Promise.race([ran, ended]);
+    const line = await Promise.race([ran, ended]);
+    stopped = true;
+    await resetting;
+    return line;
+  } catch (err) {
+    return errorLine(err);
   } finally {
     stop();
     await work.close();

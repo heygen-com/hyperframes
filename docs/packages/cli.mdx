@@ -2468,10 +2468,14 @@ When resuming with `hyperframes auto next --work .hyperframes/auto`, pass
 If you omit it, the command asks for the flag. The round also stops if it
 cannot open the library or read its style list, saved preset or preset
 instructions, or if no readable effect fits the starting clip and its
-speech. The check includes assets inside the effect’s template. An empty
-style list also stops the round unless a saved preset or brand kit supplies
-the style. In each case, your current `index.html` and previous plan stay
-intact. A valid resume restores the starting page before replaying the round.
+speech. An empty style list also stops the round unless a saved preset
+or brand kit supplies the style.
+
+The round reads the starting clip without replacing your current page.
+While it waits for a pick, or if the scene rules leave no eligible effect
+or a required picture cannot be read, your `index.html` and previous plan
+stay intact. Once the request for a plan is ready, the round restores the
+starting page and clears the previous plan.
 
 The same steps also ship as one bundled file, `auto-steps.mjs`, run as
 `node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for

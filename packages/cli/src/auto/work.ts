@@ -10,7 +10,7 @@ import { BodyReader } from "./body.js";
 import { busyWith } from "./mailbox.js";
 import { selfCommand, useProjectFolders } from "./cutouts.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
-import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
+import { type Clip, clipFromPage, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
 import {
   appendTo,
   folderIn,
@@ -145,8 +145,10 @@ export class Work {
     this.readerKept = null;
   }
 
-  async clip(): Promise<Clip> {
-    this.clipKept ??= await clipOf(this.state.project, this.state.clip);
+  async clip(page?: string): Promise<Clip> {
+    const { project, clip } = this.state;
+    this.clipKept ??=
+      page === undefined ? await clipOf(project, clip) : await clipFromPage(project, page, clip);
     return this.clipKept;
   }
 
