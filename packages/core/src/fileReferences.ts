@@ -9,6 +9,12 @@ import {
   splitUrlSuffix,
 } from "@hyperframes/parsers/asset-paths";
 import { resolveCompositionSrc } from "@hyperframes/parsers/asset-resolution";
+import {
+  outerCompositionRoots,
+  readAuthoredCompositionId,
+  resolveSubCompositionContent,
+} from "@hyperframes/parsers/sub-composition-validity";
+import { planCompositionAssembly } from "./compiler/compositionAssembly.js";
 import { boundMediaSrc } from "./runtime/applyVariableBindings.js";
 import { parseHostVariableValues, readDeclaredDefaults } from "./runtime/getVariables.js";
 import { HF_COLOR_GRADING_ATTR } from "./colorGrading.js";
@@ -16,12 +22,18 @@ import { HF_COLOR_GRADING_ATTR } from "./colorGrading.js";
 const REFERENCE_ATTRS = ["src", "href", "poster", "xlink:href"];
 const MAX_SCANNED_BYTES = 2 * 1024 * 1024;
 
+export interface ReferenceScope {
+  rows: readonly Record<string, unknown>[];
+  instance?: { id: string | null; values: Record<string, unknown> };
+}
+
 export interface Reference {
   raw: string;
   composition: boolean;
   follow: boolean;
   colorGradingLut?: boolean;
-  values?: Record<string, unknown>;
+  boundMedia?: boolean;
+  scope?: ReferenceScope;
 }
 
 // A literal Windows share or drive must keep its root for the outside-file check.
@@ -51,7 +63,12 @@ function colorGradingLut(value: string | null): string | undefined {
   }
 }
 
-function elementReferences(el: Element): Reference[] {
+function hostScope(host: Element, { rows }: ReferenceScope): Required<ReferenceScope> {
+  const id = readAuthoredCompositionId((name) => host.getAttribute(name));
+  return { rows, instance: { id, values: parseHostVariableValues(host) } };
+}
+
+function elementReferences(el: Element, scope?: ReferenceScope): Reference[] {
   const refs: Reference[] = REFERENCE_ATTRS.flatMap((attr) => {
     const follow = el.localName === "link" || (el.localName === "iframe" && attr === "src");
     const raw = el.getAttribute(attr)?.trim();
@@ -67,54 +84,125 @@ function elementReferences(el: Element): Reference[] {
       raw: composition,
       composition: true,
       follow: true,
-      ...(el.hasAttribute("data-variable-values") && { values: parseHostVariableValues(el) }),
+      ...(scope && { scope: hostScope(el, scope) }),
     });
   const lut = colorGradingLut(el.getAttribute(HF_COLOR_GRADING_ATTR));
   if (lut) refs.push({ raw: lut, composition: false, follow: false, colorGradingLut: true });
   return refs;
 }
 
-function addBoundReferences(
-  document: Document,
-  variables: readonly Record<string, unknown>[],
-  refs: Reference[],
-) {
-  const defaults = Object.assign(
-    {},
-    ...[...document.querySelectorAll("[data-composition-variables]")].map(readDeclaredDefaults),
-  );
+function documentScope(html: string, document: Document, scope: ReferenceScope): ReferenceScope {
+  const { rows, instance } = scope;
+  if (!instance) {
+    const defaults = {};
+    for (const el of document.querySelectorAll("[data-composition-variables]"))
+      Object.assign(defaults, readDeclaredDefaults(el));
+    return { rows: rows.map((row) => ({ ...defaults, ...row })) };
+  }
+
+  const { contentHtml, hasTemplate } = resolveSubCompositionContent(html, document, instance.id);
+  const contentNode = hasTemplate ? parseHTML(contentHtml).document : document;
+  return instanceScope({ rows, instance }, contentNode, hasTemplate, document.documentElement);
+}
+
+function instanceScope(
+  { rows, instance }: Required<ReferenceScope>,
+  contentNode: Document,
+  hasTemplate: boolean,
+  documentElement?: Element,
+): ReferenceScope {
+  const { variableDefaultCarriers, authoredCompositionId } = planCompositionAssembly<Element>({
+    contentNode,
+    templateRoots: hasTemplate ? outerCompositionRoots(contentNode) : undefined,
+    documentElement,
+    compositionId: instance.id,
+    hasTemplate,
+  });
+  const values = {};
+  for (const carrier of variableDefaultCarriers)
+    Object.assign(values, readDeclaredDefaults(carrier));
+  return {
+    rows,
+    instance: { id: authoredCompositionId, values: { ...values, ...instance.values } },
+  };
+}
+
+function bindingRows(el: Element, { rows, instance }: ReferenceScope) {
+  if (!instance || !Object.keys(instance.values).length) return rows;
+  // A differently named inner root survives inlining and looks up its own id.
+  const id = el.closest("[data-composition-id]")?.getAttribute("data-composition-id")?.trim();
+  return id && id !== instance.id ? rows : [instance.values];
+}
+
+function addBoundReferences(document: Document, scope: ReferenceScope, refs: Reference[]) {
   for (const el of document.querySelectorAll("[data-var-src]")) {
     const host = el.closest("[data-variable-values]");
     const values = host ? parseHostVariableValues(host) : {};
-    for (const row of variables) {
-      const raw = boundMediaSrc(el, { ...defaults, ...row, ...values }, false);
-      if (raw) refs.push({ raw, composition: false, follow: false });
+    for (const row of bindingRows(el, scope)) {
+      const raw = boundMediaSrc(el, { ...row, ...values }, false);
+      if (raw) refs.push({ raw, composition: false, follow: false, boundMedia: true });
     }
   }
 }
 
-export function htmlReferences(
-  html: string,
-  variables?: readonly Record<string, unknown>[],
-): Reference[] {
+export function htmlReferences(html: string, inherited?: ReferenceScope): Reference[] {
   const { document } = parseHTML(html);
+  const scope = inherited && documentScope(html, document, inherited);
+  return documentReferences(document, scope);
+}
+
+function inlineHosts(document: Document, scope?: ReferenceScope) {
+  const mounts = new Map<string, Required<ReferenceScope>[]>();
+  if (!scope) return mounts;
+  for (const host of document.querySelectorAll(
+    "[data-composition-id]:not([data-composition-src])",
+  )) {
+    if (host.children.length) continue;
+    const local = hostScope(host, scope);
+    if (!local.instance.id) continue;
+    const key = local.instance.id + "-template";
+    const instances = mounts.get(key) ?? [];
+    instances.push(local);
+    mounts.set(key, instances);
+  }
+  return mounts;
+}
+
+function documentReferences(
+  document: Document,
+  scope?: ReferenceScope,
+  mounts?: Required<ReferenceScope>[],
+): Reference[] {
   const hosts = document.querySelectorAll(
     `[src], [href], [poster], [xlink\\:href], [srcset], [data-composition-src], [${HF_COLOR_GRADING_ATTR}]`,
   );
-  const refs = [...hosts].flatMap(elementReferences);
-  if (variables && html.includes("data-var-src")) {
-    addBoundReferences(document, variables, refs);
-  }
+  const refs = [...hosts].flatMap((el) => elementReferences(el, scope));
+  if (mounts) {
+    for (const local of mounts)
+      addBoundReferences(document, instanceScope(local, document, true), refs);
+  } else if (scope) addBoundReferences(document, scope, refs);
   for (const style of document.querySelectorAll("style")) {
     refs.push(...cssReferences(style.textContent ?? ""));
   }
   for (const el of document.querySelectorAll("[style]")) {
     refs.push(...cssReferences(el.getAttribute("style") ?? ""));
   }
-  for (const template of document.querySelectorAll("template")) {
-    refs.push(...htmlReferences(template.innerHTML, variables));
-  }
+  addTemplateReferences(document, scope, refs);
   return refs;
+}
+
+function addTemplateReferences(
+  document: Document,
+  scope: ReferenceScope | undefined,
+  refs: Reference[],
+) {
+  const templates = document.querySelectorAll("template");
+  if (!templates.length) return;
+  const hostsByTemplate = inlineHosts(document, scope);
+  for (const template of templates) {
+    const content = parseHTML(template.innerHTML).document;
+    refs.push(...documentReferences(content, scope, hostsByTemplate.get(template.id)));
+  }
 }
 
 const WINDOWS_DEVICE_PREFIX = /^[\\/]{2}[?.][\\/]/;

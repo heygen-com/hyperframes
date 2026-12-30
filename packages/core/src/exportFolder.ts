@@ -21,6 +21,7 @@ import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { fileId, outputConflict, unchangedFile } from "./fileId.js";
 import {
   type Reference,
+  type ReferenceScope,
   cssReferences,
   htmlReferences,
   isFile,
@@ -35,28 +36,25 @@ type FolderFormat = "png-sequence" | "hls";
 
 function referenceFiles(project: string, file: string, ref: Reference): string[] {
   if (srcOnAnotherNetworkRoot(project, ref.raw)) return [];
+  // Variable bindings set src after inlining, relative to the page the browser loaded.
+  const origin = ref.boundMedia ? join(project, "index.html") : file;
   const authored = ref.composition
     ? null
-    : resolveAuthoredAssetFile(project, relative(project, file), ref.raw);
-  return [...new Set([referencePath(ref, file, project), authored])].filter(
+    : resolveAuthoredAssetFile(project, relative(project, origin), ref.raw);
+  return [...new Set([referencePath(ref, origin, project), authored])].filter(
     (path): path is string => !!path && !namesAnotherNetworkRoot(project, path),
   );
 }
 
-function* referencedInputs(
-  project: string,
-  file: string,
-  rows: readonly Record<string, unknown>[],
-) {
+function* referencedInputs(project: string, file: string, scope: ReferenceScope) {
   const text = readTextFile(file);
-  const refs = /\.css$/i.test(file) ? cssReferences(text) : htmlReferences(text, rows);
+  const refs = /\.css$/i.test(file) ? cssReferences(text) : htmlReferences(text, scope);
   for (const ref of refs) {
-    const variables = ref.values ? [ref.values] : rows;
     for (const path of referenceFiles(project, file, ref)) {
       yield {
         file: path,
         follow: ref.composition || (ref.follow && isPageOrStylesheet(path)),
-        variables,
+        scope: ref.scope ?? scope,
       };
     }
   }
@@ -71,17 +69,17 @@ export function projectInputs(
   const paths = new Set<string>();
   const pending = [resolve(project, "index.html"), resolve(project, entry)].map((file) => ({
     file,
-    variables,
+    scope: { rows: variables },
   }));
   const seen = new Set<string>();
-  for (const { file, variables: rows } of pending) {
+  for (const { file, scope } of pending) {
     paths.add(file);
     if (!isFile(file)) continue;
     const actual = realpathSync(file);
-    const key = JSON.stringify([actual, rows]);
+    const key = JSON.stringify([actual, scope]);
     if (!isPathInside(actual, root) || seen.has(key)) continue;
     seen.add(key);
-    for (const input of referencedInputs(project, file, rows)) {
+    for (const input of referencedInputs(project, file, scope)) {
       paths.add(input.file);
       if (input.follow) pending.push(input);
     }
@@ -118,11 +116,18 @@ function isFolderFormat(format: string): format is FolderFormat {
   return format === "png-sequence" || format === "hls";
 }
 
-function batchKey(path: string): string {
+function pathKey(path: string): string {
   const file = statSync(path, { bigint: true, throwIfNoEntry: false });
   if (file) return fileId(file) ?? realpathSync.native(path);
   const dir = dirname(path);
   return resolve(realOrNull(dir) ?? dir, basename(path));
+}
+
+function* inputFolders(inputs: readonly string[]) {
+  for (const input of inputs) {
+    const path = realOrNull(input);
+    if (path) yield pathKey(dirname(path));
+  }
 }
 
 export function checkRenderOutputs(
@@ -134,16 +139,11 @@ export function checkRenderOutputs(
     checkRenderOutput(outputs[0], format, inputs);
     return;
   }
-  const keys = new Set(inputs.map(batchKey));
+  const keys = new Set(inputs.map(pathKey));
   const folder = isFolderFormat(format);
-  if (folder) {
-    for (const file of inputs) {
-      const path = realOrNull(file);
-      if (path) keys.add(batchKey(dirname(path)));
-    }
-  }
+  if (folder) for (const key of inputFolders(inputs)) keys.add(key);
   for (const out of outputs) {
-    if (keys.has(batchKey(out))) source();
+    if (keys.has(pathKey(out))) source();
     if (folder) checkRenderOutput(out, format, []);
   }
 }
@@ -193,10 +193,7 @@ export function checkRenderOutput(
   if (entries.some((entry) => !entry.isFile())) occupied();
   const names = entries.map((entry) => entry.name);
   verifyRecord(dir, names, format);
-  const actual = realpathSync(out);
-  for (const input of inputs) {
-    const path = realOrNull(input);
-    if (path && dirname(path) === actual) source();
-  }
+  const actual = pathKey(out);
+  for (const key of inputFolders(inputs)) if (key === actual) source();
   return names;
 }
