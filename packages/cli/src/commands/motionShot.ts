@@ -329,7 +329,10 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
     }
   };
   const w = window as unknown as {
-    __player?: { renderSeek?: (t: number) => void; seek?: (t: number) => void };
+    __player?: {
+      renderSeek?: (t: number, options?: { exact: boolean }) => void;
+      seek?: (t: number) => void;
+    };
     __hfReseekGpu?: (t: number) => void;
     __hfWaitForSeekCompletion?: () => Promise<void>;
     __hfThreeTime?: number;
@@ -346,39 +349,43 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
     >;
   };
   const timeMs = Math.max(0, tt * 1000);
-  let runtimeSeeked = false;
+  let playerSeeked = false;
+  let gpuSeeked = false;
   const pendingGpuWork: PromiseLike<unknown>[] = [];
 
   if (typeof w.__player?.renderSeek === "function") {
-    runtimeSeeked = tryCall(() => w.__player?.renderSeek?.(tt));
+    playerSeeked = tryCall(() => w.__player?.renderSeek?.(tt, { exact: true }));
   } else if (typeof w.__player?.seek === "function") {
-    runtimeSeeked = tryCall(() => w.__player?.seek?.(tt));
+    playerSeeked = tryCall(() => w.__player?.seek?.(tt));
   } else if (typeof w.__hfReseekGpu === "function") {
-    runtimeSeeked = tryCall(() => w.__hfReseekGpu?.(tt));
+    gpuSeeked = tryCall(() => w.__hfReseekGpu?.(tt));
   }
 
-  Object.values(w.__timelines ?? {}).forEach((tl) => {
+  // The player maps project time to each scene's local time. A second seek would undo that placement.
+  if (!playerSeeked) {
+    Object.values(w.__timelines ?? {}).forEach((tl) => {
+      tryCall(() => {
+        tl.pause?.();
+        if (typeof tl.totalTime === "function") {
+          tl.totalTime(tt + 0.001, true);
+          tl.totalTime(tt, false);
+        } else {
+          tl.seek?.(tt);
+        }
+      });
+    });
+
     tryCall(() => {
-      tl.pause?.();
-      if (typeof tl.totalTime === "function") {
-        tl.totalTime(tt + 0.001, true);
-        tl.totalTime(tt, false);
-      } else {
-        tl.seek?.(tt);
+      if (typeof document.getAnimations === "function") {
+        for (const animation of document.getAnimations()) {
+          tryCall(() => {
+            animation.currentTime = timeMs;
+          });
+          tryCall(() => animation.pause());
+        }
       }
     });
-  });
-
-  tryCall(() => {
-    if (typeof document.getAnimations === "function") {
-      for (const animation of document.getAnimations()) {
-        tryCall(() => {
-          animation.currentTime = timeMs;
-        });
-        tryCall(() => animation.pause());
-      }
-    }
-  });
+  }
 
   for (const instance of w.__hfAnime ?? []) {
     tryCall(() => {
@@ -388,7 +395,7 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
   }
 
   w.__hfThreeTime = tt;
-  if (!runtimeSeeked) {
+  if (!playerSeeked && !gpuSeeked) {
     let acceptingGpuWork = true;
     try {
       window.dispatchEvent(
