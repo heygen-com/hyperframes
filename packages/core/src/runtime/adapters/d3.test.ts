@@ -79,6 +79,25 @@ describe("d3 adapter", () => {
       expect(p1).toBe(p2);
     });
 
+    it("waits once for an interrupted transition and still waits for its replacement", async () => {
+      const interrupted = { end: vi.fn().mockRejectedValue(undefined) };
+      d3Window.__hfD3 = [interrupted];
+      const adapter = createD3Adapter();
+      await adapter.getReadyPromise!();
+      expect(adapter.getReadyPromise!()).toBeNull();
+
+      const next = createMockTransition() as D3TransitionLike & { _resolve: () => void };
+      d3Window.__hfD3 = [interrupted, next];
+      const waiting = adapter.getReadyPromise!();
+      expect(waiting).not.toBeNull();
+      expect(adapter.getReadyPromise!()).toBe(waiting);
+      next._resolve();
+      await waiting;
+      expect(interrupted.end).toHaveBeenCalledTimes(1);
+      expect(next.end).toHaveBeenCalledTimes(1);
+      expect(adapter.getReadyPromise!()).toBeNull();
+    });
+
     it("returns null after all transitions have settled", async () => {
       const t = createMockTransition({ resolved: true });
       d3Window.__hfD3 = [t];

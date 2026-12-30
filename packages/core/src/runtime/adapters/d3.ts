@@ -12,6 +12,6 @@ export function createD3Adapter() {
       const arr = (window as { __hfD3?: D3TransitionLike[] }).__hfD3;
       return Array.isArray(arr) ? arr : [];
     },
-    waitFor: (t) => t.end(),
+    waitFor: (t) => t.end().then(undefined, () => undefined),
   });
 }
