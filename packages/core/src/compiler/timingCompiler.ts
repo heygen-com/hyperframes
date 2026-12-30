@@ -171,12 +171,29 @@ function applyDurationsById(
   return parts.join("");
 }
 
-function withDefaultTimingAttrs(tag: string, tagName: string, generateId: () => number) {
+function mediaIdGenerator(html: string) {
+  const reserved = new Set<string>();
+  for (const span of scanHtmlOpeningTags(html)) {
+    if (!span.closed) continue;
+    const attr = span.attributes.find((attr) => attr.name === "id");
+    if (attr?.kind === "value") reserved.add(decodeAuthoredAttribute(attr.value));
+  }
+  const next = { video: 0, audio: 0 };
+  return (name: keyof typeof next) => {
+    let id: string;
+    do {
+      id = `hf-${name}-${next[name]++}`;
+    } while (reserved.has(id));
+    return id;
+  };
+}
+
+function withDefaultTimingAttrs(tag: string, generateId: () => string) {
   let result = tag;
   let id = getAttr(result, "id");
   if (!id) {
-    id = `hf-${tagName}-${generateId()}`;
-    result = injectAttr(result, "id", id);
+    id = generateId();
+    result = setAttr(result, "id", id);
   }
   let startStr = getAttr(result, "data-start");
   if (startStr === null) {
@@ -194,11 +211,10 @@ function withVideoAudioFlag(tag: string, isVideo: boolean): string {
 
 function compileTag(
   tag: string,
-  isVideo: boolean,
-  generateId: () => number,
+  tagName: "video" | "audio",
+  generateId: ReturnType<typeof mediaIdGenerator>,
 ): { tag: string; unresolved: UnresolvedElement | null } {
-  const tagName = isVideo ? "video" : "audio";
-  const defaults = withDefaultTimingAttrs(tag, tagName, generateId);
+  const defaults = withDefaultTimingAttrs(tag, () => generateId(tagName));
   let result = defaults.tag;
   let unresolved: UnresolvedElement | null = null;
   const { id, start } = defaults;
@@ -227,7 +243,7 @@ function compileTag(
     }
   }
 
-  result = withVideoAudioFlag(result, isVideo);
+  result = withVideoAudioFlag(result, tagName === "video");
 
   return { tag: result, unresolved };
 }
@@ -244,19 +260,18 @@ function compileTag(
  */
 export function compileTimingAttrs(html: string): CompilationResult {
   const unresolved: UnresolvedElement[] = [];
-  let nextVideoId = 0;
-  let nextAudioId = 0;
+  const generateId = mediaIdGenerator(html);
 
   // Process <video ...> tags
   html = replaceOpeningTags(html, ["video"], (match) => {
-    const { tag, unresolved: u } = compileTag(match, true, () => nextVideoId++);
+    const { tag, unresolved: u } = compileTag(match, "video", generateId);
     if (u) unresolved.push(u);
     return tag;
   });
 
   // Process <audio ...> tags
   html = replaceOpeningTags(html, ["audio"], (match) => {
-    const { tag, unresolved: u } = compileTag(match, false, () => nextAudioId++);
+    const { tag, unresolved: u } = compileTag(match, "audio", generateId);
     if (u) unresolved.push(u);
     return tag;
   });

@@ -108,6 +108,12 @@ describe("snapTimelineTime", () => {
   });
 });
 
+it("snaps a moved clip six pixels from a target at fit zoom", () => {
+  const target = { time: 200, type: "playhead" as const };
+  expect(snapMoveToTargets(212, 50, [target], 0.5, 900).start).toBe(200);
+  expect(snapMoveToTargets(224, 50, [target], 0.5, 900).start).toBe(224);
+});
+
 describe("snapMoveToTargets", () => {
   // pps=100 → threshold = TIMELINE_SNAP_PX/100 = 0.08s
   const targets = [{ time: 5, type: "playhead" as const }];

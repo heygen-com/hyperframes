@@ -4,6 +4,7 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  linkSync,
   openSync,
   mkdirSync,
   mkdtempSync,
@@ -14,10 +15,12 @@ import {
   symlinkSync,
   renameSync as renamePathSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
+import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { compareFiles } from "@hyperframes/core/file-id";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import {
@@ -26,6 +29,16 @@ import {
   type ArtifactDurationProbe,
 } from "./artifactTransaction.js";
 import { createRenderWorkDir } from "./renderDirOwner.js";
+
+function expectPublishedNote(note: string, writer: number, content: string) {
+  const published = lstatSync(note, { bigint: true });
+  expect(compareFiles(fstatSync(writer, { bigint: true }), published)).not.toBe("different");
+  const expected = Buffer.from(content);
+  expect(published.size).toBe(BigInt(expected.length));
+  const actual = Buffer.alloc(expected.length);
+  expect(readSync(writer, actual, 0, actual.length, 0)).toBe(expected.length);
+  expect(actual).toEqual(expected);
+}
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
@@ -37,7 +50,13 @@ function transactionDirectories(dir: string): string[] {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+  return {
+    ...fs,
+    mkdirSync: vi.fn(fs.mkdirSync),
+    linkSync: vi.fn(fs.linkSync),
+    unlinkSync: vi.fn(fs.unlinkSync),
+    lstatSync: vi.fn(fs.lstatSync),
+  };
 });
 
 describe("ArtifactTransaction", () => {
@@ -354,13 +373,7 @@ describe("ArtifactTransaction", () => {
       writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
       await tx.commit();
       writeFileSync(writer, " two");
-      const published = lstatSync(note, { bigint: true });
-      expect(compareFiles(fstatSync(writer, { bigint: true }), published)).not.toBe("different");
-      const expected = Buffer.from("one two");
-      expect(published.size).toBe(BigInt(expected.length));
-      const actual = Buffer.alloc(expected.length);
-      expect(readSync(writer, actual, 0, actual.length, 0)).toBe(expected.length);
-      expect(actual).toEqual(expected);
+      expectPublishedNote(note, writer, "one two");
     } finally {
       closeSync(writer);
     }
@@ -386,6 +399,86 @@ describe("ArtifactTransaction", () => {
     expect(transactionDirectories(dir)).toEqual([]);
   });
 
+  it("keeps both notes if a save wins just after checking the destination", async () => {
+    const destination = join(tempDir(), "out");
+    mkdirSync(destination);
+    const note = join(destination, "notes.txt");
+    writeFileSync(note, "original");
+    const tx = new ArtifactTransaction(destination, "png-sequence");
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "frame_000001.png"), "new");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const stat = vi.mocked(lstatSync);
+    const check = (path: string, options: { throwIfNoEntry: false }) => {
+      const current = fs.lstatSync(path, options);
+      if (!current && path === toWin32LongPath(note)) writeFileSync(note, "concurrent");
+      return current;
+    };
+    try {
+      stat.mockImplementation(check as typeof lstatSync);
+      await expect(tx.commit()).rejects.toThrow("Remaining files");
+      expect(readFileSync(note, "utf8")).toBe("concurrent");
+      const backup = join(dirname(tx.stagingPath), "backup");
+      const [holding] = readdirSync(backup);
+      expect(readFileSync(join(backup, holding!, "notes.txt"), "utf8")).toBe("original");
+    } finally {
+      stat.mockReset();
+      tx.rollback();
+    }
+  });
+
+  it.each(["link", "unlink"])("keeps a later save into the old folder at %s", async (step) => {
+    const destination = join(tempDir(), "out");
+    mkdirSync(destination);
+    const note = join(destination, "notes.txt");
+    writeFileSync(note, "original");
+    const tx = new ArtifactTransaction(destination, "png-sequence");
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "frame_000001.png"), "new");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const backup = join(dirname(tx.stagingPath), "backup", "notes.txt");
+    const save = () => {
+      const edit = join(dirname(backup), "save.tmp");
+      writeFileSync(edit, "concurrent");
+      renamePathSync(edit, backup);
+    };
+    if (step === "link")
+      vi.mocked(linkSync).mockImplementationOnce((from, to) => {
+        fs.linkSync(from, to);
+        save();
+      });
+    else
+      vi.mocked(unlinkSync).mockImplementationOnce((from) => {
+        save();
+        fs.unlinkSync(from);
+      });
+    await expect(tx.commit()).rejects.toThrow("Remaining files");
+    expect(readFileSync(note, "utf8")).toBe("original");
+    expect(readFileSync(backup, "utf8")).toBe("concurrent");
+  });
+
+  it("keeps an open writer's in-place edit without failing the export", async () => {
+    const destination = join(tempDir(), "out");
+    mkdirSync(destination);
+    const note = join(destination, "notes.txt");
+    const tx = new ArtifactTransaction(destination, "png-sequence");
+    mkdirSync(tx.stagingPath);
+    writeFileSync(join(tx.stagingPath, "frame_000001.png"), "new");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const fd = openSync(note, "ax+");
+    try {
+      writeFileSync(fd, "original");
+      vi.mocked(linkSync).mockImplementationOnce((from, to) => {
+        fs.linkSync(from, to);
+        writeFileSync(fd, " updated");
+      });
+      await tx.commit();
+      expectPublishedNote(note, fd, "original updated");
+    } finally {
+      closeSync(fd);
+    }
+  });
+
   it.each(["collision", "failure", "late file"])(
     "names the remaining folder after a move problem (%s)",
     async (problem) => {
@@ -399,16 +492,22 @@ describe("ArtifactTransaction", () => {
           if (to === note && problem === "failure") throw new Error("held");
           renamePathSync(from, to);
           if (from === tx.stagingPath && problem === "collision") writeFileSync(note, "concurrent");
-          if (to === note && problem === "late file") writeFileSync(from, "late");
+          if (to === note && problem === "late file")
+            writeFileSync(join(backup, "notes.txt"), "late");
         },
         rmSync,
       });
+      if (problem !== "collision")
+        vi.mocked(linkSync).mockImplementationOnce(() => {
+          throw Object.assign(new Error("no hard links"), { code: "EOPNOTSUPP" });
+        });
       const backup = join(dirname(tx.stagingPath), "backup");
       mkdirSync(tx.stagingPath);
       writeFileSync(join(tx.stagingPath, "master.m3u8"), "new");
       await expect(tx.commit()).rejects.toThrow(basename(dirname(backup)));
       tx.rollback();
-      expect(readFileSync(join(backup, "notes.txt"), "utf8")).toBe(
+      const folder = problem === "failure" ? join(backup, readdirSync(backup)[0]!) : backup;
+      expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe(
         problem === "late file" ? "late" : "original",
       );
       if (problem === "collision") expect(readFileSync(note, "utf8")).toBe("concurrent");

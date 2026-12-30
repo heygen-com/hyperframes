@@ -356,11 +356,11 @@ function applyRecordChange(root: string, change: RecordChange): void {
     throw new Error(`Could not write the received content beside ${join(root, RECEIVED_RECORD)}.`);
 }
 
-function changeReceivedRecord(projectDir: string, change: RecordChange): void {
+function withRecordLock<T>(projectDir: string, run: (root: string) => T): T {
   const { root, lock } = recordLock(projectDir);
   takeRecordLock(lock);
   try {
-    applyRecordChange(root, change);
+    return run(root);
   } finally {
     rmSync(lock, { force: true });
   }
@@ -379,10 +379,9 @@ export async function changeReceivedRecordAsync(
   }
 }
 
-export function recordReceivedFiles(root: string, paths: string[]): string[] {
+function listReceivedFiles(root: string, paths: string[]): string[] {
   const added: string[] = [];
-  if (paths.length === 0) return added;
-  changeReceivedRecord(root, (files) => {
+  applyRecordChange(root, (files) => {
     for (const path of paths.map((one) => one.normalize("NFC"))) {
       if (!files.has(path)) added.push(path);
       files.add(path);
@@ -390,6 +389,24 @@ export function recordReceivedFiles(root: string, paths: string[]): string[] {
     return added.length > 0;
   });
   return added;
+}
+
+export function recordReceivedFiles(root: string, paths: string[]): string[] {
+  if (!paths.length) return [];
+  return withRecordLock(root, (dir) => listReceivedFiles(dir, paths));
+}
+
+export function writeReceivedFile(root: string, path: string, write: () => boolean): void {
+  withRecordLock(root, (dir) => {
+    const added = listReceivedFiles(dir, [path]);
+    let published: boolean | undefined;
+    try {
+      published = write();
+    } finally {
+      if (added.length && !(published ?? statSync(join(dir, path), { throwIfNoEntry: false })))
+        unlistReceivedFiles(dir, added);
+    }
+  });
 }
 
 const UNSETTLED_RECORD = "received-files.unsettled.json";
@@ -419,9 +436,8 @@ function* unsettledSteps(projectDir: string): Steps<boolean> {
   return (yield* recordKindSteps(registryRoot(projectDir), UNSETTLED_RECORD)) !== "absent";
 }
 
-export function forgetReceivedFiles(root: string, paths: string[]): void {
-  if (paths.length === 0) return;
-  changeReceivedRecord(root, (files) => paths.map((path) => files.delete(path)).some(Boolean));
+function unlistReceivedFiles(root: string, paths: string[]): void {
+  applyRecordChange(root, (files) => paths.map((path) => files.delete(path)).some(Boolean));
 }
 
 export const receivedLinesAtOrAbove = (dir: string): { folder: string; lines: string[] }[] =>
