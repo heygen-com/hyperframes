@@ -21,6 +21,22 @@ describe("projectCompositionFiles", () => {
     writeFileSync(path, html);
   }
 
+  it("finds scenes in a UTF-16 page with a byte order mark", () => {
+    write("scene.html", "<div>Scene</div>");
+    writeFileSync(
+      join(project, "index.html"),
+      '\uFEFF<div data-composition-src="scene.html"></div>',
+      "utf16le",
+    );
+    expect(projectCompositionFiles(project)).toEqual(["index.html", "scene.html"]);
+  });
+
+  it("skips a directory named as a scene", () => {
+    write("index.html", '<div data-composition-src="scenes"></div>');
+    mkdirSync(join(project, "scenes"));
+    expect(projectCompositionFiles(project)).toEqual(["index.html"]);
+  });
+
   it("follows template-wrapped scenes recursively without revisiting cycles or duplicate mounts", () => {
     write(
       "index.html",

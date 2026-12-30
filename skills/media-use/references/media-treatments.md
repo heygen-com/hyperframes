@@ -139,11 +139,12 @@ drops frames. Do not impose or claim a universal hard cap from one machine.
 
    ```bash
    hyperframes snapshot <project> --frames 3 --no-end \
-     --output snapshots/treatment-before
+     --output snapshots/treatment-before --json
    ```
 
-   Read `snapshots/treatment-before/contact-sheet.jpg`; do not spend separate
-   model turns reading each frame unless the sheet exposes a specific problem.
+   Read the image at `contactSheets[0]` in this run's JSON. If the list is
+   empty, use the returned frames. Otherwise, inspect individual frames only
+   when the sheet exposes a specific problem.
    Do not infer semantics from signal statistics alone.
 
 3. Choose one primary lane. Use one matching recipe as a tested seed, or read
