@@ -443,6 +443,38 @@ describe("installItem", () => {
     expect(readFileSync(join(dir, target), "utf-8")).toBe("MY OWN COLOURS\n");
   });
 
+  it.each(["before", "after"])(
+    "can update earlier files when a later guard fails %s its write",
+    async (when) => {
+      const root = project();
+      const dir = join(project(), "linked-project");
+      symlinkSync(root, dir, "junction");
+      const second = "compositions/legend.html";
+      const pair = {
+        ...item,
+        files: [...item.files, { ...item.files[0]!, path: "legend.html", target: second }],
+      };
+      const prepared = await prepareItem(pair, { destDir: dir });
+      expect(() =>
+        publishItem(prepared, (path, write) => {
+          if (path !== join(prepared.root, second)) return void write();
+          if (when === "after") write();
+          throw new Error("interrupted guard");
+        }),
+      ).toThrow("interrupted guard");
+      expect(readFileSync(join(dir, target), "utf8")).toBe("REGISTRY VERSION\n");
+      expect(existsSync(join(dir, second))).toBe(when === "after");
+
+      remote.contents = "NEW VERSION\n";
+      const retry = await installItem(pair, { destDir: dir }).finally(() => {
+        remote.contents = "REGISTRY VERSION\n";
+      });
+      expect(retry.preserved).toEqual([]);
+      for (const file of [target, second])
+        expect(readFileSync(join(dir, file), "utf8")).toBe("NEW VERSION\n");
+    },
+  );
+
   it.each([false, true])("handles a save between two file writes (force=%s)", async (force) => {
     const dir = project();
     const later = "compositions/legend.html";

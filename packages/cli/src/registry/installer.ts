@@ -442,24 +442,27 @@ export function publishItem(
 ): InstallResult {
   // Read now, not at prepare time: another item published in between has recorded its own files.
   const record = readInstallRecord(root);
-  const outcomes = prepared.map((o) => {
-    if (!o.bytes) return o;
-    const written = publishRegistryFile(root, o.target, o.bytes, {
-      canReplace: (path) => !keptByProject(record, path, o.target, force),
-      guard: guardWrite,
+  const published: InstallRecord = {};
+  let outcomes: FileOutcome[];
+  try {
+    outcomes = prepared.map((o) => {
+      if (!o.bytes) return o;
+      const written = publishRegistryFile(root, o.target, o.bytes, {
+        canReplace: (path) => !keptByProject(record, path, o.target, force),
+        guard: guardWrite,
+        onPublished() {
+          if (o.hash) published[o.target] = o.hash;
+        },
+      });
+      return written ? o : { ...o, preserved: true, hash: null, vars: null, bytes: null };
     });
-    return written ? o : { ...o, preserved: true, hash: null, vars: null, bytes: null };
-  });
+  } finally {
+    if (Object.keys(published).length)
+      writeInstallRecord(root, { ...readInstallRecord(root), ...published });
+  }
 
   const written = outcomes.filter((o) => !o.preserved).map((o) => o.destPath);
   const preserved = outcomes.filter((o) => o.preserved).map((o) => o.destPath);
-
-  if (written.length > 0) {
-    for (const outcome of outcomes) {
-      if (outcome.hash) record[outcome.target] = outcome.hash;
-    }
-    writeInstallRecord(root, record);
-  }
 
   const vars = outcomes.map((o) => o.vars).filter((v): v is ApplyResult => v !== null);
   return {
