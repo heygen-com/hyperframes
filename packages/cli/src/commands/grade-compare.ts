@@ -3,18 +3,15 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
-import { sameFile } from "../utils/sameFile.js";
+import { comparisonOutputCheck } from "../utils/comparisonOutput.js";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { readJsonFileText } from "../utils/jsonFlag.js";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
   isHfColorGradingActive,
@@ -633,38 +630,13 @@ async function captureGradeCompareSheet(
 }
 
 function sheetOutputCheck(parsed: ParsedGradeCompareArgs) {
-  const destination = () => statSync(parsed.outPath, { bigint: true, throwIfNoEntry: false });
-  const before = destination();
-  return (lutFiles: LutFile[]): undefined => {
-    const current = destination();
-    if ((before || current) && !unchangedFile(before, current))
-      throw new CliUsageError(
-        "The output changed during comparison. Choose a different --out file.",
-      );
-    checkSheetInputs(parsed, lutFiles, current);
-  };
-}
-
-function checkSheetInputs(
-  parsed: ParsedGradeCompareArgs,
-  lutFiles: LutFile[],
-  current?: BigIntStats,
-) {
   const { framePath, outPath, projectDir, source } = parsed;
   const inputs = [framePath];
   if (source.kind === "grades") inputs.push(source.path);
   if (source.kind === "luts")
     inputs.push(...typedLutPaths(source.value).map((path) => resolveFromBase(projectDir, path)));
 
-  const resolvedOutput = existsSync(outPath) ? realpathSync.native(outPath) : outPath;
-  if (
-    inputs.some((input) => sameFile(outPath, input, false)) ||
-    lutFiles.some(
-      (file) =>
-        compareFiles(current, file.stat) === "same" || relative(resolvedOutput, file.path) === "",
-    )
-  )
-    throw new CliUsageError("Choose a different --out file to keep the comparison inputs.");
+  return comparisonOutputCheck(outPath, inputs);
 }
 
 function printJson(payload: object): void {
@@ -730,7 +702,7 @@ export default defineCommand({
         timeout: args.timeout,
       });
       const checkDestination = sheetOutputCheck(parsed);
-      checkDestination([]);
+      checkDestination();
       let cells =
         parsed.source.kind === "grades"
           ? parseGradesFile(parsed.source.path)
