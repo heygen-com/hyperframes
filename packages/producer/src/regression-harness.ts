@@ -19,6 +19,7 @@ import process from "node:process";
 import { createRenderJob, executeRenderJob } from "./services/renderOrchestrator.js";
 import { compileForRender } from "./services/htmlCompiler.js";
 import { validateCompilation } from "./services/compilationTester.js";
+import { childBoxes, fileRange, readMp4Layout } from "./services/distributed/mp4Stitch.js";
 import { extractMediaMetadata, extractAudioMetadata } from "./utils/ffprobe.js";
 import {
   buildRmsEnvelope,
@@ -584,18 +585,42 @@ function runFfmpeg(
   return { stdout: result.stdout, stderr };
 }
 
+// Older ffprobe can report the H.264 stream tags even when the MP4 container disagrees.
+async function chartColorBoxes(videoPath: string): Promise<Buffer[]> {
+  const { moov } = await readMp4Layout(fileRange(videoPath));
+  // stsd starts with version, flags and entry count. avc1 starts with VisualSampleEntry fields.
+  const prefix: Record<string, number> = { stsd: 8, avc1: 78 };
+  let boxes = childBoxes(moov);
+  for (const type of ["trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    const skip = prefix[type] ?? 0;
+    boxes = boxes
+      .filter((box) => box.type === type)
+      .flatMap((box) => childBoxes(moov, { ...box, bodyStart: box.bodyStart + skip }));
+  }
+  return boxes
+    .filter((box) => box.type === "colr")
+    .map((box) => moov.subarray(box.bodyStart, box.end));
+}
+
 export async function checkColorPatches(videoPath: string, rows: string[][]): Promise<void> {
+  const colors = await chartColorBoxes(videoPath);
   const { width, height, colorSpace, colorRange } = await extractMediaMetadata(videoPath);
+  const tagErrors: string[] = [];
+  // nclx primaries, transfer and matrix are 16-bit BT.709 codes. The full-range bit is clear.
+  const limitedBt709 = Buffer.from([...Buffer.from("nclx"), 0, 1, 0, 1, 0, 1, 0]);
+  if (colors.length !== 1 || !colors[0]?.equals(limitedBt709)) {
+    tagErrors.push(`MP4 colr: ${colors.map((tag) => tag.toString("hex")).join(", ") || "missing"}`);
+  }
   if (
     colorSpace?.colorSpace !== "bt709" ||
     colorSpace.colorPrimaries !== "bt709" ||
     colorSpace.colorTransfer !== "bt709" ||
     colorRange !== "tv"
   ) {
-    throw new Error(
-      `Expected limited-range BT.709 tags, got ${JSON.stringify({ colorSpace, colorRange })}`,
-    );
+    tagErrors.push(`ffprobe reported ${JSON.stringify({ colorSpace, colorRange })}`);
   }
+  if (tagErrors.length)
+    throw new Error(`Expected limited-range BT.709 tags, got ${tagErrors.join("; ")}`);
 
   // Let the decoder read the stream's matrix and range. Round to nearest at 8 bits.
   const { stdout: rgb } = runFfmpeg(

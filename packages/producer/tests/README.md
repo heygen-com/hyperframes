@@ -9,7 +9,8 @@ golden baseline.
 The `known-colors` fixture uses its authored sRGB colors as the reference.
 Its `colorPatches` field in `meta.json` lists equal-sized patches as rows of
 `#RRGGBB` values, starting at the top left. The harness requires limited-range
-BT.709 tags and checks the center of each patch in the first decoded frame.
+BT.709 tags in both the MP4 `colr` box and the stream metadata reported by
+ffprobe. It checks the center of each patch in the first decoded frame.
 Each 8-bit channel may differ by at most two levels. This chart has no golden
 files. Running `--update` checks the same values without rewriting them.
 

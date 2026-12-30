@@ -66,8 +66,25 @@ describe("authored color patches", () => {
       await expect(checkColorPatches(tagged, [["#000000", "#000003"]])).rejects.toThrow(
         "(48, 16) expected #000003, got #000000",
       );
+      // Change only the MP4 box. Older ffprobe still reports the H.264 stream's BT.709 tags.
+      const original = readFileSync(tagged);
+      const colr = original.indexOf("colrnclx");
+      expect(colr).toBeGreaterThan(0);
+      for (const [name, offset, value] of [
+        ["wrong-primaries", 9, 6],
+        ["wrong-transfer", 11, 6],
+        ["wrong-matrix", 13, 6],
+        ["full-range", 14, 128],
+        ["missing", 0, "f".charCodeAt(0)],
+      ] as const) {
+        const changed = Buffer.from(original);
+        changed[colr + offset] = value;
+        const file = join(dir, name + ".mp4");
+        writeFileSync(file, changed);
+        await expect(checkColorPatches(file, [["#000000"]])).rejects.toThrow("MP4 colr");
+      }
       await expect(checkColorPatches(encode("untagged.mp4", []), [["#000000"]])).rejects.toThrow(
-        "BT.709 tags",
+        "ffprobe reported",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
