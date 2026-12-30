@@ -1,3 +1,4 @@
+import { timelinePixelsToSeconds } from "./timelineLayout";
 import type { TimelineElement } from "../store/playerStore";
 import { roundToCenti } from "../../utils/rounding";
 
@@ -20,6 +21,10 @@ export function resolveSnapGuide(
 
 /** Pixel radius within which a time snaps to a target (matches historical beat snap). */
 export const TIMELINE_SNAP_PX = 8;
+
+export function timelineSnapSeconds(pixelsPerSecond: number): number {
+  return timelinePixelsToSeconds(TIMELINE_SNAP_PX, pixelsPerSecond);
+}
 
 const TYPE_PRIORITY: Record<TimelineSnapType, number> = {
   playhead: 0,
@@ -106,7 +111,7 @@ export function snapMoveToTargets(
   gridStep = 0,
 ): { start: number; snapTime: number | null; snapType: TimelineSnapType | null } {
   if (targets.length === 0 && !(gridStep > 0)) return { start, snapTime: null, snapType: null };
-  const thresholdSecs = TIMELINE_SNAP_PX / Math.max(pixelsPerSecond, 1);
+  const thresholdSecs = timelineSnapSeconds(pixelsPerSecond);
   const startSnap = snapTimelineTime(start, targets, thresholdSecs, gridStep);
   const endSnap = snapTimelineTime(start + duration, targets, thresholdSecs, gridStep);
   // The nearer edge wins, but a grid line only when neither edge has a real target.
