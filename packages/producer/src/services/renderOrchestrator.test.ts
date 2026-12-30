@@ -134,16 +134,19 @@ describe("resolveRenderWorkDirPrefix", () => {
     );
   });
 
-  it("makes the work folder beside Windows' own temp folder and clears a dead one left in it", () => {
+  it("renders in Windows Temp and clears dead work folders left by earlier versions", () => {
     const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
     const temp = join(local, "Temp");
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     vi.stubEnv("LOCALAPPDATA", local);
     vi.stubEnv("TMPDIR", temp);
     vi.stubEnv("TEMP", temp);
+    vi.stubEnv("TMP", temp);
     try {
       mkdirSync(temp);
-      const dead = createOwnedRenderDir(join(temp, "hf-render-"));
+      const legacy = join(local, "hyperframes", "work");
+      mkdirSync(legacy, { recursive: true });
+      const dead = createOwnedRenderDir(join(legacy, "hf-render-"));
       const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
       const { pid } = spawnSync(process.execPath, ["-e", ""]);
       writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
@@ -151,7 +154,7 @@ describe("resolveRenderWorkDirPrefix", () => {
       const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
       const workDir = createRenderWorkDir(prefix, local);
 
-      expect(dirname(workDir)).toBe(join(local, "hyperframes", "work"));
+      expect(dirname(workDir)).toBe(temp);
       expect(existsSync(dead)).toBe(false);
     } finally {
       platform.mockRestore();
