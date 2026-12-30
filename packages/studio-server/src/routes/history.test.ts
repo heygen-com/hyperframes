@@ -4,6 +4,7 @@ import {
   previewProof,
   STUDIO_KEY_HEADER,
   studioClientKey,
+  studioLinkCodeState,
 } from "@hyperframes/core/preview-proof";
 import {
   existsSync,
@@ -869,12 +870,29 @@ describe("history routes", () => {
   });
 
   it("send Studio's edit to the process that owns the history, so it is the person's entry there", async () => {
-    const { projectDir, owner, desktop, keys } = await ownedElsewhere();
+    const { projectDir, owner, desktop, keys, api } = await ownedElsewhere();
     writeFileSync(join(projectDir, "index.html"), "B");
 
-    const claim = await desktop("/claim", { label: "Color", paths: ["index.html"] });
+    const request = new Request("http://localhost/projects/demo/history/claim", {
+      method: "POST",
+      body: JSON.stringify({ label: "Color", paths: ["index.html"] }),
+    });
+    const start = Math.floor(Date.now() / 1000) * 1000 + 900;
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    cleanup.push(() => vi.useRealTimers());
+    const read = request.arrayBuffer.bind(request);
+    vi.spyOn(request, "arrayBuffer").mockImplementation(async () => {
+      const body = await read();
+      vi.setSystemTime(start + 29_200);
+      return body;
+    });
+    const claim = await api.request(request);
     expect(claim.status).toBe(200);
-    expect(keys).toEqual([studioClientKey()]);
+    expect(Date.now()).toBe(start + 29_200);
+    expect(keys.length).toBe(1);
+    const key = studioClientKey()!;
+    expect(studioLinkCodeState(keys[0], key)).toBe("valid");
+    expect(studioLinkCodeState(keys[0], key, Date.now() + 30_000)).toBe("expired");
     expect(owner.list().at(-1)).toMatchObject({ label: "Color", who: { name: "You" } });
     expect(await (await desktop("/step", { direction: "back" })).json()).toMatchObject({
       ok: true,
@@ -963,7 +981,7 @@ async function ownedElsewhere(advertised?: string, proves = true) {
   } as unknown as StudioApiAdapter);
   const desktop = (path: string, body: object) =>
     api.request(`/projects/demo/history${path}`, { method: "POST", body: JSON.stringify(body) });
-  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys };
+  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys, api };
 }
 
 it("checkpoints pending writes without closing an agent window", async () => {

@@ -164,6 +164,15 @@ export function studioKeyHeaders(key = studioClientKey()): Record<string, string
   return key ? { [STUDIO_KEY_HEADER]: key } : {};
 }
 
+const STUDIO_REQUEST_LIFETIME_MS = 30_000;
+
+export function studioRequestHeaders(
+  key = studioClientKey(),
+  now = Date.now(),
+): Record<string, string> {
+  return studioKeyHeaders(key && studioCode(key, now + STUDIO_REQUEST_LIFETIME_MS));
+}
+
 export const STUDIO_KEY_PARAM = "hf_key";
 
 export const STUDIO_TICKET_PARAM = "hf_open";
@@ -187,7 +196,11 @@ const linkMac = (key: string, expires: string) =>
 
 /** A code for the printed Studio link that any of this user's CLI processes can mint, valid for an hour. */
 export function studioLinkCode(key: string, now = Date.now()): string {
-  const expires = String(Math.floor((now + STUDIO_LINK_LIFETIME_MS) / 1000));
+  return studioCode(key, now + STUDIO_LINK_LIFETIME_MS);
+}
+
+function studioCode(key: string, expiresAt: number): string {
+  const expires = String(Math.floor(expiresAt / 1000));
   return `${expires}.${linkMac(key, expires)}`;
 }
 
