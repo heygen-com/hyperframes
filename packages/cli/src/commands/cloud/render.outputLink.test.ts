@@ -280,15 +280,25 @@ it.skipIf(process.platform !== "linux")(
   async () => {
     const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
     const output = join(dir, "result.mp4");
-    await promisify(execFile)(
-      "bash",
+    const variables = join(outside, "variables.json");
+    const run = promisify(execFile);
+    await run("mkfifo", [variables]);
+    const writer = run("tee", [variables], { timeout: 15000 });
+    writer.child.stdin!.end("{}");
+    const command = run(
+      "bun",
       [
-        "-c",
-        'exec bun run "$1" cloud render "$2" --variables-file <(printf "{}") --output "$3" --poll-interval 1',
-        "cloud-pipe",
+        "run",
         cli,
+        "cloud",
+        "render",
         dir,
+        "--variables-file",
+        variables,
+        "--output",
         output,
+        "--poll-interval",
+        "1",
       ],
       {
         env: {
@@ -301,6 +311,15 @@ it.skipIf(process.platform !== "linux")(
         timeout: 15000,
       },
     );
+    const jobs = [writer, command];
+    try {
+      await Promise.all(jobs);
+    } catch (error) {
+      // Either side can be blocked opening the pipe when its peer fails.
+      for (const job of jobs) job.child.kill();
+      await Promise.allSettled(jobs);
+      throw error;
+    }
     expect(readFileSync(output, "utf8")).toBe("rendered-video");
   },
   20000,
