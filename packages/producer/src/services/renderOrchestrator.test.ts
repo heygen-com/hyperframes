@@ -24,6 +24,7 @@ import {
   DrawElementCaptureError,
   executeParallelCapture,
   mergeWorkerFrames,
+  ownerFilesOf,
   PageScriptBusyError,
   readCaptureOverrides,
 } from "@hyperframes/engine";
@@ -5266,6 +5267,24 @@ describe("applyRenderWarningPolicy", () => {
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
   });
 
+  it("keeps the project paths of the files that stopped the render, and of no other address", () => {
+    const page = "http://localhost:4173";
+    const blocked = new RenderQualityError([
+      {
+        code: "vfx_failure",
+        message: "A VFX chain failed",
+        details: {
+          sources: [
+            "https://cdn.example/lib.js",
+            `runtime-error:vfx: glow at ${page}/js/scene.js:3:1`,
+          ],
+        },
+      },
+    ]);
+    expect(ownerFilesOf(blocked)).toEqual(["js/scene.js"]);
+    expect(ownerFilesOf(new RenderQualityError([]))).toEqual([]);
+  });
+
   it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
     const dropped = {
       code: "hdr_effect_dropped" as const,
@@ -5275,6 +5294,25 @@ describe("applyRenderWarningPolicy", () => {
     const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
     const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
     expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
+    const noSound = {
+      code: "audio_processing_failed" as const,
+      message: "No such file",
+      details: { retryable: false },
+    };
+    const job = strict();
+    expect(() => applyRenderWarningPolicy(job, [guessed, dropped, noSound])).toThrow(
+      expect.objectContaining({
+        code: "RENDER_BLOCKED",
+        message: expect.stringContaining("blocked by 1 correctness warning:"),
+        warnings: [expect.objectContaining({ code: "audio_processing_failed" })],
+      }),
+    );
+    expect(job.warnings).toHaveLength(3);
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );

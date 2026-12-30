@@ -7,6 +7,9 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
 
 # Graphite can update a branch and its PR base separately for the same head

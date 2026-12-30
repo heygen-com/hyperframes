@@ -496,6 +496,21 @@ describe("media rules", () => {
     );
   });
 
+  it.each([
+    ["2.6334", "2.6333", 0],
+    ["2.02", "2", 1],
+  ])(
+    "video_audio_double_source: video ending at %s, audio starting at %s gives %i findings",
+    async (end, start, count) => {
+      const { findings } = await lintHyperframeHtml(`
+<div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+  <video id="v" src="clip.mp4" data-start="0" data-duration="${end}" data-has-audio="true"></video>
+  <audio id="a" src="clip.mp4" data-start="${start}" data-duration="3"></audio>
+</div>`);
+      expect(findings.filter((f) => f.code === "video_audio_double_source")).toHaveLength(count);
+    },
+  );
+
   it("video_audio_double_source still fires when the video starts negative", async () => {
     const html = `
 <html><body>

@@ -1,3 +1,4 @@
+import { browserReadyState } from "./mediaClock";
 import { readAudioGroupVolume, resolveMemberGroupElement } from "../audioGroups";
 import { postRuntimeMessage } from "./bridge";
 import { isInClipWindow } from "./clipWindow";
@@ -279,7 +280,11 @@ function noteDrift(tick: TroubleTick, clip: RuntimeMediaClip, held: HeldReason):
   const { el } = clip;
   const drawing = isVideoElement(el) && !held && !el.paused && !el.seeking;
   const off = Math.abs(el.currentTime - mediaSourceTimeAt(clip, tick.filmTime));
-  if (!drawing || el.readyState < HAVE_CURRENT_DATA || off <= PREVIEW_TROUBLE.driftSeconds) {
+  if (
+    !drawing ||
+    browserReadyState(el) < HAVE_CURRENT_DATA ||
+    off <= PREVIEW_TROUBLE.driftSeconds
+  ) {
     drifting.delete(el);
     return;
   }

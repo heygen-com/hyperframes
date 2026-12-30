@@ -29,6 +29,7 @@ import {
 } from "./frameCapture.js";
 import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
 import { retainCapturePerf } from "./pageTextBounds.js";
+import { pageText } from "../utils/withoutFileNames.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
@@ -981,7 +982,9 @@ async function executeWorkerTask(
   } catch (error) {
     if (task.workerId === 0) gate?.fail(error);
     if (!prepared) preparation?.missed(task.workerId);
-    const diagnostics = session ? selectWorkerDiagnostics(session.browserConsoleBuffer) : [];
+    const diagnostics = selectWorkerDiagnostics(session?.browserConsoleBuffer ?? []).map((line) =>
+      pageText(session?.config, line),
+    );
     const workerDiagnostic: CaptureWorkerDiagnostic = {
       workerId: task.workerId,
       framesCaptured,

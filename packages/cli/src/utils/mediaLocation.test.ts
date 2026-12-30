@@ -188,6 +188,79 @@ describe("withoutLocation", () => {
   });
 });
 
+describe("a motion photo", () => {
+  const film = (gone = false) => mov(gone);
+  const { length } = film();
+  const xmp = (note: string) => {
+    const body = join("http://ns.adobe.com/xap/1.0/\0", note);
+    return join("\xff\xe1", u16(body.length + 2), body);
+  };
+  const item = (at: number) =>
+    `<rdf:li><Container:Item Item:Semantic="Primary" Item:Length="0"/></rdf:li><rdf:li><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${at}"/></rdf:li>`;
+  const photo = (note: string, gone = false) => {
+    const file = jpeg(exif(gone));
+    return join(file.subarray(0, 2), xmp(note), file.subarray(2), "\xff\xd9");
+  };
+  const withFilm = (note: string) => (gone: boolean) => join(photo(note, gone), film(gone));
+  const samsung = (gone: boolean) => {
+    const part = join(u32(0), u32(16, true), "MotionPhoto_Data", film(gone));
+    const list = join("SEFH", u32(106, true), u32(1, true), u32(0), u32(part.length, true));
+    return join(photo("", gone), part, list, u32(part.length, true), u32(24, true), "SEFT");
+  };
+
+  it.each<[string, (gone: boolean) => Buffer]>([
+    ["Pixel", withFilm(item(length))],
+    ["older Pixel", withFilm(`<x GCamera:MicroVideoOffset="${length}"/>`)],
+    [
+      "single quotes and spaces",
+      withFilm(item(length).replaceAll("=", " = ").replaceAll('"', "'")),
+    ],
+    ["older Samsung", samsung],
+    ["HEIC", (gone) => join(heic(exif(gone)), box("mpvd", film(gone)))],
+  ])("loses both locations and keeps every other byte: %s", (_, file) => {
+    expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+  });
+
+  it("loses a location that stands behind the film's index, in every layout", () => {
+    const late = (gone: boolean, between = Buffer.alloc(0)) => {
+      const place = gone
+        ? box("free", Buffer.alloc(FILM_LOCATION.length))
+        : box("\xa9xyz", FILM_LOCATION);
+      return join(
+        FILM_TYPE,
+        box("moov", box("trak")),
+        between,
+        box("udta", place),
+        box("mdat", PICTURE),
+      );
+    };
+    const size = late(false).length;
+    const list = join("SEFH", u32(106, true), u32(0), u32(12, true), "SEFT");
+    for (const file of [
+      (gone: boolean) => join(photo(item(size), gone), late(gone)),
+      (gone: boolean) => join(photo(item(size + list.length), gone), late(gone), list),
+      (gone: boolean) =>
+        join(heic(exif(gone)), box("mpvd", late(gone, box("mpv2", u32(0)))), box("sefd", u32(0))),
+    ]) {
+      expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+    }
+  });
+
+  it("is counted when its film is not where the note says, or the note does not say where", () => {
+    for (const note of [item(length - 1), item(9e9), 'GCamera:MotionPhoto="1"']) {
+      expect(withoutLocation(withFilm(note)(false)).unread).toBe(true);
+    }
+    const damaged = samsung(false);
+    damaged.writeUInt32LE(5, damaged.length - 8);
+    expect(withoutLocation(damaged).unread).toBe(true);
+  });
+
+  it("reads a note made of unclosed tags quickly", () => {
+    const note = '<a Semantic="MotionPhoto"'.repeat(2600);
+    expect(withoutLocation(photo(note)).unread).toBe(true);
+  });
+});
+
 describe("a sequence of pictures", () => {
   it.each(["avis", "msf1", "hevc", "hevx", "heis"])(
     "loses the location in its film index: %s",
@@ -199,6 +272,22 @@ describe("a sequence of pictures", () => {
       expect(withoutLocation(file())).toEqual({ bytes: file(true), unread: false });
     },
   );
+
+  it("loses it beside the index too, and is read whole however many pieces follow", () => {
+    const front = join(box("ftyp", "avis", u32(0), "avis"), box("mdat", PICTURE));
+    const place = (gone: boolean) =>
+      box(
+        "udta",
+        gone ? box("free", Buffer.alloc(FILM_LOCATION.length)) : box("\xa9xyz", FILM_LOCATION),
+      );
+    const pieces = join(...Array.from({ length: 80 }, () => box("moof", u32(0))));
+    for (const file of [
+      (gone: boolean) => join(front, place(gone)),
+      (gone: boolean) => join(front, box("moov", place(gone)), pieces),
+    ]) {
+      expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+    }
+  });
 });
 
 describe("a published archive", () => {

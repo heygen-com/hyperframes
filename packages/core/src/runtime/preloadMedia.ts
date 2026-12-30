@@ -13,7 +13,7 @@ import { defersMedia } from "./timedClipHide";
 import { capturePageIn, inPlayerFrame, servedToStudio } from "../studioPreviewMark";
 import { swallow } from "./diagnostics";
 import { runtimeLoad } from "./runtimeLoad";
-import { isChromium, isWebKit, seekMediaElement } from "./mediaClock";
+import { isChromium, isWebKit, seekMediaElement, browserReadyState } from "./mediaClock";
 import { setRuntimePreload } from "./runtimeAttributes";
 
 const MEDIA_EDGE_SECONDS = 0.1;
@@ -62,20 +62,28 @@ export function preloadMedia(media: PreloadableMedia): void {
   if (media.preload !== "auto") setRuntimePreload(media, "auto");
   // load() resets an in-flight video fetch, discarding its selected resource and buffered data.
   const videoAlreadyLoading = media.tagName === "VIDEO" && media.networkState === 2;
-  if (media.readyState < 3 && !videoAlreadyLoading) loadOncePerList(media, "auto");
+  if (browserReadyState(media) < 3 && !videoAlreadyLoading) loadOncePerList(media, "auto");
 }
 
 export function prefetchMedia(media: PreloadableMedia): void {
   if (!isChromium()) return preloadMedia(media);
   if (isRenderFrameVideo(media)) return;
   if (media.preload !== "metadata") setRuntimePreload(media, "metadata");
-  if (media.readyState === 0 && media.networkState !== 2) loadOncePerList(media, "metadata");
+  if (browserReadyState(media) === 0 && media.networkState !== 2)
+    loadOncePerList(media, "metadata");
 }
 
 const pendingPlaybackStart = new WeakMap<HTMLMediaElement, () => void>();
 
 function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
+}
+
+export const hidingNotPainted = new WeakMap<HTMLMediaElement, object>();
+
+export function waitsForHidingToPaint(media: HTMLMediaElement): boolean {
+  const nothingIsPainted = document.visibilityState === "hidden";
+  return !nothingIsPainted && hidingNotPainted.has(media);
 }
 
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
@@ -91,7 +99,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
       swallow("runtime.preload.playbackStart", error);
     }
   };
-  if (media.readyState > 0) {
+  if (browserReadyState(media) > 0) {
     prepare();
     return;
   }
@@ -108,7 +116,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   pendingPlaybackStart.set(media, cancel);
   media.addEventListener("loadedmetadata", loaded);
   media.addEventListener("error", cancel);
-  media.addEventListener("abort", cancel);
+  if (isWebKit()) media.addEventListener("abort", cancel);
 }
 
 /** Ends a fetch in flight for good, which preload none alone does not. */
@@ -120,7 +128,7 @@ export function stopMediaDownload(media: HTMLMediaElement): void {
   runtimeLoad(media);
 }
 
-function wholeFileBuffered(media: HTMLMediaElement): boolean {
+export function wholeFileBuffered(media: HTMLMediaElement): boolean {
   const { buffered, duration } = media;
   return (
     Number.isFinite(duration) &&
@@ -162,7 +170,7 @@ export function silentVideoSection(element: Element): Element | null {
 }
 
 export function lengthIsAuthored(media: Element): boolean {
-  return parseStrictFiniteTimingNumber(media.getAttribute("data-duration")) != null;
+  return (parseStrictFiniteTimingNumber(media.getAttribute("data-duration")) ?? 0) > 0;
 }
 
 const LONG_SOURCE_BYTES = 32 * 1024 * 1024;

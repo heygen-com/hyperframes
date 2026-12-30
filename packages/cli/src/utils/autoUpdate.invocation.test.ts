@@ -86,12 +86,10 @@ async function patchAvailableAt(entry: string) {
   return { scheduled, spawn, config, notice: stderr.join("") };
 }
 
-/** The bin and argv the spawned installer script would execFile. */
+/** The bin and argv the spawned installer would execFile. */
 function installerArgv(spawn: { mock: { calls: [string, readonly string[]][] } }) {
-  const script = spawn.mock.calls[0]?.[1][1] ?? "";
-  const bin = /const BIN = (.*);/.exec(script)?.[1];
-  const args = /const ARGS = (.*);/.exec(script)?.[1];
-  return { bin: bin && JSON.parse(bin), args: args && JSON.parse(args) };
+  const { bin, args } = JSON.parse(spawn.mock.calls[0]?.[1][1] ?? "{}");
+  return { bin, args };
 }
 
 it("never launches an upgrade on Homebrew, whose upgrade cannot be held to the patch", async () => {

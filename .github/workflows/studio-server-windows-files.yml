@@ -12,7 +12,7 @@ on:
       - packages/studio-server/src/helpers/projectDisk.ts
       - packages/studio-server/src/helpers/projectDisk*.test.ts
       - packages/studio-server/src/history/ownerLock*.ts
-      - packages/studio-server/src/history/windowsProcessCreation.ts
+      - packages/studio-server/src/history/windowsProcessLife*.ts
       - packages/core/src/safePath.ts
       - packages/core/src/safePath.eisdir.test.ts
       - packages/studio-server/src/history/ownerClaim.ts
@@ -38,7 +38,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/ownerLock src/history/projectHistory.watched.test.ts src/history/videoState.test.ts --reporter=verbose
+      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/ownerLock src/history/windowsProcessLife src/history/projectHistory.watched.test.ts src/history/videoState.test.ts --reporter=verbose
         working-directory: packages/studio-server
       - run: npx vitest run src/safePath.eisdir.test.ts
         working-directory: packages/core

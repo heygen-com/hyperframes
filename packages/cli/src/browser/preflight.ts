@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
+import { win32 } from "node:path";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
   ensureBrowser,
@@ -26,7 +28,7 @@ import {
 import { getFreeDiskMb } from "../telemetry/system.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
-import { processReadArgs } from "../utils/windowsProcesses.js";
+import { windowsFileVersionMajor } from "../utils/windowsFileVersion.js";
 
 export type EnvironmentCheckLevel = "ok" | "warn" | "error";
 
@@ -327,24 +329,6 @@ function chromeLaunchFailureDetails(error: unknown): string {
     .join(", ");
 }
 
-// Windows chrome.exe prints nothing for --version and can exit 21 while rendering fine: read the file's version.
-async function windowsChromeVersionMajor(
-  executablePath: string,
-  signal?: AbortSignal,
-): Promise<number | undefined> {
-  try {
-    const { stdout } = await runCancellableProcess(
-      "powershell.exe",
-      processReadArgs("version", executablePath),
-      { signal, timeoutMs: 10_000, maxBufferBytes: 4 * 1024 },
-    );
-    return extractMajorVersion(stdout);
-  } catch {
-    if (signal?.aborted) signal.throwIfAborted();
-    return undefined;
-  }
-}
-
 async function chromeLaunchOutcome(
   executablePath: string,
   found: EnvironmentCheckOutcome,
@@ -353,7 +337,14 @@ async function chromeLaunchOutcome(
   const libraries = await chromeSharedLibOutcome(executablePath, found, signal);
   if (!libraries.ok) return libraries;
   if (process.platform === "win32") {
-    return { ...found, versionMajor: await windowsChromeVersionMajor(executablePath, signal) };
+    const refusal = await windowsRefusal(executablePath, signal);
+    if (refusal)
+      return cannotStart(
+        executablePath,
+        `Windows refused to start the browser at ${executablePath} (spawn ${refusal}).`,
+        REFUSED_CHROME_ADVICE,
+      );
+    return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
   try {
     const { stdout } = await runCancellableProcess(executablePath, ["--version"], {
@@ -366,17 +357,51 @@ async function chromeLaunchOutcome(
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     const details = chromeLaunchFailureDetails(error);
-    return {
-      name: "Chrome",
-      ok: false,
-      level: "error",
-      title: "Chrome cannot start",
-      detail: `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
-      hint:
-        "Select a working Chrome/Chromium binary for this OS and architecture with " +
-        "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",
-      path: executablePath,
-    };
+    return cannotStart(
+      executablePath,
+      `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+      CHOOSE_CHROME,
+    );
+  }
+}
+
+const CHOOSE_CHROME =
+  "Select a working Chrome/Chromium binary for this OS and architecture with " +
+  "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force";
+
+function cannotStart(path: string, detail: string, hint: string): EnvironmentCheckOutcome {
+  return {
+    name: "Chrome",
+    ok: false,
+    level: "error",
+    title: "Chrome cannot start",
+    detail,
+    hint,
+    path,
+  };
+}
+
+const REFUSED_STARTS = ["EPERM", "EACCES", "UNKNOWN"];
+
+/** An installed chrome.exe or msedge.exe is not asked: `--version` can open a window there. */
+async function windowsRefusal(
+  executablePath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (win32.basename(executablePath).toLowerCase() !== "chrome-headless-shell.exe")
+    return undefined;
+  try {
+    await runCancellableProcess(executablePath, ["--version"], {
+      env: buildChromeLaunchEnv(),
+      signal,
+      timeoutMs: FIRST_LAUNCH_TIMEOUT_MS,
+      maxBufferBytes: 64 * 1024,
+    });
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    const { code } = error as NodeJS.ErrnoException;
+    return code !== undefined && REFUSED_STARTS.includes(code) ? code : undefined;
   }
 }
 

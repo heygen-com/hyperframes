@@ -1,6 +1,5 @@
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import { killWithThisProcess } from "../utils/childReaper.js";
-import { windowsImageOf } from "../utils/processTree.js";
 import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
@@ -932,9 +931,7 @@ export async function runFfmpegOnce(
 ): Promise<FfmpegRunResult> {
   return await new Promise((resolvePromise) => {
     const ff = spawn(ffmpegPath, args, { windowsHide: true, cwd: ffmpegCwd() });
-    const release = ff.pid
-      ? killWithThisProcess(ff.pid, false, windowsImageOf(ff.spawnfile))
-      : undefined;
+    const release = ff.pid ? killWithThisProcess(ff.pid, false) : undefined;
     let stderr = "";
     let timedOut = false;
     const timer = setTimeout(() => {

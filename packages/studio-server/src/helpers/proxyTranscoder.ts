@@ -1,6 +1,6 @@
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { spawn } from "node:child_process";
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { rm, stat as statAsync, utimes, writeFile } from "node:fs/promises";
 import os, { availableParallelism, totalmem } from "node:os";
@@ -1585,10 +1585,8 @@ async function makeCopy(
       );
       if (made) return made;
       const filed = async () => {
-        if (contentIndex) {
-          await writeCopyIndex(contentIndex, target);
-          await writeCopyIndex(fastIndexPath(cachePath), target);
-        }
+        await writeCopyIndex(contentIndex, target);
+        await writeCopyIndex(fastIndexPath(cachePath), target);
         return target;
       };
       const chunks = {
@@ -1671,37 +1669,20 @@ async function makeCopy(
   }
 }
 
-/**
- * Where a new copy goes (named by its bytes, so its pieces carry over to another path), and one already made. A copy
- * made without the Windows lock never answers for, or from, a lock-verified one: own name, no content index.
- */
+/** Where a new copy goes (named by its bytes, so its pieces carry over to another path), and one already made. */
 async function copyTarget(
   projectDir: string,
   cachePath: string,
   staged: StagedCopy,
   contentKey: string,
   keep: (path: string) => Promise<boolean>,
-): Promise<{ target: string; contentIndex: string | null; made: string | null }> {
+): Promise<{ target: string; contentIndex: string; made: string | null }> {
   const contentPath = join(dirname(cachePath), `${contentKey}${extname(cachePath)}`);
-  if (staged.unlocked) {
-    const target = unlockedCopyPath(contentPath);
-    return {
-      target,
-      contentIndex: null,
-      made: (await keep(target)) ? target : null,
-    };
-  }
   const contentIndex = contentIndexPath(dirname(cachePath), contentKey);
   const indexed = await readCopyIndex(projectDir, contentIndex);
   const made = indexed && (await keep(indexed)) ? indexed : null;
   if (made) await writeCopyIndex(fastIndexPath(cachePath), made);
   return { target: contentPath, contentIndex, made };
-}
-
-/** Another 64-hex name in the same folder, so the cache's sweeps and piece names still fit it. */
-function unlockedCopyPath(cachePath: string): string {
-  const { dir, name, ext } = parse(cachePath);
-  return join(dir, createHash("sha256").update(`unlocked\0${name}`).digest("hex") + ext);
 }
 
 export async function proxyCopyProgress(

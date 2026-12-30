@@ -260,7 +260,7 @@ describe("classifyPageError", () => {
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const { session, pageListeners, runtimeListeners } = await listenedSession();
-      const huge = (n: number) => `${n}:${"x".repeat(10_000_000)}`;
+      const huge = (n: number) => `${n}:${"x".repeat(1_000_000)}`;
       pageListeners.get("response")?.({
         status: () => 200,
         url: () => comp,
@@ -646,6 +646,7 @@ describe("classifyPageError", () => {
   it("refuses to capture another frame once a VFX chain has failed", async () => {
     const session = {
       isInitialized: true,
+      page: { url: () => "http://localhost:4173/index.html" },
       vfxFailure: "runtime-error:vfx: #host: unknown effect",
       options: { fps: { num: 30, den: 1 } },
     } as unknown as CaptureSession;
@@ -993,6 +994,7 @@ describe("pollHfReady", () => {
   it("fails at once with the runtime's start-up error instead of waiting out the timeout", async () => {
     const startupError = "HyperFrames runtime failed: TypeError: boom";
     const page = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? startupError : false,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -1005,6 +1007,7 @@ describe("pollHfReady", () => {
       "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
       "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)].";
     const page = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? compositionError : null,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -1015,6 +1018,7 @@ describe("pollHfReady", () => {
 
     const runtimeOnly = "HyperFrames runtime failed: TypeError: boom";
     const runtimePage = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? runtimeOnly : null,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -1042,6 +1046,7 @@ describe("pollHfReady", () => {
     function slowPage(later: unknown) {
       let asked = 0;
       return {
+        url: () => "http://localhost:4173/index.html",
         evaluate: async (expr: unknown) => {
           if (expr === HF_READY_DIAGNOSTIC_EXPR) return notReadyDiag;
           asked += 1;

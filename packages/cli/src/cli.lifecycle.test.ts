@@ -17,6 +17,8 @@ beforeAll(async () => {
     import("./utils/project.js"),
     import("./utils/render-success-state.js"),
   ]);
+  // Left loaded, they would keep the first test's stand-ins out.
+  vi.resetModules();
 }, 120_000);
 
 afterEach(async () => {
@@ -201,6 +203,37 @@ describe("CLI lifecycle", () => {
       expect(process.argv.slice(2)).toEqual(["render"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exits only when the end of the command is through, also when a timer asks for the exit", async () => {
+    const order: string[] = [];
+    mockInitCommand(
+      vi.fn(async () => (await import("./utils/commandResult.js")).scheduleCliExit(0)),
+    );
+    vi.doMock("./telemetry/index.js", () => ({
+      flushSync: vi.fn(),
+      incrementCommandCount: vi.fn(),
+      showTelemetryNotice: () => false,
+      shouldTrack: () => true,
+      trackCliError: vi.fn(),
+      trackCommand: vi.fn(),
+      trackCommandResult: vi.fn(),
+      sendWhileRunning: () => async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        order.push("last event out");
+      },
+    }));
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation((() => void order.push("exit")) as never);
+    try {
+      process.argv = ["node", "cli.ts", "init", "--json"];
+      await import("./cli.js");
+      await vi.waitFor(() => expect(order).toContain("exit"));
+      expect(order).toEqual(["last event out", "exit"]);
+    } finally {
+      exitSpy.mockRestore();
     }
   });
 

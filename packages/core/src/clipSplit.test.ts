@@ -169,6 +169,231 @@ window.__timelines = { stage: tl };</script>`),
   });
 });
 
+describe("splitting a clip that CSS animates", () => {
+  const KEYS = "@keyframes k { from { translate: 0px 0px; } to { translate: 90px 0px; } }";
+  const CLIP = `<div data-hf-id="hf-a" data-start="2" data-duration="3">A</div>`;
+
+  /** The style after a cut 1.5 s into `clip`, and the declarations of the right half's own rule. */
+  function cut(css: string, clip = CLIP) {
+    split(stage(`<style>${KEYS} ${css}</style>${clip}`), "hf-a", 3.5);
+    return rightHalf("#clip-split");
+  }
+  function rightHalf(selector: string) {
+    const text = doc.querySelector("style")!.textContent!.replace(/\s+/g, " ");
+    const id = doc.querySelector(selector)!.getAttribute("data-hf-id")!;
+    const body = text.split(`[data-hf-id="${id}"]`)[1]?.split("{")[1]?.split("}")[0] ?? "";
+    const declared = body.split(";").map((declaration) => declaration.trim());
+    return { text, id, declared: declared.filter(Boolean) };
+  }
+
+  it("gives the right half a rule written with the clip's data-hf-id, playing on from the cut", () => {
+    const css = `[data-hf-id="hf-a"] { animation: k 3s linear both; }`;
+    const { text, declared } = cut(css);
+    expect(declared).toEqual(["animation: k 3s linear both", "animation-delay: -1.5s"]);
+    expect(text).toContain(css);
+  });
+
+  it.each([
+    ["a delay in the shorthand", "animation: k 3s linear 500ms both", "-1s"],
+    ["two animations", "animation: own 1s ease 2s, k 3s both", "0.5s, -1.5s"],
+    ["a delay of its own", "animation: k 3s both; animation-delay: 2s", "0.5s"],
+    [
+      "a computed delay in the shorthand",
+      "animation: k 3s linear calc(var(--i) * 0.5s) both",
+      "calc(calc(var(--i) * 0.5s) - 1.5s)",
+    ],
+    ["a computed duration", "animation: k calc(1s * 3) linear 1s both", "-0.5s"],
+    ["a var() easing beside both times", "animation: k 3s var(--ease) 1s both", "-0.5s"],
+    ["easing with commas", "animation: k 3s cubic-bezier(0.1, 0.2, 0.3, 1) both", "-1.5s"],
+    ["!important", "animation: k 3s both !important", "-1.5s !important"],
+    ["an initial delay", "animation: k 3s both; animation-delay: initial", "-1.5s"],
+    [
+      "a computed delay",
+      "animation: k 3s both; animation-delay: var(--d)",
+      "calc(var(--d) - 1.5s)",
+    ],
+  ])("plays on from the cut with %s", (_, declared, delay) => {
+    const right = cut(`[data-hf-id="hf-a"] { ${declared}; }`);
+    expect(right.declared.at(-1)).toBe(`animation-delay: ${delay}`);
+  });
+
+  it.each([
+    ["a shorthand whose var() may be its delay", "animation: k 3s linear var(--d) both"],
+    ["a name whose delay may come from another rule", "animation-name: k; animation-duration: 3s"],
+  ])("leaves the delay of %s as written", (_, declared) => {
+    const right = cut(`[data-hf-id="hf-a"] { ${declared}; }`);
+    expect(right.declared.join("; ")).toBe(declared);
+  });
+
+  it("plays the clip on when a part in the same rule has its own start", () => {
+    const { text, id } = cut(
+      `[data-hf-id="hf-a"], [data-hf-id="hf-a"] .in { animation: k 3s both; }`,
+      `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="in" data-start="4" data-duration="1"></i></div>`,
+    );
+    const name = `[data-hf-id="${id}"]`;
+    expect(text).toContain(`${name} { animation: k 3s both; animation-delay: -1.5s; }`);
+    expect(text).toContain(`${name} .in { animation: k 3s both; }`);
+  });
+
+  const PARTS = `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="w"></i><i class="w late"></i></div>`;
+
+  it("keeps the delay of a part whose animation comes from a class, so the parts stay in step", () => {
+    const css = `.w { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }`;
+    expect(cut(css, PARTS).declared).toEqual(["animation-delay: 0.2s"]);
+  });
+
+  it("keeps that stagger too when a reduced-motion rule turns the animation off", () => {
+    const css = `.w { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }
+      @media (prefers-reduced-motion: reduce) { [data-hf-id="hf-a"] .w { animation: none; } }`;
+    expect(cut(css, PARTS).text).not.toContain("-1.3s");
+  });
+
+  const STAGGER = `[data-hf-id="hf-a"] .x { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }`;
+  const beside = (part: string) =>
+    `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="x late"></i>${part}</div>`;
+  const TIMED = `<i class="w" data-start="4" data-duration="1"></i>`;
+
+  it.each([
+    ["a class animates", ".w { animation: k 3s both; }", `<i class="w late"></i>`],
+    [
+      "a class animates beside a part with its own start",
+      ".w { animation: k 3s both; }",
+      `<i class="w late"></i>${TIMED}`,
+    ],
+    [
+      "a copied rule leaves to its own start",
+      `[data-hf-id="hf-a"] .w { animation: k 3s both; }`,
+      `<i class="w late"></i>${TIMED}`,
+    ],
+    ["its own style animates", "", `<i class="late" style="animation-name: k"></i>`],
+  ])("keeps a delay shared with a part that starts again at the cut: one %s", (_, css, part) => {
+    expect(cut(`${STAGGER} ${css}`, beside(part)).text).not.toContain("-1.3s");
+  });
+
+  it.each([
+    ["its own style", "", `<i class="w" style="animation-delay: .2s"></i>`],
+    ["a rule the split does not copy", ".w + .w { animation-delay: .2s; }", `<i class="w"></i>`],
+    [
+      "such a rule for readers without reduced motion",
+      "@media (prefers-reduced-motion: no-preference) { .w + .w { animation-delay: .2s; } }",
+      `<i class="w"></i>`,
+    ],
+    [
+      "one written with not",
+      "@media not (prefers-reduced-motion: reduce) { .w + .w { animation-delay: .2s; } }",
+      `<i class="w"></i>`,
+    ],
+    [
+      "a copied rule that another part keeps as written",
+      `[data-hf-id="hf-a"] i.w + i { animation-delay: .2s; } .x { animation: k 3s both; }`,
+      `<i class="w"></i><i class="x"></i>`,
+    ],
+  ])("leaves a rule as written when one of its parts takes its delay from %s", (_, css, part) => {
+    const animated = `[data-hf-id="hf-a"] .w { animation: k 3s both; } ${css}`;
+    const html = `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="w"></i>${part}</div>`;
+    expect(cut(animated, html).text).not.toContain("-1.5s");
+    expect(cut(animated.replace(css, ""), html.replace(part, "")).text).toContain("-1.5s");
+  });
+
+  it("plays on in a second split too, after the first one's right half was deleted", () => {
+    const clip = `<div id="clip" data-hf-id="hf-a" data-start="2" data-duration="3"></div>`;
+    split(stage(`<style>${KEYS} #clip { animation: k 3s both; }</style>${clip}`), "hf-a", 4);
+    doc.querySelector("#clip-split")!.remove();
+    doc.querySelector("#clip")!.setAttribute("data-duration", "3");
+    const { text } = (split(doc.documentElement.outerHTML, "hf-a", 3.5), rightHalf("#clip-split"));
+    expect(text).toContain("#clip-split { animation: k 3s both; animation-delay: -1.5s; }");
+  });
+
+  it("plays on though a reduced-motion rule resets every delay", () => {
+    const reset = `@media (prefers-reduced-motion: reduce) { * { animation-delay: -1ms !important; } }`;
+    expect(cut(`[data-hf-id="hf-a"] { animation: k 3s both; } ${reset}`).text).toContain(
+      "animation-delay: -1.5s",
+    );
+  });
+
+  it("moves that delay when every part it styles plays on", () => {
+    expect(cut(STAGGER, beside("")).text).toContain("animation-delay: -1.3s");
+  });
+
+  it("moves the delay though its rule also styles a part with no animation", () => {
+    const clip = `[data-hf-id="hf-a"]`;
+    const { text, id } = cut(
+      `${clip} .w { animation: k 3s both; } ${clip} .late { animation-delay: 0.2s; }`,
+      PARTS.replace("</div>", `<b class="late"></b></div>`),
+    );
+    expect(text).toContain(`[data-hf-id="${id}"] .late { animation-delay: -1.3s; }`);
+  });
+
+  it("moves the delay of a part whose animation another copied rule plays on", () => {
+    const clip = `[data-hf-id="hf-a"]`;
+    const { text, id } = cut(
+      `${clip} .w { animation: k 3s both; } ${clip} .late { animation-delay: 0.2s; }`,
+      PARTS,
+    );
+    expect(text).toContain(`[data-hf-id="${id}"] .late { animation-delay: -1.3s; }`);
+  });
+
+  it("copies the rules of a clip inside a template", () => {
+    const template = `<template id="t"><div data-composition-id="x"><style>#a { animation: k 3s both; }</style>
+<div id="a" data-hf-id="hf-a" data-start="2" data-duration="3">A</div></div></template>`;
+    const { document: page } = parseHTML(`<html><body>${template}</body></html>`);
+    const inside = page.querySelector("template")!;
+    const clip = (inside.content ?? inside).querySelector("#a")!;
+    const plan = planSplit(clip, 3.5);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(page as unknown as Document, plan);
+    expect(page.toString()).toMatch(/#a-split \{[^}]*animation-delay: -1\.5s/);
+  });
+
+  it("plays on from the cut in a rule written with the clip's id", () => {
+    split(
+      stage(`<style>#a { animation: k 3s both; }</style>
+<div id="a" data-hf-id="hf-a" data-start="2" data-duration="3">A</div>`),
+      "hf-a",
+      3.5,
+    );
+    const css = doc.querySelector("style")!.textContent!;
+    expect(css).toMatch(/#a-split \{[^}]*animation-delay: -1\.5s/);
+  });
+
+  it("leaves the clock of an animated part that has its own start", () => {
+    const { declared } = cut(
+      `[data-hf-id="hf-a"] .in { animation: k 1s both; }`,
+      `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="in" data-start="4" data-duration="1"></i></div>`,
+    );
+    expect(declared).toEqual(["animation: k 1s both"]);
+  });
+
+  it("adds no delay to a rule without an animation", () => {
+    expect(cut(`[data-hf-id="hf-a"] { opacity: 0.5; }`).declared).toEqual(["opacity: 0.5"]);
+  });
+
+  it("leaves a rule that only excludes the clip's data-hf-id alone", () => {
+    const { text, id } = cut(`.x:not([data-hf-id="hf-a"]) { color: red; }`);
+    expect(text).not.toContain(id);
+  });
+
+  it("drops a rule an earlier piece left for the new data-hf-id", () => {
+    const css = `[data-hf-id="hf-a"] { color: red; }`;
+    const { id } = cut(css);
+    const again = cut(`[data-hf-id="${id}"] { color: blue; } ${css}`);
+    expect(again.id).toBe(id);
+    expect(again.text).not.toContain("color: blue");
+    expect(again.declared).toEqual(["color: red"]);
+  });
+
+  it("keeps a second cut on the same clock", () => {
+    cut(`[data-hf-id="hf-a"] { animation: k 3s both; }`);
+    const plan = planSplit(doc.querySelector("#clip-split")!, 4.5);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(doc, plan);
+    expect(rightHalf("#clip-split-split").declared).toEqual([
+      "animation: k 3s both",
+      "animation-delay: -2.5s",
+    ]);
+  });
+});
+
 describe("splitting a clip with automation", () => {
   const ramp = speedPresetLane("bullet", 10);
   const volume = {

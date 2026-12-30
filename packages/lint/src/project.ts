@@ -6,7 +6,6 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isNonRelativeUrl, rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { spansOverlap } from "@hyperframes/parsers/time-spans";
 import {
   bareOrQuotedCssUrlMatches,
   maskImageUrlMatches,
@@ -67,7 +66,13 @@ import type {
   HyperframeLinterOptions,
 } from "./types.js";
 import type { ParsableDocumentLike } from "@hyperframes/parsers/sub-composition-validity";
-import { isAudibleVideo, isAudibleVideoTag, mediaSrcOf, mediaSrcTagRe } from "./utils";
+import {
+  isAudibleVideo,
+  isAudibleVideoTag,
+  mediaSrcOf,
+  mediaSrcTagRe,
+  spansOverlapBeyondRounding,
+} from "./utils";
 
 /** Adapts `parseLintHtml` to the `checkSubCompositionUsability` contract. */
 function parseSubCompHtml(html: string): ParsableDocumentLike {
@@ -1076,7 +1081,7 @@ function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): Hyperfr
       const a = tracks[i]!;
       const b = tracks[j]!;
       if (a.trackIndex !== b.trackIndex) continue;
-      if (spansOverlap(a.start, a.end, b.start, b.end)) {
+      if (spansOverlapBeyondRounding(a.start, a.end, b.start, b.end)) {
         findings.push({
           code: "duplicate_audio_track",
           severity: "warning",

@@ -279,7 +279,7 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ### `timeline_track_too_dense`
 
-**Warning.** This file has more than 3 timed elements, whatever tracks they sit on (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
+**Info.** This file has more than 3 timed elements, whatever tracks they sit on (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
 
 **Fix:** Split the elements into sub-compositions and mount them from the parent with `data-composition-src`.
 
@@ -434,6 +434,12 @@ To fade or hide something yourself, animate it on the timeline, or toggle a clas
 **Error.** A tag is missing its closing `>` before the next `<`, so the following element is swallowed as bogus attribute text and never becomes a real node.
 
 **Fix:** Close the previous tag's `>` before opening the next element.
+
+### `extra_closing_tag`
+
+**Error** when an extra closing tag leaves a timed element outside the composition root, otherwise **Warning**. A `div`, `section`, `main`, `article`, `template`, `svg` or `g` closing tag has no opening tag. An extra closing tag usually means an element closes early, so what follows it loses the root's font, color and other inherited styles.
+
+**Fix:** Remove the extra closing tag, or restore the opening tag that was deleted.
 
 ### `visible_markup_comment`
 
@@ -669,9 +675,9 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, or a node whose `type` is missing or unknown. The audio mix fails on it, locally and in the cloud. **Warning** where the file shows that the mix never reads it (a muted video, a hidden or zero-length clip): the render leaves the whole attribute out there, a speed curve on a video included.
 
-**Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
+**Fix:** Correct what the message names and keep the form `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute. A lane's `target` is `volume`, `rate`, `fx.<node id>.<parameter>` or `fx.preset.<preset id>`; it is never the id of a clip.
 
 ### `audio_carve_ungrouped_sources`
 
@@ -840,7 +846,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `video_audio_double_source`
 
-**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes.
+**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes. An overlap of about 2 ms or less is treated as rounding and not reported.
 
 **Fix:** Let the video carry its own sound (recommended), or mute the video and keep the separate `<audio>` when picture and sound must be cut independently.
 
@@ -1071,7 +1077,7 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 
 ### `duplicate_audio_track`
 
-**Warning.** Two audible clips overlap in time on the same `data-track-index`. Both play at once: the render mixes every audible clip whatever its track, and `data-track-index` only picks the Studio lane, so Studio draws the two over each other in that lane. An overlap like this is either an accidental duplicate or two sounds sharing one lane.
+**Warning.** Two audible clips overlap in time on the same `data-track-index`. Both play at once: the render mixes every audible clip whatever its track, and `data-track-index` only picks the Studio lane, so Studio draws the two over each other in that lane. An overlap like this is either an accidental duplicate or two sounds sharing one lane. An overlap of about 2 ms or less is treated as rounding and not reported.
 
 **Fix:** If both should sound (a whoosh into a hit), give one its own `data-track-index`; the mix does not change. If one is a leftover duplicate, remove it or move it so the windows do not overlap.
 

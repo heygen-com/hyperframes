@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
@@ -2704,6 +2704,65 @@ describe("render command explicit composition", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("render --background", () => {
+  const launch = vi.fn();
+  async function run(args = {}, rows?: string) {
+    const launcher = { startBackgroundRender: launch, stopRenderCommand: vi.fn() };
+    vi.doMock("../utils/backgroundRender.js", () => launcher);
+    const dir = mkdtempSync(join(tmpdir(), "hf-render-background-"));
+    const html = `<html data-composition-variables='[{"id":"title","type":"string","label":"T","default":""}]'>`;
+    writeFileSync(join(dir, "index.html"), html);
+    const batch = rows && join(dir, "rows.json");
+    if (batch) writeFileSync(batch, rows);
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const all = { dir, background: true, batch, ...args };
+      const ran = renderModule.default.run?.({ args: all } as never);
+      const error = await Promise.resolve(ran).catch((reason: unknown) => reason);
+      return { dir, error, out: stdout.mock.calls.join("\n"), err: stderr.mock.calls.join() };
+    } finally {
+      vi.doUnmock("../utils/backgroundRender.js");
+      stdout.mockRestore();
+      stderr.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("fails with the code and the reason of a render that died at once or was stopped", async () => {
+    const { CliRuntimeError, consumeCommandResult } = await import("../utils/commandResult.js");
+    launch.mockRejectedValue(new CliRuntimeError("no such composition", { exitCode: 3 }));
+    const { error, err } = await run();
+    expect(error).toMatchObject({ result: { exitCode: 3 } });
+    expect(err).toContain("no such composition");
+    const code = "background_render_stopped";
+    launch.mockRejectedValue(new CliRuntimeError("It was stopped", { exitCode: 130, code }));
+    expect(await run()).toMatchObject({ err: "It was stopped", error: undefined });
+    expect(consumeCommandResult().exitCode).toBe(130);
+    expect(JSON.parse((await run({ json: true })).out).error.code).toBe(code);
+  });
+
+  it("reports where the render writes, from the start time that both share", async () => {
+    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
+    vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", "1");
+    vi.stubEnv("HYPERFRAMES_RENDER_STARTED_AT", "1700000000000");
+    const { out } = await run({ json: true });
+    expect(process.env.HYPERFRAMES_RENDER_STARTED_AT).toBeUndefined();
+    vi.unstubAllEnvs();
+    expect(JSON.parse(out).outputPath).toMatch(/renders.hf-render-.*_2023-11-1\d_.*\.mp4$/);
+    expect(launch.mock.lastCall?.[2]).toEqual(new Date(1700000000000));
+    const given = await run({ json: true, output: "a.mp4" });
+    expect(JSON.parse(given.out).outputPath).toBe(resolve("a.mp4"));
+    expect(launch.mock.lastCall?.[0]).toEqual([...process.execArgv, ...process.argv.slice(1)]);
+  });
+
+  it("reports a batch's manifest, and the variable that --strict-variables rejects", async () => {
+    const { dir, out } = await run({ json: true }, "[{}, {}]");
+    expect(JSON.parse(out).manifestPath).toBe(join(dir, "renders", "manifest.json"));
+    expect((await run({ "strict-variables": true }, '[{ "titel": "" }]')).out).toContain("titel");
+  });
 });
 
 describe("render command batch options", () => {

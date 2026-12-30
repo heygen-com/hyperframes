@@ -48,6 +48,7 @@ export async function readPlanReferenceBackground(
       preHeadScripts: [VIRTUAL_TIME_SHIM],
       fps: input.options.fps,
       captureOverrides: input.cfg.captureOverrides,
+      fileNamesInErrors: input.cfg.fileNamesInErrors,
       onMissingFile: input.onMissingFile,
     });
     const videoHold = input.signal

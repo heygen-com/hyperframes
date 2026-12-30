@@ -247,8 +247,40 @@ function readForeignText(root: Document | Element, html: string): void {
   for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
 }
 
+function readSimpleSvgTitle(title: Element): boolean {
+  // Check before splitting so a comment cannot join fragments into a CDATA section.
+  const text = title.textContent ?? "";
+  if (!text.includes("<!---->") || text.replaceAll("<!---->", " ").includes("<")) return false;
+  for (const node of Array.from(title.childNodes)) {
+    const value = node.nodeValue ?? "";
+    if (value !== "<" && value.replaceAll("<!---->", " ").includes("<")) return false;
+  }
+  restoreTitleComments(title);
+  return true;
+}
+
+function restoreTitleComments(title: Element): void {
+  for (const node of Array.from(title.childNodes)) {
+    if (node.nodeType !== 3 || !node.nodeValue?.includes("<!---->")) continue;
+    const parts = node.nodeValue.split("<!---->");
+    const doc = title.ownerDocument;
+    for (const [i, part] of parts.entries()) {
+      if (i) title.insertBefore(doc.createComment(""), node);
+      if (part) title.insertBefore(doc.createTextNode(part), node);
+    }
+    node.remove();
+  }
+}
+
 function readAsTextUnlikeBrowser(element: Element): boolean {
   const name = element.localName.toLowerCase();
+  if (
+    name === "title" &&
+    element instanceof SVGElement &&
+    insideForeign(element) &&
+    readSimpleSvgTitle(element)
+  )
+    return false;
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
     return new RegExp(`</${name}[\\t\\n\\f\\r />]`, "i").test(element.innerHTML);
   return (

@@ -1,17 +1,18 @@
+import { SourceFilesError } from "@hyperframes/engine";
 import type { PlanRemoteFile } from "../render/stages/freezePlan.js";
 
 /** What a render reads a file with no stored copy for, as the plan records it. A "not-shown" file belongs to a clip no frame shows and no mix plays. */
 export type LinkedFileUse = "video" | "audio" | "not-shown" | "unused";
 
 /** The page itself needs a file that exists only at its URL, so without a copy it would draw nothing there. */
-class LinkedFileNeededWholeError extends Error {
+class LinkedFileNeededWholeError extends SourceFilesError {
   readonly code = "LINKED_FILE_NEEDED_WHOLE";
   readonly retryable = false;
 
-  constructor(readonly projectPaths: readonly string[]) {
+  constructor(projectPaths: readonly string[]) {
     super(
-      `the page needs its own copy of a linked file, which only extracted video and mixed audio can do without: ` +
-        projectPaths.join(", "),
+      "the page needs its own copy of a linked file, which only extracted video and mixed audio can do without",
+      projectPaths,
     );
     this.name = "LinkedFileNeededWholeError";
   }

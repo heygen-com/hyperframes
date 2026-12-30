@@ -8,6 +8,7 @@ import {
   parseVideoElements,
   parseImageElements,
 } from "../../../../../engine/src/services/videoFrameExtractor.js";
+import { pageText } from "../../../../../engine/src/utils/withoutFileNames.js";
 import { resolveReferencedStart } from "../../../../../engine/src/services/referenceResolver.js";
 import { collectRenderMedia } from "../../renderMediaCollector.js";
 
@@ -37,6 +38,8 @@ let mediaPreflightSignal: AbortSignal | undefined;
 let mediaPreflightComposition: unknown;
 let afterMediaPreflight: (() => void) | null = null;
 let fileServerCloseCallCount = 0;
+let compositionDuration = 5;
+let consoleLines: string[] = [];
 let browserMediaResults: unknown[] = [];
 let browserMediaError: Error | null = null;
 let pageEvaluateHandler: ((fn: unknown, ...args: unknown[]) => Promise<unknown>) | null = null;
@@ -103,6 +106,8 @@ function resetRetryMocks() {
   afterMediaPreflight = null;
   fileServerCloseCallCount = 0;
   browserMediaResults = [];
+  compositionDuration = 5;
+  consoleLines = [];
   pageEvaluateHandler = null;
   mediaSizes.clear();
 }
@@ -149,7 +154,7 @@ mock.module("@hyperframes/engine", () => ({
     const session: MockSession = {
       id: sessionId,
       isInitialized: false,
-      browserConsoleBuffer: [],
+      browserConsoleBuffer: [...consoleLines],
       page: {
         sessionId,
         evaluate: async (fn?: unknown, ...args: unknown[]) => {
@@ -179,9 +184,10 @@ mock.module("@hyperframes/engine", () => ({
     }
     session.isInitialized = true;
   },
+  pageText,
   getCompositionDuration: async (session: MockSession) => {
     durationProbeSessions.push(session);
-    return 5;
+    return compositionDuration;
   },
   getCompositionLengthSource: async () => ({
     from: "media",
@@ -386,6 +392,24 @@ describe("hasScriptedAudioVolumeAutomation", () => {
     expect(
       hasScriptedAudioVolumeAutomation(`<script>gsap.to(audio, { volume: 1 });</script>`, 0),
     ).toBe(false);
+  });
+});
+
+describe("a film with no length", () => {
+  // fails without the fix: the page's lines went into the error with their addresses.
+  it.each([
+    [true, "http://localhost:1/js/scene.js:12:5"],
+    [false, "http://localhost:1/….js:12:5"],
+  ])("with file names in errors %s, its error shows %s", async (fileNamesInErrors, shown) => {
+    resetRetryMocks();
+    compositionDuration = 0;
+    consoleLines = ["[Browser:PAGEERROR] no scene at http://localhost:1/js/scene.js:12:5"];
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const cfg = { ...input.cfg, fileNamesInErrors };
+    await expect(runProbeStage({ ...input, cfg })).rejects.toThrow(
+      `Browser: [Browser:PAGEERROR] no scene at ${shown}`,
+    );
   });
 });
 

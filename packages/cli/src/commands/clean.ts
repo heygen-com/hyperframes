@@ -114,11 +114,19 @@ function knownProjectHistories(sweep: Sweep, historyRoot: string): ProjectHistor
   }
 }
 
-function drop(sweep: Sweep, what: string, path: string, scope: CleanScope): void {
+const removeFolder = (path: string): void =>
+  rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+
+function drop(
+  sweep: Sweep,
+  what: string,
+  path: string,
+  scope: CleanScope,
+  remove = removeFolder,
+): void {
   const bytes = directorySizeBytes(path);
   try {
-    if (!sweep.dryRun)
-      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    if (!sweep.dryRun) remove(path);
     sweep.result.removed.push({ what, path, bytes, scope });
   } catch (error) {
     recordError(sweep, error);
@@ -238,7 +246,12 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   const historyRoot = options.historyRoot ?? DEFAULT_HISTORY_ROOT;
   const tempDir = options.tempDir ?? tmpdir();
   const global = options.global ?? false;
-  const { RENDER_JOB_DIR, listAbandonedRenderDirs, resolveRenderDebugDir } = await loadProducer();
+  const {
+    RENDER_JOB_DIR,
+    listAbandonedRenderDirs,
+    removeTransactionDirectory,
+    resolveRenderDebugDir,
+  } = await loadProducer();
   const sweep: Sweep = {
     dryRun: options.dryRun,
     result: { removed: [], alsoReclaimable: [], errors: [] },
@@ -249,7 +262,8 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     scope: CleanScope,
     options: { names?: RegExp; ownerlessIdleMs?: number } = { ownerlessIdleMs: OWNERLESS_IDLE_MS },
   ) => {
-    for (const dir of listAbandonedRenderDirs(parent, options)) drop(sweep, what, dir, scope);
+    for (const dir of listAbandonedRenderDirs(parent, options))
+      drop(sweep, what, dir, scope, removeTransactionDirectory);
   };
 
   const project = realDir(options.projectDir);

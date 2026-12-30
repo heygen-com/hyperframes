@@ -5,7 +5,7 @@ import {
   protectedBlockRanges,
   styleTagTokens,
 } from "../linearScans";
-import type { LintContext, HyperframeLintFinding } from "../context";
+import type { LintContext, HyperframeLintFinding, OpenTag } from "../context";
 import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { styleRoot } from "../styleRoots";
@@ -40,6 +40,72 @@ const SCRIPT_SYNTAX_EXEMPT_TYPES = new Set([
   "module",
   ...GLSL_SCRIPT_TYPES,
 ]);
+
+const END_TAG_PATTERN = /<\/(div|section|main|article|template|svg|g)(?=[\s/>])/gi;
+const RAW_TEXT_ELEMENTS = new Set(["script", "style", "textarea", "title"]);
+// A browser ignores an end tag that would have to close one of these on the way.
+const SCOPE_BOUNDARIES = new Set(
+  "applet caption html table td th marquee object template mi mo mn ms mtext annotation-xml foreignobject desc title".split(
+    " ",
+  ),
+);
+
+function findExtraEndTags(source: string, tags: readonly OpenTag[]): Map<string, number[]> {
+  // closeIndex can sit on the previous end tag's `>` when that tag had a space before it.
+  const matched = new Set(tags.map((tag) => source.indexOf("<", tag.closeIndex ?? source.length)));
+  const extra = new Map<string, number[]>();
+  let next = 0;
+  let literalEnd = 0;
+  for (const { 1: name = "", index } of source.matchAll(END_TAG_PATTERN)) {
+    // Text in an open tag or a raw-text element is not markup.
+    for (let tag = tags[next]; tag && tag.index <= index; tag = tags[++next]) {
+      const end = RAW_TEXT_ELEMENTS.has(tag.name)
+        ? (tag.closeIndex ?? source.length)
+        : tag.index + tag.raw.length;
+      literalEnd = Math.max(literalEnd, end);
+    }
+    if (index < literalEnd || matched.has(index)) continue;
+    const tagName = name.toLowerCase();
+    extra.set(tagName, [...(extra.get(tagName) ?? []), index]);
+  }
+  return extra;
+}
+
+function dropIgnoredRootClose(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null,
+  extra: Map<string, number[]>,
+): boolean {
+  const rootEnd = rootTag?.closeIndex;
+  if (rootTag === null || rootEnd === undefined) return false;
+  const swept = tags.filter((tag) => tag.index > rootTag.index && tag.closeIndex === rootEnd);
+  if (!swept.some((tag) => SCOPE_BOUNDARIES.has(tag.name))) return false;
+  for (const { name } of swept) {
+    const at = extra.get(name) ?? [];
+    const own = at.findIndex((index) => index > rootEnd);
+    if (own >= 0) at.splice(own, 1);
+    if (at.length === 0) extra.delete(name);
+  }
+  return true;
+}
+
+/** Timed elements after the root's end that an extra end tag of the root's own name explains. */
+function findExpelledTimedElements(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null,
+  extra: ReadonlyMap<string, number[]>,
+): OpenTag[] {
+  const rootEnd = rootTag?.closeIndex ?? Infinity;
+  const expelledEnd = extra.get(rootTag?.name ?? "")?.at(-1) ?? -1;
+  const templates = tags.filter((tag) => tag.name === "template");
+  return tags.filter(
+    (tag) =>
+      tag.index > rootEnd &&
+      tag.index < expelledEnd &&
+      readAttr(tag.raw, "data-start") !== null &&
+      !templates.some((t) => tag.index > t.index && tag.index < (t.closeIndex ?? Infinity)),
+  );
+}
 
 function repeatedDescendantId(selector: string): string | null {
   let repeated: string | null = null;
@@ -811,6 +877,35 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       });
     }
     return findings;
+  },
+
+  // extra_closing_tag
+  ({ source, tags, rootTag }) => {
+    // A swallowed tag is unclosed_tag_swallowed_element's finding.
+    if (tags.some((tag) => hasUnquotedLessThan(tag.attrs))) return [];
+    const extra = findExtraEndTags(source, tags);
+    const ignored = dropIgnoredRootClose(tags, rootTag, extra);
+    if (extra.size === 0) return [];
+    const expelled = ignored ? [] : findExpelledTimedElements(tags, rootTag, extra);
+    const counts = [...extra].map(
+      ([name, at]) => `${at.length} </${name}> with no opening <${name}>`,
+    );
+    const names = expelled.map((tag) => {
+      const id = readAttr(tag.raw, "id");
+      return id ? `#${id}` : `<${tag.name}>`;
+    });
+    const consequence = names.length
+      ? ` The composition root closes early, so these timed elements sit outside it: ${names.join(", ")}.`
+      : "";
+    return [
+      {
+        code: "extra_closing_tag",
+        severity: expelled.length ? "error" : "warning",
+        message: `This file has ${counts.join(" and ")}.${consequence}`,
+        elementId: readAttr(expelled[0]?.raw ?? "", "id") || undefined,
+        fixHint: "Remove the extra closing tag, or restore the opening tag that was deleted.",
+      },
+    ];
   },
 
   // invalid_inline_script_syntax (malformed close tag)
