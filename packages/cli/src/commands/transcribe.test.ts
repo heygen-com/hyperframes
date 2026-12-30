@@ -995,6 +995,16 @@ Render video. Built for agents.
     if (when === "linked") fs.linkSync(input, target);
     writeFileSync(newer, saved);
     writeFileSync(page, html);
+    // Windows may refuse the editor's rename until the reader closes the file.
+    const close = fs.closeSync;
+    let pending: number | undefined;
+    const closeSpy = vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+      close(fd);
+      if (pending === fd) {
+        pending = undefined;
+        fs.renameSync(newer, target);
+      }
+    });
     const read = fs.readFileSync;
     const spy = vi.spyOn(fs, "readFileSync").mockImplementation(((
       ...args: Parameters<typeof read>
@@ -1006,7 +1016,8 @@ Render video. Built for agents.
         existsSync(newer) &&
         fs.readdirSync(dir).some((file) => file.endsWith(".tmp")) === (when === "last")
       ) {
-        fs.renameSync(newer, target);
+        if (typeof args[0] === "number") pending = args[0];
+        else fs.renameSync(newer, target);
       }
       return bytes;
     }) as typeof read);
@@ -1017,6 +1028,7 @@ Render video. Built for agents.
         .rejects.toThrow(CliRuntimeError);
     } finally {
       spy.mockRestore();
+      closeSpy.mockRestore();
       syncBuiltinESMExports();
     }
     expect(existsSync(newer)).toBe(false);

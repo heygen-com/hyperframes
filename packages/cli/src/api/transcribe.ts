@@ -276,20 +276,22 @@ function checkWordFile(file: BigIntStats, now: BigIntStats) {
 
 function readWordFile(path: string, original?: WordFile): WordFile {
   const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+  let file: BigIntStats;
+  let bytes: Buffer;
   const fd = openSync(path, original ? flags | (constants.O_NOFOLLOW ?? 0) : flags);
   try {
-    const file = fstatSync(fd, { bigint: true });
+    file = fstatSync(fd, { bigint: true });
     if (!file.isFile())
       throw new TranscribeError("invalid_transcript", "Expected a transcript file.");
     if (original) checkWordFile(original.file, file);
-    const bytes = readFileSync(fd);
+    bytes = readFileSync(fd);
     if (original && !original.bytes.equals(bytes)) throw new Error("The transcript changed.");
-    const named = lstatSync(path, { bigint: true });
-    if (original) checkWordFile(original.file, named);
-    return { file, bytes, linked: !named.isFile() };
   } finally {
     closeSync(fd);
   }
+  const named = lstatSync(path, { bigint: true });
+  if (original) checkWordFile(original.file, named);
+  return { file, bytes, linked: !named.isFile() };
 }
 
 function saveWordIds(path: string, missing: MissingWordIds, original: WordFile | undefined): void {
