@@ -534,7 +534,7 @@ export default defineCommand({
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
         "<tmpdir>/hyperframes-extract-cache-<uid>. With the usual Windows temp folder, " +
-        "the cache lives under ~/.cache/hyperframes/work when writable on the same drive. " +
+        "the cache uses a writable folder in your profile on the same drive. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },

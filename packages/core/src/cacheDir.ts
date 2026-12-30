@@ -2,7 +2,6 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   rmdirSync,
   statSync,
   readdirSync,
@@ -12,7 +11,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-
+import { createStagingDir } from "./atomicFile.js";
 import { compareFiles } from "./fileId.js";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
@@ -110,7 +109,7 @@ function windowsWorkRoot(temp: string, local: string, cache: string): string {
     if (compareFiles(used, statSync(join(local, "Temp"), { bigint: true })) !== "same") return temp;
     const work = profileWorkDir(cache, local, true);
     if (!work || statSync(work, { bigint: true }).dev !== used.dev) return temp;
-    rmdirSync(mkdtempSync(join(work, "trial-")));
+    rmdirSync(createStagingDir(work, "trial-"));
     return work;
   } catch {
     return temp;
