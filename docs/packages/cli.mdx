@@ -578,7 +578,8 @@ npx hyperframes transcribe video.mp4 --to vtt
 | Flag              | Description                                                                                                                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--dir, -d`       | Project directory (default: current directory)                                                                                                                                                     |
-| `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), `whisper`, or `heygen` (HeyGen's speech model, billed to your HyperFrames plan when signed in or to API credits with an API key; add `--speakers` to label each word with its speaker). Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
+| `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), or `whisper`. Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
+| `--speakers`      | With `--engine heygen`: label each word with its speaker |
 | `--model, -m`     | Whisper model (default `small.en`): `tiny.en`, `base.en`, `small.en`, `medium.en`, `small`, `medium`, `large-v3`                                                                                                       |
 | `--language, -l`  | Language code (`en`, `es`, `ja`, …). Whisper transcribes as this language; Parakeet detects the language itself, so it only takes a non-English `--language` when whisper is not installed. |
 | `--to`            | Write an `srt` or `vtt` sidecar: from a transcript file it exports instead of importing; from audio or video it is written beside `transcript.json`, with cues for languages without spaces grouped, which exporting that `transcript.json` later may split differently |
@@ -588,8 +589,9 @@ npx hyperframes transcribe video.mp4 --to vtt
 | `--timeout`       | Whisper spawn timeout in ms, overriding the auto-scaled default. Raise it on slow or emulated CPUs where large models take many seconds per audio second. Whisper only — Parakeet has its own. Minimum 5000. Env: `HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS`. |
 | `--json`          | Output the result as JSON                                                                                                                                                                          |
 
-The command works out what you gave it. Unless you pass `--engine heygen`,
-audio and video are transcribed locally — Parakeet when it is installed (`hyperframes models install parakeet`;
+The command works out what you gave it. With `--engine heygen`, audio and
+video go to HeyGen's speech model, billed to your HyperFrames plan when signed
+in or to API credits with an API key. Otherwise they are transcribed locally — Parakeet when it is installed (`hyperframes models install parakeet`;
 faster and more accurate), whisper.cpp otherwise. Parakeet covers en, es, fr,
 de, bg, hr, cs, da, nl, et, fi, el, hu, it, lv, lt, mt, pl, pt, ro, sk, sl, sv,
 ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails under
