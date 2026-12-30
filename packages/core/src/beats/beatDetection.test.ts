@@ -219,9 +219,10 @@ describe("analyzeMusicFromSignal", () => {
   }, 60_000);
 
   it("finds the same beats and strengths without keeping the levels", async () => {
-    const kept = await analyzeMusicFromSignal(stereoTrack(30));
-    const dropped = await analyzeMusicFromSignal(stereoTrack(30), { keepChannelData: false });
-    expect(kept.channelData).toHaveLength(30 * kept.sampleRate);
+    const kept = await analyzeMusicFromSignal(stereoTrack(8));
+    const dropped = await analyzeMusicFromSignal(stereoTrack(8), { keepChannelData: false });
+    expect(kept.beatStrengths.length).toBeGreaterThan(10);
+    expect(kept.channelData).toHaveLength(8 * kept.sampleRate);
     expect(dropped).toEqual({ ...kept, channelData: null });
   });
 });
