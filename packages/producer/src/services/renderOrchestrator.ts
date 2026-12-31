@@ -530,6 +530,11 @@ export interface RenderConfig {
   entryFile?: string;
   allowOutsideProjectAssets?: CompileForRenderOptions["allowOutsideProjectAssets"];
   includeOutsideScripts?: CompileForRenderOptions["includeOutsideScripts"];
+  /**
+   * The page plays a video file's sound from a copy without the picture. `false` makes no copy but reports whether one
+   * would have been made. Absent does neither. `HF_SOUND_COPY_TIMEOUT_MS` wins over it.
+   */
+  soundCopy?: boolean;
   /** Full producer config. When provided, env vars are not read. */
   producerConfig?: EngineConfig;
   /** Custom logger. Defaults to console-based defaultLogger. */
@@ -3938,13 +3943,15 @@ async function executeRenderPipeline(input: {
     );
     if (executionSignal.aborted) assertNotAborted();
     const soundCopyStart = Date.now();
-    const soundCopies = await makeSoundCopies({
+    const { copies: soundCopies, word: soundCopy } = await makeSoundCopies({
       audios: input.audioOnly ? [] : composition.audios,
+      on: job.config.soundCopy,
       projectDir,
       workDir,
       signal: executionSignal,
       log,
     });
+    updateCaptureObservability({ soundCopy });
     assertNotAborted();
     if (soundCopies.size > 0) perfStages.soundCopyMs = Date.now() - soundCopyStart;
     const probeResult = await observeRenderStage(

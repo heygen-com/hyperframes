@@ -1364,6 +1364,18 @@ describe("render telemetry events", () => {
       undefined,
     );
   });
+
+  it("carries sound_copy on render_complete and render_error", () => {
+    const render = { fps: 30, quality: "standard", docker: false };
+    trackRenderComplete({ ...render, durationMs: 1, gpu: false, captureSoundCopy: "copied" });
+    trackRenderError({ ...render, errorMessage: "crashed", captureSoundCopy: "eligible_off" });
+    expect(trackEvent.mock.calls.map(([event, props]) => [event, props.sound_copy])).toEqual(
+      expect.arrayContaining([
+        ["render_complete", "copied"],
+        ["render_error", "eligible_off"],
+      ]),
+    );
+  });
 });
 
 describe("trackFeedbackComment", () => {

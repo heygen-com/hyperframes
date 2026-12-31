@@ -69,6 +69,7 @@ export function renderObservabilityTelemetryPayload(
     captureDeFallbackFrameIndex: capture.deFallbackFrameIndex,
     captureDeFallbackThresholdDb: capture.deFallbackThresholdDb,
     captureParallelStream: capture.captureParallelStream,
+    captureSoundCopy: capture.soundCopy,
     captureChromeBrowserRssPeakMb: capture.chromeBrowserRssPeakMb,
     captureChromeRendererRssPeakMb: capture.chromeRendererRssPeakMb,
     captureChromeRssLastMb: capture.chromeRssLastMb,

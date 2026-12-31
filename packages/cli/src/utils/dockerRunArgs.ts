@@ -8,6 +8,7 @@
  * silent-drop regressions like the one that lost `--hdr` historically.
  */
 import { fpsToFfmpegArg, type Fps } from "@hyperframes/core";
+import { canaryEnvVar } from "@hyperframes/core/canary-registry";
 
 export interface DockerRunArgsInput {
   imageTag: string;
@@ -30,6 +31,8 @@ export interface DockerRunArgsInput {
   platform?: string;
   /** Environment read for the render-network settings forwarded into the container. Defaults to `process.env`. */
   hostEnv?: Readonly<Record<string, string | undefined>>;
+  /** The host install's half of the `sound-copy` rollout. */
+  soundCopy?: boolean;
   options: DockerRenderOptions;
 }
 
@@ -116,6 +119,7 @@ const FORWARDED_ENGINE_ENV = [
   "PRODUCER_NON_PUBLIC_CIDRS",
   "PRODUCER_VP9_DEADLINE",
   "PRODUCER_VP9_CPU_USED",
+  "HF_SOUND_COPY_TIMEOUT_MS",
 ];
 
 function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
@@ -138,6 +142,10 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     "--rm",
     ...(input.hostStdoutIsTty ? ["-e", "HYPERFRAMES_STDOUT_IS_TTY=1"] : []),
     ...forwardedEngineEnvArgs(input.hostEnv ?? process.env),
+    // The container has no install of its own, so it takes the host's choice.
+    ...(input.soundCopy === undefined
+      ? []
+      : ["-e", `${canaryEnvVar("sound-copy")}=${input.soundCopy ? "on" : "off"}`]),
     "--platform",
     platform,
     "--shm-size=2g",

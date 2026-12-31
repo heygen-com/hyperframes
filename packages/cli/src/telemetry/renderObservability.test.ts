@@ -132,6 +132,11 @@ describe("renderObservabilityTelemetryPayload — non-DE parallel-stream router"
     expect(payload.captureParallelStream).toBe("eligible_off");
   });
 
+  it("maps the sound copy word", () => {
+    const payload = renderObservabilityTelemetryPayload(makeSummary({ soundCopy: "end_differs" }));
+    expect(payload.captureSoundCopy).toBe("end_differs");
+  });
+
   it("stays undefined when the router never fired", () => {
     const payload = renderObservabilityTelemetryPayload(makeSummary({}));
     expect(payload.captureParallelStream).toBeUndefined();

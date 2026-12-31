@@ -326,6 +326,7 @@ export function renderConfigFromRequest(
     logger?: ProducerLogger;
     allowOutsideProjectAssets?: boolean;
     includeOutsideScripts?: boolean;
+    soundCopy?: boolean;
   } = {},
 ): RenderConfig {
   const { engineConfig, distributed: _distributed, ...options } = request.options;
@@ -335,6 +336,7 @@ export function renderConfigFromRequest(
     logger: runtime.logger,
     allowOutsideProjectAssets: runtime.allowOutsideProjectAssets === true,
     includeOutsideScripts: runtime.includeOutsideScripts === true,
+    soundCopy: runtime.soundCopy,
   };
 }
 

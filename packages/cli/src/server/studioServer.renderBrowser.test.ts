@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
 import { terminalText } from "@hyperframes/core";
+import { __resetCanaryCacheForTests } from "../telemetry/canary.js";
 import { addOwnProject } from "../utils/ownProjects.js";
 
 const mocks = vi.hoisted(() => ({
@@ -118,6 +119,27 @@ describe("Studio render GPU encoding", () => {
     });
 
     expect(mocks.createRenderJob).toHaveBeenCalledWith(expect.objectContaining({ useGpu: true }));
+  });
+});
+
+describe("Studio render sound copies", () => {
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("hands the job this install's half of the rollout: %s", async (half, soundCopy) => {
+    mocks.resolveRenderBrowser.mockResolvedValue({
+      executablePath: "/opt/chrome",
+      source: "cache",
+    });
+    vi.stubEnv("HF_CANARY_SOUND_COPY", half);
+    __resetCanaryCacheForTests();
+
+    startStudioRender();
+    await vi.waitFor(() => expect(mocks.createRenderJob).toHaveBeenCalledTimes(1), {
+      timeout: 10_000,
+    });
+
+    expect(mocks.createRenderJob).toHaveBeenCalledWith(expect.objectContaining({ soundCopy }));
   });
 });
 

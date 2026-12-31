@@ -42,7 +42,10 @@ const kinds = (path: string) =>
 const samples = (path: string) =>
   execFileSync("ffmpeg", ["-v", "error", "-i", path, "-map", "0:a", "-f", "md5", "-"]).toString();
 
-async function copiesOf(...sources: ({ src: string; type: "audio" | "video" } | string)[]) {
+type Source = { src: string; type: "audio" | "video" } | string;
+const copiesOf = (...sources: Source[]) => copiesWhen(true, ...sources);
+
+async function copiesWhen(on: boolean | undefined, ...sources: Source[]) {
   const info = vi.fn();
   const workDir = file(`work-${runs++}`);
   mkdirSync(workDir);
@@ -52,7 +55,7 @@ async function copiesOf(...sources: ({ src: string; type: "audio" | "video" } | 
   return {
     workDir,
     info,
-    copies: await makeSoundCopies({ audios, projectDir, workDir, log: { info } }),
+    ...(await makeSoundCopies({ audios, on, projectDir, workDir, log: { info } })),
   };
 }
 
@@ -62,6 +65,20 @@ beforeAll(() => {
   ffmpeg(...TONE, file("tone.mp3"));
   ffmpeg(...PICTURE, file("silent.mp4"));
   ffmpeg(...PICTURE, "-itsoffset", "0.4", ...TONE, "-c:a", "aac", file("late.mp4"));
+  ffmpeg("-i", file("talk.mp4"), "-t", "0.8", "-map", "0:a", "-c", "copy", file("cut.m4a"));
+  ffmpeg(
+    "-i",
+    file("talk.mp4"),
+    "-i",
+    file("cut.m4a"),
+    "-map",
+    "0:v",
+    "-map",
+    "1:a",
+    "-c",
+    "copy",
+    file("cut.mp4"),
+  );
   ffmpeg(
     ...TONE,
     ...PICTURE,
@@ -84,61 +101,95 @@ afterAll(() => rmSync(projectDir, { recursive: true, force: true }));
 
 describe("makeSoundCopies", () => {
   it("copies the sound of a video file once, sample for sample, into the work folder", async () => {
-    const { workDir, copies, info } = await copiesOf("talk.mp4", "./talk.mp4", "talk.mp4?v=2");
+    const { workDir, copies, word, info } = await copiesOf(
+      "talk.mp4",
+      "./talk.mp4",
+      "talk.mp4?v=2",
+    );
     const copy = copies.get(file("talk.mp4")) ?? "";
     expect([...copies.keys()]).toEqual([file("talk.mp4")]);
     expect(copy.startsWith(workDir)).toBe(true);
     expect(kinds(copy)).toEqual(["audio"]);
     expect(samples(copy)).toBe(samples(file("talk.mp4")));
+    expect(word).toBe("copied");
     expect(info).not.toHaveBeenCalled();
   });
 
   it("keeps the original of a file with nothing to leave out, without a word", async () => {
-    const { copies, info } = await copiesOf("tone.mp3", "cover.m4a", "silent.mp4", "gone.mp4", {
-      src: "talk.mp4",
-      type: "video",
-    });
+    const { copies, word, info } = await copiesOf(
+      "tone.mp3",
+      "cover.m4a",
+      "silent.mp4",
+      "gone.mp4",
+      { src: "talk.mp4", type: "video" },
+    );
     expect(copies.size).toBe(0);
+    expect(word).toBeUndefined();
     expect(info).not.toHaveBeenCalled();
   });
 
   it("keeps the original above the size limit and opens nothing", async () => {
     ffmpeg("-i", file("talk.mp4"), "-c", "copy", file("huge.mp4"));
     truncateSync(file("huge.mp4"), SOUND_COPY_MAX_SOURCE_BYTES + 1);
-    const { workDir, copies } = await copiesOf("huge.mp4");
+    const { workDir, copies, word } = await copiesOf("huge.mp4");
     expect(copies.size).toBe(0);
+    expect(word).toBe("too_large");
     expect(existsSync(join(workDir, "sound-copies"))).toBe(false);
     truncateSync(file("huge.mp4"), SOUND_COPY_MAX_SOURCE_BYTES);
     expect((await copiesOf("huge.mp4")).copies.size).toBe(1);
   });
 
   it("keeps the original and says why in one line when a copy fails, and still makes the others", async () => {
-    const { copies, info } = await copiesOf("broken.mp4", "talk.mp4");
+    const { copies, word, info } = await copiesOf("broken.mp4", "talk.mp4");
     expect([...copies.keys()]).toEqual([file("talk.mp4")]);
+    expect(word).toBe("copied_some");
+    expect((await copiesOf("broken.mp4")).word).toBe("failed");
     expect(info).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the original when the copy would start or end at another time", async () => {
-    const { copies, info } = await copiesOf("late.mp4");
-    expect(copies.size).toBe(0);
-    expect(info.mock.calls).toEqual([[expect.stringContaining("its copy has other times")]]);
+    for (const [name, word, line] of [
+      ["late.mp4", "starts_late", "its sound starts late"],
+      ["cut.mp4", "end_differs", "its sound ends at another time"],
+    ] as const) {
+      const kept = await copiesOf(name);
+      expect([name, kept.copies.size, kept.word]).toEqual([name, 0, word]);
+      expect(kept.info.mock.calls).toEqual([[expect.stringContaining(line)]]);
+      expect((await copiesWhen(false, name)).word).toBe(word);
+    }
+  });
+
+  it("switched off, makes no copy but reports that one would have been made", async () => {
+    const off = await copiesWhen(false, "talk.mp4", "late.mp4");
+    expect([off.copies.size, off.word]).toEqual([0, "eligible_off"]);
+    expect(existsSync(join(off.workDir, "sound-copies"))).toBe(false);
+    expect(off.info).not.toHaveBeenCalled();
+  });
+
+  it("does nothing and reports nothing when the caller makes no choice", async () => {
+    const none = await copiesWhen(undefined, "talk.mp4");
+    expect([none.copies.size, none.word]).toEqual([0, undefined]);
   });
 
   it("keeps the original on a disk that is nearly full", async () => {
     disk.full = true;
-    const { copies, info } = await copiesOf("talk.mp4").finally(() => (disk.full = false));
+    const { copies, word, info } = await copiesOf("talk.mp4").finally(() => (disk.full = false));
     expect(copies.size).toBe(0);
+    expect(word).toBe("disk_short");
     expect(info.mock.calls).toEqual([[expect.stringContaining("disk is short")]]);
   });
 
-  it("reads its time limit per render: too short names the limit, 0 makes none", async () => {
+  it("reads its time limit per render, over the caller's choice: 0 makes none", async () => {
     vi.stubEnv("HF_SOUND_COPY_TIMEOUT_MS", "1");
     const slow = await copiesOf("talk.mp4");
-    expect(slow.copies.size).toBe(0);
-    expect(slow.info.mock.calls).toEqual([[expect.stringContaining("it took over 1 ms")]]);
+    expect([slow.copies.size, slow.word]).toEqual([0, "too_slow"]);
+    expect(slow.info.mock.calls).toEqual([[expect.stringContaining("HF_SOUND_COPY_TIMEOUT_MS")]]);
+    vi.stubEnv("HF_SOUND_COPY_TIMEOUT_MS", "5000");
+    expect((await copiesWhen(false, "talk.mp4")).copies.size).toBe(1);
+    expect((await copiesWhen(undefined, "talk.mp4")).copies.size).toBe(1);
     vi.stubEnv("HF_SOUND_COPY_TIMEOUT_MS", "0");
     const off = await copiesOf("talk.mp4");
-    expect(off.copies.size).toBe(0);
+    expect([off.copies.size, off.word]).toEqual([0, "turned_off"]);
     expect(off.info).not.toHaveBeenCalled();
   });
 });
