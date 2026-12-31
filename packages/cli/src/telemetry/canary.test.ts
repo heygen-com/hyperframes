@@ -93,8 +93,13 @@ vi.mock("@hyperframes/core/canary-registry", async () => {
   };
 });
 
-const { isCanaryEnabled, resolveCanary, canaryEventProperties, __resetCanaryCacheForTests } =
-  await import("./canary.js");
+const {
+  canaryGroup,
+  isCanaryEnabled,
+  resolveCanary,
+  canaryEventProperties,
+  __resetCanaryCacheForTests,
+} = await import("./canary.js");
 
 beforeEach(() => {
   __resetCanaryCacheForTests();
@@ -218,6 +223,25 @@ describe("CLI canary binding", () => {
   it("fails closed when the install has no anonymousId", () => {
     configState.anonymousId = "";
     expect(resolveCanary("test-gamma")).toMatchObject({ enabled: false, reason: "no_unit_id" });
+  });
+
+  it.each([
+    ["opted out", () => (configState.telemetryEnabled = false)],
+    ["on CI", () => (policyState.runtimeOverride = "ci")],
+    ["excluded", () => (systemState.is_ci = true)],
+    ["without an id", () => (configState.anonymousId = "")],
+  ])("puts an install that is %s in no group, unless it is forced", (_name, leave) => {
+    expect(canaryGroup("test-gamma")).toBeTypeOf("boolean");
+    for (const [forced, group] of [
+      [undefined, undefined],
+      ["on", true],
+      ["off", false],
+    ] as const) {
+      __resetCanaryCacheForTests();
+      leave();
+      if (forced) process.env.HF_CANARY_TEST_GAMMA = forced;
+      expect(canaryGroup("test-gamma")).toBe(group);
+    }
   });
 
   it("memoizes so a decision cannot change mid-process", () => {

@@ -1526,7 +1526,9 @@ describe("renderLocal browser GPU config", () => {
   it.each([
     ["on", true],
     ["off", false],
-  ])("hands the job this install's half of the sound copy rollout: %s", async (half, soundCopy) => {
+    ["", undefined],
+  ])("hands an opted-out install's job only a forced choice: '%s'", async (half, soundCopy) => {
+    vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "1");
     vi.stubEnv("HF_CANARY_SOUND_COPY", half);
     __resetCanaryCacheForTests();
     onTestFinished(() => {

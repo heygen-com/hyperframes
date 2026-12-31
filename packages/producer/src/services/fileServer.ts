@@ -682,7 +682,6 @@ export function closeFileServerSafely(
   }
 }
 
-/** Marks the address that serves an `<audio>` its sound copy. */
 const SOUND_COPY_QUERY = "hf-sound-copy";
 
 const NO_FILE_AT_NAME = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG"]);
@@ -817,10 +816,11 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const url = new URL(c.req.url);
       if (!url.searchParams.has(SOUND_COPY_QUERY)) {
         // Its own address: Chrome keeps one download per address, and a <video> of this file would get the copy.
+        // The query alone, because a path that starts with "//" would name another host.
         closeSync(file.fd);
         url.searchParams.set(SOUND_COPY_QUERY, "1");
         c.header("Cache-Control", "no-store");
-        return c.redirect(url.pathname + url.search, 307);
+        return c.redirect(`?${url.searchParams}`, 307);
       }
       const opened = openRegularFile(soundCopy);
       if (opened) {

@@ -126,11 +126,13 @@ describe("Studio render sound copies", () => {
   it.each([
     ["on", true],
     ["off", false],
-  ])("hands the job this install's half of the rollout: %s", async (half, soundCopy) => {
+    ["", undefined],
+  ])("hands an opted-out install's job only a forced choice: '%s'", async (half, soundCopy) => {
     mocks.resolveRenderBrowser.mockResolvedValue({
       executablePath: "/opt/chrome",
       source: "cache",
     });
+    vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "1");
     vi.stubEnv("HF_CANARY_SOUND_COPY", half);
     __resetCanaryCacheForTests();
 

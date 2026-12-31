@@ -99,7 +99,7 @@ import {
 import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
 import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
 import { sourceFailureHint } from "./render/sourceFailureHint.js";
-import { isCanaryEnabled } from "../telemetry/canary.js";
+import { canaryGroup } from "../telemetry/canary.js";
 import { missingPathKind } from "../telemetry/missingPathKind.js";
 import { normalizeStageCode } from "../telemetry/stageCode.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
@@ -1077,7 +1077,7 @@ export async function renderDocker(
     outputFilename,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
-    soundCopy: isCanaryEnabled("sound-copy"),
+    soundCopy: canaryGroup("sound-copy"),
     options: dockerRenderOptions(options),
   });
 
@@ -1398,7 +1398,7 @@ async function executeLocalRender(
       logger,
       allowOutsideProjectAssets,
       includeOutsideScripts,
-      soundCopy: isCanaryEnabled("sound-copy"),
+      soundCopy: canaryGroup("sound-copy"),
     }),
   );
 

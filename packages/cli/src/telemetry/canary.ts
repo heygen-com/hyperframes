@@ -132,6 +132,14 @@ export function isCanaryEnabled(name: string): boolean {
   return resolveCanary(name).enabled;
 }
 
+/** Which half this install is in; undefined for one that is in neither: opted out, on CI or without an id. */
+export function canaryGroup(name: string): boolean | undefined {
+  const { enabled, reason } = resolveCanary(name);
+  const inNeither =
+    reason === "telemetry_opt_out" || reason === "excluded" || reason === "no_unit_id";
+  return inNeither ? undefined : enabled;
+}
+
 /**
  * One canary's outcome as handed to Studio: the answer, plus whether it came
  * from an explicit override rather than a percentage roll.

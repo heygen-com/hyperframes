@@ -1,7 +1,6 @@
 import { mkdirSync, statSync, statfsSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import {
-  isHttpUrl,
   resolveProjectRelativeSrc,
   runFfmpeg,
   runFfprobe,
@@ -18,6 +17,8 @@ export const SOUND_COPY_MAX_SOURCE_BYTES = 100_000_000;
 const DEFAULT_TIMEOUT_MS = 2_000;
 const FREE_BYTES_LEFT = 512 * 1024 ** 2;
 const SAME_TIME_SECONDS = 0.001;
+/** `data:`, `http:` and the like name no file. A scheme has 2 letters or more: `C:` is a drive. */
+const NOT_A_FILE = /^\s*(?!file:)[a-z][a-z0-9+.-]+:/i;
 const PROBE_ARGS = [
   ...["-v", "error", "-show_entries"],
   "format=start_time,duration:stream=codec_type,start_time,duration:stream_disposition=attached_pic",
@@ -170,7 +171,7 @@ export async function makeSoundCopies(input: {
   if (on === undefined) return { copies };
   const sources = new Set(
     input.audios
-      .filter(({ src, type }) => type === "audio" && !isHttpUrl(src))
+      .filter(({ src, type }) => type === "audio" && !NOT_A_FILE.test(src))
       .map(({ src }) =>
         resolve(resolveProjectRelativeSrc(src, projectDir, join(workDir, "compiled"))),
       ),

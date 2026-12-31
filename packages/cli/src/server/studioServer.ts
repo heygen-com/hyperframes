@@ -51,7 +51,7 @@ import {
   resolveCliTelemetryDistinctId,
 } from "./telemetryIdentity.js";
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
-import { isCanaryEnabled } from "../telemetry/canary.js";
+import { canaryGroup } from "../telemetry/canary.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
 import { createLaunchTickets, newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
@@ -776,7 +776,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),
             allowOutsideProjectAssets,
-            soundCopy: isCanaryEnabled("sound-copy"),
+            soundCopy: canaryGroup("sound-copy"),
           });
           renderJob = job;
           const onProgress = (j: { progress: number; currentStage?: string }) => {

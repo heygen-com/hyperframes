@@ -128,6 +128,19 @@ function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>
   });
 }
 
+/** A container is a new install and would pick a half by itself, so it always gets the host's choice, also none. */
+function soundCopyEnvArgs(
+  choice: boolean | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const none = choice === undefined && !env.HF_SOUND_COPY_TIMEOUT_MS?.trim();
+  return [
+    "-e",
+    `${canaryEnvVar("sound-copy")}=${choice ? "on" : "off"}`,
+    ...(none ? ["-e", "HF_SOUND_COPY_TIMEOUT_MS=0"] : []),
+  ];
+}
+
 // Pure argv builder — the cognitive count tracks the number of optional CLI
 // flags it forwards, not branching depth. Each conditional spread is one
 // option = O(1) to read. Inherited from main (#1196 added platform handling);
@@ -141,13 +154,10 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     "--rm",
     ...(input.hostStdoutIsTty ? ["-e", "HYPERFRAMES_STDOUT_IS_TTY=1"] : []),
     ...forwardedEngineEnvArgs(input.hostEnv ?? process.env),
-    // The container has no install of its own, so it takes the host's choice.
-    ...(input.soundCopy === undefined
-      ? []
-      : ["-e", `${canaryEnvVar("sound-copy")}=${input.soundCopy ? "on" : "off"}`]),
     "--platform",
     platform,
     "--shm-size=2g",
+    ...soundCopyEnvArgs(input.soundCopy, input.hostEnv ?? process.env),
     // GPU encoding requires host GPU passthrough.
     ...(options.gpu ? ["--gpus", "all"] : []),
     "-v",

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createFileServer } from "../fileServer.js";
 import { makeSoundCopies, SOUND_COPY_MAX_SOURCE_BYTES } from "./soundCopies.js";
@@ -128,6 +129,18 @@ describe("makeSoundCopies", () => {
     expect(info).not.toHaveBeenCalled();
   });
 
+  it("leaves out a source that is a URL, and still reads a file: address", async () => {
+    const inline = `data:video/mp4;base64,${"A".repeat(20_000)}`;
+    const urls = [inline, "blob:null/1", "HTTPS://example.com/talk.mp4"];
+    for (const on of [true, false]) {
+      const alone = await copiesWhen(on, ...urls);
+      expect([alone.copies.size, alone.word]).toEqual([0, undefined]);
+      expect(alone.info).not.toHaveBeenCalled();
+    }
+    expect((await copiesOf(...urls, "talk.mp4")).word).toBe("copied");
+    expect((await copiesOf(pathToFileURL(file("talk.mp4")).href)).word).toBe("copied");
+  });
+
   it("keeps the original above the size limit and opens nothing", async () => {
     ffmpeg("-i", file("talk.mp4"), "-c", "copy", file("huge.mp4"));
     truncateSync(file("huge.mp4"), SOUND_COPY_MAX_SOURCE_BYTES + 1);
@@ -195,10 +208,14 @@ describe("makeSoundCopies", () => {
 });
 
 describe("a file server with sound copies", () => {
-  async function served(destination: string, soundCopies?: ReadonlyMap<string, string>) {
+  async function served(
+    destination: string,
+    soundCopies?: ReadonlyMap<string, string>,
+    src = "talk.mp4?v=2",
+  ) {
     const server = await createFileServer({ projectDir, soundCopies });
     try {
-      const response = await fetch(`${server.url}/talk.mp4?v=2`, {
+      const response = await fetch(new URL(src, `${server.url}/`), {
         headers: { "Sec-Fetch-Dest": destination },
       });
       const body = Buffer.from(await response.arrayBuffer());
@@ -219,6 +236,16 @@ describe("a file server with sound copies", () => {
       expect(await served(destination, copies)).toEqual(original);
     }
     expect(await served("audio")).toEqual(original);
+  });
+
+  it.each([
+    [".//talk.mp4", "//talk.mp4?hf-sound-copy=1"],
+    ["..//talk.mp4", "//talk.mp4?hf-sound-copy=1"],
+    [".//talk.mp4?v=2&w=a%20b", "//talk.mp4?v=2&w=a+b&hf-sound-copy=1"],
+  ])("stays on this server when the path starts with two slashes: %s", async (src, at) => {
+    const { copies } = await copiesOf(src);
+    const body = readFileSync(copies.get(file("talk.mp4"))!);
+    expect(await served("audio", copies, src)).toEqual({ body, at });
   });
 
   it("serves the file itself when its copy is gone", async () => {
