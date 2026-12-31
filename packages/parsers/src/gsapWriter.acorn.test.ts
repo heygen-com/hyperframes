@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addAnimationToScript,
+  addAnimationWithKeyframesToScript,
   addKeyframeToScript,
   addLabelToScript,
   convertToKeyframesFromScript,
@@ -285,6 +286,39 @@ window.__timelines["t"] = tl;`;
 // ---------------------------------------------------------------------------
 // Legacy global-set relocation
 // ---------------------------------------------------------------------------
+
+describe("adding to a script whose last tween is inside a block", () => {
+  const FADE = { targetSelector: "#logo", position: 3, duration: 2, properties: { opacity: 0 } };
+  const adders = {
+    tween: (script: string) => addAnimationToScript(script, { ...FADE, method: "from" }).script,
+    keyframes: (script: string) =>
+      addAnimationWithKeyframesToScript(script, "#logo", 3, 2, [
+        { percentage: 0, properties: { opacity: 0 } },
+      ]).script,
+    label: (script: string) => addLabelToScript(script, "#logo", 3),
+  };
+
+  function callsNaming(name: string, script: string): number {
+    const calls: unknown[] = [];
+    const record = (target: unknown) => calls.push(target);
+    const timeline = { from: record, to: record, addLabel: record };
+    new Function("gsap", script)({ timeline: () => timeline });
+    return calls.filter((target) => target === name).length;
+  }
+
+  it.each([
+    ["a loop", `["#a", "#b"].forEach((el, i) => {\n  tl.from(el, { y: 40 }, i);\n});`],
+    ["a branch that does not run", `if (false) {\n  tl.to("#a", { x: 1 }, 0);\n}`],
+    ["a helper", `const show = (el) => {\n  tl.from(el, { y: 40 });\n};\nshow("#a");\nshow("#b");`],
+    [
+      "a loop in a function that returns the timeline",
+      `for (const el of ["#a", "#b"]) tl.from(el, { y: 40 });\nreturn tl;`,
+    ],
+  ])("runs the new statement once after %s", (_, body) => {
+    const script = `(() => {\nconst tl = gsap.timeline({ paused: true });\n${body}\n})();`;
+    for (const add of Object.values(adders)) expect(callsNaming("#logo", add(script))).toBe(1);
+  });
+});
 
 describe("T6c — updateAnimationInScript relocates legacy trailing global set", () => {
   const LEGACY = `\
