@@ -5,8 +5,8 @@ description: "Same input, identical output. Every time."
 
 The same [composition](/concepts/compositions) always produces the same video.
 That is the guarantee everything else rests on — it is why automated pipelines,
-CI tests, and AI-driven editing can be trusted. A few frames can still differ by some
-pixels between renders: see [the exceptions](#why-the-same-frame-always-comes-out-the-same).
+CI tests, and AI-driven editing can be trusted. Some frames can still differ slightly
+between renders: see [the exceptions](#when-frames-can-still-differ).
 
 ## Why the same frame always comes out the same
 
@@ -63,6 +63,8 @@ write your own, it must follow the
 `seekFrame(frame)` gives the same result for the same frame, seeks work in any
 order, nothing resolves after the frame is committed, and the lifecycle stays
 `init` → `seekFrame` (many times) → `destroy`.
+
+### When frames can still differ
 
 Chrome redraws each changed raster tile whole, so most frames come out pixel for pixel the
 same whatever the page drew before them. Two cases can still differ slightly with the
