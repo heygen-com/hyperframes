@@ -504,3 +504,80 @@ describe("nodeToHtml review fixes", () => {
     expect(html).not.toMatch(/style="[^"]*" onerror/);
   });
 });
+
+describe("nodeToHtml strokes", () => {
+  const NONE = { resolved: [], unresolved: [] };
+  const BLUE = "#0066FF";
+  const stroked = (over: Partial<FigmaNodeDocument>): FigmaNodeDocument => ({
+    id: "4:1",
+    name: "Button",
+    type: "RECTANGLE",
+    absoluteBoundingBox: BOX(0, 0, 200, 60),
+    strokes: [SOLID_BLUE],
+    strokeWeight: 2,
+    strokeAlign: "INSIDE",
+    ...over,
+  });
+  const styleOf = (over: Partial<FigmaNodeDocument>) =>
+    nodeToHtml(stroked(over), NONE).html.match(/style="([^"]*)"/)?.[1];
+
+  it.each([
+    ["INSIDE", `outline: 2px solid ${BLUE}; outline-offset: -2px`],
+    ["CENTER", `outline: 2px solid ${BLUE}; outline-offset: -1px`],
+    ["OUTSIDE", `outline: 2px solid ${BLUE}`],
+  ])("draws a stroke aligned %s without moving the layout", (strokeAlign, css) => {
+    const style = styleOf({ strokeAlign });
+    expect(style?.endsWith(css)).toBe(true);
+    expect(style).not.toContain("border:");
+  });
+
+  it("keeps a stroke dashed and its paint translucent", () => {
+    const strokes = [{ ...SOLID_BLUE, opacity: 0.5 }];
+    expect(styleOf({ strokes, strokeDashes: [4, 4] })).toContain(
+      "outline: 2px dashed rgba(0, 102, 255, 0.5)",
+    );
+  });
+
+  it("draws only the stroked sides, together with the drop shadow", () => {
+    const style = styleOf({
+      individualStrokeWeights: { top: 0, right: 0, bottom: 1, left: 3 },
+      effects: [
+        {
+          type: "DROP_SHADOW",
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          offset: { x: 0, y: 4 },
+          radius: 8,
+        },
+      ],
+    });
+    expect(style).toContain(
+      `box-shadow: inset 0px -1px 0px ${BLUE}, inset 3px 0px 0px ${BLUE}, 0px 4px 8px #000000`,
+    );
+    expect(style).not.toContain("outline");
+  });
+
+  it.each([
+    { strokes: [] },
+    { strokes: [{ ...SOLID_BLUE, visible: false }] },
+    { strokeWeight: 0 },
+    { type: "TEXT", characters: "Hi" },
+    { type: "VECTOR" },
+  ])("adds no stroke for %j", (over) => {
+    expect(styleOf(over)).not.toMatch(/outline|box-shadow/);
+  });
+
+  it("keeps a token-bound stroke linked, and flags one it has to bake", () => {
+    const bindings = {
+      resolved: [
+        { nodeId: "4:1", property: "strokes", figmaId: "V:1", compositionVariableId: "figma:Line" },
+      ],
+      unresolved: [],
+    };
+    expect(nodeToHtml(stroked({}), bindings).html).toContain(
+      `outline: 2px solid var(--figma-line, ${BLUE})`,
+    );
+    const baked = nodeToHtml(stroked({ strokes: [{ ...SOLID_BLUE, opacity: 0.5 }] }), bindings);
+    expect(baked.html).toContain('data-figma-unresolved="strokes"');
+    expect(baked.html).not.toContain("var(");
+  });
+});
