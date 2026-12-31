@@ -363,6 +363,7 @@ async function ensurePreparedWebm(input: {
   cachePath: string;
   outputPath: string;
   loopIterations: number;
+  passSeconds: number;
   padSeconds: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -416,8 +417,10 @@ async function ensurePreparedWebm(input: {
         const joinedBytes =
           statSync(passPath).size * (input.loopIterations - 1) + statSync(last).size;
         if (joinedBytes < FFMPEG_SELF_OUTPUT_BYTES_CAP) {
-          const line = (path: string) => `file '${basename(path)}'\n`;
-          writeFileSync(listPath, line(passPath).repeat(input.loopIterations - 1) + line(last));
+          // ffmpeg 5.1 and older drop the last picture's own delay from the pass, so its length is stated here.
+          const pass = `file '${basename(passPath)}'\nduration ${input.passSeconds}\n`;
+          const list = pass.repeat(input.loopIterations - 1) + `file '${basename(last)}'\n`;
+          writeFileSync(listPath, list);
           await run(buildAnimatedGifJoinArgs({ listPath, outputPath: tmpPath }), tmpPath);
         } else {
           // Every joined pass starts with a full picture; one long encode can come out smaller and still fit.
@@ -549,6 +552,7 @@ export async function prepareAnimatedGifInputs(
       cachePath,
       outputPath,
       loopIterations,
+      passSeconds: metadata.durationSeconds,
       padSeconds,
       timeoutMs: options.timeoutMs,
       signal: options.signal,

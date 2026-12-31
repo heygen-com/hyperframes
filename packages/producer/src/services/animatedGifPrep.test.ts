@@ -332,7 +332,10 @@ describe("prepareAnimatedGifInputs", () => {
     expect(result.preparedGifs[0]?.loopIterations).toBe(20);
     expect(calls.filter(({ args }) => args.includes("libvpx-vp9"))).toHaveLength(1);
     expect(calls).toHaveLength(2);
-    expect(list.trim().split("\n")).toHaveLength(20);
+    // Older ffmpeg loses the last picture's delay, so every copy but the last states the GIF's length.
+    const lines = list.trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("file "))).toHaveLength(20);
+    expect(lines.filter((line, i) => i % 2 === 1)).toEqual(Array(19).fill("duration 0.2"));
     expect(readdirSync(dirname(result.preparedGifs[0]!.outputPath))).toHaveLength(1);
   });
 
