@@ -69,11 +69,11 @@ order, nothing resolves after the frame is committed, and the lifecycle stays
 Chrome redraws each changed raster tile whole, so earlier frames leave less behind in the
 pixels of later ones. It does not make every render identical. We rendered the nine
 examples in `registry/examples` on Linux x64 with a software GPU. Seven matched pixel for
-pixel in both capture modes. In the other two, some frames differed between renders of the same
+pixel across both capture modes. In the other two, some frames differed between renders of the same
 input on the same machine.
 
-One difference is traced: a 1 px line at the edge of a scene while it shrinks. The others
-are not explained yet. [Motion blur](/guides/motion-blur#cost-and-limits) also changes
+One difference is traced to a scene shrinking: a 1 px line at its edge. Why Chrome draws
+it, and what causes the others, is not known yet. [Motion blur](/guides/motion-blur#cost-and-limits) also changes
 pixels with the worker count.
 
 If a test compares renders, allow for pixel differences instead of comparing files
@@ -161,7 +161,7 @@ either. The [Rendering guide](/guides/rendering) covers every other option.
 
 ## Will the preview match the render?
 
-Every frame looks the same in both, because both run the same
+Frames are meant to look the same in both, because both run the same
 `hyperframe.runtime`, the [producer's](/packages/producer) seek behavior is the
 single source of truth, and the `__playerReady` and `__renderReady` gates hold
 capture until the composition is fully loaded.
