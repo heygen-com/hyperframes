@@ -21,11 +21,14 @@ const LANE = `{"target": "volume", "points": [{"t": 0, "v": 0}, {"t": 1, "v": 0.
 const CUE = `id="bed" src="bed.mp3" data-start="0" data-duration="4" data-track-index="2"`;
 
 describe("audio_attribute_unreadable", () => {
-  it("flags a volume lane written without a version, which the render refuses", async () => {
-    const found = await findings(`<audio ${CUE} data-automation='{"lanes": [${LANE}]}'></audio>`);
+  it("takes a volume lane without a version as version 1, and flags another version", async () => {
+    const withLane = (version: string) =>
+      findings(`<audio ${CUE} data-automation='{${version}"lanes": [${LANE}]}'></audio>`);
+    expect(await withLane("")).toEqual([]);
+    const found = await withLane('"version": 2, ');
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ severity: "error", elementId: "bed" });
-    expect(found[0]!.message).toContain("unsupported automation version: undefined");
+    expect(found[0]!.message).toContain("unsupported automation version: 2");
     expect(found[0]!.fixHint).toContain('{"version": 1, "lanes": [...]}');
   });
 

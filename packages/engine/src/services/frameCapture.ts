@@ -48,12 +48,16 @@ import { prebakeStaticSoftwareBlurs } from "./staticBlurPrebake.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
 import {
   DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  listenForCapturePageCrash,
+  PageCrashedError,
   PageScriptBusyError,
   sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
+import { countByKind, unanswered } from "./openRequests.js";
 import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
+import { installFineDashGuard } from "./fineDashes.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
   DEFAULT_SAMPLES_PER_FRAME,
@@ -342,6 +346,7 @@ export interface CaptureSession {
   // BeginFrame state
   beginFrameTimeTicks: number;
   beginFrameIntervalMs: number;
+  lastBeginFrameTimeTicks?: number;
   beginFrameHasDamageCount: number;
   beginFrameNoDamageCount: number;
   beginFrameSeekPresented?: boolean;
@@ -437,6 +442,8 @@ export interface CaptureSession {
   captureStep?: CaptureStep;
   /** Set when the page's main thread stopped answering and the watchdog closed the page. */
   pageUnresponsive?: PageScriptBusyError;
+  /** Set when Puppeteer emitted `"error"` because this session's renderer died. */
+  pageCrashed?: PageCrashedError;
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
   settlePageResponsiveness?: () => Promise<void>;
@@ -1834,6 +1841,12 @@ async function constructCaptureSession(
 
   const page = await openFilmPage(browser);
   onPageCreated(page);
+  const crashWatch: { pageCrashed?: PageCrashedError; session?: CaptureSession } = {};
+  listenForCapturePageCrash(page, (crashed) => {
+    crashWatch.pageCrashed = crashed;
+    if (crashWatch.session) crashWatch.session.pageCrashed = crashed;
+    crashWatch.session?.stopResponsivenessWatch?.();
+  });
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
   // Frame.client is runtime-only, so keep capture working when it is absent.
@@ -1992,10 +2005,14 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  if (crashWatch.pageCrashed) session.pageCrashed = crashWatch.pageCrashed;
+  crashWatch.session = session;
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
   const watch = watchPageResponsive(page, {
     timeoutMs,
+    pageCrashed: () => Boolean(session.pageCrashed),
     onUnresponsive: (busyStack) => {
+      if (session.pageCrashed) return;
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
         step: session.captureStep,
         setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
@@ -3382,17 +3399,6 @@ const LOAD_BLOCKING_KINDS: Record<string, string> = {
   document: "embedded page",
 };
 
-const unanswered = (request: HTTPRequest) => request.response() === null;
-
-function countByKind(requests: readonly HTTPRequest[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const request of requests) {
-    const kind = request.resourceType();
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  }
-  return counts;
-}
-
 /** A media request can stay open once its element has enough data, so an answered one is not late. */
 const isLate = (request: HTTPRequest) => unanswered(request) || request.resourceType() !== "media";
 
@@ -3985,6 +3991,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
     await pollHfReadyForSession(session, page, pageReadyTimeout);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
@@ -4148,6 +4155,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
     await pollHfReadyForSession(session, page, pageReadyTimeout);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
@@ -5093,6 +5101,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     );
     await page.evaluate(`window.__hfFlushSync?.()`);
     await pollHfReady(page, pageReadyTimeout, undefined, undefined, session.config);
+    if (session.options.solidFineDashes) await installFineDashGuard(page);
     await pollSubCompositionTimelines(page, pageReadyTimeout, {
       getScriptLoadFailures: () => session.scriptLoadFailures,
       knownUnregisteredIds: session.subTimelineWaitMemo.unregisteredIds,
@@ -6009,6 +6018,16 @@ function assertNotRiskFrame(session: CaptureSession, frameIndex: number): void {
 }
 
 /** Seek to `time` and capture one surface with the session's capture mode. */
+function nextBeginFrameTimeTicks(session: CaptureSession, frameIndex: number): number {
+  const nominal = session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs;
+  const ticks =
+    session.lastBeginFrameTimeTicks !== undefined
+      ? Math.max(nominal, session.lastBeginFrameTimeTicks + session.beginFrameIntervalMs)
+      : nominal;
+  session.lastBeginFrameTimeTicks = ticks;
+  return ticks;
+}
+
 async function captureFrameSurface(
   session: CaptureSession,
   frameIndex: number,
@@ -6029,7 +6048,7 @@ async function captureFrameSurface(
   let screenshotBuffer: Buffer;
 
   if (session.captureMode === "beginframe") {
-    const frameTimeTicks = session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs;
+    const frameTimeTicks = nextBeginFrameTimeTicks(session, frameIndex);
     if (!session.beginFrameSeekPresented) {
       // A session's first capture can return the frame composited during init instead of
       // this seek, so display the seek once at a tick between the probe and this capture.
@@ -6068,7 +6087,7 @@ async function captureFrameSurface(
     if (session.beginFrameTimeTicks > 0) {
       const client = await getCdpSession(page);
       await client.send("HeadlessExperimental.beginFrame", {
-        frameTimeTicks: session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs,
+        frameTimeTicks: nextBeginFrameTimeTicks(session, frameIndex),
         interval: session.beginFrameIntervalMs,
         noDisplayUpdates: false,
         // no screenshot param — we capture via canvas

@@ -1,10 +1,12 @@
 // Decode with ffmpeg into raw arrays, so measuring and comparing need nothing but node and ffmpeg.
 // Ported from the Studio's viral-clone media.mjs and tool.mjs.
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { InputFiles } from "../utils/sameFile.js";
+import { outputConflict } from "@hyperframes/core/file-id";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
@@ -79,14 +81,49 @@ export function ffmpegInput(path: string, { playlists = false } = {}): string[] 
   return [...mediaInputArgs(ffmpegBin(), path, { playlists }), "-i", path];
 }
 
-export function ffmpegToFile(args: string[], out: string, input?: Buffer): string {
+export function assertSeparateOutput(
+  out: string,
+  sources: readonly string[],
+  flag = "--out",
+  original?: InputFiles,
+) {
+  if (outputConflict(out, sources, "file") || original?.matches(out))
+    throw new Fix(
+      `${flag} and the input refer to the same file`,
+      `choose a different destination for ${flag}`,
+    );
+}
+
+export function mediaOutputCheck(sources: readonly string[]) {
+  const original = new InputFiles();
+  original.remember(sources);
+  return (out: string) => assertSeparateOutput(out, sources, "--out", original);
+}
+
+export function publishMediaFile(made: string, out: string, check: (path: string) => void) {
+  renameWithRetry(made, out, {
+    rename(from, to) {
+      check(to);
+      renameSync(from, to);
+    },
+  });
+  return out;
+}
+
+export function ffmpegToFile(
+  args: string[],
+  out: string,
+  sources: readonly string[],
+  input?: Buffer,
+): string {
   assertLiteralMediaOutput(out);
+  const check = mediaOutputCheck(sources);
+  check(out);
   const work = createStagingDir(dirname(out), ".ffmpeg-");
   try {
     const made = join(work, basename(out));
     runFfmpeg([...args, made], input);
-    renameWithRetry(made, out);
-    return out;
+    return publishMediaFile(made, out, check);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -602,7 +639,7 @@ function pngChunk(type: string, data: Uint8Array): Buffer {
   return chunk;
 }
 
-function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
+export function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
   const rowBytes = w * (gray ? 1 : 3);
   if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || px.length < h * rowBytes)
     throw new Error(`invalid PNG buffer: ${px.length} bytes for ${w}x${h}`);
@@ -633,6 +670,7 @@ export function writeImage(path: string, px: Uint8Array, w: number, h: number, g
   return ffmpegToFile(
     ["-y", "-f", gray ? "pgm_pipe" : "ppm_pipe", "-i", "-", "-frames:v", "1"],
     path,
+    [],
     Buffer.concat([header, Buffer.from(px.buffer, px.byteOffset, px.byteLength)]),
   );
 }

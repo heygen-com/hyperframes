@@ -11,6 +11,7 @@ import {
   probableReferences,
   processAssets,
   withBaseHref,
+  withMountedCompositions,
 } from "./catalog-payload-assets.ts";
 
 function project(files: Record<string, string | Buffer>): string {
@@ -321,5 +322,46 @@ describe("withBaseHref", () => {
   it("changes nothing when there is nothing to serve", () => {
     const html = "<html><head></head></html>";
     assert.equal(withBaseHref(html, ""), html);
+  });
+});
+
+describe("withMountedCompositions", () => {
+  const host =
+    '<body><div data-composition-id="card" data-composition-src="./card.html"></div></body>';
+  const declared = `data-composition-variables='[{"id":"tone","default":"red"}]'`;
+
+  it("carries a whole page as the template the runtime looks for, declaration included", () => {
+    const dir = project({
+      "card.html": `<!doctype html><html ${declared}><head><style>p{color:red}</style></head><body><p data-composition-id="card">Hi</p></body></html>`,
+    });
+    const out = withMountedCompositions(host, dir);
+    assert.match(out, /data-composition-src="\.\/card\.html"/);
+    assert.match(
+      out,
+      /<template id="card-template"><style>p\{color:red\}<\/style><p data-composition-variables="[^"]*tone[^"]*" data-composition-id="card">Hi<\/p><\/template><\/body>$/,
+    );
+  });
+
+  it("reuses the template a file already wraps itself in, under the host's id", () => {
+    const dir = project({
+      "card.html": `<template id="other"><p data-composition-id="card">Hi</p></template>`,
+    });
+    assert.match(
+      withMountedCompositions(host, dir),
+      /<template id="card-template"><p data-composition-id="card">Hi<\/p><\/template><\/body>$/,
+    );
+  });
+
+  it("stops when a file holds several templates and none names the composition", () => {
+    const dir = project({
+      "card.html": `<template id="a"><p data-composition-id="a">A</p></template><template id="b"><p data-composition-id="b">B</p></template>`,
+    });
+    assert.throws(() => withMountedCompositions(host, dir), /Cannot carry composition "card"/);
+  });
+
+  it("leaves a page alone when its source is missing or already addressable", () => {
+    const outside = host.replace("./card.html", "https://cdn.example.com/card.html");
+    assert.equal(withMountedCompositions(host, project({})), host);
+    assert.equal(withMountedCompositions(outside, project({})), outside);
   });
 });

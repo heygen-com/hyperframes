@@ -17,6 +17,7 @@ const { emitStudioRenderComplete, emitStudioRenderError } =
   await import("./studioRenderTelemetry.js");
 
 const opts = {
+  project: { dir: "/work/demo-film", id: "demo-film" },
   fps: { num: 30, den: 1 } as const,
   quality: "standard",
 };
@@ -270,34 +271,35 @@ describe("studioRenderTelemetry", () => {
   it("forwards the render's CPU use on both events", () => {
     const cpu = { cpuBusyAvgPct: 57, cpuBusyPeakPct: 90, cpuCoresBusyPeak: 2 };
     emitStudioRenderComplete(opts, 5000, fullPerf, cpu);
-    emitStudioRenderError(opts, 100, "encode", new Error("x"), undefined, cpu);
+    emitStudioRenderError(opts, 100, new Error("x"), undefined, cpu);
     expect(trackRenderComplete.mock.calls[0]![0]).toMatchObject(cpu);
     expect(trackRenderError.mock.calls[0]![0]).toMatchObject(cpu);
   });
 
   describe("emitStudioRenderError", () => {
-    it("tags with source: 'studio' and forwards failedStage + elapsedMs", () => {
-      emitStudioRenderError(opts, 1200, "encode", new Error("boom"), undefined);
+    it("tags with source: 'studio' and forwards elapsedMs", () => {
+      emitStudioRenderError(opts, 1200, new Error("boom"), undefined);
       expect(trackRenderError).toHaveBeenCalledOnce();
       const p = trackRenderError.mock.calls[0]![0];
       expect(p.source).toBe("studio");
       expect(p.fps).toBe(30);
       expect(p.quality).toBe("standard");
       expect(p.docker).toBe(false);
-      expect(p.failedStage).toBe("encode");
+      expect(p.failedStage).toBeUndefined();
+      expect(p.failedStageCode).toBe("pipeline");
       expect(p.elapsedMs).toBe(1200);
       expect(p.errorMessage).toBe("boom");
     });
 
     it("stringifies non-Error throwables", () => {
-      emitStudioRenderError(opts, 100, undefined, "string error", undefined);
+      emitStudioRenderError(opts, 100, "string error", undefined);
       expect(trackRenderError.mock.calls[0]![0].errorMessage).toBe("string error");
     });
 
     it("does not include a workers field on the error event payload", () => {
       // Documented behavior: studio renders don't request a worker count,
       // and the early-failure path doesn't have perfSummary to read it from.
-      emitStudioRenderError(opts, 100, undefined, new Error("x"), undefined);
+      emitStudioRenderError(opts, 100, new Error("x"), undefined);
       const p = trackRenderError.mock.calls[0]![0];
       expect(p.workers).toBeUndefined();
     });
@@ -329,7 +331,7 @@ describe("studioRenderTelemetry", () => {
         },
       };
 
-      emitStudioRenderError(opts, 60_001, "Starting frame capture", new Error("timeout"), job);
+      emitStudioRenderError(opts, 60_001, new Error("timeout"), job);
 
       const p = trackRenderError.mock.calls[0]![0];
       expect(p.observabilityFailedPhase).toBe("capture_hdr_layered");
@@ -349,13 +351,7 @@ describe("studioRenderTelemetry", () => {
   describe("browser telemetry opt-out", () => {
     it("emits nothing for a render whose browser opted out", () => {
       emitStudioRenderComplete({ ...opts, telemetryOptOut: true }, 5000, fullPerf);
-      emitStudioRenderError(
-        { ...opts, telemetryOptOut: true },
-        1200,
-        "encode",
-        new Error("boom"),
-        undefined,
-      );
+      emitStudioRenderError({ ...opts, telemetryOptOut: true }, 1200, new Error("boom"), undefined);
       expect(trackRenderComplete).not.toHaveBeenCalled();
       expect(trackRenderError).not.toHaveBeenCalled();
     });
@@ -374,7 +370,7 @@ describe("studio render telemetry: GPU encoding", () => {
     trackRenderComplete.mockClear();
     trackRenderError.mockClear();
     emitStudioRenderComplete({ ...opts, useGpu: true }, 1000, undefined);
-    emitStudioRenderError({ ...opts, useGpu: true }, 1000, "capture", new Error("x"), undefined);
+    emitStudioRenderError({ ...opts, useGpu: true }, 1000, new Error("x"), undefined);
     emitStudioRenderComplete(opts, 1000, undefined);
     expect(trackRenderComplete.mock.calls.map(([props]) => props.gpu)).toEqual([true, false]);
     expect(trackRenderError.mock.calls[0]?.[0]).toMatchObject({ gpu: true });

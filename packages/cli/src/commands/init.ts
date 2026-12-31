@@ -942,7 +942,7 @@ export default defineCommand({
     model: {
       type: "string",
       description:
-        "Whisper model for transcription (e.g. tiny.en, base.en, small.en, medium.en, large)",
+        "Whisper model for transcription (e.g. tiny.en, base.en, small.en, medium.en, large-v3)",
     },
     language: {
       type: "string",

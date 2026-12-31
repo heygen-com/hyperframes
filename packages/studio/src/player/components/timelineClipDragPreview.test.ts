@@ -324,6 +324,50 @@ describe("guideIfSaved — a guide only where the clip saves", () => {
     expect(guideIfSaved(el, { start: 2.217 }, edge, 1440)).toBeNull();
   });
 
+  it.each([
+    [0.81, 415, 502.47],
+    [1200, 7, 0],
+  ])("uses the pointer before rounding a move at %s px/s", (pps, pixels, time) => {
+    const el = clip("a", 0, 0, 20, 0, "div");
+    const { drag } = horizontalDrag(el, 0.5, 0);
+    const context = {
+      ...ctx(undefined, [el]),
+      pps,
+      duration: 1000,
+      buildSnapTargets: () => [{ time, type: "playhead" as const }],
+    };
+    const result = computeDragPreview(
+      drag,
+      drag.originClientX + pixels,
+      drag.originClientY,
+      context,
+    );
+    expect(result).toMatchObject({ previewStart: time, snapTime: time });
+  });
+
+  it.each(["start", "end"] as const)("uses the pointer before rounding the %s trim", (edge) => {
+    const duration = edge === "start" ? 700 : 200;
+    const element = { ...clip("a", 0, 0, duration, 0, "div"), sourceDuration: 1000 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge,
+        originClientX: 0,
+        previewStart: 0,
+        previewDuration: duration,
+        started: true,
+      },
+      edge === "start" ? 415 : 253,
+      {
+        scroll: fakeScroll(),
+        pps: 0.81,
+        buildSnapTargets: () => [{ time: 502.47, type: "playhead" }],
+      },
+    );
+    expect(result.snapTime).toBe(502.47);
+    expect(edge === "start" ? result.previewStart : result.previewDuration).toBe(502.47);
+  });
+
   it("keeps the pointer's start when a move's snap would save off the target", () => {
     // 1440 px/s: a 31/30 s clip whose end snaps to 3.25s would save at 2.22s and jump 4px on release.
     const el = clip("a", 0, 1, 31 / 30, 0, "div");
@@ -489,6 +533,23 @@ describe("computeResizePreview — composition source continuity", () => {
       snapTime: null,
       snapType: null,
     });
+  });
+
+  it("snaps the end trim six pixels from a target at fit zoom", () => {
+    const element = { ...clip("vo", 0, 0, 200, 0), sourceDuration: 800 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge: "end",
+        originClientX: 0,
+        previewStart: 0,
+        previewDuration: 200,
+        started: true,
+      },
+      50,
+      { scroll: fakeScroll(), pps: 0.5, buildSnapTargets: () => [{ time: 312, type: "playhead" }] },
+    );
+    expect(result).toMatchObject({ previewDuration: 312, snapTime: 312 });
   });
 
   it("still snaps a trim that has not reached the source limit", () => {

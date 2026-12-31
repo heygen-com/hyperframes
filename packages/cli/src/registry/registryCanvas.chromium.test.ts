@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { bundleToSingleHtml } from "@hyperframes/core/compiler";
+import { tmpdir } from "node:os";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
@@ -18,6 +20,89 @@ describe.runIf(executablePath)("standalone HTML capture blocks", () => {
 
   afterAll(async () => {
     await browser?.close();
+  });
+
+  it("gives each mounted Exploded Stack its own canvas and clock", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stack-"));
+    const page = await browser.newPage();
+    try {
+      const block = new URL(
+        "../../../../registry/blocks/exploded-stack/exploded-stack.html",
+        import.meta.url,
+      );
+      copyFileSync(block, join(dir, "stack.html"));
+      const clips = [0, 6].map(
+        (start) =>
+          `<div class="clip" data-composition-id="exploded-stack" data-composition-src="stack.html" data-start="${start}" data-duration="6"></div>`,
+      );
+      writeFileSync(
+        join(dir, "index.html"),
+        `<html><body><div data-composition-id="main" data-duration="12">${clips.join("")}</div></body></html>`,
+      );
+      const html = await bundleToSingleHtml(dir, { runtime: "placeholder" });
+      const local = createRequire(import.meta.url);
+      const three = resolve(local.resolve("three"), "../..");
+      const url = "https://cdn.jsdelivr.net/npm/three@0.184.0/+esm";
+      const scripts = new Map([
+        [
+          "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js",
+          readFileSync(local.resolve("gsap-3.14.2/dist/gsap.min.js"), "utf8"),
+        ],
+        [url, readFileSync(join(three, "build/three.module.js"), "utf8")],
+        [
+          url.replace("+esm", "examples/jsm/geometries/RoundedBoxGeometry.js/+esm"),
+          readFileSync(
+            join(three, "examples/jsm/geometries/RoundedBoxGeometry.js"),
+            "utf8",
+          ).replace("'three'", JSON.stringify(url)),
+        ],
+      ]);
+      await page.setRequestInterception(true);
+      page.on("request", (req) => {
+        const body = scripts.get(req.url());
+        if (body)
+          void req.respond({
+            contentType: "application/javascript",
+            headers: { "Access-Control-Allow-Origin": "*" },
+            body,
+          });
+        else void req.abort();
+      });
+      await page.setContent(html);
+      const result = await page.evaluate(async () => {
+        const w = window as unknown as {
+          __hf: { buildReady: Record<string, Promise<void>> };
+          __timelines: Record<string, { seek(t: number, suppress: boolean): void }>;
+        };
+        const builds = Object.values(w.__hf.buildReady);
+        await Promise.all(builds);
+        const hosts = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-composition-file]"),
+        ).filter((el) => el.dataset.compositionId);
+        const dimensions = hosts.map((host) => {
+          const canvas = host.querySelector("canvas")!;
+          return [canvas.width, canvas.height];
+        });
+        const labels = () =>
+          hosts.map((host) => host.querySelector<HTMLElement>(".es-label")!.style.opacity);
+        const seek = (i: number) =>
+          w.__timelines[hosts[i]!.dataset.compositionId!]!.seek(2.5, false);
+        seek(0);
+        const first = labels();
+        seek(1);
+        return { dimensions, count: builds.length, first, both: labels() };
+      });
+      expect(result.dimensions).toEqual([
+        [1920, 1080],
+        [1920, 1080],
+      ]);
+      expect(result.count).toBe(2);
+      expect(result.first).toEqual(["1", "0"]);
+      expect(result.both).toEqual(["1", "1"]);
+    } finally {
+      await page.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("uploads the magnetic page and draws it before the timeline advances", async () => {

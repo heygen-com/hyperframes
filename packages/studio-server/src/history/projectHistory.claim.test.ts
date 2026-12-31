@@ -38,6 +38,22 @@ afterEach(async () => {
 });
 
 describe("claim: a writer that records after writing", () => {
+  it.each([undefined, "stale", "A"])(
+    "requires the exact previous version to split a person's window (%s)",
+    async (before) => {
+      const { history, write } = await project({ "index.html": "A" });
+      const window = await history.beginWindow(you, "Move");
+      write("index.html", "B");
+      await history.claim(you, "Treatment", ["index.html"], {
+        overwrote: before ? { "index.html": fileContentVersion(before) } : {},
+      });
+      await window.close();
+      expect(history.list().map((entry) => entry.label)).toEqual([
+        before === "A" ? "Treatment" : "Move",
+      ]);
+    },
+  );
+
   /** A save the history has seen but not yet logged: the change is pending outside when the next claim runs. */
   async function pendingOutside(history: Awaited<ReturnType<typeof open>>, path: string) {
     history.noteChange(path);

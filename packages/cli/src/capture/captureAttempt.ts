@@ -32,6 +32,7 @@ import type { CaptureWatchdog } from "./captureWatchdog.js";
 import type { PartialCaptureState } from "./partialCapture.js";
 import { runNavigationChecks } from "./navigationPhase.js";
 import { watchWebglStall } from "./webglStallWatch.js";
+import { trackStylesheets } from "./htmlExtractor.js";
 import { runCoreExtraction } from "./coreExtractionPhase.js";
 import { runPostExtraction } from "./postExtractionPhase.js";
 
@@ -210,6 +211,8 @@ export async function captureWebsiteAttempt(
       };
     `);
 
+    const loadedStylesheets = trackStylesheets(page1);
+
     // Intercept network responses to detect Lottie JSON files
     const discoveredLotties: DiscoveredLottie[] = [];
     const lottieDiscovery = new LottieDiscovery();
@@ -265,6 +268,7 @@ export async function captureWebsiteAttempt(
       discoveredLotties,
       lottieDiscovery,
       discoveredVideoUrls,
+      loadedStylesheets,
       animationCatalog,
       capturedShaders,
       catalogedAssets,

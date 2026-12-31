@@ -3,6 +3,7 @@ import { resolvePreviewRelative } from "../utils/previewRelativePath";
 import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { createElement } from "react";
 import { CompositionThumbnail, VideoThumbnail } from "../player";
+import { previewPathWithVariables, usePreviewVariablesStore } from "./previewVariablesStore";
 import {
   compositionPathOfPreviewUrl,
   resolveThumbnailSeekTime,
@@ -130,14 +131,18 @@ export interface UseRenderClipContentOptions {
 
 export function StoreRevisionThumbnail({
   revisionOf,
+  showsPreviewValues = false,
   ...props
 }: Omit<ComponentProps<typeof CompositionThumbnail>, "contentRevision"> & {
   revisionOf: string;
+  showsPreviewValues?: boolean;
 }): ReactNode {
   const contentRevision = usePlayerStore((s) =>
     thumbnailRevisionOf(s.thumbnailRevisions, revisionOf),
   );
-  return createElement(CompositionThumbnail, { ...props, contentRevision });
+  const variables = usePreviewVariablesStore((s) => (showsPreviewValues ? s.values : null));
+  const previewUrl = previewPathWithVariables(props.previewUrl, variables);
+  return createElement(CompositionThumbnail, { ...props, previewUrl, contentRevision });
 }
 
 export function useRenderClipContent({
@@ -224,6 +229,7 @@ export function useRenderClipContent({
           projectId: pid,
           sessionEpoch,
           revisionOf: compositionPathOfPreviewUrl(activePreviewUrl),
+          showsPreviewValues: true,
           priority: context.priority,
           rich: context.rich,
         });
@@ -277,6 +283,7 @@ export function useRenderClipContent({
           projectId: pid,
           sessionEpoch,
           revisionOf: "index.html",
+          showsPreviewValues: true,
           priority: context.priority,
           rich: context.rich,
         });

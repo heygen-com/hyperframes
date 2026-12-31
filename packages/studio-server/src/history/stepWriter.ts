@@ -31,7 +31,7 @@ interface StepHost {
   studioWouldWrite(path: string): boolean;
   recordsOnDisk(path: string): Promise<boolean>;
   recordOutside(path: string, hash: string): Promise<void>;
-  noteLeaving(name: string): void;
+  noteLeaving(name: string, retry?: string): void;
 }
 
 type StepWrite = readonly [path: string, hash: string | null];
@@ -294,7 +294,7 @@ async function takeOut(
         if (hash === null) throw new ChangedMeanwhileError(path);
         await history.recordOutside(path, hash);
       },
-      (name) => history.noteLeaving(name),
+      (name, retry) => history.noteLeaving(name, retry),
     );
   } catch (error) {
     if (ahead.isCopied && fileAt(history.dir, path)) await history.blobs.release([[before, path]]);

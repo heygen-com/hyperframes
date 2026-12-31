@@ -134,7 +134,7 @@ afterEach(() => {
 
 describe("probeAssetCodec", () => {
   // fails without the fix: a preview-copy lookup ran ffprobe again on an unreadable clip for every size it tried.
-  it("asks ffprobe once about a file it cannot read, and again a minute later", async () => {
+  it("retries an unreadable file once and backs off for a minute", async () => {
     const project = tmpProject();
     const videoPath = join(project, "clip.mp4");
     writeFileSync(videoPath, "not a video");
@@ -144,13 +144,45 @@ describe("probeAssetCodec", () => {
     try {
       await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
       await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
-      expect(calls()).toBe(1);
+      expect(calls()).toBe(2);
       vi.advanceTimersByTime(60_000);
       await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
-      expect(calls()).toBe(2);
+      expect(calls()).toBe(4);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not retry the replacement when the file changes during a failed probe", async () => {
+    const file = join(tmpProject(), "clip.mp4");
+    writeFileSync(file, "original");
+    const cache = createMediaCodecProbeCache();
+    const probe = countingRunner(() => {
+      writeFileSync(file, "replacement clip");
+      return { status: 1, stdout: "", stderr: "" };
+    });
+
+    expect(await probeAssetCodec(file, probe.runner, cache)).toBeNull();
+    expect(probe.calls()).toBe(1);
+    expect(cache.size).toBe(0);
+  });
+
+  it("shares one retry across concurrent reads when ffprobe returns incomplete JSON", async () => {
+    const file = join(tmpProject(), "clip.mp4");
+    writeFileSync(file, "fake video bytes");
+    const cache = createMediaCodecProbeCache();
+    const success = makeRunner({ [file]: "hevc" });
+    let first = true;
+    const probe = countingRunner((...args) => {
+      if (!first) return success(...args);
+      first = false;
+      return { status: 0, stdout: "{", stderr: "" };
+    });
+    const read = () => probeAssetCodec(file, probe.runner, cache);
+
+    const results = await Promise.all([read(), read(), read()]);
+    expect(results.map((facts) => facts?.codecName)).toEqual(["hevc", "hevc", "hevc"]);
+    expect(probe.calls()).toBe(2);
   });
 
   it("reports an HEVC asset as browser-hostile with the pinned representative mime", async () => {

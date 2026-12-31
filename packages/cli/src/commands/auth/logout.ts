@@ -10,11 +10,10 @@ import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import {
   ENV_CREDENTIAL_VAR,
-  clearOAuth,
+  removeLogin,
+  type OAuthTokens,
   configDir,
   credentialPath,
-  deleteStore,
-  readStore,
   revokeTokens,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
@@ -42,16 +41,12 @@ export default defineCommand({
       failCommand();
     }
 
-    // Best-effort revoke before we wipe local state. RFC 7009 says
-    // success is empty 200 — we ignore failure either way.
-    await bestEffortRevoke();
+    await removeLogin(keepApiKey, credentialPath(), bestEffortRevoke);
 
     if (keepApiKey) {
-      await clearOAuth();
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await deleteStore();
     console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
   },
 });
@@ -77,24 +72,11 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-// fallow-ignore-next-line complexity
-async function bestEffortRevoke(): Promise<void> {
-  try {
-    const { credentials, source } = await readStore();
-    if (source === "absent" || !credentials.oauth) return;
-    const { access_token, refresh_token } = credentials.oauth;
-    // Revoke the refresh_token first (per RFC 7009, that typically
-    // invalidates all derived access tokens), but also revoke the
-    // access_token explicitly to cover servers that don't cascade.
-    if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
-    }
-    if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token" });
-    }
-  } catch {
-    /* Best-effort — never block local wipe on a network/IdP issue. */
+async function bestEffortRevoke(removed: OAuthTokens): Promise<void> {
+  if (removed.refresh_token) {
+    await revokeTokens(removed.refresh_token, { token_type_hint: "refresh_token", grant: removed });
   }
+  await revokeTokens(removed.access_token, { token_type_hint: "access_token", grant: removed });
 }
 
 async function confirmInteractive(prompt: string): Promise<boolean> {

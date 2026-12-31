@@ -78,7 +78,7 @@ describe("runtime bridge in a page marked for another site", () => {
 
     expect(calls.onPlay).toHaveBeenCalledOnce();
     expect(calls.onPause).toHaveBeenCalledOnce();
-    expect(calls.onSeek).toHaveBeenCalledWith(1, "commit");
+    expect(calls.onSeek).toHaveBeenCalledWith(1, "commit", false);
     expect(calls.onSetVolume).toHaveBeenCalledWith(0.5);
     expect(calls.onEnablePickMode).not.toHaveBeenCalled();
     expect(calls.onSetRuntimeData).not.toHaveBeenCalled();

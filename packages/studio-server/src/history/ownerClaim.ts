@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { type BigIntStats, constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   createStagingDirAsync,
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
+import { fileId } from "@hyperframes/core/file-id";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 
 type Published = {
@@ -52,11 +53,11 @@ async function removeEmpty(dir: string) {
 
 const leaveToNextSweep = () => undefined;
 
-async function publish(source: string, file: string) {
+async function publish(source: string, file: string, fallback?: () => Promise<void>) {
   try {
     await fs.link(source, file).catch(async (error: unknown) => {
       if (!cannotHardLink(error) || !(await fs.lstat(source)).isFile()) throw error;
-      return fs.copyFile(source, file, constants.COPYFILE_EXCL);
+      return fallback ? fallback() : fs.copyFile(source, file, constants.COPYFILE_EXCL);
     });
     return true;
   } catch (error) {
@@ -97,15 +98,59 @@ async function discard(released: string, token: string, owner: Owner) {
   await fs.rmdir(released);
 }
 
+async function installRecord(path: string, file: string, value: string) {
+  const draft = join(path, basename(file));
+  await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
+  await move(draft, file);
+}
+
+export function pidFileId(stat: BigIntStats) {
+  const id = fileId(stat);
+  return id === null ? null : `${id}:${stat.birthtimeNs}`;
+}
+
+async function writeExclusivePid(path: string, file: string, start: string) {
+  const slot = await fs.open(file, "wx");
+  try {
+    const id = pidFileId(await slot.stat({ bigint: true }));
+    if (id) await installRecord(path, file + ".start", start + "\n" + id);
+    await slot.writeFile(String(process.pid));
+  } finally {
+    await slot.close();
+  }
+}
+
+async function publishPid(path: string, file: string, owner: Owner) {
+  const pid = join(path, "pid");
+  const { start } = owner;
+  if (process.platform !== "win32" || !start) return publish(pid, file);
+  try {
+    await fs.lstat(file);
+    return false;
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+  await installRecord(path, file + ".start", start);
+  return publish(pid, file, () => writeExclusivePid(path, file, start));
+}
+
 async function releasePid(path: string, file: string, owner: Owner) {
   const pid = await owner.pid(file);
   if (pid === process.pid) return pid;
-  if (pid === null && (await publish(join(path, "pid"), file))) return process.pid;
+  if (pid === null && (await publishPid(path, file, owner)))
+    return process.platform === "win32" ? owner.pid(file) : process.pid;
   // POSIX resolves each component during open. Keep .. literal so the token must exist.
   if (process.platform !== "win32") return owner.pid(`${path}/../../${basename(file)}`);
   const check = join(path, randomUUID());
   if (!(await publish(file, check))) return null;
   return (await fs.lstat(check)).isFile() ? owner.pid(check) : Number.NaN;
+}
+
+async function withdrawPid(path: string, file: string, start = true) {
+  if (start && process.platform !== "win32") await withdraw(path, file + ".start");
+  const removed = await withdraw(path, file);
+  if (removed && start && process.platform === "win32") await withdraw(path, file + ".start");
+  return removed;
 }
 
 async function releaseRecords(path: string, owner: Owner, published: Published) {
@@ -114,8 +159,7 @@ async function releaseRecords(path: string, owner: Owner, published: Published) 
   const pid = await releasePid(path, file, owner);
   if (pid !== process.pid) return pid !== null;
   if (published.url) await withdraw(path, owner.urlFile);
-  if (published.start) await withdraw(path, file + ".start");
-  const removed = await withdraw(path, file);
+  const removed = await withdrawPid(path, file, !!published.start);
   if (removed) published.pid = undefined;
   return removed;
 }
@@ -145,17 +189,19 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
     start: owner.start,
     async record(file: string, value?: string) {
       if (value === undefined) return withdraw(path, file);
-      const draft = join(path, basename(file));
-      await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
-      await move(draft, file);
+      await installRecord(path, file, value);
       if (file === owner.urlFile) published.url = true;
       else published.start = true;
     },
+    withdrawPid: (file: string) => withdrawPid(path, file),
     async publish(evicting = false) {
-      const suffix = evicting ? ".evict" : "";
-      if (!(await publish(join(path, "pid"), owner.file + suffix))) return false;
+      const file = evicting ? owner.file + ".evict" : owner.file;
+      if (!(await publishPid(path, file, owner))) return false;
+      if (process.platform === "win32" && owner.start) published.start = true;
       published.pid = evicting ? "evictor" : "owner";
-      return true;
+      return (
+        process.platform !== "win32" || ((await owner.pid(file)) === process.pid && (await owns()))
+      );
     },
     close: (dead = false) => inTurn(published, () => release(dead)),
   };

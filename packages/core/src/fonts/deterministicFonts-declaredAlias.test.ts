@@ -16,6 +16,7 @@
  * at a temp dir, so these tests are hermetic.
  */
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,7 +58,7 @@ function fontBytes(family: string): string {
 }
 
 function dataUriFor(family: string): string {
-  return `data:font/woff2;base64,${Buffer.from(fontBytes(family)).toString("base64")}`;
+  return `data:font/woff2;base64,${Buffer.from(woff2Fixture(fontBytes(family))).toString("base64")}`;
 }
 
 function fakeGoogleFonts(queried: string[]): typeof fetch {
@@ -65,7 +66,7 @@ function fakeGoogleFonts(queried: string[]): typeof fetch {
   const respond = (input: unknown): Response => {
     const requested = new URL(String(input));
     const owner = woff2Owners.get(requested.href);
-    if (owner) return new Response(fontBytes(owner));
+    if (owner) return new Response(woff2Fixture(fontBytes(owner)));
     if (requested.hostname !== "fonts.googleapis.com") return new Response("", { status: 404 });
     const families = requested.searchParams
       .getAll("family")
@@ -334,6 +335,10 @@ describe("declared-family alias resolution — still unresolved", () => {
 describe("declared-family aliases preserve stylesheet conditions", () => {
   const googleUrl = "https://fonts.googleapis.com/css2?family=Saira+Extra+Condensed";
   it.each([
+    [
+      "an invalid family descriptor with priority",
+      '<style>@font-face { font-family: "Saira Extra Condensed" !important; src: local(Other); }</style>',
+    ],
     [
       "style media on a face",
       '<style media="print">@font-face { font-family: "Saira Extra Condensed"; src: url("data:font/woff2;base64,QlJBTkQ="); }</style>',

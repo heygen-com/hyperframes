@@ -372,8 +372,9 @@ function serializeTimelineBody(
           : Number.isFinite(duration)
             ? start + duration
             : Infinity;
-        const mediaTime = time - start;
         if (time >= start && time < end) {
+          const offset = Number(media.dataset.mediaStart);
+          const mediaTime = time - start + (Number.isFinite(offset) && offset > 0 ? offset : 0);
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
             media.currentTime = mediaTime + ${Number(options.mediaElementLeadSeconds ?? 0)};
           }

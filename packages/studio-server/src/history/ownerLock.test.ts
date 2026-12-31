@@ -274,10 +274,10 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     const home = newHome();
     const evictor = join(home, "owner.pid.evict");
     writeFileSync(join(home, "owner.pid"), dead[0]!);
-    writeFileSync(evictor, String(process.ppid));
     let vanished = false;
     vi.mocked(link).mockImplementation(async (from, to) => {
       if (to !== evictor || vanished) return realLink(from, to);
+      writeFileSync(evictor, String(process.ppid));
       vanished = true;
       rmSync(evictor);
       throw Object.assign(new Error("exists"), { code: "EEXIST" });

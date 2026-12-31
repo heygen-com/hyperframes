@@ -79,6 +79,87 @@ describe("d3 adapter", () => {
       expect(p1).toBe(p2);
     });
 
+    it("waits once for an interrupted transition and still waits for its replacement", async () => {
+      const interrupted = { end: vi.fn().mockRejectedValue(undefined) };
+      d3Window.__hfD3 = [interrupted];
+      const adapter = createD3Adapter();
+      await adapter.getReadyPromise!();
+      expect(adapter.getReadyPromise!()).toBeNull();
+
+      const next = createMockTransition() as D3TransitionLike & { _resolve: () => void };
+      d3Window.__hfD3 = [interrupted, next];
+      const waiting = adapter.getReadyPromise!();
+      expect(waiting).not.toBeNull();
+      expect(adapter.getReadyPromise!()).toBe(waiting);
+      next._resolve();
+      await waiting;
+      expect(interrupted.end).toHaveBeenCalledTimes(1);
+      expect(next.end).toHaveBeenCalledTimes(1);
+      expect(adapter.getReadyPromise!()).toBeNull();
+    });
+
+    it.each([
+      ["already running", new Error("too late; already running")],
+      ["partly interrupted", undefined],
+    ])("waits for the remaining bars when a transition is %s", async (_, reason) => {
+      vi.useFakeTimers();
+      const bars = [
+        { __transition: { 7: {}, 9: {} } },
+        { __transition: { 7: {}, 9: {} } },
+      ] as const;
+      const transition = {
+        _id: 7,
+        each: (visit: (this: unknown) => void) => bars.forEach((bar) => visit.call(bar)),
+        end: vi.fn().mockRejectedValue(reason),
+      };
+      const interrupted = { end: vi.fn().mockRejectedValue(undefined) };
+      d3Window.__hfD3 = [interrupted, transition];
+      const adapter = createD3Adapter();
+      try {
+        const ready = vi.fn();
+        const pending = adapter.getReadyPromise!()!.then(ready);
+        Reflect.deleteProperty(bars[0].__transition, 7);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(ready).not.toHaveBeenCalled();
+        Reflect.deleteProperty(bars[1].__transition, 7);
+        await vi.advanceTimersByTimeAsync(50);
+        await pending;
+        expect(ready).toHaveBeenCalledTimes(1);
+        expect(adapter.getReadyPromise!()).toBeNull();
+        expect(transition.end).toHaveBeenCalledTimes(1);
+        expect(interrupted.end).toHaveBeenCalledTimes(1);
+      } finally {
+        adapter.revert();
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops waiting for a running transition when the player is torn down", async () => {
+      vi.useFakeTimers();
+      const transition = {
+        _id: 1,
+        each: vi.fn((visit: (this: unknown) => void) => visit.call({ __transition: { 1: {} } })),
+        end: vi.fn().mockRejectedValue(new Error("too late; already running")),
+      };
+      d3Window.__hfD3 = [transition];
+      const adapter = createD3Adapter();
+      try {
+        const pending = adapter.getReadyPromise!();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(transition.each).toHaveBeenCalled();
+        adapter.revert();
+        expect(vi.getTimerCount()).toBe(0);
+        const calls = transition.each.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(50);
+        await pending;
+        expect(transition.each).toHaveBeenCalledTimes(calls);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        adapter.revert();
+        vi.useRealTimers();
+      }
+    });
+
     it("returns null after all transitions have settled", async () => {
       const t = createMockTransition({ resolved: true });
       d3Window.__hfD3 = [t];

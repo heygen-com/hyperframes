@@ -1053,9 +1053,10 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ),
       );
 
-      const fileSize = outputFileSize(absoluteOutputPath);
+      const publishedPath = job.outputPath ?? absoluteOutputPath;
+      const fileSize = outputFileSize(publishedPath);
       const durationMs = Date.now() - t0;
-      const outputToken = store.register(absoluteOutputPath, serverNamed);
+      const outputToken = store.register(publishedPath, serverNamed);
       const outputUrl = `${outputUrlPrefix}/${outputToken}`;
       log.info("render completed", {
         requestId,
@@ -1067,7 +1068,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
       return c.json({
         success: true,
         requestId,
-        outputPath: absoluteOutputPath,
+        outputPath: publishedPath,
         outputToken,
         outputUrl,
         fileSize,
@@ -1164,15 +1165,16 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ).finally(release);
         clearInterval(keepalive);
 
-        const fileSize = outputFileSize(absoluteOutputPath);
-        const outputToken = store.register(absoluteOutputPath, serverNamed);
+        const publishedPath = job.outputPath ?? absoluteOutputPath;
+        const fileSize = outputFileSize(publishedPath);
+        const outputToken = store.register(publishedPath, serverNamed);
         const outputUrl = `${outputUrlPrefix}/${outputToken}`;
         log.info("render-stream completed", { requestId, fileSize, perf: job.perfSummary ?? null });
         await stream.writeSSE({
           data: JSON.stringify({
             type: "complete",
             requestId,
-            outputPath: absoluteOutputPath,
+            outputPath: publishedPath,
             outputToken,
             outputUrl,
             fileSize,
