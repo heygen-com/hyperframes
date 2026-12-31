@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createFileServer } from "../fileServer.js";
+import { RenderInputs } from "./renderInputs.js";
 import { makeSoundCopies, SOUND_COPY_MAX_SOURCE_BYTES } from "./soundCopies.js";
 
 const disk = vi.hoisted(() => ({ full: false }));
@@ -114,6 +115,14 @@ describe("makeSoundCopies", () => {
     expect(samples(copy)).toBe(samples(file("talk.mp4")));
     expect(word).toBe("copied");
     expect(info).not.toHaveBeenCalled();
+  });
+
+  it("still counts the original as a file the film is made from", async () => {
+    const inputs = new RenderInputs();
+    const { copies } = await inputs.run(() => copiesOf("talk.mp4"));
+    expect(copies.size).toBe(1);
+    expect(inputs.includesDestination(file("talk.mp4"))).toBe(true);
+    expect(inputs.includesDestination(file("tone.mp3"))).toBe(false);
   });
 
   it("keeps the original of a file with nothing to leave out, without a word", async () => {
