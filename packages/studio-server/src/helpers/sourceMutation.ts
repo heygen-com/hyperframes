@@ -645,6 +645,7 @@ export interface UnwrapElementsResult {
   members?: Array<{ id: string; cx: number; cy: number }>;
   /** The wrapper's layout centre — the pivot for baking the group's rotation/scale. */
   groupCenter?: { cx: number; cy: number };
+  groupMove?: { x: number; y: number };
 }
 
 export interface ElementRebase {
@@ -877,6 +878,7 @@ export function unwrapElementsFromHtml(
     unwrappedGroupId: groupId,
     members,
     groupCenter,
+    groupMove: moved,
   };
 }
 
