@@ -179,6 +179,18 @@ function computePreparedGifHash(
     .digest("hex");
 }
 
+/** From 6.1 on, ffmpeg shows a frame with a 1/100 s delay for 10 ms; browsers and our parser use 100 ms. */
+function withBrowserDelays(bytes: Uint8Array): Uint8Array | null {
+  const delays: number[] = [];
+  parseAnimatedGifMetadata(bytes, ({ controlPackedOffset: at }) => {
+    if (at !== null && bytes[at + 1] === 1 && bytes[at + 2] === 0) delays.push(at + 1);
+  });
+  if (delays.length === 0) return null;
+  const copy = Uint8Array.from(bytes);
+  for (const at of delays) copy[at] = 10;
+  return copy;
+}
+
 function resolveLoop(metadata: AnimatedGifMetadata, override: boolean | null): boolean {
   if (override != null) return override;
   return metadata.loopCount === 0;
@@ -360,6 +372,7 @@ async function runAnimatedGifTranscode(request: AnimatedGifTranscodeRequest): Pr
 async function ensurePreparedWebm(input: {
   projectDir: string;
   sourcePath: string;
+  bytes: Uint8Array;
   cachePath: string;
   outputPath: string;
   loopIterations: number;
@@ -381,10 +394,12 @@ async function ensurePreparedWebm(input: {
     const passPath = `${tmpPath}.pass`;
     const lastPath = `${tmpPath}.last`;
     const listPath = `${tmpPath}.list`;
+    const copyPath = `${tmpPath}.gif`;
+    let inputPath = input.sourcePath;
     const transcode = input.transcode ?? runAnimatedGifTranscode;
     const run = async (args: string[], outputPath: string) => {
       await transcode({
-        inputPath: input.sourcePath,
+        inputPath,
         outputPath,
         args,
         timeoutMs: input.timeoutMs,
@@ -400,7 +415,7 @@ async function ensurePreparedWebm(input: {
     const encode = (outputPath: string, padSeconds: number, loopIterations = 1) =>
       run(
         buildAnimatedGifTranscodeArgs({
-          inputPath: input.sourcePath,
+          inputPath,
           outputPath,
           loopIterations,
           padSeconds,
@@ -408,6 +423,11 @@ async function ensurePreparedWebm(input: {
         outputPath,
       );
     try {
+      const copy = withBrowserDelays(input.bytes);
+      if (copy) {
+        writeFileSync(copyPath, copy);
+        inputPath = copyPath;
+      }
       if (input.loopIterations === 1) {
         await encode(tmpPath, input.padSeconds);
       } else {
@@ -440,7 +460,7 @@ async function ensurePreparedWebm(input: {
         ? withProjectFile(error, input.projectDir, input.sourcePath)
         : error;
     } finally {
-      for (const path of [passPath, lastPath, listPath]) rmSync(path, { force: true });
+      for (const path of [passPath, lastPath, listPath, copyPath]) rmSync(path, { force: true });
     }
   }
 
@@ -549,6 +569,7 @@ export async function prepareAnimatedGifInputs(
     await ensurePreparedWebm({
       projectDir: options.projectDir,
       sourcePath,
+      bytes,
       cachePath,
       outputPath,
       loopIterations,
