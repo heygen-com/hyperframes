@@ -87,20 +87,22 @@ describe("noteStalledPage", () => {
 
 describe.skipIf(!hasBrowser)("the counts of a real page", () => {
   let browser: Browser;
-  let page: Page;
   beforeAll(async () => {
     ({ browser } = await acquireBrowser(buildChromeArgs({ width: 400, height: 200 })));
-    page = await browser.newPage();
   }, 30_000);
   afterAll(async () => {
-    await page?.close();
     if (browser) await releaseBrowser(browser);
   });
 
   const count = async (body: string): Promise<StallPageCounts> => {
-    await page.setContent(`<!doctype html><body>${body}</body>`);
-    const [counts] = await noted(page);
-    return counts;
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<!doctype html><body>${body}</body>`);
+      const [counts] = await noted(page);
+      return counts;
+    } finally {
+      await page.close();
+    }
   };
   const svg = (shapes: string) => `<svg width="300" height="100">${shapes}</svg>`;
   const line = (attributes: string) =>
