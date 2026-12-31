@@ -1851,6 +1851,22 @@ describe("handler — S3 URI allowlist (security: F-004)", () => {
     ).rejects.toMatchObject({ name: "S3_URI_NOT_ALLOWED" });
     expect(s3.ops).toHaveLength(0);
   });
+
+  it("rejects a stitchParts Bucket containing a slash or invalid characters", async () => {
+    process.env.HYPERFRAMES_RENDER_BUCKET = "good-bucket";
+    const s3 = new FakeS3Client();
+    const event: StitchPartsEvent = {
+      Action: "stitchParts",
+      Bucket: "good-bucket/extra-prefix",
+      Key: "renders/abc/output.mp4",
+      UploadId: "upload-1",
+      Parts: [{ partNumber: 1, ranges: [{ uri: "s3://good-bucket/chunk", start: 0, end: 4 }] }],
+    };
+    await expect(
+      handler(event, { s3: s3 as unknown as S3Client, skipChromeResolution: true }),
+    ).rejects.toMatchObject({ name: "S3_URI_NOT_ALLOWED" });
+    expect(s3.ops).toHaveLength(0);
+  });
 });
 
 describe("handler — stitch helpers", () => {
