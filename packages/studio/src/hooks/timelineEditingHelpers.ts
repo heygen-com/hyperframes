@@ -1,3 +1,4 @@
+import type { TimelineAttributeValue } from "../player/components/timelineCallbacks";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
   HF_AUDIO_AUTOMATION_DATA_KEY,
@@ -461,23 +462,46 @@ export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 
+export function editedAttributes(attr: string, value: TimelineAttributeValue) {
+  return value && typeof value === "object" ? [attr, ...value.also] : [attr];
+}
+
 interface PersistElementAttributeInput {
   projectId: string;
   targetPath: string;
   patchTarget: PatchTarget;
   attr: string;
-  value: string | null;
+  value: TimelineAttributeValue;
   label: string;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   recordEdit: (input: RecordEditInput) => Promise<void>;
   pendingTimelineEditPathRef: { current: Set<string> };
   /** Write the attribute directly on the live preview DOM node. */
-  patchLive: (value: string | null) => void;
+  patchLive: (value: string | null, name: string) => void;
   /** What the file held for the attribute, read inside the queue before this write. */
-  onFileRead: (value: string | null) => void;
+  onFileRead: (value: string | null, name: string) => void;
 }
 
-// One attribute saved to source and patched onto the live preview, reverted on a failed save.
+function prepareAttributeEdit(
+  before: string,
+  patchTarget: PatchTarget,
+  attr: string,
+  edit: TimelineAttributeValue,
+  read: (name: string) => string | null,
+  onFileRead: PersistElementAttributeInput["onFileRead"],
+) {
+  const names = editedAttributes(attr, edit);
+  for (const name of names) onFileRead(read(name), name);
+  const updates = edit !== null && typeof edit === "object" ? edit.resolve(read) : { [attr]: edit };
+  let patched = before;
+  for (const [property, value] of Object.entries(updates)) {
+    if (!names.includes(property)) throw new Error("Unexpected clip attribute");
+    patched = applyPatchByTarget(patched, patchTarget, { type: "attribute", property, value });
+  }
+  return { updates, patched };
+}
+
+// Clip attributes saved to source and patched onto the live preview, reverted on a failed save.
 async function persistElementAttributeInEdit(
   editIds: StudioEditIds,
   {
@@ -485,7 +509,7 @@ async function persistElementAttributeInEdit(
     targetPath,
     patchTarget,
     attr,
-    value,
+    value: edit,
     label,
     writeProjectFile,
     recordEdit,
@@ -502,14 +526,17 @@ async function persistElementAttributeInEdit(
     if (readTagSnippetByTarget(before, patchTarget) === undefined) {
       throw new Error(`Unable to patch element in ${targetPath}`);
     }
-    // Unwind to the file's value: live writers already patched the DOM, so `readLive()`
-    // would equal `value` and a failed save would keep a never-saved preview.
-    const previousValue = readAttributeByTarget(before, patchTarget, attr) ?? null;
-    onFileRead(previousValue);
-    patchLive(value);
-
-    const operation: PatchOperation = { type: "attribute", property: attr, value };
-    const patched = applyPatchByTarget(before, patchTarget, operation);
+    const read = (name: string) => readAttributeByTarget(before, patchTarget, name) ?? null;
+    const { updates, patched } = prepareAttributeEdit(
+      before,
+      patchTarget,
+      attr,
+      edit,
+      read,
+      onFileRead,
+    );
+    if (!Object.keys(updates).length) return [];
+    for (const [name, value] of Object.entries(updates)) patchLive(value, name);
 
     pendingTimelineEditPathRef.current.add(targetPath);
     try {
@@ -525,7 +552,7 @@ async function persistElementAttributeInEdit(
     } catch (error) {
       // The optimistic live write already ran; unwind it on a save failure so
       // the preview doesn't show a value that never reached disk.
-      patchLive(previousValue);
+      for (const name of Object.keys(updates)) patchLive(read(name), name);
       throw error;
     }
   });

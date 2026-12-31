@@ -54,6 +54,7 @@ import {
   PROXY_STILL_EXTENSION,
   PROXY_VARIANT_CONFIG,
   probeAssetCodec,
+  type CachedAssetProbe,
   type ProxyVariant,
 } from "./mediaCodecMap.js";
 import {
@@ -252,12 +253,21 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
+async function proxySourceSize(sourcePath: string, version: string, probe?: CachedAssetProbe) {
+  if (probe?.target === sourcePath && probe.version === version && probe.facts)
+    return probe.facts.source;
+  return (await probeAssetCodec(sourcePath))?.source;
+}
+
 async function shrinkingBox(
   sourcePath: string,
+  version: string,
   box: PreviewProxyBox | undefined,
+  probe?: CachedAssetProbe,
 ): Promise<PreviewProxyBox | undefined> {
-  const size = box && (await probeAssetCodec(sourcePath))?.source;
-  if (!box || !size) return box;
+  if (!box) return undefined;
+  const size = await proxySourceSize(sourcePath, version, probe);
+  if (!size) return box;
   const [width, height] =
     Math.abs(size.rotation ?? 0) % 180 === 90
       ? [size.height, size.width]
@@ -279,7 +289,7 @@ async function getCanonicalProxyCachePath(
     checked,
     PROXY_PARAMS_VERSION,
     keyVariant(variant, limitSeconds, fromSeconds),
-    await shrinkingBox(source.sourcePath, box),
+    box,
   );
   const made = join(
     source.projectDir,
@@ -305,11 +315,12 @@ export async function getProxyCachePath(
   fromSeconds?: number,
 ): Promise<string> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
+  const version = await sameVersion(source.sourcePath);
   return getCanonicalProxyCachePath(
     source,
-    await sameVersion(source.sourcePath),
+    version,
     variant,
-    box,
+    await shrinkingBox(source.sourcePath, version, box),
     limitSeconds,
     fromSeconds,
   );
@@ -1687,15 +1698,14 @@ export async function proxyCopyProgress(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  probe?: CachedAssetProbe,
 ): Promise<number | undefined> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const checked = await sameVersion(source.sourcePath);
+  const copyBox = await shrinkingBox(source.sourcePath, checked, box, probe);
   const making =
-    inFlight.get(await getCanonicalProxyCachePath(source, checked, variant, box)) ??
-    coveringJob(
-      copySourceKey(source.sourcePath, checked, variant),
-      await shrinkingBox(source.sourcePath, box),
-    );
+    inFlight.get(await getCanonicalProxyCachePath(source, checked, variant, copyBox)) ??
+    coveringJob(copySourceKey(source.sourcePath, checked, variant), copyBox);
   const progress = making?.job.lastProgress;
   return progress?.totalSeconds
     ? Math.min(1, progress.doneSeconds / progress.totalSeconds)
@@ -1707,10 +1717,12 @@ export async function retryProxyCopy(
   absoluteSourcePath: string,
   variant: ProxyVariant,
   box?: PreviewProxyBox,
+  probe?: CachedAssetProbe,
 ): Promise<void> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const checked = await sameVersion(source.sourcePath);
-  failedTranscodes.delete(await getCanonicalProxyCachePath(source, checked, variant, box));
+  const copyBox = await shrinkingBox(source.sourcePath, checked, box, probe);
+  failedTranscodes.delete(await getCanonicalProxyCachePath(source, checked, variant, copyBox));
 }
 
 let proxyActivity = 0;
@@ -1760,7 +1772,7 @@ async function lookUpCopy(
     source.sourcePath,
     options.checkedSource && sourceVersion(options.checkedSource),
   );
-  const copyBox = await shrinkingBox(source.sourcePath, box);
+  const copyBox = await shrinkingBox(source.sourcePath, version, box, options.sourceProbe);
   const cachePath = await getCanonicalProxyCachePath(
     source,
     version,
@@ -2116,6 +2128,7 @@ async function makeStill(
 }
 
 export interface ResolveProxyOptions {
+  sourceProbe?: CachedAssetProbe;
   checkedSource?: BigIntStats;
   limitSeconds?: number;
   fromSeconds?: number;

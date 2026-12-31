@@ -207,6 +207,29 @@ describe.skipIf(!HAS_FFMPEG)("encodeAac", () => {
     }
   });
 
+  it("sets the requested bitrate on every segment and copies the joined frames", async () => {
+    const source = join(dir, "rate.wav");
+    const output = join(dir, "rate.m4a");
+    await ffmpegAsync(["-f", "lavfi", "-i", "sine=f=440:d=2:r=48000", "-ac", "2", source]);
+    const run = vi.spyOn(ffmpegRunner, "runFfmpeg");
+    try {
+      const result = await encodeAac(source, output, 2, {
+        timeout: 30_000,
+        segments: 2,
+        audioBitrate: "96k",
+      });
+      expect(result.success).toBe(true);
+      const encodes = run.mock.calls.filter(([args]) => args.includes("-acodec"));
+      expect(encodes).toHaveLength(2);
+      for (const [args] of encodes) expect(args[args.indexOf("-b:a") + 1]).toBe("96k");
+      const joinArgs = run.mock.calls.at(-1)?.[0];
+      expect(joinArgs).toContain("copy");
+      expect(joinArgs).not.toContain("-b:a");
+    } finally {
+      run.mockRestore();
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "ends the stream at the duration on an FFmpeg whose setts has no duration option",
     async () => {
@@ -238,9 +261,17 @@ describe.skipIf(!HAS_FFMPEG)("encodeAac", () => {
       const saved = process.env[FFMPEG_PATH_ENV];
       process.env[FFMPEG_PATH_ENV] = wrapper;
       const coded = join(dir, "old-ffmpeg.m4a");
+      const run = vi.spyOn(ffmpegRunner, "runFfmpeg");
       try {
-        expect((await encodeAac(source, coded, 2.5, { timeout: 30_000 })).success).toBe(true);
+        const result = await encodeAac(source, coded, 2.5, {
+          timeout: 30_000,
+          audioBitrate: "128k",
+        });
+        expect(result.success).toBe(true);
+        const [args] = run.mock.calls[0]!;
+        expect(args[args.indexOf("-b:a") + 1]).toBe("128k");
       } finally {
+        run.mockRestore();
         if (saved === undefined) delete process.env[FFMPEG_PATH_ENV];
         else process.env[FFMPEG_PATH_ENV] = saved;
       }

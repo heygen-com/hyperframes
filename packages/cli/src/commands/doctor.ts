@@ -216,7 +216,7 @@ export function checkFramesCache(
   freeDiskMb: (path: string) => number | null = getFreeDiskMb,
   fileExists: (path: string) => boolean = existsSync,
 ): CheckResult {
-  const resolution = resolveExtractCacheDir(env);
+  const resolution = resolveExtractCacheDir(env, { readOnly: true });
   if (resolution.disabled) {
     return {
       ok: true,

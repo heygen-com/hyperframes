@@ -46,6 +46,34 @@ describe("createProjectWatcher on a real directory", () => {
     }
   });
 
+  // Windows drops notices once too many wait for a busy process, and then names none of them.
+  it.runIf(process.platform === "win32")(
+    "reports a save, a new file and a deletion lost in a flood of other writes",
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), "hf-watch-flood-"));
+      const locks = join(dir, ".hyperframes", "locks");
+      mkdirSync(locks, { recursive: true });
+      for (const name of ["index.html", "gone.html"]) writeFileSync(join(dir, name), "v0");
+      const seen = watchProject();
+      writeFileSync(join(dir, "index.html"), "v1");
+      await expectReported(seen, "index.html");
+
+      const flood = () => {
+        for (let i = 0; i < 400; i += 1) writeFileSync(join(locks, `a-long-lock-name-${i}`), "x");
+      };
+      flood();
+      replaceByRename(join(dir, "index.html"), "saved by the person");
+      writeFileSync(join(dir, "new.html"), "v0");
+      rmSync(join(dir, "gone.html"));
+      flood();
+
+      await vi.waitFor(
+        () => expect(seen).toEqual(expect.arrayContaining(["index.html", "new.html", "gone.html"])),
+        { timeout: 3000, interval: 25 },
+      );
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "follows a project folder replaced by rename",
     async () => {

@@ -1,3 +1,4 @@
+import { outputConflict } from "@hyperframes/core/file-id";
 import { readFileSync, readdirSync } from "node:fs";
 import { isJavaScriptType } from "@hyperframes/core/compiler";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -15,6 +16,11 @@ export interface Word {
   text: string;
   start: number;
   end: number;
+}
+
+export interface MissingWordIds {
+  source: string;
+  ids: Map<number, string>;
 }
 
 export interface Cue {
@@ -62,7 +68,7 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
     return "words-json";
   }
   throw new Error(
-    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[].tokens), " +
+    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[]), " +
       "OpenAI API (words[]), or normalized ([{text, start, end}]).",
   );
 }
@@ -144,13 +150,27 @@ function isNonSpeechToken(text: string): boolean {
 function parseWhisperCpp(data: Record<string, unknown>): Word[] {
   const words: Word[] = [];
   const transcription = data.transcription as Array<{
+    text?: string;
+    offsets?: { from?: number; to?: number };
     tokens?: Array<{
       text?: string;
       offsets?: { from?: number; to?: number };
     }>;
   }>;
 
-  for (const seg of transcription ?? []) {
+  // whisper-cli --output-json gives each segment a time range but no word boundaries.
+  if (transcription.every((seg) => seg.tokens === undefined)) {
+    for (const seg of transcription) {
+      const text = seg.text?.trim() ?? "";
+      const { from, to } = seg.offsets ?? {};
+      if (isNonSpeechToken(text) || typeof from !== "number" || typeof to !== "number") continue;
+      if (from < 0 || to <= from || !Number.isFinite(to)) continue;
+      words.push({ text, start: round3(from / 1000), end: round3(to / 1000) });
+    }
+    return words;
+  }
+
+  for (const seg of transcription) {
     const tokens = (seg.tokens ?? []).filter((t) => !isNonSpeechToken((t.text ?? "").trim()));
     for (const [index, token] of tokens.entries()) {
       const rawText = token.text ?? "";
@@ -234,9 +254,14 @@ function stripSrtOverrides(cue: string): string {
 }
 
 function parseSrt(content: string): Word[] {
-  // SRT doesn't have word-level timestamps — parse as phrase-level entries.
-  // Each cue becomes one "word" entry (the full phrase).
-  const blocks = content.replace(/\r\n?/g, "\n").trim().split(/\n\n+/);
+  // With spaces or tabs between cues the next timestamp can leak into the text.
+  // Only split on padding before a complete time range, keeping multiline phrases intact.
+  const blocks = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(
+      /\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+[,.]\d+[ \t]*-->[ \t]*\d+:\d+:\d+[,.]\d+(?:[ \t\n]|$))/,
+    );
   const words: Word[] = [];
 
   for (const block of blocks) {
@@ -333,15 +358,15 @@ function fractionalSeconds(digits: string): number {
   return Number("0." + digits);
 }
 
-/** Parse SRT timestamp: 00:01:23,456 → seconds */
+/** Parse SRT timestamp: 00:01:23,456 or 00:01:23 → seconds */
 function parseSrtTimestamp(ts: string): number {
-  const m = ts.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  const m = ts.match(/(\d+):(\d+):(\d+)(?:[,.](\d+))?/);
   if (!m) return 0;
   return (
     parseInt(m[1]!, 10) * 3600 +
     parseInt(m[2]!, 10) * 60 +
     parseInt(m[3]!, 10) +
-    fractionalSeconds(m[4]!)
+    fractionalSeconds(m[4] ?? "0")
   );
 }
 
@@ -603,13 +628,20 @@ function readSubtitleText(filePath: string): string {
  * Load and normalize a transcript file to a standard word array.
  *
  * Supports:
- * - whisper.cpp JSON (--output-json-full with --dtw)
+ * - whisper.cpp JSON (--output-json segments or --output-json-full tokens)
  * - OpenAI Whisper API response (verbose_json with word timestamps)
  * - SRT subtitle files (phrase-level, not word-level)
  * - VTT subtitle files (phrase-level, not word-level)
  * - Pre-normalized JSON array ([{text, start, end}])
  */
-export function loadTranscript(filePath: string): { words: Word[]; format: TranscriptFormat } {
+export function loadTranscript(
+  filePath: string,
+  json?: string,
+): {
+  words: Word[];
+  format: TranscriptFormat;
+  missingIds?: MissingWordIds;
+} {
   const ext = extname(filePath).toLowerCase();
 
   if (ext === ".srt") {
@@ -626,7 +658,7 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
     }));
     return { words, format: "vtt" };
   }
-  const content = readJsonFileText(filePath);
+  const content = json ?? readJsonFileText(filePath);
 
   // JSON formats — parse once, detect, then extract words
   const parsed = parseWhisperJson(content);
@@ -645,15 +677,44 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
           }));
 
   const authoredIds = new Set(format === "words-json" ? words.map((word) => word.id) : []);
+  const ids = new Map<number, string>();
   let nextId = words.length;
   for (const [index, word] of words.entries()) {
     if (word.id) continue;
     let id = `w${index}`;
     while (authoredIds.has(id)) id = `w${nextId++}`;
     word.id = id;
+    if (format === "words-json") ids.set(index, id);
   }
 
+  if (ids.size) return { words, format, missingIds: { source: content, ids } };
   return { words, format };
+}
+
+/** Only splice the assigned IDs. Reserializing the list can round numbers in unrelated fields. */
+export function fillWordIds({ source, ids }: MissingWordIds): string {
+  const array = parseExpressionAt(source, 0, { ecmaVersion: "latest" });
+  if (array.type !== "ArrayExpression") throw new Error("Expected a word list.");
+  const parts: string[] = [];
+  let at = 0;
+  for (const [index, id] of ids) {
+    const word = array.elements[index];
+    if (word?.type !== "ObjectExpression") throw new Error("Expected a word.");
+    const field = word.properties
+      .slice()
+      .reverse()
+      .find((p) => p.type === "Property" && p.key.type === "Literal" && p.key.value === "id");
+    const value = field?.type === "Property" ? field.value : undefined;
+    if (value && (value.type !== "Literal" || (value.value !== "" && value.value !== null))) {
+      throw new Error("Expected a blank word ID.");
+    }
+    parts.push(
+      source.slice(at, value?.start ?? word.start + 1),
+      value ? JSON.stringify(id) : `"id":${JSON.stringify(id)},`,
+    );
+    at = value?.end ?? word.start + 1;
+  }
+  return parts.join("") + source.slice(at);
 }
 
 type CaptionArray = { keyword: "const" | "var"; name: "script" | "TRANSCRIPT" | "WORDS" };
@@ -781,8 +842,23 @@ function scriptBlocks(html: string): ScriptBlock[] {
   return blocks;
 }
 
+function captionFiles(dir: string, inputPath?: string): string[] {
+  let htmlFiles: string[];
+  try {
+    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".html"))
+      .map((e) => join(e.parentPath, e.name));
+  } catch {
+    return [];
+  }
+
+  return inputPath
+    ? htmlFiles.filter((file) => !outputConflict(file, [inputPath], "file"))
+    : htmlFiles;
+}
+
 /** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
-export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
+export function patchCaptionHtml(dir: string, words: Word[], inputPath?: string): CaptionPatch {
   const result: CaptionPatch = { filled: [], skipped: [] };
   if (words.length === 0) return result;
 
@@ -797,16 +873,7 @@ export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
     ),
   );
 
-  let htmlFiles: string[];
-  try {
-    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
-      .filter((e) => e.isFile() && e.name.endsWith(".html"))
-      .map((e) => join(e.parentPath, e.name));
-  } catch {
-    return result;
-  }
-
-  for (const file of htmlFiles) {
+  for (const file of captionFiles(dir, inputPath)) {
     const content = readFileSync(file, "utf-8");
     const found = firstCaptionArray(scriptBlocks(content));
     const shown = relative(dir, file).split(sep).join("/");

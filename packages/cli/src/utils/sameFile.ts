@@ -1,16 +1,26 @@
-import { compareFiles } from "@hyperframes/core/file-id";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { statSync } from "node:fs";
+import { fileId } from "@hyperframes/core/file-id";
+export { sameFile } from "@hyperframes/core/file-id";
 
-export function sameFile(out: string, file: string, foldMissingNames = true): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const match = compareFiles(statSync(out, { bigint: true }), statSync(file, { bigint: true }));
-    if (match !== "unknown") return match === "same";
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
+function inputId(path: string) {
+  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats && fileId(stats);
+}
+
+export class InputFiles {
+  readonly paths = new Set<string>();
+  private readonly ids = new Set<string>();
+
+  remember(paths: readonly string[]) {
+    for (const path of paths) {
+      this.paths.add(path);
+      const id = inputId(path);
+      if (id) this.ids.add(id);
+    }
   }
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  const name = (p: string) => (foldMissingNames ? basename(p).toLowerCase() : basename(p));
-  return realDir(out) === realDir(file) && name(out) === name(file);
+
+  matches(path: string): boolean {
+    const id = inputId(path);
+    return !!id && this.ids.has(id);
+  }
 }

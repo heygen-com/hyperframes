@@ -198,6 +198,7 @@ export function buildChunkCaptureOptions(input: {
       ? { captureBeyondViewport: videoCaptureBeyondViewport }
       : {}),
     pageMotionBlur: encoder.pageMotionBlur,
+    solidFineDashes: true,
     // A fixed warmup count keeps `beginFrameTimeTicks` host-independent.
     lockWarmupTicks: true,
     requiresWebGpu: compositionRequiresWebGpu(input.html),

@@ -1,3 +1,5 @@
+/// <reference types="./postcss-tokenize" />
+
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -18,6 +20,7 @@ import { extractSfntFace } from "./sfntNames.js";
 import { locateSystemFontVariants, SYSTEM_FONT_SIZE_LIMIT } from "./systemFontLocator.js";
 import { forgetPage, readPage, takePage } from "./pageTree.js";
 import postcss, { type AtRule, type Declaration, type Rule } from "postcss";
+import tokenize from "postcss/lib/tokenize";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { EMBEDDED_FONT_DATA } from "./fontData.generated.js";
 import { fontToDataUri } from "./fontCompression.js";
@@ -568,28 +571,110 @@ function fontDataUri(
   return uri;
 }
 
+function isFamilyDescriptor(node: postcss.ChildNode): node is Declaration {
+  return node.type === "decl" && !node.important && node.prop.toLowerCase() === "font-family";
+}
+
+function existingFaceFamily(rule: AtRule): string | undefined {
+  for (const node of rule.nodes ?? []) {
+    if (!isFamilyDescriptor(node)) continue;
+    if (!node.source?.end) return;
+    const { input, end } = node.source;
+    if (!input.css.endsWith(";", end.offset)) return;
+    if (input.css.endsWith(":;", end.offset)) continue;
+    return normalizeFamilyName(node.value);
+  }
+}
+
+function* fontFaceStylesheets(css: string): Generator<postcss.Root> {
+  if (!FONT_FACE_RULE_RE.test(css) || !css.includes("}")) return;
+  const root = parseCssRoot(css);
+  if (root) {
+    yield root;
+    return;
+  }
+  // A malformed neighbor can invalidate the stylesheet. Recover complete rules separately.
+  for (const { block, bodyStart } of fontFaceBlocks(css)) {
+    const recovered = parseCssRoot(block) ?? recoverFontFace(block, bodyStart);
+    if (recovered) yield recovered;
+  }
+}
+
+function recoverFontFace(block: string, bodyStart: number): postcss.Root | null {
+  const root = parseCssRoot(block.slice(0, bodyStart) + "}");
+  const face = root?.first;
+  if (face?.type !== "atrule" || face.params) return null;
+  for (const part of terminatedDescriptors(block.slice(bodyStart, -1))) {
+    const descriptor = parseCssRoot(part)?.nodes.find((node) => node.type === "decl");
+    if (descriptor) face.append(descriptor);
+  }
+  return root;
+}
+
+function* terminatedDescriptors(body: string): Generator<string> {
+  const input = new postcss.Input(body, { map: false });
+  const tokens = tokenize(input, { ignoreErrors: true });
+  let start = 0;
+  let depth = 0;
+  while (!tokens.endOfFile()) {
+    const [type, , offset] = tokens.nextToken();
+    if (["(", "[", "{"].includes(type)) depth++;
+    if ([")", "]", "}"].includes(type)) depth = Math.max(0, depth - 1);
+    if (type !== ";" || depth) continue;
+    yield input.css.slice(start, offset + 1);
+    start = offset + 1;
+  }
+}
+
+function blockEnd(tokens: ReturnType<typeof tokenize>): number | undefined {
+  let depth = 1;
+  while (!tokens.endOfFile()) {
+    const [type, , offset] = tokens.nextToken();
+    if (type === "{") depth++;
+    if (type === "}") depth--;
+    if (depth === 0) return offset + 1;
+  }
+}
+
+function blockKind(type: string, value: string) {
+  if (type !== "at-word") return "style";
+  return value.toLowerCase() === "@font-face" ? "face" : "group";
+}
+
+function* fontFaceBlocks(css: string) {
+  const input = new postcss.Input(css, { map: false });
+  const tokens = tokenize(input, { ignoreErrors: true });
+  let kind: ReturnType<typeof blockKind> | undefined;
+  let start = 0;
+  while (!tokens.endOfFile()) {
+    const [type, value, offset] = tokens.nextToken();
+    if (["space", "comment"].includes(type)) continue;
+    if (kind === undefined) {
+      kind = blockKind(type, value);
+      start = offset;
+    }
+    if (![";", "{", "}"].includes(type)) continue;
+    if (type === "{" && kind !== "group") {
+      const end = blockEnd(tokens);
+      if (kind === "face" && end !== undefined) {
+        yield { block: input.css.slice(start, end), bodyStart: offset + 1 - start };
+      }
+    }
+    kind = undefined;
+  }
+}
+
 function extractExistingFontFaces(html: string): Set<string> {
   const families = new Set<string>();
-  const opening = /@font-face\s*\{/gi;
-  const family = /font-family\s*:/gi;
-  while (opening.exec(html)) {
-    family.lastIndex = opening.lastIndex;
-    let declaration = family.exec(html);
-    // The original matcher requires at least one character before ';'.
-    while (declaration && html[family.lastIndex] === ";") {
-      declaration = family.exec(html);
+  for (const style of readPage(html).querySelectorAll("style")) {
+    const css = style.textContent ?? "";
+    for (const root of fontFaceStylesheets(css)) {
+      root.walkAtRules(/^font-face$/i, (rule) => {
+        if (rule.params) return;
+        const family = existingFaceFamily(rule);
+        if (family) families.add(family);
+      });
     }
-    // If this opener has no complete family/semicolon/closer suffix, no later
-    // opener can have one. Never retry the same unmatched suffix.
-    if (!declaration) break;
-    const valueStart = family.lastIndex;
-    const semicolon = html.indexOf(";", valueStart);
-    if (semicolon < 0) break;
-    const end = html.indexOf("}", semicolon + 1);
-    if (end < 0) break;
-    const normalized = normalizeFamilyName(html.slice(valueStart, semicolon));
-    if (normalized) families.add(normalized);
-    opening.lastIndex = end + 1;
   }
   return families;
 }
@@ -987,7 +1072,7 @@ function importRuleUrl(params: string): string | null {
 function fontFaceRuleFamily(rule: AtRule): string | undefined {
   let family: string | undefined;
   rule.walkDecls((decl) => {
-    if (decl.prop.toLowerCase() === "font-family") family = parseFontFamilyValue(decl.value)[0];
+    if (isFamilyDescriptor(decl)) family = parseFontFamilyValue(decl.value)[0];
   });
   return family;
 }
@@ -1135,7 +1220,7 @@ async function resolveDeclaredFamilyAlias(
     rules = declared.fontFaceRules.map((rule) => {
       const renamed = rule.clone();
       renamed.walkDecls((decl) => {
-        if (decl.prop.toLowerCase() === "font-family") decl.value = `"${authoredFamily}"`;
+        if (isFamilyDescriptor(decl)) decl.value = `"${authoredFamily}"`;
       });
       return renamed.toString();
     });
@@ -1645,6 +1730,12 @@ function isValidWoff2(bytes: Buffer): boolean {
   );
 }
 
+function downloadedWoff2(body: ArrayBuffer): Buffer {
+  const bytes = Buffer.from(body);
+  if (!isValidWoff2(bytes)) throw new Error("Invalid WOFF2 header or file length");
+  return bytes;
+}
+
 function readValidWoff2DataUri(path: string): string | null {
   try {
     const bytes = readFileSync(path);
@@ -1706,7 +1797,7 @@ async function ensureWoff2DataUri(
       tally.nonOk[status] = (tally.nonOk[status] ?? 0) + 1;
       return null;
     }
-    fetchedBuf = Buffer.from(fontResult.body);
+    fetchedBuf = downloadedWoff2(fontResult.body);
     replaceFileAtomically(cachePath, fetchedBuf, 0o644);
     tally.fetchedOk += 1;
   } catch (err) {

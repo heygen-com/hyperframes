@@ -1,11 +1,9 @@
-import { lstat, readdir, rename } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
-import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { hashFile, type BlobStore } from "./blobStore.js";
-import { folderWithin } from "./containedPath.js";
+import { asideName, folderWithin, restoreAside } from "./containedPath.js";
 import type { HistoryLog } from "./historyLog.js";
-import { ChangedMeanwhileError } from "./historyRefused.js";
 import { statOf, type Tracked } from "./trackedFiles.js";
 
 /** An app that ends in the middle of an undo leaves the file it was taking out under atomicTempPath's name. */
@@ -17,11 +15,17 @@ interface LeftHost {
   readonly dir: string;
   readonly blobs: BlobStore;
   readonly log: HistoryLog;
+  readonly pendingRestores: Map<string, string>;
   readonly tracked: ReadonlyMap<string, Tracked>;
   readonly options: { onError?: (error: unknown) => void; readsAtMostBytes?: number };
   hasRoomFor(bytes: number): boolean;
   readJson<T>(name: string, missing: T): Promise<T>;
   saveJson(name: string, value: unknown): void;
+}
+
+interface Leaving {
+  name?: string;
+  retries?: Record<string, string>;
 }
 
 interface ReadLeft {
@@ -52,8 +56,16 @@ const orReported = <T>(history: LeftHost, step: Promise<T>, otherwise: T): Promi
   });
 
 /** The temporary name the undo now begun gives a file, for the next opening should this one end here. */
-export const noteLeaving = (history: LeftHost, name: string | null): void =>
-  saveQuietly(history, NOTE_FILE, name && { name });
+export function noteLeaving(history: LeftHost, name: string | null, retry?: string): void {
+  const pending = history.pendingRestores;
+  if (name && retry) pending.set(name, retry);
+  const retries = pending.size ? Object.fromEntries(pending) : undefined;
+  saveQuietly(
+    history,
+    NOTE_FILE,
+    name || retries ? { name: retry ? undefined : name, retries } : null,
+  );
+}
 
 function hashesByPath({ log }: LeftHost): Map<string, Set<string>> {
   const known = new Map<string, Set<string>>();
@@ -101,37 +113,54 @@ async function leftFiles(history: LeftHost): Promise<Left[]> {
   return found;
 }
 
+const noteName = ({ path, at }: Left) => asideName(path, at);
+
+function interrupted(left: Left[], name?: string): Left | undefined {
+  if (!name) return undefined;
+  if (name.startsWith("./")) return left.find((each) => noteName(each) === name);
+  // Older notes have no folder. Two matches give no way to know which one was moving.
+  const matches = left.filter(({ at }) => basename(at) === name);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+async function restoreNoted(history: LeftHost, left: Left[], note: Leaving): Promise<Left[]> {
+  const noted = interrupted(left, note.name);
+  const remaining: Left[] = [];
+  for (const each of left) {
+    const name = noteName(each);
+    const retry = note.retries?.[name];
+    if (each === noted || retry !== undefined) {
+      const result = await takeBack(history, each, retry);
+      if (result === "restored") continue;
+      if (typeof result === "object") history.pendingRestores.set(name, result.retry);
+    }
+    remaining.push(each);
+  }
+  noteLeaving(history, null);
+  return remaining;
+}
+
 /** Takes in what an unfinished undo left, before the folder is compared with the log. Nothing is
  * deleted, and what no version knows stays as it is. */
 export async function takeInLeftovers(history: LeftHost): Promise<void> {
-  const note = await history.readJson<{ name?: string } | null>(NOTE_FILE, null);
+  const note = await history.readJson<Leaving | null>(NOTE_FILE, null);
   const left = await leftFiles(history);
-  const noted = left.find(({ at }) => basename(at) === note?.name);
-  const isBack = noted !== undefined && (await takesItsNameBack(history, noted));
-  // Good for this one opening: later the name may be another file's.
-  if (note) noteLeaving(history, null);
+  const remaining = note ? await restoreNoted(history, left, note) : left;
   // A command's opening reads little: the next one without a limit takes in the rest.
   if (history.options.readsAtMostBytes !== undefined) return;
   const read = (await history.readJson<Record<string, ReadLeft> | null>(READ_FILE, null)) ?? {};
   const still: Record<string, ReadLeft> = {};
-  for (const each of left)
-    if (!isBack || each !== noted)
-      await orReported(history, keepForUndo(history, each, read, still), undefined);
+  for (const each of remaining)
+    await orReported(history, keepForUndo(history, each, read, still), undefined);
   if (JSON.stringify(still) !== JSON.stringify(read)) saveQuietly(history, READ_FILE, still);
 }
 
 const standingAt = (path: string) => lstat(path).catch(() => null);
 
-async function takesItsNameBack(history: LeftHost, { path, at, to }: Left): Promise<boolean> {
-  if (!history.tracked.has(path) || (await standingAt(to))) return false;
-  const renameIfFree = async (from: string, free: string) => {
-    if (await standingAt(free)) throw new ChangedMeanwhileError(path);
-    await rename(from, free);
-  };
-  return renameWithRetryAsync(at, to, { rename: renameIfFree }).then(
-    () => true,
-    () => false,
-  );
+async function takeBack(history: LeftHost, { path, at, to }: Left, retry?: string) {
+  // A failed restore records a deletion. Only a retry for that same file can outlive it.
+  if (retry === undefined && !history.tracked.has(path)) return "skip";
+  return restoreAside(at, to, path, retry).catch(() => "skip" as const);
 }
 
 /** For undo only: it may be a copy, and what the person deleted must not come back by itself. */
@@ -150,10 +179,10 @@ async function keepForUndo(
   if (!history.hasRoomFor(now.size)) return;
   const hash = isAsRead ? was.hash : await hashFile(left.at);
   still[key] = { size: now.size, written: now.mtimeMs, hash };
-  if (await isWorthKeeping(history, left, now.size, hash))
-    await history.blobs
-      .linkIn(left.path, left.at, hash)
-      .catch(() => history.blobs.keep(left.path, left.at, false, hash));
+  if (!(await isWorthKeeping(history, left, now.size, hash))) return;
+  const copy = () => history.blobs.keep(left.path, left.at, false, hash);
+  if (history.pendingRestores.has(noteName(left))) await copy();
+  else await history.blobs.linkIn(left.path, left.at, hash).catch(copy);
 }
 
 async function isWorthKeeping(history: LeftHost, left: Left, size: number, hash: string) {

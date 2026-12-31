@@ -3,7 +3,7 @@ import { readAudioGroupVolume, resolveMemberGroupElement } from "../audioGroups"
 import { postRuntimeMessage } from "./bridge";
 import { isInClipWindow } from "./clipWindow";
 import { isVideoElement } from "./domRealm";
-import { mediaSourceTimeAt } from "./media";
+import { mediaSourceTimeAt, mediaTimeOffset } from "./media";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { unproxiedSrc } from "./proxySrc";
 import { wallSetTimeout } from "./wallClock";
@@ -279,7 +279,8 @@ function noteSilent(el: HTMLMediaElement, step: number): void {
 function noteDrift(tick: TroubleTick, clip: RuntimeMediaClip, held: HeldReason): void {
   const { el } = clip;
   const drawing = isVideoElement(el) && !held && !el.paused && !el.seeking;
-  const off = Math.abs(el.currentTime - mediaSourceTimeAt(clip, tick.filmTime));
+  const offset = mediaSourceTimeAt(clip, tick.filmTime) - el.currentTime;
+  const off = Math.abs(mediaTimeOffset(clip, offset, tick.playing));
   if (
     !drawing ||
     browserReadyState(el) < HAVE_CURRENT_DATA ||

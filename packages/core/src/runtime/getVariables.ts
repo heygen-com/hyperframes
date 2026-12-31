@@ -20,6 +20,7 @@
  *     const { title = "Untitled", theme = "light" } = getVariables<MyVars>();
  */
 import { cssVariableName, detectSlugCollisions } from "../tokenSlug";
+import { sanitizeCssValue } from "./applyVariableBindings";
 import { scopedVariablesFor } from "./variableScope";
 
 export function getVariables<
@@ -219,7 +220,7 @@ export function applyCssVariables(target: Element, variables: Record<string, unk
   for (const [id, value] of Object.entries(variables)) {
     if ((typeof value === "string" && value !== "") || typeof value === "number") {
       const name = cssVariableName(id);
-      target.style.setProperty(name, String(value));
+      target.style.setProperty(name, sanitizeCssValue(String(value)));
       applied.push(name);
     }
   }

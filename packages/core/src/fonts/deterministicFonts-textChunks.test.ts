@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,7 @@ function googleFetch(): { fetchImpl: typeof fetch; cssUrls: URL[] } {
       );
     }
     if (url.hostname === "fonts.gstatic.com") {
-      return new Response(`BYTES-${url.searchParams.get("kit")}`, { status: 200 });
+      return new Response(woff2Fixture(`BYTES-${url.searchParams.get("kit")}`), { status: 200 });
     }
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;

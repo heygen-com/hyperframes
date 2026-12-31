@@ -842,6 +842,220 @@ Render video. Built for agents.
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps caption patches off the imported transcript",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "source.json");
+      const page = join(dir, "page.html");
+      const original = JSON.stringify([
+        { text: "<script>const script = [];</script>", start: 0, end: 1 },
+      ]);
+      writeFileSync(page, original);
+      symlinkSync(page, input);
+      await transcribeCmd.run!({ args: { input, json: true } } as never);
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(existsSync(join(dir, "transcript.json"))).toBe(true);
+    },
+  );
+
+  it.each(["--dir", "default"])(
+    "re-imports an edited transcript.json in its own folder (%s)",
+    async (mode) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "transcript.json");
+      const page = join(dir, "index.html");
+      const comment = '<!-- const TRANSCRIPT = [{"text":"example"}]; -->';
+      writeFileSync(
+        page,
+        comment +
+          '<script>const TRANSCRIPT = [{"id":"w1","text":"old","start":0,"end":1}];</script>',
+      );
+      const edited = [
+        { id: "w1", text: "Hello", start: 0, end: 0.5 },
+        { id: "w2", text: "again", start: 0.5, end: 1 },
+      ];
+      const original = JSON.stringify(edited);
+      writeFileSync(input, original);
+
+      const args = mode === "--dir" ? [input, "--dir", dir] : [input];
+      await runCommand(transcribeCmd, { rawArgs: [...args, "--json"] });
+
+      expect(lastJson()).toMatchObject({
+        ok: true,
+        format: "words-json",
+        captionFiles: { filled: ["index.html"] },
+      });
+      const html = readFileSync(page, "utf8");
+      expect(html).toContain(comment);
+      const captions = html.match(/<script>const TRANSCRIPT = ([\s\S]*?);/)![1]!;
+      expect(JSON.parse(captions)).toEqual(edited);
+      expect(readFileSync(input, "utf8")).toBe(original);
+    },
+  );
+
+  it("keeps an inserted word's ID after deleting the preceding word and importing again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const page = join(dir, "index.html");
+    const a = '{"id":"w0","text":"A","start":0,"end":1}';
+    const b = '{"id":"w1","text":"B","start":1,"end":2}';
+    const c =
+      '{"other":{"id":""}, "id" : "", "text":" C ", "start":2.00001,"end":3,"tag":9007199254740993}';
+    writeFileSync(input, `[\r\n${a},${b},${c}\r\n]\n`);
+    writeFileSync(page, `<script>const TRANSCRIPT = [${a},${b}];</script>`);
+    const reimport = () => runCommand(transcribeCmd, { rawArgs: [input, "--json"] });
+    await reimport();
+    const first = readFileSync(input, "utf8");
+    expect.soft(first).toBe(`[\r\n${a},${b},${c.replace('"id" : ""', '"id" : "w2"')}\r\n]\n`);
+    writeFileSync(input, first.replace(`${b},`, ""));
+    await reimport();
+    const captions = readFileSync(page, "utf8").match(/const TRANSCRIPT = ([\s\S]*?);/)![1]!;
+    expect(JSON.parse(captions)).toEqual([
+      { id: "w0", text: "A", start: 0, end: 1 },
+      { id: "w2", text: "C", start: 2, end: 3 },
+    ]);
+  });
+
+  it("keeps the original encoding and authored IDs when adding an absent word ID", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const original =
+      '\uFEFF[{"id":"w1","text":"日","start":0,"end":1}, {"text":"月","start":1,"end":2}]';
+    writeFileSync(input, original, "utf16le");
+    await runCommand(transcribeCmd, { rawArgs: [input, "--dir", dir, "--json"] });
+    expect(readFileSync(input, "utf16le")).toBe(
+      original.replace('{"text":"月"', '{"id":"w2","text":"月"'),
+    );
+  });
+
+  it("leaves captions alone when a missing ID cannot be saved to a read-only list", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const page = join(dir, "index.html");
+    const original = '[{"id":"","text":"new","start":0,"end":1}]';
+    const html = "<script>const TRANSCRIPT = [];</script>";
+    writeFileSync(input, original);
+    writeFileSync(page, html);
+    chmodSync(input, 0o444);
+    try {
+      await expect(transcribeCmd.run!({ args: { input, json: true } } as never)).rejects.toThrow(
+        CliRuntimeError,
+      );
+      expect(errorMessage(lastJson())).toMatch(/read.only/i);
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(readFileSync(page, "utf8")).toBe(html);
+    } finally {
+      chmodSync(input, 0o644);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not detach a linked transcript to save missing IDs",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "source.json");
+      const linked = join(dir, "transcript.json");
+      const page = join(dir, "index.html");
+      const html = "<script>const TRANSCRIPT = [];</script>";
+      const original = '[{"id":"","text":"new","start":0,"end":1}]';
+      writeFileSync(page, html);
+      writeFileSync(input, original);
+      symlinkSync(input, linked);
+      await expect(transcribeCmd.run!({ args: { input, json: true } } as never)).rejects.toThrow(
+        CliRuntimeError,
+      );
+      expect(errorMessage(lastJson())).toContain("--dir");
+      expect(realpathSync(linked)).toBe(realpathSync(input));
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(readFileSync(page, "utf8")).toBe(html);
+    },
+  );
+
+  it.each(["first", "linked", "last"])("keeps an editor save during the %s read", async (when) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const target = join(dir, "transcript.json");
+    const input = when === "linked" ? join(dir, "source.json") : target;
+    const page = join(dir, "index.html");
+    const html = "<script>const TRANSCRIPT = [];</script>";
+    const newer = join(dir, "editor.json");
+    const original = '[{"id":"","text":"old","start":0,"end":1}]';
+    const saved =
+      when === "first"
+        ? "\uFEFF" + original
+        : '{"words":[{"word":"new","start":0,"end":1,"speaker":"A"}]}';
+    writeFileSync(input, original);
+    if (when === "linked") fs.linkSync(input, target);
+    writeFileSync(newer, saved);
+    writeFileSync(page, html);
+    // Windows may refuse the editor's rename until the reader closes the file.
+    const close = fs.closeSync;
+    let pending: number | undefined;
+    const closeSpy = vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+      close(fd);
+      if (pending === fd) {
+        pending = undefined;
+        fs.renameSync(newer, target);
+      }
+    });
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, "readFileSync").mockImplementation(((
+      ...args: Parameters<typeof read>
+    ) => {
+      const bytes = read(...args);
+      if (
+        Buffer.isBuffer(bytes) &&
+        bytes.equals(Buffer.from(original)) &&
+        existsSync(newer) &&
+        fs.readdirSync(dir).some((file) => file.endsWith(".tmp")) === (when === "last")
+      ) {
+        if (typeof args[0] === "number") pending = args[0];
+        else fs.renameSync(newer, target);
+      }
+      return bytes;
+    }) as typeof read);
+    syncBuiltinESMExports();
+    try {
+      await expect
+        .soft(transcribeCmd.run!({ args: { input, json: true } } as never))
+        .rejects.toThrow(CliRuntimeError);
+    } finally {
+      spy.mockRestore();
+      closeSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(existsSync(newer)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe(saved);
+    if (when === "linked") expect(readFileSync(input, "utf8")).toBe(original);
+    expect(readFileSync(page, "utf8")).toBe(html);
+  });
+
+  it("preserves the original transcript.json when importing beside it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const original = JSON.stringify({
+      segments: [{ start: 0, end: 1, speaker: "Presenter", text: "Hello" }],
+      words: [{ start: 0, end: 1, word: "Hello", probability: 0.7 }],
+    });
+    writeFileSync(input, original);
+    await expect
+      .soft(transcribeCmd.run!({ args: { input, json: true } } as never))
+      .rejects.toThrow(CliRuntimeError);
+    expect.soft(lastJson()).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("--dir") },
+    });
+    expect(readFileSync(input, "utf8")).toBe(original);
+  });
+
   it("refuses an export whose default caption path is its own input", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
     dirs.push(dir);

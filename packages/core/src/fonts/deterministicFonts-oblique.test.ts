@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,7 +47,7 @@ it.each(["oblique", "oblique 10deg", "oblique 0deg 10deg", "oblique -12.5deg 2.5
             .join("\n"),
         );
       }
-      return new Response(url);
+      return new Response(woff2Fixture(url));
     });
     restoreFetch = () => fetchMock.mockRestore();
     const html = `<html><head><link rel="stylesheet"
@@ -60,7 +61,9 @@ it.each(["oblique", "oblique 10deg", "oblique 0deg 10deg", "oblique -12.5deg 2.5
       expect(face).toContain("font-weight: 100 1000;");
       expect(face).toContain(`unicode-range: ${subsets[index]};`);
       expect(face).toContain(
-        Buffer.from(`https://fonts.gstatic.com/oblique-${index}.woff2`).toString("base64"),
+        Buffer.from(woff2Fixture(`https://fonts.gstatic.com/oblique-${index}.woff2`)).toString(
+          "base64",
+        ),
       );
     }
   },

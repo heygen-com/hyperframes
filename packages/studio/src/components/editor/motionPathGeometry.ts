@@ -38,6 +38,7 @@ export function nodeCentre(n: MotionPathPoint, home: MotionPathHome, pScale: num
 }
 
 export interface MotionPathGeometry {
+  sourceTiming?: ReadTween["sourceTiming"];
   /** "linear" = x/y keyframes; "arc" = motionPath tween. */
   kind: "linear" | "arc";
   /** SVG polyline points: "x,y x,y ...". */
@@ -152,6 +153,7 @@ export function buildMotionPathGeometry(
 
   return {
     kind: isArc ? "arc" : "linear",
+    sourceTiming: read.sourceTiming,
     points: nodes.map((n) => `${n.x},${n.y}`).join(" "),
     nodes,
     ...(start && { start }),

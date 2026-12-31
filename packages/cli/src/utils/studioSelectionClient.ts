@@ -1,7 +1,7 @@
 import {
   newPreviewNonce,
   PREVIEW_NONCE_HEADER,
-  studioKeyHeaders,
+  studioRequestHeaders,
   provesPreviewOwner,
 } from "@hyperframes/core/preview-proof";
 import { existsSync, realpathSync } from "node:fs";
@@ -224,7 +224,7 @@ export async function fetchStudioSelection(
   fetchImpl: typeof fetch = fetch,
 ): Promise<StudioSelectionResponse> {
   const url = studioSelectionUrl(server);
-  const response = await fetchImpl(url, { headers: studioKeyHeaders() });
+  const response = await fetchImpl(url, { headers: studioRequestHeaders() });
   if (!response.ok) {
     throw new Error(`selection endpoint returned ${response.status}`);
   }
@@ -236,7 +236,7 @@ export async function fetchStudioLint(
   fetchImpl: typeof fetch = fetch,
 ): Promise<StudioLintResponse> {
   const url = studioApiUrl(server, "lint");
-  const response = await fetchImpl(url, { headers: studioKeyHeaders() });
+  const response = await fetchImpl(url, { headers: studioRequestHeaders() });
   if (!response.ok) {
     throw new Error(`lint endpoint returned ${response.status}`);
   }

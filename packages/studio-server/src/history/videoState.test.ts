@@ -1,4 +1,5 @@
 import {
+  linkSync,
   mkdtempSync,
   renameSync,
   existsSync,
@@ -16,6 +17,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as safePath from "../helpers/safePath.js";
 import * as blobStore from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import {
@@ -25,6 +27,7 @@ import {
   recordArtifact,
   recordArtifacts,
   forgetRecordedArtifacts,
+  writeHistoryState,
   type VideoState,
 } from "./videoState.js";
 
@@ -267,6 +270,90 @@ describe("video state", () => {
     const state = read(f.projectDir);
     expect(state.snapshots.revisions[revision] ?? []).toEqual([]);
     expect(state.snapshots.latest).toBeNull();
+  });
+
+  it("leaves repeated history writes alone only once the backup matches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-repeat-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const state = join(dir, ".hyperframes/video-state.json");
+    const backup = `${state}.bak`;
+    const save = (hash: string) => {
+      const files = new Map([["café-\uFFFD.mp4", hash]]);
+      return writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    };
+
+    await save("aa");
+    const first = readFileSync(state);
+    await save("bb");
+    const current = readFileSync(state);
+    expect(current).not.toEqual(first);
+    expect(readFileSync(backup)).toEqual(first);
+
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    const old = new Date("2000-01-01T00:00:00Z");
+    for (const file of [state, backup]) utimesSync(file, old, old);
+    await save("bb");
+    for (const file of [state, backup]) expect(statSync(file).mtimeMs).toBe(old.getTime());
+
+    const alias = join(dir, "linked-state");
+    linkSync(state, alias);
+    await save("bb");
+    writeFileSync(alias, "changed elsewhere");
+    expect(readFileSync(state)).toEqual(current);
+
+    // An invalid byte decodes to the same replacement character as the original name.
+    const start = current.indexOf("\uFFFD");
+    writeFileSync(
+      state,
+      Buffer.concat([current.subarray(0, start), Buffer.of(0xff), current.subarray(start + 3)]),
+    );
+    await save("bb");
+    expect(readFileSync(state)).toEqual(current);
+
+    rmSync(backup);
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    rmSync(state);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await save("bb");
+      expect(readFileSync(state)).toEqual(current);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("repairs a main file replaced while checking the matching backup", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-swapped-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const main = join(dir, ".hyperframes/video-state.json");
+    const files = new Map([["take.mp4", "aa"]]);
+    const save = () => writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    await save();
+    await save();
+    const current = readFileSync(main);
+    const read = safePath.readProjectCacheFileAsync;
+    const swap = vi
+      .spyOn(safePath, "readProjectCacheFileAsync")
+      .mockImplementation(async (...args) => {
+        const bytes = await read(...args);
+        if (args[1] === `${main}.bak`) {
+          const incoming = join(dir, "incoming");
+          writeFileSync(incoming, "damaged");
+          renameSync(incoming, main);
+        }
+        return bytes;
+      });
+    try {
+      await save();
+      expect(swap).toHaveBeenCalled();
+      expect(readFileSync(main)).toEqual(current);
+      expect(readFileSync(`${main}.bak`)).toEqual(current);
+    } finally {
+      swap.mockRestore();
+    }
   });
 
   it("repairs malformed derived state without losing committed history", async () => {

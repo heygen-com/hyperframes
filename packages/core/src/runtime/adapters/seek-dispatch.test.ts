@@ -4,6 +4,7 @@ import {
   dropPendingSeeks,
   forceDispatchSeekEvent,
   isSeekCompletionBarrierActive,
+  pendingSeekHolds,
   registerSeekCompletion,
   resetSeekDispatchState,
   seekCompletionsSettled,
@@ -261,6 +262,17 @@ describe("seek-dispatch", () => {
       { status: "rejected", reason: failure },
     ]);
     await expect(waitForSeekCompletion()).resolves.toBeUndefined();
+  });
+
+  it("counts the open waits by kind, and forgets the settled ones", async () => {
+    let settle = () => {};
+    registerSeekCompletion(new Promise<void>((resolve) => (settle = resolve)), "hf-seek");
+    registerSeekCompletion(new Promise(() => {}), "vfx");
+    registerSeekCompletion(new Promise(() => {}), "vfx");
+    expect(pendingSeekHolds()).toEqual({ "hf-seek": 1, vfx: 2 });
+    settle();
+    await Promise.resolve();
+    await vi.waitFor(() => expect(pendingSeekHolds()).toEqual({ vfx: 2 }));
   });
 
   // Main had no deadline: a hold that never settles waited out the caller's protocol timeout.

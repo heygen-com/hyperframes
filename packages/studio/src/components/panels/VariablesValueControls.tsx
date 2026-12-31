@@ -12,6 +12,7 @@ import type {
   EnumVariable,
   NumberVariable,
 } from "@hyperframes/sdk";
+import { isImeComposing } from "../../utils/imeComposition";
 
 export const VARIABLES_INPUT_CLASS =
   "w-full bg-neutral-900 border border-neutral-800 rounded-sm px-2 py-1 text-[10px] text-neutral-200 focus:outline-hidden focus:border-neutral-700";
@@ -59,7 +60,7 @@ function DraftTextInput({
         if (draft !== null && draft !== value) onCommit(draft);
         setDraft(null);
       }}
-      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && e.currentTarget.blur()}
       className={className}
     />
   );
