@@ -9,6 +9,32 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.85"
+  description="Released - 2026-12-31"
+  tags={["Release", "CLI", "Skills", "Catalog"]}
+>
+On Windows, preview no longer misses saves when many files change at once. Installing every skill no longer copies the docs folder.
+
+## Preview
+
+- On Windows, preview no longer misses saves when many files change at once. Before, an open tab could keep showing the old version. ([55c9292a83](https://github.com/heygen-com/hyperframes/commit/55c9292a833dfe36bfc8c906b252c5450185b479), [#11329](https://github.com/heygen-com/hyperframes/pull/11329))
+
+## Skills
+
+- Installing every skill with `npx skills add` copies about 5 MB instead of about 140 MB. The docs folder no longer comes along. ([f510304a88](https://github.com/heygen-com/hyperframes/commit/f510304a888d27b398961cc56b4cbf02e3c05255), [#11327](https://github.com/heygen-com/hyperframes/pull/11327))
+
+## Docs and catalog
+
+- Catalog pages that only have a recorded clip show their clip, install command and code again. ([94bbc8d97f](https://github.com/heygen-com/hyperframes/commit/94bbc8d97f8870dcab361821a6e9a3b9d60bc3be), [#11313](https://github.com/heygen-com/hyperframes/pull/11313))
+- Copy-paste examples in the catalog keep apostrophes in their default values. ([87c38af42a](https://github.com/heygen-com/hyperframes/commit/87c38af42a5fd093db01f893347548504372e987), [#11317](https://github.com/heygen-com/hyperframes/pull/11317))
+- The Chat Thread default messages show a plain apostrophe. ([fac922613e](https://github.com/heygen-com/hyperframes/commit/fac922613eaec94df92d3f48b697bea54fc1c4c5), [#11312](https://github.com/heygen-com/hyperframes/pull/11312))
+- The determinism page says which frames can still differ between renders. ([28237ed7e8](https://github.com/heygen-com/hyperframes/commit/28237ed7e82f60b412720f2ec8e76fe97b20c9ff), [#11311](https://github.com/heygen-com/hyperframes/pull/11311))
+- The generated catalog pages are up to date with the registry. ([b091a57706](https://github.com/heygen-com/hyperframes/commit/b091a57706427a78f4cd726f586db7e374536c82), [#11316](https://github.com/heygen-com/hyperframes/pull/11316))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.84...v0.10.85).
+</Update>
+
+<Update
   label="HyperFrames v0.10.84"
   description="Released - 2026-12-31"
   tags={["Release", "Studio", "CLI", "Player", "Engine"]}
