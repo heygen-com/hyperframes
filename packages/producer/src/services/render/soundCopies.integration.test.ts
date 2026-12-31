@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -136,14 +144,14 @@ describe("makeSoundCopies", () => {
 });
 
 describe("a file server with sound copies", () => {
-  async function kindsServed(destination: string, soundCopies?: ReadonlyMap<string, string>) {
+  async function served(destination: string, soundCopies?: ReadonlyMap<string, string>) {
     const server = await createFileServer({ projectDir, soundCopies });
     try {
       const response = await fetch(`${server.url}/talk.mp4?v=2`, {
         headers: { "Sec-Fetch-Dest": destination },
       });
-      writeFileSync(file("served.mp4"), new Uint8Array(await response.arrayBuffer()));
-      return { kinds: kinds(file("served.mp4")), at: response.url.slice(server.url.length) };
+      const body = Buffer.from(await response.arrayBuffer());
+      return { body, at: response.url.slice(server.url.length) };
     } finally {
       server.close();
     }
@@ -151,21 +159,19 @@ describe("a file server with sound copies", () => {
 
   it("sends an <audio> to the copy at its own address, and everything else to the file", async () => {
     const { copies } = await copiesOf("talk.mp4");
-    expect(await kindsServed("audio", copies)).toEqual({
-      kinds: ["audio"],
+    const original = { body: readFileSync(file("talk.mp4")), at: "/talk.mp4?v=2" };
+    expect(await served("audio", copies)).toEqual({
+      body: readFileSync(copies.get(file("talk.mp4"))!),
       at: "/talk.mp4?v=2&hf-sound-copy=1",
     });
     for (const destination of ["video", "empty"]) {
-      expect(await kindsServed(destination, copies)).toEqual({
-        kinds: ["video", "audio"],
-        at: "/talk.mp4?v=2",
-      });
+      expect(await served(destination, copies)).toEqual(original);
     }
-    expect(await kindsServed("audio")).toEqual({ kinds: ["video", "audio"], at: "/talk.mp4?v=2" });
+    expect(await served("audio")).toEqual(original);
   });
 
   it("serves the file itself when its copy is gone", async () => {
     const gone = new Map([[file("talk.mp4"), file("no-such-copy.mp4")]]);
-    expect((await kindsServed("audio", gone)).kinds).toEqual(["video", "audio"]);
+    expect((await served("audio", gone)).body).toEqual(readFileSync(file("talk.mp4")));
   });
 });
