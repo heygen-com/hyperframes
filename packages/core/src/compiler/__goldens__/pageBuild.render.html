@@ -240,12 +240,13 @@
   var __hfKeepMountedTimelines = function(next, current) {
     var own = next[__hfCompId];
     if (__hfCompId !== __hfTimelineCompId && own !== undefined && own !== current[__hfCompId]) {
+      delete next[__hfCompId];
       next[__hfTimelineCompId] = own;
-      if (current[__hfCompId] !== undefined) next[__hfCompId] = current[__hfCompId];
     }
     Object.keys(current).forEach(function(id) {
       if (next[id] === undefined) next[id] = current[id];
     });
+    if (own !== undefined && next[__hfCompId] === undefined) next[__hfCompId] = own;
     return next;
   };
   var __hfBaseHyperframes = window.__hyperframes;

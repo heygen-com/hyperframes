@@ -1699,6 +1699,16 @@ describe("wrapScopedCompositionScript — timeline registry assignment", () => {
     });
   });
 
+  it("lists each mount before the scene's shared name, so the runtime plays it with its host", () => {
+    const mount = (timeline: string, mountedAs: string, registry: Record<string, string>) =>
+      registryAfter(`window.__timelines = { card: "${timeline}" };`, mountedAs, registry);
+    const first = mount("one", "card__hf1", { main: "host" });
+    const both = mount("two", "card__hf2", first);
+    expect(both).toEqual({ main: "host", card__hf1: "one", card__hf2: "two", card: "one" });
+    const names = Object.keys(both);
+    expect(names.indexOf("card__hf1")).toBeLessThan(names.indexOf("card"));
+  });
+
   it("registers a timeline written through a kept reference", () => {
     const script = `const registry = window.__timelines = {}; registry.card = "own";`;
     expect(registryAfter(script, "card", { main: "host" })).toEqual({ main: "host", card: "own" });
