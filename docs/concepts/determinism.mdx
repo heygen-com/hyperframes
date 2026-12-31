@@ -68,9 +68,9 @@ order, nothing resolves after the frame is committed, and the lifecycle stays
 
 Chrome redraws each changed raster tile whole, so earlier frames leave less behind in the
 pixels of later ones. It does not make every render identical. We rendered the nine
-examples in `registry/examples` on Linux x64 with a software GPU. Seven matched pixel for
-pixel across both capture modes. In the other two, some frames differed between renders of the same
-input on the same machine.
+examples in `registry/examples` on Linux x64 with a software GPU, several times each. Four
+matched pixel for pixel every time. In the other five, some frames differed between
+renders of the same input on the same machine.
 
 One difference is traced to a scene shrinking: a 1 px line at its edge. Why Chrome draws
 it, and what causes the others, is not known yet. [Motion blur](/guides/motion-blur#cost-and-limits) also changes
