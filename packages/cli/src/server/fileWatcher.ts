@@ -20,6 +20,7 @@ export interface ProjectWatcher {
 // so a checkout or a multi-file tool doesn't start a rebuild for every file.
 const QUIET_MS = 30;
 const BURST_MS = 300;
+const FILE_CLOCK_SLACK_MS = 2000;
 
 export function shouldWatchProjectFile(filename: string): boolean {
   if (!filename || isAtomicTempPath(filename)) return false;
@@ -40,18 +41,22 @@ const stampOf = (stat: { ctimeMs: number; mtimeMs: number; size: number }) =>
 
 /** Each project file as last reported, to find the changes whose notices Windows dropped. */
 function trackReportedFiles(projectDir: string) {
-  const list = async () =>
-    new Map(
-      (await listProjectFilesAsync(projectDir)).map((file) => [
-        normalize(file.path),
-        stampOf(file),
-      ]),
-    );
+  const startedAt = Date.now();
   const reported = new Map<string, string>();
-  const listed = list().then((files) => {
-    for (const [path, stamp] of files) if (!reported.has(path)) reported.set(path, stamp);
+  let deletionsUnnamedUntil = Number.POSITIVE_INFINITY;
+  let unlistedFileMayBeGone = false;
+  const listed = listProjectFilesAsync(projectDir).then((files) => {
+    for (const file of files) {
+      const path = normalize(file.path);
+      const savedSinceStart = file.ctimeMs >= startedAt - FILE_CLOCK_SLACK_MS;
+      if (!reported.has(path)) reported.set(path, savedSinceStart ? "unreported" : stampOf(file));
+    }
+    deletionsUnnamedUntil = Date.now() + FILE_CLOCK_SLACK_MS;
   });
   return {
+    noteDropped() {
+      if (Date.now() < deletionsUnnamedUntil) unlistedFileMayBeGone = true;
+    },
     note(path: string) {
       let stamp = "";
       try {
@@ -63,12 +68,17 @@ function trackReportedFiles(projectDir: string) {
     },
     async unreported(): Promise<string[]> {
       await listed;
-      const files = await list();
+      const now = await listProjectFilesAsync(projectDir);
+      const files = new Map(now.map((file) => [normalize(file.path), stampOf(file)]));
       const changed = [...files].filter(([path, stamp]) => reported.get(path) !== stamp);
       const gone = [...reported].filter(
         ([path, stamp]) => stamp && !files.has(path) && !existsSync(join(projectDir, path)),
       );
-      return [...changed, ...gone].map(([path]) => path);
+      const paths = [...changed, ...gone].map(([path]) => path);
+      if (!unlistedFileMayBeGone) return paths;
+      unlistedFileMayBeGone = false;
+      deletionsUnnamedUntil = 0;
+      return [".", ...paths];
     },
   };
 }
@@ -214,6 +224,7 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
       },
       () => {
         dropped = true;
+        files?.noteDropped();
         // A flood keeps sending these, so they never push back a save already waiting.
         if (!debounceTimer) scheduleFlush();
       },
