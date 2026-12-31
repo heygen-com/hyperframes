@@ -36,6 +36,12 @@ export interface SourceWindow {
   rate: number;
 }
 
+// Treat machine-scale differences at a cut as equality on both sides of the cut.
+function beforeCut(time: number, cut: number): boolean {
+  const tolerance = Number.EPSILON * Math.max(Math.abs(time), Math.abs(cut));
+  return cut - time > tolerance;
+}
+
 /**
  * Moves words timed in their source's seconds to where that source plays, one window at a time. A word belongs to
  * the window its middle falls in, is clipped to the window, and is scaled by its rate; words no window plays drop.
@@ -53,7 +59,7 @@ export function projectTranscript(
       return words
         .filter((word) => {
           const middle = (word.start + word.end) / 2;
-          return middle >= mediaStart && middle < mediaEnd;
+          return !beforeCut(middle, mediaStart) && beforeCut(middle, mediaEnd);
         })
         .map((word) => ({
           ...word,
