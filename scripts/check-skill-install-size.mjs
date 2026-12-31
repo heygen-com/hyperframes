@@ -25,7 +25,7 @@ try {
     {
       cwd: project,
       env: { ...process.env, DISABLE_TELEMETRY: "1" },
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: ["ignore", 2, 2],
     },
   );
   const installed = join(project, ".claude", "skills");

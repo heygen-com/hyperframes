@@ -185,8 +185,8 @@ jobs:
               - "scripts/check-skill-list.mjs"
               - "scripts/check-skill-install-size.mjs"
               # A skill file anywhere makes the skills CLI install the folder around it.
-              - "**/SKILL.md"
-              - "**/skill.md"
+              - "**/[Ss][Kk][Ii][Ll][Ll].[Mm][Dd]"
+              - ".claude-plugin/**"
               - "CLAUDE.md"
               - "README.md"
               - "package.json"
