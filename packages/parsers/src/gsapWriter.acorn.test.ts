@@ -314,9 +314,32 @@ describe("adding to a script whose last tween is inside a block", () => {
       "a loop in a function that returns the timeline",
       `for (const el of ["#a", "#b"]) tl.from(el, { y: 40 });\nreturn tl;`,
     ],
+    [
+      "a loop in a function that returns from a branch",
+      `for (const el of ["#a", "#b"]) tl.from(el, { y: 40 });\nif (tl) return tl;\nelse return null;`,
+    ],
   ])("runs the new statement once after %s", (_, body) => {
     const script = `(() => {\nconst tl = gsap.timeline({ paused: true });\n${body}\n})();`;
     for (const add of Object.values(adders)) expect(callsNaming("#logo", add(script))).toBe(1);
+  });
+
+  it.each([
+    ["assigned after it is declared", "let tl;\ntl = gsap.timeline();", "tl"],
+    ["registered directly", `window.__timelines.s = gsap.timeline();`, "window.__timelines.s"],
+  ])("runs the new statement once when the timeline is %s", (_, declaration, tl) => {
+    const script = `const window = { __timelines: {} };\n${declaration}\nfor (const el of ["#a", "#b"]) ${tl}.from(el, { y: 40 });`;
+    for (const add of Object.values(adders)) expect(callsNaming("#logo", add(script))).toBe(1);
+  });
+
+  it("adds to the scene with the last tween when an earlier scene has its own tl", () => {
+    const scene = (el: string) =>
+      `(() => {\nconst tl = gsap.timeline();\nif (true) tl.from("${el}", { y: 40 });\n})();\n`;
+    const [first, last] = [scene("#a"), scene("#b")];
+    for (const add of Object.values(adders)) {
+      const script = add(first + last);
+      expect(script.startsWith(first)).toBe(true);
+      expect(callsNaming("#logo", script)).toBe(1);
+    }
   });
 });
 

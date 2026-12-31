@@ -391,14 +391,32 @@ function insertTimelineStatement(
 ): boolean {
   const insertionPoint = findInsertionPoint(parsed);
   if (insertionPoint === null) return false;
-  const lastTween = parsed.located.at(-1);
-  const block = timelineBlock(parsed);
-  const lastTweenIsNested =
-    lastTween && !block.body.includes(findEnclosingExpressionStatement(lastTween.call.ancestors));
-  if (lastTweenIsNested && findTimelineDeclarationStatement(parsed.ast, parsed.timelineVar))
-    appendAtBlockEnd(ms, script, block, [code]);
+  const lastTween = parsed.located.at(-1)?.call;
+  const block = lastTween && blockNamingTimeline(lastTween, parsed.timelineVar, script);
+  if (block && !block.body.includes(findEnclosingExpressionStatement(lastTween.ancestors)))
+    appendAtBlockEnd(ms, script, block, [code], lastTween.node.end);
   else ms.appendLeft(insertionPoint, `\n${code}`);
   return true;
+}
+
+/** The nearest block around a tween that declares or assigns its timeline: two scenes can each have their own `tl`. */
+function blockNamingTimeline(
+  tween: TweenCallInfo,
+  timelineVar: string,
+  script: string,
+): { body: Node[]; end: number } | undefined {
+  const names = (node: Node) => node && script.slice(node.start, node.end) === timelineVar;
+  return [...tween.ancestors]
+    .reverse()
+    .find(
+      ({ body }) =>
+        Array.isArray(body) &&
+        body.some(
+          ({ declarations, expression }: Node) =>
+            declarations?.some((declarator: Node) => names(declarator.id)) ||
+            names(expression?.left),
+        ),
+    );
 }
 
 /**
@@ -781,19 +799,28 @@ function indentAt(script: string, at: number): string {
   return /^[ \t]*/.exec(script.slice(script.lastIndexOf("\n", at - 1) + 1))![0];
 }
 
-/** At the end of the timeline's own block, before its return, so nothing that follows in its scope is pushed back. */
+/** At the end of the timeline's own block, before it can return, so nothing that follows in its scope is pushed back. */
 function appendAtBlockEnd(
   ms: MagicString,
   script: string,
   block: { body: Node[]; end: number },
   lines: string[],
+  after: number = block.body.at(-1)?.start ?? 0,
 ): void {
   if (lines.length === 0) return;
   const last = block.body.at(-1);
+  const exit = block.body.find((statement) => statement.start >= after && canReturn(statement));
   const indent = last ? indentAt(script, last.start) : "";
   const code = lines.map((line) => `${indent}${line}`).join("\n");
-  if (last?.type === "ReturnStatement") ms.appendLeft(last.start, `${code.trimStart()}\n${indent}`);
+  if (exit) ms.appendLeft(exit.start, `${code.trimStart()}\n${indent}`);
   else ms.appendLeft(last?.end ?? block.end, `\n${code}`);
+}
+
+function canReturn(statement: Node): boolean {
+  let found = false;
+  const ownStatements = { ...acornWalk.base, Function() {} };
+  acornWalk.simple(statement, { ReturnStatement: () => void (found = true) }, ownStatements);
+  return found;
 }
 
 /** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
