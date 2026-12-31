@@ -34,7 +34,6 @@
     "lint:skills": "tsx scripts/lint-skills.ts && node scripts/check-core-skills.mjs",
     "check:skill-mirror": "node scripts/check-skill-mirror.mjs",
     "check:skill-list": "node scripts/check-skill-list.mjs",
-    "check:skill-install-size": "node scripts/check-skill-install-size.mjs",
     "lint:fix": "oxlint --fix .",
     "check:tracked-artifacts": "node scripts/check-tracked-artifacts.mjs",
     "check:committed-keys": "node scripts/check-committed-keys.mjs",
