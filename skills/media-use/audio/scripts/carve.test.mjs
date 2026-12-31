@@ -758,3 +758,70 @@ test("carve skips scripts, iframes, comments, and custom elements, allows self-c
     assert.ok(lines[5].includes("data-fx-carve="), lines[5]);
     assert.equal((lines[5].match(/<audio\b/g) ?? []).length, 1, lines[5]);
   }));
+
+test("a save while Carve is running keeps the newer composition", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    writeComposition(dir, "narration.wav");
+    const edit = `data:text/javascript,import {writeFileSync} from "node:fs";
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (text, ...args) => {
+        if (String(text).startsWith("carve ")) writeFileSync("index.html", "new edit");
+        return write(text, ...args);
+      };`;
+    const run = spawnSync(
+      process.execPath,
+      ["--import", edit, join(SCRIPTS_DIR, "carve.mjs"), "--comp", "index.html"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.doesNotMatch(run.stdout, /wrote index.html/);
+    assert.deepEqual(readdirSync(dir).sort(), ["bed.wav", "index.html", "narration.wav"]);
+  }));
+
+test("a replacement during the final Carve read survives", () =>
+  inTempDir((dir) => {
+    const comp = join(dir, "index.html");
+    writeFileSync(comp, "old");
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { saveComposition } from ${JSON.stringify(new URL("./carve.mjs", import.meta.url).href)};
+      const read = fs.readFileSync;
+      fs.readFileSync = (fd, ...args) => {
+        const result = read(fd, ...args);
+        if (typeof fd === "number") {
+          fs.writeFileSync("replacement", "new edit");
+          fs.renameSync("replacement", "index.html");
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      saveComposition("index.html", "carved", undefined, "old");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(readFileSync(comp, "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.deepEqual(readdirSync(dir), ["index.html"]);
+  }));
+
+test(
+  "a permission change while Carve writes survives",
+  { skip: process.platform === "win32" },
+  () =>
+    inTempDir((dir) => {
+      const comp = join(dir, "index.html");
+      writeFileSync(comp, "old", { mode: 0o644 });
+      assert.throws(
+        () => saveComposition(comp, "carved", () => chmodSync(comp, 0o400), "old"),
+        /changed/,
+      );
+      assert.deepEqual(modeAndText(comp), [0o400, "old"]);
+    }),
+);

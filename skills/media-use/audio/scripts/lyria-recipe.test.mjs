@@ -133,3 +133,34 @@ recipe["write_wav"](Path(sys.argv[2]), bytes(8))`;
     assert.equal(lstatSync(out).mode & 0o777, 0o640);
   },
 );
+
+for (const size of [0, 8]) {
+  test(`a timeout after ${size} bytes leaves the complete WAV in place`, { skip: !python }, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lyria-timeout-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const out = join(dir, "bgm.wav");
+    writeFileSync(out, "complete recording");
+    const timeout = `import asyncio, os, runpy, sys
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+
+async def receive():
+    yield NS(server_content=NS(audio_chunks=[NS(data=bytes(${size}))]))
+    raise TimeoutError()
+
+google = MagicMock()
+sys.modules["google"] = google
+sys.modules["google.genai"] = google.genai
+os.environ["GOOGLE_API_KEY"] = "unused"
+session = google.genai.Client.return_value.aio.live.music.connect.return_value.__aenter__.return_value
+session.receive = receive
+sys.argv = [sys.argv[1] + "/lyria-recipe.py", "--output", sys.argv[2], "--duration", "1"]
+runpy.run_path(sys.argv[0], run_name="__main__")`;
+    const run = spawnSync(python, ["-c", timeout, scripts, out], { encoding: "utf8" });
+    assert.equal(readFileSync(out, "utf8"), "complete recording");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, new RegExp(`Timeout.*${size} bytes`));
+    assert.doesNotMatch(run.stdout, /BGM:/);
+    assert.deepEqual(readdirSync(dir), ["bgm.wav"]);
+  });
+}
