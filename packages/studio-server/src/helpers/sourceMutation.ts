@@ -666,12 +666,21 @@ function getInlineStylePx(el: Element, property: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** The px `translate` a canvas move writes on an element. */
+function movedByPx(el: Element): { x: number; y: number } {
+  const translate = parseStyleDecls(el.getAttribute("style") ?? "").props.get("translate") ?? "";
+  const [, x = "0", y = "0"] = /^(-?[\d.]+)px(?:\s+(-?[\d.]+)px)?$/.exec(translate.trim()) ?? [];
+  return { x: Number(x), y: Number(y) };
+}
+
 function setInlineLeftTop(el: HTMLElement, left: number, top: number): void {
   let style = el.getAttribute("style") ?? "";
   style = patchStyleAttrString(style, "left", `${left}px`);
   style = patchStyleAttrString(style, "top", `${top}px`);
   el.setAttribute("style", style);
 }
+
+const roundToThousandth = (px: number) => Math.round(px * 1000) / 1000;
 
 // Slug the group name ("Group 1" → "group-1") into a unique, valid element id.
 function uniqueGroupDomId(document: Document, groupId: string): string {
@@ -811,8 +820,8 @@ function relocateGroupChildren(
   const members: Array<{ id: string; cx: number; cy: number }> = [];
   for (const child of Array.from(group.children)) {
     if (isHTMLElement(child)) {
-      const newLeft = getInlineStylePx(child, "left") + wLeft;
-      const newTop = getInlineStylePx(child, "top") + wTop;
+      const newLeft = roundToThousandth(getInlineStylePx(child, "left") + wLeft);
+      const newTop = roundToThousandth(getInlineStylePx(child, "top") + wTop);
       setInlineLeftTop(child, newLeft, newTop);
       const track = trackByEl.get(child);
       if (track != null) writeClipTiming(child, { trackIndex: Math.round(track) });
@@ -850,8 +859,9 @@ export function unwrapElementsFromHtml(
   const trackByEl = buildChildTrackMap(document, group, childTracks);
 
   // Undo the rebase: child absolute position = child (rebased) + wrapper origin.
-  const wLeft = getInlineStylePx(group, "left");
-  const wTop = getInlineStylePx(group, "top");
+  const moved = movedByPx(group);
+  const wLeft = getInlineStylePx(group, "left") + moved.x;
+  const wTop = getInlineStylePx(group, "top") + moved.y;
   const groupCenter = {
     cx: wLeft + getInlineStylePx(group, "width") / 2,
     cy: wTop + getInlineStylePx(group, "height") / 2,
