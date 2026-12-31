@@ -78,6 +78,15 @@ it("refuses a linked export record", () => {
   expect(() => checkRenderOutput(dir, "hls", [])).toThrow(/outside the last export/);
 });
 
+it("keeps commas inside srcset filenames and reads the next candidate", () => {
+  const dir = folder();
+  writeFileSync(join(dir, "index.html"), '<img srcset="hero,wide.png 1x, detail.png 2x">');
+  const inputs = projectInputs(dir);
+  expect(inputs).toContain(join(dir, "hero,wide.png"));
+  expect(inputs).toContain(join(dir, "detail.png"));
+  expect(inputs).not.toContain(join(dir, "wide.png"));
+});
+
 it("follows a quoted import after an empty rule and ignores query and fragment suffixes", () => {
   const dir = folder();
   writeFileSync(

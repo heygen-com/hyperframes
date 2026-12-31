@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   processAssets,
-  inlineMountedComposition,
+  withMountedCompositions,
   hostItemDirectory,
   MAX_HOSTED_DIRECTORY_BYTES,
 } from "../catalog-payload-assets.ts";
@@ -158,8 +158,9 @@ describe("catalog source reads", () => {
   });
   it("uses checked bytes for mounted composition HTML", () => {
     arm(file("clip.html"));
-    expect(inlineMountedComposition('<div data-composition-src="clip.html">', project)).toContain(
-      Buffer.from("checked").toString("base64"),
+    const host = '<div data-composition-id="clip" data-composition-src="clip.html"></div>';
+    expect(withMountedCompositions(host, project)).toContain(
+      '<template id="clip-template">checked</template>',
     );
     expect(hooks.swap).toBeUndefined();
   });
@@ -258,8 +259,8 @@ describe("catalog source reads", () => {
     fs.writeFileSync(outside, "secret");
     fs.symlinkSync(outside, join(project, `linked.${ext}`), "file");
     if (ext === "html") {
-      const html = '<div data-composition-src="linked.html">';
-      expect(inlineMountedComposition(html, project)).toBe(html);
+      const html = '<div data-composition-id="clip" data-composition-src="linked.html">';
+      expect(withMountedCompositions(html, project)).toBe(html);
     } else {
       const result = processAssets(`<img src="linked.${ext}">`, project, out);
       expect(result.unresolved).toEqual([`linked.${ext}`]);
@@ -292,8 +293,9 @@ describe("catalog source reads", () => {
     const sibling = join(root, "project-other");
     fs.mkdirSync(sibling);
     fs.writeFileSync(join(sibling, "clip.html"), "secret");
-    const html = '<div data-composition-src="../project-other/clip.html">';
-    expect(inlineMountedComposition(html, project)).toBe(html);
+    const html =
+      '<div data-composition-id="clip" data-composition-src="../project-other/clip.html">';
+    expect(withMountedCompositions(html, project)).toBe(html);
   });
   it("preserves missing/probable reference and empty-file behavior", () => {
     fs.mkdirSync(join(project, "dir.png"));

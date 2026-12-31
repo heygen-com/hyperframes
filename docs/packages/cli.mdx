@@ -267,7 +267,7 @@ npx hyperframes init my-video --tailwind
 | `--non-interactive` | Never prompt. For agents and CI.                                                                                                                                                                                                                                                     |
 | `--skip-transcribe` | Skip the automatic Whisper transcription                                                                                                                                                                                                                                             |
 | `--keep-original`   | Copy the `--video` file as is instead of converting a non-web codec to H.264 MP4                                                                                                                                                                                                     |
-| `--model`           | Whisper model for that transcription (for example `small.en`, `medium.en`, `large`)                                                                                                                                                                                                   |
+| `--model`           | Whisper model for that transcription (for example `small.en`, `medium.en`, `large-v3`)                                                                                                                                                                                                |
 | `--language`        | Language code for transcription (`en`, `es`, `ja`, …). Filters out speech in other languages.                                                                                                                                                                                         |
 | `--skip-skills`     | Leave AI coding skills alone: `init` does not install the core set. `HYPERFRAMES_SKIP_SKILLS=1` does the same.
 
@@ -617,6 +617,8 @@ For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
 VTT import recognizes spaces or tabs on the separator line before the next cue.
+SRT imports also recognize a line of spaces or tabs as a cue separator when
+a complete start and end time follow, with or without a cue number.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.

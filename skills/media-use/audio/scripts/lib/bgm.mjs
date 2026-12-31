@@ -212,6 +212,7 @@ export function generateBgmDetached({
 // lyria-recipe.py; the temp name is core's atomicTempPath shape, which Studio's project history skips.
 export const SAVE_TRACK_PY = `
 import errno, os, secrets, stat, time
+from functools import partial
 
 def mode_of_writable_file(out_path):
     try:
@@ -228,10 +229,9 @@ def save_track(out_path, write):
     kept = mode_of_writable_file(out_path)
     temp = f"{out_path}.hf{secrets.token_hex(3)}.tmp"
     umask = os.umask(0o077)
-    try:
-        f = open(temp, "xb")
-    finally:
-        os.umask(umask)
+    os.umask(umask)
+    # A folder's default ACL can override the umask. Limit the mode at creation.
+    f = open(temp, "xb", opener=partial(os.open, mode=0o600))
     try:
         with f:
             write(f)

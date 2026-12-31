@@ -3,6 +3,7 @@ import {
   chmodSync,
   createReadStream,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -20,6 +21,7 @@ import {
   OFFLOAD_MIN_BYTES,
   offloadHeavyMedia,
   type Reencoder,
+  scriptInputs,
   type UploadableFile,
 } from "./offload.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
@@ -27,7 +29,12 @@ import { MEDIA_INPUT_ARGS } from "@hyperframes/studio-server/outside-file";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+  return {
+    ...actual,
+    createReadStream: vi.fn(actual.createReadStream),
+    fstatSync: vi.fn(actual.fstatSync),
+    readFileSync: vi.fn(actual.readFileSync),
+  };
 });
 
 const HEAVY = Buffer.alloc(OFFLOAD_MIN_BYTES, 1);
@@ -37,6 +44,8 @@ const dirs: string[] = [];
 
 beforeEach(() => {
   vi.mocked(createReadStream).mockClear();
+  vi.mocked(fstatSync).mockClear();
+  vi.mocked(readFileSync).mockClear();
 });
 
 afterEach(() => {
@@ -97,6 +106,19 @@ const staged = (name: string) =>
   expect.stringMatching(new RegExp(`hf-offload-src-[^/\\\\]+[/\\\\]${name}$`));
 
 const html = (body: string) => `<!doctype html><html><head></head><body>${body}</body></html>`;
+
+it("reads a project script through the file it checked", () => {
+  const dir = project({ "main.js": 'video.src = "take.mp4";', "take.mp4": "clip" });
+  const script = join(dir, "main.js");
+
+  expect(scriptInputs(dir, [script])).toEqual(new Set([join(dir, "take.mp4")]));
+  expect(readFileSync).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+  expect(fstatSync).toHaveBeenCalledWith(vi.mocked(readFileSync).mock.calls[0]![0]);
+
+  const folder = join(dir, "folder.js");
+  mkdirSync(folder);
+  expect(scriptInputs(dir, [folder, join(dir, "missing.js")])).toEqual(new Set());
+});
 
 describe("offloadHeavyMedia", () => {
   it("rewrites every reference in the staged copy and drops the file from the zip", async () => {
