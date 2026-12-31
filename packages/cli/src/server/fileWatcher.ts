@@ -40,16 +40,14 @@ const stampOf = (stat: { ctimeMs: number; mtimeMs: number; size: number }) =>
 
 /** Each project file as last reported, to find the changes whose notices Windows dropped. */
 function trackReportedFiles(projectDir: string) {
-  const list = async () =>
-    new Map(
-      (await listProjectFilesAsync(projectDir)).map((file) => [
-        normalize(file.path),
-        stampOf(file),
-      ]),
-    );
+  const startedAt = Date.now();
   const reported = new Map<string, string>();
-  const listed = list().then((files) => {
-    for (const [path, stamp] of files) if (!reported.has(path)) reported.set(path, stamp);
+  const listed = listProjectFilesAsync(projectDir).then((files) => {
+    for (const file of files) {
+      const path = normalize(file.path);
+      const savedSinceStart = file.ctimeMs >= startedAt;
+      if (!reported.has(path) && !savedSinceStart) reported.set(path, stampOf(file));
+    }
   });
   return {
     note(path: string) {
@@ -63,7 +61,8 @@ function trackReportedFiles(projectDir: string) {
     },
     async unreported(): Promise<string[]> {
       await listed;
-      const files = await list();
+      const now = await listProjectFilesAsync(projectDir);
+      const files = new Map(now.map((file) => [normalize(file.path), stampOf(file)]));
       const changed = [...files].filter(([path, stamp]) => reported.get(path) !== stamp);
       const gone = [...reported].filter(
         ([path, stamp]) => stamp && !files.has(path) && !existsSync(join(projectDir, path)),
