@@ -197,6 +197,88 @@ describe("createProjectWatcher", () => {
       projectWatcher.close();
     });
 
+    it("reports a save dropped while the project is first listed", async () => {
+      const startedAt = Date.now();
+      const files = [
+        file("saved.html", startedAt + 5),
+        file("saved-by-a-slow-clock.html", startedAt - 1500),
+        file("untouched.html", startedAt - 5000),
+      ];
+      listProjectFilesAsync.mockResolvedValue(files);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat().sort()).toEqual([
+        ".",
+        "saved-by-a-slow-clock.html",
+        "saved.html",
+      ]);
+      projectWatcher.close();
+    });
+
+    it("reports the whole project once for a file deleted before the first listing reached it", async () => {
+      const listedLater = [file("index.html", Date.now() - 5000)];
+      let finishFirstListing = (_files: ListedProjectFile[]) => {};
+      listProjectFilesAsync
+        .mockReturnValueOnce(new Promise((done) => (finishFirstListing = done)))
+        .mockResolvedValue(listedLater);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(100);
+      finishFirstListing(listedLater);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(".");
+      projectWatcher.close();
+    });
+
+    it("reports the whole project once in a flood that starts just after the first listing", async () => {
+      listProjectFilesAsync.mockResolvedValue([file("index.html", Date.now() - 5000)]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+      await vi.advanceTimersByTimeAsync(500);
+
+      for (let sent = 0; sent < 100; sent++) {
+        dropNotices();
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(".");
+      projectWatcher.close();
+    });
+
+    it("names no whole project when notices are dropped long after the first listing", async () => {
+      listProjectFilesAsync.mockResolvedValue([file("index.html", Date.now() - 5000)]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+      await vi.advanceTimersByTimeAsync(2500);
+
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener).not.toHaveBeenCalled();
+      projectWatcher.close();
+    });
+
+    it("reports the deletion of a file saved while the project was first listed", async () => {
+      listProjectFilesAsync.mockResolvedValueOnce([file("saved.html", Date.now() + 5)]);
+      listProjectFilesAsync.mockResolvedValue([]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat()).toEqual([".", "saved.html"]);
+      projectWatcher.close();
+    });
+
     it("looks for what changed one look at a time, and again for a drop during a look", async () => {
       listProjectFilesAsync.mockResolvedValueOnce([file("a.html", 1), file("b.html", 1)]);
       const projectWatcher = createProjectWatcher("/fake/project/dir");
