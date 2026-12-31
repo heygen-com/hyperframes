@@ -2229,10 +2229,6 @@ result's `layer` reports the moments; it does not change `pass`.
 
 Print the project's tracks and clips, or edit one clip.
 
-For video and audio that share a `data-sync-origin`, `timeline` reports any
-drift in frames. If the video starts at `data-start="intro"` and the intro
-ends at 2s, audio that starts at 2s with the same in-point is in sync.
-
 ```bash
 npx hyperframes timeline [dir]
 npx hyperframes timeline --json
@@ -2254,6 +2250,10 @@ graphics (3)
 
 For a scene mounted at `/scenes/take%201.html?v=2#cut`, `timeline --json`
 lists its clips under `scenes/take 1.html`. Edits to those clips go to that file.
+
+For video and audio that share a `data-sync-origin`, `timeline` reports any
+drift in frames. If the video starts at `data-start="intro"` and the intro
+ends at 2s, audio that starts at 2s with the same in-point is in sync.
 
 The edit commands take a clip ref, such as `#outro`, and write the change to the
 file that holds the clip:
