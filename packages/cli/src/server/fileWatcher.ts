@@ -35,7 +35,8 @@ function isDirectory(path: string): boolean {
   }
 }
 
-const stampOf = (stat: { ctimeMs: number; size: number }) => `${stat.ctimeMs}-${stat.size}`;
+const stampOf = (stat: { ctimeMs: number; mtimeMs: number; size: number }) =>
+  `${stat.ctimeMs}-${stat.mtimeMs}-${stat.size}`;
 
 /** Each project file as last reported, to find the changes whose notices Windows dropped. */
 function trackReportedFiles(projectDir: string) {
@@ -170,6 +171,7 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
 
   const files = process.platform === "win32" ? trackReportedFiles(projectDir) : null;
   let dropped = false;
+  let looking = false;
 
   const flush = () => {
     const changedPaths = [...pendingPaths];
@@ -180,12 +182,14 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
       files?.note(changedPath);
       for (const fn of listeners) fn(changedPath);
     }
-    if (!dropped) return;
+    if (!files || !dropped || looking) return;
     dropped = false;
-    void files?.unreported().then((paths) => {
+    looking = true;
+    void files.unreported().then((paths) => {
+      looking = false;
       if (!closeTree) return;
       for (const path of paths) pendingPaths.add(path);
-      if (paths.length > 0) scheduleFlush();
+      if (dropped || paths.length > 0) scheduleFlush();
     });
   };
   const scheduleFlush = () => {
@@ -210,7 +214,8 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
       },
       () => {
         dropped = true;
-        scheduleFlush();
+        // A flood keeps sending these, so they never push back a save already waiting.
+        if (!debounceTimer) scheduleFlush();
       },
     );
   } catch {

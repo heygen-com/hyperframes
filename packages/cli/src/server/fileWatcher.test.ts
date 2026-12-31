@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+type ListedProjectFile = { path: string; size: number; mtimeMs: number; ctimeMs: number };
 type WatchCallback = (eventType: string, filename: string | Buffer | null) => void;
 
 const mockWatcher = new EventEmitter() as EventEmitter & { close: () => void };
@@ -26,6 +27,12 @@ vi.mock("node:fs", async (importOriginal) => {
     ),
   };
 });
+
+const listProjectFilesAsync = vi.fn(async (): Promise<ListedProjectFile[]> => []);
+vi.mock("@hyperframes/studio-server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/studio-server")>()),
+  listProjectFilesAsync: () => listProjectFilesAsync(),
+}));
 
 const { shouldWatchProjectFile, createProjectWatcher } = await import("./fileWatcher.js");
 const { watch } = await import("node:fs");
@@ -161,6 +168,59 @@ describe("createProjectWatcher", () => {
     vi.advanceTimersByTime(30);
     expect(listener).toHaveBeenLastCalledWith("d.html");
     projectWatcher.close();
+  });
+
+  describe("when Windows drops notices", () => {
+    const realPlatform = process.platform;
+    const file = (path: string, ctimeMs: number) => ({ path, ctimeMs, mtimeMs: 1, size: 1 });
+    const dropNotices = () => mockWatcher.emit("change", "change", null);
+
+    beforeEach(() => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+    });
+
+    it("still reports a named save at once while a flood goes on", async () => {
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+
+      mockWatcher.emit("change", "change", "index.html");
+      for (let ms = 0; ms < 30; ms += 10) {
+        dropNotices();
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(listener).toHaveBeenCalledExactlyOnceWith("index.html");
+      projectWatcher.close();
+    });
+
+    it("looks for what changed one look at a time, and again for a drop during a look", async () => {
+      listProjectFilesAsync.mockResolvedValueOnce([file("a.html", 1), file("b.html", 1)]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+      await vi.advanceTimersByTimeAsync(0);
+      listProjectFilesAsync.mockClear();
+
+      let finishFirstLook = (_files: ListedProjectFile[]) => {};
+      listProjectFilesAsync
+        .mockReturnValueOnce(new Promise((done) => (finishFirstLook = done)))
+        .mockResolvedValue([file("a.html", 2), file("b.html", 2)]);
+      for (let i = 0; i < 5; i += 1) {
+        dropNotices();
+        await vi.advanceTimersByTimeAsync(400);
+      }
+      expect(listProjectFilesAsync).toHaveBeenCalledTimes(1);
+
+      finishFirstLook([file("a.html", 2), file("b.html", 1)]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat()).toContain("a.html");
+      expect(listener.mock.calls.flat()).toContain("b.html");
+      projectWatcher.close();
+    });
   });
 
   // Regression: fs.watch can fail asynchronously (e.g. EMFILE from exhausted
