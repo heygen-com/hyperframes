@@ -211,6 +211,19 @@ describe("createProjectWatcher", () => {
       projectWatcher.close();
     });
 
+    it("reports the deletion of a file saved while the project was first listed", async () => {
+      listProjectFilesAsync.mockResolvedValueOnce([file("saved.html", Date.now() + 5)]);
+      listProjectFilesAsync.mockResolvedValue([]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener).toHaveBeenCalledExactlyOnceWith("saved.html");
+      projectWatcher.close();
+    });
+
     it("looks for what changed one look at a time, and again for a drop during a look", async () => {
       listProjectFilesAsync.mockResolvedValueOnce([file("a.html", 1), file("b.html", 1)]);
       const projectWatcher = createProjectWatcher("/fake/project/dir");

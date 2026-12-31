@@ -46,7 +46,7 @@ function trackReportedFiles(projectDir: string) {
     for (const file of files) {
       const path = normalize(file.path);
       const savedSinceStart = file.ctimeMs >= startedAt;
-      if (!reported.has(path) && !savedSinceStart) reported.set(path, stampOf(file));
+      if (!reported.has(path)) reported.set(path, savedSinceStart ? "unreported" : stampOf(file));
     }
   });
   return {

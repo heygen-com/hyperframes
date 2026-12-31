@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -55,6 +55,8 @@ describe("createProjectWatcher on a real directory", () => {
       mkdirSync(locks, { recursive: true });
       for (const name of ["index.html", "gone.html", "same.html"])
         writeFileSync(join(dir, name), "v0");
+      const written = statSync(join(dir, "same.html")).ctimeMs;
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(written));
       const seen = watchProject();
       writeFileSync(join(dir, "index.html"), "v1");
       await expectReported(seen, "index.html");
