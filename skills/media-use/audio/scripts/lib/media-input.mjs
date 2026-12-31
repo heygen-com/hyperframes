@@ -26,7 +26,12 @@ export const SELF_CONTAINED_FORMATS =
   "mov,matroska,mxf,avi,mpeg,mpegts,mpegvideo,flv,asf,ogg,wav,mp3,aac,flac,aiff,caf,w64,wv,au,ac3";
 export const ACCEPTED_CONTAINERS =
   "MP4, M4A, MOV, MKV, WebM, MXF, AVI, MPEG, MPEG-TS, FLV, WMV, Ogg, WAV, W64, CAF, AU, MP3, AAC, AC3, FLAC, WavPack or AIFF";
-const PROBE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", SELF_CONTAINED_FORMATS];
+export const PROBE_INPUT = [
+  "-protocol_whitelist",
+  "file",
+  "-format_whitelist",
+  SELF_CONTAINED_FORMATS,
+];
 
 // The demuxer name for src, such as "mp3" or "mov,mp4,m4a,3gp,3g2,mj2"; null when it cannot tell. Some
 // Windows installs ship ffmpeg without ffprobe, so ffmpeg's input banner is the fallback.

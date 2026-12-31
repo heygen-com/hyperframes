@@ -32,6 +32,7 @@ import { pythonInvocation } from "./python.mjs";
 import { synthesizeGemini } from "./gemini-tts.mjs";
 import { geminiConfigured } from "./gemini-auth.mjs";
 import { parseWords } from "./recording.mjs";
+import { PROBE_INPUT } from "./media-input.mjs";
 
 // ── provider detection ────────────────────────────────────────────────────────
 export function heygenAvailable() {
@@ -122,14 +123,24 @@ export function parseFfmpegDurationBanner(stderrText) {
 // already-successfully-synthesized TTS line, rather than "the tool for
 // measuring it is missing".
 function ffmpegDurationFallback(absPath) {
-  const r = spawnSync("ffmpeg", ["-i", absPath], { encoding: "utf8" });
+  const r = spawnSync("ffmpeg", ["-nostdin", ...PROBE_INPUT, "-i", absPath], { encoding: "utf8" });
   return parseFfmpegDurationBanner(r.stderr);
 }
 
 export function ffprobeDuration(absPath) {
   const r = spawnSync(
     "ffprobe",
-    ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "--", absPath],
+    [
+      "-v",
+      "error",
+      ...PROBE_INPUT,
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=nw=1:nk=1",
+      "--",
+      absPath,
+    ],
     { encoding: "utf8" },
   );
   if (r.error?.code === "ENOENT") return ffmpegDurationFallback(absPath);
@@ -266,7 +277,20 @@ function transcodeToWav(bytes, destWav) {
     writeFileSync(tmp, bytes);
     const ff = spawnSync(
       "ffmpeg",
-      ["-y", "-loglevel", "error", "-i", tmp, "-ar", "44100", "-ac", "1", wav],
+      [
+        "-y",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        ...PROBE_INPUT,
+        "-i",
+        tmp,
+        "-ar",
+        "44100",
+        "-ac",
+        "1",
+        wav,
+      ],
       { stdio: "ignore" },
     );
     if (ff.status !== 0 || !existsSync(wav)) return false;
