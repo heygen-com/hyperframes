@@ -18,7 +18,7 @@ flowchart TD
     F["Frame 90"] --> T
     L["Locked before frame 0:<br/>fps, width, height, variables"] --> T
     T["t = 90 / fps<br/>integer math, never a clock"] --> S["Every animation seeked<br/>to exactly t"]
-    S --> P["The same pixels, every run"]
+    S --> P["The same picture, every run"]
     S -.-> X["Breaks if a frame reads:<br/>Date.now, unseeded Math.random,<br/>or a mid-render fetch"]
 ```
 
@@ -63,9 +63,13 @@ write your own, it must follow the
 order, nothing resolves after the frame is committed, and the lifecycle stays
 `init` → `seekFrame` (many times) → `destroy`.
 
-Chrome redraws each changed raster tile whole, so a frame's pixels don't depend on what
-the page drew before it. The worker count, chunk boundaries and seek order don't change
-them. [Motion blur](/guides/motion-blur#cost-and-limits) is the exception.
+Chrome redraws each changed raster tile whole, so most frames come out pixel for pixel the
+same whatever the page drew before them. Two cases can still differ slightly with the
+worker count, chunk boundaries or seek order, or from one run to the next:
+
+- [Motion blur](/guides/motion-blur#cost-and-limits).
+- Elements that are being scaled or moved. Chrome can place their edges differently
+  depending on the frames before, in either capture mode.
 
 ## How HyperFrames enforces determinism
 
@@ -119,8 +123,8 @@ Default parallel renders split frames into contiguous chunks across workers
 is used only when `HF_DE_PARALLEL_STREAM=true` or when the router forces a parallel
 stream (`packages/producer/src/services/render/stages/captureStreamingStage.ts`), to
 shrink the ordered writer's reorder window. Frame independence comes from absolute
-per-frame seeks, the virtual clock, and whole-tile raster (subject to the motion-blur and
-lazy first-render tween exceptions noted above).
+per-frame seeks, the virtual clock, and whole-tile raster (subject to the motion-blur,
+moving-edge and lazy first-render tween exceptions noted above).
 
 Draw-history independence is verified pixel-for-pixel in
 `packages/engine/src/services/frameIndependence.browser.test.ts`: launching headless
@@ -129,9 +133,9 @@ on macOS) and with `captureMode: "beginframe"` (SwiftShader on Linux) on a fixed
 rotated-card and opacity scene driven via `page.evaluate`, both a forward pass and a
 reverse pass assert that every captured frame is byte-identical to the
 same frame drawn on a fresh page with no prior history
-(`framesDifferingFromFresh(...) === []`). That test specifically covers the
-whole-tile raster guarantee rather than the virtual clock, worker orchestration, frame
-adapters, or encoding.
+(`framesDifferingFromFresh(...) === []`). That test specifically covers
+whole-tile raster on that scene rather than scaled or moving elements, the virtual clock,
+worker orchestration, frame adapters, or encoding.
 
 ## Rule out your machine as a variable
 
