@@ -44,7 +44,7 @@ function walkStart(projectDir) {
   }
 }
 
-function realFilePath(filePath) {
+export function realFilePath(filePath) {
   try {
     return realpath(filePath);
   } catch {
@@ -67,7 +67,7 @@ export function fileId(stat) {
   return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
 }
 
-function fileIdentity(path) {
+export function fileIdentity(path) {
   try {
     return fileId(lstatSync(path, { bigint: true }));
   } catch {
