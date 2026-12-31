@@ -15,7 +15,7 @@ import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
 import { isInsideSpan, sameInstant, spansShareTime } from "@hyperframes/core/clip-facts";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { readFileSync } from "node:fs";
-import type { ProjectTimeline, TimelineRow } from "./describeProject.js";
+import { roundMs, type ProjectTimeline, type TimelineRow } from "./describeProject.js";
 import { resolveRef } from "./resolveRef.js";
 import { parseTimeExpression } from "./timeExpr.js";
 import { setCommandExitCode } from "../utils/commandResult.js";
@@ -503,7 +503,13 @@ export function decideMutation(
   }
 }
 
-export function rowAt(
+export function compositionEndOnClockOf(timeline: ProjectTimeline, row: TimelineRow): number {
+  if (!row.nested || !row.hostRow) return timeline.duration;
+  const host = rowAt(timeline, row.hostRow);
+  return roundMs(host.absStart + host.duration - row.mainTimelineOrigin);
+}
+
+function rowAt(
   timeline: ProjectTimeline,
   pointer: { kind: TimelineRow["trackKind"]; index: number },
 ): TimelineRow {

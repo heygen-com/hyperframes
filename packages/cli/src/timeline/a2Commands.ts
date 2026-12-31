@@ -30,7 +30,7 @@ import {
   positional,
   publicReceipt,
   refuse,
-  rowAt,
+  compositionEndOnClockOf,
   type MutationContext,
   type MutationVerb,
   isFileChanged,
@@ -138,8 +138,7 @@ function planEditContext(
   project: ReturnType<typeof resolveProject>,
 ): MutationContext {
   const { edit: planEdit, row, before, resolved } = prepared;
-  const duration =
-    row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration;
+  const duration = compositionEndOnClockOf(timeline, row);
   return {
     ref: planEdit.ref as string,
     row,

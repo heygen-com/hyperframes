@@ -324,7 +324,7 @@ function describeRowFields(scope: DocScope, node: DomNode, timing: RowTiming): C
     end: timing.start + timing.duration.duration,
     absStart: roundMs(timing.absStart),
     absEnd: roundMs(timing.absStart + timing.duration.duration),
-    mainTimelineOrigin: scope.origin,
+    mainTimelineOrigin: roundMs(timing.absStart - timing.start),
     file: scope.file,
     trackIndex: parseNumeric(el.getAttribute("data-track-index")) ?? 0,
     src: el.getAttribute("src") ?? host,
