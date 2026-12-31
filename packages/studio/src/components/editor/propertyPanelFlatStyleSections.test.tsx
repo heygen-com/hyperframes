@@ -100,6 +100,14 @@ describe("FlatStyleSection — Fill", () => {
     act(() => root.unmount());
   });
 
+  it("shows a layered gradient without controls that would replace it", () => {
+    const layered = "radial-gradient(circle, #ff3060, #20a0f0), linear-gradient(#20a0f0, #103060)";
+    const { host, root } = renderSection({ "background-image": layered });
+    expect(host.querySelector('[aria-label="Stop 1 position"]')).toBeNull();
+    expect(host.textContent).toContain("Edit this gradient in the Code tab.");
+    act(() => root.unmount());
+  });
+
   it("clicking Gradient commits a serialized default gradient built from the current fill color", () => {
     const { host, root, onSetStyle } = renderSection();
     clickSegment(host, "Gradient");
