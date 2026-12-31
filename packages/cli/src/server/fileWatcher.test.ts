@@ -215,7 +215,7 @@ describe("createProjectWatcher", () => {
       }
       expect(listProjectFilesAsync).toHaveBeenCalledTimes(1);
 
-      finishFirstLook([file("a.html", 2), file("b.html", 1)]);
+      finishFirstLook([file("a.html", 1), file("b.html", 1)]);
       await vi.advanceTimersByTimeAsync(1000);
       expect(listener.mock.calls.flat()).toContain("a.html");
       expect(listener.mock.calls.flat()).toContain("b.html");
