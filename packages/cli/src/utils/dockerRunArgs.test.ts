@@ -58,6 +58,8 @@ describe("buildDockerRunArgs", () => {
         "/abs/proj:/project:ro",
         "-v",
         "/abs/out:/output",
+        "-e",
+        "HYPERFRAMES_DOCKER_OUTPUT_INDEX=1",
         "hyperframes-renderer:0.0.0-test",
         "/project",
         "--output",
@@ -77,7 +79,9 @@ describe("buildDockerRunArgs", () => {
     const envArgs = (hostEnv: Record<string, string | undefined>) => {
       const args = buildDockerRunArgs({ ...FIXED_INPUT, hostEnv, options: BASE });
       const beforeImage = args.slice(0, args.indexOf(FIXED_INPUT.imageTag));
-      return beforeImage.filter((arg, i) => beforeImage[i - 1] === "-e" && !/SOUND_COPY/.test(arg));
+      return beforeImage.filter(
+        (arg, i) => beforeImage[i - 1] === "-e" && arg.startsWith("PRODUCER_"),
+      );
     };
     expect(
       envArgs({
@@ -179,6 +183,8 @@ describe("buildDockerRunArgs", () => {
         "/abs/proj:/project:ro",
         "-v",
         "/abs/out:/output",
+        "-e",
+        "HYPERFRAMES_DOCKER_OUTPUT_INDEX=1",
         "hyperframes-renderer:0.0.0-test",
         "/project",
         "--output",

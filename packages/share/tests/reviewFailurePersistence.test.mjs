@@ -105,6 +105,8 @@ for (const update of [false, true]) {
     const fresh = await readFromAnotherProcess(dir);
     assert.equal(fresh.failure, "This video can't be shared.");
     assert.equal(fresh.retryable, false);
+    assert.equal(fresh.failedUpload, true);
+    assert.equal((await readFromAnotherProcess(dir, "new-render")).failedUpload, true);
     assert.equal(fresh.last?.exportedAt ?? null, last?.exportedAt ?? null);
     assert.equal((await readFromAnotherProcess(dir)).failure, fresh.failure);
     assert.equal((await readFromAnotherProcess(dir, "new-render")).failure, null);
@@ -121,6 +123,7 @@ for (const update of [false, true]) {
     assert.equal(error, null);
     const succeeded = await readFromAnotherProcess(dir);
     assert.equal(succeeded.failure, null);
+    assert.equal(succeeded.failedUpload, undefined);
     assert.equal(succeeded.last.exportedAt, ready.exported_at);
   });
 }

@@ -1963,7 +1963,8 @@ export const CatalogDetail = ({
       "script>",
     "</head><body><script>",
     "(function(){",
-    `  var PAYLOAD = ${scriptJson(previewSrc)};`,
+    // A page with only a recorded clip has no address, and `JSON.stringify(undefined)` is not a string.
+    `  var PAYLOAD = ${scriptJson(previewSrc ?? null)};`,
     // The frame mounts with whatever a shared link asked for, not the bare
     // defaults. Posting the values afterwards is too late for anything the
     // composition reads once at init — a path arrives, the mark is already

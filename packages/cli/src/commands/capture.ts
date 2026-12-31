@@ -161,7 +161,7 @@ export default defineCommand({
       }
       const { resolveLocalCaptureTarget } = await import("../capture/localPage.js");
       try {
-        url = resolveLocalCaptureTarget(localFile, localRoot).fileUrl;
+        url = resolveLocalCaptureTarget(localFile, localRoot, args.output).fileUrl;
       } catch (err) {
         printFailureLine((show) => show(normalizeErrorMessage(err)));
         failCommand();

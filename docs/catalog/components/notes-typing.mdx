@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/notes-typing.html"
   title="Notes Typing"
   variables={[{"id":"title","type":"string","role":"content","label":"Title","description":"Bold note title. A | breaks the line.","default":"Things nobody told me|about video."},{"id":"lines","type":"string","role":"content","label":"Lines","description":"Pipe-separated body lines, typed one after another.","default":"my videos sucked|my tools cost $$$|and re-edits never end."},{"id":"speed","type":"number","role":"timing","label":"Speed","description":"Typing speed multiplier. 1 is the measured human rhythm.","default":1,"min":0.5,"max":2,"step":0.1}]}
-  meta={{"category":"Motion Scenes","badge":"Stable","codeLines":347}}
+  meta={{"category":"Motion Scenes","badge":"Stable","codeLines":350}}
   attribution={{"author":"Miao Yang","path":"registry/components/notes-typing","tags":["motion-primitive","notes","typing","mock-ui","vertical"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/notes-typing/notes-typing.html"
@@ -310,13 +310,16 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             var speed = clampNumber(vars.speed, 0.5, 2, 1);
 
             var linesEl = document.getElementById("nty-lines");
+            var segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
             var chars = [];
             lines.forEach(function (line, li) {
               var p = document.createElement("div");
               p.className = "nty-line";
               p.setAttribute("data-layout-allow-overlap", "");
               p.setAttribute("data-layout-allow-occlusion", "");
-              line.split("").forEach(function (ch) {
+              Array.from(segmenter.segment(line), function (part) {
+                return part.segment;
+              }).forEach(function (ch) {
                 var s = document.createElement("span");
                 s.className = "nty-ch";
                 s.textContent = ch;

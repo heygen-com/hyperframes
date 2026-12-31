@@ -56,6 +56,11 @@ export class AskError extends Error {
   }
 }
 
+export function unlessFatal(err: unknown): null {
+  if (err instanceof AskError) throw err;
+  return null;
+}
+
 const CODES: Record<number, AskError["code"]> = {
   401: "unauthorized",
   402: "insufficient_credits",

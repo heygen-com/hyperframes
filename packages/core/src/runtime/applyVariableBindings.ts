@@ -171,6 +171,11 @@ export function boundMediaSrc(
   values: Record<string, unknown>,
   warn = true,
 ): string | null {
+  const id = mediaVariableId(el, warn);
+  return id ? mediaVariableUrl(id, values[id], warn) : null;
+}
+
+export function mediaVariableId(el: Element, warn = true): string | null {
   const id = el.getAttribute("data-var-src")?.trim();
   if (!id) return null;
   // Only media elements may take a variable-driven src (see VAR_SRC_TAGS) — a
@@ -182,7 +187,11 @@ export function boundMediaSrc(
       );
     return null;
   }
-  const url = resolveUrl(values[id]);
+  return id;
+}
+
+export function mediaVariableUrl(id: string, value: unknown, warn = true): string | null {
+  const url = resolveUrl(value);
   if (url === null) return null;
   if (!isSafeMediaUrl(url)) {
     if (warn) console.warn(`[hyperframes] Ignoring data-var-src="${id}": unsafe URL protocol.`);

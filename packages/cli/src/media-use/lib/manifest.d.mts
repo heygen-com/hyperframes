@@ -7,6 +7,8 @@ export interface Reservation {
 }
 
 export function writeNewFile(fullPath: string, bytes: string | Uint8Array): void;
+export function indexPath(projectDir: string): string;
+export function manifestPath(projectDir: string): string;
 export function typeDirPath(projectDir: string, type: string): string;
 export function allocateId(
   projectDir: string,

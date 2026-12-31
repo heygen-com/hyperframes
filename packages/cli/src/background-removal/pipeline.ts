@@ -21,8 +21,7 @@ import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { sha256File } from "../whisper/modelFile.js";
-import { compareFiles, fileId } from "@hyperframes/core/file-id";
-import { sameFile } from "../utils/sameFile.js";
+import { compareFiles, fileId, outputConflict, sameFile } from "@hyperframes/core/file-id";
 import { readFrames } from "./frameReader.js";
 import { createSession, type Session } from "./inference.js";
 import { type Device, type ModelId } from "./manager.js";
@@ -333,8 +332,7 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
     options.backgroundOutputPath,
   );
 
-  if (options.backgroundOutputPath)
-    validatePlatePaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
+  validateOutputPaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
   const media = await probeMedia(options.inputPath);
 
   options.onProgress?.({
@@ -367,10 +365,11 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
     await withOutputLock(outputPath, async () => {
       if (background && backgroundOutputPath) {
         await withOutputLock(backgroundOutputPath, async () => {
-          validatePlatePaths(inputPath, outputPath, backgroundOutputPath);
+          validateOutputPaths(inputPath, outputPath, backgroundOutputPath);
           await publishPair(output, outputPath, background, backgroundOutputPath);
         });
       } else {
+        validateOutputPaths(inputPath, outputPath);
         renameSync(output, outputPath);
       }
     });
@@ -423,12 +422,12 @@ function outputNamesAlias(cutout: string, plate: string): boolean {
   }
 }
 
-function validatePlatePaths(input: string, cutout: string, plate: string): void {
-  if (
-    sameFile(plate, input, false) ||
-    sameFile(plate, cutout, false) ||
-    outputNamesAlias(cutout, plate)
-  ) {
+function validateOutputPaths(input: string, cutout: string, plate?: string): void {
+  if (outputConflict(cutout, [input], "file")) {
+    throw new Error("--output must use a different file from the input.");
+  }
+  if (!plate) return;
+  if (outputConflict(plate, [input, cutout], "file") || outputNamesAlias(cutout, plate)) {
     throw new Error("--background-output must use a different path from the input and cutout.");
   }
   for (const path of [cutout, plate]) {

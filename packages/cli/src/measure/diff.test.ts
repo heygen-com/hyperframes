@@ -1,13 +1,16 @@
 import {
+  copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import os from "node:os";
+import { join, relative } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   cellsOutside,
   cutsBeyondMotion,
@@ -272,6 +275,86 @@ describe.skipIf(noTools)("diffVideos", () => {
     expect(r.worst).toEqual([]);
   });
 
+  it("keeps the reference video when the comparison would replace it", async () => {
+    const outDir = join(dir, "same-reference");
+    mkdirSync(outDir);
+    const reference = join(outDir, "sbs.mp4");
+    copyFileSync(ref, reference);
+    const result = diffVerdicts({ reference, yours: ref, outDir, sbs: true });
+    await expect(result).rejects.toThrow(/same file/);
+    expect(readFileSync(reference).equals(readFileSync(ref))).toBe(true);
+  });
+
+  it.each(["input link", "output link", "hard link", "relative path"])(
+    "preserves the second video through a %s",
+    async (kind) => {
+      const outDir = join(dir, kind);
+      mkdirSync(outDir);
+      const out = join(outDir, "sbs.mp4");
+      const other = join(outDir, "other.mp4");
+      let yours = other;
+      if (kind === "input link") {
+        copyFileSync(ref, out);
+        symlinkSync(out, other);
+      } else if (kind === "relative path") {
+        copyFileSync(ref, out);
+        yours = relative(process.cwd(), out);
+      } else {
+        copyFileSync(ref, other);
+        if (kind === "hard link") linkSync(other, out);
+        else symlinkSync(other, out);
+      }
+      await expect(diffVerdicts({ reference: ref, yours, outDir, sbs: true })).rejects.toThrow(
+        /same file/,
+      );
+      expect(readFileSync(yours).equals(readFileSync(ref))).toBe(true);
+      expect(readFileSync(out).equals(readFileSync(ref))).toBe(true);
+      if (kind === "output link") expect(lstatSync(out).isSymbolicLink()).toBe(true);
+      if (kind === "hard link") expect(lstatSync(out).nlink).toBe(2);
+    },
+  );
+
+  it.each(["ssim.log", "frames.tsv", "worst.jpg", "worst-cells/worst-01-cell.png"])(
+    "keeps a source linked to %s",
+    async (name) => {
+      const outDir = join(dir, "source-" + name.replaceAll("/", "-"));
+      mkdirSync(join(outDir, "worst-cells"), { recursive: true });
+      const source = join(outDir, name);
+      copyFileSync(ref, source);
+      const reference = join(outDir, "ref.mp4");
+      symlinkSync(source, reference);
+      await expect(diffVerdicts({ reference, yours: ref, outDir })).rejects.toThrow(/same file/);
+      expect(readFileSync(reference).equals(readFileSync(ref))).toBe(true);
+    },
+  );
+
+  it("checks the captured project and the ledger before writing any reports", async () => {
+    const outDir = join(dir, "captured");
+    const project = join(dir, "ledger");
+    mkdirSync(outDir);
+    mkdirSync(project);
+    writeFileSync(join(outDir, "index.html"), '<img src="worst.jpg">');
+    writeFileSync(join(outDir, "worst.jpg"), "source");
+    const options = { reference: ref, yours: outDir, project, outDir };
+    await expect(diffVerdicts(options)).rejects.toThrow(/same file/);
+    expect(readFileSync(join(outDir, "worst.jpg"), "utf8")).toBe("source");
+    const ledger = join(project, "manifest.jsonl");
+    writeFileSync(
+      ledger,
+      JSON.stringify({
+        type: "video",
+        path: "asset.mp4",
+        provenance: { provider: "heygen", references: ["worst.jpg"] },
+      }),
+    );
+    writeFileSync(join(project, "worst.jpg"), "reference");
+    await expect(
+      diffVerdicts({ reference: ref, yours: ref, ledger, project, outDir: project }),
+    ).rejects.toThrow(/same file/);
+    expect(readFileSync(join(project, "worst.jpg"), "utf8")).toBe("reference");
+    expect(existsSync(join(project, "ssim.log"))).toBe(false);
+  });
+
   it("writes the side-by-side over a link at sbs.mp4, never through it", async () => {
     const out = join(dir, "sbs");
     mkdirSync(out, { recursive: true });
@@ -336,7 +419,9 @@ describe.skipIf(noTools)("diffVideos", () => {
     expect(r.pass).toBe(false);
     const same = await diffVerdicts({ reference: page, yours: page, outDir: join(dir, "page") });
     expect(same.missing_content).toMatchObject({ share: 0, pass: true });
-    // A regenerated segment's picture is its own: what it leaves out is not missing.
+    // Reuse the loaded detector for this label instead of starting OpenCV workers for both clips.
+    const cores = vi.spyOn(os, "availableParallelism").mockReturnValue(1);
+    onTestFinished(() => cores.mockRestore());
     const regen = await diffVerdicts({
       reference: page,
       yours,
