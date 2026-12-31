@@ -96,6 +96,10 @@ data-start="intro" data-start="intro + 0.5" data-start="intro - 0.5"
 References resolve only inside the same composition. The referenced clip must
 have a known duration, and reference chains cannot contain a cycle.
 
+Splitting the referenced clip points the reference at the half that ends there,
+so the later clip stays in place. Deleting a referenced clip with a
+`data-duration` writes the later clip's start in seconds.
+
 ## Media and nested compositions
 
 Media can also declare a source offset, playback rate, and volume. A nested

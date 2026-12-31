@@ -3,6 +3,12 @@ import postcss from "postcss";
 import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
 import { parseCss } from "@hyperframes/parsers/postcss";
+import {
+  findReferenceTargetEl,
+  resolveReferencedDuration,
+  resolveReferencedStart,
+  type RefResolverEl,
+} from "@hyperframes/parsers/reference-resolver";
 import { mountsComposition } from "@hyperframes/parsers/sub-composition-validity";
 import {
   splitAnimationsInScript,
@@ -41,6 +47,7 @@ import {
   selectorIdTokens,
 } from "./compiler/selectorIdTokens";
 import {
+  parseStartExpression,
   readClipTiming,
   SPLIT_BOUNDARY_EPSILON_S,
   writeClipTiming,
@@ -835,6 +842,51 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
   });
 }
 
+function startReferenceOf(document: Document, clip: RefResolverEl) {
+  const start = parseStartExpression(clip.getAttribute("data-start"));
+  if (start?.kind !== "reference") return null;
+  return { refId: start.refId, target: findReferenceTargetEl(document, start.refId, clip) };
+}
+
+/** Clips timed from the end of the uncut clip (`data-start="clip + 0.5"`) are timed from the half that ends there. */
+function followRightHalf(document: Document, timed: Element, copyTimed: Element): void {
+  const newId = copyTimed.getAttribute("id");
+  if (parseStartExpression(newId)?.kind !== "reference") return;
+  walkCompositionDescendants(document, (clip) => {
+    const reference = startReferenceOf(document, clip);
+    if (reference?.target !== timed) return;
+    const written = clip.getAttribute("data-start")!;
+    clip.setAttribute(
+      "data-start",
+      written.replace(reference.refId, () => newId!),
+    );
+  });
+}
+
+/** Whether the markup alone says when `clip` ends; a clip that runs for its media's own length doesn't. */
+function endIsWritten(
+  document: Document,
+  clip: RefResolverEl,
+  seen = new Set<RefResolverEl>(),
+): boolean {
+  if (seen.has(clip)) return false;
+  seen.add(clip);
+  if (resolveReferencedDuration(document, clip, new Map(), new Set()) === null) return false;
+  const reference = startReferenceOf(document, clip);
+  return !reference || (!!reference.target && endIsWritten(document, reference.target, seen));
+}
+
+/** Call before `leaving` go: a clip timed from one of them would start at 0 without it, so it gets its start in seconds. */
+export function settleClipsTimedFrom(document: Document, leaving: Iterable<Element>): void {
+  const targets = new Set<RefResolverEl>(leaving);
+  walkCompositionDescendants(document, (clip) => {
+    const target = startReferenceOf(document, clip)?.target;
+    if (!target || !targets.has(target) || !endIsWritten(document, target)) return;
+    const start = resolveReferencedStart(document, clip, new Map(), new Set());
+    clip.setAttribute("data-start", String(roundMs(start)));
+  });
+}
+
 function hfIdNames(pairs: Array<[Element, Element]>): Map<string, string> {
   const names = new Map<string, string>();
   for (const [node, twin] of pairs) {
@@ -907,6 +959,7 @@ export function applySplit(
   const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
   retime(plan, timed);
   el.after(copy);
+  followRightHalf(document, plan.timed, timed);
   assignHfIds(idScopeOf(el), document);
   const names = { ids, hfIds: hfIdNames(pairs) };
   const startsAt = roundMs(plan.splitTime - plan.start);
