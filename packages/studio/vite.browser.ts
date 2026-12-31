@@ -5,6 +5,7 @@ import {
   getElementScreenshotClip,
   grantCaptureLoads,
   thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
   thumbnailLoadLimitMs,
   thumbnailSeekReadyInBrowser,
   type ScreenshotClip,
@@ -177,7 +178,7 @@ export async function generateThumbnail(opts: GenerateThumbnailOptions): Promise
     if (!opts.signal.aborted) {
       console.warn(
         `[Studio] Thumbnail generation failed (${terminalText(describeBrowser())}):`,
-        terminalText(error instanceof Error ? error.message : String(error)),
+        terminalText(thumbnailFailureWithoutValues(error, opts.previewUrl)),
       );
     }
     return null;

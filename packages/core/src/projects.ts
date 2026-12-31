@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { isCompositionFolder, isHyperframesProject, PROJECT_MARKER_FILES } from "./projectRule";
 
+export * from "./fileReferences.js";
+export * from "./exportFolder.js";
 export { isCompositionFolder, isHyperframesProject, PROJECT_MARKER_FILES };
 
 export interface FoundProject {

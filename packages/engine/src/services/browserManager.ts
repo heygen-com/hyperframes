@@ -944,7 +944,10 @@ function createBrowserLaunchFingerprint(
       ? "beginframe"
       : "screenshot";
   return {
-    args: chromeArgs,
+    args:
+      requestedCaptureMode === "beginframe" && !chromeArgs.includes(WHOLE_TILE_RASTER_FLAG)
+        ? [...chromeArgs, WHOLE_TILE_RASTER_FLAG]
+        : chromeArgs,
     executablePath: headlessShell,
     withoutWaylandDisplay: launchConfig.withoutWaylandDisplay === true,
     browserTimeoutMs: launchConfig.browserTimeout,
@@ -1074,7 +1077,7 @@ async function launchBrowser(
   const launchScreenshot = (why: string) => {
     console.warn(`[BrowserManager] ${why}; falling back to screenshot mode.`);
     captureMode = "screenshot";
-    return launch([...stripBeginFrameFlags(browserArgs), WHOLE_TILE_RASTER_FLAG]);
+    return launch(stripBeginFrameFlags(browserArgs));
   };
   // A Chrome that refuses BeginFrame flags at launch gets the same screenshot fallback as one failing the probe.
   const launchBeginFrame = () =>
@@ -1417,6 +1420,8 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     chromeArgs.push("--disable-gpu-compositing", "--disable-gpu", ...largeRasterTileArgs(options));
   }
 
+  chromeArgs.push(WHOLE_TILE_RASTER_FLAG);
+
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
   if (options.captureMode !== "screenshot") {
     chromeArgs.push(
@@ -1431,10 +1436,7 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
       "--enable-surface-synchronization",
     );
   } else {
-    chromeArgs.push(
-      WHOLE_TILE_RASTER_FLAG,
-      ...frameRateLimitArgs(platform, options.injectsVideoFrames),
-    );
+    chromeArgs.push(...frameRateLimitArgs(platform, options.injectsVideoFrames));
   }
 
   return chromeArgs;

@@ -1,4 +1,5 @@
 import { memo, useContext, type MouseEvent } from "react";
+import { exportPreviewOnceSaved } from "./renders/exportOnceSaved";
 import { QuickShare } from "./share/QuickShare";
 import { Camera } from "../icons/SystemIcons";
 import { useStudioShellContext } from "../contexts/StudioContext";
@@ -19,7 +20,6 @@ interface StudioHeaderProps {
   capturing?: boolean;
   inspectorButtonActive: boolean;
   inspectorPanelActive: boolean;
-  onExport?: () => void;
   beforeShare?: () => Promise<void>;
 }
 
@@ -46,11 +46,11 @@ export const StudioHeader = memo(function StudioHeader({
   capturing,
   inspectorButtonActive,
   inspectorPanelActive,
-  onExport,
   beforeShare,
 }: StudioHeaderProps) {
   const showThemeToggle = useContext(ShowThemeToggle);
-  const { projectId, renderQueue } = useStudioShellContext();
+  const shell = useStudioShellContext();
+  const { projectId, renderQueue } = shell;
   const { rightCollapsed, setRightCollapsed, setRightPanelTab } = usePanelLayoutContext();
   const isRendering = renderQueue.isRendering;
   const ffmpegMissing = renderQueue.ffmpegMissing;
@@ -181,7 +181,7 @@ export const StudioHeader = memo(function StudioHeader({
               // would leave them staring at a dead control with no route to
               // the explanation.
               if (ffmpegMissing) return;
-              onExport?.();
+              void exportPreviewOnceSaved(shell);
             }}
           >
             {isRendering ? "Rendering…" : "Export"}

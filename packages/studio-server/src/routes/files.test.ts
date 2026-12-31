@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { parseHTML } from "linkedom";
+import { parseHTML as parsePage } from "@hyperframes/parsers/linkedom";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   closeSync,
@@ -36,6 +37,11 @@ vi.mock("@hyperframes/parsers/gsap-parser-recast", async (importOriginal) => {
 });
 
 const tempDirs: string[] = [];
+
+vi.mock("@hyperframes/parsers/linkedom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hyperframes/parsers/linkedom")>();
+  return { ...actual, parseHTML: vi.fn(actual.parseHTML) };
+});
 
 afterEach(() => {
   recastImportGate.wait = null;
@@ -976,6 +982,142 @@ describe("registerFileRoutes", () => {
     expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe(original);
     expect(existsSync(join(projectDir, ".hyperframes", "backup"))).toBe(false);
   });
+
+  it.each([
+    {
+      change: "adds",
+      original:
+        '<div data-hf-id="a" title="&lt;html&gt;"></div><div style="z-index: 0" data-hf-id="b"></div>',
+      saved: null,
+    },
+    {
+      change: "removes",
+      original: `<div data-hf-id="a" style="z-index: var(--depth, '<html>')"></div><div style="z-index: 3" data-hf-id="b"></div>`,
+      saved:
+        '<div data-hf-id="a" style="z-index: 1"></div><div style="z-index: 2" data-hf-id="b"></div>',
+    },
+  ])("rechecks selectors when an edit $change a document marker", async ({ original, saved }) => {
+    const projectDir = createProjectDir();
+    const path = join(projectDir, "index.html");
+    writeFileSync(path, original);
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(projectDir));
+
+    const response = await postElementPatchBatch(app, "index.html", [
+      {
+        target: { hfId: "b" },
+        operations: [{ type: "inline-style", property: "z-index", value: "0" }],
+      },
+      {
+        target: { hfId: "a" },
+        operations: [{ type: "inline-style", property: "z-index", value: "1" }],
+      },
+      {
+        target: { selector: "body > div:nth-child(2)" },
+        operations: [{ type: "inline-style", property: "z-index", value: "2" }],
+      },
+    ]);
+
+    expect(await response.json()).toMatchObject({
+      changed: !!saved,
+      matched: [true, true, !!saved],
+    });
+    expect(readFileSync(path, "utf-8")).toBe(saved ?? original);
+  });
+
+  it("preserves sequential escaping of xmp text during a layer reorder", async () => {
+    const projectDir = createProjectDir();
+    const source =
+      '<xmp id="t"><b>raw</b></xmp><div id="a"></div><div id="b"></div><div id="c"></div>';
+    writeFileSync(join(projectDir, "index.html"), source);
+    writeFileSync(join(projectDir, "sequential.html"), source);
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(projectDir));
+    const patches = ["a", "b", "c"].map((id, i) => ({
+      target: { id },
+      operations: [{ type: "inline-style", property: "z-index", value: String(i + 1) }],
+    }));
+
+    for (const patch of patches) {
+      const step = await postElementPatchBatch(app, "sequential.html", [patch]);
+      expect(await step.json()).toMatchObject({ changed: true, matched: [true] });
+    }
+    const batch = await postElementPatchBatch(app, "index.html", patches);
+    expect(await batch.json()).toMatchObject({ changed: true, matched: [true, true, true] });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe(
+      readFileSync(join(projectDir, "sequential.html"), "utf-8"),
+    );
+  });
+
+  it.each(["head", "body"])(
+    "keeps a new id on an empty nested %s after styling it",
+    async (tag) => {
+      const projectDir = createProjectDir();
+      const path = join(projectDir, "index.html");
+      const source = `<html><head></head><body><div data-hf-id="a"></div><${tag}></${tag}></body></html>`;
+      writeFileSync(path, source);
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(projectDir));
+
+      const selector = `body > ${tag}`;
+      const targets = [{ hfId: "a" }, { selector }, { selector: `${selector}[data-hf-id]` }];
+      const response = await postElementPatchBatch(
+        app,
+        "index.html",
+        targets.map((target, i) => ({
+          target,
+          operations: [{ type: "inline-style", property: "z-index", value: String(i + 1) }],
+        })),
+      );
+      expect(await response.json()).toMatchObject({ changed: true, matched: [true, true, true] });
+      const saved = parseHTML(readFileSync(path, "utf-8")).document.querySelector(selector);
+      expect(saved?.getAttribute("data-hf-id")).toBeTruthy();
+      expect(saved?.getAttribute("style")).toBe("z-index: 3");
+    },
+  );
+
+  it.each(["original", "normalized", "unchanged first layer"])(
+    "shares a page after the first layer edit on %s HTML",
+    async (form) => {
+      const projectDir = createProjectDir();
+      const path = join(projectDir, "index.html");
+      const layers = Array.from({ length: 24 }, (_, i) => i);
+      const source = (reordered: boolean) =>
+        layers
+          .map((i) => {
+            const style = reordered ? `z-index: ${-i}; position: relative` : "z-index: 1";
+            return `<div data-hf-id="hf-${i}" style="${style}">${i}</div>`;
+          })
+          .join("\n");
+      const input = source(false);
+      writeFileSync(path, form === "normalized" ? input : input.replaceAll('"', "'"));
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(projectDir));
+      const patches = layers.map((i) => ({
+        target: { hfId: `hf-${i}` },
+        operations: [
+          { type: "inline-style", property: "z-index", value: String(-i) },
+          { type: "inline-style", property: "position", value: "relative" },
+        ],
+      }));
+
+      if (form === "unchanged first layer") {
+        patches.unshift({
+          target: { hfId: "hf-0" },
+          operations: [{ type: "inline-style", property: "z-index", value: "1" }],
+        });
+      }
+
+      vi.mocked(parsePage).mockClear();
+      const response = await postElementPatchBatch(app, "index.html", patches);
+      expect(await response.json()).toMatchObject({
+        changed: true,
+        matched: patches.map(() => true),
+      });
+      expect(readFileSync(path, "utf-8")).toBe(source(true));
+      expect(parsePage).toHaveBeenCalledTimes(form === "unchanged first layer" ? 3 : 2);
+    },
+  );
 
   it("leaves one exact write receipt for every file in a durable element patch batch", async () => {
     const projectDir = createProjectDir();

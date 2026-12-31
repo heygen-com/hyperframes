@@ -24,11 +24,18 @@ export const usePreviewVariablesStore = create<PreviewVariablesState>((set) => (
  * Player's initial mount and refreshPlayer's soft reload route through this,
  * so a hard remount can't silently drop the active overrides).
  */
-export function applyPreviewVariablesToUrl(url: URL): void {
-  const values = usePreviewVariablesStore.getState().values;
+export function applyPreviewVariablesToUrl(
+  url: URL,
+  values = usePreviewVariablesStore.getState().values,
+): void {
   if (values) {
     url.searchParams.set("variables", JSON.stringify(values));
   } else {
     url.searchParams.delete("variables");
   }
+}
+
+export function previewPathWithVariables(path: string, values: PreviewVariablesState["values"]) {
+  if (!values) return path;
+  return `${path}?${new URLSearchParams({ variables: JSON.stringify(values) })}`;
 }

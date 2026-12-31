@@ -8,6 +8,7 @@ import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import type { Seen } from "./filmFrames.js";
 import type { Word } from "./words.js";
+import { readingWords } from "../utils/craftAudit.js";
 
 /** Under this mean light (of 255) a frame is black. */
 const BLACK = 16;
@@ -127,7 +128,7 @@ export function wholeFacts(p: Placed, seen: Seen[], words: Word[], step: number)
       lasting.set(line, (lasting.get(line) ?? 0) + 1);
   const out: string[] = [];
   for (const [text, n] of lasting) {
-    const count = text.split(/\s+/).length;
+    const count = readingWords(text);
     const shown = n * step;
     const reading = Math.max(READ_LEAST, count / WORDS_A_SECOND);
     if (shown < reading)

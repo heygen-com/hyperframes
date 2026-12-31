@@ -72,6 +72,13 @@ describe("hyperframes contract docs", () => {
     expect(skill).not.toContain("`lint` / `validate` / `inspect`");
   });
 
+  it("tells agents to declare a variable before binding it", () => {
+    expect(read("skills", "hyperframes", "SKILL.md")).toContain("`data-composition-variables`");
+    expect(read("skills", "hyperframes", "references", "format.md")).toContain(
+      "`unknown_variable_binding`",
+    );
+  });
+
   it("requires actionable reproduction packets in CLI defect feedback", () => {
     const skill = read("skills", "hyperframes-cli", "references", "feedback.md");
     const renderReference = read("skills", "hyperframes-cli", "references", "preview-render.md");
@@ -198,7 +205,9 @@ describe("media treatment routing documentation", () => {
     expect(treatments).toContain("Recipes are optional macros");
     expect(recipes).toContain("optional tested seeds");
     expect(treatments).toContain("hyperframes add <name> --dir <project>");
-    expect(treatments).toContain("snapshots/treatment-before/contact-sheet.jpg");
+    expect(treatments).toContain("--output snapshots/treatment-before --json");
+    expect(treatments).toContain("contactSheets[0]");
+    expect(treatments).not.toContain("snapshots/treatment-before/contact-sheet.jpg");
     expect(treatments).toMatch(/Do not report visual\s+quality from command success alone/);
   });
 

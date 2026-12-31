@@ -265,7 +265,11 @@ export function readFileInsideProject(
     if (!fdResolvesTo(fd, walked.full, fs, pathApi)) return null;
     const after = walkInsideProject(projectDir, walked.full, { fs, pathApi });
     if (!sameChain(walked, after, fdStat)) return null;
-    return { path: walked.full, bytes: fs.readFileSync(fd) };
+    return {
+      path: walked.full,
+      bytes: fs.readFileSync(fd),
+      stat: fs.fstatSync(fd, { bigint: true }),
+    };
   } catch {
     return null;
   } finally {

@@ -8,6 +8,7 @@ import {
   audioFailureDiagnostics,
   isCompositionScriptStartupError,
   isPageBusyOnly,
+  isPageCrashedError,
 } from "@hyperframes/engine";
 import { DockerRenderExitError } from "../utils/dockerStderrTail.js";
 
@@ -88,6 +89,7 @@ const encoderMessageOf = (error: unknown) =>
 function verdictCodeOf(error: unknown): string | undefined {
   if (error instanceof RenderQualityError && error.warnings[0])
     return error.warnings[0].code.toUpperCase();
+  if (isPageCrashedError(error)) return "CAPTURE_PAGE_CRASHED";
   return isPageBusyOnly(error) ? "CAPTURE_PAGE_BUSY" : undefined;
 }
 

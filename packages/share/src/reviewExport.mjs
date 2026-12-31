@@ -51,6 +51,7 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  *   sleep?: (ms: number) => Promise<void>, probe?: (file: string) => Promise<VideoFacts | null>, now?: () => number,
  *   projectId?: string | null, filesForExport?: FilesForRender, fromReview?: FromReview | null,
  *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean,
+ *   resumeOnly?: { operationId: string, refusal: string } | null,
  *   extendExportBody?: ExtendExportBody | null }} VersionRequest */
 
 /** `extendExportBody`: called once on a new create body; its result is stored with the pending body, so retries resend it.
@@ -209,7 +210,8 @@ const isSavedFailure = (value) =>
   typeof value.sentence === "string" &&
   typeof value.final === "boolean" &&
   typeof value.exportHelps === "boolean" &&
-  isOptionalBoolean(value.held);
+  isOptionalBoolean(value.held) &&
+  isOptionalBoolean(value.failedUpload);
 
 /** @param {string} dir @returns {Promise<VersionRecord>} */
 async function readState(dir) {
@@ -232,7 +234,7 @@ async function writeState(dir, state) {
 }
 
 /** @typedef {{ sentence: string, final: boolean, exportHelps: boolean, held?: boolean }} Said
- * @typedef {Said & { exportKey: string }} Failure */
+ * @typedef {Said & { exportKey: string, failedUpload?: boolean }} Failure */
 /** @param {unknown} error @param {boolean} [refusedReplay] @returns {Said} */
 function said(error, refusedReplay = false) {
   const sentence = versionSentence(error, refusedReplay ? UNCONFIRMED_VERSION : undefined);
@@ -300,6 +302,7 @@ export async function reviewVersion(projectPath, server = {}) {
       : null,
     source,
     exporting: inFlight.get(key) ?? null,
+    ...(savedFailure?.failedUpload && { failedUpload: true }),
     ...(failed?.exportKey === exportKey
       ? {
           failure: failed.sentence,
@@ -636,7 +639,12 @@ async function finish(dir, state, pending, id, done, fromReview) {
     pending: null,
     last: ready ? last : state.last,
     ...(failure && {
-      failure: { ...failure, projectId: id, exportKey: await failedExportKey(dir, pending) },
+      failure: {
+        ...failure,
+        failedUpload: true,
+        projectId: id,
+        exportKey: await failedExportKey(dir, pending),
+      },
     }),
   });
   if (ready) await sharedFromReview(fromReview, dir, pending.reviewSent?.since);
@@ -757,7 +765,7 @@ async function extendedPending(r, pending, id) {
 async function sendVersion(r, report, source, id, state) {
   const first = state.last?.projectId !== id;
   let pending = await bindRenderKey(bodyToSend(state, source.body, id), r.projectPath);
-  const sourceConflict = pendingSourceConflict(r, pending, source.body);
+  const sourceConflict = pendingConflict(r, pending, source.body);
   if (sourceConflict) {
     r.onOutcome({
       status: "failed",
@@ -817,19 +825,28 @@ async function failedSend(dir, state, pending, id, error) {
   await writeState(dir, {
     ...state,
     pending: refused && !unansweredCreate ? null : state.pending,
-    failure: { ...failure, projectId: id, exportKey: await failedExportKey(dir, pending) },
+    failure: {
+      ...failure,
+      ...(state.pending?.videoId && { failedUpload: true }),
+      projectId: id,
+      exportKey: await failedExportKey(dir, pending),
+    },
   });
   return failure;
 }
 
 /** @param {Required<VersionRequest>} r @param {NonNullable<VersionRecord["pending"]>} pending @param {ExportRequest} fresh */
-function pendingSourceConflict(r, pending, fresh) {
-  if (r.requireSource && !pending.body.snapshot)
-    return "A pending video-only upload must finish before attaching source. Retry with --video-only, then share source again.";
+function pendingConflict(r, pending, fresh) {
+  if (r.resumeOnly && pending.body.client_operation_id !== r.resumeOnly.operationId)
+    return r.resumeOnly.refusal || "The previous upload cannot be resumed.";
+  if (r.requireSource) {
+    if (!pending.body.snapshot)
+      return "A pending video-only upload must finish before attaching source. Retry with --video-only, then share source again.";
+    if (!sameSnapshot(pending.body.snapshot, fresh.snapshot))
+      return "A pending upload includes a different source snapshot. Check its status before sharing again.";
+  }
   if (r.omitSource && pending.body.snapshot)
     return "A pending upload includes source. Check its status or retry with source before creating a video-only version.";
-  if (r.requireSource && !sameSnapshot(pending.body.snapshot, fresh.snapshot))
-    return "A pending upload includes a different source snapshot. Check its status before sharing again.";
   return null;
 }
 
@@ -899,6 +916,7 @@ export async function addVersion(request) {
     onProgress: () => {},
     open: () => true,
     allowPending: false,
+    resumeOnly: null,
     filesForExport: noSource,
     fromReview: null,
     requireSource: false,

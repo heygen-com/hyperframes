@@ -826,7 +826,7 @@ describe("inlineSubCompositions – sub-composition asset paths", () => {
     "design/shared/theme.css",
   ];
 
-  function inlineFrame() {
+  function inlineFrame(scene = SUB_COMP) {
     const { document } = parseHTML(`<!DOCTYPE html>
 <html><body>
   <div data-composition-id="main">
@@ -836,13 +836,21 @@ describe("inlineSubCompositions – sub-composition asset paths", () => {
 </body></html>`);
     const host = document.querySelector("[data-composition-src]")!;
     const result = inlineSubCompositions(document, [host], {
-      resolveHtml: () => SUB_COMP,
+      resolveHtml: () => scene,
       parseHtml: (html) => parseHTML(html).document,
       rewriteInlineStyles: true,
       assetExists: (path: string) => PROJECT_FILES.includes(path),
     });
     return { document, result };
   }
+
+  it("keeps a scene's emoji and escaped path in both styles after the move", () => {
+    const name = String.raw`../he\9 ro😀\ 1.png\20`;
+    const { document, result } = inlineFrame(SUB_COMP.replaceAll("frame.png", () => name));
+    const path = "design/hero%F0%9F%98%80%201.png";
+    expect(result.styles.map((style) => style.css).join("\n")).toContain(path);
+    expect(document.querySelector("[style]")?.getAttribute("style")).toContain(path);
+  });
 
   it("rewrites hoisted <link> hrefs against the sub-composition dir", () => {
     const { result } = inlineFrame();

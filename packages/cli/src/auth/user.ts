@@ -10,7 +10,7 @@
  *
  * This file is SHARED with the Go `heygen` CLI, which writes the same
  * `user` block (see `heygen-cli/internal/auth/user_store.go`). Persisting
- * here goes through `readStore` / `writeStore`, which round-trip every
+ * here goes through `updateStore`, which round-trips every
  * unrecognized key — so saving our user block never clobbers a key the
  * other CLI wrote.
  */
@@ -18,9 +18,9 @@
 import { credentialPath } from "./paths.js";
 import {
   readStore,
-  writeStore,
-  deleteStore,
+  updateStore,
   hasPreservedUnknownData,
+  type Credentials,
   type StoredUserInfo,
 } from "./store.js";
 
@@ -29,6 +29,15 @@ export type { StoredUserInfo } from "./store.js";
 /** True when `u` carries no friendly fields worth surfacing. */
 export function isUserInfoEmpty(u: StoredUserInfo): boolean {
   return !u.email && !u.first_name && !u.last_name && !u.username;
+}
+
+export function withUserInfo(current: Credentials, user: StoredUserInfo): Credentials {
+  const { email, first_name, last_name, username } = user;
+  // Clear missing fields from the old account while retaining fields from newer clients.
+  return {
+    ...current,
+    user: { ...current.user, email, first_name, last_name, username },
+  };
 }
 
 /**
@@ -72,13 +81,7 @@ function combineName(first?: string, last?: string): string {
  */
 export async function saveUserInfo(info: StoredUserInfo, path = credentialPath()): Promise<void> {
   if (isUserInfoEmpty(info)) return;
-  // readStore preserves co-located api_key / oauth blocks and any
-  // unknown/foreign keys (captured on a hidden slot), so writing back
-  // only attaches the user block. A legacy single-line plaintext file
-  // parses into { api_key }, so this upgrades it to JSON in passing.
-  const { credentials } = await readStore(path);
-  credentials.user = { ...info };
-  await writeStore(credentials, path);
+  await updateStore(async (read) => withUserInfo(await read(), info), path);
 }
 
 /**
@@ -104,12 +107,12 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
  * no-op when there is nothing to clear.
  */
 export async function clearUserInfo(path = credentialPath()): Promise<void> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent" || !credentials.user) return;
-  delete credentials.user;
-  if (!credentials.api_key && !credentials.oauth && !hasPreservedUnknownData(credentials)) {
-    await deleteStore(path);
-    return;
-  }
-  await writeStore(credentials, path);
+  await updateStore(async (read) => {
+    const credentials = await read();
+    if (!credentials.user) return;
+    delete credentials.user;
+    return credentials.api_key || credentials.oauth || hasPreservedUnknownData(credentials)
+      ? credentials
+      : null;
+  }, path);
 }

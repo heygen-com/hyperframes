@@ -164,6 +164,10 @@ To import corrected words from a transcript file, run `hyperframes transcribe tr
 It replaces the words in the active caption list. A copy of the list in an HTML or JavaScript comment stays unchanged.
 When you insert a word, you can leave its `id` blank. The importer gives it an unused ID so edits tied to existing words still point to them.
 
+When cutting by word with the media-use `transcript-cut.mjs` script, use zero-based indices.
+For example, `--remove-words "0,2-4"` removes the first word and the third through fifth words.
+A negative index or an incomplete range such as `0-` stops the cut with an error.
+
 ## Related topics
 
 - [Edit captions in the browser editor](/studio/assets-and-blocks#edit-captions)

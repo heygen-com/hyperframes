@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -221,6 +222,108 @@ describe("freeze-frame route", () => {
     expect(body.imageSrc).toBe(`../assets/freeze/${basename(output)}`);
     expect(body.after).toContain(`src="../assets/freeze/${basename(output)}"`);
     expect(existsSync(join(dir, "..", "outside"))).toBe(false);
+  });
+
+  it("decodes percent-encoded paths, strips query/hash, and resolves root-relative URLs from project root", async () => {
+    const encodedHtml = html.replace('src="media/talk.mp4"', 'src="media/my%20video.mp4?v=2#t=1"');
+    const calls1: string[][] = [];
+    const s1 = setup(pngWriter(calls1), { path: "index.html", html: encodedHtml });
+    const res1 = await s1.post({
+      path: "index.html",
+      expectedVersion: fileContentVersion(encodedHtml),
+      target: { id: "talk" },
+      playhead: 2.5,
+    });
+    expect(res1.status).toBe(200);
+    expect(calls1[0]).toContain(join(s1.dir, "media/my video.mp4"));
+
+    const rootedHtml = html.replace('src="media/talk.mp4"', 'src="/media/talk.mp4?v=2"');
+    const calls2: string[][] = [];
+    const s2 = setup(pngWriter(calls2), { path: "scenes/a.html", html: rootedHtml });
+    const res2 = await s2.post({
+      path: "scenes/a.html",
+      expectedVersion: fileContentVersion(rootedHtml),
+      target: { id: "talk" },
+      playhead: 2.5,
+    });
+    expect(res2.status).toBe(200);
+    expect(calls2[0]).toContain(join(s2.dir, "media/talk.mp4"));
+  });
+
+  it.each([
+    "https://example.com/talk.mp4",
+    "//cdn.example.com/talk.mp4",
+    "ftp://example.org/clip.mp4",
+    "rtsp://example.org/demo",
+    "file:///etc/passwd",
+    "%2e%2e/outside.mp4",
+    "/../outside.mp4",
+    "/a/../",
+    "/?v=1",
+  ])("rejects non-local or escaping media src %s with 403 before running ffmpeg", async (src) => {
+    const badHtml = html.replace('src="media/talk.mp4"', `src="${src}"`);
+    const calls: string[][] = [];
+    const { post } = setup(pngWriter(calls), { path: "index.html", html: badHtml });
+    const res = await post({
+      path: "index.html",
+      expectedVersion: fileContentVersion(badHtml),
+      target: { id: "talk" },
+      playhead: 2.5,
+    });
+    expect(res.status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(["", "   "])(
+    "rejects blank media src %j consistently with 400 before running ffmpeg",
+    async (src) => {
+      const blankHtml = html.replace('src="media/talk.mp4"', `src="${src}"`);
+      const calls: string[][] = [];
+      const { post } = setup(pngWriter(calls), { path: "index.html", html: blankHtml });
+      const res = await post({
+        path: "index.html",
+        expectedVersion: fileContentVersion(blankHtml),
+        target: { id: "talk" },
+        playhead: 2.5,
+      });
+      expect(res.status).toBe(400);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it.each(["/rootlink", "/rootlink/?t=1"])(
+    "rejects a symlink to the project root (%s) with 403 before running ffmpeg",
+    async (src) => {
+      const linkHtml = html.replace('src="media/talk.mp4"', `src="${src}"`);
+      const calls: string[][] = [];
+      const { dir, post } = setup(pngWriter(calls), { path: "scenes/a.html", html: linkHtml });
+      symlinkSync(dir, join(dir, "rootlink"), "junction");
+      const res = await post({
+        path: "scenes/a.html",
+        expectedVersion: fileContentVersion(linkHtml),
+        target: { id: "talk" },
+        playhead: 2.5,
+      });
+      expect(res.status).toBe(403);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("matches an encoded NFC video URL against an NFD filename on disk", async () => {
+    const nfcHtml = html.replace('src="media/talk.mp4"', 'src="media/caf%C3%A9.mp4"');
+    const calls: string[][] = [];
+    const { dir, post } = setup(pngWriter(calls), { path: "index.html", html: nfcHtml });
+    const nfdFile = join(dir, "media", "cafe\u0301.mp4");
+    mkdirSync(dirname(nfdFile), { recursive: true });
+    writeFileSync(nfdFile, "video");
+    const res = await post({
+      path: "index.html",
+      expectedVersion: fileContentVersion(nfcHtml),
+      target: { id: "talk" },
+      playhead: 2.5,
+    });
+    expect(res.status).toBe(200);
+    expect(calls[0]).toContain(nfdFile);
   });
 
   describe("still identity", () => {

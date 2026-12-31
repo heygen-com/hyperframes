@@ -67,12 +67,7 @@ export interface TimelineEditCallbackDeps {
   setElementFxAttribute?: {
     setLive: (element: TimelineElement, attr: string, value: string | null) => void;
     revertLive?: (element: TimelineElement, attr: string) => void;
-    setQuiet: (
-      element: TimelineElement,
-      attr: string,
-      value: string | null,
-      label: string,
-    ) => Promise<TimelineEditOutcome | void>;
+    setQuiet: NonNullable<TimelineEditCallbacks["onSetElementAttributeQuiet"]>;
     setMany?: TimelineEditCallbacks["onSetElementsAttributeQuiet"];
   };
 }

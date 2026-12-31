@@ -569,7 +569,7 @@ function chainBackFrom(
   return chain;
 }
 
-const SEEN_PER_PATH = 32;
+const SEEN_PER_PATH = 4096;
 
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 class SeenVersions extends Map<string, Set<string>> {
@@ -583,6 +583,9 @@ class SeenVersions extends Map<string, Set<string>> {
   }
   sawAt(path: string, hash: string | undefined): string | undefined {
     return hash && this.get(path)?.has(hash) ? hash : undefined;
+  }
+  mayHaveForgotten(path: string): boolean {
+    return (this.get(path)?.size ?? 0) >= SEEN_PER_PATH;
   }
 }
 
@@ -1989,17 +1992,16 @@ class Engine {
     overwrote: Readonly<Record<string, string>>,
   ): Promise<HistoryFileChange[]> {
     const wanted = new Set(paths.map((path) => this.logPath(path)).filter(this.studioWouldWrite));
-    const at = new Map(
-      Object.entries(overwrote).map(([path, version]) => {
-        const logPath = this.logPath(path);
-        return [logPath, this.seen.sawAt(logPath, hashOfVersion(version))];
-      }),
-    );
-    const others = this.windows.filter((open) => !sameWho(open.who, who));
-    const groups = this.outside ? [this.outside, ...others] : others;
+    const named = this.versionsNamed(overwrote);
+    const at = new Map([...named].map(([path, hash]) => [path, this.seen.sawAt(path, hash)]));
+    const groups = this.outside ? [this.outside, ...this.windows] : this.windows;
     const hits = groups.flatMap((group) =>
       [...group.changes.values()]
-        .filter((change) => wanted.has(change.path))
+        .filter((change) => {
+          if (!wanted.has(change.path)) return false;
+          if (group === this.outside || !sameWho(group.who, who)) return true;
+          return who.kind === "person" && named.get(change.path) === change.before;
+        })
         .map((change) => ({ group, change })),
     );
     const cuts: Array<string | undefined> = [];
@@ -2009,7 +2011,13 @@ class Engine {
       cuts.push(this.overwrittenBy(change, told, walked[i]!) ?? told);
     }
     hits.forEach(({ change }, i) => this.forgetOverwritten(change.path, walked[i]!));
-    return hits.flatMap(({ group, change }, i) => this.cutOut(group, change, cuts[i]) ?? []);
+    const cutIsLost = ({ path, before }: HistoryFileChange, cut: string | undefined) => {
+      const start = named.get(path);
+      return !cut && !!start && start !== before && this.seen.mayHaveForgotten(path);
+    };
+    return hits.flatMap(({ group, change }, i) =>
+      cutIsLost(change, cuts[i]) ? [] : (this.cutOut(group, change, cuts[i]) ?? []),
+    );
   }
 
   /** Walks the server's writes back from `change.after` to the stored bytes they replaced. */
@@ -2314,7 +2322,10 @@ class Engine {
   }
 
   async commitQuietly(): Promise<void> {
-    if (!this.step) return this.commitOutside();
+    if (!this.step) {
+      await this.commitOutside();
+      return this.forgetSeenIfIdle();
+    }
     await this.commitOutsideBefore();
     const left = [...(this.outside?.changes.values() ?? [])];
     clearTimeout(this.quietTimer);
@@ -2409,8 +2420,10 @@ class Engine {
     return this.historyBytes() + bytes <= this.budget();
   }
 
-  noteLeaving(name: string): void {
-    noteLeaving(this, name);
+  readonly pendingRestores = new Map<string, string>();
+
+  noteLeaving(name: string, retry?: string): void {
+    noteLeaving(this, name, retry);
   }
 
   async keepWithinBudget(): Promise<void> {
@@ -2627,7 +2640,14 @@ class Engine {
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
     await this.sweep(new Set(), foundBy);
-    return this.endWindow(window);
+    const entry = await this.endWindow(window);
+    this.forgetSeenIfIdle();
+    return entry;
+  }
+
+  forgetSeenIfIdle(): void {
+    const open = this.windows.length || this.outside || this.claimed || this.step;
+    if (!open && !this.overwritten.size) this.seen.clear();
   }
 
   leaveToStep(window: Group): void {
