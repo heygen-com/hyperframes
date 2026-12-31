@@ -192,7 +192,15 @@ const speaking = `data:text/javascript,import { existsSync, readFileSync, rename
 import fs from "node:fs";
 import { resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-if (process.env.TTS_LINK === "missing") {
+if (process.env.TTS_LINK === "no-id") {
+  const stat = fs.lstatSync;
+  fs.lstatSync = (path, ...args) => {
+    const found = stat(path, ...args);
+    if (found && args[0]?.bigint) found.ino = 0n;
+    return found;
+  };
+  syncBuiltinESMExports();
+} else if (process.env.TTS_LINK === "missing") {
   const mkdir = fs.mkdirSync;
   fs.mkdirSync = (path, ...args) => {
     const made = mkdir(path, ...args);
@@ -229,7 +237,7 @@ globalThis.fetch = async (url) => {
   } else if (process.env.TTS_LINK === "swap") {
     renameSync("project", "old");
     renameSync("other", "project");
-  } else if (process.env.TTS_LINK) {
+  } else if (process.env.TTS_LINK && process.env.TTS_LINK !== "no-id") {
     if (process.env.TTS_LINK === "move") unlinkSync("out");
     else if (existsSync("out")) rmdirSync("out");
     symlinkSync(process.cwd(), "out", "dir");
@@ -325,6 +333,72 @@ test(
     }
   },
 );
+
+for (const words of [false, true]) {
+  test(`a drive without file IDs can save speech: words=${words}`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const source = join(dir, "source.mp3");
+    writeFileSync(source, "new speech");
+    const args = ["--voice", "v1", "-o", "take.mp3"];
+    if (words) args.push("--words", "words.json");
+    const run = speak(dir, args, source, "no-id");
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(join(dir, "take.mp3"), "utf8"), "new speech");
+    if (words)
+      assert.equal(JSON.parse(readFileSync(join(dir, "words.json"), "utf8"))[0].text, "Hello");
+  });
+}
+
+for (const [flag, args] of [
+  ["--output", ["-o", "taken"]],
+  ["--output", ["-o", "taken", "--words", "words.json"]],
+  ["--words", ["-o", "take.mp3", "--words", "taken"]],
+]) {
+  test(`a folder at an output name is named before the request: ${args.join(" ")}`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "taken"));
+    const run = speak(dir, ["--voice", "v1", ...args], "");
+    assert.equal(run.status, 1);
+    assert.doesNotMatch(run.stderr, /speech requested/);
+    assert.ok(run.stderr.includes(`${flag} is a folder`), run.stderr);
+  });
+}
+
+test("speech alone replaces a link to a folder at its name", { skip: !canLink }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, "source.mp3");
+  writeFileSync(source, "new speech");
+  mkdirSync(join(dir, "other"));
+  symlinkSync(join(dir, "other"), join(dir, "take.mp3"), "dir");
+  const run = speak(dir, ["--voice", "v1", "-o", "take.mp3"], source);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(dir, "take.mp3"), "utf8"), "new speech");
+  assert.ok(lstatSync(join(dir, "other")).isDirectory());
+});
+
+for (const route of ["words.json", "words.json/", "middle/", "middle/."]) {
+  test(
+    `timing output cannot replace a link the speech folder goes through: ${route}`,
+    { skip: !canLink },
+    (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "heygen-tts-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, "assets"));
+      symlinkSync("assets", join(dir, "words.json"), "dir");
+      symlinkSync("words.json", join(dir, "middle"), "dir");
+      symlinkSync(route, join(dir, "alias"), "dir");
+      const args = ["--voice", "v1", "-o", "alias/take.mp3", "--words", "words.json"];
+      const run = speak(dir, args, "");
+      assert.equal(run.status, 1);
+      assert.doesNotMatch(run.stderr, /speech requested/);
+      assert.match(run.stderr, /--words is a folder/);
+      assert.ok(lstatSync(join(dir, "words.json")).isSymbolicLink());
+    },
+  );
+}
 
 for (const alias of [
   "same name",
