@@ -76,6 +76,11 @@ describe("parseGradient on a gradient the panel's controls cannot hold", () => {
     expect(stops.map((stop) => stop.position)).toEqual([0, 10, 20, 100]);
   });
 
+  it("keeps the hard stops a page writes as 0, and places what follows them where CSS does", () => {
+    const { stops } = parseGradient("linear-gradient(#f00 40%, #0f0 0px, #00f, #000 100%)")!;
+    expect(stops.map((stop) => stop.position)).toEqual([40, 0, 70, 100]);
+  });
+
   it("reads a named centre", () => {
     expect(parseGradient("radial-gradient(circle at top left, #f00, #00f)")).toMatchObject({
       centerX: 0,

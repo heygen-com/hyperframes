@@ -4,6 +4,7 @@ import { Plus, X } from "../../icons/SystemIcons";
 import {
   buildDefaultGradientModel,
   insertGradientStop,
+  hasGradient,
   parseGradient,
   serializeGradient,
   type GradientModel,
@@ -250,7 +251,7 @@ export function GradientField({
   const track = useTrackDesignInput();
   const previewRef = useRef<HTMLDivElement | null>(null);
   const editable = parseGradient(value);
-  if (!editable && value.includes("gradient(")) {
+  if (!editable && hasGradient(value)) {
     return (
       <div className={`${FIELD} space-y-3 p-3`}>
         {!cssValueCanLoad(value) && (

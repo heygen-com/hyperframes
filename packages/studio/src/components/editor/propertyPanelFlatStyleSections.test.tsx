@@ -108,6 +108,15 @@ describe("FlatStyleSection — Fill", () => {
     act(() => root.unmount());
   });
 
+  it("shows an image whose name says gradient as an image, not as a gradient to edit", () => {
+    const { host, root } = renderSection({
+      "background-image": 'url("http://localhost/projects/gradient-demo/gradient-bg.png")',
+    });
+    expect(host.querySelector('[aria-label="Stop 1 position"]')).toBeNull();
+    expect(host.textContent).toContain("Project asset");
+    act(() => root.unmount());
+  });
+
   it("clicking Gradient commits a serialized default gradient built from the current fill color", () => {
     const { host, root, onSetStyle } = renderSection();
     clickSegment(host, "Gradient");

@@ -91,6 +91,7 @@ function splitCssWhitespace(value: string): string[] {
 }
 
 function parsePercentToken(value: string | undefined): number | null {
+  if (/^0(px|deg)?$/.test(value ?? "")) return 0;
   if (!value?.endsWith("%")) return null;
   const parsed = parseCssNumber(value.slice(0, -1));
   return parsed != null && parsed >= 0 && parsed <= 100 ? parsed : null;
@@ -128,7 +129,7 @@ function placeStopsAsCssDoes(stops: ParsedStop[]): number[] {
   const last = stops.length - 1;
   stops.forEach(({ position }, index) => {
     if (position != null || index === 0) return placed.push(position ?? 0);
-    const previous = placed[index - 1]!;
+    const previous = Math.max(...placed);
     const nextIndex = stops.findIndex((stop, i) => i >= index && stop.position != null);
     const end = nextIndex === -1 ? last : nextIndex;
     const next = Math.max(previous, stops[end]!.position ?? 100);
@@ -308,6 +309,8 @@ export function buildDefaultGradientModel(fallbackColor?: string): GradientModel
     ]),
   };
 }
+
+export const hasGradient = (value: string): boolean => /-gradient\(/i.test(value);
 
 export function parseGradient(value: string | undefined): GradientModel | null {
   if (!value || value === "none") return null;
