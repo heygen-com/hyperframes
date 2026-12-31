@@ -1751,7 +1751,7 @@ export async function runEmbeddedMode(
   // Once createStudioServer returns, every subsequent exit path must close it.
   const [serverBuildSignature] = await Promise.all([
     loadPreviewServerBuildSignature(),
-    preloadStudioRenderModules(),
+    preloadStudioRenderModules().catch(() => {}),
   ]);
   let listening: string | undefined;
   const {
