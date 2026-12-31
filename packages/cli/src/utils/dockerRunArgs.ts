@@ -31,7 +31,6 @@ export interface DockerRunArgsInput {
   platform?: string;
   /** Environment read for the render-network settings forwarded into the container. Defaults to `process.env`. */
   hostEnv?: Readonly<Record<string, string | undefined>>;
-  /** The host install's half of the `sound-copy` rollout. */
   soundCopy?: boolean;
   options: DockerRenderOptions;
 }

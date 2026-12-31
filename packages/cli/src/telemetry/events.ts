@@ -116,7 +116,6 @@ export interface RenderObservabilityTelemetryPayload {
   /** Non-DE parallel-streaming router outcome ("screenshot" | "beginframe" —
    * routed; "eligible_off" — would route but the kill switch is off). */
   captureParallelStream?: string;
-  /** What became of the copies of video files' sound ("copied", "eligible_off", "end_differs", ...). */
   captureSoundCopy?: string;
   /** Chrome memory from the engine sampler (Phase −1, long-form render plan). */
   captureChromeBrowserRssPeakMb?: number;

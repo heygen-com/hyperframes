@@ -191,7 +191,6 @@ export interface RenderCaptureObservability extends StaticCompositionCounts {
    * matches what actually streamed.
    */
   captureParallelStream?: "screenshot" | "beginframe" | "eligible_off";
-  /** What became of the copies of video files' sound; the same check decides `eligible_off` and a copy. */
   soundCopy?: SoundCopyWord;
   protocolTimeoutMs?: number;
   pageNavigationTimeoutMs?: number;
