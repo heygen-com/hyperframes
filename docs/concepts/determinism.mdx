@@ -5,7 +5,8 @@ description: "Same input, identical output. Every time."
 
 The same [composition](/concepts/compositions) always produces the same video.
 That is the guarantee everything else rests on — it is why automated pipelines,
-CI tests, and AI-driven editing can be trusted.
+CI tests, and AI-driven editing can be trusted. A few frames can still differ by some
+pixels between renders: see [the exceptions](#why-the-same-frame-always-comes-out-the-same).
 
 ## Why the same frame always comes out the same
 
@@ -68,8 +69,8 @@ same whatever the page drew before them. Two cases can still differ slightly wit
 worker count, chunk boundaries or seek order, or from one run to the next:
 
 - [Motion blur](/guides/motion-blur#cost-and-limits).
-- Elements that are being scaled or moved. Chrome can place their edges differently
-  depending on the frames before, in either capture mode.
+- Elements that are scaled or moved, sometimes even after they stop. Chrome can draw them
+  slightly differently, in either capture mode.
 
 ## How HyperFrames enforces determinism
 
@@ -124,7 +125,7 @@ is used only when `HF_DE_PARALLEL_STREAM=true` or when the router forces a paral
 stream (`packages/producer/src/services/render/stages/captureStreamingStage.ts`), to
 shrink the ordered writer's reorder window. Frame independence comes from absolute
 per-frame seeks, the virtual clock, and whole-tile raster (subject to the motion-blur,
-moving-edge and lazy first-render tween exceptions noted above).
+moving-element and lazy first-render tween exceptions noted above).
 
 Draw-history independence is verified pixel-for-pixel in
 `packages/engine/src/services/frameIndependence.browser.test.ts`: launching headless
@@ -140,8 +141,8 @@ worker orchestration, frame adapters, or encoding.
 ## Rule out your machine as a variable
 
 Fonts and Chrome versions differ between computers, so a local render can shift
-by a pixel from one machine to the next. Render in Docker when you need exact
-reproducibility:
+by a pixel from one machine to the next. Render in Docker to remove those
+differences:
 
 ```bash
 npx hyperframes render --docker --output output.mp4
