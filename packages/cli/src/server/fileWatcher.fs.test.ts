@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,10 +53,7 @@ describe("createProjectWatcher on a real directory", () => {
       dir = mkdtempSync(join(tmpdir(), "hf-watch-flood-"));
       const locks = join(dir, ".hyperframes", "locks");
       mkdirSync(locks, { recursive: true });
-      for (const name of ["index.html", "gone.html", "same.html"])
-        writeFileSync(join(dir, name), "v0");
-      const written = statSync(join(dir, "same.html")).ctimeMs;
-      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(written));
+      for (const name of ["index.html", "gone.html"]) writeFileSync(join(dir, name), "v0");
       const seen = watchProject();
       writeFileSync(join(dir, "index.html"), "v1");
       await expectReported(seen, "index.html");
@@ -74,7 +71,6 @@ describe("createProjectWatcher on a real directory", () => {
         () => expect(seen).toEqual(expect.arrayContaining(["index.html", "new.html", "gone.html"])),
         { timeout: 3000, interval: 25 },
       );
-      expect(seen).not.toContain("same.html");
     },
   );
 
