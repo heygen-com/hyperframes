@@ -1,9 +1,10 @@
-import { lstatSync, readdirSync, watch, type Dirent, type FSWatcher } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, watch, type Dirent, type FSWatcher } from "node:fs";
+import { basename, dirname, join, normalize, relative, sep } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { isProjectIgnoredDir } from "@hyperframes/core/project-folders";
 import {
   affectsProjectSignature,
+  listProjectFilesAsync,
   STUDIO_SIGNATURE_MANIFEST_PATHS,
 } from "@hyperframes/studio-server";
 
@@ -34,15 +35,55 @@ function isDirectory(path: string): boolean {
   }
 }
 
+const stampOf = (stat: { ctimeMs: number; size: number }) => `${stat.ctimeMs}-${stat.size}`;
+
+/** Each project file as last reported, to find the changes whose notices Windows dropped. */
+function trackReportedFiles(projectDir: string) {
+  const list = async () =>
+    new Map(
+      (await listProjectFilesAsync(projectDir)).map((file) => [
+        normalize(file.path),
+        stampOf(file),
+      ]),
+    );
+  const reported = new Map<string, string>();
+  const listed = list().then((files) => {
+    for (const [path, stamp] of files) if (!reported.has(path)) reported.set(path, stamp);
+  });
+  return {
+    note(path: string) {
+      let stamp = "";
+      try {
+        stamp = stampOf(lstatSync(join(projectDir, path)));
+      } catch {
+        // Gone, or held by another program: the next look reports it if it is there.
+      }
+      reported.set(path, stamp);
+    },
+    async unreported(): Promise<string[]> {
+      await listed;
+      const files = await list();
+      const changed = [...files].filter(([path, stamp]) => reported.get(path) !== stamp);
+      const gone = [...reported].filter(
+        ([path, stamp]) => stamp && !files.has(path) && !existsSync(join(projectDir, path)),
+      );
+      return [...changed, ...gone].map(([path]) => path);
+    },
+  };
+}
+
 // On Linux, Node's `recursive` watch arms inotify per file inode, so a file replaced by rename
 // (an atomic save) is never reported again; a watch per directory reports children by name.
 function watchProjectTree(
   projectDir: string,
   onChange: (relativePath: string) => void,
+  onDropped: () => void,
 ): () => void {
   if (process.platform !== "linux") {
     const tree = watch(projectDir, { recursive: true }, (_event, filename) => {
       if (filename) onChange(filename.toString());
+      // Windows sends one notice without a name for all it dropped when too many came at once.
+      else onDropped();
     });
     // An async 'error' (e.g. EMFILE) with no listener would crash the process.
     tree.on("error", () => tree.close());
@@ -127,32 +168,51 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
   let lastFlushAt = Number.NEGATIVE_INFINITY;
   let closeTree: (() => void) | null = null;
 
-  try {
-    closeTree = watchProjectTree(projectDir, (relativePath) => {
-      // Studio's two manifests affect the signature despite the .hyperframes exclusion.
-      // Admit them here; the reload listener still applies its own filter.
-      if (
-        !shouldWatchProjectFile(relativePath) &&
-        !affectsProjectSignature(projectDir, join(projectDir, relativePath))
-      ) {
-        return;
-      }
+  const files = process.platform === "win32" ? trackReportedFiles(projectDir) : null;
+  let dropped = false;
 
-      pendingPaths.add(relativePath);
-      if (debounceTimer) clearTimeout(debounceTimer);
-      const delay = Math.max(QUIET_MS, lastFlushAt + BURST_MS - Date.now());
-      debounceTimer = setTimeout(() => {
-        const changedPaths = [...pendingPaths];
-        pendingPaths.clear();
-        debounceTimer = null;
-        lastFlushAt = Date.now();
-        for (const changedPath of changedPaths) {
-          for (const fn of listeners) {
-            fn(changedPath);
-          }
-        }
-      }, delay);
+  const flush = () => {
+    const changedPaths = [...pendingPaths];
+    pendingPaths.clear();
+    debounceTimer = null;
+    lastFlushAt = Date.now();
+    for (const changedPath of changedPaths) {
+      files?.note(changedPath);
+      for (const fn of listeners) fn(changedPath);
+    }
+    if (!dropped) return;
+    dropped = false;
+    void files?.unreported().then((paths) => {
+      if (!closeTree) return;
+      for (const path of paths) pendingPaths.add(path);
+      if (paths.length > 0) scheduleFlush();
     });
+  };
+  const scheduleFlush = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(flush, Math.max(QUIET_MS, lastFlushAt + BURST_MS - Date.now()));
+  };
+
+  try {
+    closeTree = watchProjectTree(
+      projectDir,
+      (relativePath) => {
+        // Studio's two manifests affect the signature despite the .hyperframes exclusion.
+        // Admit them here; the reload listener still applies its own filter.
+        if (
+          !shouldWatchProjectFile(relativePath) &&
+          !affectsProjectSignature(projectDir, join(projectDir, relativePath))
+        ) {
+          return;
+        }
+        pendingPaths.add(relativePath);
+        scheduleFlush();
+      },
+      () => {
+        dropped = true;
+        scheduleFlush();
+      },
+    );
   } catch {
     // fs.watch may fail on some platforms — degrade gracefully (no auto-refresh)
   }
@@ -168,6 +228,7 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
       if (debounceTimer) clearTimeout(debounceTimer);
       pendingPaths.clear();
       closeTree?.();
+      closeTree = null;
       listeners.clear();
     },
   };
