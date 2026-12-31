@@ -762,6 +762,32 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it("lines a clip up with a clip in another file at the time it plays in the film", async () => {
+    const dir = batchProject().dir;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main" data-duration="20"><div id="clip" data-start="12" data-duration="2" data-track-index="0"></div><div id="scene" data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="4.1" data-duration="10" data-track-index="1"></div></div>`,
+    );
+    writeFileSync(
+      join(dir, "compositions/scene.html"),
+      `<div data-composition-id="scene"><div id="nested" data-start="3" data-duration="2" data-track-index="0"></div></div>`,
+    );
+    const timing = (file: string, id: string) => {
+      const clip = parseHTML(readFileSync(join(dir, file), "utf8")).document.getElementById(id);
+      return [clip?.getAttribute("data-start"), clip?.getAttribute("data-duration")];
+    };
+    try {
+      expect((await run(dir, "move", "#clip", "after:#nested")).status).toBe(0);
+      expect(timing("index.html", "clip")).toEqual(["9.1", "2"]);
+      expect((await run(dir, "move", "#nested", "start-of:#clip")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "2"]);
+      expect((await run(dir, "trim", "#nested", "--end", "end")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "5"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("uses the nested composition duration for time bounds", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-timeline-nested-"));
     try {

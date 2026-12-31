@@ -101,10 +101,13 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
     const found = resolveRef(timeline, anchorRef);
     return found.ok ? found.row : undefined;
   };
+  // Nested rows use the visible host clip duration as their composition bound.
+  const duration =
+    row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration;
   const parseTime = (expression: string) => {
     const parsed = parseTimeExpression(expression, {
       row,
-      duration: timeline.duration,
+      duration,
       fps: fpsFor(project.indexPath),
       resolveAnchor: anchor,
     });
@@ -131,9 +134,7 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
       before,
       resolved,
       parseTime,
-      // Nested rows use the visible host clip duration as their composition bound.
-      duration:
-        row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
+      duration,
     },
   };
 }

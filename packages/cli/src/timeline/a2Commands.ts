@@ -138,6 +138,8 @@ function planEditContext(
   project: ReturnType<typeof resolveProject>,
 ): MutationContext {
   const { edit: planEdit, row, before, resolved } = prepared;
+  const duration =
+    row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration;
   return {
     ref: planEdit.ref as string,
     row,
@@ -146,14 +148,14 @@ function planEditContext(
     parseTime: (expression) =>
       parseTimeExpression(expression, {
         row,
-        duration: timeline.duration,
+        duration,
         fps: fpsFor(project.indexPath),
         resolveAnchor: (anchorRef) => {
           const anchor = resolveRef(timeline, anchorRef);
           return anchor.ok ? anchor.row : undefined;
         },
       }),
-    duration: row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
+    duration,
   };
 }
 
