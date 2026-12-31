@@ -86,6 +86,9 @@ describe("cleanLeftovers", () => {
     const own = createOwnedRenderDir(join(scratch, "self-"));
     stamp = JSON.parse(readFileSync(join(own, "owner.json"), "utf-8"));
     rmSync(own, { recursive: true });
+    vi.stubEnv("LOCALAPPDATA", join(scratch, "Local"));
+    vi.stubEnv("HOME", scratch);
+    vi.stubEnv("USERPROFILE", scratch);
     vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", join(scratch, "extract-cache"));
     // Stands in for a render in progress: a running process that owns its work dir.
     liveRender = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -131,7 +134,74 @@ describe("cleanLeftovers", () => {
     expect(existsSync(debugNotes)).toBe(true);
   });
 
-  it("clears the frame cache an earlier version left in Windows' temp folder, never through a link", async () => {
+  it("does not create a Windows work folder to preview a global cleanup", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const temp = join(scratch, "Local", "Temp");
+      mkdirSync(temp, { recursive: true });
+      for (const key of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(key, temp);
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", undefined);
+      await run({ global: true, dryRun: true });
+      expect(existsSync(join(scratch, ".cache", "hyperframes", "work"))).toBe(false);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it.each(["default", "custom"])(
+    "cleans legacy and %s Windows work and frames only with --global",
+    async (location) => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      try {
+        const legacy = join(scratch, "Local", "hyperframes", "work");
+        const custom = location === "custom" ? join(scratch, "custom") : undefined;
+        vi.stubEnv("HYPERFRAMES_CACHE_DIR", custom);
+        const profile = join(custom ?? join(scratch, ".cache", "hyperframes"), "work");
+        const oldWork = plant(profile, "hf-render-Zy13AB", undefined, true);
+        const abandoned = plant(legacy, "hf-render-Qw12Er", undefined, true);
+        const cache = join(legacy, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
+        const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
+        const oldFrames = plant(
+          join(profile, basename(cache)),
+          "hfcache-old.partial-2",
+          undefined,
+          true,
+        );
+        const leftovers = [abandoned, partial, oldWork, oldFrames];
+        await run();
+        expect(leftovers.every((path) => existsSync(path))).toBe(true);
+        await run({ global: true });
+        expect(leftovers.filter((path) => existsSync(path))).toEqual([]);
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
+
+  it("cleans only abandoned Windows work and frames after the cache moves", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const old = join(scratch, ".cache", "hyperframes", "work");
+      const custom = join(scratch, "custom");
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", custom);
+      const cache = join(old, "hyperframes-extract-cache-" + (process.getuid?.() ?? "u"));
+      const abandoned = plant(old, "hf-render-Ab1234", undefined, true);
+      const partial = plant(cache, "hfcache-old.partial-1", undefined, true);
+      const moved = plant(join(custom, "work"), "hf-render-Cd5678", undefined, true);
+      const live = plant(old, "hf-render-Ef1234", liveRender.pid);
+      const unrelated = plant(old, "keep", undefined, true);
+      const linked = join(old, "hf-render-Gh5678");
+      symlinkSync(unrelated, linked, "junction");
+
+      await run({ global: true });
+      expect([abandoned, partial, moved].filter((dir) => existsSync(dir))).toEqual([]);
+      expect([live, unrelated, linked].every((dir) => existsSync(dir))).toBe(true);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("clears the default Windows frame cache with an override, never through a link", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
       const name = `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`;

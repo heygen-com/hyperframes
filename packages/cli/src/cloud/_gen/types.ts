@@ -635,7 +635,12 @@ export interface ModelVideoResponse {
   height?: number | null;
   seed?: number | null;
   timings?: ModelVideoTimings | null;
-  failure_code?: "generation_failed" | "generation_cancelled" | "usage_limit_reached" | null;
+  failure_code?:
+    | "generation_failed"
+    | "generation_cancelled"
+    | "insufficient_credit"
+    | "usage_limit_reached"
+    | null;
   failure_message?: string | null;
 }
 

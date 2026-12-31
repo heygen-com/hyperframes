@@ -89,7 +89,7 @@ export function readFreezeSource(
   const { document } = parseSourceDocument(html);
   const el = findTargetElement(document, target);
   if (!el || el.tagName.toLowerCase() !== "video") return null;
-  const src = el.getAttribute("src");
+  const src = el.getAttribute("src")?.trim();
   const start = numberAttr(el, "data-start");
   const duration = numberAttr(el, "data-duration");
   if (!src || start === null || duration === null) return null;

@@ -6,7 +6,8 @@ import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 
 const writes = vi.hoisted(() => [] as Array<(source: object | null) => void>);
-vi.mock("./elementPickerWrites", () => ({
+vi.mock("./elementPickerWrites", async (original) => ({
+  ...(await original<typeof import("./elementPickerWrites")>()),
   writePicked: () => new Promise((resolve) => writes.push(resolve)),
 }));
 

@@ -2,7 +2,7 @@
 // or grid cells: cuts, flashes (frames that return to the picture before), appears and disappears, holds (0.3 s or
 // more) and other motion, by frame. The map adds the sound's onsets and beats and groups windows worth a close look.
 import { findCuts } from "./cuts.js";
-import { grey, readClip, round, videoClip, writeImage, type Roi, type VideoInfo } from "./media.js";
+import { encodePng, grey, readClip, round, videoClip, type Roi, type VideoInfo } from "./media.js";
 
 // The width motion-rhythm reads motion at, so its still threshold carries over.
 const EVENT_W = 160;
@@ -345,7 +345,7 @@ export function detectEvents(opts: DetectOptions): Detected {
 }
 
 /** One picture of each shown event's before|after pair, its region boxed in red. */
-export function drawStrip(d: Detected, out: string): string {
+export function drawStrip(d: Detected): Buffer {
   const { rgb, w, h, shown } = d;
   const per = Math.max(1, Math.floor(STRIP_W / (2 * w + 12)));
   const cw = per * (2 * w + 12);
@@ -365,7 +365,7 @@ export function drawStrip(d: Detected, out: string): string {
             px.set([255, 0, 0], ((oy + y) * cw + x0 + x) * 3);
     });
   });
-  return writeImage(out, px, cw, ch);
+  return encodePng(px, cw, ch, false);
 }
 
 export interface LookWindow {

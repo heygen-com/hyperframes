@@ -111,6 +111,10 @@ export async function clipOf(project: string, want?: string): Promise<Clip> {
   const page = await readFile(join(project, "index.html"), "utf8").catch(() =>
     refuse(`${project} has no index.html: Auto needs a project with the clip in it.`, "no_page"),
   );
+  return clipFromPage(project, page, want);
+}
+
+export async function clipFromPage(project: string, page: string, want?: string): Promise<Clip> {
   const videos = [...page.matchAll(/<video\b[^>]*>/g)].map((m) => m[0]);
   const rawSrcOf = (tag: string) => /\ssrc="([^"]+)"/.exec(tag)?.[1] ?? "";
   const srcOf = (tag: string) => decodeURIComponent(rawSrcOf(tag));
@@ -201,7 +205,7 @@ async function probed(path: string, src: string): Promise<Omit<Clip, "tag">> {
   };
 }
 
-const wordsIn = (file: string): Word[] =>
+export const wordsIn = (file: string): Word[] =>
   loadTranscript(file).words.map(({ text, start, end }) => ({ text, start, end }));
 
 /** The clip's words: this run's own transcript once made, else transcribed now; never a transcript found beside it. */

@@ -3,6 +3,8 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_AUTOMATION_POINTS } from "@hyperframes/core/audio-automation";
+import { useVolumeAutomation } from "./useVolumeAutomation";
 import { FlatMediaSection } from "./propertyPanelFlatMediaSection";
 import { MediaSection } from "./propertyPanelMediaSection";
 import type { DomEditSelection } from "./domEditing";
@@ -422,12 +424,13 @@ function makeAudioElement(dataAttributes: Record<string, string> = {}): DomEditS
   });
 }
 
-function renderWithRate(element: DomEditSelection, onSetAttribute = vi.fn()) {
+function renderWithRate(element: DomEditSelection, onSetAttribute = vi.fn(), time = 0) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  act(() => {
-    root.render(
+  function Panel() {
+    const { rate } = useVolumeAutomation(element, time, onSetAttribute);
+    return (
       <FlatMediaSection
         projectDir={null}
         element={element}
@@ -436,20 +439,58 @@ function renderWithRate(element: DomEditSelection, onSetAttribute = vi.fn()) {
         onSetAttribute={onSetAttribute}
         onSetHtmlAttribute={vi.fn()}
         onSetAttributeBatch={vi.fn()}
-        rate={{
-          automated: false,
-          automatedValue: undefined,
-          onAutomate: vi.fn(),
-          onRemoveAutomation: vi.fn(),
-          onCommitAt: vi.fn(),
-          canApplyPreset: true,
-          onApplyPreset: vi.fn(),
-        }}
-      />,
+        rate={rate}
+      />
     );
-  });
+  }
+  act(() => root.render(<Panel />));
   return { host, root, onSetAttribute };
 }
+
+it.each(["pointer", "keyboard", "text"])(
+  "keeps the saved speed when a full lane refuses %s input",
+  (input) => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, t) => ({ t, v: 1 }));
+    const automation = JSON.stringify({ version: 1, lanes: [{ target: "rate", points }] });
+    const { host, root, onSetAttribute } = renderWithRate(
+      makeAudioElement({ automation }),
+      vi.fn(),
+      0.5,
+    );
+    const track = host.querySelector<HTMLElement>('[role="slider"][aria-label="Speed"]')!;
+    const row = track.parentElement!;
+    expect(track.getAttribute("aria-valuenow")).toBe("500");
+    if (input === "pointer") {
+      Object.defineProperty(track, "getBoundingClientRect", {
+        value: () => ({ left: 0, width: 100 }),
+      });
+      for (const type of ["pointerdown", "pointerup"]) {
+        act(() => {
+          track.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, clientX: 100, pointerId: 1 }),
+          );
+        });
+      }
+    } else if (input === "keyboard") {
+      act(() => {
+        track.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      });
+    } else {
+      act(() => row.querySelector<HTMLElement>("[data-flat-slider-value]")!.click());
+      const field = row.querySelector<HTMLInputElement>("input")!;
+      act(() => {
+        typeInto(field, "10");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      act(() => field.blur());
+    }
+    expect(onSetAttribute).not.toHaveBeenCalled();
+    expect(row.textContent).toContain("1x");
+    expect(track.getAttribute("aria-valuenow")).toBe("500");
+    act(() => root.unmount());
+  },
+);
 
 function labelsOf(host: HTMLElement): string[] {
   return [...host.querySelectorAll('[data-flat-slider-track="true"]')].map(

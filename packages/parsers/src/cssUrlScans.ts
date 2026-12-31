@@ -69,11 +69,11 @@ function firstAccepted(source: string, candidates: Finder, accept: (i: number) =
   });
 }
 
-function urlFinders(source: string) {
+function urlFinders(source: string, nonSpace = /\S/g) {
   return {
-    ws: finder(source, /\S/g),
+    ws: finder(source, nonSpace),
     stop: finder(source, /[)"']/g),
-    close: finder(source, /\S/g),
+    close: finder(source, nonSpace),
   };
 }
 type UrlFinders = ReturnType<typeof urlFinders>;
@@ -141,28 +141,84 @@ function cssStringEnd(source: string, start: number): number {
   return source.length;
 }
 
+const URL_ESCAPE = /\\(?:[0-9a-f]{1,6}(?:\r\n|[ \t\r\n\f])?|[^\r\n\f])/iy;
+
+// Quotes, braces and comment openers after the first bad character are part of the bad URL.
+function badUrlEnd(source: string, start: number): number {
+  for (let i = start; i < source.length; i++) {
+    if (source[i] === ")") return i + 1;
+    if (source[i] === "\\") i++;
+  }
+  return source.length;
+}
+
+function endsBareUrl(c: string): boolean {
+  const code = c.charCodeAt(0);
+  return (code > 0 && code <= 32) || code === 127 || c === ")" || c === "(" || isQuote(c);
+}
+
+function styleUrlArgument(
+  source: string,
+  start: number,
+  f: UrlFinders,
+): UrlArgument | { end: number } | null {
+  const w = f.ws(start);
+  if (isQuote(source[w])) return quotedArgument(source, w, f, false, cssStringEnd(source, w));
+  let i = w;
+  while (i < source.length && !endsBareUrl(source[i]!)) {
+    if (source[i] === "\\") {
+      const next = endOfMatchAt(URL_ESCAPE, source, i);
+      if (next === -1) break;
+      i = next;
+    } else {
+      i++;
+    }
+  }
+  const end = f.close(i);
+  if (i > w && source[end] === ")") return { end: end + 1, quote: "", url: source.slice(w, i) };
+  return { end: badUrlEnd(source, i) };
+}
+
+function quotedImportArgument(source: string, start: number): UrlArgument | { end: number } {
+  const quote = source[start]!;
+  const close = cssStringEnd(source, start);
+  const end = close + 1;
+  if (source[close] !== quote) return { end };
+  return { end, quote, url: source.slice(start + 1, close) };
+}
+
+function styleAssetToken(
+  source: string,
+  open: RegExpExecArray,
+  f: UrlFinders,
+): UrlArgument | { end: number } | null {
+  const start = open.index + open[0].length;
+  if (open[0][0] === "\\") return null;
+  if (open[0] === "/*") {
+    const close = source.indexOf("*/", start);
+    return { end: close < 0 ? source.length : close + 2 };
+  }
+  if (isQuote(open[0])) return { end: cssStringEnd(source, open.index) + 1 };
+  if (open[0][0] === "@") return quotedImportArgument(source, start);
+  return styleUrlArgument(source, start, f);
+}
+
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
-export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
-  const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
-  const f = urlFinders(source);
+export function* styleAssetUrlMatches(
+  source: string,
+  mode: "rewrite" | "references" = "rewrite",
+): Generator<ScanMatch<UrlParts>> {
+  const pattern = /\\[\s\S]|\/\*|["']|\burl\(/g;
+  const token =
+    mode === "references"
+      ? new RegExp(pattern.source + String.raw`|@import\s+(?=["'])`, "gi")
+      : pattern;
+  const f = urlFinders(source, /[^ \t\r\n\f]/g);
   for (let open = token.exec(source); open; open = token.exec(source)) {
-    if (open[0][0] === "\\") continue;
-    if (open[0] === "/*") {
-      const end = source.indexOf("*/", token.lastIndex);
-      if (end < 0) return;
-      token.lastIndex = end + 2;
-      continue;
-    }
-    if (isQuote(open[0])) {
-      token.lastIndex = cssStringEnd(source, open.index) + 1;
-      continue;
-    }
-    const w = f.ws(token.lastIndex);
-    const arg = isQuote(source[w])
-      ? quotedArgument(source, w, f, true, cssStringEnd(source, w))
-      : trimmedUrlArgument(source, w, f);
+    const arg = styleAssetToken(source, open, f);
     if (!arg) continue;
     token.lastIndex = arg.end;
+    if (!("url" in arg)) continue;
     yield { index: open.index, parts: [source.slice(open.index, arg.end), arg.quote, arg.url] };
   }
 }

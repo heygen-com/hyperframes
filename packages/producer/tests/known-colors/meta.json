@@ -1,0 +1,16 @@
+{
+  "name": "Known SDR colors",
+  "description": "The center of each patch must match its authored sRGB color after encoding.",
+  "tags": ["color", "mp4", "sdr"],
+  "colorPatches": [
+    ["#ff0000", "#00ff00", "#0000ff", "#00ffff", "#ff00ff"],
+    ["#ffff00", "#f1c27d", "#8d5524", "#3366cc", "#e64a19"],
+    ["#000000", "#080808", "#101010", "#202020", "#404040"],
+    ["#606060", "#808080", "#bfbfbf", "#ebebeb", "#ffffff"]
+  ],
+  "minPsnr": 30,
+  "maxFrameFailures": 0,
+  "minAudioCorrelation": 0.9,
+  "maxAudioLagWindows": 120,
+  "renderConfig": { "fps": 24, "workers": 1 }
+}

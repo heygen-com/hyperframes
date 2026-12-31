@@ -29,7 +29,7 @@ import {
 } from "@hyperframes/share";
 import { createShareAccess, shareSite } from "./auth.js";
 import { assertReviewUploadStorage, bindCliShareProject } from "./host.js";
-import { prepareShareRender } from "./render.js";
+import { prepareShareRender, CHANGED_RETRY } from "./render.js";
 import { prepareCliShareSource, uncheckedSource, type PreparedShareSource } from "./sources.js";
 import { observeShareMutation, type ShareAttempt, type ShareSurface } from "./telemetry.js";
 
@@ -53,11 +53,14 @@ async function refreshShare(
   dir: string,
   client: ReviewClient,
   expectedProjectId?: string,
-  onRecovery?: (pending: boolean) => void,
+  onRecovery?: (pending: boolean, operationId?: string) => void,
 ) {
   const share = await reviewStatus({ projectPath: dir, client });
   if (expectedProjectId) assertUploadProject(share, expectedProjectId);
-  if (onRecovery) onRecovery(isProcessing(await pendingReviewExport(dir), share));
+  if (onRecovery) {
+    const pending = await pendingReviewExport(dir);
+    onRecovery(isProcessing(pending, share), pending?.operationId);
+  }
   if (share) await refreshReviewExport(dir, client);
   return share;
 }
@@ -65,7 +68,7 @@ async function readStatus(
   dir: string,
   client: ReviewClient,
   expectedProjectId?: string,
-  onRecovery?: (pending: boolean) => void,
+  onRecovery?: (pending: boolean, operationId?: string) => void,
 ) {
   const share = await refreshShare(dir, client, expectedProjectId, onRecovery);
   const project = await readProject(share, client);
@@ -192,16 +195,35 @@ function assertAudience(audience: AccessMode, space: Space) {
   if (!space.review_entitlements?.allowed_collaborative_access_modes.includes(audience))
     throw new ReviewFailed(402, "review_subscription_required");
 }
-function assertResumeSource(current: ShareState, input: ShareAction) {
+function hasRetryTarget(current: ShareState) {
+  if (current.share) return true;
+  if (!current.reviewId) return false;
+  const projectId = current.pending?.projectId;
+  return !projectId || projectId === current.reviewId;
+}
+function resumeSource(current: ShareState, input: ShareAction, started?: string) {
+  if (input.action !== "share" || !hasRetryTarget(current)) return;
+  const pending = current.pending;
+  if (!pending) {
+    if (started || current.version.failedUpload) throw new Error(CHANGED_RETRY);
+    return;
+  }
+  if (started && started !== pending.operationId) throw new Error(CHANGED_RETRY);
+  assertRetryProject(current, pending.projectId);
+  return pending;
+}
+function resumeRequest(pending: ReturnType<typeof resumeSource>) {
+  return pending
+    ? { resumeOnly: { operationId: pending.operationId, refusal: CHANGED_RETRY } }
+    : {};
+}
+function assertRetryProject(current: ShareState, projectId: string | null) {
   if (
-    current.share &&
-    current.pending &&
-    input.action === "share" &&
-    current.version.source !== "ready"
+    !current.share ||
+    current.version.source !== "ready" ||
+    (projectId && projectId !== current.share.projectId)
   )
-    throw new Error(
-      "The shared video is unfinished and local edits have changed. Run hyperframes share --update to explicitly upload the current project.",
-    );
+    throw new Error(CHANGED_RETRY);
 }
 export function createShareService(
   projectPath: string,
@@ -230,6 +252,7 @@ export function createShareService(
     input: ShareAction,
     projectId: string,
     sources: PreparedShareSource,
+    pending: ReturnType<typeof resumeSource>,
     attempt: ShareAttempt,
     phase: (step: SharePhase) => Promise<void>,
   ) => {
@@ -246,6 +269,7 @@ export function createShareService(
         if (value?.step === "checking") void phase("checking");
       },
       allowPending: true,
+      ...resumeRequest(pending),
       ...(sources.filesForExport && { filesForExport: sources.filesForExport }),
       requireSource: sources.requireSource,
       omitSource: sources.source.at === "video_only",
@@ -268,7 +292,8 @@ export function createShareService(
       updated: input.action === "update" && added,
     };
   };
-  const uploadTarget = async (current: ReviewShare | null, input: ShareAction, space?: string) => {
+  const uploadTarget = async (state: ShareState, input: ShareAction, space?: string) => {
+    const current = state.share;
     const share = current
       ? await reviewStatus({ projectPath: dir, client })
       : await shareForReview({
@@ -277,6 +302,7 @@ export function createShareService(
           client,
           spaceId: space,
           audience: input.audience,
+          expectedUnopenedId: state.reviewId,
           confirmed: input.confirmedReview,
         });
     assertUploadProject(share, current?.projectId ?? confirmedId(input));
@@ -305,7 +331,11 @@ export function createShareService(
   ): Promise<ShareState> => {
     await auth.access();
     attempt.authenticated();
-    let current = await readStatus(dir, client, undefined, attempt.recover);
+    let started: string | undefined;
+    let current = await readStatus(dir, client, undefined, (processing, operationId) => {
+      started = operationId;
+      attempt.recover(processing);
+    });
     assertConfirmedReview(current.reviewId, input);
     if (current.share && input.audience && changesAudience(input, current.share)) {
       assertExistingIntent(current.share, { ...input, audience: undefined });
@@ -326,11 +356,11 @@ export function createShareService(
     const space = current.share
       ? current.share.space?.id
       : await preflightFirst(dir, client, input);
-    assertResumeSource(current, input);
+    const pending = resumeSource(current, input, started);
     assertReviewUploadStorage();
     await phase("rendering");
-    await prepareShareRender(dir);
-    const target = await uploadTarget(current.share, input, space);
+    await prepareShareRender(dir, pending);
+    const target = await uploadTarget(current, input, space);
     await phase("uploading_source");
     const sources = await prepareSelectedSource(
       dir,
@@ -339,10 +369,11 @@ export function createShareService(
       input,
       await canAttachSource(target.spaceId, flags),
       options.surface === "local_studio",
+      Boolean(pending),
     );
     if (sources.requireSource) await checkPreparedTarget(target);
     await phase("uploading_video");
-    return upload(input, target.projectId, sources, attempt, phase);
+    return upload(input, target.projectId, sources, pending, attempt, phase);
   };
   async function canAttachSource(
     spaceId: string | undefined,
@@ -470,12 +501,13 @@ async function prepareSelectedSource(
   input: ShareAction,
   shareFiles: boolean,
   reuseOnly: boolean,
+  retry: boolean,
 ): Promise<PreparedShareSource> {
   if ((!reuseOnly && input.includeSource !== true) || input.videoOnly || (reuseOnly && !spaceId))
     return { source: { at: "video_only", reason: "requested" }, requireSource: false };
   return prepareCliShareSource(dir, access, spaceId, {
     includeSource: true,
-    reuseOnly,
+    reuseOnly: reuseOnly || retry,
     shareFiles,
     expectedReferencedHiddenDigest: input.expectedReferencedHiddenDigest,
   });

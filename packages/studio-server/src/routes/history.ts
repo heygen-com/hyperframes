@@ -2,7 +2,7 @@ import {
   newPreviewNonce,
   PREVIEW_NONCE_HEADER,
   provesPreviewOwner,
-  studioKeyHeaders,
+  studioRequestHeaders,
 } from "@hyperframes/core/preview-proof";
 import type { Context, Hono } from "hono";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
@@ -209,16 +209,17 @@ async function ownerProvesItself(owner: URL, signal: AbortSignal): Promise<boole
 async function forward(c: Context, target: string): Promise<Response> {
   const token = c.req.header("X-Hyperframes-Write-Token");
   const signal = AbortSignal.timeout(FORWARD_DEADLINE_MS);
-  const key = (await ownerProvesItself(new URL(target), signal)) ? studioKeyHeaders() : {};
   const reads = c.req.method === "GET" || c.req.method === "HEAD";
+  const body = reads ? undefined : await c.req.arrayBuffer();
+  const proven = await ownerProvesItself(new URL(target), signal);
   const reply = await fetch(target, {
     method: c.req.method,
     headers: {
-      ...key,
+      ...(proven && studioRequestHeaders()),
       "content-type": c.req.header("content-type") ?? "application/json",
       ...(token && { "X-Hyperframes-Write-Token": token }),
     },
-    ...(!reads && { body: await c.req.arrayBuffer() }),
+    body,
     signal,
   });
   const type = reply.headers.get("content-type") ?? "application/json";

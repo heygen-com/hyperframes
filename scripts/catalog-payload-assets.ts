@@ -27,7 +27,11 @@ import {
   constants,
 } from "node:fs";
 import { extname, join, resolve, relative, isAbsolute, sep } from "node:path";
-import { escapeInlineScriptSource } from "../packages/core/src/compiler/htmlDocument.ts";
+import {
+  escapeInlineScriptSource,
+  parseHTMLContent,
+} from "../packages/core/src/compiler/htmlDocument.ts";
+import { selectMountedTemplate } from "../packages/parsers/src/subCompositionValidity.ts";
 import { INLINED_FILE_ATTR } from "../packages/core/src/compiler/scriptRuns.ts";
 
 export const MIME_TYPES: Record<string, string> = {
@@ -646,27 +650,50 @@ export function withBaseHref(html: string, href: string): string {
   return `${tag}${html}`;
 }
 
+/** The sub-composition as the template the runtime mounts for `id` in place of fetching its file. */
+function mountTemplate(source: string, id: string): string {
+  const doc = parseHTMLContent(source);
+  const { template: authored, ambiguity } = selectMountedTemplate(
+    [...doc.querySelectorAll("template")],
+    id,
+  );
+  if (ambiguity) throw new Error(`Cannot carry composition "${id}": ${ambiguity}`);
+  const template = authored ?? doc.createElement("template");
+  if (!authored) {
+    const head = [...doc.head.querySelectorAll("style, script, link")].map((el) => el.outerHTML);
+    template.innerHTML = head.join("\n") + doc.body.innerHTML;
+  }
+  template.id = `${id}-template`;
+  // The mounted root is the only part of the file that survives, so it has to carry the declaration.
+  const declared = doc.documentElement.getAttribute("data-composition-variables");
+  const root = template.querySelector("[data-composition-id]");
+  if (declared && root && !root.hasAttribute("data-composition-variables"))
+    root.setAttribute("data-composition-variables", declared);
+  return template.outerHTML;
+}
+
 /**
- * Turn a mounted sub-composition into one the browser can fetch on its own.
+ * Carry each mounted sub-composition inside the payload.
  *
  * An interactive preview ships uncompiled so its values stay changeable, which
- * leaves `data-composition-src` pointing at a sibling `.html`. That is the one
- * type the docs host will not publish, so the file is carried inline as a data
- * URI instead: the runtime still mounts it at run time, and the values on the
- * host still govern it.
+ * leaves `data-composition-src` naming a sibling `.html`, a type the docs host
+ * does not serve. The reference stays, and the file travels as the template the
+ * runtime looks for before it fetches.
  */
-export function inlineMountedComposition(html: string, projectDir: string): string {
-  return html.replace(
-    /data-composition-src=(["'])([^"']+)\1/gi,
-    (whole, quote: string, ref: string) => {
-      if (/^(https?:|data:)/i.test(ref)) return whole;
-      const source = resolve(projectDir, ref.replace(/^\.\//, "").split(/[?#]/)[0] ?? ref);
-      const bytes = readProjectFile(resolve(projectDir), source);
-      if (bytes === null) return whole;
-      const encoded = bytes.toString("base64");
-      return `data-composition-src=${quote}data:text/html;base64,${encoded}${quote}`;
-    },
-  );
+export function withMountedCompositions(html: string, projectDir: string): string {
+  const templates = new Map<string, string>();
+  for (const host of parseHTMLContent(html).querySelectorAll("[data-composition-src]")) {
+    const id = host.getAttribute("data-composition-id");
+    const ref = host.getAttribute("data-composition-src") ?? "";
+    if (!id || /^(https?:|data:)/i.test(ref)) continue;
+    const source = resolve(projectDir, ref.split(/[?#]/)[0] ?? ref);
+    const bytes = readProjectFile(resolve(projectDir), source);
+    if (bytes !== null) templates.set(id, mountTemplate(bytes.toString("utf-8"), id));
+  }
+  if (templates.size === 0) return html;
+  const markup = [...templates.values()].join("\n");
+  const end = html.toLowerCase().lastIndexOf("</body>");
+  return end === -1 ? html + markup : html.slice(0, end) + markup + html.slice(end);
 }
 
 /**

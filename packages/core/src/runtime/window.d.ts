@@ -112,6 +112,8 @@ declare global {
       offScreenCopies?: boolean | "due";
       timeoutMs?: number;
     }) => Promise<void>;
+    /** What `__hfWaitForSeekCompletion()` would wait for now: open waits by kind. */
+    __hfPendingSeekHolds?: () => Partial<Record<string, number>>;
     /**
      * Canonical root-timeline start for a media element. Snapshot capture uses
      * this runtime-owned resolver so reference expressions, authored timing

@@ -2,7 +2,12 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig, type WorkerTask } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  DrawElementVerificationError,
+  resolveConfig,
+  type WorkerTask,
+} from "@hyperframes/engine";
 import { formatCaptureFrameName } from "../utils/paths.js";
 import {
   createRenderJob,
@@ -17,6 +22,7 @@ import { OrderedRenderEventPublisher } from "./render/renderEventPublisher.js";
 type AttemptScript =
   | "stall"
   | "dead"
+  | "damaged"
   | "spread"
   | { firstFrameAfterMs: number; frameEveryMs: number; tailMs?: number };
 const capture = vi.hoisted(() => ({
@@ -24,6 +30,7 @@ const capture = vi.hoisted(() => ({
   calls: 0,
   retriedWithWorkers: [] as number[],
   tileChoices: [] as (boolean | undefined)[],
+  screenshots: [] as boolean[],
   hdrSignal: undefined as AbortSignal | undefined,
   workerCount: 4,
   shaderTransitions: false,
@@ -71,10 +78,13 @@ function writeFrame(frame: ScriptedFrame, extension: string): string {
   return path;
 }
 
-function neverSettlesUntilAborted(signal: AbortSignal): Promise<never> {
+function neverSettlesUntilAborted(
+  signal: AbortSignal,
+  error = new Error("worker cancelled"),
+): Promise<never> {
   return block(
     new Promise<never>((_, reject) =>
-      signal?.addEventListener("abort", () => reject(new Error("worker cancelled")), {
+      signal?.addEventListener("abort", () => reject(error), {
         once: true,
       }),
     ),
@@ -106,9 +116,25 @@ async function landFrame(
   return writeFrame(frame, extension);
 }
 
-/** Work after the last frame (closing workers, flushing) does not watch the abort. */
-async function holdTail(script: AttemptScript): Promise<void> {
-  if (typeof script === "object" && script.tailMs) await wait(script.tailMs);
+async function finishAttempt(script: AttemptScript, signal: AbortSignal): Promise<void> {
+  // Chrome that stops answering a screenshot leaves the call pending whether or not the attempt is aborted.
+  if (script === "dead") await block(new Promise<never>(() => {}));
+  if (script === "damaged") {
+    await neverSettlesUntilAborted(
+      signal,
+      new CaptureFailure({
+        kind: "memory_exhaustion",
+        message: "capture memory limit reached",
+        cause: new DrawElementVerificationError("drawElement self-verify failed", {
+          kind: "psnr",
+          frameIndex: 1,
+          failedDb: 1,
+        }),
+      }),
+    );
+  }
+  if (typeof script !== "object") return neverSettlesUntilAborted(signal);
+  if (script.tailMs) await wait(script.tailMs);
 }
 
 async function runScriptedAttempt(
@@ -135,10 +161,7 @@ async function runScriptedAttempt(
     });
     if (pace) await wait(pace.frameEveryMs - 1_000);
   }
-  // Chrome that stops answering a screenshot leaves the call pending whether or not the attempt is aborted.
-  if (script === "dead") await block(new Promise<never>(() => {}));
-  if (!pace) await neverSettlesUntilAborted(signal);
-  await holdTail(script);
+  await finishAttempt(script, signal);
   return [];
 }
 
@@ -190,7 +213,10 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       _hook: unknown,
       signal: AbortSignal,
       onProgress: (progress: object) => void,
+      _stream: unknown,
+      cfg: { forceScreenshot?: boolean },
     ) => {
+      capture.screenshots.push(cfg.forceScreenshot === true);
       capture.tileChoices.push(options.largeRasterTiles);
       return runScriptedAttempt(
         tasks,
@@ -222,7 +248,7 @@ vi.mock("./render/stages/compileStage.js", () => ({
     outputWidth: 16,
     outputHeight: 16,
     compileOnlyMs: 0,
-    forceScreenshot: true,
+    forceScreenshot: capture.scripts[0] !== "damaged",
   }),
 }));
 vi.mock("./render/stages/probeStage.js", () => ({
@@ -336,6 +362,7 @@ function resetCapture(): void {
   capture.calls = 0;
   capture.retriedWithWorkers = [];
   capture.tileChoices = [];
+  capture.screenshots = [];
   capture.hdrSignal = undefined;
   capture.shaderTransitions = false;
   capture.workerCount = 4;
@@ -584,6 +611,18 @@ it("does not fail a capture that landed every frame for the work that follows it
   await runFor(40 * 1_000 + 130_000 + 10_000, outcome);
   expect(capture.retriedWithWorkers).toEqual([]);
   expect(await settled(outcome)).toBe("completed");
+});
+
+it("recaptures complete files when a failed comparison arrives after the tail abort", async () => {
+  vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "true");
+  vi.stubEnv("PRODUCER_FORCE_SCREENSHOT", "false");
+  vi.stubEnv("PRODUCER_LOW_MEMORY_MODE", "false");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  capture.scripts = ["damaged", { firstFrameAfterMs: 1_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(400_000, outcome);
+  expect(await settled(outcome)).toBe("completed");
+  expect(capture.screenshots).toEqual([false, true]);
 });
 
 it("still fails a capture whose tail outlasts the tail budget", async () => {

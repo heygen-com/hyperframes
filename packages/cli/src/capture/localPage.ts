@@ -7,7 +7,7 @@ import {
   statSync,
   type Dirent,
 } from "node:fs";
-import { writeCaptureFileSync } from "./captureFile.js";
+import { checkCaptureOutput, writeCaptureFileSync } from "./captureFile.js";
 import {
   refusedPageLoadFromAnotherOrigin,
   refusedSignInReturn,
@@ -108,11 +108,27 @@ function isInside(root: string, path: string): boolean {
   return rel === "" || (!!rel && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
+// Preflight fixed destinations before navigation. Optional assets are checked when actually written.
+const LOCAL_CAPTURE_OUTPUTS = [
+  "BLOCKED.md",
+  "meta.json",
+  "extracted/page.html",
+  "extracted/tokens.json",
+  "extracted/design-styles.json",
+  "extracted/response.json",
+  "extracted/visible-text.txt",
+  "screenshots/scroll-000.png",
+];
+
 /**
  * Resolves a local HTML file (path or `file://` URL) or a directory's `index.html` to a capture
  * target. The entry must lie inside `root` (default: the directory it was named in).
  */
-export function resolveLocalCaptureTarget(target: string, root?: string): LocalCaptureTarget {
+export function resolveLocalCaptureTarget(
+  target: string,
+  root?: string,
+  outputDir?: string,
+): LocalCaptureTarget {
   const path = resolve(target.startsWith("file:") ? fileURLToPath(target) : target);
   let entry: string;
   let directory: string;
@@ -139,6 +155,9 @@ export function resolveLocalCaptureTarget(target: string, root?: string): LocalC
   }
   if (!isInside(rootPath, entry)) {
     throw new Error(`Local capture target ${entry} is outside the root ${rootPath}`);
+  }
+  if (outputDir !== undefined) {
+    for (const name of LOCAL_CAPTURE_OUTPUTS) checkCaptureOutput(resolve(outputDir, name), entry);
   }
   return { root: rootPath, entry, fileUrl: pathToFileURL(entry).href };
 }

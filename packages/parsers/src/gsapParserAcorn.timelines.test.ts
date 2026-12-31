@@ -215,4 +215,265 @@ describe("parseGsapTimelinesAcorn", () => {
       { name: "startB", position: 2.7 },
     ]);
   });
+
+  it("resolves kebab-case and digit-prefixed labels and offsets without breaking sequential cursors", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { opacity: 1, duration: 2 }, 0);
+      tl.addLabel("scene-2", 5);
+      tl.to("#b", { x: 10, duration: 1 }, "scene-2");
+      tl.to("#c", { x: 20, duration: 1 }, "scene-2+=0.5");
+      tl.to("#d", { x: 30, duration: 1 }, "scene-2-=0.25");
+      tl.to("#e", { x: 40, duration: 1 });
+      tl.addLabel("1-intro", 3);
+      tl.to("#f", { y: 10, duration: 1 }, "1-intro");
+      tl.to("#g", { y: 20, duration: 1 }, "1-intro+=0.5");
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 5],
+          ["#c", 5.5],
+          ["#d", 4.75],
+          ["#e", 6.5],
+          ["#f", 3],
+          ["#g", 3.5],
+        ],
+      },
+    ]);
+  });
+
+  it("resolves addLabel calls that use relative position strings", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { opacity: 1, duration: 2 }, 0);
+      tl.addLabel("hold1", "+=0.6");
+      tl.to("#b", { x: 10, duration: 1 }, "hold1");
+      tl.addLabel("sync", "<");
+      tl.to("#c", { x: 20, duration: 1 }, "sync");
+      tl.addLabel("after", ">+=0.5");
+      tl.to("#d", { x: 30, duration: 1 }, "after");
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 2.6],
+          ["#c", 2.6],
+          ["#d", 4.1],
+        ],
+      },
+    ]);
+  });
+
+  it("leaves tweens unresolved when a label or position uses a dynamic expression or percentage", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 10, duration: 1 }, 0);
+      tl.addLabel("dyn", computeStart());
+      tl.to("#b", { x: 20, duration: 1 }, "dyn");
+      tl.to("#c", { x: 30, duration: 1 });
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", undefined],
+          ["#c", undefined],
+        ],
+      },
+    ]);
+
+    const pctScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 10, duration: 2 }, 0);
+      tl.to("#b", { x: 20, duration: 1 }, "<50%");
+    `;
+    expect(starts(pctScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", undefined],
+        ],
+      },
+    ]);
+  });
+
+  it("anchors > to the previous tween end, parses scientific notation, and prefers explicit numeric labels", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 5 }, 0);
+      tl.to("#b", { x: 2, duration: 1 }, 1);
+      tl.addLabel("sync", ">+=0.5");
+      tl.to("#c", { x: 3, duration: 1 }, "sync");
+      tl.to("#d", { x: 4, duration: 1 }, "1e-2");
+      tl.to("#e", { x: 5, duration: 1 }, "+=1e-2");
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 1],
+          ["#c", 2.5],
+          ["#d", 0.01],
+          ["#e", 5.01],
+        ],
+      },
+    ]);
+
+    const numericLabelScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.addLabel("1", 5);
+      tl.addLabel("1e-2", 7);
+      tl.to("#a", { x: 1, duration: 1 }, "1");
+      tl.to("#b", { x: 2, duration: 1 }, "1+=0.5");
+      tl.to("#c", { x: 3, duration: 1 }, "1e-2");
+      tl.to("#d", { x: 4, duration: 1 }, 1);
+    `;
+    expect(starts(numericLabelScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 5],
+          ["#b", 5.5],
+          ["#c", 7],
+          ["#d", 1],
+        ],
+      },
+    ]);
+
+    const numericOffsetScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#c", { x: 10, duration: 1 }, "1+=0.5");
+      tl.to("#d", { x: 4, duration: 1 }, "1");
+    `;
+    expect(starts(numericOffsetScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#c", 1.5],
+          ["#d", 1],
+        ],
+      },
+    ]);
+
+    const repeatEndScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 2 }, 0);
+      tl.to("#b", { x: 10, duration: 1, repeat: 1 }, 0);
+      tl.to("#c", { x: 10, duration: 1 }, ">");
+      tl.to("#d", { x: 10, duration: 1, repeat: 2, repeatDelay: 0.5 }, 0);
+      tl.to("#e", { x: 10, duration: 1 }, ">");
+    `;
+    expect(starts(repeatEndScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 0],
+          ["#c", 2],
+          ["#d", 0],
+          ["#e", 4],
+        ],
+      },
+    ]);
+
+    const delayScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 2 }, 0);
+      tl.to("#b", { x: 2, duration: 1, delay: 1 }, 0);
+      tl.to("#c", { x: 3, duration: 1 }, ">");
+    `;
+    expect(starts(delayScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 0],
+          ["#c", 2],
+        ],
+      },
+    ]);
+
+    const negativeDelayScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 1 }, 0);
+      tl.to("#b", { x: 2, duration: 0.5, delay: -0.5, repeat: 1 }, 1);
+      tl.to("#c", { x: 3, duration: 1 }, ">");
+    `;
+    expect(starts(negativeDelayScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 1],
+          ["#c", 1.5],
+        ],
+      },
+    ]);
+
+    const negativeRepeatDelayScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 1 }, 0);
+      tl.to("#b", { x: 2, duration: 0.5, repeat: 1, repeatDelay: -0.2 }, 1);
+      tl.to("#c", { x: 3, duration: 1 }, ">");
+    `;
+    expect(starts(negativeRepeatDelayScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 1],
+          ["#c", 1.8],
+        ],
+      },
+    ]);
+
+    const infiniteRepeatScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 1, duration: 1, repeat: -1 }, 0);
+      tl.to("#b", { x: 2, duration: 1, repeat: 1 }, 0);
+      tl.to("#c", { x: 3, duration: 1 });
+    `;
+    expect(starts(infiniteRepeatScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 0],
+          ["#c", 1],
+        ],
+      },
+    ]);
+  });
 });

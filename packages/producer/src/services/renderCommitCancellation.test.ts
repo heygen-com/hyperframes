@@ -1,3 +1,4 @@
+import { recordExport } from "@hyperframes/core/projects";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -112,6 +113,7 @@ it("executeRenderJob cannot publish when the final ancestor check cancels the re
   const outputPath = join(root, "frames");
   mkdirSync(outputPath);
   writeFileSync(join(outputPath, "frame_000001.png"), "existing-render");
+  recordExport(outputPath, "png-sequence");
   const controller = new AbortController();
   const checkAncestors = vi.fn(() => controller.abort(new Error("parent-exited")));
   const job = createRenderJob({
