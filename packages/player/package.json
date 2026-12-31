@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/player",
-  "version": "0.10.84",
+  "version": "0.10.85",
   "description": "Embeddable web component for HyperFrames compositions",
   "repository": {
     "type": "git",
