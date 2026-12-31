@@ -1,10 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  closeSync,
   copyFileSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG_PATH_ENV, FFPROBE_PATH_ENV, findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { cutClip, cutSound, cutStill } from "../commands/measure/extract.js";
 import { probeReport } from "../commands/measure/probe.js";
+import { measureOutputs } from "./outputPath.js";
 import { probeVideo } from "./media.js";
 
 const ffmpeg = findFFmpeg();
@@ -112,6 +117,37 @@ describe.skipIf(!ffmpeg || !ffprobe)("keeping the original recording", () => {
     },
     60_000,
   );
+
+  it.each(["publish", "write"] as const)(
+    "checks again at %s when the destination becomes an input link",
+    (method) => {
+      const input = recording();
+      const output = measureOutputs(input)(dirname(input), "late.png");
+      linkSync(input, output.path);
+      const staged = input + ".tmp";
+      writeFileSync(staged, "new frame");
+
+      expect(() => output[method](staged)).toThrow(/same file/);
+      const fd = openSync(input, "r");
+      try {
+        const { dev, ino } = fstatSync(fd, { bigint: true });
+        expect(lstatSync(output.path, { bigint: true })).toMatchObject({ dev, ino, nlink: 2n });
+        expect(readFileSync(fd)).toEqual(readFileSync(original));
+      } finally {
+        closeSync(fd);
+      }
+    },
+  );
+
+  it.each(["publish", "write"] as const)("keeps the recording moved before %s", (method) => {
+    const input = recording();
+    const output = measureOutputs(input)(dirname(input), "moved.png");
+    renameSync(input, output.path);
+    const staged = input + ".tmp";
+    writeFileSync(staged, "new frame");
+    expect(() => output[method](staged)).toThrow(/same file/);
+    expect(readFileSync(output.path)).toEqual(readFileSync(original));
+  });
 
   it("preserves a link to the input when extracting a still", async () => {
     const input = recording();

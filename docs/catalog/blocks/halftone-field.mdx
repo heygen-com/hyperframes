@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/halftone-field.html"
   title="Halftone Field"
   variables={[{"id":"frequency","type":"number","label":"Field frequency","default":2,"min":1,"max":10,"step":0.1},{"id":"speed","type":"number","label":"Flow speed","default":5,"min":0,"max":10,"step":0.1},{"id":"cellSize","type":"number","label":"Cell size","default":54,"min":1,"max":100,"step":1},{"id":"gamma","type":"number","label":"Gamma (midtone crush)","default":12,"min":1,"max":20,"step":0.1},{"id":"paletteBias","type":"number","label":"Palette bias","default":2,"min":0,"max":20,"step":0.5},{"id":"palette1","type":"color","label":"Palette stop 1 (lows)","default":"#00AAFF"},{"id":"palette2","type":"color","label":"Palette stop 2","default":"#C2FF67"},{"id":"palette3","type":"color","label":"Palette stop 3","default":"#6600FF"},{"id":"palette4","type":"color","label":"Palette stop 4 (crests)","default":"#000000"},{"id":"background","type":"color","label":"Background","default":"#000000"},{"id":"quantize","type":"boolean","label":"Quantise to 30fps (stepped)","default":false}]}
-  meta={{"duration":10,"width":1920,"height":1080,"category":"Texture","badge":"Experimental","codeLines":378}}
+  meta={{"duration":10,"width":1920,"height":1080,"category":"Texture","badge":"Experimental","codeLines":383}}
   attribution={{"path":"registry/blocks/halftone-field","tags":["webgl","shader","background","texture","halftone"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/blocks/halftone-field/halftone-field.html"
@@ -121,7 +121,12 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         // property first, fall back to the declared value when it is unset.
         function raw(id) {
           var css = CS.getPropertyValue("--" + id.toLowerCase()).trim();
-          return css !== "" ? css : V[id];
+          if (css !== "") {
+            return css.replace(/\\([0-9a-f]{1,2})(?: |$)/gi, function (_, hex) {
+              return String.fromCharCode(parseInt(hex, 16));
+            });
+          }
+          return V[id];
         }
         function num(id, fallback) {
           var n = parseFloat(raw(id));

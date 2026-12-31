@@ -60,8 +60,12 @@ import { c } from "../../ui/colors.js";
 import { errorBox, formatBytes, formatDuration, formatGigabytes } from "../../ui/format.js";
 import { describeUnresolvedFontUse } from "../../cloud/fontFailure.js";
 import { resolveDefaultFpsArg } from "../../utils/renderArgs.js";
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { InputFiles } from "../../utils/sameFile.js";
+import { fileInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
 import { resolveProject, type ProjectDir } from "../../utils/project.js";
-import { readProjectConfig } from "../../utils/projectConfig.js";
+import { projectConfigPath, readProjectConfig } from "../../utils/projectConfig.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import {
   archiveKey,
@@ -109,6 +113,8 @@ import {
 import {
   OFFLOAD_MIN_BYTES,
   offloadHeavyMedia,
+  referencedFiles,
+  scriptInputs,
   type OffloadedMedia,
   type OffloadOptions,
 } from "../../cloud/offload.js";
@@ -124,6 +130,7 @@ import { statSync } from "node:fs";
 import {
   compositionEntryErrorMessage,
   parseCompositionEntryArg,
+  resolveCompositionEntryArg,
 } from "../../utils/compositionEntry.js";
 import { wordArg } from "../../utils/shellArg.js";
 
@@ -325,6 +332,15 @@ export default defineCommand({
       return;
     }
 
+    const checkOutput = args.wait
+      ? downloadOutputCheck(
+          project,
+          args.composition,
+          variables,
+          args.variables ?? args["variables-file"],
+          args.output,
+        )
+      : undefined;
     const client = await createCloudClient();
     let uploadedOffloadBytes = 0;
     const preparedArchive =
@@ -351,6 +367,7 @@ export default defineCommand({
               uploadedOffloadBytes += uploaded.size_bytes;
               return uploaded;
             },
+            checkOutput?.rememberArchive,
           )
         : undefined;
 
@@ -426,7 +443,13 @@ export default defineCommand({
     }
 
     const outputPath = resolveOutputPath(args.output, renderId, detail.format);
-    const downloadResult = await streamVideo(detail.video_url, outputPath, asJson);
+    const downloadResult = await streamVideo(
+      detail.video_url,
+      outputPath,
+      asJson,
+      renderId,
+      checkOutput?.check,
+    );
 
     if (asJson) {
       console.log(
@@ -740,6 +763,7 @@ async function prepareLocalArchive(
   asJson: boolean,
   includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
+  rememberArchive?: (dir: string, files: Map<string, StagedFile>) => void,
 ): Promise<PreparedLocalArchive> {
   const project = resolveProject(source.dir, { entry: composition });
   if (!asJson) {
@@ -751,6 +775,7 @@ async function prepareLocalArchive(
     dryRun: !upload,
     includeOutsideFiles,
   });
+  rememberArchive?.(project.dir, fileMap);
   const swappedFonts = await embedSystemFonts({
     dir: project.dir,
     entryFile: composition,
@@ -1408,6 +1433,55 @@ function handleFailedRender(
   failCommand();
 }
 
+function downloadOutputCheck(
+  source: ProjectInputSource,
+  composition: string | undefined,
+  variables: Record<string, unknown> | undefined,
+  jsonArg: string | undefined,
+  output: string | undefined,
+) {
+  const dir = source.kind === "dir" ? resolvePath(source.dir ?? ".") : undefined;
+  const entry = dir ? resolveCompositionEntryArg(composition, dir, statSync) : undefined;
+  const rawFile = jsonArg && jsonFlagFile(jsonArg);
+  const file = rawFile && resolvePath(rawFile);
+  function inputs(current?: Record<string, unknown>) {
+    if (!dir) return [];
+    const rows = current ? [{}, current] : [{}];
+    const paths = projectInputs(dir, entry, rows);
+    return [
+      projectConfigPath(dir),
+      resolvePath(dir, ".hyperframesignore"),
+      ...paths,
+      ...scriptInputs(dir, paths),
+    ];
+  }
+  const refreshFile = file && dir && statSync(file).isFile();
+  const original = new InputFiles();
+  function remember(paths: string[]) {
+    original.remember(paths);
+    if (output) checkRenderOutput(resolvePath(output), "file", [...original.paths]);
+  }
+  remember([...inputs(variables), ...(file ? [file] : [])]);
+  function rememberArchive(root: string, files: Map<string, StagedFile>) {
+    const paths = [...referencedFiles(root, files)].map((key) => {
+      const content = files.get(key);
+      return content && !Buffer.isBuffer(content)
+        ? content.absPath
+        : fileInAnyUnicodeForm(root, resolvePath(root, key));
+    });
+    remember(paths);
+  }
+  function check(destination: string): undefined {
+    if (refreshFile && !statSync(file).isFile())
+      throw new Error("The variables file changed during the render.");
+    const current = refreshFile ? resolveVariablesArg(undefined, file) : variables;
+    checkRenderOutput(destination, "file", [...original.paths, ...inputs(current)]);
+    if (original.matches(destination))
+      throw new Error("The download would replace a project input that moved.");
+  }
+  return { rememberArchive, check };
+}
+
 function resolveOutputPath(output: string | undefined, renderId: string, format: string): string {
   if (output) {
     return isAbsolute(output) ? output : resolvePath(process.cwd(), output);
@@ -1421,6 +1495,8 @@ async function streamVideo(
   url: string,
   destPath: string,
   asJson: boolean,
+  renderId: string,
+  beforeRename?: (destination: string) => undefined,
 ): Promise<{ bytes: number }> {
   // `downloadToFile` creates the parent directory and preserves existing output on failure.
   if (!asJson) {
@@ -1428,7 +1504,8 @@ async function streamVideo(
     console.log(`${c.accent("◆")}  Downloading to ${c.accent(terminalText(destPath))}`);
   }
   try {
-    const result = await downloadToFile(url, destPath, { replaceLink: true });
+    beforeRename?.(destPath);
+    const result = await downloadToFile(url, destPath, { replaceLink: true, beforeRename });
     if (!asJson) {
       console.log(c.dim(`   ${formatBytes(result.bytes)} written`));
     }
@@ -1438,8 +1515,8 @@ async function streamVideo(
     errorBox(
       "Download failed",
       message,
-      "The presigned URL is short-lived; re-fetch with `hyperframes cloud get`.",
+      `Get the download link with \`hyperframes cloud get ${wordArg(renderId, "<render id>")}\`.`,
     );
-    failCommand();
+    failCommand(1, err, "download_failed", { render_id: renderId });
   }
 }
