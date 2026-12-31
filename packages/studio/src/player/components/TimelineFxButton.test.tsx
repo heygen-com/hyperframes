@@ -255,4 +255,24 @@ describe("TimelineFxButton", () => {
     act(() => group?.click());
     expect(onGroupClips).toHaveBeenCalledWith("SFX");
   });
+
+  it("leaves Enter and Escape in the group name to an IME that is composing", () => {
+    const onGroupClips = vi.fn();
+    const host = mount(
+      <TimelineFxButton variant="group-pointer" clipCount={2} onGroupClips={onGroupClips} />,
+    );
+    act(() => byTextButton(host, "FX")?.click());
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Group name"]');
+    const press = (key: string, init: KeyboardEventInit = {}) =>
+      act(() => {
+        field()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+      });
+
+    press("Enter", { isComposing: true });
+    expect(onGroupClips).not.toHaveBeenCalled();
+    press("Escape", { isComposing: true });
+    expect(field()).not.toBeNull();
+    press("Enter");
+    expect(onGroupClips).toHaveBeenCalledWith("Voiceover");
+  });
 });
