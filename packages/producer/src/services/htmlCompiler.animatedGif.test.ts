@@ -66,7 +66,7 @@ function preparedGifCachePath(
   padSeconds: number,
 ): string {
   const hash = createHash("sha256")
-    .update("hfgif-v1")
+    .update("hfgif-v2")
     .update("\0")
     .update(String(loopIterations))
     .update("\0")
@@ -74,7 +74,7 @@ function preparedGifCachePath(
     .update("\0")
     .update(bytes)
     .digest("hex");
-  return join(cacheDir, `hfgif-v1-${hash.slice(0, 24)}.webm`);
+  return join(cacheDir, `hfgif-v2-${hash.slice(0, 24)}.webm`);
 }
 
 describe("compileForRender animated GIF inputs", () => {
@@ -118,7 +118,7 @@ describe("compileForRender animated GIF inputs", () => {
     expect(video?.hasAttribute("loop")).toBe(true);
     expect(video?.getAttribute("data-hf-prepared-gif")).toBe("true");
     expect(video?.getAttribute("data-end")).toBe("3");
-    expect(src).toMatch(/^_animated_gif\/hfgif-v1-/);
+    expect(src).toMatch(/^_animated_gif\/hfgif-v2-/);
     expect(video?.getAttribute("data-hf-gif-src")).toBe("reaction.gif");
     expect(video?.getAttribute("data-hf-gif-video")).toBe(src);
     expect(compiled.videos.some((entry) => entry.id === "reaction")).toBe(true);
