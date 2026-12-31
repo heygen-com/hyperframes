@@ -322,4 +322,19 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     );
     expect(reachAdded(PAGE, inSelect)).not.toBeNull();
   });
+
+  it("checks scripts with parameterized classic JS MIME types as executable scripts", () => {
+    const base = PAGE.replace("<script>", '<script type="text/javascript;charset=utf-8">');
+    const added = base.replace("setTimeout", "console.log(1);\n  setTimeout");
+    expect(reachAdded(base, added)).not.toBeNull();
+    const benign = base.replace('title: "Sample title"', 'title: "Updated title"');
+    expect(reachAdded(base, benign)).toBeNull();
+    const moduleWithParam = PAGE.replace("<script>", '<script type="module;charset=utf-8">');
+    expect(
+      reachAdded(
+        moduleWithParam,
+        moduleWithParam.replace("setTimeout", "console.log(1);\n  setTimeout"),
+      ),
+    ).toBeNull();
+  });
 });
