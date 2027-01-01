@@ -451,6 +451,25 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it("reads a number in an apply edit as it reads the same value in text", async () => {
+    const applied = async (start: unknown, end: unknown) => {
+      const dir = project();
+      try {
+        const planPath = join(dir, "edits.json");
+        writeFileSync(planPath, JSON.stringify([{ verb: "delete", ref: "#clip", start, end }]));
+        const result = await run(dir, "apply", planPath);
+        return { status: result.status, html: readFileSync(join(dir, "index.html"), "utf8") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const asText = await applied("1.5", "2");
+    expect(asText.status).toBe(0);
+    expect(asText.html).toContain('id="clip"');
+    expect(await applied(1.5, 2)).toEqual(asText);
+    expect((await applied(null, 2)).status).toBe(2);
+  });
+
   it("uses the next free numeric split suffix on repeat", async () => {
     const dir = project();
     try {
