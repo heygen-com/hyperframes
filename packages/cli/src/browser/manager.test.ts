@@ -2035,9 +2035,12 @@ describe("downloadBrowser — too little disk for the browser", () => {
     }
   });
 
-  it.each([".chrome.install.lock", ".chrome.install.reclaim.lock"])(
-    "leaves the folder of a running install alone, without waiting for it (%s)",
-    async (lock) => {
+  it.each([
+    { lock: ".chrome.install.lock", staysWhenOld: false },
+    { lock: ".chrome.install.reclaim.lock", staysWhenOld: true },
+  ])(
+    "leaves the folder of a running install alone, without waiting for it ($lock)",
+    async ({ lock, staysWhenOld }) => {
       const home = useRealCacheHome();
       const root = join(home, ".cache", "hyperframes");
       const staging = join(root, ".chrome-staging-running");
@@ -2051,7 +2054,8 @@ describe("downloadBrowser — too little disk for the browser", () => {
         const longAgo = new Date(Date.now() - 10 * 60_000);
         utimesSync(join(root, lock), longAgo, longAgo);
         await sweepKilledInstalls();
-        expect(existsSync(staging)).toBe(false);
+        expect(existsSync(staging)).toBe(staysWhenOld);
+        expect(existsSync(join(root, lock))).toBe(staysWhenOld);
       } finally {
         rmSync(home, { recursive: true, force: true });
       }

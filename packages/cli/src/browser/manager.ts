@@ -1012,7 +1012,6 @@ function removeLeftover(path: string, tolerateLocked = true): void {
 export async function sweepKilledInstalls(): Promise<void> {
   const names = existsSync(CACHE_ROOT_DIR) ? readdirSync(CACHE_ROOT_DIR) : [];
   if (!names.some(isInstallLeftover)) return;
-  reclaimAbandonedReclaimLock(INSTALL_LOCK_TIMINGS.staleMs);
   reclaimStaleInstallLock(INSTALL_LOCK_TIMINGS.staleMs);
   if (existsSync(INSTALL_RECLAIM_LOCK_DIR) || !claimInstallLock()) return;
   try {
