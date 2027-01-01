@@ -27,7 +27,14 @@ describe("computeGroupGeometry — track threading", () => {
       timelineElement({ id: "clip-b", domId: "clip-b" }),
     ];
 
-    const { rebases } = computeGroupGeometry(members, timelineElements);
+    const { rebases } = computeGroupGeometry(
+      members,
+      [
+        { left: 0, top: 0, width: 10, height: 10 },
+        { left: 0, top: 0, width: 10, height: 10 },
+      ],
+      timelineElements,
+    );
 
     expect(rebases[0]?.track).toBe(2);
     expect(rebases[1]?.track).toBe(0);

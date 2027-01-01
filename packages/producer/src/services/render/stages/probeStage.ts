@@ -673,6 +673,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
         ...videoHold,
+        solidFineDashes: true,
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
         width,
@@ -931,10 +932,14 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
                 if (el.loop && !existing.loop) {
                   existing.loop = true;
                 }
-                const audio = composition.audios.find(
-                  (audio) => audio.type === "video" && audio.id === `${el.id}-audio`,
-                );
-                if (audio) audio.loop = existing.loop;
+                const audio = composition.audios.find((entry) => isVideoAudio(entry, el.id));
+                if (audio) {
+                  audio.loop = existing.loop;
+                  if (sourceChanged) {
+                    audio.src = existing.src;
+                    audio.end = existing.end;
+                  }
+                }
               }
             } else if (!compiled.droppedMediaIds.has(el.id)) {
               // New video discovered from browser

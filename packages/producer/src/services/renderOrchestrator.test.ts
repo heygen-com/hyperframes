@@ -23,6 +23,7 @@ import {
   classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
+  DrawElementVerificationError,
   executeParallelCapture,
   mergeWorkerFrames,
   ownerFilesOf,
@@ -133,29 +134,38 @@ describe("resolveRenderWorkDirPrefix", () => {
     );
   });
 
-  it("makes the work folder beside Windows' own temp folder and clears a dead one left in it", () => {
-    const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+  it("renders in the Windows profile cache and clears dead work left in both earlier locations", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+    const local = join(home, "AppData", "Local");
     const temp = join(local, "Temp");
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("LOCALAPPDATA", local);
     vi.stubEnv("TMPDIR", temp);
     vi.stubEnv("TEMP", temp);
+    vi.stubEnv("TMP", temp);
     try {
-      mkdirSync(temp);
-      const dead = createOwnedRenderDir(join(temp, "hf-render-"));
+      mkdirSync(temp, { recursive: true });
+      const legacy = join(local, "hyperframes", "work");
+      mkdirSync(legacy, { recursive: true });
+      const dead = createOwnedRenderDir(join(legacy, "hf-render-"));
       const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
       const { pid } = spawnSync(process.execPath, ["-e", ""]);
       writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
 
+      const temporary = createOwnedRenderDir(join(temp, "hf-render-"));
+      writeFileSync(join(temporary, "owner.json"), JSON.stringify({ ...owner, pid }));
       const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
       const workDir = createRenderWorkDir(prefix, local);
 
-      expect(dirname(workDir)).toBe(join(local, "hyperframes", "work"));
+      expect(dirname(workDir)).toBe(join(home, ".cache", "hyperframes", "work"));
       expect(existsSync(dead)).toBe(false);
+      expect(existsSync(temporary)).toBe(false);
     } finally {
       platform.mockRestore();
       vi.unstubAllEnvs();
-      rmSync(local, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -205,17 +215,20 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
-  it("propagates an untrusted drawElement frame even if all disk frames exist", async () => {
+  it.each([
+    new DrawElementCaptureError(0, "No cached paint record"),
+    new DrawElementVerificationError("drawElement self-verify failed", {
+      kind: "psnr",
+      frameIndex: 0,
+    }),
+  ])("propagates %s without merging untrusted disk frames", async (cause) => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-de-untrusted-"));
     const framesDir = join(workDir, "frames");
     mkdirSync(framesDir);
-    const error = new Error("capture stage failed", {
-      cause: new DrawElementCaptureError(0, "No cached paint record"),
-    });
+    const error = new Error("capture stage failed", { cause });
+    writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
     vi.mocked(executeParallelCapture).mockRejectedValueOnce(error);
-    vi.mocked(mergeWorkerFrames).mockImplementationOnce(async () => {
-      writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
-    });
+    vi.mocked(mergeWorkerFrames).mockRejectedValueOnce(new Error("move failed"));
     try {
       await expect(
         executeDiskCaptureWithAdaptiveRetry({
@@ -234,6 +247,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         }),
       ).rejects.toBe(error);
       expect(executeParallelCapture).toHaveBeenCalledTimes(1);
+      expect(mergeWorkerFrames).not.toHaveBeenCalled();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -1143,12 +1157,15 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
     const workDir = mkdtempSync(join(tmpdir(), "hf-transient-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-transient-frames-"));
     const log = makeLog();
-    let call = 0;
-    vi.mocked(executeParallelCapture).mockImplementation(async () => {
-      call++;
-      if (call === 1) {
+    const requested: number[] = [];
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _work, tasks) => {
+      requested.push(tasks.length);
+      if (requested.length === 1) {
         throw new Error("[Parallel] Capture failed: Worker 0: Network.enable timed out");
       }
+      // The engine can fit just one browser after the first page loads.
+      tasks[0]!.endFrame = tasks[1]!.endFrame;
+      tasks.splice(1);
       writeAllFrames(framesDir, 4);
       return [];
     });
@@ -1171,7 +1188,8 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
       });
 
       expect(vi.mocked(executeParallelCapture)).toHaveBeenCalledTimes(2);
-      expect(attempts.map((a) => a.workers)).toEqual([4, 2]);
+      expect(requested).toEqual([4, 2]);
+      expect(attempts.map((a) => a.workers)).toEqual([4, 1]);
       expect(attempts.map((a) => a.reason)).toEqual(["initial", "retry"]);
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Browser initialization timed out"),
@@ -2796,6 +2814,30 @@ describe("adaptive missing-frame retry helpers", () => {
     }
 
     expect(findMissingFrameRanges(4, framesDir, "jpg")).toEqual([{ startFrame: 2, endFrame: 3 }]);
+  });
+
+  it("keeps separate gaps intact so a smaller pool can defer one without capturing a verified frame", () => {
+    const batches = buildMissingFrameRetryBatches(
+      [
+        { startFrame: 0, endFrame: 1 },
+        { startFrame: 4, endFrame: 15 },
+      ],
+      4,
+      "/w",
+      1,
+      101,
+    );
+    expect(batches).toHaveLength(1);
+    expect(
+      batches[0].map(({ startFrame, endFrame, outputFrameOffset }) => [
+        startFrame,
+        endFrame,
+        outputFrameOffset,
+      ]),
+    ).toEqual([
+      [101, 102, 101],
+      [105, 116, 101],
+    ]);
   });
 
   it("builds retry batches that cap active workers per attempt", () => {

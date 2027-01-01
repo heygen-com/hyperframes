@@ -40,6 +40,7 @@ import {
   toCamel,
   getOwnText,
   setOwnText,
+  getChildNodeIndex,
   getSiblingIndex,
   gsapScriptFor,
   gsapScriptWhere,
@@ -833,6 +834,7 @@ function handleRemoveElement(
     const parentEl = el.parentElement;
     const parentId = parentEl ? scopedIdForElement(parentEl) : null;
     const siblingIndex = getSiblingIndex(el);
+    const childNodeIndex = getChildNodeIndex(el);
     const html = el.outerHTML;
 
     // Collect all bare hf-ids in the subtree BEFORE removal so GSAP cascade
@@ -843,7 +845,7 @@ function handleRemoveElement(
 
     const path = elementPath(id);
     result.forward.push(patchRemove(path));
-    result.inverse.push(patchAdd(path, { html, parentId, siblingIndex }));
+    result.inverse.push(patchAdd(path, { html, parentId, siblingIndex, childNodeIndex }));
 
     if (edit) {
       edit.after = cascadeRemoveAnimations(edit.after, subtreeIds);

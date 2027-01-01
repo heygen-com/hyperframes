@@ -33,6 +33,7 @@ export const MEDIA_VISUAL_STYLE_PROPERTIES = [
   "mask-repeat",
   "transform",
   "transform-origin",
+  "backface-visibility",
   "translate",
   "rotate",
   "scale",

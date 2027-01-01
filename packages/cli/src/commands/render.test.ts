@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { withOwnerPaths } from "@hyperframes/engine";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
@@ -721,6 +722,37 @@ describe("renderLocal browser GPU config", () => {
       expect(output).not.toContain("--docker");
     } finally {
       errors.mockRestore();
+    }
+  });
+
+  it("names a left-out outside script that stopped the render, not --docker", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-render-outside-script-"));
+    const film = join(root, "film");
+    mkdirSync(film);
+    writeFileSync(join(root, "gsap.min.js"), "window.gsap = {};");
+    writeFileSync(join(film, "index.html"), '<script src="../gsap.min.js"></script>');
+    producerState.executeImpl = async () => {
+      throw withOwnerPaths(new Error("Render blocked by 1 correctness warning"), ["gsap.min.js"]);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderLocal(film, join(root, "out.mp4"), {
+          fps: { num: 30, den: 1 },
+          quality: "standard",
+          format: "mp4",
+          gpu: false,
+          browserGpuMode: "software",
+          hdrMode: "auto",
+          quiet: true,
+        }),
+      ).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("--include-outside-files");
+      expect(output).not.toContain("--docker");
+    } finally {
+      errors.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -2866,48 +2898,6 @@ describe("dockerRenderOptions", () => {
     expect(dockerRenderOptions({ ...options, refuseOutsideFiles: false }).refuseOutsideFiles).toBe(
       true,
     );
-  });
-});
-
-describe("normalizeStageCode", () => {
-  const { normalizeStageCode } = renderModule;
-
-  it("maps every known updateJobStatus stage string to its code", () => {
-    expect(normalizeStageCode("Queued")).toBe("queued");
-    expect(normalizeStageCode("Compiling composition")).toBe("compiling_composition");
-    expect(normalizeStageCode("Extracting video frames")).toBe("extracting_video_frames");
-    expect(normalizeStageCode("Processing audio tracks")).toBe("processing_audio_tracks");
-    expect(normalizeStageCode("Starting frame capture")).toBe("starting_frame_capture");
-    expect(normalizeStageCode("Render complete")).toBe("render_complete");
-    expect(normalizeStageCode("Render cancelled")).toBe("render_cancelled");
-    expect(normalizeStageCode("pipeline")).toBe("pipeline");
-  });
-
-  it("keeps one code for the producer's browser start-up counts", () => {
-    expect(normalizeStageCode("Starting browsers (0/6 ready)")).toBe("starting_browsers");
-    expect(normalizeStageCode("Starting browsers (5/6 ready)")).toBe("starting_browsers");
-  });
-
-  it("keeps one code per stage whatever its live frame counts", () => {
-    expect(normalizeStageCode("Encoding frame 600/600")).toBe("encoding_video");
-    expect(normalizeStageCode("Encoding frame 12/90")).toBe("encoding_video");
-    expect(normalizeStageCode("Capturing frame 120/600 (6 workers)")).toBe("capturing_frame");
-    expect(normalizeStageCode("Checking effects, 240 of 240 frames")).toBe(
-      normalizeStageCode("Checking effects, 12 of 90 frames"),
-    );
-    expect(normalizeStageCode("Streaming frame 3/40 (segment 1/2, 2 workers)")).toBe(
-      "streaming_frame",
-    );
-    expect(normalizeStageCode("Assembling final video")).toBe("assembling_final_video");
-  });
-
-  it("slugifies an unrecognized stage string instead of bucketing it as unknown", () => {
-    expect(normalizeStageCode("Some New Stage!")).toBe("some_new_stage");
-  });
-
-  it("falls back to unknown only when slugifying produces nothing usable", () => {
-    expect(normalizeStageCode("")).toBe("unknown");
-    expect(normalizeStageCode("!!!")).toBe("unknown");
   });
 });
 

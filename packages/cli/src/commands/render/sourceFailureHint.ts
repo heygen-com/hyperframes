@@ -29,7 +29,7 @@ function textPayloadHint(error: Error): string | null {
   const files = ownerFilesOf(error)
     .map((file) => terminalText(file))
     .join(", ");
-  return `Not media: ${files || "a file the composition links"}. It holds text, such as a web page saved by a failed download, or a playlist naming files outside its own folder. Download or export it again, or fix the \`src\`.`;
+  return `Not media: ${files || "a file the composition links"}. It holds text, such as a web page saved by a failed download, a streaming playlist, or a playlist naming files outside its own folder. Use a video or audio file: download or export it again, or fix the \`src\`.`;
 }
 
 function unreadableAudioHint(error: Error): string | null {

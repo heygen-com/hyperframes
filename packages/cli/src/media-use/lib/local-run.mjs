@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { selectModel, selectModelLadder } from "./local-models.mjs";
+import { accessSync, constants as fsConstants } from "node:fs";
+import { delimiter, join } from "node:path";
+import { buildArgv, selectModel, selectModelLadder } from "./local-models.mjs";
 import { probeSpecs } from "./specs.mjs";
 
 // Run a USER-INSTALLED local model for a capability (tts/asr/upscale).
@@ -19,15 +21,29 @@ import { probeSpecs } from "./specs.mjs";
 // produces a confusing error instead of a clean recommend.
 
 function defaultWhich(bin) {
-  execFileSync("command", ["-v", bin], { stdio: "ignore", shell: true });
+  const pathEnv = process.env.PATH ?? "";
+  const exts =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+      : [""];
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, `${bin}${ext}`);
+      try {
+        accessSync(candidate, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+        return;
+      } catch {
+        // continue searching PATH
+      }
+    }
+  }
+  throw new Error(`${bin} not found on PATH`);
 }
 
-function defaultExec(cmd) {
-  execFileSync(cmd, { stdio: ["ignore", "pipe", "pipe"], shell: true, timeout: 600000 });
+function defaultExec(bin, args) {
+  execFileSync(bin, args, { stdio: ["ignore", "pipe", "pipe"], shell: false, timeout: 600000 });
 }
-
-const fill = (tpl, vars) =>
-  tpl.replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ""));
 
 export function runLocalModel(capability, opts = {}) {
   const {
@@ -47,7 +63,10 @@ export function runLocalModel(capability, opts = {}) {
   // what gets reported, since by then nothing local ran.
   let lastFailure = null;
   for (const model of ladder) {
-    const bin = model.invoke.split(/\s+/)[0];
+    const argv = buildArgv(model.invoke, vars);
+    const bin = argv[0];
+    const args = argv.slice(1);
+    if (!bin) continue;
     try {
       which(bin);
     } catch {
@@ -61,7 +80,7 @@ export function runLocalModel(capability, opts = {}) {
       continue;
     }
     try {
-      exec(fill(model.invoke, vars));
+      exec(bin, args);
     } catch (e) {
       lastFailure = {
         recommend: "install",

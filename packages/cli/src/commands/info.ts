@@ -52,7 +52,7 @@ function totalSize(dir: string): number {
     if (entry.isDirectory()) {
       total += totalSize(path);
     } else {
-      total += statSync(path).size;
+      total += statSync(path, { throwIfNoEntry: false })?.size ?? 0;
     }
   }
   return total;

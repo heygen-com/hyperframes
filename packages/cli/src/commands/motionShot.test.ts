@@ -14,6 +14,7 @@ const motionWindow = window as Window & {
 };
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete motionWindow.__player;
   delete motionWindow.__hfWaitForSeekCompletion;
   delete motionWindow.__hfSeekAllAdapters;
@@ -22,6 +23,52 @@ afterEach(() => {
 });
 
 describe("motion-shot adapter seeking", () => {
+  it.each(["renderSeek", "seek"])("keeps the placed scene time chosen by %s", async (method) => {
+    document.body.innerHTML = '<div id="card"></div>';
+    const card = document.querySelector<HTMLElement>("#card")!;
+    const scene = {
+      totalTime(seconds: number) {
+        card.style.opacity = String(Math.max(0, Math.min(seconds, 1)));
+      },
+    };
+    vi.stubGlobal("__timelines", { scene });
+    vi.stubGlobal("__player", { [method]: (time: number) => scene.totalTime(time - 11) });
+    motionWindow.__hfSeekAllAdapters = seekAllAdaptersInBrowser;
+
+    const [cardPath] = await sampleMarkerOnionElements(["#card"], [11.25, 11.75]);
+    expect(cardPath?.samples.map((sample) => sample.opacity)).toEqual([0.25, 0.75]);
+  });
+
+  it("asks the player for the exact sample between frames", async () => {
+    const renderSeek = vi.fn();
+    vi.stubGlobal("__player", { renderSeek });
+    await seekAllAdaptersInBrowser(11.25);
+    expect(renderSeek).toHaveBeenCalledWith(11.25, { exact: true });
+  });
+
+  it("keeps a placed animation at the time the player selected", async () => {
+    const animation = { currentTime: 0, pause: vi.fn() };
+    vi.stubGlobal("document", { getAnimations: () => [animation] });
+    vi.stubGlobal("__player", {
+      seek(time: number) {
+        animation.currentTime = (time - 11) * 1000;
+      },
+    });
+    await seekAllAdaptersInBrowser(11.25);
+    expect(animation.currentTime).toBe(250);
+  });
+
+  it("still seeks standalone timelines when only the GPU hook handles the event", async () => {
+    const seek = vi.fn();
+    vi.stubGlobal("__timelines", { scene: { seek } });
+    const animation = { currentTime: 0, pause: vi.fn() };
+    vi.stubGlobal("document", { getAnimations: () => [animation] });
+    vi.stubGlobal("__hfReseekGpu", vi.fn());
+    await seekAllAdaptersInBrowser(1.5);
+    expect(seek).toHaveBeenCalledWith(1.5);
+    expect(animation.currentTime).toBe(1500);
+  });
+
   it("samples an SVG group from its local bbox projected through the screen CTM", async () => {
     document.body.innerHTML = '<svg><g id="bike"></g></svg>';
     const bike = document.querySelector("#bike")!;

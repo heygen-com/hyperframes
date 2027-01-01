@@ -58,6 +58,24 @@ describe("getVariableUsage", () => {
     expect(comp.getVariableUsage().scanIncomplete).toBe(true);
   });
 
+  it.each([
+    ["film.js", true],
+    ["/assets/film.js", true],
+    ["https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js", false],
+    ["//cdn.example/gsap.js", false],
+  ])(
+    "cannot vouch for unused ids when the film loads its own script (%s)",
+    async (src, incomplete) => {
+      const comp = await openComposition(
+        doc(`gsap.timeline({ paused: true });`).replace(
+          "<body>",
+          `<body><script src="${src}"></script>`,
+        ),
+      );
+      expect(comp.getVariableUsage().scanIncomplete).toBe(incomplete);
+    },
+  );
+
   it("counts a variable used only via var(--id) in a <style> block as used", async () => {
     const comp = await openComposition(
       doc(`gsap.timeline({ paused: true });`).replace(

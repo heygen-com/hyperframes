@@ -289,6 +289,32 @@ test("members is required, so dropping it cannot silently restore the group form
   assert.throws(() => groupSourceRefusal(voices, bed("bgm", "music")), TypeError);
 });
 
+test("a data-start naming a clip starts when that clip ends, as the render plays it", () => {
+  // `data-start="intro"` puts the narration at 10 s on the render. Read as a number it is NaN,
+  // so carve measured the voice at 0 s and wrote every dip 10 s before the speech it was for.
+  const html = `
+    <div id="intro" class="clip" data-start="0" data-duration="10"></div>
+    <div id="title" class="clip" data-start="3" data-end="8"></div>
+    <div id="untimed" class="clip" data-start="4"></div>
+    <div id="loop" class="clip" data-start="loop" data-duration="1"></div>
+    <audio id="vo" src="vo.wav" data-start="intro"></audio>`;
+  const startOf = clipStartResolver(html);
+  const at = (start) => startOf(`<audio id="x" src="x.wav" data-start="${start}">`);
+  assert.equal(startOf(html.match(/<audio[^>]*>/)[0]), 10);
+  assert.equal(at("intro"), 10);
+  assert.equal(at("intro + 0.5"), 10.5);
+  assert.equal(at("intro - 0.5"), 9.5);
+  assert.equal(at("intro+2"), 12);
+  assert.equal(at("intro - 20"), 0);
+  assert.equal(at("title"), 8, "data-end gives the target its length");
+  assert.equal(at("untimed + 1"), 5, "a target with no known length adds nothing");
+  assert.equal(at("missing"), 0);
+  assert.equal(at("loop"), 2, "a self-reference stops instead of recursing");
+  assert.equal(at("12.5"), 12.5);
+  assert.equal(at(""), 0);
+  assert.equal(startOf(`<audio id="x" src="x.wav">`), 0);
+});
+
 test("the default strength is 0.8, and --strength still overrides it", () => {
   // 0.25 left the bed audibly fighting the voice on narrated builds; a carve at
   // the default has to already be a finished mix. Pinned so it cannot drift back
@@ -760,28 +786,69 @@ test("carve skips scripts, iframes, comments, and custom elements, allows self-c
     assert.equal((lines[5].match(/<audio\b/g) ?? []).length, 1, lines[5]);
   }));
 
-test("a data-start naming a clip starts when that clip ends, as the render plays it", () => {
-  // `data-start="intro"` puts the narration at 10 s on the render. Read as a number it is NaN,
-  // so carve measured the voice at 0 s and wrote every dip 10 s before the speech it was for.
-  const html = `
-    <div id="intro" class="clip" data-start="0" data-duration="10"></div>
-    <div id="title" class="clip" data-start="3" data-end="8"></div>
-    <div id="untimed" class="clip" data-start="4"></div>
-    <div id="loop" class="clip" data-start="loop" data-duration="1"></div>
-    <audio id="vo" src="vo.wav" data-start="intro"></audio>`;
-  const startOf = clipStartResolver(html);
-  const at = (start) => startOf(`<audio id="x" src="x.wav" data-start="${start}">`);
-  assert.equal(startOf(html.match(/<audio[^>]*>/)[0]), 10);
-  assert.equal(at("intro"), 10);
-  assert.equal(at("intro + 0.5"), 10.5);
-  assert.equal(at("intro - 0.5"), 9.5);
-  assert.equal(at("intro+2"), 12);
-  assert.equal(at("intro - 20"), 0);
-  assert.equal(at("title"), 8, "data-end gives the target its length");
-  assert.equal(at("untimed + 1"), 5, "a target with no known length adds nothing");
-  assert.equal(at("missing"), 0);
-  assert.equal(at("loop"), 2, "a self-reference stops instead of recursing");
-  assert.equal(at("12.5"), 12.5);
-  assert.equal(at(""), 0);
-  assert.equal(startOf(`<audio id="x" src="x.wav">`), 0);
-});
+test("a save while Carve is running keeps the newer composition", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    writeComposition(dir, "narration.wav");
+    const edit = `data:text/javascript,import {writeFileSync} from "node:fs";
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (text, ...args) => {
+        if (String(text).startsWith("carve ")) writeFileSync("index.html", "new edit");
+        return write(text, ...args);
+      };`;
+    const run = spawnSync(
+      process.execPath,
+      ["--import", edit, join(SCRIPTS_DIR, "carve.mjs"), "--comp", "index.html"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.doesNotMatch(run.stdout, /wrote index.html/);
+    assert.deepEqual(readdirSync(dir).sort(), ["bed.wav", "index.html", "narration.wav"]);
+  }));
+
+test("a replacement during the final Carve read survives", () =>
+  inTempDir((dir) => {
+    const comp = join(dir, "index.html");
+    writeFileSync(comp, "old");
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { saveComposition } from ${JSON.stringify(new URL("./carve.mjs", import.meta.url).href)};
+      const read = fs.readFileSync;
+      fs.readFileSync = (fd, ...args) => {
+        const result = read(fd, ...args);
+        if (typeof fd === "number") {
+          fs.writeFileSync("replacement", "new edit");
+          fs.renameSync("replacement", "index.html");
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      saveComposition("index.html", "carved", undefined, "old");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(readFileSync(comp, "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.deepEqual(readdirSync(dir), ["index.html"]);
+  }));
+
+test(
+  "a permission change while Carve writes survives",
+  { skip: process.platform === "win32" },
+  () =>
+    inTempDir((dir) => {
+      const comp = join(dir, "index.html");
+      writeFileSync(comp, "old", { mode: 0o644 });
+      assert.throws(
+        () => saveComposition(comp, "carved", () => chmodSync(comp, 0o400), "old"),
+        /changed/,
+      );
+      assert.deepEqual(modeAndText(comp), [0o400, "old"]);
+    }),
+);

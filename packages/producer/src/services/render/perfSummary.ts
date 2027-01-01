@@ -188,7 +188,23 @@ export function roundDb(value: number | undefined): number | undefined {
 
 /** Orchestrator-supplied render-level drawElement outcome (one shape, used by
  * both the aggregate function and buildRenderPerfSummary's input). */
-export interface DrawElementPerfInput {
+export interface DrawElementPerfInput extends Pick<
+  RenderCaptureObservability,
+  | "compositionElementCount"
+  | "compositionElementCountSource"
+  | "compositionElementTags"
+  | "arollVideoCount"
+  | "heygenVideoCount"
+  | "adaptersUsed"
+  | "audioCount"
+  | "imageCount"
+  | "subCompositionCount"
+  | "audioGroupCount"
+  | "colorGradingCount"
+  | "hasLut"
+  | "rootBodyMismatch"
+  | "rootBodyDeltaPxBucket"
+> {
   compileGate?: string;
   clampReason?: string;
   /** Engine init-time gate the pre-capture probe hit; its session may be closed before capture. */
@@ -196,28 +212,6 @@ export interface DrawElementPerfInput {
   workerInversion?: "inverted" | "reverted";
   /** Auto-resolved worker count before the inversion pinned it to 1 (set only when the inversion fired). */
   preInversionWorkers?: number;
-  /** Rough compiled-composition element count — gate variable for the short-comp inversion band. */
-  compositionElementCount?: number;
-  /** Provenance of the element count: "live" (probe DOM, trusted to gate) | "static" (source scan, not). */
-  compositionElementCountSource?: "live" | "static";
-  /** Per-tag breakdown of the same static scan behind compositionElementCount; only set when the source above is "static". */
-  compositionElementTags?: Readonly<Record<string, number>>;
-  /** `<video data-aroll="true">` count from the same static scan; only set when compositionElementCountSource is "static". */
-  arollVideoCount?: number;
-  /** `<video data-media-source="heygen">` count from the same static scan; only set when compositionElementCountSource is "static". */
-  heygenVideoCount?: number;
-  /** Runtime adapters exercised (live+static union); always set (possibly empty). */
-  adaptersUsed?: readonly string[];
-  /** Audio/image/sub-comp/color-grading counts, same static scan; only set when the source above is "static". */
-  audioCount?: number;
-  imageCount?: number;
-  subCompositionCount?: number;
-  audioGroupCount?: number;
-  colorGradingCount?: number;
-  hasLut?: boolean;
-  /** Authored root data-width/height vs. the scaffold's html/body CSS size; absent when either is undetectable. */
-  rootBodyMismatch?: boolean;
-  rootBodyDeltaPxBucket?: "0" | "1-10" | "11-50" | "51+";
   /** `data-vfx-chain` host count from the same static scan. Only set when the source above is "static". */
   vfxHostCount?: number;
   /** Strongest enabled node's capture across every host (`chainCapture`, max: backdrop > self > none). Undefined when vfxHostCount is 0. */

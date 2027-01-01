@@ -13,6 +13,7 @@ import { WORKERS } from "../../buildEntries.mjs";
 import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRenderInWorker, drainIdleCompileWorkers } from "./compileInWorker.js";
 import { scratchOutputOf } from "./compileScratch.js";
+import { RenderInputs } from "./render/renderInputs.js";
 import { compileForRender } from "./htmlCompiler.js";
 import { extractSafeRenderErrorMetadata, ownerFilesField } from "../server.js";
 
@@ -270,7 +271,12 @@ describe("compileForRenderInWorker", () => {
       debug: (m: string) => logged.push(m),
     };
     const inProcess = await compileForRender(dir, html, downloads, { log });
-    const onWorker = await compileForRenderInWorker(dir, html, downloads, { log }, { entry: REAL });
+    const reads = new RenderInputs();
+    const onWorker = await reads.run(() =>
+      compileForRenderInWorker(dir, html, downloads, { log }, { entry: REAL }),
+    );
+    expect(reads.ids.has(null)).toBe(false);
+    expect(reads.includesDestination(html)).toBe(true);
     expect(onWorker).toEqual(inProcess);
   }, 60_000);
 

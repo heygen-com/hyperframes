@@ -62,10 +62,19 @@ export async function checkPageLoads(
     const htmlWithRuntime = injectScriptsAtHeadStart(html, [getVerifiedHyperframeRuntimeSource()]);
     await page.setContent(htmlWithRuntime, { waitUntil: "load" });
     await new Promise((r) => setTimeout(r, settleMs));
+    failures.push(...(await unmountedCompositions(page)));
   } finally {
     await page.close();
   }
   return { failures };
+}
+
+async function unmountedCompositions(page: Page): Promise<string[]> {
+  return page.$$eval("[data-composition-src]", (hosts) =>
+    hosts
+      .filter((host) => host.childElementCount === 0)
+      .map((host) => `composition did not mount: ${host.getAttribute("data-composition-id")}`),
+  );
 }
 
 // A font only changes how text looks, so a dropped Google Fonts connection must not fail the check.

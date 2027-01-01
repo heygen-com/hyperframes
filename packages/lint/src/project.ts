@@ -5,7 +5,7 @@ import { parse as parseJs } from "acorn";
 import { simple as walkJs } from "acorn-walk";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isNonRelativeUrl, rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
   bareOrQuotedCssUrlMatches,
@@ -74,6 +74,7 @@ import {
   mediaSrcTagRe,
   spansOverlapBeyondRounding,
   executableScriptType,
+  isLibraryBuild,
 } from "./utils";
 
 /** Adapts `parseLintHtml` to the `checkSubCompositionUsability` contract. */
@@ -356,9 +357,10 @@ function collectExternalScripts(
     if (!hasExtension(resolved.resolved, kinds)) return;
     const previous = visited.get(resolved.resolved);
     if (previous && (inactive || !previous.inactive)) return;
-    const content =
+    const source =
       previous?.content ?? reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
-    if (content === null) return;
+    if (source === null) return;
+    const content = isLibraryBuild(basename(resolved.resolved), source) ? "" : source;
     if (previous) {
       previous.inactive = false;
     } else {

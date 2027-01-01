@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { filename } from "./assetHelpers";
 import { menuClasses } from "../ui/menuStyle";
-import { isImeComposing } from "../../utils/imeComposition";
+import { isImeComposing, outsideImeComposition } from "../../utils/imeComposition";
 
 /** Reject names that would escape the asset directory or break paths. */
 function isValidAssetName(name: string): boolean {
@@ -49,7 +49,7 @@ export function ContextMenu({
   // Keyboard contract: Escape backs out one level (rename/delete-confirm →
   // menu → closed), arrows move between menu items.
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = outsideImeComposition((e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
         if (mode !== "menu") {
@@ -69,7 +69,7 @@ export function ContextMenu({
       const delta = e.key === "ArrowDown" ? 1 : -1;
       const next = items[(idx + delta + items.length) % items.length];
       next.focus();
-    };
+    });
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [mode, onClose]);

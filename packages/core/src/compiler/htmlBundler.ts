@@ -1,4 +1,5 @@
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
+import { markTemplatePickIndices } from "./markTemplatePickIndices";
 import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
   compositionStyle,
@@ -1327,6 +1328,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
+  if (options?.sceneParts) markTemplatePickIndices(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
@@ -1587,7 +1589,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
       if (innerRoot) {
         // Hoist styles into the collected style chunks
-        for (const styleEl of [...innerRoot.querySelectorAll("style")]) {
+        for (const styleEl of plan.styleSources) {
           if (cssStyleMergeKey(styleEl) === undefined) continue;
           const css = styleEl.textContent || "";
           compStyleChunks.push(
@@ -1602,7 +1604,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           );
           styleEl.remove();
         }
-        hoistCompositionScripts(innerRoot, {
+        hoistCompositionScripts(innerDoc, {
           projectDir,
           document,
           compId,

@@ -556,6 +556,17 @@ describe("sampling", () => {
     expect(curve[2]).toBeCloseTo(0.5, 6);
   });
 
+  it("checks segments that cross the clip end, even if the next point is outside it", () => {
+    const speed = lane([
+      { t: 0, v: 2 },
+      { t: 5, v: 2 },
+      { t: 7, v: 3 },
+    ]);
+    expect(isConstantLane(speed, 5)).toBe(true);
+    expect(isConstantLane(speed, 6)).toBe(false);
+    expect(isConstantLane(speed)).toBe(false);
+  });
+
   it("spots a lane not worth scheduling", () => {
     expect(isConstantLane(lane([{ t: 0, v: 0.5 }]))).toBe(true);
     expect(

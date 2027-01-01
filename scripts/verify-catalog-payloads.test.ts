@@ -212,6 +212,18 @@ describe("checkPageLoads with outside hosts unreachable", () => {
     assert.equal(closed, true);
   });
 
+  it("fails a composition whose source the player refuses", async () => {
+    const page = (source: string, extra = "") =>
+      `<!doctype html><html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="1">
+        <div data-composition-id="card" data-composition-src="${source}" data-start="0" data-duration="1"></div>
+      </div>${extra}</body></html>`;
+    const card = '<div data-composition-id="card" data-width="320" data-height="180">Hi</div>';
+    const refused = `data:text/html;base64,${Buffer.from(card).toString("base64")}`;
+    assert.deepEqual(await failuresOf(page(refused)), ["composition did not mount: card"]);
+    const carried = `<template id="card-template">${card}</template>`;
+    assert.deepEqual(await failuresOf(page("card.html", carried)), []);
+  });
+
   it("still fails a script whose host is unreachable", async () => {
     const failures = await failuresOf(
       `<!doctype html><html><head><script src="https://cdn.unreachable.test/gsap.min.js"></script></head><body></body></html>`,

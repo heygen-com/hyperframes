@@ -949,9 +949,9 @@ async function captureOnionShot(
   const projectDir = scope.projectDir!;
   const stage = await singleFileStage(scope.singleFile, projectDir);
   const index = join(projectDir, "index.html");
+  const checks = stage.entries.map((entry) => ensureShotOutputDir(outPath, entry, stage.root));
   if (!stage.entries.includes(index) && existsSync(index))
-    ensureShotOutputDir(outPath, index, projectDir);
-  for (const entry of stage.entries) ensureShotOutputDir(outPath, entry, stage.root);
+    checks.push(ensureShotOutputDir(outPath, index, projectDir));
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-"));
   try {
     const notice = leftOutNotice(
@@ -962,6 +962,7 @@ async function captureOnionShot(
     return await captureMotionPathShot(stagedDir, requests, outPath, {
       ...options,
       entryFile: stage.entryFile,
+      checkOriginalInputs: () => checks.forEach((check) => check()),
     });
   } finally {
     rmSync(stagedDir, { recursive: true, force: true });

@@ -112,6 +112,17 @@ it.each([
   const result = await transcribe(join(dir, "audio.wav"), dir, { model, language });
   expect(result).toMatchObject({ detectedLanguage: null, model: resolved });
 });
+it.each([
+  ["pt-BR", "pt"],
+  ["zh_TW", "zh"],
+  ["en-US", "en"],
+  ["auto", "auto"],
+  ["haitian creole", "haitian creole"],
+])("runs whisper with a language it knows for --language %s", async (language, passed) => {
+  await transcribe(join(dir, "audio.wav"), dir, { model: "small", language });
+  const [, args] = native.exec.mock.calls.find(([command]) => command === "whisper-cli")!;
+  expect(args[args.indexOf("--language") + 1]).toBe(passed);
+});
 it("keeps an absent native language unknown", async () => {
   native.missingLanguage = true;
   expect(await transcribe(join(dir, "audio.wav"), dir, { model: "small" })).toMatchObject({

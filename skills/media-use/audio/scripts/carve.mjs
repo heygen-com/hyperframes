@@ -49,6 +49,7 @@ import {
 import { isPlainProjectPath, projectPath } from "./lib/project-path.mjs";
 import { assertLiteralMediaPath } from "../../scripts/lib/literal-media-input.mjs";
 import { replaceFileWith } from "../../scripts/lib/link-safe-write.mjs";
+import { fileId } from "../../scripts/lib/received-env.mjs";
 import { readRegularFile } from "../../scripts/lib/recipe-store.mjs";
 import { terminalLines, terminalText as shown } from "../../scripts/lib/terminal-text.mjs";
 
@@ -553,22 +554,43 @@ export function readComposition(compPath, from = process.cwd()) {
  * is refused as before. Until it has those permissions the new file is readable by its owner only.
  * `written(temp)` runs once the text is in the new file, before it gets its permissions and its name.
  */
-export function saveComposition(compPath, html, written = () => {}) {
-  const old = lstatSync(compPath, { throwIfNoEntry: false });
+export function saveComposition(compPath, html, written = () => {}, original) {
+  const old = lstatSync(compPath, { bigint: true, throwIfNoEntry: false });
   if (old?.isFile()) accessSync(compPath, constants.W_OK);
-  const mode = old?.isFile() ? old.mode & 0o777 : 0o666 & ~process.umask();
-  replaceFileWith(compPath, (temp) => {
-    // The helper's temp is empty and has default permissions: ours is made again, owner-only, and filled by the handle that made it.
-    rmSync(temp);
-    const file = openSync(temp, "wx", 0o600);
-    try {
-      writeFileSync(file, html);
-      written(temp);
-      fchmodSync(file, mode);
-    } finally {
-      closeSync(file);
-    }
-  });
+  const mode = old?.isFile() ? Number(old.mode & 0o777n) : 0o666 & ~process.umask();
+  const check = () => {
+    if (original === undefined) return;
+    const current = readComposition(compPath);
+    // A save by rename during the read leaves the old handle readable.
+    const after = lstatSync(compPath, { bigint: true });
+    if (
+      current !== original ||
+      !old?.isFile() ||
+      old.mode !== after.mode ||
+      fileId(old) !== fileId(after) ||
+      old.birthtimeNs !== after.birthtimeNs ||
+      old.size !== after.size ||
+      old.ctimeNs !== after.ctimeNs ||
+      old.mtimeNs !== after.mtimeNs
+    )
+      throw new Error("file changed");
+  };
+  replaceFileWith(
+    compPath,
+    (temp) => {
+      // Recreate the empty placeholder so only its owner can read the unfinished page.
+      rmSync(temp);
+      const file = openSync(temp, "wx", 0o600);
+      try {
+        writeFileSync(file, html);
+        written(temp);
+        fchmodSync(file, mode);
+      } finally {
+        closeSync(file);
+      }
+    },
+    check,
+  );
 }
 
 /** The bed's existing effect chain; a malformed one stops the carve with nothing written. */
@@ -783,7 +805,8 @@ async function main() {
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);
   if (nextTag === stripped) fail("attribute write produced no change — refusing to save");
   try {
-    saveComposition(compPath, html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end));
+    const next = html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end);
+    saveComposition(compPath, next, undefined, html);
   } catch (error) {
     fail(`could not save ${shown(args.comp)}: ${error.message}`);
   }

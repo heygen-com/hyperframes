@@ -27,8 +27,11 @@ import { rewriteCssAssetUrls } from "./rewriteSubCompPaths";
 type Scan = (source: string) => Iterable<ScanMatch<Array<string | undefined>>>;
 
 const SCANS: Array<[Scan, RegExp]> = [
-  [cssUrlMatches, /\burl\(\s*(["']?)([^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g],
-  [rawCssUrlMatches, /\burl\(\s*(["']?)([^)"']+)\1\s*\)/g],
+  [
+    cssUrlMatches,
+    /\burl\(\s*(["']?)((?<=")[^"\s](?:[^"]*[^"\s])?|(?<=')[^'\s](?:[^']*[^'\s])?|(?<!["'])[^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g,
+  ],
+  [rawCssUrlMatches, /\burl\(\s*(["']?)((?<=")[^"]+|(?<=')[^']+|(?<!["'])[^)"']+)\1\s*\)/g],
   [
     cssImportMatches,
     /@import\s+(?:url\(\s*(["']?)([^)"']+)\1\s*\)|(["'])([^"']+)\3)\s*([^;]*);\s*/g,
@@ -190,6 +193,13 @@ describe("CSS url scans", () => {
       expect(samples.slice(start, start + batchSize).flatMap(disagreements)).toEqual([]);
     },
   );
+
+  it("includes quoted imports when looking for references and skips comments and strings", () => {
+    const css = String.raw`/* url( @import "unused.css" */ @IMPORT "say\"hi.css"; @import URL(theme.css); p { content: '@import "literal.css"'; background: url(icon.png) }`;
+    const paths = [...styleAssetUrlMatches(css, "references")].map(({ parts }) => parts[2]);
+    expect(paths).toEqual([String.raw`say\"hi.css`, "theme.css", "icon.png"]);
+    expect([...styleAssetUrlMatches(css)].map(({ parts }) => parts[2])).toEqual(["icon.png"]);
+  });
 
   it("keeps parentheses and the other quote inside a quoted URL", () => {
     const css = `url( "hero (1).png" ), url('say "hi"'), url("don't.png"), url(next.png)`;
