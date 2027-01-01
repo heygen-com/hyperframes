@@ -96,6 +96,10 @@ async function probeVideo(file) {
     const args = [
       "-v",
       "error",
+      "-protocol_whitelist",
+      "file",
+      "-format_whitelist",
+      "mov,mp4,m4a,3gp,3g2,mj2",
       "-select_streams",
       "v:0",
       "-show_entries",
