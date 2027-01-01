@@ -160,43 +160,6 @@ function statements(text: string) {
   }
   return result;
 }
-function rawTextElements(text: string, tag: "script" | "style") {
-  const lower = text.toLowerCase();
-  const opening = `<${tag}`;
-  const closing = `</${tag}`;
-  const elements: { attributes: string; content: string; contentStart: number }[] = [];
-  let cursor = 0;
-  while (cursor < text.length) {
-    const start = lower.indexOf(opening, cursor);
-    if (start < 0) break;
-    const boundary = lower[start + opening.length];
-    if (boundary && boundary !== ">" && !/\s/.test(boundary)) {
-      cursor = start + opening.length;
-      continue;
-    }
-    const contentStart = lower.indexOf(">", start + opening.length);
-    if (contentStart < 0) break;
-    let close = lower.indexOf(closing, contentStart + 1);
-    let closeEnd = -1;
-    while (close >= 0) {
-      let at = close + closing.length;
-      while (at < lower.length && /\s/.test(lower[at])) at++;
-      if (lower[at] === ">") {
-        closeEnd = at + 1;
-        break;
-      }
-      close = lower.indexOf(closing, at);
-    }
-    if (close < 0) break;
-    elements.push({
-      attributes: text.slice(start + opening.length, contentStart),
-      content: text.slice(contentStart + 1, close),
-      contentStart: contentStart + 1,
-    });
-    cursor = closeEnd;
-  }
-  return elements;
-}
 export interface HtmlTag {
   file: string;
   start: number;
@@ -210,24 +173,30 @@ export interface HtmlTag {
   inMarkup: boolean;
   parent?: number;
 }
-function nesting(text: string) {
+function htmlTagsOf(
+  file: string,
+  text: string,
+  onInline?: (tag: "script" | "style", source: string, offset: number) => void,
+): HtmlTag[] {
   const parents = new Map<number, number | undefined>();
   const open: number[] = [];
+  let contentStart: number | undefined;
   const parser = new Parser({
-    onopentag() {
+    onopentag(tag, attrs) {
       parents.set(parser.startIndex, open.at(-1));
       open.push(parser.startIndex);
+      if (tag === "style" || (tag === "script" && attrs.src === undefined))
+        contentStart = parser.endIndex + 1;
     },
-    onclosetag() {
+    onclosetag(tag, implied) {
       open.pop();
+      if (tag !== "script" && tag !== "style") return;
+      if (!implied && contentStart !== undefined)
+        onInline?.(tag, text.slice(contentStart, parser.startIndex), contentStart);
+      contentStart = undefined;
     },
   });
-  parser.write(text);
-  parser.end();
-  return parents;
-}
-function htmlTagsOf(file: string, text: string): HtmlTag[] {
-  const parents = nesting(text);
+  parser.end(text);
   return [...text.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)].map((m) => {
     const attr = (name: string) => {
       const quoted = new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(m[0]);
@@ -287,12 +256,11 @@ export class Sources {
       if (/\.m?js$/.test(file)) this.addChunk(file, text, 0);
       if (/\.css$/.test(file)) this.addCss(file, text, 0);
       if (/\.html$/.test(file)) {
-        for (const script of rawTextElements(text, "script"))
-          if (!/\bsrc\s*=/.test(script.attributes))
-            this.addChunk(file, script.content, script.contentStart);
-        for (const style of rawTextElements(text, "style"))
-          this.addCss(file, style.content, style.contentStart);
-        this.htmlTags.push(...htmlTagsOf(file, text));
+        const tags = htmlTagsOf(file, text, (tag, source, offset) => {
+          if (tag === "script") this.addChunk(file, source, offset);
+          else this.addCss(file, source, offset);
+        });
+        this.htmlTags.push(...tags);
       }
     }
   }
