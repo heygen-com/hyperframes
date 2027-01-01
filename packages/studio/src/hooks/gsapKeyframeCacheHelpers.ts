@@ -11,7 +11,7 @@ import {
   resolveClipTimingBasis,
   resolveSelectorElementIds,
   toClipKeyframes,
-  tweenTargetDocument,
+  readTweenTargetDocument,
 } from "./gsapShared";
 import {
   deduplicateKeyframes,
@@ -80,11 +80,12 @@ export async function cacheCommittedKeyframes(
 ): Promise<void> {
   // Read before the await: a frame removed meanwhile no longer reads as sealed.
   const sealed = iframe !== null && previewFrameOpaque(iframe);
-  const doc = await tweenTargetDocument(iframe);
-  // A sealed frame that did not answer (replaced, or gone) would attribute nothing and clear the
-  // selection's markers; the cache reload after the write fills them from the new frame instead.
-  if (!doc && sealed) return;
-  updateKeyframeCacheFromParsed(animations, targetPath, selectionId, mutation, doc);
+  await readTweenTargetDocument(iframe, (doc) => {
+    // A sealed frame that did not answer (replaced, or gone) would attribute nothing and clear the
+    // selection's markers; the cache reload after the write fills them from the new frame instead.
+    if (!doc && sealed) return;
+    updateKeyframeCacheFromParsed(animations, targetPath, selectionId, mutation, doc);
+  });
 }
 
 export function updateKeyframeCacheFromParsed(

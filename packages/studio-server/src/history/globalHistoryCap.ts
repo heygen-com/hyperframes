@@ -1,4 +1,7 @@
-import { lstat, readdir, rm, statfs } from "node:fs/promises";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { terminalFailure } from "@hyperframes/core/terminal-text";
+import { lstat, readdir, readFile, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { isHistoryId, statOffThread } from "./historyId.js";
 import {
@@ -175,6 +178,7 @@ async function takeLockOrNull(home: string): Promise<(() => Promise<void>) | nul
 
 async function trimOneHistory(
   home: string,
+  cutoff: number,
   remaining: number,
   capBytes: number,
   inodeRefs: Map<string, number>,
@@ -183,6 +187,7 @@ async function trimOneHistory(
   const release = await takeLockOrNull(home);
   if (!release) return null;
   try {
+    if ((await lastUsedOffThread(home)) > cutoff) return null;
     const log = await readLog(join(home, "log.jsonl"), () => {});
     if (!log) return null;
     const stored = await storedFilesIn(home);
@@ -191,6 +196,7 @@ async function trimOneHistory(
       : log.baseline;
     return await foldUntilWithinCap(
       home,
+      cutoff,
       log,
       current,
       stored,
@@ -206,17 +212,35 @@ async function trimOneHistory(
 
 async function persistFoldAndUnlink(
   home: string,
+  cutoff: number,
   log: HistoryLog,
   foldedEntries: number,
   toDelete: readonly string[],
-): Promise<void> {
-  // Write the folded log atomically before removing blobs so a crash never leaves dangling references.
-  if (foldedEntries > 0) writeLog(join(home, "log.jsonl"), log);
+  dryRun: boolean,
+): Promise<boolean> {
+  if (dryRun) return true;
+  if (foldedEntries > 0) {
+    const file = join(home, "log.jsonl");
+    const original = await retryWindowsHold(() => readFile(file));
+    writeLog(file, log);
+
+    // An open marks project.json before waiting for ownership. Our own write just changed log.jsonl.
+    let stillUnused = false;
+    try {
+      const project = await statOffThread(join(home, "project.json"));
+      stillUnused = (project?.mtimeMs ?? 0) <= cutoff;
+    } finally {
+      if (!stillUnused) replaceFileAtomically(file, original, 0o644);
+    }
+    if (!stillUnused) return false;
+  }
   for (const path of toDelete) await rm(path, { force: true });
+  return true;
 }
 
 async function foldUntilWithinCap(
   home: string,
+  cutoff: number,
   log: HistoryLog,
   current: Map<string, string>,
   stored: Map<string, StoredFile[]>,
@@ -237,12 +261,14 @@ async function foldUntilWithinCap(
     toDelete.push(...step.paths);
   }
   if (freedBytes === 0 && foldedEntries === 0) return null;
-  if (!dryRun) await persistFoldAndUnlink(home, log, foldedEntries, toDelete);
+  if ((await lastUsedOffThread(home)) > cutoff) return null;
+  if (!(await persistFoldAndUnlink(home, cutoff, log, foldedEntries, toDelete, dryRun)))
+    return null;
   for (const [key, count] of nextRefs) inodeRefs.set(key, count);
   return { freedBytes, foldedEntries };
 }
 
-async function rankedCandidates(historyRoot: string, now: number) {
+async function rankedCandidates(historyRoot: string, cutoff: number) {
   const ids = (await listEntries(historyRoot))
     .filter((entry) => entry.isDirectory() && isHistoryId(entry.name))
     .map((entry) => entry.name);
@@ -250,9 +276,7 @@ async function rankedCandidates(historyRoot: string, now: number) {
     ids.map(async (id) => ({ id, lastUsed: await lastUsedOffThread(join(historyRoot, id)) })),
   );
   // Never touch a project opened today; oldest unused projects are trimmed first.
-  return dated
-    .filter((item) => now - item.lastUsed >= DAY_MS)
-    .sort((a, b) => a.lastUsed - b.lastUsed);
+  return dated.filter((item) => item.lastUsed <= cutoff).sort((a, b) => a.lastUsed - b.lastUsed);
 }
 
 /** Enforces the global history cap across `historyRoot` by folding oldest versions of stale projects first, never
@@ -264,7 +288,7 @@ export async function pruneHistoryToGlobalCap(
     dryRun = false,
     capBytes: explicitCap,
     freeBytes,
-    onError = (error) => console.warn("[history] could not cap history:", error),
+    onError = (error) => console.warn("[history] could not cap history:", terminalFailure(error)),
     budgetMs = Infinity,
     stopped = () => false,
   }: GlobalCapOptions = {},
@@ -279,7 +303,8 @@ export async function pruneHistoryToGlobalCap(
   if (totalBefore <= capBytes)
     return { totalBefore, totalAfter: totalBefore, capBytes, trimmed: [], finished: true };
 
-  const candidates = await rankedCandidates(historyRoot, now);
+  const cutoff = now - DAY_MS;
+  const candidates = await rankedCandidates(historyRoot, cutoff);
   let remaining = totalBefore;
   const trimmed: TrimmedHistory[] = [];
   for (const { id } of candidates) {
@@ -289,6 +314,7 @@ export async function pruneHistoryToGlobalCap(
     try {
       const result = await trimOneHistory(
         join(historyRoot, id),
+        cutoff,
         remaining,
         capBytes,
         inodeRefs,

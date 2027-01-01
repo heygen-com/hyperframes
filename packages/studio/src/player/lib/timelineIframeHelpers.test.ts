@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// fallow-ignore-file code-duplication
 import { describe, expect, it, vi } from "vitest";
 import {
   applyPreviewAudioFlags,
@@ -156,6 +155,24 @@ describe("buildMissingCompositionElements — on a settled timeline", () => {
       40,
     );
     expect([patched, updatedEls[0]?.compositionSrc]).toEqual([true, "compositions/intro.html"]);
+  });
+});
+
+describe("buildMissingCompositionElements — many parts", () => {
+  it("reads the timelines' transition labels once, however many parts are missing", () => {
+    const parts = ["a", "b", "c", "d"];
+    const doc = makeDoc(
+      `<div data-composition-id="root">${parts
+        .map(
+          (id, i) => `<div data-composition-id="${id}" data-start="${i}" data-duration="1"></div>`,
+        )
+        .join("")}</div>`,
+    );
+    const getLabels = vi.fn(() => ({ "hf:transition:a:b:fade": 1 }));
+    const win = { __timelines: { root: { getLabels } } } as unknown as IframeWindow;
+    const { missing } = buildMissingCompositionElements(doc, win, [], 10);
+    expect(missing.map((row) => Boolean(row.transitionLabel))).toEqual([true, true, false, false]);
+    expect(getLabels).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -9,11 +9,14 @@ import assert from "node:assert/strict";
 import {
   changedItems,
   declaresWebgpu,
+  DEFAULT_CONCURRENCY,
   itemsFromDiff,
+  parseArgs,
   withoutAbortedMedia,
   withoutMissingCaptionOverrides,
   parsePayload,
   remainingFailures,
+  runPool,
   withoutWebgpuAbsence,
 } from "./verify-catalog-payloads.ts";
 import { checkPageLoads } from "../packages/producer/src/verifyStaticPage.ts";
@@ -209,6 +212,18 @@ describe("checkPageLoads with outside hosts unreachable", () => {
     assert.equal(closed, true);
   });
 
+  it("fails a composition whose source the player refuses", async () => {
+    const page = (source: string, extra = "") =>
+      `<!doctype html><html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="1">
+        <div data-composition-id="card" data-composition-src="${source}" data-start="0" data-duration="1"></div>
+      </div>${extra}</body></html>`;
+    const card = '<div data-composition-id="card" data-width="320" data-height="180">Hi</div>';
+    const refused = `data:text/html;base64,${Buffer.from(card).toString("base64")}`;
+    assert.deepEqual(await failuresOf(page(refused)), ["composition did not mount: card"]);
+    const carried = `<template id="card-template">${card}</template>`;
+    assert.deepEqual(await failuresOf(page("card.html", carried)), []);
+  });
+
   it("still fails a script whose host is unreachable", async () => {
     const failures = await failuresOf(
       `<!doctype html><html><head><script src="https://cdn.unreachable.test/gsap.min.js"></script></head><body></body></html>`,
@@ -219,5 +234,38 @@ describe("checkPageLoads with outside hosts unreachable", () => {
       ),
       failures.join("\n"),
     );
+  });
+});
+
+describe("runPool and --concurrency", () => {
+  it("parses default and explicit --concurrency values and rejects invalid ones", () => {
+    assert.equal(parseArgs([]).concurrency, DEFAULT_CONCURRENCY);
+    assert.equal(parseArgs(["--concurrency", "6"]).concurrency, 6);
+    for (const bad of ["0", "-2", "1.5", "abc"]) {
+      assert.throws(() => parseArgs(["--concurrency", bad]), /Invalid --concurrency/);
+    }
+  });
+
+  it("runs workers concurrently up to the cap and preserves result order", async () => {
+    let active = 0;
+    let peak = 0;
+    const release: (() => void)[] = [];
+    const done = runPool([10, 20, 30, 40, 50], 3, async (value) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      if (release.length < 3) {
+        await new Promise<void>((resolve) => {
+          release.push(resolve);
+          if (release.length === 3) {
+            for (const wake of release) wake();
+          }
+        });
+      }
+      active -= 1;
+      return value * 2;
+    });
+    assert.deepEqual(await done, [20, 40, 60, 80, 100]);
+    assert.equal(peak, 3);
+    assert.deepEqual(await runPool([], 4, async () => 1), []);
   });
 });

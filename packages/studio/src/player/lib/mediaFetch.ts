@@ -1,3 +1,5 @@
+import { waitForServedCopy } from "@hyperframes/core/preview-quality";
+
 export type MediaReader = "probe" | "thumbnail";
 
 const describe = (
@@ -34,6 +36,15 @@ const SILENT_BODY_STALL_MS = 8_000;
 // mediabunny cancels a `bytes=N-` read at its target, by when a local server has streamed megabytes past it.
 const THUMBNAIL_RANGE_BYTES = 512 * 1024;
 const POOLED_READER_CACHE_BYTES = 16 * 1024 * 1024;
+const COPY_WAIT_INSIDE_THUMBNAIL_TIMEOUT_MS = 25_000;
+
+export function waitForCopy(href: string, live: () => boolean): Promise<boolean> {
+  return waitForServedCopy(href, {
+    live,
+    deadlineMs: COPY_WAIT_INSIDE_THUMBNAIL_TIMEOUT_MS,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+}
 
 const rangeStart = (init: RequestInit | undefined, closed: boolean) =>
   (closed ? /^bytes=(\d+)-\d*$/ : /^bytes=(\d+)-$/).exec(
@@ -144,6 +155,7 @@ async function typedFetch(
   sent: RequestInit,
   asked: number,
   request: WatchedRequest,
+  waited = false,
 ): Promise<Response> {
   let response: Response;
   try {
@@ -153,7 +165,14 @@ async function typedFetch(
     request.done();
     throw request.failure(error, asked);
   }
-  if (response.ok) return response;
+  const copyBeingMade = response.status === 202;
+  if (copyBeingMade && !waited) {
+    void response.body?.cancel().catch(() => {});
+    if (await waitForCopy(addressOf(input), () => !request.signal.aborted)) {
+      return typedFetch(reader, input, sent, asked, request, true);
+    }
+  }
+  if (response.ok && !copyBeingMade) return response;
   request.done();
   throw new MediaFetchError(reader, response.status, null, asked);
 }

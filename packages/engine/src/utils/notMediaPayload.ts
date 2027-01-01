@@ -1,8 +1,14 @@
 import { createDecipheriv, createHash } from "node:crypto";
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { constants } from "node:fs";
-import { open as openFile, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import { open as openFile, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import {
+  isPrivateFileUnder,
+  isStudioPrivatePath,
+  realPathWithin,
+  realpathOff,
+} from "@hyperframes/core/safe-path";
 
 export const NOT_MEDIA_PAYLOAD = "NOT_MEDIA_PAYLOAD" as const;
 
@@ -73,6 +79,16 @@ export class PlaylistLeavesFolderError extends NotMediaPayloadError {
   }
 }
 
+/** An HLS playlist whose every address is a web link: ffmpeg opens none of them from a file, so nothing of it plays. */
+export class StreamingPlaylistError extends NotMediaPayloadError {
+  constructor(elementFingerprints: readonly string[]) {
+    super(elementFingerprints);
+    this.message =
+      `${elementFingerprints.length} media source(s) are streaming playlists, which cannot be used ` +
+      "in a render. Use a video or audio file instead.";
+  }
+}
+
 /** Stable, bounded correlation key. Never the raw element id or source. */
 export function fingerprintElementId(elementId: string): string {
   return createHash("sha256").update(elementId).digest("hex").slice(0, 16);
@@ -123,6 +139,7 @@ async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
     const stats = await fh.stat();
+    if (stats.isFile()) assetReads.getStore()?.observe(fh.fd);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});
@@ -226,7 +243,8 @@ export async function isNotMediaPayload(filePath: string): Promise<boolean> {
     return (
       !sniffed ||
       startsWithDocumentByte(sniffed.head, sniffed.fileSize) ||
-      (await playlistLeavesItsFolder(filePath))
+      (await playlistLeavesItsFolder(filePath)) ||
+      (await isStreamingPlaylist(filePath))
     );
   } catch {
     return false;
@@ -241,9 +259,10 @@ export async function isNotMediaPayload(filePath: string): Promise<boolean> {
  * through its `svg_pipe` demuxer, so image sources must not be sniffed.
  */
 export async function assertMediaPayload(filePath: string, elementId: string): Promise<void> {
-  if (await isNotMediaPayload(filePath)) {
-    throw new NotMediaPayloadError([fingerprintElementId(elementId)]);
-  }
+  if (!(await isNotMediaPayload(filePath))) return;
+  const elements = [fingerprintElementId(elementId)];
+  if (await isStreamingPlaylist(filePath)) throw new StreamingPlaylistError(elements);
+  throw new NotMediaPayloadError(elements);
 }
 
 const IMAGE_SNIFF_BYTES = 64 * 1024;
@@ -450,6 +469,18 @@ function playlistEntries(text: string): Entry[] | true | undefined {
   return undefined;
 }
 
+/** True for an HLS playlist that names only web links. One local name is enough to keep it: ffmpeg plays that part. */
+export async function isStreamingPlaylist(filePath: string): Promise<boolean> {
+  const text = await readList(asBytes(filePath), false).catch(() => null);
+  if (typeof text !== "string" || !listBody(text).startsWith("#EXTM3U")) return false;
+  const entries = playlistEntries(text);
+  return (
+    Array.isArray(entries) &&
+    entries.length > 0 &&
+    entries.every((names) => names.every((name) => HTTP_URL.test(name)))
+  );
+}
+
 function entryLeavesFolder(entry: string, base: string, folder: string): boolean {
   if (HTTP_URL.test(entry)) return false;
   if (FOLDER_CUT_AT_QUERY_OR_FRAGMENT.test(base)) return true;
@@ -473,12 +504,15 @@ function percentDecoded(value: string): string {
 /** Paths are walked as latin1 strings, one character per byte, and opened by those bytes. */
 const asBytes = (path: string): string => Buffer.from(path).toString("latin1");
 
+const fromBytes = (path: string): string => Buffer.from(path, "latin1").toString();
+
 /** A nested name that is not there: ffmpeg opens nothing by it. An entry naming nothing that is there is refused. */
 const MISSING = Symbol("missing");
 type Verdict = boolean | typeof MISSING;
 
 interface Walk {
   folder: string;
+  realFolder?: string;
   seen: Set<string>;
   verdicts: Map<string, Verdict>;
   bytes: number;
@@ -661,7 +695,10 @@ async function entryLeaves(
   let found = local.length === 0;
   for (const nested of new Set(local.flatMap((name) => [name, percentDecoded(name)]))) {
     const path = resolve(base, nested);
-    if (isPrivateFileUnder(walk.folder, path, isStudioPrivatePath)) return true;
+    const [folderPath, realPath] = [fromBytes(walk.folder), fromBytes(path)];
+    if (asBytes(folderPath) !== walk.folder || asBytes(realPath) !== path) return true;
+    if (isPrivateFileUnder(folderPath, realPath, isStudioPrivatePath)) return true;
+    if (await opensAnotherFile(`${base}/${nested}`, path)) return true;
     const verdict = await nestedVerdict(path, walk, depth);
     if (verdict === true) return true;
     found ||= verdict === false;
@@ -669,10 +706,45 @@ async function entryLeaves(
   return !found;
 }
 
+/** The latin1 path with links followed, as latin1; Windows RAM disks answer EISDIR to the native call. */
+async function realBytes(path: string): Promise<string> {
+  try {
+    return (await realpath(Buffer.from(path, "latin1"), "buffer")).toString("latin1");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EISDIR") throw error;
+    return asBytes(await realpathOff(Buffer.from(path, "latin1").toString()));
+  }
+}
+
+/** True when a name that is there really is outside the list's folder, or cannot be resolved. */
+async function linksOut(path: string, walk: Walk): Promise<boolean> {
+  try {
+    const real = await realBytes(path);
+    walk.realFolder ??= await realBytes(walk.folder);
+    // A filesystem root already ends in the separator the comparison adds.
+    const folder = walk.realFolder.endsWith(sep) ? walk.realFolder.slice(0, -1) : walk.realFolder;
+    return !realPathWithin(folder, real);
+  } catch (error) {
+    return !isMissing(error);
+  }
+}
+
+/** ffmpeg opens the name as written, so off Windows a ".." after a linked folder climbs from where the link goes. */
+async function opensAnotherFile(written: string, path: string): Promise<boolean> {
+  if (process.platform === "win32" || !written.includes("..")) return false;
+  let opened: string;
+  try {
+    opened = await realBytes(written);
+  } catch (error) {
+    return !isMissing(error);
+  }
+  return opened !== (await realBytes(path).catch(() => null));
+}
+
 async function nestedVerdict(path: string, walk: Walk, depth: number): Promise<Verdict> {
   let verdict = walk.verdicts.get(path);
   if (verdict === undefined) {
-    verdict = await listLeaves(path, path, walk, depth + 1);
+    verdict = (await linksOut(path, walk)) || (await listLeaves(path, path, walk, depth + 1));
     walk.verdicts.set(path, verdict);
   }
   return verdict;

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   fstatSync,
   lstatSync,
@@ -95,9 +96,14 @@ function alive(pid) {
 /** Runs one music job to its end in a project whose track name holds what `plant` puts there, then wait-bgm. */
 async function runJob(t, provider, plant) {
   const dir = mkdtempSync(join(tmpdir(), "hf-bgm-launch-"));
-  const kept = { ...process.env };
+  const names = ["PYTHONPATH", "GEMINI_API_KEY", "GOOGLE_API_KEY"];
+  const kept = names.map((name) => [name, process.env[name]]);
   t.after(() => {
-    process.env = kept;
+    // Replacing the native environment leaves child processes on the previous job's Python path.
+    for (const [name, value] of kept) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     rmSync(dir, { recursive: true, force: true });
   });
   const modules = join(dir, ".stand-ins");
@@ -162,7 +168,8 @@ async function runJob(t, provider, plant) {
 
 /** The engine's own earlier track at the name, with `mode`: the launcher writes to that name again. */
 const earlierTrack = (mode) => (track, dir) => {
-  writeFileSync(track, "last run's track", { mode });
+  writeFileSync(track, "last run's track");
+  chmodSync(track, mode); // the umask never trims a chmod
   appendRecord(dir, {
     id: "bgm_001",
     type: "bgm",

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -32,9 +33,9 @@ const tailwindScript =
 // (package.json scripts), so assuming it's on PATH is safe.
 function runInit(
   args: string[],
-  opts: { skillsEnvOptOut?: boolean } = {},
+  opts: { skillsEnvOptOut?: boolean; env?: Record<string, string> } = {},
 ): { status: number; stdout: string; stderr: string } {
-  const env = { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1" } as Record<
+  const env = { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1", ...opts.env } as Record<
     string,
     string | undefined
   >;
@@ -95,6 +96,30 @@ describe("hyperframes init flag rename", () => {
     }
   });
 
+  it("warns at the end of init when FFmpeg and FFprobe cannot be found", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+    try {
+      const missing = runInit([join(dir, "missing"), "--non-interactive"], {
+        env: {
+          HYPERFRAMES_FFMPEG_PATH: join(dir, "no-ffmpeg"),
+          HYPERFRAMES_FFPROBE_PATH: join(dir, "no-ffprobe"),
+        },
+      });
+      expect(missing.status).toBe(0);
+      expect(missing.stdout).toContain("FFmpeg and FFprobe not found");
+      expect(missing.stdout).toContain("render needs both");
+
+      // Overrides only have to exist to count as found, so the test does not depend on a real install.
+      const found = runInit([join(dir, "found"), "--non-interactive"], {
+        env: { HYPERFRAMES_FFMPEG_PATH: cliEntry, HYPERFRAMES_FFPROBE_PATH: cliEntry },
+      });
+      expect(found.status).toBe(0);
+      expect(found.stdout).not.toContain("not found");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a following flag when --example has no value", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
     const target = join(dir, "proj");
@@ -107,6 +132,26 @@ describe("hyperframes init flag rename", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(["../x", "<folder>", "C:x"])(
+    "rejects --example %s, which is not a plain name",
+    (value) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+      const target = join(dir, "proj");
+      const folder = join(dir, "other");
+      try {
+        mkdirSync(folder);
+        writeFileSync(join(folder, "index.html"), "<html></html>");
+        const example = value === "<folder>" ? folder : value;
+        const res = runInit([target, "--example", example, "--non-interactive"]);
+        expect(res.status).toBe(2);
+        expect(res.stderr).toContain(`Invalid --example: "${example}"`);
+        expect(existsSync(target)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("deprecated --agent still scaffolds the same centered blank", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
@@ -141,6 +186,22 @@ describe("hyperframes init flag rename", () => {
       expect(pkg.private).toBe(true);
       expect(pkg.type).toBe("module");
       expectScaffoldedScripts(target);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists the new project as the person's own in the CLI's config folder", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+    const target = join(dir, "proj");
+    const config = join(dir, "config");
+    try {
+      const res = runInit([target, "--example", "blank", "--non-interactive", "--skip-skills"], {
+        env: { HYPERFRAMES_CONFIG_DIR: config },
+      });
+      expect(res.status).toBe(0);
+      const listed = JSON.parse(readFileSync(join(config, "own-projects.json"), "utf-8"));
+      expect(Object.keys(listed.projects)).toEqual([realpathSync.native(target)]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -655,6 +716,12 @@ describe("hyperframes init flag rename", () => {
         name: "a refused --resolution",
         args: ["proj", "--resolution", "b\u0007a\nd  "],
         shown: 'Invalid --resolution: "b\\x07a\nd  "',
+        exit: 2,
+      },
+      {
+        name: "a refused --example",
+        args: ["proj", "--example", "b\u0007a\nd  "],
+        shown: 'Invalid --example: "b\\x07a\nd  "',
         exit: 2,
       },
       {

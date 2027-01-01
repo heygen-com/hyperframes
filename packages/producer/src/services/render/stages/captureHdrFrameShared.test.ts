@@ -4,12 +4,17 @@
  * depends on; both helpers are pure so the tests are cheap to maintain.
  */
 
+import { runInNewContext } from "node:vm";
+import { MEDIA_RENDER_ID_ATTR } from "@hyperframes/core";
+import type { CaptureSession } from "@hyperframes/engine";
+import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import {
   distributeLayeredHybridFrameRanges,
   partitionTransitionFrames,
   shouldUseHybridLayeredPath,
 } from "./captureHdrFrameShared.js";
+import { readSceneElements } from "./captureHdrStage.js";
 
 describe("shouldUseHybridLayeredPath", () => {
   it("returns false for HDR content (HDR raw-frame sources are fd-bound)", () => {
@@ -180,4 +185,52 @@ describe("partitionTransitionFrames", () => {
     expect(partitionTransitionFrames([{ startFrame: 0, endFrame: 5 }], 0).size).toBe(0);
     expect(partitionTransitionFrames([{ startFrame: 0, endFrame: 5 }], -1).size).toBe(0);
   });
+});
+
+describe("readSceneElements", () => {
+  const pageForHtml = (html: string, withBridge: boolean) => {
+    const { document } = parseHTML(html);
+    let bridgeCalls = 0;
+    const isolatedWindow: Record<string, unknown> = withBridge
+      ? {
+          __hfMediaId: (el: Element) => {
+            bridgeCalls += 1;
+            return el.getAttribute(MEDIA_RENDER_ID_ATTR) || el.id;
+          },
+        }
+      : {};
+    const page = {
+      evaluate: async <T>(fn: (...args: unknown[]) => T, ...args: unknown[]): Promise<T> =>
+        runInNewContext(`(${fn.toString()})`, { document, window: isolatedWindow })(...args),
+    } as unknown as CaptureSession["page"];
+    return { page, getBridgeCalls: () => bridgeCalls };
+  };
+
+  it.each([true, false])(
+    "maps duplicated and id-less media by render id without cross-scene bleed (bridge=%s)",
+    async (withBridge) => {
+      const { page, getBridgeCalls } = pageForHtml(
+        `<!doctype html><html><body>
+          <div class="scene" id="scene-a">
+            <video id="clip" ${MEDIA_RENDER_ID_ATTR}="clip" src="a.mp4"></video>
+            <h1 id="title-a">A</h1>
+          </div>
+          <div class="scene" id="scene-b">
+            <video id="clip" ${MEDIA_RENDER_ID_ATTR}="clip__hf2" src="b.mp4"></video>
+            <video ${MEDIA_RENDER_ID_ATTR}="hf-video-0" src="c.mp4"></video>
+            <h1 id="title-b">B</h1>
+          </div>
+        </body></html>`,
+        withBridge,
+      );
+
+      const scenes = await readSceneElements(page);
+
+      expect(getBridgeCalls()).toBe(withBridge ? 5 : 0);
+      expect(Object.getPrototypeOf(scenes)).toBeNull();
+      expect(scenes["scene-a"]).toEqual(["scene-a", "clip", "title-a"]);
+      expect(scenes["scene-b"]).toEqual(["scene-b", "clip__hf2", "hf-video-0", "title-b"]);
+      expect(scenes["scene-b"]).not.toContain("clip");
+    },
+  );
 });

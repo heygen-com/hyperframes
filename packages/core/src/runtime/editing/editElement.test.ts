@@ -173,3 +173,35 @@ describe("edit-element", () => {
     });
   });
 });
+
+describe("edit-element timing past the root's end", () => {
+  const stage = () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-start="0" data-duration="4.1">
+        <div id="card-b" data-start="3.1" data-duration="1"></div>
+        <div id="scene" data-composition-id="scene" data-start="0" data-duration="2">
+          <div id="inner" data-start="0" data-duration="1"></div>
+        </div>
+      </div>`;
+    const byId = (id: string) => document.getElementById(id) as HTMLElement;
+    const retime = (id: string, attributes: [string, string][]) =>
+      editElement({ handle: handleFor(byId(id)), styles: [], attributes });
+    return { root: byId("root"), retime };
+  };
+
+  it("widens the root in the same step, so no timeline read sees the moved clip outside it", () => {
+    const { root, retime } = stage();
+    retime("card-b", [["data-start", "4.63"]]);
+    expect(root.getAttribute("data-duration")).toBe("5.63");
+    retime("card-b", [["data-duration", "2.5"]]);
+    expect(root.getAttribute("data-duration")).toBe("7.13");
+  });
+
+  it("never shortens the root, and leaves it alone for a clip inside a nested composition", () => {
+    const { root, retime } = stage();
+    retime("card-b", [["data-start", "0.5"]]);
+    expect(root.getAttribute("data-duration")).toBe("4.1");
+    retime("inner", [["data-start", "9"]]);
+    expect(root.getAttribute("data-duration")).toBe("4.1");
+  });
+});

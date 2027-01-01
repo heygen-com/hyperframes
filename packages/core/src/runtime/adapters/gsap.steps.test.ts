@@ -102,6 +102,50 @@ describe("gsap adapter at a tween's start", () => {
     expect(gsap.getProperty(box, "scaleX")).toBeCloseTo(1.4259, 3);
   });
 
+  // Issue #9793: motion blur's mover scan seeks past a fromTo and back before its start, which reverts its
+  // from-values; GSAP does not apply them again when a later seek jumps forward past the start.
+  it("keeps a fromTo's from-only values when a seek jumps past its start after a rewind", () => {
+    const film = () => {
+      const [a, c, d] = [0, 1, 2].map(() => {
+        const box = document.body.appendChild(document.createElement("div"));
+        box.style.opacity = "0";
+        return box;
+      });
+      const timeline = gsap.timeline({ paused: true });
+      const reveal = (box: HTMLElement) =>
+        timeline.fromTo(
+          box,
+          { scale: 0, opacity: 1 },
+          { scale: 1, duration: 0.2, immediateRender: false },
+          0.5,
+        );
+      reveal(a!);
+      timeline.to(a!, { y: 40, duration: 0.3 }, 0.9);
+      reveal(c!);
+      timeline.to(d!, { opacity: 0.3, duration: 0.2 }, 0.2);
+      reveal(d!);
+      timeline.to(d!, { opacity: 0.2, duration: 0.2 }, 0.9);
+      timeline.set({}, {}, 3);
+      const adapter = createGsapAdapter({
+        getTimeline: () => timeline as unknown as RuntimeTimelineLike,
+      });
+      const read = () => [a, c, d].map((box) => [box!.style.opacity, gsap.getProperty(box!, "y")]);
+      const viaAdapter = (time: number) => adapter.seek({ time });
+      const viaScene = (time: number) =>
+        void seekGsapTimeline(timeline as unknown as RuntimeTimelineLike, time, true);
+      return { read, seekers: [viaAdapter, viaScene] };
+    };
+    for (const seeker of [0, 1]) {
+      for (const time of [0.6, 1, 1.5, 2.5]) {
+        const fresh = film();
+        fresh.seekers[seeker]!(time);
+        const rewound = film();
+        for (const at of [0, 1.2, 2.9, 0, time]) rewound.seekers[seeker]!(at);
+        expect(rewound.read()).toEqual(fresh.read());
+      }
+    }
+  });
+
   it("keeps a keyframed fromTo's from-only values over an earlier tween's on the same element", () => {
     const box = document.body.appendChild(document.createElement("div"));
     const timeline = gsap.timeline({ paused: true });

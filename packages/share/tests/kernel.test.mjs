@@ -11,6 +11,7 @@ import {
   bindShareHost,
   shareForReview,
   reviewClient,
+  ReviewFailed,
   reviewRecord,
   addVersion,
   pendingReviewExport,
@@ -97,6 +98,27 @@ test("a lost registration response retries the persisted operation and identity"
   assert.equal(api.calls(), 2);
   assert.deepEqual(api.body[0], api.body[1]);
   assert.equal((await reviewRecord(dir)).projectId, "p1");
+});
+
+test("a refused workspace after a lost reply allows a fresh registration", async (t) => {
+  const dir = await folder(t);
+  const api = client();
+  const register = api.register;
+  api.register = async (body) => {
+    const result = await register(body);
+    if (api.calls() === 1) throw new Error("lost reply");
+    if (api.calls() === 2) throw new ReviewFailed(403, "space_forbidden");
+    return result;
+  };
+  const share = (spaceId) =>
+    shareForReview({ projectPath: dir, title: "Video", client: api, spaceId });
+  await assert.rejects(share("old"), /lost reply/);
+  await assert.rejects(share("old"), { reason: "space_forbidden" });
+  assert.equal((await reviewRecord(dir)).registration, undefined);
+  await share("s1");
+  assert.deepEqual(api.body[0], api.body[1]);
+  assert.notEqual(api.body[1].client_operation_id, api.body[2].client_operation_id);
+  assert.equal((await reviewRecord(dir)).spaceId, "s1");
 });
 
 test("preparing a review can fail before opening and retry its saved registration", async (t) => {
@@ -905,6 +927,48 @@ test("a share confirmed for one review refuses a record that now names another",
     assert.equal((await reviewRecord(dir)).opened, false);
   }
 });
+
+test("a registration saved without its refused workspace can start over", async (t) => {
+  const dir = await recordFolder(t, {
+    studioProjectId: "existing-studio",
+    spaceId: null,
+    registration: planted,
+  });
+  const api = client();
+  await shareForReview({ projectPath: dir, title: "Video", client: api, spaceId: "s1" });
+  assert.notEqual(api.body[0].client_operation_id, planted.client_operation_id);
+});
+
+const otherRegistration = {
+  studioProjectId: "existing-studio",
+  spaceId: "other",
+  registration: planted,
+};
+for (const [name, record, expectedUnopenedId] of [
+  ["another registration awaiting a reply", otherRegistration, "existing"],
+  ["another workspace's pending registration", otherRegistration, null],
+  [
+    "a link another host opened and turned off",
+    { studioProjectId: "existing-studio", projectId: "existing", opened: true },
+    "existing",
+  ],
+]) {
+  test(`a first share leaves ${name} unchanged during rendering`, async (t) => {
+    const dir = await recordFolder(t, record);
+    const api = existingReview();
+    const attempt = shareForReview({
+      projectPath: dir,
+      title: "Video",
+      client: api,
+      spaceId: "s1",
+      expectedUnopenedId,
+    });
+    await assert.rejects(attempt, { status: 409, reason: "review_project_changed" });
+    assert.deepEqual(api.writes, []);
+    const saved = JSON.parse(await readFile(join(dir, ".hyperframes/review.json"), "utf8"));
+    assert.deepEqual(saved, record);
+  });
+}
 
 const unopened = { studioProjectId: "existing-studio", projectId: "existing", opened: false };
 for (const [name, review] of [

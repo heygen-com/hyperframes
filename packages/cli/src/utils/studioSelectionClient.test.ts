@@ -12,6 +12,11 @@ import {
   PreviewServerPortMismatchError,
   studioSelectionUrl,
 } from "./studioSelectionClient";
+import {
+  STUDIO_KEY_HEADER,
+  studioClientKey,
+  studioLinkCodeState,
+} from "@hyperframes/core/preview-proof";
 import type { ActiveServer } from "../server/portUtils";
 import { previewConfigPayload } from "../../../studio/vite.preview-config";
 
@@ -56,6 +61,15 @@ function mockProjectsFetch(port = 5190): typeof fetch {
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
   }) as unknown as typeof fetch;
+}
+
+function expectPreviewRequest(url: string, call: Parameters<typeof fetch>, start: number) {
+  const [target, init] = call;
+  expect(target).toBe(url);
+  const code = new Headers(init?.headers).get(STUDIO_KEY_HEADER);
+  const key = studioClientKey()!;
+  expect(studioLinkCodeState(code, key, start)).toBe("valid");
+  expect(studioLinkCodeState(code, key, Date.now() + 30_000)).toBe("expired");
 }
 
 describe("studioSelectionClient", () => {
@@ -235,7 +249,7 @@ describe("studioSelectionClient", () => {
   });
 
   it("fetches the current selection snapshot from a preview server", async () => {
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
       return new Response(
         JSON.stringify({
           selection: {
@@ -262,11 +276,12 @@ describe("studioSelectionClient", () => {
       );
     });
 
+    const start = Date.now();
     const result = await fetchStudioSelection(servers[1]!, fetchImpl);
 
     expect(result.selection?.target.hfId).toBe("cta");
     expect(result.updatedAt).toBe("2026-06-28T16:00:00.000Z");
-    expect(fetchImpl).toHaveBeenCalledWith(studioSelectionUrl(servers[1]!));
+    expectPreviewRequest(studioSelectionUrl(servers[1]!), fetchImpl.mock.calls[0]!, start);
   });
 
   it("throws when the preview server returns a failed response", async () => {
@@ -279,7 +294,7 @@ describe("studioSelectionClient", () => {
   });
 
   it("fetches lint findings from a preview server", async () => {
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
       return new Response(
         JSON.stringify({
           findings: [{ severity: "error", message: "Missing timeline", file: "index.html" }],
@@ -288,10 +303,11 @@ describe("studioSelectionClient", () => {
       );
     });
 
+    const start = Date.now();
     const result = await fetchStudioLint(servers[1]!, fetchImpl);
 
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.message).toBe("Missing timeline");
-    expect(fetchImpl).toHaveBeenCalledWith(studioApiUrl(servers[1]!, "lint"));
+    expectPreviewRequest(studioApiUrl(servers[1]!, "lint"), fetchImpl.mock.calls[0]!, start);
   });
 });

@@ -215,17 +215,19 @@ describe("seeking to the playhead after a reload", () => {
     }
   });
 
-  it("waits in the page for Studio to report the composition loaded, and names its last report if it never does", async () => {
+  it("waits in the page for Studio to report the composition loaded, and names its last report and what it shows if it never does", async () => {
     let loaded;
+    const shown = { failure: "Preview failed to load", players: [] };
+    const answers = [{ ok: true, duration: 0, playhead: 0, sceneStatus: "loading" }, shown];
     const page = {
       waitForFunction: async (fn) => {
         loaded = fn;
         throw new Error("Waiting failed: 90000ms exceeded");
       },
-      evaluate: async () => ({ ok: true, duration: 0, playhead: 0, sceneStatus: "loading" }),
+      evaluate: async () => answers.shift(),
     };
     await expect(openStudio({ page })).rejects.toThrow(
-      'studio never reported the composition loaded: last {"duration":0,"playhead":0,"scene":"loading"}',
+      'studio never reported the composition loaded: last {"duration":0,"playhead":0,"scene":"loading"}; shown {"failure":"Preview failed to load","players":[]}',
     );
     let duration = 0;
     globalThis.window = {};

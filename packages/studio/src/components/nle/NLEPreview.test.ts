@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelinePlayer } from "../../player/hooks/useTimelinePlayer";
 import { NLEPreview, getPreviewPlayerKey } from "./NLEPreview";
+import { usePlayerStore } from "../../player/store/playerStore";
 import { resolvePreviewStageSize } from "./previewStage";
 import { readPreviewComplexity } from "../../player/hooks/usePreviewFirstFrameTelemetry";
 
@@ -28,8 +29,10 @@ vi.mock("../../player", async () => {
         onLoad?: () => void;
         onReadyToShowChange?: (ready: boolean) => void;
         suppressLoadingOverlay?: boolean;
+        readyWhileShaderWarms?: boolean;
         style?: React.CSSProperties;
         sandboxOrigin?: "opaque";
+        isPlayTarget?: boolean;
       },
       ref: React.ForwardedRef<HTMLIFrameElement>,
     ) {
@@ -42,6 +45,8 @@ vi.mock("../../player", async () => {
         ref: ref as React.ForwardedRef<HTMLDivElement>,
         "data-testid": "mock-player",
         "data-sandbox-origin": props.sandboxOrigin,
+        "data-play-target": props.isPlayTarget,
+        "data-ready-while-shader-warms": props.readyWhileShaderWarms,
         style: props.style,
       });
     }),
@@ -585,6 +590,20 @@ describe("NLEPreview", () => {
     view.cleanup();
   });
 
+  // fails without the fix: the reload's player held the old film until every shader transition had warmed.
+  it("lets only a reload's player show before its shader transitions warm", () => {
+    const view = renderPreview([
+      { gen: 0, role: "live" },
+      { gen: 1, role: "shadow", url: "/api/projects/p/preview?_t=1" },
+    ]);
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((p) => p.getAttribute("data-ready-while-shader-warms"))).toEqual([
+      null,
+      "true",
+    ]);
+    view.cleanup();
+  });
+
   it.each([["opaque" as const], [undefined]])(
     "gives every player it draws the host's sandbox origin (%s)",
     (sandboxOrigin) => {
@@ -628,6 +647,26 @@ describe("NLEPreview", () => {
       view.cleanup();
     },
   );
+
+  it("lets Play act on the opened component, not on the film shown behind it", () => {
+    const view = renderPreview();
+    view.render("/api/projects/p/preview/components/card.html", "p");
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((player) => player.getAttribute("data-play-target"))).toEqual([
+      null,
+      "true",
+    ]);
+    view.cleanup();
+  });
+
+  it("drops a waiting Play when the panel closes, so the film does not start on its return", () => {
+    const store = usePlayerStore.getState;
+    const view = renderPreview();
+    store().setPlayWhenReady(true);
+    expect(store().playWhenReady).toBe(true);
+    view.cleanup();
+    expect(store().playWhenReady).toBe(false);
+  });
 
   it("covers the live preview with the cached frame-0 poster until it is ready to show", () => {
     const view = renderPreview();

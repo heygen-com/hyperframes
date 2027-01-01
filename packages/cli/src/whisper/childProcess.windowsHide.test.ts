@@ -127,7 +127,11 @@ describe("transcription child-process options", () => {
     writeFileSync(join(runtime, "index.js"), "module.exports = {};");
     writeFileSync(join(dir, "speech.wav"), encodeWav([0, 0], 16_000));
     native.spawn.mockImplementation(() => {
-      const probe = Object.assign(new EventEmitter(), { stderr: new PassThrough(), killed: false });
+      const probe = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+      });
       setImmediate(() => probe.emit("close", 0, null));
       return probe;
     });

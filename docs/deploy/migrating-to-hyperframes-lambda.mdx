@@ -93,7 +93,9 @@ Distributed WebM can be larger than the same composition rendered in one pass
 because closed-GOP encoding forces more keyframes. VP9 encode speed is
 controlled by `PRODUCER_VP9_CPU_USED` (`-8` to `8`); use lower values for
 quality-sensitive or long-form WebM, and higher values when wall-clock encode
-time matters more than compression efficiency. Benchmark local and distributed
+time matters more than compression efficiency. libvpx caps `-cpu-used` at 5
+under its `good` deadline, so values above 5 only take effect with
+`PRODUCER_VP9_DEADLINE=realtime`. Benchmark local and distributed
 rendering with the actual composition before choosing a path.
 
 ### State files are local by default

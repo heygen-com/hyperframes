@@ -361,6 +361,7 @@
       <canvas
         id="cap-a"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -373,7 +374,13 @@
           pointer-events: none;
         "
       >
-        <section class="panel" id="panel-a" data-panel-a style="width: 1920px; height: 1080px">
+        <section
+          drawable
+          class="panel"
+          id="panel-a"
+          data-panel-a
+          style="width: 1920px; height: 1080px"
+        >
           <div class="panel-a-inner">
             <div class="pa-badge">
               <span class="pa-badge-dot"></span>
@@ -451,6 +458,7 @@
       <canvas
         id="cap-b"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -463,7 +471,13 @@
           pointer-events: none;
         "
       >
-        <section class="panel" id="panel-b" data-panel-b style="width: 1920px; height: 1080px">
+        <section
+          drawable
+          class="panel"
+          id="panel-b"
+          data-panel-b
+          style="width: 1920px; height: 1080px"
+        >
           <div class="panel-b-inner">
             <div class="pb-confetti" id="confetti-container"></div>
 
@@ -527,9 +541,8 @@
 
       // ── Feature Detection ──────────────────────────────────────────────
       function isSupported() {
-        if (!("layoutSubtree" in document.createElement("canvas"))) return false;
         var tc = document.createElement("canvas");
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }
@@ -1039,7 +1052,9 @@
         panelBOpacity: 0,
       };
 
+      var panelsReady = false;
       function renderFrame(time) {
+        if (!panelsReady) return;
         // Phase determination
         if (time < CRACK_START) {
           renderState.phase = 0;
@@ -1145,12 +1160,19 @@
       window.__timelines["glass-shatter"] = tl;
 
       // ── Deferred Init ──────────────────────────────────────────────────
-      setTimeout(function () {
-        capturePanels();
-        texA.needsUpdate = true;
-        texB.needsUpdate = true;
-        tl.seek(0);
-      }, 0);
+      function firstPaint(canvas) {
+        return new Promise(function (resolve) {
+          canvas.addEventListener("paint", resolve, { once: true });
+          canvas.requestPaint();
+        });
+      }
+
+      if (isSupported()) {
+        Promise.all([capA, capB].map(firstPaint)).then(function () {
+          panelsReady = true;
+          renderFrame(timeProxy.t);
+        });
+      }
     </script>
   </body>
 </html>

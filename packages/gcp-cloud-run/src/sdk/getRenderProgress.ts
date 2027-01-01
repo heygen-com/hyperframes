@@ -94,9 +94,16 @@ const DEFAULT_VCPU = 4;
 const DEFAULT_MEMORY_GIB = 16;
 
 /** Result body the handler returns for each action; the workflow accumulates these. */
+/** Records from this version on come from a workflow that checks the plan's and each chunk's version. */
+const FIRST_CHECKED_RECORD_VERSION = 2;
+
 interface AccumulatedResult {
-  Plan?: { TotalFrames?: number; DurationMs?: number } | null;
-  Chunks?: Array<{ FramesEncoded?: number; DurationMs?: number } | null> | null;
+  Plan?: { TotalFrames?: number; DurationMs?: number; ChunkRecordVersion?: number } | null;
+  Chunks?: Array<{
+    FramesEncoded?: number;
+    DurationMs?: number;
+    ChunkRecordVersion?: number;
+  } | null> | null;
   Assemble?: {
     OutputGcsUri?: string;
     FileSize?: number;
@@ -165,9 +172,12 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   for (const c of chunks) pushInv(c.DurationMs);
   if (acc.Assemble) pushInv(acc.Assemble.DurationMs);
 
-  // Workflow step count: Plan + N chunks + Assemble + a small constant of
-  // control steps (BuildChunkList, AssertChunkCount, the map scaffold).
-  const workflowSteps = invocations.length + 4;
+  // Workflow step count: Plan + N chunks + Assemble, four control steps (BuildChunkList, AssertChunkCount, the map
+  // scaffold), and the version checks of the plan and each chunk when their records come from a workflow that has them.
+  const checks = [acc.Plan, ...chunks].filter(
+    (record) => (record?.ChunkRecordVersion ?? 0) >= FIRST_CHECKED_RECORD_VERSION,
+  ).length;
+  const workflowSteps = invocations.length + 4 + checks;
   const costs = computeRenderCost(invocations, workflowSteps);
 
   const outputGcsUri = acc.Assemble?.OutputGcsUri;
@@ -225,25 +235,25 @@ function parseAccumulated(result: string | null | undefined): AccumulatedResult 
 }
 
 /**
- * Best-effort pull of the handler's error name out of a Workflows failure
- * payload. On an http step failure, Workflows wraps the response as
- * `{ code, message, body, ... }` where `body` is the handler's JSON
- * `{ error, message }`. We dig out `error` (the typed name like
- * `PLAN_HASH_MISMATCH`) so triage sees the real cause, not a generic label.
- * Returns undefined for any shape we don't recognise — never throws.
+ * Best-effort pull of the typed error name (`PLAN_HASH_MISMATCH`, `VIDEO_WORKER_OUTDATED`) out of a Workflows
+ * failure, so triage sees the real cause: the handler's `error` inside an http failure's `body`, a `raise`'s string
+ * `code`, or either inside a parallel branch's `error.payload`. Returns undefined for any other shape; never throws.
  */
 // fallow-ignore-next-line complexity
-function extractErrorName(payload: string | null | undefined): string | undefined {
-  if (!payload) return undefined;
+function extractErrorName(payload: unknown): string | undefined {
   try {
-    const outer = JSON.parse(payload) as { error?: unknown; body?: unknown };
-    if (typeof outer.error === "string") return outer.error;
-    if (typeof outer.body === "string") {
-      const inner = JSON.parse(outer.body) as { error?: unknown };
-      if (typeof inner.error === "string") return inner.error;
-    } else if (outer.body && typeof outer.body === "object") {
-      const inner = outer.body as { error?: unknown };
-      if (typeof inner.error === "string") return inner.error;
+    const value = typeof payload === "string" ? JSON.parse(payload) : payload;
+    if (!value || typeof value !== "object") return undefined;
+    const { error, code, body, branches } = value as Record<string, unknown>;
+    if (typeof error === "string") return error;
+    if (typeof code === "string") return code;
+    const inBody = extractErrorName(body);
+    if (inBody) return inBody;
+    for (const branch of Array.isArray(branches) ? branches : []) {
+      const inBranch = extractErrorName(
+        (branch as { error?: { payload?: unknown } })?.error?.payload,
+      );
+      if (inBranch) return inBranch;
     }
   } catch {
     // Non-JSON / unexpected shape — fall through to the generic label.

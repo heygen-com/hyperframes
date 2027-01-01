@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -94,5 +94,17 @@ describe("brandNote", () => {
     });
     const brand = brandOf(project, brandIn(brandNote(project, dir)!).block!);
     expect(brand.fonts.map((face) => face.family)).toEqual(["Acme Text"]);
+  });
+
+  it("lists no file from a kit folder that is a link out of the project", () => {
+    kit();
+    const elsewhere = mkdtempSync(join(tmpdir(), "hf-brand-folder-elsewhere-"));
+    cpSync(dir, join(elsewhere, "brand"), { recursive: true });
+    const linked = join(project, ".hyperframes", "linked-brand");
+    symlinkSync(join(elsewhere, "brand"), linked, "junction");
+    const note = brandNote(project, linked);
+    rmSync(elsewhere, { recursive: true, force: true });
+    expect(note).not.toBeNull();
+    expect(note).not.toMatch(/Font files|Logos/);
   });
 });

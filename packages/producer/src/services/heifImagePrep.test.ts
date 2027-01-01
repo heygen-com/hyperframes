@@ -215,6 +215,20 @@ describe("prepareHeifImageInputs", () => {
     expect(error.message).toContain("JPEG or PNG");
   });
 
+  it("does not blame the photo when its conversion runs out of time, and lets it be retried", async () => {
+    const d = project({ "slow.heic": readFileSync(FIXTURE) });
+    const error = await prepareHeifImageInputs('<img src="slow.heic">', {
+      ...d,
+      timeoutMs: 1,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(HeifImageConversionError);
+    expect(error.code).toBe(HEIF_IMAGE_CONVERSION_FAILED);
+    expect(error.owner).toBe("system");
+    expect(error.retryable).toBe(true);
+    expect(error.message).toContain("timed out");
+    expect(error.message).not.toContain("Re-export");
+  });
+
   it("blames the host, not the photo, when ffprobe is missing or too old", async () => {
     const d = project({ "a.heic": Buffer.concat([ftyp("heic", "mif1"), Buffer.alloc(64)]) });
     for (const said of [

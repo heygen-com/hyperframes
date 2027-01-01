@@ -56,6 +56,11 @@ export class AskError extends Error {
   }
 }
 
+export function unlessFatal(err: unknown): null {
+  if (err instanceof AskError) throw err;
+  return null;
+}
+
 const CODES: Record<number, AskError["code"]> = {
   401: "unauthorized",
   402: "insufficient_credits",
@@ -100,6 +105,19 @@ export function autoBaseUrl(
   return url.href.replace(/\/+$/, "");
 }
 
+function refusalText(status: number, said: string): string {
+  let error: JsonObject;
+  try {
+    error = objectOf(objectOf(JSON.parse(said)).error);
+  } catch {
+    error = {};
+  }
+  if (error.code === "hyperframes_subscription_required")
+    return `Auto needs a HyperFrames sign-in, and this run used an API key. Run \`hyperframes auth login\`, then run Auto again. ${textOr(error.message) ?? ""}`.trim();
+  const shown = said.slice(0, 300);
+  return `the Auto service answered ${status}${shown ? `: ${shown}` : ""}`;
+}
+
 /** The service, with the person's own login, as the CLI's other cloud commands use it. */
 export class HttpAsker implements Asker {
   private readonly gate = new Gate(OPEN_CALLS);
@@ -122,11 +140,8 @@ export class HttpAsker implements Asker {
       );
       if (res.status === 401 && !retry) continue;
       if (res.ok) return answerOf(await res.json());
-      const said = (await res.text().catch(() => "")).slice(0, 300);
-      throw new AskError(
-        CODES[res.status] ?? "service_error",
-        `the Auto service answered ${res.status}${said ? `: ${said}` : ""}`,
-      );
+      const said = await res.text().catch(() => "");
+      throw new AskError(CODES[res.status] ?? "service_error", refusalText(res.status, said));
     }
     throw new AskError("unauthorized", "the Auto service refused the login");
   }
@@ -140,6 +155,7 @@ function givenIn(answer: Answer): Json {
       cut
         ? "the answer was cut off before any of it was written: answer shorter"
         : "the answer was empty",
+      "bad_answer",
     );
   if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
   if (/^\W*OK\W*$/i.test(answer.text.trim())) return "OK";
@@ -148,6 +164,7 @@ function givenIn(answer: Answer): Json {
   } catch {
     throw new Refused(
       cut ? "the answer was cut off before it ended: answer shorter" : "the answer holds no JSON",
+      "bad_answer",
     );
   }
 }

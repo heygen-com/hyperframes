@@ -16,9 +16,11 @@ import * as pipeline from "./background-removal/pipeline.js";
 import * as manager from "./whisper/manager.js";
 import * as sherpa from "./whisper/sherpa.js";
 import * as whisper from "./whisper/transcribe.js";
+import { computeWorkerSizing as renderWorkerSizing } from "@hyperframes/engine";
 import {
   RemoveBackgroundError,
   TranscribeError,
+  computeWorkerSizing,
   offloadHeavyMedia,
   removeBackground,
   transcribe,
@@ -89,8 +91,41 @@ describe("transcribe", () => {
     const result = await transcribe({ input });
 
     const transcriptPath = join(dir, "transcript.json");
-    expect(result).toEqual({ kind: "imported", format: "srt", wordCount: 2, transcriptPath });
+    expect(result).toEqual({
+      kind: "imported",
+      format: "srt",
+      wordCount: 2,
+      captionFiles: { filled: [], skipped: [] },
+      transcriptPath,
+    });
     expect(JSON.parse(readFileSync(transcriptPath, "utf8"))).toHaveLength(2);
+  });
+
+  it("fills a caption-* component's words and counts it, once `add caption-<style>` has put one in the project", async () => {
+    const component = readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../../registry/components/caption-highlight/caption-highlight.html",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    );
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, "compositions", "caption-highlight.html"), component);
+    const input = join(dir, "sample.srt");
+    writeFileSync(input, SRT);
+
+    const result = await transcribe({ input });
+
+    expect(result).toMatchObject({
+      kind: "imported",
+      wordCount: 2,
+      captionFiles: { filled: ["compositions/caption-highlight.html"], skipped: [] },
+    });
+    const html = readFileSync(join(dir, "compositions", "caption-highlight.html"), "utf8");
+    expect(html).not.toContain('"Every"');
+    expect(html).toContain("var WORDS = [");
   });
 
   it("writes only the caption file for a transcript input with captions", async () => {
@@ -144,6 +179,7 @@ describe("transcribe", () => {
       model: "small.en",
       detectedLanguage: "es",
       wordCount: 1,
+      captionFiles: { filled: [], skipped: [] },
       durationSeconds: 2,
       speechOnsetSeconds: null,
       transcriptPath: join(dir, "transcript.json"),
@@ -490,5 +526,16 @@ describe("removeBackground", () => {
 describe("offloadHeavyMedia", () => {
   it("is exported for apps that upload a project's heavy media themselves", () => {
     expect(typeof offloadHeavyMedia).toBe("function");
+  });
+});
+
+// An app sizing a render before it starts (a disk estimate) reads the render's own rule, never a copy of it.
+describe("computeWorkerSizing", () => {
+  it("is the function the render's auto worker count comes from, for the machine passed", () => {
+    expect(computeWorkerSizing).toBe(renderWorkerSizing);
+    const mac = { cpuCount: 14, totalMemoryMb: 1_000_000, heapLimitMb: 1_000_000, cpuQuota: null };
+    expect(computeWorkerSizing(10_000, undefined, { appleGpuDiskCapture: true }, mac).workers).toBe(
+      8,
+    );
   });
 });

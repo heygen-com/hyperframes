@@ -10,6 +10,7 @@
  * has in memory.
  */
 
+import type { LinkedFileUse } from "../../distributed/linkedFiles.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
@@ -17,10 +18,13 @@ import type { Fps } from "@hyperframes/core";
 import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
+  type CaptureOverrides,
+  type CapturePlan,
   type ReferenceBackgroundResult,
   type ProresProfile,
 } from "@hyperframes/engine";
 import type { RenderRequestOptions } from "../../../renderRequest.js";
+import type { TransitionRange } from "../../hdrCompositor.js";
 import { PLAN_PROTOCOL_V1 } from "../../distributed/planProtocol.js";
 import {
   canonicalJsonStringify,
@@ -40,6 +44,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   useLayeredHdrComposite: boolean;
+  transitionFrames?: Array<Pick<TransitionRange, "startFrame" | "endFrame">>;
   /** Hard-pinned to "software" in v1 distributed renders. */
   browserGpuMode: "software";
   warmupTicks: number;
@@ -75,6 +80,11 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
+  setupChecked?: true;
+  /** Every capture setting as the controller resolved it; workers take it whole. */
+  capturePlan?: CapturePlan;
+  useDrawElement?: boolean;
+  captureOverrides?: CaptureOverrides;
   /** Equal to chunkSize for closed-GOP concat-copy. */
   gopSize: number;
   closedGop: true;
@@ -292,6 +302,7 @@ export interface PlanRemoteFile {
   readonly path: string;
   readonly sha256: string;
   readonly sizeBytes: number;
+  readonly linkedUse?: LinkedFileUse;
 }
 
 const PLAN_REMOTE_FILES_RELATIVE_PATH = "meta/remote-files.json";

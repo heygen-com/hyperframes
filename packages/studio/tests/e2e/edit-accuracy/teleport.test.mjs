@@ -461,6 +461,26 @@ describe("frameSamplerScript in a sealed preview", () => {
     }
   });
 
+  // fails without the fix: each corner re-read the frame's box and every ancestor's transform, 8 reads a push.
+  it("reads the frame's geometry once for a push, however many corners it lifts", async () => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      move(150);
+      await watching(asked);
+      push(1_000);
+      await settle();
+      let reads = 0;
+      const rect = iframe.getBoundingClientRect;
+      iframe.getBoundingClientRect = () => (reads++, rect());
+      tick();
+      expect(rec.samples.filter((s) => s.quad)).toHaveLength(1);
+      expect(reads).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
   it("pairs each push with the pointer at its own stamp, not where the pointer is when it lands", async () => {
     const { iframe, on, asked, push, close } = sealedFrame([]);
     const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
@@ -504,6 +524,39 @@ describe("frameSamplerScript in a sealed preview", () => {
       tick();
       const measured = rec.samples.filter((s) => s.quad);
       expect(measured.map((s) => [s.t, s.pointer[0], s.quad[0][0]])).toEqual([[25, 160, 110]]);
+    } finally {
+      close();
+    }
+  });
+
+  // fails without the fix (first row): after a slow frame the preview painted the step before the pointer's, which no
+  // frame had sampled, and the box Studio saved right was scored as a 10 px jump.
+  it.each([
+    ["the step before the pointer's", 20, true, 0],
+    ["two steps behind", 10, false, 10],
+    ["a true 10 px jump past the pointer", 40, false, 10],
+    ["a point only an earlier drag reached", -30, false, 30],
+  ])("scores a box painted after a slow frame at %s", async (_, x, pass, max) => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
+    const at = (now, pointer, buttons) => ((clock.now = now), move(pointer, buttons));
+    try {
+      await watching(asked);
+      at(1, 120);
+      at(2, 120, 0);
+      at(10, 150, 0);
+      push(1_011);
+      at(12, 150);
+      push(1_013);
+      // Three steps with no frame between them, then one paint.
+      at(20, 160);
+      at(30, 170);
+      at(40, 180);
+      push(1_041, x);
+      await settle();
+      tick();
+      expect(rec.samples.filter((s) => s.quad)).toHaveLength(3);
+      expect(scoreTeleport("move", rec.samples)).toMatchObject({ pass, max });
     } finally {
       close();
     }
@@ -670,6 +723,35 @@ describe("frameSamplerScript in a sealed preview", () => {
       await settle();
       tick();
       expect(rec.samples.filter((s) => s.quad)).toEqual([]);
+    } finally {
+      close();
+    }
+  });
+
+  // fails without the fix: watchIn sent computed-styles on every frame over Studio's shared port during drags.
+  it("reads computed-styles once per watched element and tracks live layout size without polling the port", async () => {
+    const { iframe, on, asked, close, channel } = sealedFrame([]);
+    const { rec, tick, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      move(150);
+      await watching(asked);
+      for (let i = 1; i <= 10; i++) {
+        tick();
+        await settle();
+      }
+      expect(asked.filter((a) => a.kind === "computed-styles")).toHaveLength(1);
+      channel.port1.postMessage({
+        v: 1,
+        event: "geometry",
+        at: 1_020,
+        elements: [
+          { ...geometry("#target", 10), layout: { width: 160, height: 80 } },
+          geometry('[data-composition-id="main"]'),
+        ],
+      });
+      await settle();
+      tick();
+      expect(rec.samples.at(-1)?.size).toEqual([160, 80]);
     } finally {
       close();
     }

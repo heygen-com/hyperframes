@@ -1,16 +1,21 @@
-import { CliRuntimeError, failCommand, failUsage } from "../../utils/commandResult.js";
+import {
+  CliRuntimeError,
+  failCommand,
+  failUsage,
+  type FailureDetails,
+} from "../../utils/commandResult.js";
 /**
  * `hyperframes cloud render` — orchestrate a cloud-rendered HyperFrames
  * composition end-to-end:
  *
  *   1. Resolve the project (or reuse a pre-uploaded `--asset-id` /
  *      `--url`).
- *   2. Zip the project (reuses `createPublishArchive` so the
- *      file-ignore set matches the existing `publish` command exactly).
+ *   2. Zip the project (see `../../cloud/cloudArchive.ts`; the
+ *      file-ignore set matches the `publish` command exactly).
  *   3. Upload the zip via the direct-to-S3 flow: `POST /v3/assets/
  *      direct-uploads` returns a presigned URL, we PUT the zip bytes
  *      to it, then `POST /v3/assets/{asset_id}/complete` finalizes.
- *      Cap: 200 MB. See `../../cloud/upload.ts` for the three-step
+ *      Cap: 3 GiB. See `../../cloud/upload.ts` for the three-step
  *      contract. (The legacy `POST /v3/assets` proxy path was 32 MB.)
  *   4. Submit the render via `POST /v3/hyperframes/renders` with a
  *      `project: {type:"asset_id", asset_id}` shape.
@@ -43,21 +48,30 @@ import {
   terminalLines,
   terminalText,
 } from "@hyperframes/core";
+import {
+  DIRECT_UPLOAD_LIMIT_BYTES,
+  RENDER_POD_UNZIPPED_LIMIT_BYTES,
+  RENDER_POD_FILE_COUNT_LIMIT,
+  ZIP_BUDGET_BYTES,
+  zipWithinUploadLimit,
+  type CloudArchive,
+} from "../../cloud/cloudArchive.js";
 import { c } from "../../ui/colors.js";
-import { errorBox, formatBytes, formatDuration } from "../../ui/format.js";
+import { errorBox, formatBytes, formatDuration, formatGigabytes } from "../../ui/format.js";
 import { describeUnresolvedFontUse } from "../../cloud/fontFailure.js";
 import { resolveDefaultFpsArg } from "../../utils/renderArgs.js";
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { InputFiles } from "../../utils/sameFile.js";
+import { fileInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
 import { resolveProject, type ProjectDir } from "../../utils/project.js";
-import { readProjectConfig } from "../../utils/projectConfig.js";
+import { projectConfigPath, readProjectConfig } from "../../utils/projectConfig.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import {
   archiveKey,
-  readStaged,
   type StagedFile,
   stagedSize,
   stagePublishFiles,
-  type PublishArchiveResult,
-  zipPublishFileMap,
 } from "../../utils/publishProject.js";
 import {
   reportVariableIssues,
@@ -99,6 +113,8 @@ import {
 import {
   OFFLOAD_MIN_BYTES,
   offloadHeavyMedia,
+  referencedFiles,
+  scriptInputs,
   type OffloadedMedia,
   type OffloadOptions,
 } from "../../cloud/offload.js";
@@ -114,15 +130,14 @@ import { statSync } from "node:fs";
 import {
   compositionEntryErrorMessage,
   parseCompositionEntryArg,
+  resolveCompositionEntryArg,
 } from "../../utils/compositionEntry.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 const VALID_QUALITY = ["draft", "standard", "high"] as const;
 const VALID_FORMAT = ["mp4", "webm", "mov"] as const;
 const VALID_RESOLUTION = ["1080p", "4k"] as const;
 const VALID_ASPECT_RATIO = ["16:9", "9:16", "1:1"] as const;
-// Mirrors the binary-byte max_bytes contract used by direct asset uploads.
-const DIRECT_UPLOAD_LIMIT_BYTES = 200 * 1024 * 1024;
-const ZIP_BUDGET_BYTES_WITH_ROOM_FOR_ZIP_RECORDS = Math.floor(DIRECT_UPLOAD_LIMIT_BYTES * 0.95);
 const ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES = 150 * 1024 * 1024;
 const LARGEST_FILE_COUNT = 10;
 
@@ -298,6 +313,15 @@ export default defineCommand({
       resolution,
     );
 
+    const variables = resolveVariablesAndValidateIfLocal(
+      args.variables,
+      args["variables-file"],
+      args["strict-variables"] ?? false,
+      asJson,
+      project,
+      args.composition,
+    );
+
     const includeOutsideFiles = args["include-outside-files"] === true;
     if (args["dry-run"]) {
       if (project.kind !== "dir") throw new Error("Dry-run project must be a local directory");
@@ -308,15 +332,17 @@ export default defineCommand({
       return;
     }
 
-    const variables = resolveVariablesAndValidateIfLocal(
-      args.variables,
-      args["variables-file"],
-      args["strict-variables"] ?? false,
-      project,
-      args.composition,
-    );
-
+    const checkOutput = args.wait
+      ? downloadOutputCheck(
+          project,
+          args.composition,
+          variables,
+          args.variables ?? args["variables-file"],
+          args.output,
+        )
+      : undefined;
     const client = await createCloudClient();
+    let uploadedOffloadBytes = 0;
     const preparedArchive =
       project.kind === "dir"
         ? await prepareLocalArchive(
@@ -324,13 +350,24 @@ export default defineCommand({
             args.composition,
             asJson,
             includeOutsideFiles,
-            (file) =>
-              uploadAssetViaDirectUpload({
+            async (file, info) => {
+              const uploaded = await uploadAssetViaDirectUpload({
                 client,
                 ...file,
-                onProgress: reportUploadProgress(file.filename, asJson),
-              }),
-            variables && JSON.stringify(variables),
+                onProgress: reportUploadProgress(
+                  {
+                    file: file.filename,
+                    path: info.relativePath,
+                    uploadId: `offload:${info.relativePath}`,
+                    phase: "offload",
+                  },
+                  asJson,
+                ),
+              });
+              uploadedOffloadBytes += uploaded.size_bytes;
+              return uploaded;
+            },
+            checkOutput?.rememberArchive,
           )
         : undefined;
 
@@ -340,6 +377,7 @@ export default defineCommand({
       preparedArchive,
       asJson,
       args["idempotency-key"],
+      uploadedOffloadBytes,
     );
     const submitted = await submitRender(client, {
       projectInput: upload.projectInput,
@@ -375,7 +413,9 @@ export default defineCommand({
       } else {
         console.log("");
         console.log(`${c.success("✓")}  Submitted ${c.accent(terminalText(renderId))}`);
-        console.log(c.dim(`   Poll with: hyperframes cloud get ${terminalText(renderId)}`));
+        console.log(
+          c.dim(`   Poll with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`),
+        );
       }
       return;
     }
@@ -397,13 +437,19 @@ export default defineCommand({
     if (!detail.video_url) {
       errorBox(
         "Render completed but returned no video_url",
-        `render_id: ${renderId}. Try \`hyperframes cloud get ${renderId}\` to inspect raw fields.`,
+        `render_id: ${renderId}. Try \`hyperframes cloud get ${wordArg(renderId, "<render id>")}\` to inspect raw fields.`,
       );
       failCommand();
     }
 
     const outputPath = resolveOutputPath(args.output, renderId, detail.format);
-    const downloadResult = await streamVideo(detail.video_url, outputPath, asJson);
+    const downloadResult = await streamVideo(
+      detail.video_url,
+      outputPath,
+      asJson,
+      renderId,
+      checkOutput?.check,
+    );
 
     if (asJson) {
       console.log(
@@ -656,6 +702,7 @@ function resolveVariablesAndValidateIfLocal(
   inline: string | undefined,
   filePath: string | undefined,
   strict: boolean,
+  asJson: boolean,
   source: ProjectInputSource,
   composition: string | undefined,
 ): Record<string, unknown> | undefined {
@@ -666,10 +713,10 @@ function resolveVariablesAndValidateIfLocal(
   // lives on the server side, so we send the variables as-is and let
   // the API surface any mismatch via `hyperframes_project_invalid`.
   if (source.kind !== "dir") return variables;
-  const project = resolveProject(source.dir);
+  const project = resolveProject(source.dir, { entry: composition });
   const entryPath = resolvePath(project.dir, composition ?? "index.html");
   const issues = validateVariablesAgainstProject(entryPath, variables);
-  reportVariableIssues(issues, { strict, quiet: false });
+  reportVariableIssues(issues, { strict, quiet: asJson });
   return variables;
 }
 
@@ -688,9 +735,10 @@ export interface ArchiveFileSummary {
 
 interface PreparedLocalArchive {
   project: ProjectDir;
-  /** Absent when the files left on disk alone are over the upload limit: they are never read. */
-  archive?: PublishArchiveResult;
+  archive?: CloudArchive;
   sizeBytes: number;
+  sizeBasis: ArchiveSizeBasis;
+  filesBytes: number;
   fileCount: number;
   largestFiles: ArchiveFileSummary[];
   offloaded: OffloadedMedia[];
@@ -706,15 +754,18 @@ function summarizeLargestFiles(fileMap: Map<string, StagedFile>): ArchiveFileSum
     .slice(0, LARGEST_FILE_COUNT);
 }
 
+const totalBytes = (fileMap: Map<string, StagedFile>) =>
+  [...fileMap.values()].reduce((sum, file) => sum + stagedSize(file), 0);
+
 async function prepareLocalArchive(
   source: ProjectInputSource,
   composition: string | undefined,
   asJson: boolean,
   includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
-  variablesText?: string,
+  rememberArchive?: (dir: string, files: Map<string, StagedFile>) => void,
 ): Promise<PreparedLocalArchive> {
-  const project = resolveProject(source.dir);
+  const project = resolveProject(source.dir, { entry: composition });
   if (!asJson) {
     console.log("");
     console.log(`${c.accent("◆")}  Zipping ${c.accent(terminalText(project.name))}`);
@@ -724,6 +775,7 @@ async function prepareLocalArchive(
     dryRun: !upload,
     includeOutsideFiles,
   });
+  rememberArchive?.(project.dir, fileMap);
   const swappedFonts = await embedSystemFonts({
     dir: project.dir,
     entryFile: composition,
@@ -731,17 +783,25 @@ async function prepareLocalArchive(
     fileMap,
   });
   if (swappedFonts.length > 0 && !asJson) console.log(c.dim(describeSwappedFonts(swappedFonts)));
-  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
-
-  const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
-  if (!asJson) {
-    console.log(c.dim(`   ${fileMap.size} files · ${formatBytes(sizeBytes)}`));
-  }
+  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload);
+  const filesBytes = totalBytes(fileMap);
   const largestFiles = summarizeLargestFiles(fileMap);
+  if (upload) assertFilesFit(filesBytes, fileMap.size, largestFiles);
+
+  const zip = await zipWithinUploadLimit(fileMap);
+  const { archive, sizeBytes } = zip;
+  const size = measuredSize(zip, upload, offloaded);
+  if (!asJson) {
+    console.log(
+      c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
+    );
+  }
   const prepared = {
     project,
     archive,
     sizeBytes,
+    sizeBasis: size.basis,
+    filesBytes,
     fileCount: fileMap.size,
     largestFiles,
     offloaded,
@@ -749,23 +809,21 @@ async function prepareLocalArchive(
     leftOut,
     outsideFiles,
   };
-  if (upload) assertArchiveFits(sizeBytes, largestFiles);
+  checkPreparedArchive(prepared, Boolean(upload));
   if (!asJson && sizeBytes >= ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) {
     reportLargestFiles(prepared);
   }
   return prepared;
 }
 
-// Media left on disk barely compresses: past the limit, its size is the report and nothing is read.
-function zipWithinUploadLimit(fileMap: Map<string, StagedFile>) {
-  const onDiskBytes = [...fileMap.values()]
-    .filter((file) => !Buffer.isBuffer(file))
-    .reduce((sum, file) => sum + stagedSize(file), 0);
-  const archive =
-    onDiskBytes > DIRECT_UPLOAD_LIMIT_BYTES
-      ? undefined
-      : zipPublishFileMap(new Map([...fileMap].map(([path, file]) => [path, readStaged(file)])));
-  return { archive, sizeBytes: archive?.buffer.byteLength ?? onDiskBytes };
+function checkPreparedArchive(prepared: PreparedLocalArchive, upload: boolean): void {
+  const { archive, sizeBytes, sizeBasis, largestFiles } = prepared;
+  if (!upload || sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES) discardArchive(archive);
+  if (upload) assertArchiveFits({ sizeBytes, basis: sizeBasis }, largestFiles);
+}
+
+function discardArchive(archive?: CloudArchive): void {
+  if (archive && "cleanup" in archive) archive.cleanup();
 }
 
 function reportLeftOut(warning: string, reference: LeftOutReference, asJson: boolean): void {
@@ -846,16 +904,18 @@ function stageProjectFiles(
 const ZIP_RECORD_HEADROOM_PER_FILE = 256;
 const ZIP_TRAILER_HEADROOM_BYTES = 1024;
 
-function assertProjectedArchiveFits(projected: Map<string, StagedFile>): void {
-  const stagedBytes = [...projected.values()].reduce((sum, file) => sum + stagedSize(file), 0);
+async function assertProjectedArchiveFits(projected: Map<string, StagedFile>): Promise<void> {
+  const stagedBytes = totalBytes(projected);
+  assertFilesFit(stagedBytes, projected.size, summarizeLargestFiles(projected));
   if (
     stagedBytes + projected.size * ZIP_RECORD_HEADROOM_PER_FILE + ZIP_TRAILER_HEADROOM_BYTES <=
     DIRECT_UPLOAD_LIMIT_BYTES
   ) {
     return;
   }
-  const { sizeBytes } = zipWithinUploadLimit(projected);
-  assertArchiveFits(sizeBytes, summarizeLargestFiles(projected));
+  const measured = await zipWithinUploadLimit(projected);
+  discardArchive(measured.archive);
+  assertArchiveFits(refusedSize(measured, "projected_zip"), summarizeLargestFiles(projected));
 }
 
 async function offloadMedia(
@@ -864,7 +924,6 @@ async function offloadMedia(
   entryPath: string,
   asJson: boolean,
   upload: OffloadOptions["upload"],
-  variablesText?: string,
 ): Promise<OffloadedMedia[]> {
   let offloaded: OffloadedMedia[];
   try {
@@ -872,8 +931,7 @@ async function offloadMedia(
       apiBaseUrl: resolveCloudBaseUrl(),
       upload,
       entryPath,
-      variablesText,
-      zipBudgetBytes: ZIP_BUDGET_BYTES_WITH_ROOM_FOR_ZIP_RECORDS,
+      zipBudgetBytes: ZIP_BUDGET_BYTES,
       beforeUpload: upload ? assertProjectedArchiveFits : undefined,
       onFile: (item) =>
         (asJson ? console.error : console.log)(c.dim(`   ${describeOffload(item, !upload)}`)),
@@ -902,22 +960,92 @@ export function resolveCloudFpsArg(
   composition: string | undefined,
 ): string | undefined {
   if (source.kind !== "dir") return fps;
-  const { dir } = resolveProject(source.dir);
+  const { dir } = resolveProject(source.dir, { entry: composition });
   const resolved = resolveDefaultFpsArg(fps, dir, resolvePath(dir, "index.html"), composition);
   // The cloud API takes whole frame rates; a fractional data-fps (29.97) leaves it to the server.
   return resolved !== undefined && /^\d+$/.test(resolved) ? resolved : fps;
 }
 
-export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSummary[]): void {
+export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media" | "partial_zip";
+const SIZE_WORDS: Record<ArchiveSizeBasis, (size: string) => string> = {
+  zip: (size) => size,
+  projected_zip: (size) => `about ${size} once media moves`,
+  partial_zip: (size) => `at least ${size} before zipping stopped`,
+  staged_media: (size) => `${size} of large files on disk, not zipped`,
+};
+const MEASURED: Record<ArchiveSizeBasis, string> = {
+  zip: "The zip is",
+  projected_zip: "The zip would be, after moving media to HeyGen assets,",
+  partial_zip: "The zip reached at least",
+  staged_media: "The large files kept on disk alone come to",
+};
+export interface ArchiveSize {
+  sizeBytes: number;
+  basis: ArchiveSizeBasis;
+}
+
+export function measuredSize(
+  zip: { archive?: unknown; sizeBytes: number; partial?: true },
+  upload: OffloadOptions["upload"],
+  offloaded: OffloadedMedia[],
+): ArchiveSize {
+  return refusedSize(zip, upload || offloaded.length === 0 ? "zip" : "projected_zip");
+}
+
+/** A partial zip gives only a lower bound. With no zip output, the size counts stored files on disk. */
+export function refusedSize(
+  zip: { archive?: unknown; sizeBytes: number; partial?: true },
+  built: "zip" | "projected_zip",
+): ArchiveSize {
+  if (zip.partial) return { sizeBytes: zip.sizeBytes, basis: "partial_zip" };
+  return { sizeBytes: zip.sizeBytes, basis: zip.archive ? built : "staged_media" };
+}
+
+export function assertArchiveFits(
+  { sizeBytes, basis }: ArchiveSize,
+  largestFiles: ArchiveFileSummary[],
+): void {
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
+  refuseTooLarge(
+    `${MEASURED[basis]} ${formatGigabytes(sizeBytes, "up")}, over the ${formatGigabytes(DIRECT_UPLOAD_LIMIT_BYTES, "down")} upload limit.`,
+    largestFiles,
+    { size_bytes: sizeBytes, size_basis: basis, upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES },
+  );
+}
+
+function assertFilesFit(
+  filesBytes: number,
+  fileCount: number,
+  largestFiles: ArchiveFileSummary[],
+): void {
+  if (fileCount > RENDER_POD_FILE_COUNT_LIMIT) {
+    refuseTooLarge(
+      `The project has ${fileCount} files, over the ${RENDER_POD_FILE_COUNT_LIMIT} the cloud renderer takes.`,
+      largestFiles,
+      { file_count: fileCount, files_limit_count: RENDER_POD_FILE_COUNT_LIMIT },
+    );
+  }
+  if (filesBytes <= RENDER_POD_UNZIPPED_LIMIT_BYTES) return;
+  refuseTooLarge(
+    `The unzipped files total ${formatGigabytes(filesBytes, "up")}, over the ${formatGigabytes(RENDER_POD_UNZIPPED_LIMIT_BYTES, "down")} the cloud renderer takes.`,
+    largestFiles,
+    { files_bytes: filesBytes, files_limit_bytes: RENDER_POD_UNZIPPED_LIMIT_BYTES },
+  );
+}
+
+function refuseTooLarge(
+  sentence: string,
+  largestFiles: ArchiveFileSummary[],
+  details: FailureDetails,
+): never {
   errorBox(
     "Project too large for cloud render",
-    `The zip is ${formatBytes(sizeBytes)} after moving media to HeyGen assets, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left in it:\n${largestFiles
+    `${sentence} Largest files left to upload:\n${largestFiles
       .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`)
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",
   );
-  failCommand();
+  failCommand(1, undefined, "archive_too_large", details);
 }
 
 /** Under --json, a line on stderr per whole percent a re-encode makes (per second when its length is unknown),
@@ -946,8 +1074,28 @@ export function reencodeProgressLines(
   };
 }
 
+export type UploadProgressPhase = "offload" | "archive" | "upload";
+
+export interface UploadProgressTarget {
+  file: string;
+  path?: string;
+  uploadId?: string;
+  phase?: UploadProgressPhase;
+  jobTotalBytes?: number;
+}
+
 /** A line per PUT progress event: JSON on stderr under --json, so a caller can tell a slow upload from a dead one. */
-function reportUploadProgress(name: string, asJson: boolean): (event: UploadProgressEvent) => void {
+export function reportUploadProgress(
+  target: string | UploadProgressTarget,
+  asJson: boolean,
+): (event: UploadProgressEvent) => void {
+  const file = typeof target === "string" ? target : target.file;
+  const phase: UploadProgressPhase =
+    typeof target === "string" ? "upload" : (target.phase ?? "upload");
+  const path = typeof target === "string" ? target : (target.path ?? file);
+  const uploadId =
+    typeof target === "string" ? `${phase}:${path}` : (target.uploadId ?? `${phase}:${path}`);
+  const jobTotalBytes = typeof target === "string" ? undefined : target.jobTotalBytes;
   return (event) => {
     if (event.phase !== "upload" || event.sentBytes === undefined) return;
     const { percent, sentBytes, totalBytes, attempt = 1 } = event;
@@ -955,18 +1103,22 @@ function reportUploadProgress(name: string, asJson: boolean): (event: UploadProg
       console.error(
         JSON.stringify({
           event: "upload_progress",
-          file: name,
+          file,
           attempt,
           percent,
           sent_bytes: sentBytes,
           total_bytes: totalBytes,
+          upload_id: uploadId,
+          path,
+          phase,
+          ...(jobTotalBytes !== undefined && { job_total_bytes: jobTotalBytes }),
         }),
       );
     } else {
       const retry = attempt > 1 ? ` (try ${attempt}, from the first byte)` : "";
       console.log(
         c.dim(
-          `   ${terminalText(name)}: ${percent}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes ?? 0)}${retry}`,
+          `   ${terminalText(file)}: ${percent}% · ${formatBytes(sentBytes)} of ${formatBytes(totalBytes ?? 0)}${retry}`,
         ),
       );
     }
@@ -998,7 +1150,10 @@ function reportLargestFiles(prepared: PreparedLocalArchive): void {
 }
 
 function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
-  const { sizeBytes } = prepared;
+  const { sizeBytes, filesBytes } = prepared;
+  const zipOver = sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES;
+  const filesOver = filesBytes > RENDER_POD_UNZIPPED_LIMIT_BYTES;
+  const countOver = prepared.fileCount > RENDER_POD_FILE_COUNT_LIMIT;
   if (asJson) {
     console.log(
       JSON.stringify(
@@ -1007,8 +1162,12 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             project: prepared.project.name,
             file_count: prepared.fileCount,
             size_bytes: sizeBytes,
+            size_basis: prepared.sizeBasis,
             upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
-            exceeds_upload_limit: sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES,
+            files_bytes: filesBytes,
+            files_limit_bytes: RENDER_POD_UNZIPPED_LIMIT_BYTES,
+            files_limit_count: RENDER_POD_FILE_COUNT_LIMIT,
+            exceeds_upload_limit: zipOver || filesOver || countOver,
             largest_files: prepared.largestFiles,
             offloaded_media: prepared.offloaded,
             swapped_fonts: prepared.swappedFonts,
@@ -1026,8 +1185,26 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   if (sizeBytes < ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) reportLargestFiles(prepared);
   console.log("");
   console.log(`${c.success("✓")}  Dry run complete — nothing uploaded`);
-  if (sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES) {
-    console.log(c.warn(`   Archive exceeds the 200 MB direct-upload limit.`));
+  if (zipOver) {
+    console.log(
+      c.warn(
+        `   Archive exceeds the ${formatGigabytes(DIRECT_UPLOAD_LIMIT_BYTES, "down")} direct-upload limit.`,
+      ),
+    );
+  }
+  if (filesOver) {
+    console.log(
+      c.warn(
+        `   Unzipped files exceed the ${formatGigabytes(RENDER_POD_UNZIPPED_LIMIT_BYTES, "down")} the cloud renderer takes.`,
+      ),
+    );
+  }
+  if (countOver) {
+    console.log(
+      c.warn(
+        `   The project has more than the ${RENDER_POD_FILE_COUNT_LIMIT} files the cloud renderer takes.`,
+      ),
+    );
   }
 }
 
@@ -1038,6 +1215,7 @@ async function maybeUploadProject(
   preparedArchive: PreparedLocalArchive | undefined,
   asJson: boolean,
   idempotencyKey: string | undefined,
+  uploadedOffloadBytes = 0,
 ): Promise<UploadResult> {
   if (source.kind === "asset_id") {
     return { projectInput: { type: "asset_id", asset_id: source.assetId! } };
@@ -1055,15 +1233,26 @@ async function maybeUploadProject(
     console.log(`${c.accent("◆")}  Uploading (direct-to-S3)`);
   }
   const uploadStart = Date.now();
+  const archiveName = `${project.name}.zip`;
+  const reportArchiveProgress = reportUploadProgress(
+    {
+      file: archiveName,
+      path: archiveName,
+      uploadId: `archive:${archiveName}`,
+      phase: "archive",
+      jobTotalBytes: uploadedOffloadBytes + preparedArchive.sizeBytes,
+    },
+    asJson,
+  );
   let uploaded;
   try {
     uploaded = await uploadZipViaDirectUpload({
       client,
-      bytes: archive.buffer,
-      filename: `${project.name}.zip`,
+      ...archive,
+      filename: archiveName,
       idempotencyKey,
       onProgress: (ev) => {
-        reportUploadProgress(`${project.name}.zip`, asJson)(ev);
+        reportArchiveProgress(ev);
         if (asJson) return;
         if (ev.phase === "initialize") {
           console.log(c.dim(`   initializing…`));
@@ -1076,6 +1265,8 @@ async function maybeUploadProject(
     });
   } catch (err) {
     reportApiError("Upload failed", err);
+  } finally {
+    discardArchive(archive);
   }
   if (!asJson) {
     console.log(
@@ -1190,12 +1381,12 @@ async function pollWithProgress(
       errorBox(
         "Poll timed out",
         err.message,
-        `The render may still complete. Resume with: hyperframes cloud get ${renderId}`,
+        `The render may still complete. Resume with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`,
       );
       failCommand();
     }
     return reportApiError("API error during poll", err, {
-      suggestion: `The render may still be running. Resume with: hyperframes cloud get ${renderId}`,
+      suggestion: `The render may still be running. Resume with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`,
     });
   } finally {
     if (!asJson && lastStatus && interactive) process.stdout.write("\n");
@@ -1237,9 +1428,58 @@ function handleFailedRender(
   errorBox(
     "Render failed",
     [detail.failure_message ?? "(no failure_message returned)", fontUse].filter(Boolean).join("\n"),
-    `Inspect: hyperframes cloud get ${detail.render_id}`,
+    `Inspect: hyperframes cloud get ${wordArg(detail.render_id, "<render id>")}`,
   );
   failCommand();
+}
+
+function downloadOutputCheck(
+  source: ProjectInputSource,
+  composition: string | undefined,
+  variables: Record<string, unknown> | undefined,
+  jsonArg: string | undefined,
+  output: string | undefined,
+) {
+  const dir = source.kind === "dir" ? resolvePath(source.dir ?? ".") : undefined;
+  const entry = dir ? resolveCompositionEntryArg(composition, dir, statSync) : undefined;
+  const rawFile = jsonArg && jsonFlagFile(jsonArg);
+  const file = rawFile && resolvePath(rawFile);
+  function inputs(current?: Record<string, unknown>) {
+    if (!dir) return [];
+    const rows = current ? [{}, current] : [{}];
+    const paths = projectInputs(dir, entry, rows);
+    return [
+      projectConfigPath(dir),
+      resolvePath(dir, ".hyperframesignore"),
+      ...paths,
+      ...scriptInputs(dir, paths),
+    ];
+  }
+  const refreshFile = file && dir && statSync(file).isFile();
+  const original = new InputFiles();
+  function remember(paths: string[]) {
+    original.remember(paths);
+    if (output) checkRenderOutput(resolvePath(output), "file", [...original.paths]);
+  }
+  remember([...inputs(variables), ...(file ? [file] : [])]);
+  function rememberArchive(root: string, files: Map<string, StagedFile>) {
+    const paths = [...referencedFiles(root, files)].map((key) => {
+      const content = files.get(key);
+      return content && !Buffer.isBuffer(content)
+        ? content.absPath
+        : fileInAnyUnicodeForm(root, resolvePath(root, key));
+    });
+    remember(paths);
+  }
+  function check(destination: string): undefined {
+    if (refreshFile && !statSync(file).isFile())
+      throw new Error("The variables file changed during the render.");
+    const current = refreshFile ? resolveVariablesArg(undefined, file) : variables;
+    checkRenderOutput(destination, "file", [...original.paths, ...inputs(current)]);
+    if (original.matches(destination))
+      throw new Error("The download would replace a project input that moved.");
+  }
+  return { rememberArchive, check };
 }
 
 function resolveOutputPath(output: string | undefined, renderId: string, format: string): string {
@@ -1255,6 +1495,8 @@ async function streamVideo(
   url: string,
   destPath: string,
   asJson: boolean,
+  renderId: string,
+  beforeRename?: (destination: string) => undefined,
 ): Promise<{ bytes: number }> {
   // `downloadToFile` creates the parent directory and preserves existing output on failure.
   if (!asJson) {
@@ -1262,7 +1504,8 @@ async function streamVideo(
     console.log(`${c.accent("◆")}  Downloading to ${c.accent(terminalText(destPath))}`);
   }
   try {
-    const result = await downloadToFile(url, destPath);
+    beforeRename?.(destPath);
+    const result = await downloadToFile(url, destPath, { replaceLink: true, beforeRename });
     if (!asJson) {
       console.log(c.dim(`   ${formatBytes(result.bytes)} written`));
     }
@@ -1272,8 +1515,8 @@ async function streamVideo(
     errorBox(
       "Download failed",
       message,
-      "The presigned URL is short-lived; re-fetch with `hyperframes cloud get`.",
+      `Get the download link with \`hyperframes cloud get ${wordArg(renderId, "<render id>")}\`.`,
     );
-    failCommand();
+    failCommand(1, err, "download_failed", { render_id: renderId });
   }
 }

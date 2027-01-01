@@ -77,6 +77,7 @@ export async function measureCarve(
   voices: CarveClip[],
   strength: number,
   bed: Omit<CarveClip, "src"> & { src: string | null | undefined },
+  projectId: string | null,
 ): Promise<{
   bands: ReturnType<typeof analyseCarveBands>;
   carved: HfAudioFxChain;
@@ -94,10 +95,10 @@ export async function measureCarve(
   if (!Ctor) return null;
   const urlOf = (relative: string) => new URL(relative, doc.baseURI).href;
   const sources = [...voices.map((voice) => voice.src), ...(bed.src ? [bed.src] : [])];
-  const rate = await analysisRateOf(sources.map(urlOf));
+  const rate = await analysisRateOf(sources.map(urlOf), projectId);
   // Each clip as it plays: trimmed to its in-point and duration, and at its own speed.
   const decode = async (relative: string, clock: ClipClock): Promise<Float32Array> => {
-    const samples = await readPcm(urlOf(relative), rate, (r) => new Ctor(1, 1, r));
+    const samples = await readPcm(urlOf(relative), projectId, rate, (r) => new Ctor(1, 1, r));
     return clipAudioOnItsClock(samples, rate, clock);
   };
   const bedStart = clipStart(bed.start);

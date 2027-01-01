@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { libraryVersion } from "./library.js";
 import { Refused } from "./refused.js";
 import { failureOf, StepUsageError, stepOutput } from "./stepCommands.js";
@@ -68,7 +69,7 @@ describe("a work folder outside the project", () => {
     try {
       const state = { project: dir, library: join(dir, "lib"), clip: "c.mp4", run_id: "r" };
       const message = await refusal(() => Work.create(join(elsewhere, "work"), state));
-      expect(message).toContain(`Leave out --out, or use ${inside(dir)}.`);
+      expect(message).toContain(`Leave out --out, or use --out ${pathArg(inside(dir))}.`);
       expect(message).not.toContain("--work");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -96,7 +97,7 @@ describe("a work folder outside the project", () => {
       const message = await refusal(() =>
         stepOutput("look", { work: join(dir, "w"), project }, () => {}),
       );
-      expect(message).toContain(`Use --work ${inside(project)}.`);
+      expect(message).toContain(`Use --work ${pathArg(inside(project))}.`);
       expect(message).not.toContain("--out");
     } finally {
       rmSync(dir, { recursive: true, force: true });

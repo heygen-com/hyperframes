@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@hyperframes/engine";
 import { encodePng } from "@hyperframes/engine/alpha-blit";
@@ -13,6 +12,7 @@ import {
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
+import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import {
   captureFindingCrops,
@@ -30,12 +30,14 @@ import {
   parseLayoutIssue,
   samplingBrowserCount,
   RENDER_READY_WARNING_SUFFIX,
+  createPageDriver,
 } from "./checkBrowser.js";
 import { CheckDeadline } from "./checkDeadline.js";
 import { framePixels } from "./framePixels.js";
 import { closeManagedBrowser } from "../browser/launch.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 import type { ProjectDir } from "./project.js";
+import type { CheckAnchor } from "./checkTypes.js";
 
 const solidPng = (channel: number) =>
   encodePng(
@@ -71,6 +73,8 @@ const mocks = vi.hoisted(() => ({
     >(),
   FfmpegUnavailableError: class FfmpegUnavailableError extends Error {},
   proxyLimits: [] as Array<number | undefined>,
+  proxyStarts: [] as Array<number | undefined>,
+  proxyWindowStart: vi.fn((_usedFromSeconds: number): number | undefined => undefined),
   proxyWindowSeconds: vi.fn(
     async (_sourcePath: string, _neededSeconds: number): Promise<number | undefined> => undefined,
   ),
@@ -148,6 +152,7 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   FfmpegUnavailableError: mocks.FfmpegUnavailableError,
   getProxyCachePath: mocks.getProxyCachePath,
   proxyWindowSeconds: mocks.proxyWindowSeconds,
+  proxyWindowStart: mocks.proxyWindowStart,
   resolveProxies: (
     projectDir: string,
     sources: Array<{
@@ -155,8 +160,9 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
       variant: string;
       box?: { width: number; height: number };
       limitSeconds?: number;
+      fromSeconds?: number;
     }>,
-    onSettled: (index: number) => void = () => {},
+    onSettled: (index: number, result: PromiseSettledResult<string>) => void = () => {},
     onProgress: (
       index: number,
       progress: { doneSeconds: number; totalSeconds?: number },
@@ -165,13 +171,20 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   ) => {
     mocks.proxySignal = signal;
     mocks.proxyLimits = sources.map(({ limitSeconds }) => limitSeconds);
+    mocks.proxyStarts = sources.map(({ fromSeconds }) => fromSeconds);
     mocks.proxyProgress.feed?.(onProgress);
     return Promise.allSettled(
       sources.map(({ sourcePath, variant, box }, index) =>
         (box
           ? mocks.resolveProxy(projectDir, sourcePath, variant, box)
           : mocks.resolveProxy(projectDir, sourcePath, variant)
-        ).finally(() => onSettled(index)),
+        ).then(
+          (value) => (onSettled(index, { status: "fulfilled", value }), value),
+          (reason: unknown) => {
+            onSettled(index, { status: "rejected", reason });
+            throw reason;
+          },
+        ),
       ),
     );
   },
@@ -204,6 +217,9 @@ afterEach(() => {
   Reflect.deleteProperty(window, "__contrastAuditRestores");
   Reflect.deleteProperty(window, "__contrastAuditRestoreIfPending");
   mocks.scanProjectMediaCodecMap.mockResolvedValue({});
+  // clearAllMocks keeps implementations: a copy one test left pending would hang the next.
+  mocks.resolveProxy.mockReset().mockResolvedValue("/cache/copy.mp4");
+  mocks.proxyWindowSeconds.mockReset().mockResolvedValue(undefined);
 });
 
 function installSessionMock(page: ReturnType<typeof fakePage>): void {
@@ -228,6 +244,81 @@ function mountCanvasFixture(inner = ""): void {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 640 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
 }
+
+it.each(["available", "unavailable", "page crash"] as const)(
+  "finishes reading the sampled page before hold verification (%s)",
+  async (outcome) => {
+    mountCanvasFixture();
+    const available = outcome === "available";
+    const crash = new Error("Attempted to use detached Frame");
+    const order: string[] = [];
+    const page = fakePage();
+    const samples: number[] = [];
+    const replay = await import("./restoredFrame.js");
+    vi.spyOn(replay, "replaySampler").mockReturnValue(async (time) => {
+      if (!samples.length) order.push("replay");
+      samples.push(time);
+      return available ? WHITE_PNG : undefined;
+    });
+    page.close.mockImplementation(async () => {
+      await Promise.resolve();
+      order.push("closed");
+      for (const [name, listener] of page.on.mock.calls) if (name === "close") listener();
+    });
+    installSessionMock(page);
+    let reads = 0;
+    Reflect.set(window, "__hfRuntimeGifs", async () => {
+      order.push("gifs");
+      if (++reads === 2 && outcome === "page crash") throw crash;
+      return [];
+    });
+    try {
+      const check = runBrowserCheck(
+        PROJECT,
+        {
+          ...DEFAULT_CHECK_OPTIONS,
+          samples: 1,
+          contrast: false,
+          components: ['[data-composition-id="main"]'],
+        },
+        { kind: "none" },
+        async (driver, ...rest) => {
+          driver.hasNoTimelineDeclaration = async () => false;
+          delete driver.collectLeadingCraftFrames;
+          driver.collectCraftFrame = async (time) => ({
+            time,
+            parts: [],
+            held: false,
+            painted: true,
+            presence: 1,
+            signature: "same",
+          });
+          driver.matchComponents = async (components, findings) => {
+            order.push("components");
+            return matchComponentFindings({ components, findings });
+          };
+          const grid = await runAuditGrid(driver, ...rest);
+          order.push("audited");
+          return grid;
+        },
+      );
+      if (outcome === "page crash") {
+        await expect(check).rejects.toBe(crash);
+        expect(order).toEqual(["gifs", "components", "gifs"]);
+        expect(page.close).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await check;
+      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay", "audited"]);
+      if (available) expect(samples.slice(0, 3)).toEqual([0, 0, 0.5]);
+      expect(result.craft.findings).toContainEqual(
+        expect.objectContaining({ code: available ? "dead_stretch" : "hold_unverified" }),
+      );
+    } finally {
+      Reflect.deleteProperty(window, "__hfRuntimeGifs");
+    }
+  },
+);
 
 it("carries raw browser geometry through the page driver and pipeline", async () => {
   // Vitest's console reads Date.now, which would spend a mocked reading below.
@@ -285,6 +376,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
     const pages: ReturnType<typeof fakePage>[] = [];
+    const decisions: OpenSettledCompositionPageOptions["gpuDecision"][] = [];
     const helperPages = new Set<unknown>();
     const handlers = new Map<unknown, ((message: Message) => void)[]>();
     const errorHandlers = new Map<unknown, ((error: Error) => void)[]>();
@@ -296,6 +388,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     });
     vi.mocked(openSettledCompositionPage).mockImplementation(
       async (_html: string, _url: string, options: OpenSettledCompositionPageOptions) => {
+        decisions.push(options.gpuDecision);
         const page = fakePage();
         page.on = vi.fn((event: string, handler: (message: Message) => void) => {
           if (event === "console") handlers.set(page, [...(handlers.get(page) ?? []), handler]);
@@ -342,6 +435,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
     vi.mocked(seekCompositionTimeline).mockClear();
     return {
       pages,
+      decisions,
       seekingPages: new Set(seeks.map(([page]) => page)).size,
       messages: result.runtimeFindings.map((finding) => `${finding.time} ${finding.message}`),
     };
@@ -351,6 +445,9 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   const split = await run(4);
   expect(serial.pages).toHaveLength(1);
   expect(split.pages).toHaveLength(2);
+  expect(split.decisions[0]).toBeDefined();
+  expect(split.decisions[1]).toBe(split.decisions[0]);
+  expect(split.decisions[0]).not.toBe(serial.decisions[0]);
   expect(split.seekingPages).toBe(2);
   const loads = (messages: string[]) => messages.filter((line) => line.includes("at load"));
   const sampled = (messages: string[]) => messages.filter((line) => !line.includes("at load"));
@@ -377,6 +474,45 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   expect(unopened.seekingPages).toBe(1);
   expect(loads(unopened.messages)).toHaveLength(1);
   expect(sampled(unopened.messages)).toEqual(sampled(serial.messages));
+
+  mountCanvasFixture('<video src="clip.mp4"></video>');
+  const video = await run(8);
+  expect(video.pages).toHaveLength(1);
+  expect(video.seekingPages).toBe(1);
+});
+
+it("reports a missing video frame without judging or saving it as a blank picture", async () => {
+  mountCanvasFixture('<video id="speaker"></video>');
+  const page = fakePage();
+  installSessionMock(page);
+  const handlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+  page.on = vi.fn((event: string, handler: (typeof handlers)[number]) => {
+    if (event === "console") handlers.push(handler);
+  });
+  const text = "[hyperframes] video_frame_unread: Missing frame for video #speaker at 6.1 s.";
+  vi.mocked(seekCompositionTimeline).mockImplementationOnce(async () => {
+    for (const handler of handlers) handler(fakeConsoleMessage("warn", text));
+  });
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, contrast: false },
+    { kind: "none" },
+    async (driver, ...rest) => {
+      await driver.initialize(false);
+      await driver.seek(6.1, true);
+      const capture = vi.fn(async () => CONTENT_FRAME);
+      expect(await driver.stageLook?.(capture)).toBe("unavailable");
+      expect(capture).not.toHaveBeenCalled();
+      expect(await driver.collectContrast(6.1, [])).toEqual({ entries: [] });
+      await driver.seek(7, true);
+      await driver.stageLook?.(capture);
+      expect(capture).toHaveBeenCalledOnce();
+      return runAuditGrid(driver, ...rest);
+    },
+  );
+  expect(result.runtimeFindings).toContainEqual(
+    expect.objectContaining({ code: "video_frame_unread", severity: "warning", time: 6.1 }),
+  );
 });
 
 it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each sample's time on what it logs", async () => {
@@ -400,7 +536,7 @@ it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each
   page.evaluate = vi.fn(async (...args: unknown[]) => {
     // A timer a sample queued fires once the grid's task ends, before Node's next command.
     if (afterGrid) onConsole(fakeConsoleMessage("error", "queued during the grid"));
-    afterGrid = typeof args[0] === "string" && args[0].includes("__hfCheckSample");
+    afterGrid = typeof args[0] === "string" && args[0].includes("__hyperframesOverlapAudit");
     evaluateCalls += 1;
     return Reflect.apply(evaluate, page, args);
   });
@@ -473,6 +609,128 @@ it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each
   );
 });
 
+it.each([
+  { page: "a fast page 16 samples a task", jumpMs: 50, perBatch: 16 },
+  { page: "a slow page back after a second", jumpMs: 600, perBatch: 2 },
+])("reads every craft sample in the page: $page", async ({ jumpMs, perBatch }) => {
+  mountCanvasFixture(
+    `<section data-composition-file="scenes/copy.html"><p id="copy" data-layout-name="copy">Hi</p></section>`,
+  );
+  const page = fakePage();
+  const consoleHandlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+  const onConsole = (message: ReturnType<typeof fakeConsoleMessage>) =>
+    consoleHandlers.forEach((handler) => handler(message));
+  page.on = vi.fn((event: string, handler: (typeof consoleHandlers)[number]) => {
+    if (event === "console") consoleHandlers.push(handler);
+  });
+  vi.spyOn(console, "debug").mockImplementation((text: string) => {
+    onConsole(fakeConsoleMessage("debug", text));
+  });
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  let evaluateCalls = 0;
+  let inCraftBatch = false;
+  let afterCraft = false;
+  const evaluate = page.evaluate;
+  page.evaluate = vi.fn(async (...args: unknown[]) => {
+    if (afterCraft) onConsole(fakeConsoleMessage("error", "queued during craft"));
+    const isCraftBatch =
+      typeof args[0] === "string" && args[0].includes("__hyperframesCraftSample");
+    afterCraft = isCraftBatch;
+    inCraftBatch = isCraftBatch;
+    evaluateCalls += 1;
+    try {
+      return await Reflect.apply(evaluate, page, args);
+    } finally {
+      inCraftBatch = false;
+    }
+  });
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+  const craftSamples: number[] = [];
+  const craftCoverFlags: boolean[] = [];
+  const craftTimeouts: number[] = [];
+  const redrawsSeen: number[] = [];
+  let redraws = 0;
+  const sampleTimes: number[] = [];
+  const injectScript = page.addScriptTag;
+  page.addScriptTag = vi.fn(async (arg: { content: string }) => {
+    await injectScript(arg);
+    Reflect.set(window, "__hfWaitForSeekCompletion", ({ timeoutMs }: { timeoutMs: number }) => {
+      if (inCraftBatch) {
+        craftTimeouts.push(timeoutMs);
+        setTimeout(() => (redraws += 1));
+      }
+      now += jumpMs;
+      return Promise.resolve();
+    });
+    Reflect.set(window, "__hyperframesCraftSample", ({ withCover }: { withCover?: boolean }) => {
+      const idx = craftSamples.length;
+      const time = Number((idx * 0.125).toFixed(3));
+      craftSamples.push(evaluateCalls);
+      craftCoverFlags.push(Boolean(withCover));
+      redrawsSeen.push(redraws);
+      sampleTimes.push(time);
+      if (time === 2.5) onConsole(fakeConsoleMessage("error", "thrown during craft at 2.5"));
+      return {
+        parts: [],
+        held: false,
+        painted: true,
+        presence: 0,
+        signature: `sig-${idx}`,
+      };
+    });
+  });
+  installSessionMock(page);
+
+  try {
+    const result = await runBrowserCheck(
+      PROJECT,
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false },
+      { kind: "none" },
+      runAuditGrid,
+    );
+
+    expect(craftSamples.length).toBeGreaterThan(16);
+    const tasks = new Map<number, number>();
+    for (const call of craftSamples) tasks.set(call, (tasks.get(call) ?? 0) + 1);
+    const perTask = [...tasks.values()];
+    expect(Math.max(...perTask)).toBe(perBatch);
+    expect(perTask).toHaveLength(Math.ceil(craftSamples.length / perBatch));
+    expect(craftCoverFlags[0]).toBe(true);
+    expect(craftCoverFlags.slice(1).every((flag) => !flag)).toBe(true);
+    expect(craftTimeouts).toHaveLength(craftSamples.length);
+    expect(redrawsSeen).toEqual(craftSamples.map((_, index) => index + 1));
+    const quarter = Math.ceil(craftSamples.length / 4);
+    expect(stderr).toHaveBeenCalledWith(
+      `[hyperframes] check: craft ${quarter}/${craftSamples.length}`,
+    );
+    expect(new Set(craftTimeouts)).toEqual(new Set([SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS]));
+    expect(result.runtimeFindings).toContainEqual(
+      expect.objectContaining({
+        code: "console_error",
+        message: "thrown during craft at 2.5",
+        time: 2.5,
+      }),
+    );
+    expect(
+      result.runtimeFindings.find((finding) => finding.message === "thrown during craft at 2.5"),
+    ).not.toHaveProperty("timeRange");
+    const queued = result.runtimeFindings.filter(
+      (finding) => finding.message === "queued during craft",
+    );
+    expect(queued).toHaveLength(perTask.length);
+    expect(queued[0]).toMatchObject({ time: 0, timeRange: [0, expect.any(Number)] });
+    expect(queued.at(-1)?.timeRange?.[1]).toBe(sampleTimes.at(-1));
+    const lines = stderr.mock.calls.map((call) => String(call[0]));
+    expect(lines).toContain(
+      `[hyperframes] check: craft ${craftSamples.length}/${craftSamples.length}`,
+    );
+  } finally {
+    Reflect.deleteProperty(window, "__hfWaitForSeekCompletion");
+    Reflect.deleteProperty(window, "__hyperframesCraftSample");
+  }
+});
+
 it("takes no contrast screenshot at a sample with no text to measure", async () => {
   mountCanvasFixture();
   const page = fakePage();
@@ -481,7 +739,7 @@ it("takes no contrast screenshot at a sample with no text to measure", async () 
 
   await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -515,7 +773,7 @@ it("measures text on its own opaque fill without a contrast screenshot", async (
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -547,6 +805,19 @@ it("uses check --timeout for both navigation and render-ready settling, and load
       renderReadyTimeoutMs: 30_000,
     }),
   );
+});
+
+it("fails the looks between samples at once too when the page crashes", async () => {
+  const page = fakePage();
+  const onError: Array<(error: Error) => void> = [];
+  page.on = vi.fn((event: string, handler: (error: Error) => void) => {
+    if (event === "error") onError.push(handler);
+  });
+  page.evaluate = vi.fn(() => new Promise<never>(() => undefined));
+  const { overlays } = createPageDriver(page as never, undefined, undefined, "/project");
+  const look = overlays!.graphicsInFront();
+  for (const handler of onError) handler(new Error("Page crashed!"));
+  await expect(look).rejects.toThrow("The page crashed: Page crashed!");
 });
 
 it("fails at once when the page crashes, instead of waiting out the deadline", async () => {
@@ -609,7 +880,7 @@ it("measures the contrast of the browser script's own candidates", async () => {
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -641,7 +912,7 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -650,6 +921,100 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
   expect(new Set(result.contrastCandidates.map(({ time }) => time))).toEqual(
     new Set(result.contrastSamples),
   );
+});
+
+async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]> {
+  vi.spyOn(Date, "now").mockReturnValue(100);
+  mountCanvasFixture(fixture);
+  const root = document.querySelector("[data-composition-id]");
+  if (!root) throw new Error("Contrast fixture failed to mount");
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 360));
+  const textElements = Array.from(document.querySelectorAll("#root > div > div"));
+  textElements.forEach((element, index) => {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(50, 50 + index * 50, 300, 40),
+    );
+  });
+  vi.spyOn(window, "getComputedStyle").mockImplementation(
+    () =>
+      ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        color: "rgb(255,255,255)",
+        fill: "",
+        backgroundColor: "rgba(0,0,0,0)",
+        backgroundImage: "none",
+        fontSize: "32px",
+        fontWeight: "700",
+      }) as unknown as CSSStyleDeclaration,
+  );
+
+  // happy-dom can't decode PNGs: stub Image (sync onload) and the canvas 2D
+  // context the way the round-trip test above does, so the real contrast
+  // sampling path runs end to end.
+  class MockImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    naturalWidth = 640;
+    naturalHeight = 360;
+
+    set src(_value: string) {
+      this.onload?.();
+    }
+  }
+  vi.stubGlobal("Image", MockImage);
+  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
+    mockReturnValue(value: CanvasRenderingContext2D): void;
+  };
+  getContextSpy.mockReturnValue({
+    drawImage() {},
+    getImageData() {
+      return { data: new Uint8ClampedArray(640 * 360 * 4).fill(255) };
+    },
+  } as unknown as CanvasRenderingContext2D);
+
+  const page = fakePage();
+  page.screenshot = vi.fn(async () => WHITE_PNG);
+  installSessionMock(page);
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
+    { kind: "none" },
+    runAuditGrid,
+  );
+  return result.contrastCandidates;
+}
+
+it("anchors a contrast finding at the nearest ancestor with an id", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First line</div><div>Second line</div></div></div>
+  `);
+  const selectors = received.map((candidate) => candidate.selector);
+  expect(selectors).toContain("#root > div > div:nth-of-type(1)");
+  expect(selectors).toContain("#root > div > div:nth-of-type(2)");
+});
+
+it("falls back to the body-rooted path when the id anchor is ambiguous", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First A</div><div>Second A</div></div></div>
+      <div id="root"><div><div>First B</div><div>Second B</div></div></div>
+  `);
+  const selectors = received
+    .map((candidate) => candidate.selector)
+    .filter((selector) => /div:nth-of-type\([12]\)$/.test(selector));
+  expect(selectors).toHaveLength(4);
+  for (const selector of selectors) {
+    expect(selector.startsWith("#root")).toBe(false);
+    expect(document.querySelectorAll(selector)).toHaveLength(1);
+  }
+  expect(selectors.sort()).toEqual([
+    "div > div:nth-of-type(1) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(1) > div > div:nth-of-type(2)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(2)",
+  ]);
 });
 
 it.each([
@@ -689,7 +1054,7 @@ it.each([
 
     const result = await runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, snapshots },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false, snapshots },
       { kind: "none" },
       runAuditGrid,
     );
@@ -724,7 +1089,7 @@ it("shows the text again when its contrast screenshot fails", async () => {
   await expect(
     runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
       { kind: "none" },
       runAuditGrid,
     ),
@@ -1610,6 +1975,7 @@ describe("preResolveHostileMediaProxies", () => {
       "h264",
       box,
       undefined,
+      undefined,
     );
   });
 
@@ -1802,7 +2168,41 @@ describe("preResolveHostileMediaProxies", () => {
 
     expect(mocks.proxyWindowSeconds).toHaveBeenCalledWith(join(projectDir, "clip.mov"), 15);
     expect(mocks.proxyLimits).toEqual([30]);
-    expect(limits).toEqual(new Map([[join(projectDir, "clip.mov"), 30]]));
+    expect(limits).toEqual(new Map([[join(projectDir, "clip.mov"), { limitSeconds: 30 }]]));
+  });
+
+  it("starts a late cut's copy just before the cut, so the minutes before it are not copied", async () => {
+    const projectDir = mkProjectDir();
+    mocks.scanProjectMediaCodecMap.mockResolvedValue({
+      "/clip.mov": {
+        codecName: "hevc",
+        browserHostile: true,
+        representativeMime: null,
+        hasAlpha: false,
+      },
+    });
+    mocks.proxyWindowSeconds.mockResolvedValue(210);
+    mocks.proxyWindowStart.mockReturnValueOnce(195);
+    mocks.resolveProxy.mockResolvedValue("/cache/clip.mov.mp4");
+    const html =
+      '<html><body><video src="clip.mov" data-start="0" data-duration="4" data-media-start="200"></video></body></html>';
+    writeFileSync(join(projectDir, "clip.mov"), "");
+
+    const { limits } = await preResolveHostileMediaProxies(projectDir, html);
+
+    expect(mocks.proxyWindowStart).toHaveBeenCalledWith(200);
+    expect([mocks.proxyStarts, mocks.proxyLimits]).toEqual([[195], [210]]);
+    expect(mocks.getProxyCachePath).toHaveBeenCalledWith(
+      projectDir,
+      join(projectDir, "clip.mov"),
+      "h264",
+      undefined,
+      210,
+      195,
+    );
+    expect(limits).toEqual(
+      new Map([[join(projectDir, "clip.mov"), { limitSeconds: 210, fromSeconds: 195 }]]),
+    );
   });
 
   it("stops a check whose copies outrun the copy budget, naming each file and the way to finish", async () => {
@@ -1870,6 +2270,39 @@ describe("preResolveHostileMediaProxies", () => {
       await vi.advanceTimersByTimeAsync(30_000);
       await outcome;
       await deadline.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts only the copies it made when the budget stops the rest", async () => {
+    vi.useFakeTimers();
+    try {
+      const projectDir = mkProjectDir();
+      const hostile = {
+        codecName: "hevc",
+        browserHostile: true,
+        representativeMime: null,
+        hasAlpha: false,
+      };
+      mocks.scanProjectMediaCodecMap.mockResolvedValue({ "/a.mov": hostile, "/b.mov": hostile });
+      mocks.resolveProxy.mockImplementation(
+        () =>
+          new Promise<string>((_, reject) =>
+            mocks.proxySignal?.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+      );
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const pending = preResolveHostileMediaProxies(projectDir, "<html></html>", undefined, 30_000);
+      const outcome = expect(pending).rejects.toThrow(/took longer than 30 s: a\.mov.*b\.mov/);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await outcome;
+
+      const lines = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(
+        lines.filter((line) => line.startsWith("[hyperframes] browser-playable copies:")),
+      ).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -2117,11 +2550,51 @@ function fakeBrowser(onBoxes: (boxes: { label: string }[]) => void) {
   return { blank, newPage: async () => blank };
 }
 
+// Fails without the fix: check passed a page whose script set an animated GIF the render then played wrong.
+it("reports a GIF the page set after load, once, including one set during sampling", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mountCanvasFixture(`<img id="pic" src="still.png" />`);
+  const page = fakePage();
+  installSessionMock(page);
+  const animated = { selector: "#pic", src: "bar.gif", read: "animated" };
+  const unreadable = { selector: "#far", src: "https://elsewhere.test/a.gif", read: "unreadable" };
+  const answers = [[unreadable], [unreadable, animated]];
+  Object.assign(window, { __hfRuntimeGifs: async () => answers.shift() ?? [] });
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, frameCheck: {} },
+    { kind: "none" },
+    runAuditGrid,
+  );
+
+  const gifs = result.runtimeFindings.filter((finding) => finding.code === "runtime_animated_gif");
+  expect(gifs.map(({ severity, message }) => ({ severity, message }))).toEqual([
+    {
+      severity: "warning",
+      message:
+        "#far shows https://elsewhere.test/a.gif, a GIF set by a script or a variable that this page cannot read, so check cannot tell whether it animates. If it does, it will not follow the timeline: put https://elsewhere.test/a.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+    {
+      severity: "error",
+      message:
+        "#pic shows bar.gif, an animated GIF set by a script or a variable, so it cannot follow the timeline. Put bar.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+  ]);
+  delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
+});
+
+// A decodable 2 x 1 PNG for the fake page's screenshots.
+const CONTENT_FRAME =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
+
 function fakePage() {
   return Object.assign(Object.create(null), {
+    close: vi.fn(async () => undefined),
     on: vi.fn(),
+    evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
-    screenshot: vi.fn(async () => "c3R1Yg=="),
+    screenshot: vi.fn(async () => CONTENT_FRAME),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {
       window.eval(content);
     }),
@@ -2132,6 +2605,22 @@ function fakePage() {
     }),
   });
 }
+
+describe("stage look", () => {
+  it("takes no screenshot for a stage-only look when the page names no stage colour", async () => {
+    Reflect.set(window, "__hyperframesEmptyStageColor", () => null);
+    const driver = createPageDriver(
+      fakePage() as unknown as Parameters<typeof createPageDriver>[0],
+    );
+    const capture = vi.fn(async () => CONTENT_FRAME);
+
+    expect(await driver.stageLook?.(capture, true)).toBe("content");
+    expect(capture).not.toHaveBeenCalled();
+    await driver.stageLook?.(capture);
+    expect(capture).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(window, "__hyperframesEmptyStageColor");
+  });
+});
 
 describe("component output membership", () => {
   it("includes descendants and either side of a collision; keeps unresolved findings", () => {
@@ -2367,7 +2856,7 @@ describe("finding frame capture", () => {
       expect(paths).toHaveLength(2);
       expect(inspected).toEqual([]);
       for (const [index, path] of paths.entries()) {
-        expect(readFileSync(path, "utf8")).toBe("c3R1Yg==");
+        expect(readFileSync(path, "utf8")).toBe(CONTENT_FRAME);
         expect(seekCompositionTimeline).toHaveBeenCalledWith(
           page,
           requests[index]?.time,
@@ -2377,6 +2866,34 @@ describe("finding frame capture", () => {
       expect(mocks.serverClose.mock.calls.length).toBe(closeCalls + 1);
       const session = await vi.mocked(openSettledCompositionPage).mock.results.at(-1)?.value;
       expect(closeManagedBrowser).toHaveBeenCalledWith(session.browser);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("omits a finding frame that missed its video and keeps the next picture", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "finding-frames-"));
+    const page = fakePage();
+    const handlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+    page.on = vi.fn((event: string, handler: (typeof handlers)[number]) => {
+      if (event === "console") handlers.push(handler);
+    });
+    installSessionMock(page);
+    vi.mocked(seekCompositionTimeline).mockImplementationOnce(async () => {
+      for (const handler of handlers)
+        handler(
+          fakeConsoleMessage(
+            "warn",
+            "[hyperframes] video_frame_unread: Missing frame for video at 1 s.",
+          ),
+        );
+    });
+    try {
+      const { written } = await captureFindingFrames({ ...PROJECT, dir }, DEFAULT_CHECK_OPTIONS, [
+        { time: 1, filename: "a.png" },
+        { time: 2, filename: "b.png" },
+      ]);
+      expect(written.map((path) => basename(path))).toEqual(["b.png"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2590,7 +3107,7 @@ describe("finding frame capture", () => {
         { time: 1, filename: "a.png" },
       ]);
       expect(vi.mocked(serveStaticProjectHtml).mock.calls.at(-1)?.[5]).toEqual(
-        new Map([[join(dir, "clip.mov"), 30]]),
+        new Map([[join(dir, "clip.mov"), { limitSeconds: 30 }]]),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2626,7 +3143,7 @@ describe("finding frame capture", () => {
         join(dir, "clip.mov"),
       ]);
       expect(vi.mocked(serveStaticProjectHtml).mock.calls.at(-1)?.[5]).toEqual(
-        new Map([[join(dir, "clip.mov"), 30]]),
+        new Map([[join(dir, "clip.mov"), { limitSeconds: 30 }]]),
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -2654,7 +3171,7 @@ describe("finding frame capture", () => {
         { time: 1, filename: "a.png" },
       ]);
       expect(vi.mocked(serveStaticProjectHtml).mock.calls.at(-1)?.[5]).toEqual(
-        new Map(names.map((name) => [join(dir, name), 30])),
+        new Map(names.map((name) => [join(dir, name), { limitSeconds: 30 }])),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

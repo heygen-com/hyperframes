@@ -185,6 +185,7 @@ export interface CreateHyperframesRenderRequest {
   callback_id?: string | null;
   callback_url?: string | null;
   reverse_session_id?: string | null;
+  files?: Array<HyperframesRenderFile>;
 }
 
 export interface CreateHyperframesRenderResponse {
@@ -245,7 +246,7 @@ export interface CreateSpeechV3Request {
     | CartesiaEngineSettings
     | MockingbirdEngineSettings
     | null;
-  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3" | null;
+  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | null;
   settings?: ElevenLabsSpeechSettings | null;
   brand_glossary_id?: string | null;
   output_format?: CreateSpeechV3OutputFormat | null;
@@ -361,6 +362,7 @@ export interface CreateVideoV3Response {
   video_id: string;
   status: string;
   output_format?: VideoOutputFormat;
+  service_tier?: AvatarAPIServiceTier | null;
   resolution?: VideoResolution | null;
   resolution_note?: string | null;
 }
@@ -413,10 +415,26 @@ export interface FileDeliveryStatus {
 }
 
 export interface FishEngineSettings {
-  model?: "s2.1-pro" | "s2-pro" | null;
+  model?: "s2.1-pro" | "s3-pro" | "s2-pro" | null;
   stability?: number | null;
   similarity?: number | null;
   engine_type: "fish";
+}
+
+export interface Flux31ImageFastRequest {
+  model: "flux-3.1-image-fast";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface Flux31ImageRequest {
+  model: "flux-3.1-image";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
 }
 
 export interface GptImage25Request {
@@ -482,17 +500,14 @@ export interface HyperframesRenderDetail {
   failure_detail?: string | null;
 }
 
+export interface HyperframesRenderFile {
+  path: string;
+  asset: AssetId;
+}
+
 export type HyperframesRenderStatus = "queued" | "rendering" | "completed" | "failed";
 
 export type HyperframesResolution = "1080p" | "4k";
-
-export interface Ideogram46Request {
-  model: "ideogram-4.6";
-  prompt: string;
-  num_images?: number;
-  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "21:9" | null;
-  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
-}
 
 export type ImageCreateRequest =
   | GptImage25Request
@@ -500,9 +515,12 @@ export type ImageCreateRequest =
   | GptImage26FlareRequest
   | NanoBanana2Request
   | NanoBanana21Request
+  | NanoBanana3Request
   | MinimaxH3ImageRequest
   | MinimaxH3Image4kRequest
-  | Ideogram46Request;
+  | MuseImage20Request
+  | Flux31ImageFastRequest
+  | Flux31ImageRequest;
 
 export interface ImageScene {
   type: "image";
@@ -552,14 +570,26 @@ export interface ListUploadedPartsResponse {
   parts: Array<UploadedPart>;
 }
 
-export interface LyriaMusicRequest {
-  model: "lyria-3-pro";
+export interface Lyria4MusicRequest {
   prompt: string;
-  duration_seconds: number;
   bpm?: number | null;
   intensity?: number | null;
   instrumental?: boolean;
   lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-4";
+  duration_seconds: number;
+}
+
+export interface LyriaMusicRequest {
+  prompt: string;
+  bpm?: number | null;
+  intensity?: number | null;
+  instrumental?: boolean;
+  lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-3-pro";
+  duration_seconds: number;
 }
 
 export interface MinimaxH3Image4kRequest {
@@ -605,7 +635,12 @@ export interface ModelVideoResponse {
   height?: number | null;
   seed?: number | null;
   timings?: ModelVideoTimings | null;
-  failure_code?: "generation_failed" | "generation_cancelled" | "usage_limit_reached" | null;
+  failure_code?:
+    | "generation_failed"
+    | "generation_cancelled"
+    | "insufficient_credit"
+    | "usage_limit_reached"
+    | null;
   failure_message?: string | null;
 }
 
@@ -619,7 +654,15 @@ export interface MultipartUploadPlan {
   part_count: number;
 }
 
-export type MusicCreateRequest = LyriaMusicRequest;
+export interface MuseImage20Request {
+  model: "muse-image-2.0";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export type MusicCreateRequest = LyriaMusicRequest | Lyria4MusicRequest;
 
 export type MusicFailureCode =
   | "invalid_input"
@@ -634,7 +677,7 @@ export type MusicFailureCode =
 export interface MusicResponse {
   id: string;
   status: MusicStatus;
-  model: "lyria-3-pro";
+  model: "lyria-3-pro" | "lyria-4";
   created_at?: number | null;
   requested_duration_seconds: number;
   duration_seconds?: number | null;
@@ -656,6 +699,14 @@ export interface NanoBanana21Request {
 
 export interface NanoBanana2Request {
   model: "nano-banana-2";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface NanoBanana3Request {
+  model: "nano-banana-3";
   prompt: string;
   num_images?: number;
   aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
@@ -731,6 +782,10 @@ export interface StandardAPIErrorDetail {
   node_id?: string;
   port?: string;
   path?: string;
+  required_credits?: number;
+  available_credits?: number;
+  video_seconds?: number;
+  limit_seconds?: number;
 }
 
 export interface StarfishEngineSettings {
@@ -897,6 +952,7 @@ export interface VideoDetail {
   subtitle_url?: string | null;
   duration?: number | null;
   folder_id?: string | null;
+  source_video_id?: string | null;
   output_language?: string | null;
   failure_code?: string | null;
   failure_message?: string | null;

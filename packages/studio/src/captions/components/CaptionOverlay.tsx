@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { memo, useEffect, useState, useCallback, useRef } from "react";
 import { useLivePreviewIframe } from "../../player/store/previewIframeStore";
 import { useCaptionStore } from "../store";
@@ -185,6 +186,7 @@ export const CaptionOverlay = memo(function CaptionOverlay({ iframeRef }: Captio
     cancelDragRef.current = cancelActiveDrag;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isModalDialogOpen()) return;
       const store = useCaptionStore.getState();
       const { selectedSegmentIds: sel, model: m } = store;
 

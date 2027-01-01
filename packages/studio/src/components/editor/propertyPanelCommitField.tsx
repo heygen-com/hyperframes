@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { adjustNumericToken, parseNumericToken } from "./propertyPanelHelpers";
 import { useInspectorGestureTransaction } from "./useInspectorGestureTransaction";
+import { outsideImeComposition } from "../../utils/imeComposition";
 
 function arrowDirection(key: string): 1 | -1 | null {
   if (key === "ArrowUp") return 1;
@@ -8,6 +9,28 @@ function arrowDirection(key: string): 1 | -1 | null {
   return null;
 }
 
+function useIncomingValue(
+  inputRef: RefObject<HTMLInputElement | null>,
+  [focusedRef, dirtyRef]: [RefObject<boolean>, RefObject<boolean>],
+  { value, draft }: { value: string; draft: string },
+  setDraft: (value: string) => void,
+) {
+  const caretRef = useRef<[number | null, number | null] | null>(null);
+  useEffect(() => {
+    if (focusedRef.current && dirtyRef.current) return;
+    const input = inputRef.current;
+    if (input && document.activeElement === input && value !== input.value)
+      caretRef.current = [input.selectionStart, input.selectionEnd];
+    setDraft(value);
+  }, [dirtyRef, focusedRef, inputRef, setDraft, value]);
+  useLayoutEffect(() => {
+    if (caretRef.current && !dirtyRef.current)
+      inputRef.current?.setSelectionRange(...caretRef.current);
+    caretRef.current = null;
+  }, [dirtyRef, inputRef, draft]);
+}
+
+// fallow-ignore-next-line complexity
 export function CommitField({
   value,
   disabled,
@@ -95,8 +118,7 @@ export function CommitField({
       const rollback = () => {
         if (generation !== commitGenerationRef.current) return;
         pendingCommitRef.current = null;
-        // The source write is authoritative. A rejected mutation must not leave
-        // the field showing an optimistic value that will disappear on seek.
+        // The source is authoritative: a rejected write must not leave a value here that disappears on seek.
         setDraft(baseline);
         onPreview?.(baseline);
       };
@@ -152,10 +174,7 @@ export function CommitField({
     previewNumericKeyStep(event);
   };
 
-  useEffect(() => {
-    if (focusedRef.current && dirtyRef.current) return;
-    setDraft(value);
-  }, [value]);
+  useIncomingValue(inputRef, [focusedRef, dirtyRef], { value, draft }, setDraft);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -211,7 +230,7 @@ export function CommitField({
           if (wasDirty && liveCommit) onPreview?.(valueRef.current);
         }
       }}
-      onKeyDown={handleKeyDown}
+      onKeyDown={outsideImeComposition(handleKeyDown)}
       title={parseNumericToken(value) ? "Scroll or use Arrow keys to adjust" : undefined}
       className={`min-w-0 w-full bg-transparent text-[11px] font-medium text-neutral-100 outline-hidden disabled:cursor-not-allowed disabled:text-neutral-600 ${
         align === "right" ? "text-right" : "text-left"

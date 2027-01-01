@@ -2,7 +2,7 @@
 
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildStudioHash,
   normalizeStudioCompositionPath,
@@ -52,10 +52,20 @@ function resetPlayerStore() {
   });
 }
 
+// happy-dom fires hashchange on replaceState, which browsers never do; only this file's own events pass.
+const dropHashChange = (event: Event) => {
+  if (!(event as Event & { fromTest?: boolean }).fromTest) event.stopImmediatePropagation();
+};
+
+beforeEach(() => {
+  window.addEventListener("hashchange", dropHashChange, { capture: true });
+});
+
 afterEach(() => {
   vi.useRealTimers();
   document.body.innerHTML = "";
   window.history.replaceState(null, "", "/");
+  window.removeEventListener("hashchange", dropHashChange, { capture: true });
   resetPlayerStore();
 });
 
@@ -248,9 +258,9 @@ describe("studio url state", () => {
 
     act(() => {
       window.history.replaceState(null, "", "#project/demo?v=1&selId=first");
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      window.dispatchEvent(Object.assign(new HashChangeEvent("hashchange"), { fromTest: true }));
       window.history.replaceState(null, "", "#project/demo?v=1&selId=second");
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      window.dispatchEvent(Object.assign(new HashChangeEvent("hashchange"), { fromTest: true }));
     });
     await act(async () => {
       await Promise.resolve();

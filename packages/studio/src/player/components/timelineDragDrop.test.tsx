@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { TIMELINE_ASSET_MIME, TIMELINE_BLOCK_MIME } from "../../utils/timelineAssetDrop";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
-import { createTimelineRowGeometry } from "./timelineLayout";
+import { createTimelineRowGeometry, getTimelineFitPps } from "./timelineLayout";
 import { resolveDropInsertRow, useTimelineAssetDrop } from "./timelineDragDrop";
 import { getTimelineRowTop, TRACK_H } from "./timelineLayout";
 import { configureTimelineTestViewport } from "./timelineTestViewport";
@@ -51,7 +51,12 @@ const FAR_CLIPS: TimelineElement[] = Array.from({ length: 100 }, (_, track) => (
 function renderHarness(
   onAssetDrop: Mock,
   sessionEpoch = 1,
-  options: { onBlockDrop?: Mock; strict?: boolean; elements?: TimelineElement[] } = {},
+  options: {
+    onBlockDrop?: Mock;
+    strict?: boolean;
+    elements?: TimelineElement[];
+    pps?: number;
+  } = {},
 ) {
   const tracks = Array.from({ length: 100 }, (_, index) => index);
   const geometry = createTimelineRowGeometry(
@@ -67,7 +72,7 @@ function renderHarness(
   function Probe({ epoch }: { epoch: number }) {
     api = useTimelineAssetDrop({
       scrollRef: { current: scroll },
-      ppsRef: { current: 40 },
+      ppsRef: { current: options.pps ?? 40 },
       trackOrderRef: { current: tracks },
       elementsRef: { current: options.elements ?? FAR_CLIPS },
       rowGeometryRef: { current: geometry },
@@ -267,9 +272,9 @@ describe("useTimelineAssetDrop", () => {
 });
 
 describe("useTimelineAssetDrop start", () => {
-  function dropAt(elements: TimelineElement[], clientX: number) {
+  function dropAt(elements: TimelineElement[], clientX: number, pps = 40) {
     const onAssetDrop = vi.fn();
-    const view = renderHarness(onAssetDrop, 1, { elements });
+    const view = renderHarness(onAssetDrop, 1, { elements, pps });
     const transfer = assetTransfer(JSON.stringify({ path: "assets/a.mp4" }));
     act(() => view.api.handleAssetDragOver(dragEvent(transfer, clientX, ROW0_MID_Y)));
     const preview = view.api.dropPreview;
@@ -288,6 +293,28 @@ describe("useTimelineAssetDrop start", () => {
   it("starts a drop on an empty lane at 0 while other lanes hold clips", () => {
     const { committed } = dropAt([{ id: "c", tag: "div", start: 0, duration: 5, track: 1 }], 80);
     expect(committed).toEqual({ start: 0, track: 0 });
+  });
+
+  it.each([
+    [300, 600],
+    [256, 500],
+    [262, 524],
+  ])("drops at the displayed time on a long timeline at x=%i", (x, start) => {
+    const pps = getTimelineFitPps(602, 1000, 0);
+    const lane: TimelineElement[] = [{ id: "c", tag: "div", start: 0, duration: 500, track: 0 }];
+    const { preview, committed } = dropAt(lane, x, pps);
+    expect(preview).toEqual({ start, track: 0 });
+    expect(committed).toEqual(preview);
+  });
+
+  it.each([
+    [0.81, 502.47, 415],
+    [1200, 0.5, 607],
+  ])("compares the pointer with the edge before rounding at %f px/s", (pps, duration, x) => {
+    const lane: TimelineElement[] = [{ id: "c", tag: "div", start: 0, duration, track: 0 }];
+    const { preview, committed } = dropAt(lane, x, pps);
+    expect(preview).toEqual({ start: duration, track: 0 });
+    expect(committed).toEqual(preview);
   });
 
   it("snaps a drop within TIMELINE_SNAP_PX of a clip edge onto that edge", () => {

@@ -13,7 +13,7 @@ import { detectLibraries } from "./contentExtractor.js";
 import { writeCaptureFileSync } from "./captureFile.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
 import { join } from "node:path";
-import { extractHtml } from "./htmlExtractor.js";
+import { extractHtml, type LoadedStylesheets } from "./htmlExtractor.js";
 import { extractTokens } from "./tokenExtractor.js";
 import { extractDesignStyles } from "./designStyleExtractor.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
@@ -51,6 +51,7 @@ export interface CoreExtractionInput {
   discoveredLotties: DiscoveredLottie[];
   lottieDiscovery: LottieDiscovery;
   discoveredVideoUrls: Set<string>;
+  loadedStylesheets?: LoadedStylesheets;
   animationCatalog: CaptureResult["animationCatalog"];
   capturedShaders: Array<{ type: string; source: string }> | undefined;
   catalogedAssets: CatalogedAsset[];
@@ -387,6 +388,7 @@ export async function runCoreExtraction(input: CoreExtractionInput): Promise<Cor
     // ── MUTATION phase: extractHtml modifies the live DOM (converts images to data URLs) ──
     progress("extract", "Extracting HTML & CSS...");
     extracted = await extractHtml(page1, {
+      loadedStylesheets: input.loadedStylesheets,
       settleTime: 1000,
       onWarning: (message) => {
         warnings.push(message);

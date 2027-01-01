@@ -1,5 +1,5 @@
 import { defineCommand } from "../utils/defineCommand.js";
-import { trackEvent, flushSync } from "../telemetry/client.js";
+import { trackEvent, sendThenExit, hasShownTelemetryNotice } from "../telemetry/client.js";
 import { SKILL_SLUG } from "../telemetry/skill.js";
 
 // Skill-usage telemetry endpoint. A skill reports its own invocation/outcome —
@@ -14,7 +14,7 @@ import { SKILL_SLUG } from "../telemetry/skill.js";
 //
 // Telemetry must NEVER break the calling skill: every arg is optional (a missing
 // or malformed value is a silent no-op, not a non-zero exit), the body is
-// guarded, and the send runs in a detached child. This command always exits 0.
+// guarded, and the send runs in a detached child (on Windows here, for a second at most). This command always exits 0.
 
 const ALLOWED_EVENTS = ["skill_invoked", "skill_completed"];
 const ALLOWED_OUTCOMES = ["success", "error", "abort"];
@@ -47,13 +47,15 @@ export default defineCommand({
       const skill = typeof args.skill === "string" ? args.skill.trim() : "";
       if (!SKILL_SLUG.test(skill)) return; // missing / non-slug → no-op
 
+      if (!hasShownTelemetryNotice()) return;
+
       const event = ALLOWED_EVENTS.includes(args.event) ? args.event : "skill_invoked";
       const props: Record<string, string> = { authoring_skill: skill };
       if (args.outcome && ALLOWED_OUTCOMES.includes(args.outcome)) {
         props["outcome"] = args.outcome;
       }
       trackEvent(event, props);
-      flushSync();
+      await sendThenExit();
     } catch {
       // swallow — telemetry must never surface a non-zero exit to the caller
     }

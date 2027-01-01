@@ -14,6 +14,7 @@
  *   GET  /outputs/:token — download rendered MP4
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import {
   isExpectedOutputDimensions,
   type ExpectedOutputDimensions,
@@ -44,6 +45,8 @@ import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import {
   fetchPublicHttpsText,
+  ownerFilesOf,
+  redactCaptureWarnings,
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
 } from "@hyperframes/engine";
@@ -72,7 +75,7 @@ import {
 } from "@hyperframes/core";
 import { parseEncoderOptions } from "@hyperframes/studio-server/encoder-options";
 import { createRenderRequest, renderConfigFromRequest } from "./renderRequest.js";
-import { extractSafeRenderErrorCode } from "./services/safeRenderErrorCode.js";
+import { extractSafeRenderErrorCode, whoAndRetryForCode } from "./services/safeRenderErrorCode.js";
 import { readProducerVersion } from "./services/distributed/shared.js";
 
 export { extractSafeRenderErrorCode };
@@ -189,8 +192,9 @@ export function extractSafeRenderErrorMetadata(
 ): SafeRenderErrorMetadata | undefined {
   const errorCode = extractSafeRenderErrorCode(error);
   if (!errorCode || typeof error !== "object" || error === null) return undefined;
-  const owner = "owner" in error ? error.owner : undefined;
-  const retryable = "retryable" in error ? error.retryable : undefined;
+  const said = whoAndRetryForCode(errorCode) ?? error;
+  const owner = "owner" in said ? said.owner : undefined;
+  const retryable = "retryable" in said ? said.retryable : undefined;
   const publicMetadata = "publicMetadata" in error ? error.publicMetadata : undefined;
   return {
     errorCode,
@@ -198,6 +202,11 @@ export function extractSafeRenderErrorMetadata(
     retryable: typeof retryable === "boolean" ? retryable : undefined,
     ...(isPlainObject(publicMetadata) ? { errorMetadata: publicMetadata } : {}),
   };
+}
+
+export function ownerFilesField(error: unknown): { ownerFiles?: string[] } {
+  const ownerFiles = ownerFilesOf(error);
+  return ownerFiles.length > 0 ? { ownerFiles } : {};
 }
 
 function strictVariablesResult(job: RenderJob): { strictVariablesChecked?: boolean } {
@@ -905,11 +914,12 @@ async function writeRenderStreamFailure(input: {
       errorOwner: safeError?.errorOwner,
       retryable: safeError?.retryable,
       errorMetadata: safeError?.errorMetadata,
+      ...ownerFilesField(error),
       stage: job.currentStage,
       elapsedMs,
       errorDetails: job.errorDetails ?? null,
       outcome: job.outcome ?? "failed",
-      warnings: job.warnings,
+      warnings: redactCaptureWarnings(job.warnings),
     }),
   });
 }
@@ -1043,9 +1053,10 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ),
       );
 
-      const fileSize = outputFileSize(absoluteOutputPath);
+      const publishedPath = job.outputPath ?? absoluteOutputPath;
+      const fileSize = outputFileSize(publishedPath);
       const durationMs = Date.now() - t0;
-      const outputToken = store.register(absoluteOutputPath, serverNamed);
+      const outputToken = store.register(publishedPath, serverNamed);
       const outputUrl = `${outputUrlPrefix}/${outputToken}`;
       log.info("render completed", {
         requestId,
@@ -1057,7 +1068,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
       return c.json({
         success: true,
         requestId,
-        outputPath: absoluteOutputPath,
+        outputPath: publishedPath,
         outputToken,
         outputUrl,
         fileSize,
@@ -1065,7 +1076,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
         videoDurationSeconds: job.duration ?? null,
         outcome: job.outcome ?? "completed",
-        warnings: job.warnings,
+        warnings: redactCaptureWarnings(job.warnings),
         perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
         ...strictVariablesResult(job),
         ...(job.outputDimensionsChecked === undefined
@@ -1092,6 +1103,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
           errorOwner: safeError?.errorOwner,
           retryable: safeError?.retryable,
           errorMetadata: safeError?.errorMetadata,
+          ...ownerFilesField(error),
           stage: job.currentStage,
           durationMs,
           errorDetails: job.errorDetails ?? null,
@@ -1153,22 +1165,23 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ).finally(release);
         clearInterval(keepalive);
 
-        const fileSize = outputFileSize(absoluteOutputPath);
-        const outputToken = store.register(absoluteOutputPath, serverNamed);
+        const publishedPath = job.outputPath ?? absoluteOutputPath;
+        const fileSize = outputFileSize(publishedPath);
+        const outputToken = store.register(publishedPath, serverNamed);
         const outputUrl = `${outputUrlPrefix}/${outputToken}`;
         log.info("render-stream completed", { requestId, fileSize, perf: job.perfSummary ?? null });
         await stream.writeSSE({
           data: JSON.stringify({
             type: "complete",
             requestId,
-            outputPath: absoluteOutputPath,
+            outputPath: publishedPath,
             outputToken,
             outputUrl,
             fileSize,
             ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
             videoDurationSeconds: job.duration ?? null,
             outcome: job.outcome ?? "completed",
-            warnings: job.warnings,
+            warnings: redactCaptureWarnings(job.warnings),
             perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
             producerVersion: readProducerVersion(),
             ...strictVariablesResult(job),
@@ -1209,7 +1222,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
     const body = createReadStream("", { fd });
     // Removed once read to the end; a read that stops early leaves it until the token expires.
     if (artifact.serverNamed) body.once("end", () => store.forget(token));
-    return new Response(body as unknown as ReadableStream, {
+    return new Response(responseBody(body), {
       headers: {
         "content-type": "video/mp4",
         "content-length": String(size),
@@ -1311,6 +1324,7 @@ function isDisallowedBrowserHost(c: Context, allowed: ReadonlySet<string>): bool
  */
 export function createProducerApp(options: HandlerOptions = {}): Hono {
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const handlers = createRenderHandlers({
     ...options,
     confineRequests: options.confineRequests ?? true,

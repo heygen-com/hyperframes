@@ -173,10 +173,11 @@ describe("encodeWhileCapturing", () => {
       const overlap = encodeWhileCapturing(input, FRAMES);
       overlap.onFrameLanded(landed[0]!);
       await until(() => overlap.framesFed === 1);
-      const pid = ffmpegWriting(input.videoOnlyPath);
-      const priority = pid === undefined ? undefined : getPriority(pid);
+      // A frame can sit in the pipe before the forked child has started ffmpeg, so wait until it shows.
+      let pid: number | undefined;
+      await until(() => (pid = ffmpegWriting(input.videoOnlyPath)) !== undefined);
+      const priority = getPriority(pid!);
       await overlap.abort();
-      expect(pid).toBeTypeOf("number");
       expect(priority).toBeGreaterThan(capture);
     },
   );

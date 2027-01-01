@@ -6,9 +6,11 @@ import { applied, brokenScripts, editedPage, editFile, type FitAnswer } from "./
 import { emptied1, inPlace, mergedInto, samplesLeft } from "./fit.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { madeLive } from "./layout.js";
-import { APPS } from "./library.js";
-import { inStyle, offStyle, type Placed } from "./plan.js";
-import { closingOf, partsOfWork } from "./parts.js";
+import { APPS, composeSeconds, type Effect } from "./library.js";
+import { cutOutOf, inStyle, offStyle, type Placed } from "./plan.js";
+import { closingOf, partsOfWork, roomOf } from "./parts.js";
+import { latestTime, TIMED, valuesWrong } from "./paramCheck.js";
+import { onGrid } from "./grid.js";
 import { placements } from "./placements.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
@@ -21,9 +23,6 @@ export interface RowOf {
   end: number;
   series?: Json;
 }
-
-// Only names that are surely times: "to" or "end" may be a figure counted up to.
-const TIMED = /^(at|t|time|delay|when)$|(?:_at|_time|At|Time)$/;
 
 /** A timed value past the effect's length that falls in its seconds of the clip, moved to count from the effect's start. */
 function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""): Json {
@@ -39,6 +38,80 @@ function fromOwnStart(value: Json, row: { start: number; end: number }, key = ""
   if (isObject(value))
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fromOwnStart(v, row, k)]));
   return value;
+}
+
+export const OUT_S = 0.4;
+
+/** One with a cut-out keeps the plan's end: its cut-out is of those seconds only. */
+export async function endFor(
+  row: { start: number; end: number },
+  params: JsonObject,
+  effect: Effect,
+  room: () => Promise<number>,
+): Promise<number> {
+  const wanted = row.start + latestTime(objectOf(fromOwnStart(params, row))) + OUT_S;
+  if (wanted <= row.end + 1e-3 || cutOutOf([{ effect }]).length) return row.end;
+  const longest = row.start + composeSeconds(effect).max;
+  return Math.max(row.end, onGrid(Math.min(wanted, await room(), longest)));
+}
+
+export async function playedOut<T extends RowOf>(
+  work: Work,
+  row: T,
+  params: JsonObject | null | undefined,
+  effect: Effect,
+): Promise<T> {
+  if (!params) return row;
+  return { ...row, end: await endFor(row, params, effect, () => roomOf(work, row)) };
+}
+
+/** Why a fit's values cannot play in the row's effect, read as code will place them. */
+export function answerWrong(
+  row: { start: number; end: number },
+  params: JsonObject,
+  page: string,
+  template: string,
+): string[] {
+  const defaults = defaultsOf(page) ?? defaultsOf(template);
+  const placed = inPlace(objectOf(fromOwnStart(params, row)), {}, defaults).params;
+  return valuesWrong(defaults, placed, {}, row.end - row.start);
+}
+
+type Given = { params: JsonObject; slots: JsonObject };
+
+const same = (a: Json | undefined, b: Json | undefined) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Text the edits changed is the model's own: only the template's sample words left as they were are emptied. */
+function untouchedBy(
+  page: string | undefined,
+  template: string | undefined,
+  defaults: JsonObject | null,
+): (name: string) => boolean {
+  if (!page || template === undefined) return () => true;
+  const edited = page !== template ? defaultsOf(page) : null;
+  return (name) => {
+    const own = defaults?.[name];
+    return same(own, edited?.[name] ?? own) && (typeof own !== "string" || page.includes(own));
+  };
+}
+
+const putBack = (to: JsonObject, from: JsonObject, name: string) => {
+  if (name in from) to[name] = from[name] ?? null;
+  else delete to[name];
+};
+
+function nulledUnlessEdited(
+  effect: Effect,
+  given: Given,
+  untouched: (name: string) => boolean,
+): Given {
+  const nulled = textNulled(effect, given);
+  for (const name of new Set([...Object.keys(nulled.params), ...Object.keys(nulled.slots)])) {
+    if (untouched(name)) continue;
+    putBack(nulled.params, given.params, name);
+    putBack(nulled.slots, given.slots, name);
+  }
+  return nulled;
 }
 
 /** A row's values as the fit gave them, put right by code: top values put in the template's objects, colours off the
@@ -57,29 +130,10 @@ export async function filledRow(
   let { params, slots } = inPlace(objectOf(fromOwnStart(given.params, row)), given.slots, defaults);
   const off = style && !APPS.has(row.effect) ? offStyle(style, params) : [];
   if (style && off.length) params = inStyle(style, params, off);
-  // Text the edits changed is the model's own: only the template's sample words left as they were are emptied.
-  const edited = page && effect && page !== effect.template ? defaultsOf(page) : null;
-  const same = (a: Json | undefined, b: Json | undefined) =>
-    JSON.stringify(a) === JSON.stringify(b);
-  const untouched = (name: string) =>
-    !page ||
-    !effect ||
-    (same(defaults?.[name], edited?.[name] ?? defaults?.[name]) &&
-      (typeof defaults?.[name] !== "string" || page.includes(defaults[name])));
+  const untouched = untouchedBy(page, effect?.template, defaults);
   const left = samplesLeft(params, slots, defaults).filter(([path]) => untouched(String(path[0])));
   if (left.length) params = emptied1(params, left);
-  if (effect) {
-    const was = { params, slots };
-    const nulled = textNulled(effect, { params, slots });
-    for (const name of new Set([...Object.keys(nulled.params), ...Object.keys(nulled.slots)])) {
-      if (untouched(name)) continue;
-      if (name in was.params) nulled.params[name] = was.params[name] ?? null;
-      else delete nulled.params[name];
-      if (name in was.slots) nulled.slots[name] = was.slots[name] ?? null;
-      else delete nulled.slots[name];
-    }
-    ({ params, slots } = nulled);
-  }
+  if (effect) ({ params, slots } = nulledUnlessEdited(effect, { params, slots }, untouched));
   return {
     effect: row.effect,
     start: row.start,
@@ -157,13 +211,20 @@ export async function appliedAnswer(
   const now = objectOf(rows[at]);
   let next = rows;
   if (answer.params) {
-    const row: RowOf = {
-      id: p.id,
-      effect: String(now.effect),
-      start: Number(now.start),
-      end: Number(now.end),
-      series: now.series,
-    };
+    const row = await playedOut(
+      work,
+      {
+        id: p.id,
+        effect: String(now.effect),
+        start: Number(now.start),
+        end: Number(now.end),
+        series: now.series,
+      },
+      answer.params,
+      p.effect,
+    );
+    const wrong = answerWrong(row, answer.params, page, p.effect.template);
+    if (wrong.length) return wrong.join("; ");
     try {
       next = [...rows];
       next[at] = await rowMerged(work, row, now, answer.params, page);
@@ -184,4 +245,17 @@ export async function appliedAnswer(
     await madeLive(p, work).catch(() => undefined);
     return reasonOf(err);
   }
+}
+
+/** The effect's page and plan row as they are now, and what puts them back and makes it live as it was. */
+export async function versionOf(work: Work, p: Placed): Promise<() => Promise<void>> {
+  const page = await editedPage(work, p);
+  const found = await rowFileOf(work, p);
+  return async () => {
+    await work.write(editFile(p.id), page);
+    if (found) await work.write(found.file, found.rows);
+    const placed =
+      found && (await placements(found.rows, work)).made.find((one) => one.id === p.id);
+    await madeLive(placed ?? p, work);
+  };
 }

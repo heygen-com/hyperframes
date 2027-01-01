@@ -135,13 +135,15 @@ function runtimeLoadError(
   if (signal?.aborted)
     return Promise.reject(new DecodeCancelled("Parakeet runtime check cancelled"));
   return new Promise((resolve, reject) => {
-    const probe = spawn(process.execPath, ["-e", LOAD_RUNTIME], {
+    const probe = spawn(process.execPath, ["-"], {
       env: { ...process.env, HF_SHERPA_RUNTIME_PATH: runtimePath },
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["pipe", "ignore", "pipe"],
       timeout: timeoutMs,
       signal,
       windowsHide: true,
     });
+    probe.stdin.on("error", () => {});
+    probe.stdin.end(LOAD_RUNTIME);
     let stderr = "";
     probe.stderr.setEncoding("utf8");
     probe.stderr.on("data", (chunk: string) => {

@@ -262,6 +262,40 @@ describe("useTimelineClipDrag — single-clip resize (unchanged path)", () => {
   });
 });
 
+describe("useTimelineClipDrag — a start trim of clips with automation", () => {
+  const automation =
+    '{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0},{"t":2,"v":1}]}]}';
+  const firstValue = (h: ReturnType<typeof renderResizeHarness>, id: string) =>
+    JSON.parse(h.storeById(id).automation!).lanes[0].points[0].v;
+
+  it.each([
+    ["one clip", []],
+    ["a group", ["a", "b"]],
+  ])("shifts the lanes of %s, and puts them back when the save fails", async (_kind, selected) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const a = el("a", { start: 0, duration: 2, automation });
+    const b = el("b", { start: 5, duration: 2, track: 1, automation });
+    const h = renderResizeHarness([a, b], selected);
+    let refuse!: (error: Error) => void;
+    const saving = new Promise<void>((_resolve, reject) => (refuse = reject));
+    h.onResizeElement.mockReturnValueOnce(saving);
+    h.onResizeElements.mockReturnValueOnce(saving);
+
+    h.startResize(a, "start");
+    h.movePointer(50);
+    await h.dropPointer();
+    expect(firstValue(h, "a")).toBe(0.25);
+    expect(firstValue(h, "b")).toBe(selected.length > 0 ? 0.25 : 0);
+
+    refuse(new Error("not saved"));
+    await act(async () => Promise.resolve());
+    expect(h.storeById("a")).toMatchObject({ start: 0, automation });
+    expect(h.storeById("b")).toMatchObject({ start: 5, automation });
+    errorSpy.mockRestore();
+    h.unmount();
+  });
+});
+
 describe("useTimelineClipDrag — gesture lifecycle", () => {
   it("does not capture a stationary click before the drag threshold", () => {
     const a = el("a", { duration: 2 });

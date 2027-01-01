@@ -14,6 +14,7 @@ const signIn = vi.hoisted(() => ({
   stored: [] as unknown[],
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  expectedUsername: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
@@ -25,14 +26,20 @@ vi.mock("../auth/client.js", () => ({
   },
 }));
 vi.mock("../auth/oauth.js", () => ({
-  startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
+  startAuthorizationCodeFlow: async (opts: {
+    workspaceHint?: string;
+    expectedUsername?: string;
+    signal: AbortSignal;
+    beforePersist: () => void;
+  }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.expectedUsername = opts.expectedUsername;
     signIn.whileWaiting?.();
-    if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own" } };
+    opts.signal.throwIfAborted();
+    opts.beforePersist();
+    signIn.stored.push({ access_token: "own" });
   },
-  persistFreshOAuth: async (tokens: unknown) => void signIn.stored.push(tokens),
 }));
 const returnRefused = vi.hoisted(() => vi.fn());
 vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: returnRefused }));
@@ -68,15 +75,29 @@ describe("readPlan", () => {
       subscription: { plan_name: "pro", status: "active" },
       usage: { remaining_units: 25000 },
     });
-    expect(await readPlan()).toEqual({ plan: "pro", credits: 25000 });
+    expect(await readPlan()).toEqual({ plan: "pro", credits: 25000, canBuyAddons: false });
     expect(asked.at(-1)).toBe("https://api2.example.test/v1/payment/hyperframes/subscription");
     answer({ subscription: null, usage: { remaining_units: 0 } });
-    expect(await readPlan()).toEqual({ plan: "none", credits: 0 });
+    expect(await readPlan()).toEqual({ plan: "none", credits: 0, canBuyAddons: false });
     answer({
       subscription: { plan_name: "pro", status: "incomplete" },
       usage: { remaining_units: 0 },
     });
     expect((await readPlan())?.plan).toBe("none");
+  });
+
+  // The server sells add-ons only on an active, non-internal plan; a canceled or past_due row still names a plan.
+  it.each([
+    ["active", true, true],
+    ["canceled", false, false],
+    ["past_due", false, false],
+  ])("can buy add-ons on a %s plan only when the server says so", async (status, sells, can) => {
+    answer({
+      subscription: { plan_name: "pro", status },
+      usage: { remaining_units: 100 },
+      can_buy_addons: sells,
+    });
+    expect(await readPlan()).toEqual({ plan: "pro", credits: 100, canBuyAddons: can });
   });
 });
 
@@ -289,6 +310,7 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     await signInToOwnSpace(60_000, stop, vi.fn());
     expect(signIn.options).not.toContain("confirmAccountSwitch");
+    expect(signIn.expectedUsername).toBe("me0123");
   });
 
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {

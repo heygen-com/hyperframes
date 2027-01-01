@@ -32,6 +32,7 @@ export {
   assignBundledRuntimeCompositionIds,
   type BundledHostCompositionIdentity,
   bundleToSingleHtml,
+  resolveSceneEntry,
   type BundleOptions,
   type BundlePrivateFiles,
   type BundleScriptProvenance,
@@ -42,6 +43,7 @@ export {
   parsesAsScript,
 } from "./htmlBundler";
 export { readDeclaredDefaults, parseHostVariableValues } from "../runtime/getVariables";
+export { loadsCompositionFile } from "./compositionAssembly";
 export { dropAuthoredCompositionFiles } from "../compositionSource";
 export { boundMediaSrc } from "../runtime/applyVariableBindings";
 
@@ -70,6 +72,7 @@ export { addScenePartsManifest } from "./scenePartsManifest";
 // Script ordering shared by the bundler and the producer coalescers
 export {
   AFTER_FONTS_SCRIPT_TYPE,
+  AFTER_MODULES_SCRIPT,
   compositionStyle,
   cssStyleMergeKey,
   isAlwaysAppliedStyle,
@@ -92,11 +95,14 @@ export {
 
 // Composition isolation helpers
 export {
+  buildScopedCompositionRuntimeScript,
   buildVariablesByCompScript,
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   dedupeFontFaceRules,
   scopeCssToComposition,
   wrapScopedCompositionScript,
+  type WrapScopedScriptOptions,
 } from "./compositionScoping";
 
 // Size limits on one compile's expansion (shared between bundler and producer)

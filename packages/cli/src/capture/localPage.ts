@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import {
   createReadStream,
   readdirSync,
@@ -6,12 +7,15 @@ import {
   statSync,
   type Dirent,
 } from "node:fs";
-import { writeCaptureFileSync } from "./captureFile.js";
+import { checkCaptureOutput, writeCaptureFileSync } from "./captureFile.js";
+import {
+  refusedPageLoadFromAnotherOrigin,
+  refusedSignInReturn,
+} from "../utils/strayRequestRefusal.js";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isOwnLoopbackHost, listenOnBrowserSafePort } from "@hyperframes/engine";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
@@ -104,11 +108,27 @@ function isInside(root: string, path: string): boolean {
   return rel === "" || (!!rel && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
+// Preflight fixed destinations before navigation. Optional assets are checked when actually written.
+const LOCAL_CAPTURE_OUTPUTS = [
+  "BLOCKED.md",
+  "meta.json",
+  "extracted/page.html",
+  "extracted/tokens.json",
+  "extracted/design-styles.json",
+  "extracted/response.json",
+  "extracted/visible-text.txt",
+  "screenshots/scroll-000.png",
+];
+
 /**
  * Resolves a local HTML file (path or `file://` URL) or a directory's `index.html` to a capture
  * target. The entry must lie inside `root` (default: the directory it was named in).
  */
-export function resolveLocalCaptureTarget(target: string, root?: string): LocalCaptureTarget {
+export function resolveLocalCaptureTarget(
+  target: string,
+  root?: string,
+  outputDir?: string,
+): LocalCaptureTarget {
   const path = resolve(target.startsWith("file:") ? fileURLToPath(target) : target);
   let entry: string;
   let directory: string;
@@ -135,6 +155,9 @@ export function resolveLocalCaptureTarget(target: string, root?: string): LocalC
   }
   if (!isInside(rootPath, entry)) {
     throw new Error(`Local capture target ${entry} is outside the root ${rootPath}`);
+  }
+  if (outputDir !== undefined) {
+    for (const name of LOCAL_CAPTURE_OUTPUTS) checkCaptureOutput(resolve(outputDir, name), entry);
   }
   return { root: rootPath, entry, fileUrl: pathToFileURL(entry).href };
 }
@@ -182,6 +205,7 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
   const sockets = new Set<Socket>();
   let port = -1;
   const server = createServer((request, response) => {
+    if (refusedSignInReturn(request.url, response)) return;
     if (!isOwnLoopbackHost(request.headers.host, port)) return end(response, 403);
     const { "service-worker": serviceWorker, "sec-fetch-dest": fetchDest } = request.headers;
     if (serviceWorkerScriptFetch({ serviceWorker, fetchDest })) return end(response, 403);
@@ -190,6 +214,7 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
       const pathname = new URL(request.url ?? "/", "http://local").pathname;
       const file = await servedFile(target.root, pathname);
       if (!file) return end(response, 404);
+      if (refusedPageLoadFromAnotherOrigin(request, response, contentType(file))) return;
       response.writeHead(200, { ...typeHeaders(file), "Cache-Control": "no-store" });
       if (request.method === "HEAD") return response.end();
       const stream = createReadStream(file);
@@ -227,10 +252,7 @@ async function localResponse(root: string, pathname: string, method: string): Pr
   if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
   const file = await servedFile(root, pathname);
   if (!file) return new Response(null, { status: 404 });
-  const body =
-    method === "HEAD"
-      ? null
-      : (Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>);
+  const body = method === "HEAD" ? null : responseBody(createReadStream(file));
   return new Response(body, { status: 200, headers: { "Content-Type": contentType(file) } });
 }
 

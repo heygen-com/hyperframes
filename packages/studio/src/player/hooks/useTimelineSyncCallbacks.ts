@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useRef } from "react";
+import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
@@ -16,11 +17,13 @@ import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../l
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
+  previewClipManifest,
   previewClipParents,
-  previewDocumentCopy,
   previewFrameOpaque,
+  readPreviewDocumentCopy,
   samePreviewLoad,
 } from "../lib/previewChannel";
+import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
 import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
 import {
   buildTimelineElementsFromClips,
@@ -34,6 +37,7 @@ import {
   safeContentDocument,
   declaredDurationSeconds,
   sanitizeDurationSeconds,
+  resumesRunningPlay,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
   type RuntimeTimelineMessage,
@@ -58,7 +62,7 @@ export interface UseTimelineSyncCallbacksParams {
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
   requestTimelineReady: (doc: Document | null) => void;
-  setIsPlaying: (v: boolean) => void;
+  shuttleDirectionRef?: React.RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
   applyPreviewAudioState: () => void;
   /**
@@ -197,7 +201,7 @@ export function useTimelineSyncCallbacks({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  setIsPlaying,
+  shuttleDirectionRef,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onAdapterReady = revealAndCommit,
@@ -223,11 +227,7 @@ export function useTimelineSyncCallbacks({
       // A read lands only from the frame on screen, and only over nothing newer.
       if (iframe !== onScreen() || !landTimelineRevision(revision)) return false;
       usePlayerStore.getState().setClipManifest(data.clips);
-      // Show root-level clips: no parentCompositionId, OR parent is a "phantom wrapper"
-      const clipCompositionIds = new Set(data.clips.map((c) => c.compositionId).filter(Boolean));
-      const filtered = data.clips.filter(
-        (clip) => !clip.parentCompositionId || !clipCompositionIds.has(clip.parentCompositionId),
-      );
+      const filtered = rootLevelClips(data.clips);
       try {
         const domClipChildren = collectSubCompositionDomChildren(iframeDoc, data.clips, parentMap);
         usePlayerStore.getState().setClipParentMap(parentMap);
@@ -287,7 +287,7 @@ export function useTimelineSyncCallbacks({
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
   const sealedReads = useRef(new WeakMap<HTMLIFrameElement, (read: () => Promise<void>) => void>());
-  const readSealedTimeline = useCallback<SealedTimelineRead>(
+  const readSealedNow = useCallback<SealedTimelineRead>(
     (iframe, manifest, previewDuration) => {
       let schedule = sealedReads.current.get(iframe);
       if (!schedule)
@@ -295,18 +295,28 @@ export function useTimelineSyncCallbacks({
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
       schedule(async () => {
-        const [data, doc, parents] = await Promise.all([
-          manifest,
-          previewDocumentCopy(iframe),
-          previewClipParents(iframe),
-        ]);
-        // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
-        if (!data || !iframe.isConnected || !sameLoad()) return;
-        if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
-          addMissingCompositions(doc, manifestTimelines(data.clips));
+        const read = readPreviewDocumentCopy(iframe, async (doc) => {
+          const [data, parents] = await facts;
+          // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
+          if (!data || !iframe.isConnected || !sameLoad()) return;
+          if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
+            addMissingCompositions(doc, manifestTimelines(data.clips));
+        });
+        const facts = Promise.all([manifest, previewClipParents(iframe)]);
+        await Promise.all([read, facts]);
       });
     },
     [applyTimelineMessage, addMissingCompositions],
+  );
+  // A manifest taken before queued timing writes reached the frame would undo them on the timeline.
+  const readSealedTimeline = useCallback<SealedTimelineRead>(
+    (iframe, manifest, previewDuration) => {
+      if (!writesWaiting(iframe)) return readSealedNow(iframe, manifest, previewDuration);
+      inOrder(iframe, async () =>
+        readSealedNow(iframe, Promise.resolve(await previewClipManifest(iframe)), previewDuration),
+      );
+    },
+    [readSealedNow],
   );
 
   const processTimelineMessage = useCallback(
@@ -338,9 +348,13 @@ export function useTimelineSyncCallbacks({
       const adapter = getAdapter();
       if (!adapter || adapter.getDuration() <= 0) return false;
 
+      const forward = shuttleDirectionRef?.current === "forward" && !isRefreshingRef.current;
+      const started = forward && resumesRunningPlay(pendingSeekRef);
       adapter.pause();
       const startTime = seekAdapterToRestorePoint(adapter, pendingSeekRef, iframeRef.current);
       const commit = () => {
+        const { playWhenReady } = usePlayerStore.getState();
+        usePlayerStore.setState({ isPlaying: false, playWhenReady: false });
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
@@ -350,14 +364,12 @@ export function useTimelineSyncCallbacks({
           readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
-        if (!isRefreshingRef.current) {
-          // Enables Play from actual play-readiness, not just a known duration —
-          // a click before this resolves used to start the timeline with media,
-          // images or fonts still loading and never recover.
+        usePlayerStore.setState({ playWhenReady: started || playWhenReady });
+        if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
+          // Enables Play from actual play-readiness, not just a known duration, and starts a Play already asked for.
           requestTimelineReady(safeContentDocument(iframeRef.current));
         }
         isRefreshingRef.current = false;
-        setIsPlaying(false);
 
         hydrateTimelineFromPreview({
           iframe: iframeRef.current,
@@ -378,7 +390,7 @@ export function useTimelineSyncCallbacks({
       setDuration,
       setCurrentTime,
       requestTimelineReady,
-      setIsPlaying,
+      shuttleDirectionRef,
       processTimelineMessage,
       readSealedTimeline,
       enrichMissingCompositions,

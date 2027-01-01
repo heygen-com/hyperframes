@@ -16,6 +16,8 @@ import {
   previewClipManifest,
   previewClipParents,
   previewEditingClient,
+  onPreviewClientRetired,
+  retirePreviewEditingClient,
   previewFrameOpaque,
   previewRequest,
   onPreviewRequestMiss,
@@ -584,6 +586,22 @@ describe("previewEditingClient", () => {
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
   });
 
+  it("leaves off-screen copies out only for a runtime that says it can", async () => {
+    const asked = async (hello: object, copies: false | "due" = false) => {
+      const { iframe, handed } = servedFrame((kind) => (kind === "hello" ? hello : {}));
+      await previewSeekPainted(iframe, undefined, copies);
+      return handed.mock.calls.filter(([kind]) => kind === "wait-for-seek");
+    };
+    expect(await asked({ accepts: ["off-screen-copies"] })).toEqual([
+      ["wait-for-seek", { offScreenCopies: false }],
+    ]);
+    expect(await asked({ accepts: ["draft-chrome"] })).toEqual([["wait-for-seek", {}]]);
+    expect(await asked({ accepts: ["off-screen-copies"] }, "due")).toEqual([["wait-for-seek", {}]]);
+    expect(await asked({ accepts: ["due-copies"] }, "due")).toEqual([
+      ["wait-for-seek", { offScreenCopies: "due" }],
+    ]);
+  });
+
   it("answers at once for a frame whose load brought no runtime port", async () => {
     const { iframe } = opaqueFrame();
     const started = Date.now();
@@ -686,6 +704,25 @@ describe("previewEditingClient", () => {
     }
     reply = { clipManifest: { clips: [], durationInFrames: Infinity } };
     expect(await previewClipManifest(iframe)).toBeNull();
+  });
+
+  it("notifies onPreviewClientRetired once on retire or load, immediately if already retired, and respects unsubscribe", () => {
+    const { iframe } = servedFrame(() => ({ waited: false }));
+    const client = previewEditingClient(iframe);
+    const active = vi.fn();
+    const removed = vi.fn();
+    onPreviewClientRetired(client, active);
+    const off = onPreviewClientRetired(client, removed);
+    off();
+
+    retirePreviewEditingClient(iframe);
+    retirePreviewEditingClient(iframe);
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(removed).not.toHaveBeenCalled();
+
+    const late = vi.fn();
+    onPreviewClientRetired(client, late);
+    expect(late).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1075,6 +1112,20 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getDuration()).toBe(12);
     expect(adapter.getTime()).toBe(3.5);
     expect(adapter.isPlaying()).toBe(true);
+  });
+
+  it("asks the runtime to keep playing only when requested, independently of seek mode", () => {
+    const { iframe, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.seek(1, { keepPlaying: true });
+    adapter.seek(2, { keepPlaying: true, settled: true });
+    adapter.seek(3, { keepPlaying: false });
+    adapter.seek(4);
+
+    expect(posted[0]).toMatchObject({ action: "seek", timeSeconds: 1, keepPlaying: true });
+    expect(posted[1]).toMatchObject({ action: "seek", seekMode: "commit", keepPlaying: true });
+    expect(posted[2]).not.toHaveProperty("keepPlaying");
+    expect(posted[3]).not.toHaveProperty("keepPlaying");
   });
 
   it("posts seekMode drag on unsettled seeks and commit on settled or plain seeks", () => {

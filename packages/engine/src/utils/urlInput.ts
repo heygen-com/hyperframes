@@ -1,3 +1,4 @@
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { existsSync } from "node:fs";
 import { redactUrlQueryStrings } from "@hyperframes/core";
 import {
@@ -80,7 +81,10 @@ export function urlInputArgs(
       ...proxiedLimits(),
       ...PROXY_THAT_REACHES_NOTHING,
     ];
-  if ((route ?? schemeRoute(input)) === "local") return mediaFormats();
+  if ((route ?? schemeRoute(input)) === "local") {
+    assetReads.getStore()?.observe(input);
+    return mediaFormats();
+  }
   if (!/^https:\/\//i.test(input)) return mediaFormats();
   const caFile = caBundles.find((path) => existsSync(path));
   if (!caFile) {
@@ -143,6 +147,17 @@ async function startProxyFor(args: readonly string[], proxied: readonly number[]
 
 export const ffmpegInputIndexes = (args: readonly string[]): number[] =>
   args.flatMap((arg, at) => (arg === "-i" && at + 1 < args.length ? [at + 1] : []));
+
+export function redactUrlQueriesDeep(value: unknown): unknown {
+  if (typeof value === "string") return redactUrlQueryStrings(value);
+  if (Array.isArray(value)) return value.map(redactUrlQueriesDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactUrlQueriesDeep(item)]),
+    );
+  }
+  return value;
+}
 
 /** A signed URL grants access until it expires: strip query strings from every string field of an error and its causes. */
 export function redactUrlQueriesInError<T>(error: T): T {

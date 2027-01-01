@@ -152,7 +152,8 @@ export async function stepOutput(
     throw new StepUsageError(
       `${dir} is not an Auto work folder: run \`hyperframes auto read\` first`,
     );
-  const work = await Work.open(dir, status, project);
+  const library = given(args, "library");
+  const work = await Work.open(dir, status, project, library && resolve(library));
   try {
     return await onWork(name, args, work);
   } finally {

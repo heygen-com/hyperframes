@@ -9,6 +9,7 @@
 
 import type { TimelineElement } from "../store/playerStore";
 import { readTimelineText } from "./timelineText";
+import { indexTimelineNodes, matchTimelineNode, nodeMatchesClipTag } from "./timelineNodeIndex";
 import type { ClipManifestClip } from "./playbackTypes";
 import {
   previewElementFinder,
@@ -22,10 +23,13 @@ import { getSourceScopedSelectorIndex } from "../../utils/sourceScopedSelectorIn
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { readElementFades } from "@hyperframes/core/audio-fade";
 import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core/runtime/dom-realm";
+import { parseStartExpression } from "@hyperframes/core/runtime/start-expression";
+import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
+import { cutToHostSlots } from "@hyperframes/parsers/media-timing";
 import { elementVolume } from "./storedVolume";
 import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
 import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
-import { committedClipPath } from "../../components/editor/cropPresetStore";
+import { committedClipPath } from "../../components/editor/committedClipPath";
 import {
   type AttrReader,
   clampPlaybackRate,
@@ -111,26 +115,66 @@ export function isTimelineIgnoredElement(el: Element): boolean {
   );
 }
 
-/**
- * Furthest clip end (start + RAW `data-duration`) over every non-root clip in the
- * document. Reads the authored attribute, NOT any runtime-computed value — so it
- * is immune to the runtime's clamp that truncates a clip's live duration to the
- * composition length. This is the source of truth for content-driven duration:
- * computing it from the store instead would feed the truncated value back in and
- * make the composition length ratchet down (research HANDOFF-3 §6.1 feedback loop).
- */
+function absoluteClipEnd(start: number, duration: number): number {
+  return start < 0 || duration <= 0 ? 0 : start + duration;
+}
+
+function authoredClipEnd(
+  node: Element,
+  resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
+): number {
+  const expression = parseStartExpression(node.getAttribute("data-start"));
+  if (!expression) return 0;
+  const duration =
+    resolver.resolveDurationForElement(node) ?? (isMediaElement(node) ? Infinity : 0);
+  if (duration <= 0) return 0;
+
+  const slots = resolver.resolveHostSlotsForElement(node);
+  if (expression.kind === "absolute" && slots.length === 0) {
+    return absoluteClipEnd(expression.value, duration);
+  }
+
+  const start = resolver.resolvePlaybackStartForElement(node);
+  if (!Number.isFinite(start)) return 0;
+  const played = cutToHostSlots({ start, end: start + duration }, slots);
+  return played.end > played.start ? played.end : 0;
+}
+
+function localClipEnd(node: Element): number {
+  const start = parseStartExpression(node.getAttribute("data-start"));
+  return start?.kind === "absolute" ? absoluteClipEnd(start.value, readDurationAttribute(node)) : 0;
+}
+
+function measureClipEnd(doc: Document, preview: boolean): number {
+  const root = doc.querySelector("[data-composition-id]");
+  // The saved file owns the host. Both clips and references must stay in that file.
+  const inSource = (node: Element) => preview || !getTimelineElementSourceFile(node);
+  let pendingMedia = false;
+  const resolver = createRuntimeStartTimeResolver({
+    documentRef: doc,
+    durationRoot: root,
+    includeReferenceTarget: inSource,
+    includeAuthoredTimingAttrs: true,
+    onPendingMediaReference: () => {
+      pendingMedia = true;
+    },
+  });
+  let maxEnd = 0;
+  for (const node of getTimelineDomNodes(doc)) {
+    if (!inSource(node)) continue;
+    // In a preview with no declared end, an unplayed nested scene cannot extend its own window.
+    const nested = preview && node.parentElement?.closest("[data-composition-id]") !== root;
+    const end = nested ? localClipEnd(node) : authoredClipEnd(node, resolver);
+    if (end === Infinity) pendingMedia = true;
+    else maxEnd = Math.max(maxEnd, end);
+  }
+  return pendingMedia ? Math.max(maxEnd, readDurationAttribute(root)) : maxEnd;
+}
+
+/** Use authored durations. Reading the live clips would feed the player's root clamp back into each save. */
 export function furthestClipEndFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
-  const root = doc.querySelector("[data-composition-id]");
-  let maxEnd = 0;
-  for (const node of Array.from(doc.querySelectorAll("[data-start]"))) {
-    if (node === root || isTimelineIgnoredElement(node)) continue;
-    const start = Number.parseFloat(node.getAttribute("data-start") ?? "");
-    const duration = readDurationAttribute(node);
-    if (!Number.isFinite(start) || start < 0 || duration <= 0) continue;
-    maxEnd = Math.max(maxEnd, start + duration);
-  }
-  return maxEnd;
+  return measureClipEnd(doc, false);
 }
 
 export function readRootDeclaredDuration(doc: Document | null | undefined): number {
@@ -141,7 +185,8 @@ export function readTimelineDurationFromDocument(doc: Document | null | undefine
   if (!doc) return 0;
   const rootDuration = readDurationAttribute(doc.querySelector("[data-composition-id]"));
   if (rootDuration > 0) return rootDuration;
-  return furthestClipEndFromDocument(doc);
+
+  return measureClipEnd(doc, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -457,30 +502,6 @@ function getTimelineDomNodes(doc: Document): Element[] {
   );
 }
 
-function numbersNearlyEqual(a: number, b: number): boolean {
-  return Math.abs(a - b) < 0.001;
-}
-
-const MANIFEST_CLIP_ATTRS: ReadonlyArray<[string, (clip: ClipManifestClip) => number]> = [
-  ["data-start", (clip) => clip.start],
-  ["data-duration", (clip) => clip.duration],
-  ["data-track-index", (clip) => clip.track],
-];
-
-function nodeMatchesClipTag(node: Element, clip: ClipManifestClip): boolean {
-  return !clip.tagName || node.tagName.toLowerCase() === clip.tagName.toLowerCase();
-}
-
-function nodeMatchesManifestClip(node: Element, clip: ClipManifestClip): boolean {
-  if (!nodeMatchesClipTag(node, clip)) return false;
-  // An attribute only constrains the match when it parses to a finite number:
-  // missing or garbled reads as "unknown", not "mismatch".
-  return MANIFEST_CLIP_ATTRS.every(([attr, expected]) => {
-    const actual = Number.parseFloat(node.getAttribute(attr) ?? "");
-    return !Number.isFinite(actual) || numbersNearlyEqual(actual, expected(clip));
-  });
-}
-
 /** Whether `node` sits in the composition the clip was read from, the chain the runtime records outermost first
  * (`resolveNearestCompositionContext` in core's runtime/timeline.ts). A clip without that scope accepts any node. */
 function nodeInClipScope(node: Element, clip: ClipManifestClip): boolean {
@@ -532,25 +553,20 @@ export function findTimelineDomNodeForClip(
   clip: ClipManifestClip,
   fallbackIndex: number,
   usedNodes = new Set<Element>(),
-  getCandidates = () => getTimelineDomNodes(doc),
+  getCandidates = () => indexTimelineNodes(getTimelineDomNodes(doc)),
 ): Element | null {
   const byIdentity = findTimelineDomNode(doc, clip);
   if (byIdentity && !usedNodes.has(byIdentity) && nodeMatchesClipTag(byIdentity, clip))
     return byIdentity;
 
-  const candidates = getCandidates().filter((node) => !usedNodes.has(node));
-  const exact = candidates.find((node) => nodeMatchesManifestClip(node, clip));
-  if (exact) return exact;
-
-  const positional = candidates[fallbackIndex];
-  return positional && nodeMatchesClipTag(positional, clip) ? positional : null;
+  return matchTimelineNode(getCandidates(), clip, usedNodes, fallbackIndex);
 }
 
 /** One synchronous hydration pass: snapshot only on a miss, never across reloads. */
 export function createTimelineDomNodeResolver(doc: Document) {
-  let candidates: Element[] | undefined;
+  let candidates: ReturnType<typeof indexTimelineNodes> | undefined;
   const usedNodes = new Set<Element>();
-  const getCandidates = () => (candidates ??= getTimelineDomNodes(doc));
+  const getCandidates = () => (candidates ??= indexTimelineNodes(getTimelineDomNodes(doc)));
   return (clip: ClipManifestClip, index: number): Element | null => {
     const node = findTimelineDomNodeForClip(doc, clip, index, usedNodes, getCandidates);
     if (node) usedNodes.add(node);

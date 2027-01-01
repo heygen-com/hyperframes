@@ -257,6 +257,46 @@ describe("usePreviewInteraction", () => {
     cleanup();
   });
 
+  it("a click that selects something takes back a Play that waits for the preview to load", async () => {
+    usePlayerStore.setState({ isPlaying: false, playWhenReady: true, playbackRequest: null });
+    const { canvas, cleanup } = renderHarness({
+      previewIframe: createPreviewIframe(vi.fn()),
+      resolveDomSelectionFromPreviewPoint: vi.fn(async () =>
+        makeSelection("Card", document.createElement("div")),
+      ),
+      applyDomSelection: vi.fn(),
+    });
+
+    await dispatchMouseDown(canvas, {});
+
+    expect(usePlayerStore.getState()).toMatchObject({
+      playWhenReady: false,
+      playbackRequest: null,
+    });
+    cleanup();
+  });
+
+  it("a click on nothing keeps a Play that waits for the preview to load", async () => {
+    usePlayerStore.setState({ isPlaying: false, playWhenReady: true, playbackRequest: null });
+    const playerPause = vi.fn();
+    const applyDomSelection = vi.fn();
+    const resolveDomSelectionFromPreviewPoint = vi.fn(async () => null);
+    const { canvas, cleanup } = renderHarness({
+      previewIframe: createPreviewIframe(playerPause),
+      resolveDomSelectionFromPreviewPoint,
+      applyDomSelection,
+    });
+
+    await dispatchMouseDown(canvas, {});
+
+    expect(applyDomSelection).toHaveBeenCalledWith(null, { revealPanel: false });
+    expect(playerPause).toHaveBeenCalled();
+    expect(usePlayerStore.getState().playbackRequest).toMatchObject({ playing: true });
+    // Only the player's own play() may raise this, once the runtime is running.
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    cleanup();
+  });
+
   it("does not resume playback on deselect when it was already paused", async () => {
     usePlayerStore.setState({ isPlaying: false, playbackRequest: null });
     const applyDomSelection = vi.fn();

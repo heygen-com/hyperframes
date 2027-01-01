@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { runCommand as runCittyCommand, type CommandDef } from "citty";
 import {
   existsSync,
@@ -26,6 +27,7 @@ import addCommand, {
   remapTarget,
   runAdd,
   tagAddJson,
+  timelineIntegrationLines,
 } from "./add.js";
 import { DEFAULT_REGISTRY_URL } from "../registry/index.js";
 import { stagePublishFiles } from "../utils/publishProject.js";
@@ -37,16 +39,35 @@ import { trackCommandFailures } from "../utils/command-failure-tracking.js";
 // be indistinguishable from no call at all.
 vi.mock("../telemetry/events.js", () => ({ trackRegistryItemAdded: vi.fn() }));
 
-// A write that fails on every platform: publishing the file whose target ends with `failing` throws.
-const failingWrite = vi.hoisted(() => ({ failing: null as string | null }));
-vi.mock("../registry/publication.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../registry/publication.js")>();
+const failingWrite = vi.hoisted(() => ({
+  failing: null as string | null,
+  beforeFailure: vi.fn(),
+  beforeMove: vi.fn(),
+  afterListing: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
   return {
-    ...actual,
-    publishRegistryFile: (...args: Parameters<typeof actual.publishRegistryFile>) => {
-      if (failingWrite.failing && args[1].endsWith(failingWrite.failing))
-        throw new Error(`could not write ${args[1]}`);
-      return actual.publishRegistryFile(...args);
+    ...fs,
+    renameSync(from: string, to: string) {
+      if (String(to).endsWith("my-block.html")) failingWrite.beforeMove();
+      if (failingWrite.failing && to.endsWith(failingWrite.failing)) {
+        failingWrite.beforeFailure();
+        throw new Error("could not write file");
+      }
+      fs.renameSync(from, to);
+    },
+  };
+});
+vi.mock("../utils/privateProjectFile.js", async (importOriginal) => {
+  const files = await importOriginal<typeof import("../utils/privateProjectFile.js")>();
+  return {
+    ...files,
+    writeReceivedFile(root: string, path: string, write: () => boolean) {
+      files.writeReceivedFile(root, path, () => {
+        failingWrite.afterListing();
+        return write();
+      });
     },
   };
 });
@@ -271,6 +292,36 @@ function writeRegistryConfig(
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+describe("timelineIntegrationLines", () => {
+  it("reads the lines between the note heading and the comment end", () => {
+    const html = [
+      "<!--",
+      "  Timeline integration: add these",
+      '  tl.from(".card", { y: 40 }, 0);',
+      "",
+      '  tl.to(".card", { opacity: 0 }, 2);',
+      "-->",
+      '<div class="card"></div>',
+    ].join("\n");
+    expect(timelineIntegrationLines(html)).toEqual([
+      'tl.from(".card", { y: 40 }, 0);',
+      'tl.to(".card", { opacity: 0 }, 2);',
+    ]);
+  });
+
+  it("finds no lines when the note is never closed", () => {
+    expect(timelineIntegrationLines("<!-- Timeline integration:\n tl.to(a, {});")).toEqual([]);
+    expect(timelineIntegrationLines("<!-- Timeline integration: no newline")).toEqual([]);
+    expect(timelineIntegrationLines("<div></div>")).toEqual([]);
+  });
+
+  it("reads a file of many unclosed note headings in one pass", () => {
+    const html = "Timeline integration: x\n".repeat(200_000);
+    expect(html.length).toBeGreaterThan(4_000_000);
+    expect(timelineIntegrationLines(html)).toEqual([]);
+  });
+});
 
 describe("add command pure helpers", () => {
   describe("remapTarget", () => {
@@ -720,9 +771,7 @@ describe("add command run() — several names", () => {
     const out = JSON.parse(String(log.mock.calls[0]?.[0]));
     expect(out.error.message).toContain(`Project folder not found: ${missing}`);
     expect(out.error.message).toContain("--dir is the project root");
-    expect(out.error.message).toContain(
-      `Create one with \`hyperframes init ${JSON.stringify(missing)}\``,
-    );
+    expect(out.error.message).toContain(`Create one with \`hyperframes init ${pathArg(missing)}\``);
     expect(existsSync(missing)).toBe(false);
   });
 
@@ -1040,9 +1089,31 @@ describe("installs from the registry a received hyperframes.json names", () => {
     expect(listed()).toEqual(["hyperframes.json"]);
   });
 
+  it("holds the received record until the guarded file lands", async () => {
+    writeConfig(uniqueBase());
+    receive(["hyperframes.json"]);
+    const lock = recordPath() + ".lock";
+    let held = false;
+    failingWrite.beforeMove.mockImplementationOnce(() => {
+      try {
+        writeFileSync(lock, "other install", { flag: "wx" });
+        rmSync(lock);
+      } catch (error) {
+        held = (error as NodeJS.ErrnoException).code === "EEXIST";
+      }
+    });
+    await runAdd({ name: "my-block", projectDir: dir, skipClipboard: true });
+    expect(held).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
   it("takes back what a failed install listed but never wrote", async () => {
     writeConfig(uniqueBase());
     receive(["hyperframes.json"]);
+    let during: string[] = [];
+    failingWrite.beforeFailure.mockImplementationOnce(() => {
+      during = listed();
+    });
     failingWrite.failing = "base-component.css";
     try {
       await expect(
@@ -1051,8 +1122,27 @@ describe("installs from the registry a received hyperframes.json names", () => {
     } finally {
       failingWrite.failing = null;
     }
+    expect(during).toContain("compositions/components/base-component/base-component.css");
     expect(listed()).toEqual(["hyperframes.json"]);
   });
+
+  it.each([false, true])(
+    "keeps a save during receipt registration (already listed=%s)",
+    async (alreadyListed) => {
+      writeConfig(uniqueBase());
+      const target = "compositions/my-block.html";
+      const original = alreadyListed ? [target, "hyperframes.json"] : ["hyperframes.json"];
+      receive(original);
+      const file = join(dir, target);
+      failingWrite.afterListing.mockImplementationOnce(() => {
+        writeFileSync(file, "local edit");
+      });
+      const result = await runAdd({ name: "my-block", projectDir: dir, skipClipboard: true });
+      expect(readFileSync(file, "utf8")).toBe("local edit");
+      expect(result.preserved).toHaveLength(1);
+      expect(listed()).toEqual(original);
+    },
+  );
 
   it("leaves off a file the person edited while the install downloaded", async () => {
     writeConfig(uniqueBase());

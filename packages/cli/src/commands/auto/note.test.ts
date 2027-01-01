@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { assertKnownFlags, guardSwallowedFlagValues } from "../../utils/reject-unknown-flags.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Work } from "../../auto/work.js";
 import cutoutCommand from "./cutout.js";
 import faultsCommand from "./faults.js";
@@ -64,7 +64,9 @@ describe("every step after read takes --project <dir>", () => {
         join(dir, "state.json"),
         JSON.stringify({ project: "/was", library: "/lib", clip: "c.mp4", run_id: "r" }),
       );
-      expect((await Work.open(dir, undefined, project)).state.project).toBe(project);
+      const opened = await Work.open(dir, undefined, project, "/lib");
+      expect(opened.state.project).toBe(project);
+      expect(opened.state.library).toBe(resolve("/lib"));
       // Without --project the folder is checked against the current folder, which does not hold it.
       await expect(Work.open(dir)).rejects.toThrow(/is outside the project/);
     } finally {

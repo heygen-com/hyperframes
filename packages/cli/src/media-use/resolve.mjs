@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync, renameSync, rmSync } from "node:fs";
+import { existsSync, statSync, rmSync } from "node:fs";
 import { resolve, join, extname, basename, sep } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -15,6 +15,7 @@ import {
   ownTypeDir,
   withMediaLock,
   writeTempBeside,
+  discardReservationTemp,
   withReservedFile,
   withReservedFileSync,
 } from "./lib/manifest.mjs";
@@ -44,6 +45,7 @@ import { analyzeMediaGrade, formatMeasuredNote } from "./lib/grade-analyzer.mjs"
 import { FfBinarySettingError, ffmpegBinary, ffprobeBinary } from "./lib/ff-binaries.mjs";
 import {
   freezeLibraryLut,
+  publishValidatedLut,
   isLibraryLutOfflineMiss,
   matchColorLook,
 } from "./lib/lut-preset-provider.mjs";
@@ -73,7 +75,7 @@ import {
 import { writeSfxCredit } from "./lib/openverse.mjs";
 import { consumeHeygenGenerateFailure, forgetGenerateRecord } from "./lib/heygen-generate.mjs";
 import { terminalText } from "./lib/terminal-text.mjs";
-import { discardPrivateOutput } from "./lib/private-output.mjs";
+import { discardPrivateOutput, hasPrivateOutput } from "./lib/private-output.mjs";
 import { mediaVectorRows, rankMediaRowsWithVectors } from "./lib/local-media-search.mjs";
 import { codexUnavailableReason } from "./lib/codex-provider.mjs";
 import { listModels } from "./lib/local-models.mjs";
@@ -370,6 +372,41 @@ function localizeImportedRecord(record, localPath) {
   return record;
 }
 
+/** The first match whose file downloads: a sound search hands over its other playable matches as `alternatives`. */
+async function freezeFirstDownloadable(projectDir, type, first) {
+  const candidates = [first, ...(first.alternatives ?? [])];
+  for (const [index, candidate] of candidates.entries()) {
+    const ext = candidate.ext || extFromUrl(candidate.url || "") || defaultExt(type);
+    let downloadError;
+    try {
+      const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
+        try {
+          await freezeIntoProject(candidate, reservation);
+          return reservation;
+        } catch (error) {
+          downloadError = error;
+          throw error;
+        }
+      });
+      return { searchResult: candidate, reserved };
+    } catch (error) {
+      // A different error means reserving or rolling back the file failed.
+      if (error !== downloadError || !candidate.url || index === candidates.length - 1) throw error;
+    }
+    console.error(
+      terminalText(
+        `media-use: could not download ${candidate.url} (${downloadError.message}); trying the next match`,
+      ),
+    );
+  }
+}
+
+function freezeIntoProject(result, { fullPath, write }) {
+  if (result.localPath) return freezeLocalFile(result.localPath, fullPath, write);
+  if (result.url) return freezeUrl(result.url, fullPath, write);
+  throw new Error("provider returned no url or localPath");
+}
+
 async function run() {
   // A forced provider bypasses reuse and pins the provider cascade; so does a variant,
   // since reuse is keyed on the intent and would hand back the default artwork.
@@ -467,7 +504,7 @@ async function run() {
     if (similar > 0) {
       console.error(
         terminalText(
-          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} already ${similar === 1 ? "exists" : "exist"} — run \`resolve --candidates --type ${type} --intent "${intent}"\` to review and reuse instead of fetching.`,
+          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} for "${intent}" already ${similar === 1 ? "exists" : "exist"} — run the same resolve with --candidates to review and reuse instead of fetching.`,
         ),
       );
     }
@@ -583,26 +620,18 @@ async function run() {
   }
 
   // 5. freeze and register atomically.
-  const ext = searchResult.ext || extFromUrl(searchResult.url || "") || defaultExt(type);
   let reserved;
   try {
     // Before the reservation, so the id generate's dropped record held is free again.
     if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
       forgetGenerateRecord(projectDir, searchResult.localPath);
-    reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
-      if (searchResult.localPath) {
-        freezeLocalFile(searchResult.localPath, reservation.fullPath);
-      } else if (searchResult.url) {
-        await freezeUrl(searchResult.url, reservation.fullPath);
-      } else {
-        throw new Error("provider returned no url or localPath");
-      }
-      return reservation;
-    });
-  } finally {
-    // A local generator's private output folder is not needed once the file is in the project.
-    if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
+    ({ reserved, searchResult } = await freezeFirstDownloadable(projectDir, type, searchResult));
+  } catch (error) {
+    const path = searchResult.localPath;
+    if (!path || !hasPrivateOutput(path)) throw error;
+    throw new Error(`${error.message}. File kept at ${resolve(path)}`, { cause: error });
   }
+  if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
   const { id, localPath, fullPath } = reserved;
 
   const record = {
@@ -686,15 +715,14 @@ function freezeGeneratedLut(
   return withReservedFileSync(projectDir, type, ".cube", ({ id, localPath, fullPath }) => {
     let tmpPath = null;
     try {
-      // Write + validate at a temp file, then atomic rename, so a crash between write and
-      // validate can't leave an invalid .cube at the final path.
       tmpPath = writeTempBeside(fullPath, buildCube(params));
       const check = validateCubeFile(tmpPath);
       if (!check.ok) throw new Error(check.error);
-      renameSync(tmpPath, fullPath);
+      publishValidatedLut(tmpPath, fullPath);
     } catch (err) {
-      if (tmpPath) rmSync(tmpPath, { force: true });
       throw new Error(`${validationErrorPrefix}: ${err.message}`);
+    } finally {
+      if (tmpPath) discardReservationTemp(tmpPath);
     }
     return {
       id,
@@ -973,8 +1001,7 @@ async function ingest(src) {
     type,
     ext,
     async (reservation) => {
-      if (isUrl) await freezeUrl(src, reservation.fullPath);
-      else freezeLocalFile(resolve(src), reservation.fullPath);
+      await freezeIntoProject(isUrl ? { url: src } : { localPath: resolve(src) }, reservation);
       return reservation;
     },
   );
@@ -1118,6 +1145,18 @@ function runDoctor() {
     detail: bundledSfx.detail,
     fix: bundledSfx.fix,
   });
+  // Signed in, music and sound effects search HeyGen directly; the heygen CLI is then only for images and icons.
+  const method = heygenAuthMethod();
+  const signedIn = method !== null;
+  checks.push({
+    name: "HeyGen sound search",
+    ok: signedIn,
+    detail: signedIn
+      ? `music and sound effects search with your ${method === "oauth" ? "HyperFrames sign-in" : "HeyGen API key"}`
+      : "no HyperFrames sign-in: music and sound effects search goes through the heygen CLI",
+    fix: signedIn ? "" : HEYGEN_AUTH_COMMAND,
+  });
+  const cliChecksFrom = checks.length;
   const heygenVersionProbe = runCommand("heygen", ["--version"]);
   const heygenOnPath = heygenVersionProbe.status === 0;
   const heygenVersionText = commandText(heygenVersionProbe);
@@ -1185,6 +1224,8 @@ function runDoctor() {
 
     checks.push(heygenAuthCheck());
   }
+
+  if (signedIn) for (const check of checks.slice(cliChecksFrom)) check.optional = true;
 
   checks.push(ffDoctorCheck("ffmpeg", ffmpegBinary), ffDoctorCheck("ffprobe", ffprobeBinary));
 
@@ -1258,10 +1299,11 @@ function onPath(bin) {
 
 function printDoctor(checks) {
   const heygenChecks = new Set(["heygen on PATH", "heygen version", "heygen authenticated"]);
+  const signedIn = checks.find((check) => check.name === "HeyGen sound search")?.ok;
   for (const check of checks) {
     const prefix = check.ok ? "✓" : check.optional ? "-" : "✗";
     const freePath = heygenChecks.has(check.name)
-      ? " — HeyGen catalog search: music, sound effects, images, icons"
+      ? ` — HeyGen catalog search: ${signedIn ? "" : "music, sound effects, "}images, icons`
       : "";
     // Repairing a skill is the person's step, so that fix is addressed to them, not to the agent.
     const fix =

@@ -80,10 +80,14 @@ describe("FontFamilyField font list", () => {
 describe("FontFamilyField session font lists", () => {
   const fresh = async () => {
     vi.resetModules();
+    // A spy of its own: an earlier test's module copy can still be sorting lists that landed late.
+    vi.doMock("./propertyPanelHelpers", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./propertyPanelHelpers")>();
+      return { ...actual, uniqueFontFamilies: vi.fn(actual.uniqueFontFamilies) };
+    });
     const { FontFamilyField } = await import("./propertyPanelFont");
     const { uniqueFontFamilies } = await import("./propertyPanelHelpers");
     const loop = await import("./overlayFrameLoop");
-    vi.mocked(uniqueFontFamilies).mockClear();
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);

@@ -35,7 +35,7 @@ The person's message carries what it carries. Ask once, together, only what is s
 
 - Facts first, per REMIX.md: every number, date and quote with its source. A research sub-agent is fine.
 - Write the script to voice.md and the series' script anatomy; run the script checks REMIX.md names.
-- **Stop 1:** pose the script and the shot plan as stills on the board, written as the hyperframes skill's `references/storyboard.md` says: one still per beat, its line under it, what each shot shows and which component makes it. Never pay for a voice to get a board. A series kit builds its film from the voice's timing, so first give it estimated timing with the free route REMIX.md names for stop 1 (most kits: `python3 tools/voice.py --silent`, silent stand-ins at the series' pace), assemble, and pose in the `index.html` that builds, as `storyboard.md` says. A drawn series poses in the test shot its REMIX.md names instead. Every time on the board is an estimate until the voice exists; say so. Tell the person the board is in the Storyboard tab beside the preview, as `storyboard.md` says, and wait for their go.
+- **Stop 1:** pose the script and the shot plan as stills on the board, written as the `hyperframes/references/storyboard.md` doc says: one still per beat, its line under it, what each shot shows and which component makes it. Never pay for a voice to get a board. A series kit builds its film from the voice's timing, so first give it estimated timing with the free route REMIX.md names for stop 1 (most kits: `python3 tools/voice.py --silent`, silent stand-ins at the series' pace), assemble, and pose in the `index.html` that builds, as `storyboard.md` says. A drawn series poses in the test shot its REMIX.md names instead. Every time on the board is an estimate until the voice exists; say so. Tell the person the board is in the Storyboard tab beside the preview, as `storyboard.md` says, and wait for their go.
 
 ## 5. Voice and face
 
@@ -58,7 +58,7 @@ The person's message carries what it carries. Ask once, together, only what is s
 - Before a render likely to run past 20 minutes (3D at full quality, a long cut), say roughly how long it takes; while it runs, report the elapsed time the log prints each minute. The cloud gives no frame count, so a 3D shot can sit at `rendering` for 20 minutes and still finish; don't kill it for that, and check a job you stopped waiting for with `npx hyperframes cloud get <id>`.
 - Run REMIX.md's checks. Report each of our numbers beside the series' own: cuts a minute, pause density, longest hold, loudness, sound effects on picture changes, the script fingerprint. Name every check that failed.
 - **Stop 2:** ask once on the draft: a contact sheet and `npx hyperframes preview --background --no-open` (add `--port <free port>` when 3002 is taken), with what is still a stand-in.
-- Then the one full render REMIX.md's delivery calls for. A render over 10 minutes starts detached and is watched through its log, because a render stops when the shell that started it exits: `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> < /dev/null > render.log 2>&1 &'`.
+- Then the one full render REMIX.md's delivery calls for. A render over 10 minutes gets `--background`, because a render stops when the shell that started it exits: `npx hyperframes render --background -o <out>` prints its pid and log. Wait with `while kill -0 <pid> 2>/dev/null; do sleep 5; done`, then read the end of the log.
 
 ## 8. Reply and hand back
 

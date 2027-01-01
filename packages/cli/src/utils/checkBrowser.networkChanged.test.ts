@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_NETWORK_RECHECKS, networkChangesStillFailing } from "./checkBrowser.js";
+import { networkChangesStillFailing } from "./checkBrowser.js";
 
 const previousRestrict = process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
 
@@ -81,7 +81,6 @@ describe("networkChangesStillFailing", () => {
         urls.map((url) => draft(url)),
         `${server.base}/`,
       );
-      expect(MAX_NETWORK_RECHECKS).toBe(100);
       expect(asked).toHaveLength(100);
       expect([...failing]).toEqual(urls.slice(100));
       expect(stderr.mock.calls).toEqual([

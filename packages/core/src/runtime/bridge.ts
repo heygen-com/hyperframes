@@ -1,9 +1,13 @@
 import { wallSetTimeout } from "./wallClock";
-import { swallow } from "./diagnostics";
+import { recordStartupError, swallow } from "./diagnostics";
 import { isStylableElement } from "./domRealm";
 import { servedToAnotherSite, type PreviewTarget } from "../studioPreviewMark";
 import type { HfColorGradingTarget } from "../colorGrading";
-import type { RuntimeBridgeControlMessage, RuntimeOutboundMessage } from "./types";
+import type {
+  RuntimeBridgeControlMessage,
+  RuntimeOutboundMessage,
+  RuntimePageStepMessage,
+} from "./types";
 import {
   inspectRuntimeProtocol,
   isMessageList,
@@ -16,7 +20,7 @@ type BridgeDeps = {
   onPlay: (playSeq?: number) => void;
   onPause: () => void;
   onStopMedia: () => void;
-  onSeek: (timeSeconds: number, seekMode: "drag" | "commit") => void;
+  onSeek: (timeSeconds: number, seekMode: "drag" | "commit", keepPlaying: boolean) => void;
   onTick: () => void;
   onSetMuted: (muted: boolean) => void;
   onSetVolume: (volume: number) => void;
@@ -87,6 +91,15 @@ export function postRuntimeMessage(payload: RuntimeOutboundMessage): void {
     // Cross-frame posting can throw if the parent is gone or origin-isolated.
     swallow("bridge.postMessage", err);
   }
+}
+
+export function postPageStep(step: RuntimePageStepMessage["step"]): void {
+  postRuntimeMessage({ source: "hf-preview", type: "page-step", step });
+}
+
+export function recordStartupFailure(error: unknown): void {
+  recordStartupError(error);
+  postPageStep("startup-error");
 }
 
 type BridgeControlData = Partial<RuntimeBridgeControlMessage & RuntimeProtocolV1>;
@@ -176,7 +189,11 @@ const CONTROL_HANDLERS = new Map<string, ControlHandler>(
     seek: (data, deps) => {
       const timeSeconds = resolveSeekTimeSeconds(data, deps);
       if (timeSeconds !== null)
-        deps.onSeek(timeSeconds, data.seekMode === "drag" ? "drag" : "commit");
+        deps.onSeek(
+          timeSeconds,
+          data.seekMode === "drag" ? "drag" : "commit",
+          data.keepPlaying === true,
+        );
     },
     tick: (_d, deps) => deps.onTick(),
     "set-muted": (data, deps) => deps.onSetMuted(data.muted === true),

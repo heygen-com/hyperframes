@@ -38,8 +38,13 @@
 import { requireOutputDimensions } from "../outputDimensions.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { escapesAssetRoot } from "../../../utils/paths.js";
-import { privateCacheRoot, type ChromaSubsampling, type EngineConfig } from "@hyperframes/engine";
+import { escapesAssetRoot, withProjectFile } from "../../../utils/paths.js";
+import {
+  privateCacheRoot,
+  shownFile,
+  type ChromaSubsampling,
+  type EngineConfig,
+} from "@hyperframes/engine";
 import { suggestMatchingPreset, type CanvasResolution } from "@hyperframes/core";
 import { extractStandaloneEntryFromIndex, isTemplateEntry } from "@hyperframes/core/compiler";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
@@ -121,11 +126,8 @@ export interface CompileStageResult {
   compileOnlyMs: number;
   /**
    * Capture-mode decision computed from `cfg.forceScreenshot` (caller
-   * default), `needsAlpha` (alpha output requires screenshot capture
-   * because BeginFrame doesn't preserve alpha on headless-shell), and
-   * the composition's `renderModeHints`. Locked at compile time; the
-   * sequencer threads this value through downstream capture stages
-   * instead of relying on `cfg.forceScreenshot` mutations.
+   * default) and the composition's `renderModeHints`. Locked at compile time;
+   * the sequencer threads this value through downstream capture stages.
    */
   forceScreenshot: boolean;
   /** Low-cardinality compile-time gate that disabled default drawElement:
@@ -183,8 +185,11 @@ export function resolveEntryHtmlPath(input: {
   const { projectDir, workDir, entryFile, log } = input;
   const readEntry = (path: string) => {
     if (escapesAssetRoot(path, input.assetRoot)) {
-      throw new Error(
-        `Entry file "${relative(projectDir, path)}" leads outside the project folder`,
+      const file = relative(projectDir, path);
+      throw withProjectFile(
+        new Error(`Entry file "${shownFile(file)}" leads outside the project folder`),
+        projectDir,
+        path,
       );
     }
     assertCompositionFileSize(path, relative(projectDir, path));
@@ -196,8 +201,12 @@ export function resolveEntryHtmlPath(input: {
 
   const projectIndexPath = join(projectDir, "index.html");
   if (!existsSync(projectIndexPath)) {
-    throw new Error(
-      `Template entry file "${entryFile}" requires a project index.html to extract its render shell.`,
+    throw withProjectFile(
+      new Error(
+        `Template entry file "${shownFile(entryFile)}" requires a project index.html to extract its render shell.`,
+      ),
+      projectDir,
+      htmlPath,
     );
   }
   const standaloneHtml = extractStandaloneEntryFromIndex(
@@ -206,13 +215,19 @@ export function resolveEntryHtmlPath(input: {
     rawEntry,
   );
   if (!standaloneHtml) {
-    throw new Error(
-      `Entry file "${entryFile}" is not mounted from index.html via data-composition-src, so it cannot be rendered independently.`,
+    throw withProjectFile(
+      new Error(
+        `Entry file "${shownFile(entryFile)}" is not mounted from index.html via data-composition-src, so it cannot be rendered independently.`,
+      ),
+      projectDir,
+      htmlPath,
     );
   }
   const wrapperPath = join(workDir, "standalone-entry.html");
   writeFileSync(wrapperPath, standaloneHtml, "utf-8");
-  log.info("Extracted standalone entry from index.html host context", { entryFile });
+  log.info("Extracted standalone entry from index.html host context", {
+    entryFile: shownFile(entryFile),
+  });
   return wrapperPath;
 }
 
@@ -273,27 +288,11 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   );
   assertNotAborted();
   const compileOnlyMs = Date.now() - compileStart;
-  // Fold three signals into a single capture-mode decision: caller's
-  // initial `cfg.forceScreenshot`, alpha-output (webm / mov / png-sequence —
-  // BeginFrame doesn't preserve alpha on Linux headless-shell), and the
-  // composition's `renderModeHints.recommendScreenshot`. The single
-  // write to `cfg.forceScreenshot` happens at the end of this block so
-  // the contract is enforceable by inspection.
-  // Alpha output forces screenshot because BeginFrame doesn't preserve alpha —
-  // but drawElement fast capture self-manages alpha (screenshot-launched
-  // browser + png drawElementImage, pixel-perfect; see createCaptureSession).
-  // Folding needsAlpha here would make the engine's forceScreenshot guard
-  // disable fast capture for every transparent render, so skip the fold when
-  // fast capture is on. Render-mode hints (e.g. raw requestAnimationFrame)
-  // still force screenshot below — those are correctness routings that
-  // drawElement must honor.
-  // The fast-capture video gate was REMOVED here once Chrome 151 fixed crbug
-  // 521861819. It keyed on compiled.videos.length > 0 as a proxy for the
-  // word-by-word caption opacity pattern (drawElementImage dropped the promoted
-  // opacity layers mid-fade, ~12 dB). On the 151 pinned floor, video + nested-fade
-  // comps render correctly on the drawElement path (verified PSNR=inf vs baseline);
-  // see docs/fast-capture-limitations.md Lim 2.
-  // Fast-capture 3D-transform gate, same shape as the video gate above.
+  // Fold caller's initial `cfg.forceScreenshot` and the composition's
+  // `renderModeHints.recommendScreenshot` into a single capture-mode decision.
+  // BeginFrame preserves 8-bit PNG alpha on modern headless-shell, so alpha
+  // outputs no longer force screenshot mode.
+  // Fast-capture 3D-transform gate.
   // drawElementImage paints CSS 3D rendering contexts incorrectly:
   // backface-visibility:hidden is ignored (mid-flip elements capture their
   // mirrored backface), siblings of the 3D context can drop out, and the
@@ -307,7 +306,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   let deCompileGate: string | undefined;
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_3D !== "true" &&
+    cfg.captureOverrides?.threeD !== true &&
     compiled.usesThreeDTransforms
   ) {
     cfg.useDrawElement = false;
@@ -329,7 +328,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // for R&D.
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_ANCESTOR_BG !== "true" &&
+    cfg.captureOverrides?.ancestorBackground !== true &&
     compiled.hasAncestorBackgroundImage
   ) {
     cfg.useDrawElement = false;
@@ -347,7 +346,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // drawElement opt-in keeps the old preference.
   if (
     cfg.useDrawElement &&
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE !== "true" &&
+    cfg.captureOverrides?.drawElementOptIn !== true &&
     compiled.hasShaderTransitions
   ) {
     cfg.useDrawElement = false;
@@ -367,14 +366,14 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
     cfg.enablePageSideCompositing = true;
     cfg.pageSideCompositingAutoDisabled = false;
   }
-  const callerForced = cfg.forceScreenshot || (needsAlpha && !cfg.useDrawElement);
+  const callerForced = cfg.forceScreenshot;
   const { forceScreenshot: hintForced } = applyRenderModeHints(callerForced, compiled, log);
   let forceScreenshot = hintForced;
   cfg.forceScreenshot = forceScreenshot;
   writeCompiledArtifacts(compiled, workDir, Boolean(job.config.debug));
 
   log.info("Compiled composition metadata", {
-    entryFile,
+    entryFile: shownFile(entryFile),
     staticDuration: compiled.staticDuration,
     width: compiled.width,
     height: compiled.height,
@@ -404,6 +403,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
     projectDir,
     compiledDir: join(workDir, "compiled"),
     composition,
+    urlByAbsentLocalPath: input.urlByAbsentLocalPath,
     signal: abortSignal,
   });
   assertNotAborted();

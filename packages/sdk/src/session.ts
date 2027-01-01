@@ -63,6 +63,7 @@ import { serializeDocument } from "./engine/serialize.js";
 import {
   applyPatchesToDocument,
   applyOverrideSet,
+  syncedStyleOp,
   isElementSnapshotOverride,
 } from "./engine/apply-patches.js";
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
@@ -369,9 +370,13 @@ class CompositionImpl implements Composition {
     const seen = new Set<string>();
     let scanIncomplete = false;
     const freshCache = new Map<string, ReturnType<typeof scanVariableUsage>>();
-    // Inline scripts only — external src scripts aren't part of the document model.
+    // Inline scripts only: a script file isn't part of the document model, and one of the film's own may read variables.
     for (const script of Array.from(this.parsed.document.querySelectorAll("script"))) {
-      if (script.getAttribute("src")) continue;
+      const src = script.getAttribute("src");
+      if (src) {
+        if (!/^\s*(?:https?:)?\/\//i.test(src)) scanIncomplete = true;
+        continue;
+      }
       const text = script.textContent ?? "";
       // Direct global reads (window.__hfVariables / __hfVariablesByComp) are
       // invisible to the getVariables() scanner — the report must degrade to
@@ -780,7 +785,12 @@ class CompositionImpl implements Composition {
   }
 
   dispatch(op: EditOp, opts?: { origin?: unknown }): void {
-    this._dispatch(op, opts?.origin ?? ORIGIN_LOCAL);
+    const origin = opts?.origin ?? ORIGIN_LOCAL;
+    const edit =
+      origin === ORIGIN_APPLY_PATCHES && op.type === "setStyle"
+        ? syncedStyleOp(this.parsed, this.overrides, op)
+        : op;
+    if (edit) this._dispatch(edit, origin);
   }
 
   /**
@@ -1027,7 +1037,7 @@ export async function openComposition(
   // serves them for the rest of the session (undo-to-base restores).
   const baseVariableDefaults = declaredDefaults(parsed);
 
-  if (opts?.overrides) applyOverrideSet(parsed, opts.overrides);
+  if (opts?.overrides) opts = { ...opts, overrides: applyOverrideSet(parsed, opts.overrides) };
 
   const effectivePersistPath = effectivePersistPathOf(opts);
   const externalRefs = await resolveSessionExternalRefs(opts);

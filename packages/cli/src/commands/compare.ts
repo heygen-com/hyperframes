@@ -1,8 +1,19 @@
+import { comparisonOutputCheck } from "../utils/comparisonOutput.js";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalLines, terminalText } from "@hyperframes/core";
-import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { defineCommand } from "../utils/defineCommand.js";
 import { createContactSheet } from "../capture/contactSheet.js";
 import {
@@ -322,6 +333,13 @@ async function renderCompareVariant(
 }
 
 async function renderCompareSheet(parsed: ParsedCompareArgs): Promise<CompareSuccessPayload> {
+  const inputs = parsed.variants.flatMap(({ inputPath }) => {
+    if (statSync(inputPath, { throwIfNoEntry: false })?.isDirectory())
+      return [inputPath, join(inputPath, "index.html")];
+    return [inputPath, resolve(inputPath)];
+  });
+  const checkOutput = comparisonOutputCheck(parsed.outPath, inputs);
+  checkOutput();
   const capResult = capCompareVariants(parsed.variants);
   const variants = capResult.variants;
   const prepared = prepareCompareVariantProjects(variants);
@@ -343,13 +361,18 @@ async function renderCompareSheet(parsed: ParsedCompareArgs): Promise<CompareSuc
     }
 
     makeOutputFolder(dirname(parsed.outPath));
-    await createContactSheet(framePaths, parsed.outPath, {
+    const sheet = join(frameDir, "sheet" + extname(parsed.outPath));
+    await createContactSheet(framePaths, sheet, {
       cols: parsed.cols ?? defaultCompareCols(framePaths.length),
       maxImages: framePaths.length,
       labelMode: "custom",
       labels: variants.map((variant) => variant.label),
     });
 
+    replaceFileAtomically(parsed.outPath, readFileSync(sheet), 0o600, undefined, {
+      beforeRename: checkOutput,
+    });
+    rememberSavedFile(parsed.outPath);
     trackCompareSheet({
       command: "compare",
       cells: variants.length,

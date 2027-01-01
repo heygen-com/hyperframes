@@ -4,9 +4,14 @@
 import type { PlaybackAdapter } from "./playbackTypes";
 import { inspectStudioRuntimeMessage, postRuntimeControlMessage } from "./runtimeProtocol";
 import { previewFrameOpaque } from "./previewChannel";
+import {
+  refusedPreviewStatus,
+  STUDIO_PREVIEW_ERROR_MESSAGE,
+} from "@hyperframes/core/studio-preview-mark";
 
 interface PlaybackMirror {
   iframe: HTMLIFrameElement;
+  adapter: PlaybackAdapter | null;
   time: number;
   duration: number;
   playing: boolean;
@@ -20,6 +25,24 @@ interface PlaybackMirror {
   playSeq: number;
   stopping: boolean;
   timelinePosted: boolean;
+  loaded: boolean;
+  furthestStep: number;
+  firstErrorFrom: PreviewErrorOrigin | null;
+  refused: PreviewRefusal | null;
+}
+
+export interface PreviewRefusal {
+  message: string;
+  retryAfterS: number | undefined;
+}
+
+// The words Studio reads from the flags of a page it can open (`shadowPagePhase`); "player" ends start-up.
+const PAGE_STEPS = ["scripts-waiting", "no-player", "startup-error", "player"] as const;
+const ERROR_ORIGINS = ["runtime", "project", "studio", "unknown"] as const;
+export type PreviewErrorOrigin = (typeof ERROR_ORIGINS)[number];
+
+export function previewErrorOrigin(named: unknown): PreviewErrorOrigin | null {
+  return ERROR_ORIGINS.find((origin) => origin === named) ?? null;
 }
 
 const SEEK_CONFIRM_MS = 500;
@@ -36,6 +59,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
   if (!mirror) {
     mirror = {
       iframe,
+      adapter: null,
       time: 0,
       duration: 0,
       playing: false,
@@ -46,6 +70,10 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       playSeq: 0,
       stopping: false,
       timelinePosted: false,
+      loaded: false,
+      furthestStep: -1,
+      firstErrorFrom: null,
+      refused: null,
     };
     mirrors.set(frame, mirror);
   }
@@ -55,7 +83,9 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
 
 /** Starts mirroring a preview frame Studio built; call it before the frame loads. */
 export function watchPreviewFrame(iframe: HTMLIFrameElement): void {
-  mirrorOf(iframe);
+  const mirror = mirrorOf(iframe);
+  if (mirror) mirror.refused = null;
+  if (mirror) iframe.addEventListener("load", () => void (mirror.loaded = true), { once: true });
 }
 
 /** The composition size a registered frame's runtime last posted. */
@@ -64,6 +94,51 @@ export function previewStageSize(
 ): { width: number; height: number } | null {
   const frame = iframe.contentWindow;
   return (frame && mirrors.get(frame)?.stageSize) ?? null;
+}
+
+/** Null once its player is up. */
+export function previewPageStep(
+  iframe: HTMLIFrameElement,
+): Exclude<(typeof PAGE_STEPS)[number], "player"> | "runtime-not-run" | "page-loading" | null {
+  const frame = iframe.contentWindow;
+  const mirror = frame ? mirrors.get(frame) : undefined;
+  if (!mirror || mirror.furthestStep < 0)
+    return mirror?.loaded ? "runtime-not-run" : "page-loading";
+  const step = PAGE_STEPS[mirror.furthestStep]!;
+  return step === "player" ? null : step;
+}
+
+const refusedListeners = new Set<(iframe: HTMLIFrameElement, refusal: PreviewRefusal) => void>();
+
+export function previewRefusalFrom(iframe: HTMLIFrameElement): PreviewRefusal | null {
+  const frame = iframe.contentWindow;
+  return (frame && mirrors.get(frame)?.refused) ?? null;
+}
+
+export function onFrameRefused(
+  listener: (iframe: HTMLIFrameElement, refusal: PreviewRefusal) => void,
+): () => void {
+  refusedListeners.add(listener);
+  return () => void refusedListeners.delete(listener);
+}
+
+function mirrorRefusal(mirror: PlaybackMirror, message: Record<string, unknown>) {
+  const text = message.message;
+  if (typeof text !== "string" || refusedPreviewStatus(text) === null) return;
+  const after = message.retryAfter;
+  const retryAfterS =
+    typeof after === "number" && Number.isFinite(after) && after >= 0 ? after : undefined;
+  mirror.refused = { message: text, retryAfterS };
+  for (const listener of refusedListeners) listener(mirror.iframe, mirror.refused);
+}
+
+export function previewFirstErrorFrom(iframe: HTMLIFrameElement): PreviewErrorOrigin | null {
+  const frame = iframe.contentWindow;
+  return (frame && mirrors.get(frame)?.firstErrorFrom) ?? null;
+}
+
+function reachStep(mirror: PlaybackMirror, step: (typeof PAGE_STEPS)[number]) {
+  mirror.furthestStep = Math.max(mirror.furthestStep, PAGE_STEPS.indexOf(step));
 }
 
 /** The runtime answered with its timeline but never a size: its root measures 0x0 or isn't laid out. */
@@ -85,12 +160,47 @@ export function whenPreviewStageSized(iframe: HTMLIFrameElement, maxMs: number):
   });
 }
 
+const OPAQUE_ORIGINS = ["null"];
+const originCache = new WeakMap<
+  HTMLIFrameElement,
+  {
+    sandbox: string | null;
+    src: string | null;
+    hasSrcdoc: boolean;
+    opaque: boolean;
+    origins: string[];
+  }
+>();
+
 /** The origins a post from this frame can carry; a page its server sandboxed posts as `null` without the attribute. */
 export function frameOrigins(iframe: HTMLIFrameElement): string[] {
-  const sandbox = iframe.getAttribute("sandbox")?.toLowerCase().split(/\s+/);
-  if (sandbox && !sandbox.includes("allow-same-origin")) return ["null"];
+  const sandboxAttr = iframe.getAttribute("sandbox");
+  if (sandboxAttr !== null) {
+    if (
+      sandboxAttr === "allow-scripts" ||
+      sandboxAttr === "" ||
+      !sandboxAttr.toLowerCase().split(/\s+/).includes("allow-same-origin")
+    ) {
+      return OPAQUE_ORIGINS;
+    }
+  }
+  const src = iframe.getAttribute("src");
+  const hasSrcdoc = iframe.hasAttribute("srcdoc");
+  const opaque = previewFrameOpaque(iframe);
+  const cached = originCache.get(iframe);
+  if (
+    cached &&
+    cached.sandbox === sandboxAttr &&
+    cached.src === src &&
+    cached.hasSrcdoc === hasSrcdoc &&
+    cached.opaque === opaque
+  ) {
+    return cached.origins;
+  }
   const loaded = loadedOrigins(iframe);
-  return previewFrameOpaque(iframe) && !loaded.includes("null") ? [...loaded, "null"] : loaded;
+  const origins = opaque && !loaded.includes("null") ? [...loaded, "null"] : loaded;
+  originCache.set(iframe, { sandbox: sandboxAttr, src, hasSrcdoc, opaque, origins });
+  return origins;
 }
 
 function loadedOrigins(iframe: HTMLIFrameElement): string[] {
@@ -185,6 +295,15 @@ function mirrorPost(mirror: PlaybackMirror, message: Record<string, unknown>, fp
     const measured = message.measuredSize as Record<string, unknown> | undefined;
     const { width, height } = measured ?? message;
     if (finitePositive(width) && finitePositive(height)) mirror.stageSize = { width, height };
+  } else mirrorStartup(mirror, message);
+}
+
+function mirrorStartup(mirror: PlaybackMirror, message: Record<string, unknown>) {
+  if (message.type === "page-step") reachStep(mirror, message.step as (typeof PAGE_STEPS)[number]);
+  else if (message.type === "ready") reachStep(mirror, "player");
+  else if (message.type === STUDIO_PREVIEW_ERROR_MESSAGE) {
+    mirror.firstErrorFrom ??= previewErrorOrigin(message.origin);
+    mirrorRefusal(mirror, message);
   }
 }
 
@@ -210,9 +329,10 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
   const frame = iframe.contentWindow;
   const mirror = mirrorOf(iframe);
   if (!frame || !mirror) return null;
+  if (mirror.adapter) return mirror.adapter;
   const send = (action: string, payload?: Record<string, unknown>) =>
     postRuntimeControlMessage(frame, action, payload);
-  return {
+  mirror.adapter = {
     play: () => {
       send("play", { playSeq: ++mirror.playSeq });
       Object.assign(mirror, { playing: true, stopping: false });
@@ -224,7 +344,11 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     seek: (time, options) => {
       const seekMode =
         options?.settled === false ? "drag" : options?.settled === true ? "commit" : undefined;
-      send("seek", seekMode ? { timeSeconds: time, seekMode } : { timeSeconds: time });
+      send("seek", {
+        timeSeconds: time,
+        ...(seekMode ? { seekMode } : {}),
+        ...(options?.keepPlaying === true ? { keepPlaying: true } : {}),
+      });
       const seekUntil = performance.now() + SEEK_CONFIRM_MS;
       Object.assign(mirror, { time, seekTo: time, seekUntil, stopping: false });
     },
@@ -232,4 +356,5 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     getDuration: () => mirror.duration,
     isPlaying: () => mirror.playing,
   };
+  return mirror.adapter;
 }

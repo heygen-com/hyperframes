@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CaptureFailure, DEFAULT_CONFIG, classifyCaptureFailure } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  DEFAULT_CONFIG,
+  DrawElementVerificationError,
+  classifyCaptureFailure,
+} from "@hyperframes/engine";
 import { createRenderJob, isTransientCaptureRetryEligible } from "../../renderOrchestrator.js";
 import { formatCaptureFrameName } from "../../../utils/paths.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { summarizeBrowserDiagnostics } from "../observability.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 
 // Mock only the engine session primitives; `classifyCaptureFailure` stays
 // real so the retry decision is exercised.
@@ -272,6 +278,31 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     closeCaptureSession.mockReset().mockResolvedValue(undefined);
   });
 
+  it("keeps a failed picture check when the page stops responding at the same time", async () => {
+    const { workDir, framesDir } = makeDirs();
+    const session = {
+      isInitialized: false,
+      browserConsoleBuffer: [],
+      options: { captureBeyondViewport: false, format: "jpeg" },
+      workerEncodeEnabled: false,
+      outputDir: framesDir,
+      captureMode: "drawelement",
+      pageUnresponsive: undefined as Error | undefined,
+    };
+    const damaged = new DrawElementVerificationError("damaged frame", {
+      kind: "psnr",
+      frameIndex: 0,
+    });
+    createCaptureSession.mockResolvedValue(session);
+    verifyDiskDrawElementSamples.mockImplementationOnce(async () => {
+      session.pageUnresponsive = new Error("page stopped responding");
+      throw damaged;
+    });
+    await expect(
+      runCaptureStage({ ...makeInput(1, workDir, framesDir), totalFrames: 1 }),
+    ).rejects.toMatchObject({ cause: damaged });
+  });
+
   it("sequential: gives up on a deferred drawElement init that never finishes, within the session-init budget", async () => {
     const { workDir, framesDir } = makeDirs();
     freeBytes.mockReturnValue({ bavail: 10_000_000_000, bsize: 1 });
@@ -282,9 +313,8 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
       options: { captureBeyondViewport: false, format: "jpeg" },
       workerEncodeEnabled: false,
       outputDir: framesDir,
+      config: { captureOverrides: { drawElementOptIn: true } },
     };
-    const prevOptIn = process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = "true";
     vi.useFakeTimers();
     try {
       const state = { done: false, error: undefined as unknown, elapsedMs: 0 };
@@ -313,8 +343,6 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     } finally {
       vi.useRealTimers();
       completeDeferredDrawElementInit.mockReset().mockResolvedValue(undefined);
-      if (prevOptIn === undefined) delete process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-      else process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = prevOptIn;
     }
   });
 
@@ -521,6 +549,84 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
       rmSync(framesDir, { recursive: true, force: true });
     }
   });
+
+  // fails without the fix at frame 0: a session that wrote nothing counted as a kept frame's mode.
+  it.each([
+    { first: "beginframe", diesAt: 2, resume: 2, frames: ["beginframe", "screenshot"] },
+    { first: "beginframe", diesAt: 0, resume: 0, frames: ["screenshot"] },
+    { first: "screenshot", diesAt: 2, resume: 2, frames: ["screenshot"] },
+    { first: "drawelement", diesAt: 3, resume: 0, frames: ["screenshot"] },
+    { first: "drawelement", diesAt: 2, resume: 0, frames: ["screenshot"] },
+  ])(
+    "keeps only trusted frames when $first dies at frame $diesAt",
+    async ({ first, diesAt, resume, frames }) => {
+      const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-modes-"));
+      let sessionCount = 0;
+      createCaptureSession.mockImplementation(async () => {
+        sessionCount++;
+        // The replacement browser's BeginFrame check failed, so it captures in screenshot mode.
+        return {
+          isInitialized: false,
+          browserConsoleBuffer: [],
+          options: { captureBeyondViewport: false, format: "jpeg" },
+          workerEncodeEnabled: false,
+          outputDir: framesDir,
+          captureMode: sessionCount === 1 ? first : "screenshot",
+        };
+      });
+      captureFrame.mockImplementation(async (_session: unknown, frameIndex: number) => {
+        if (sessionCount === 1 && frameIndex === diesAt) {
+          if (diesAt === 3)
+            writeFileSync(join(framesDir, formatCaptureFrameName(frameIndex, "jpg")), "unchecked");
+          throw new Error("Protocol error (Page.captureScreenshot): Target closed");
+        }
+        writeFileSync(
+          join(framesDir, formatCaptureFrameName(frameIndex, "jpg")),
+          `session-${sessionCount}`,
+        );
+      });
+      const observedModes = new ObservedCaptureModes();
+      try {
+        await runCaptureStage({
+          fileServer: { url: "http://localhost:0" } as never,
+          workDir: framesDir,
+          framesDir,
+          job: createRenderJob({ fps: { num: 30, den: 1 }, quality: "draft" }),
+          totalFrames: 4,
+          cfg: DEFAULT_CONFIG,
+          plan: { workerCount: 1, forceScreenshot: false },
+          log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } as never,
+          probeSession: null,
+          captureAttempts: [],
+          dedupPerfs: [],
+          observedModes,
+          buildCaptureOptions: () => ({
+            width: 64,
+            height: 64,
+            fps: { num: 30, den: 1 },
+            format: "jpeg",
+          }),
+          createRenderVideoFrameInjector: () => null,
+          abortSignal: undefined,
+          assertNotAborted: () => {},
+        });
+        expect(createCaptureSession).toHaveBeenCalledTimes(2);
+        expect(captureFrame.mock.calls[diesAt + 1]?.[1]).toBe(resume);
+        expect(readFileSync(join(framesDir, formatCaptureFrameName(0, "jpg")), "utf8")).toBe(
+          resume === 0 ? "session-2" : "session-1",
+        );
+        expect(verifyDiskDrawElementSamples).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ startFrame: resume, endFrame: 4 }),
+          false,
+        );
+        expect([...observedModes.frames]).toEqual(frames);
+        expect([...observedModes.sessions]).toEqual([...new Set([first, "screenshot"])]);
+      } finally {
+        rmSync(framesDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("pipelined: hands the engine film frames inside a frameRange and names files from 0", async () => {
     const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-pipelined-range-"));

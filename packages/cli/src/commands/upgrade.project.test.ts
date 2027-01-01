@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -84,6 +85,36 @@ describe("upgradeProjectPins", () => {
     expect(r.to).toBe("0.7.55");
     const pkg = JSON.parse(readFileSync(join(d, "package.json"), "utf-8"));
     expect(pkg.scripts.render).toBe("npx --yes hyperframes@0.7.55 render");
+  });
+
+  it("upgrades the package.json saved while the registry lookup is pending", async () => {
+    const d = project({ render: "npx hyperframes@0.7.48 render" });
+    const path = join(d, "package.json");
+    const pending = upgradeProjectPins(d, { json: false, check: false });
+    const edited = { name: "updated", scripts: { preview: "npx hyperframes@0.7.49 preview" } };
+    writeFileSync(path, JSON.stringify(edited));
+
+    const result = await pending;
+
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      name: "updated",
+      scripts: { preview: "npx hyperframes@0.7.55 preview" },
+    });
+    expect(result.from).toEqual(["0.7.49"]);
+  });
+
+  it("reports no project if package.json disappears during the registry lookup", async () => {
+    const d = project({ render: "npx hyperframes@0.7.48 render" });
+    const path = join(d, "package.json");
+    const wrapper = join(d, "render.sh");
+    const original = "npx hyperframes@0.7.48 render";
+    writeFileSync(wrapper, original);
+    const pending = upgradeProjectPins(d, { json: true, check: false });
+    rmSync(path);
+
+    expect(await pending).toEqual({ changed: false, from: [], to: "", path });
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(wrapper, "utf8")).toBe(original);
   });
 
   it("rewrites project-root shell wrapper pins alongside package scripts", async () => {

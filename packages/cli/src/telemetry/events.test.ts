@@ -1,4 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import {
+  RenderStageStalledError,
+  sanitizeObservationMessage,
+} from "../../../producer/src/services/render/observability.js";
 import { CliRuntimeError } from "../utils/commandResult.js";
 
 const trackEvent = vi.fn();
@@ -9,6 +13,7 @@ vi.mock("./client.js", () => ({
   flush: () => flush(),
   flushSync: () => undefined,
   shouldTrack: () => shouldTrack(),
+  hasShownTelemetryNotice: () => true,
 }));
 
 // Power state shells out to `pmset`; spy so tests can assert it is NOT
@@ -1304,6 +1309,46 @@ describe("render telemetry events", () => {
     );
   });
 
+  it("keeps what a stalled page held out of render_error, render_observation and cli_error", () => {
+    const stall = new RenderStageStalledError("capture_chunk", 60_000, 74, "Last phase: x.");
+    const withoutCounts = stall.message;
+    stall.notePage({
+      shapes: 3,
+      dashedShapes: 3,
+      mostDashes: 578_072,
+      filters: 1,
+      canvases: 0,
+      videos: 0,
+      elements: 29,
+      waits: { "hf-seek": 1 },
+      openRequests: { image: 2 },
+    });
+    expect(stall.message).toContain("578072");
+    const cutShort = sanitizeObservationMessage(stall.message);
+    expect(cutShort).toContain("578072");
+
+    trackRenderError({
+      fps: 30,
+      quality: "standard",
+      docker: false,
+      errorMessage: stall.message,
+      failedStage: `Failed: ${stall.message}`,
+    });
+    trackRenderObservation({ status: "error", message: cutShort });
+    trackCliError({ error_name: "Error", error_message: stall.message, kind: "command_error" });
+
+    const sent = trackEvent.mock.calls.map(([event, props]) => [
+      event,
+      props.error_message ?? props.message,
+    ]);
+    expect(sent).toEqual([
+      ["render_error", withoutCounts],
+      ["render_observation", withoutCounts],
+      ["cli_error", withoutCounts],
+    ]);
+    expect(trackEvent.mock.calls[0]?.[1].failed_stage).toBe(`Failed: ${withoutCounts}`);
+  });
+
   it("carries capture_parallel_stream on render_error via the shared payload", () => {
     trackRenderError({
       fps: 30,
@@ -1329,6 +1374,15 @@ describe("trackFeedbackComment", () => {
     const [name, props] = trackEvent.mock.calls[0] as [string, Record<string, unknown>];
     expect(name).toBe("cli_feedback_comment");
     expect(props).toEqual({ comment: "MISSING FEATURE: trim", feedback_id: "f1" });
+  });
+
+  it("removes a local path from the typed text", () => {
+    trackEvent.mockClear();
+    trackFeedbackComment({ comment: "crashed on /Users/jane/clips/final.mp4 again" });
+
+    const [, props] = trackEvent.mock.calls[0] as [string, Record<string, unknown>];
+    expect(String(props.comment)).not.toContain("/Users/jane");
+    expect(String(props.comment)).toContain("crashed on");
   });
 });
 
@@ -1574,21 +1628,21 @@ describe("auth login telemetry events", () => {
   });
 
   it("forwards an explicit distinctId to trackEvent for user-level attribution", () => {
-    trackAuthLoginCompleted("oauth", "alice@example.com");
+    trackAuthLoginCompleted("oauth", "user-id-1");
     expect(trackEvent).toHaveBeenCalledWith(
       "auth_login_completed",
       { method: "oauth" },
-      "alice@example.com",
+      "user-id-1",
     );
   });
 
   it("identifyUser emits a $identify alias linking the anon install to the identity", () => {
-    identifyUser("user-id-1", { email: "alice@example.com", heygen_username: "alice" });
+    identifyUser("user-id-1", { heygen_username: "alice" });
     expect(trackEvent).toHaveBeenCalledWith(
       "$identify",
       {
         $anon_distinct_id: "anon-test-123",
-        $set: { email: "alice@example.com", heygen_username: "alice" },
+        $set: { heygen_username: "alice" },
       },
       "user-id-1",
     );

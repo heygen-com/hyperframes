@@ -84,6 +84,10 @@ the ID scheme changed, so each project uploads once more under a new ID:
 hyperframes cloudrun sites create ./my-project
 ```
 
+An upload with a site ID that already exists reuses what that ID stored. Uploads leave out env files, Git data and
+files in key or credentials folders, so to refresh a site created by an earlier version, create it again under a
+new site ID rather than passing the old one.
+
 Use `render-batch` with a JSONL file when one template needs many sets of
 variables:
 
@@ -112,6 +116,12 @@ hyperframes cloudrun destroy --project my-gcp-project
 
 `destroy` removes the Terraform-managed stack and its render bucket. Download
 anything that must be retained before running it.
+
+A successful `destroy` also removes the saved stack record, so the next
+`sites create`, `render` or `render-batch` asks for a new `deploy`. Before each
+upload the CLI lists the buckets of the deployed project and stops if the render
+bucket is not one of them, which needs the `storage.buckets.list` permission on
+that project.
 
 ## Programmatic use
 

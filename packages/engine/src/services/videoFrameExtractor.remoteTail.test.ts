@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,8 +13,12 @@ vi.mock("./systemMemory.js", async (importOriginal) => ({
   usableCpuCount: () => 4,
 }));
 import type { VideoElement } from "../types.js";
-import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { declareContentAddressedUrl } from "../utils/ffprobe.js";
+import { getFfmpegBinary, getFfprobeBinary } from "../utils/ffmpegBinaries.js";
+import {
+  buildProbeFactsText,
+  declareContentAddressedUrl,
+  declareProbeFactsUrl,
+} from "../utils/ffprobe.js";
 import { extractAllVideoFrames } from "./videoFrameExtractor.js";
 
 const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"], { encoding: "utf-8" }).status === 0;
@@ -158,16 +162,116 @@ describe.skipIf(!HAS_FFMPEG)(
       },
     );
 
-    it("leaves a variable-frame-rate source to a full extraction", async () => {
-      const deferred = await extractAllVideoFrames([window("vfr.mp4", 1)], dir, {
-        fps: 30,
-        outputDir: join(dir, "defer-vfr"),
+    it.each([
+      { fps: 30, mediaStart: 1 },
+      { fps: 24, mediaStart: 9.3 },
+      { fps: 30, mediaStart: 9.5 },
+    ])(
+      "defers a variable-frame-rate window from $mediaStart s at $fps fps, counting as extracting it does",
+      async (c) => {
+        const options = { fps: c.fps, outputDir: join(dir, `full-vfr-${c.fps}-${c.mediaStart}`) };
+        const full = await extractAllVideoFrames([window("vfr.mp4", c.mediaStart)], dir, options);
+        const deferred = await extractAllVideoFrames([window("vfr.mp4", c.mediaStart)], dir, {
+          ...options,
+          outputDir: join(dir, `defer-vfr-${c.fps}-${c.mediaStart}`),
+          deferRangeExtraction: true,
+        });
+
+        expect(deferred.errors).toEqual([]);
+        expect(deferred.extracted[0]?.deferredRange).toMatchObject({ startTime: c.mediaStart });
+        expect(deferred.extracted[0]?.srcPath).toBe(join(dir, "vfr.mp4"));
+        expect(deferred.extracted[0]?.totalFrames).toBe(full.extracted[0]?.totalFrames);
+      },
+    );
+  },
+);
+
+describe.skipIf(!HAS_FFMPEG)(
+  "a remote VFR source whose final frame is held by a long packet",
+  { timeout: 120_000 },
+  () => {
+    let dir: string;
+    let server: Server;
+
+    beforeAll(async () => {
+      dir = mkdtempSync(join(tmpdir(), "hf-remote-vfr-tail-"));
+      mkdirSync(join(dir, "local"));
+      const encoded = join(dir, "encoded.mp4");
+      const local = join(dir, "local", "rec.mp4");
+      // 120 unevenly spaced frames (62, every third of the rest, then a red one near 3.9 s). The remux stretches the
+      // last packet to end the stream at 4 s: exactly 30 fps on average, so the stored facts look constant.
+      const encode = spawnSync(getFfmpegBinary(), [
+        ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:rate=60:duration=3.9"],
+        ...["-f", "lavfi", "-i", "color=c=red:s=160x90:d=0.1:r=10"],
+        ...[
+          "-filter_complex",
+          "[0]select='lt(n\\,62)+not(mod(n\\,3))*gte(n\\,62)'[a];[a][1]concat=n=2:v=1[v]",
+        ],
+        ...["-map", "[v]", "-fps_mode", "vfr", "-c:v", "libx264", "-bf", "0", encoded],
+      ]);
+      expect(encode.status).toBe(0);
+      const counted = spawnSync(
+        getFfprobeBinary(),
+        [
+          ...["-v", "error", "-select_streams", "v", "-count_packets"],
+          ...["-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", "--", encoded],
+        ],
+        { encoding: "utf-8" },
+      );
+      const packets = Number(counted.stdout.trim());
+      expect(packets).toBe(120);
+      const remux = spawnSync(getFfmpegBinary(), [
+        ...["-v", "error", "-y", "-i", encoded, "-c", "copy"],
+        ...["-bsf:v", `setts=duration=if(eq(N\\,${packets - 1})\\,4/TB-PTS\\,DURATION)`, local],
+      ]);
+      expect(remux.status).toBe(0);
+      const body = readFileSync(local);
+      const facts = await buildProbeFactsText(local);
+      server = createServer((req, res) => {
+        if (req.url === "/facts.json") return void res.writeHead(200).end(facts);
+        const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
+        res.writeHead(206, {
+          "Accept-Ranges": "bytes",
+          "Content-Length": body.length - start,
+          "Content-Range": `bytes ${start}-${body.length - 1}/${body.length}`,
+          "Content-Type": "video/mp4",
+        });
+        res.end(body.subarray(start));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    });
+
+    afterAll(async () => {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("counts the final frame as a full extraction does, with the source's probe facts stored", async () => {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      declareProbeFactsUrl(`${base}/rec.mp4`, `${base}/facts.json`);
+      const clip = (): VideoElement => ({
+        id: "rec",
+        src: "rec.mp4",
+        start: 0,
+        end: 4,
+        mediaStart: 0,
+        loop: false,
+        hasAudio: false,
+      });
+      const full = await extractAllVideoFrames([clip()], join(dir, "local"), {
+        fps: 15,
+        outputDir: join(dir, "full"),
+      });
+      const deferred = await extractAllVideoFrames([clip()], join(dir, "remote"), {
+        fps: 15,
+        outputDir: join(dir, "deferred"),
         deferRangeExtraction: true,
+        urlByAbsentLocalPath: new Map([[join(dir, "remote", "rec.mp4"), `${base}/rec.mp4`]]),
       });
 
-      expect(deferred.errors).toEqual([]);
-      expect(deferred.extracted[0]?.deferredRange).toBeUndefined();
-      expect(deferred.extracted[0]?.framePaths.size).toBeGreaterThan(0);
+      expect(full.extracted[0]?.metadata.isVFR).toBe(true);
+      expect(deferred.extracted[0]?.deferredRange).toBeDefined();
+      expect(deferred.extracted[0]?.totalFrames).toBe(full.extracted[0]?.totalFrames);
     });
   },
 );

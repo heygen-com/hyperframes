@@ -25,6 +25,12 @@
       "types": "./dist/appOwnedPaths.d.mts",
       "environments": ["bun", "node"]
     },
+    "./compositionDependencies.mjs": {
+      "source": "./src/compositionDependencies.mjs",
+      "runtime": "./src/compositionDependencies.mjs",
+      "types": "./dist/compositionDependencies.d.mts",
+      "environments": ["bun", "node"]
+    },
     "./grantRefusal.mjs": {
       "source": "./src/grantRefusal.mjs",
       "runtime": "./src/grantRefusal.mjs",
@@ -41,6 +47,12 @@
       "source": "./src/index.mjs",
       "runtime": "./src/index.mjs",
       "types": "./dist/index.d.mts",
+      "environments": ["bun", "node"]
+    },
+    "./ownOriginPageLoad.mjs": {
+      "source": "./src/ownOriginPageLoad.mjs",
+      "runtime": "./src/ownOriginPageLoad.mjs",
+      "types": "./dist/ownOriginPageLoad.d.mts",
       "environments": ["bun", "node"]
     },
     "./projectLock.mjs": {
@@ -119,6 +131,12 @@
       "source": "./src/reviewVersionSentences.mjs",
       "runtime": "./src/reviewVersionSentences.mjs",
       "types": "./dist/reviewVersionSentences.d.mts",
+      "environments": ["bun", "node"]
+    },
+    "./signInReturn.mjs": {
+      "source": "./src/signInReturn.mjs",
+      "runtime": "./src/signInReturn.mjs",
+      "types": "./dist/signInReturn.d.mts",
       "environments": ["bun", "node"]
     },
     "./signedInRequest.mjs": {

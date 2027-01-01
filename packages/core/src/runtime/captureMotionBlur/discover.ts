@@ -1,13 +1,14 @@
 /**
  * Which elements to blur: the ones that move fast enough for a smear to show.
  *
- * One scan: candidates are elements whose inline style changes or that a CSS / WAAPI animation
+ * One scan: candidates are elements whose inline style or SVG transform changes or that a CSS / WAAPI animation
  * moves; they must reach MIN_SPEED px/frame outside any 3D context (the redraw is 2D), and only
  * the outermost of nested candidates is kept. A large element that is see-through while it moves
  * (a sweep, a light leak) is no mover: its crop would carry the scene beneath it along its path.
  */
 
-import { isHtmlElement } from "../domRealm";
+import { isSvgGraphicsElement } from "../domRealm";
+import { isMover, type Mover } from "./mover";
 import { inkPad } from "./ink";
 import { individualIs3d } from "./pose";
 
@@ -38,20 +39,38 @@ export interface DiscoverOptions {
   /** Seek the composition (timeline + adapters) to a time. */
   seek: (t: number) => void;
   onStep?: (i: number, steps: number) => void;
-  onFast?: (i: number, steps: number, fast: ReadonlySet<HTMLElement>) => void;
-  onStepBoxes?: (i: number, boxes: ReadonlyArray<DOMRect | undefined>) => void;
+  onFast?: (i: number, steps: number, fast: ReadonlySet<Mover>) => void;
+  onBoxes?: (step: number, boxes: ReadonlyMap<Mover, DOMRect>) => void;
 }
 
 export interface Discovery {
-  movers: HTMLElement[];
+  movers: Mover[];
   /** Every element whose pose changes at all; their transforms are never cached. */
   dynamic: Set<Element>;
   /** Px each mover's ink reaches past its box (shadows, glows), the largest seen. */
-  pads: Map<HTMLElement, number>;
+  pads: Map<Mover, number>;
 }
 
-// The whole inline style in one read; opacity or colour tweens only cost a rect check.
-const styleKey = (el: HTMLElement): string => el.getAttribute("style") ?? "";
+type InlinePose = { style: string | null; transform?: string | null };
+
+function inlinePose(el: Mover): InlinePose {
+  const style = el.getAttribute("style");
+  return isSvgGraphicsElement(el) ? { style, transform: el.getAttribute("transform") } : { style };
+}
+
+function unchanged(el: Mover, { style, transform }: InlinePose): boolean {
+  return (
+    el.getAttribute("style") === style &&
+    (transform === undefined || el.getAttribute("transform") === transform)
+  );
+}
+
+function applyPose(el: Mover, { style, transform }: InlinePose): void {
+  if (style === null) el.removeAttribute("style");
+  else el.setAttribute("style", style);
+  if (transform === null) el.removeAttribute("transform");
+  else if (transform !== undefined) el.setAttribute("transform", transform);
+}
 
 function optedOut(el: Element, scene: Element): boolean {
   for (let n: Element | null = el; n && n !== scene; n = n.parentElement) {
@@ -77,13 +96,13 @@ function in3d(el: Element, scene: Element): boolean {
 }
 
 /** Elements a CSS animation or WAAPI animation moves (no inline style to diff). */
-function pageAnimated(scene: Element): Set<HTMLElement> {
-  const out = new Set<HTMLElement>();
+function pageAnimated(scene: Element): Set<Mover> {
+  const out = new Set<Mover>();
   if (typeof document.getAnimations !== "function") return out;
   for (const animation of document.getAnimations()) {
     const effect = animation.effect as KeyframeEffect | null;
     const target = effect?.target;
-    if (!isHtmlElement(target) || !scene.contains(target)) continue;
+    if (!isMover(target) || !scene.contains(target)) continue;
     const frames = typeof effect?.getKeyframes === "function" ? effect.getKeyframes() : [];
     if (frames.some((frame) => Object.keys(frame).some((k) => ANIMATED_POSE_PROPS.has(k))))
       out.add(target);
@@ -100,7 +119,7 @@ function alphaOf(color: string): number {
 
 type Bitmap = HTMLImageElement | HTMLCanvasElement;
 
-const isBitmap = (el: HTMLElement): el is Bitmap => el.tagName === "IMG" || el.tagName === "CANVAS";
+const isBitmap = (el: Mover): el is Bitmap => el.tagName === "IMG" || el.tagName === "CANVAS";
 
 const ALPHA_PROBE = 32;
 
@@ -123,7 +142,7 @@ function bitmapHasAlpha(el: Bitmap): boolean {
 }
 
 /** Whether the element, on screen right now, lets what is beneath its box show through. */
-function seesThrough(el: HTMLElement, scene: Element, hasAlpha: Map<Bitmap, boolean>): boolean {
+function seesThrough(el: Mover, scene: Element, hasAlpha: Map<Bitmap, boolean>): boolean {
   let alpha = 1;
   for (let n: Element | null = el; n && n !== scene; n = n.parentElement) {
     alpha *= parseFloat(getComputedStyle(n).opacity);
@@ -137,8 +156,21 @@ function seesThrough(el: HTMLElement, scene: Element, hasAlpha: Map<Bitmap, bool
   return !/^(VIDEO|PICTURE)$/.test(el.tagName) && paintSeesThrough(el);
 }
 
-function paintSeesThrough(el: HTMLElement): boolean {
+function transparentRect(cs: CSSStyleDeclaration): boolean {
+  return (
+    parseFloat(cs.getPropertyValue("rx")) > 0 ||
+    parseFloat(cs.getPropertyValue("ry")) > 0 ||
+    cs.fill === "none" ||
+    cs.fill.startsWith("url(") ||
+    alphaOf(cs.fill) * parseFloat(cs.fillOpacity) < 0.99 ||
+    cs.clipPath !== "none" ||
+    cs.maskImage !== "none"
+  );
+}
+
+function paintSeesThrough(el: Mover): boolean {
   const cs = getComputedStyle(el);
+  if (isSvgGraphicsElement(el) && el.localName === "rect") return transparentRect(cs);
   if (alphaOf(cs.backgroundColor) >= 0.99) return false;
   if (cs.backgroundImage === "none") return true;
   return [...cs.backgroundImage.matchAll(/rgba\([^)]*,\s*([\d.]+)\)/g)].some(
@@ -146,9 +178,10 @@ function paintSeesThrough(el: HTMLElement): boolean {
   );
 }
 
-/** How far a box's farthest-moving edge travelled between two reads; 0 when either is empty. */
-function edgeShift(a: DOMRect | undefined, b: DOMRect | undefined): number {
-  if (!a || !b || !a.width || !b.width) return 0;
+/** How far a box's farthest-moving edge travelled between two reads, including vertical SVG strokes. */
+function edgeShift(el: Mover, a: DOMRect | undefined, b: DOMRect | undefined): number {
+  if (!a || !b) return 0;
+  if ((!a.width || !b.width) && !(isSvgGraphicsElement(el) && a.height && b.height)) return 0;
   return Math.max(
     Math.abs(a.left - b.left),
     Math.abs(a.top - b.top),
@@ -157,13 +190,48 @@ function edgeShift(a: DOMRect | undefined, b: DOMRect | undefined): number {
   );
 }
 
-/** Boxes of `els` now, but with their inline style put back: their own change left out. */
-function rectsAtStyle(els: HTMLElement[], styles: string[]): DOMRect[] {
-  const now = els.map(styleKey);
-  els.forEach((el, i) => el.setAttribute("style", styles[i] ?? ""));
+/** Boxes of `els` now, but with their original pose: their own change left out. */
+function rectsAtPose(els: Mover[], styles: InlinePose[]): DOMRect[] {
+  const now = els.map(inlinePose);
+  els.forEach((el, i) => applyPose(el, styles[i]!));
   const rects = els.map((el) => el.getBoundingClientRect());
-  els.forEach((el, i) => el.setAttribute("style", now[i] ?? ""));
+  els.forEach((el, i) => applyPose(el, now[i]!));
   return rects;
+}
+
+const scanSteps = (durationSeconds: number, fps: number): number =>
+  Math.min(Math.max(1, Math.round(durationSeconds * fps)), SCAN_STEPS);
+
+interface RecordedBoxes {
+  base: ReadonlyMap<Mover, DOMRect>;
+  steps: Array<ReadonlyMap<Mover, DOMRect>>;
+}
+
+function emitBoxes(
+  onBoxes: DiscoverOptions["onBoxes"],
+  step: number,
+  all: readonly Mover[],
+  rects: ReadonlyArray<DOMRect | undefined>,
+): void {
+  if (!onBoxes) return;
+  const boxes = new Map<Mover, DOMRect>();
+  rects.forEach((box, j) => {
+    const el = all[j];
+    if (el && box) boxes.set(el, box);
+  });
+  onBoxes(step, boxes);
+}
+
+function auditFastElements(
+  fast: ReadonlySet<Mover>,
+  scene: Element,
+  threeD: Set<Mover>,
+  measure: (el: Mover) => void,
+): void {
+  for (const el of fast) {
+    if (in3d(el, scene)) threeD.add(el);
+    measure(el);
+  }
 }
 
 export function discoverMovers({
@@ -173,25 +241,26 @@ export function discoverMovers({
   seek,
   onStep,
   onFast,
-  onStepBoxes,
+  onBoxes,
 }: DiscoverOptions): Discovery {
   seek(0);
-  const all = [...scene.querySelectorAll("*")].filter(isHtmlElement);
+  const all = [...scene.querySelectorAll("*")].filter(isMover);
   const dynamic = new Set<Element>(pageAnimated(scene));
-  const first = all.map(styleKey);
+  const first = all.map(inlinePose);
   const baseRects = all.map((el) => el.getBoundingClientRect());
+  emitBoxes(onBoxes, -1, all, baseRects);
   const frames = Math.max(1, Math.round(durationSeconds * fps));
   // One pass, about every other frame on a typical composition. A whip shorter than one step
   // can be under-measured; ponytail: raise SCAN_STEPS if a fast move goes unblurred.
-  const steps = Math.min(frames, SCAN_STEPS);
+  const steps = scanSteps(durationSeconds, fps);
   const framesPerStep = frames / steps;
-  const fast = new Set<HTMLElement>();
-  const threeD = new Set<HTMLElement>();
-  const pads = new Map<HTMLElement, number>();
-  const measure = (el: HTMLElement): void => {
+  const fast = new Set<Mover>();
+  const threeD = new Set<Mover>();
+  const pads = new Map<Mover, number>();
+  const measure = (el: Mover): void => {
     pads.set(el, Math.max(pads.get(el) ?? 0, inkPad(el)));
   };
-  const seeThrough = new Set<HTMLElement>();
+  const seeThrough = new Set<Mover>();
   const alphaCache = new Map<Bitmap, boolean>();
   const sceneRect = scene.getBoundingClientRect();
   const largeArea = sceneRect.width * sceneRect.height * LARGE_SHARE;
@@ -205,25 +274,25 @@ export function discoverMovers({
     const rects: Array<DOMRect | undefined> = [];
     const fresh: number[] = [];
     all.forEach((el, j) => {
-      if (!dynamic.has(el) && styleKey(el) === first[j]) return;
+      if (!dynamic.has(el) && unchanged(el, first[j]!)) return;
       if (!dynamic.has(el)) fresh.push(j);
       dynamic.add(el);
       rects[j] = el.getBoundingClientRect();
     });
-    onStepBoxes?.(i, rects);
+    emitBoxes(onBoxes, i, all, rects);
     const away = fresh.filter(
-      (j) => edgeShift(baseRects[j], rects[j]) / framesPerStep >= MIN_SPEED,
+      (j) => edgeShift(all[j]!, baseRects[j], rects[j]) / framesPerStep >= MIN_SPEED,
     );
-    const before = rectsAtStyle(
-      away.map((j) => all[j] as HTMLElement),
-      away.map((j) => first[j] ?? ""),
+    const before = rectsAtPose(
+      away.map((j) => all[j]!),
+      away.map((j) => first[j]!),
     );
     away.forEach((j, k) => {
       prev[j] = before[k];
     });
     rects.forEach((box, j) => {
       const el = all[j];
-      if (!el || edgeShift(prev[j], box) / framesPerStep < MIN_SPEED) return;
+      if (!el || edgeShift(el, prev[j], box) / framesPerStep < MIN_SPEED) return;
       if (!fast.has(el)) measure(el);
       fast.add(el);
       if (
@@ -236,12 +305,7 @@ export function discoverMovers({
     });
     onFast?.(i, steps, fast);
     // Style reads up the chain are the costly part; every 10th step is enough to see a 3D turn.
-    if (i % 10 === 0 || i === steps) {
-      for (const el of fast) {
-        if (in3d(el, scene)) threeD.add(el);
-        measure(el);
-      }
-    }
+    if (i % 10 === 0 || i === steps) auditFastElements(fast, scene, threeD, measure);
     prev = rects;
   }
 
@@ -257,17 +321,41 @@ export interface ScanOptions extends Omit<DiscoverOptions, "seek"> {
   events: boolean;
 }
 
-/** Every changing element's box, at 1/64 px, as one number per step. */
-function boxesKey(boxes: ReadonlyArray<DOMRect | undefined>): number {
-  let h = 0x811c9dc5;
-  const mix = (v: number): void => {
-    h = Math.imul(h ^ v, 0x01000193);
-  };
-  boxes.forEach((b, j) => {
-    if (!b) return;
-    for (const v of [j, b.left, b.top, b.width, b.height]) mix(Math.round(v * 64));
+const sameBox = (a: DOMRect, b: DOMRect): boolean =>
+  Math.round(a.left * 64) === Math.round(b.left * 64) &&
+  Math.round(a.top * 64) === Math.round(b.top * 64) &&
+  Math.round(a.width * 64) === Math.round(b.width * 64) &&
+  Math.round(a.height * 64) === Math.round(b.height * 64);
+
+function stepBoxesDiffer(
+  targets: readonly Mover[],
+  recorded: RecordedBoxes,
+  step: number,
+): boolean {
+  const stepMap = recorded.steps[step];
+  const fallback = step === 0 ? recorded.base : undefined;
+  return targets.some((el) => {
+    const loud = stepMap?.get(el) ?? fallback?.get(el);
+    return loud !== undefined && !sameBox(el.getBoundingClientRect(), loud);
   });
-  return h;
+}
+
+function quietBoxesDiffer(
+  targets: readonly Mover[],
+  recorded: RecordedBoxes,
+  steps: number,
+  durationSeconds: number,
+  quiet: (t: number) => void,
+): boolean {
+  for (let i = 0; i <= steps; i++) {
+    quiet((i / steps) * durationSeconds);
+    if (stepBoxesDiffer(targets, recorded, i)) {
+      if (i > 0) quiet(0);
+      return true;
+    }
+  }
+  quiet(0);
+  return false;
 }
 
 export function whileCallbacksMuted<T>(
@@ -283,7 +371,7 @@ export function whileCallbacksMuted<T>(
   }
 }
 
-/** Discovery, and whether pose reads need callbacks: when they change an element's style or box. */
+/** Discovery, and whether pose reads need callbacks: when they move a mover or its ancestor. */
 export function scanMovers({
   seek,
   events,
@@ -292,29 +380,27 @@ export function scanMovers({
   ...scan
 }: ScanOptions): Discovery & { readEvents: boolean } {
   const quiet = (t: number): void => seek(t, true);
-  const rewindThroughEveryCall = (): void => seek(0, false);
   if (!events) {
     return { ...discoverMovers({ ...scan, seek: quiet, onStep, onFast }), readEvents: false };
   }
-  // Loud first: run after the silent scan, it starts at the end and fires a one-off call once more.
-  const loud: number[] = [];
+  const recorded: RecordedBoxes = { base: new Map(), steps: [] };
   const found = discoverMovers({
     ...scan,
     seek: (t) => seek(t, false),
     onStep,
     onFast,
-    onStepBoxes: (i, boxes) => {
-      loud[i] = boxesKey(boxes);
+    onBoxes: (step, boxes) => {
+      if (step < 0) recorded.base = boxes;
+      else recorded.steps[step] = boxes;
     },
   });
-  let differs = false;
-  discoverMovers({
-    ...scan,
-    seek: quiet,
-    onStepBoxes: (i, boxes) => {
-      differs ||= boxesKey(boxes) !== loud[i];
-    },
-  });
-  rewindThroughEveryCall();
+  // Rewind loudly right after the loud scan so one-off calls fire an even number of times even on early exit.
+  seek(0, false);
+  const targets = [...found.dynamic].filter(
+    (el): el is Mover => isMover(el) && found.movers.some((m) => el === m || el.contains(m)),
+  );
+  if (targets.length === 0) return { ...found, readEvents: false };
+  const steps = scanSteps(scan.durationSeconds, scan.fps);
+  const differs = quietBoxesDiffer(targets, recorded, steps, scan.durationSeconds, quiet);
   return { ...found, readEvents: differs };
 }

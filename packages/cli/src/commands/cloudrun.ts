@@ -15,7 +15,7 @@ import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js
  */
 
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defineCommand } from "../utils/defineCommand.js";
 import { type CanvasResolution, terminalLines, terminalText } from "@hyperframes/core";
@@ -34,6 +34,7 @@ import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperfr
 import { isMissingPackageError, missingPackageMessage } from "../utils/missingPackage.js";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
+import { wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Deploy the Cloud Run render stack", "hyperframes cloudrun deploy --project my-gcp-project"],
@@ -338,6 +339,8 @@ async function runDeploy(args: Record<string, unknown>): Promise<void> {
     console.error("[cloudrun deploy] --project <gcp-project-id> is required.");
     failUsage();
   }
+  const maxInstances = parsePositiveInt(args["max-instances"], "--max-instances");
+  const timeout = parsePositiveInt(args.timeout, "--timeout");
   const region = (args.region as string | undefined) ?? "us-central1";
   const repo = (args.repo as string | undefined) ?? "hyperframes";
   const { getTerraformModuleDir } = await cloudRunAdapter("deploy");
@@ -415,7 +418,12 @@ async function runDeploy(args: Record<string, unknown>): Promise<void> {
   run("terraform", ["init", "-input=false"], { cwd: tfDir });
   run(
     "terraform",
-    ["apply", "-input=false", "-auto-approve", ...machineVars(args, project, region, image)],
+    [
+      "apply",
+      "-input=false",
+      "-auto-approve",
+      ...machineVars(args, project, region, image, maxInstances, timeout),
+    ],
     { cwd: tfDir },
   );
 
@@ -447,6 +455,8 @@ function machineVars(
   project: string,
   region: string,
   image: string,
+  maxInstances: number | undefined,
+  timeout: number | undefined,
 ): string[] {
   const vars = [
     "-var",
@@ -458,8 +468,6 @@ function machineVars(
   ];
   const cpu = args.cpu as string | undefined;
   const memory = args.memory as string | undefined;
-  const maxInstances = parsePositiveInt(args["max-instances"], "--max-instances");
-  const timeout = parsePositiveInt(args.timeout, "--timeout");
   if (cpu) vars.push("-var", `cpu=${cpu}`);
   if (memory) vars.push("-var", `memory=${memory}`);
   if (maxInstances !== undefined) vars.push("-var", `max_instances=${maxInstances}`);
@@ -475,23 +483,24 @@ function findRepoRoot(tfDir: string): string | null {
   return null;
 }
 
+export function cloudBuildConfigYaml(image: string): string {
+  return [
+    "steps:",
+    "- name: gcr.io/cloud-builders/docker",
+    `  args: ["build","--build-arg","TARGETARCH=amd64","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
+    `images: ["${image}"]`,
+    "timeout: 3600s",
+    "",
+  ].join("\n");
+}
+
 function writeCloudBuildConfig(image: string): string {
   const cfgPath = join(stateDir(), "cloudrun-cloudbuild.yaml");
   mkdirSync(stateDir(), { recursive: true });
   // The build context (passed to `gcloud builds submit` as the repo root) is
   // referenced as "." inside the config; the Dockerfile path is relative to
   // that context.
-  writeFileSync(
-    cfgPath,
-    [
-      "steps:",
-      "- name: gcr.io/cloud-builders/docker",
-      `  args: ["build","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
-      `images: ["${image}"]`,
-      "timeout: 3600s",
-      "",
-    ].join("\n"),
-  );
+  writeFileSync(cfgPath, cloudBuildConfigYaml(image));
   return cfgPath;
 }
 
@@ -516,6 +525,7 @@ async function runSites(args: Record<string, unknown>): Promise<void> {
   const handle = await deploySite({
     projectDir: resolve(projectDir),
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     siteId: args["site-id"] as string | undefined,
     includeOutsideFiles: args["include-outside-files"] === true,
     onNotice: (message) => console.error(terminalLines(message)),
@@ -537,7 +547,7 @@ function resolveCloudRunFps(
   projectDir: string,
   command: "render" | "render-batch",
 ): DistributedFps {
-  const fps = parseIntFlag(args.fps) ?? defaultCloudFps(projectDir);
+  const fps = parseIntFlag(args.fps, "--fps") ?? defaultCloudFps(projectDir);
   if (isDistributedFps(fps)) return fps;
   console.error(
     `[cloudrun ${command}] --fps must be one of ${DISTRIBUTED_FPS.join(", ")}; got ${fps}.`,
@@ -565,7 +575,6 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
   const config = buildRenderConfig(args, fps, width, height, variables);
   const intervalMs = parsePositiveInt(args["wait-interval-ms"], "--wait-interval-ms") ?? 5000;
   const state = readState(args);
-
   const { renderToCloudRun, getRenderProgress } = await cloudRunAdapter("render");
   const handle = await renderToCloudRun({
     projectDir: resolve(projectDir),
@@ -573,6 +582,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
     onNotice: (message) => console.error(terminalLines(message)),
     config: config as Parameters<typeof renderToCloudRun>[0]["config"],
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     projectId: state.projectId,
     location: state.region,
     workflowId: state.workflowId,
@@ -587,7 +597,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
       console.log(`${c.accent("✓ render started")} renderId=${terminalText(handle.renderId)}`);
       console.log(`  output → ${terminalText(handle.outputGcsUri)}`);
       console.log(
-        `  progress: ${c.accent(`hyperframes cloudrun progress ${terminalText(handle.executionName)}`)}`,
+        `  progress: ${c.accent(`hyperframes cloudrun progress ${wordArg(handle.executionName, "<execution name>")}`)}`,
       );
     }
     return;
@@ -673,6 +683,8 @@ async function runRenderBatch(args: Record<string, unknown>): Promise<void> {
     failUsage();
   }
   const fps = resolveCloudRunFps(args, projectDir, "render-batch");
+  const maxConcurrent =
+    parsePositiveInt(args["max-concurrent"], "--max-concurrent") ?? DEFAULT_BATCH_MAX_CONCURRENT;
   buildRenderConfig(args, fps, width, height, undefined);
   if (!existsSync(resolve(batchPath))) {
     printFailureLine((show) => `[cloudrun render-batch] batch file not found: ${show(batchPath)}`);
@@ -695,8 +707,6 @@ async function runRenderBatch(args: Record<string, unknown>): Promise<void> {
     return;
   }
 
-  const maxConcurrent =
-    parsePositiveInt(args["max-concurrent"], "--max-concurrent") ?? DEFAULT_BATCH_MAX_CONCURRENT;
   const state = readState(args);
   const { deploySite, renderToCloudRun } = await cloudRunAdapter("render-batch");
 
@@ -705,6 +715,7 @@ async function runRenderBatch(args: Record<string, unknown>): Promise<void> {
   const siteHandle = await deploySite({
     projectDir: resolve(projectDir),
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     siteId: args["site-id"] as string | undefined,
     includeOutsideFiles: args["include-outside-files"] === true,
     onNotice: (message) => console.error(terminalLines(message)),
@@ -790,8 +801,9 @@ function parseBatchFile(path: string): BatchEntry[] {
 async function runDestroy(args: Record<string, unknown>): Promise<void> {
   const { getTerraformModuleDir } = await cloudRunAdapter("destroy");
   const tfDir = getTerraformModuleDir();
-  const state = existsSync(statePath())
-    ? (JSON.parse(readFileSync(statePath(), "utf8")) as Partial<StackState>)
+  const stateFile = statePath();
+  const state = existsSync(stateFile)
+    ? (JSON.parse(readFileSync(stateFile, "utf8")) as Partial<StackState>)
     : {};
   const project = (args.project as string | undefined) ?? state.projectId;
   const region = (args.region as string | undefined) ?? state.region ?? "us-central1";
@@ -824,8 +836,28 @@ async function runDestroy(args: Record<string, unknown>): Promise<void> {
   } catch {
     // A failed pre-apply shouldn't block the destroy attempt below.
   }
+  const managedBucket = managedBucketName(tfDir);
   run("terraform", ["destroy", "-input=false", "-auto-approve", ...vars], { cwd: tfDir });
+  if (managedBucket && managedBucket === state.bucketName) forgetStack(stateFile);
   console.log(`${c.accent("✓ destroyed.")}`);
+}
+
+function managedBucketName(tfDir: string): string | undefined {
+  try {
+    return capture("terraform", ["output", "-raw", "render_bucket_name"], { cwd: tfDir });
+  } catch {
+    return undefined;
+  }
+}
+
+function forgetStack(stateFile: string): void {
+  try {
+    rmSync(stateFile, { force: true });
+  } catch (error) {
+    console.error(
+      `[cloudrun destroy] could not remove ${terminalText(stateFile)} (${terminalText(normalizeErrorMessage(error))}). Remove it by hand.`,
+    );
+  }
 }
 
 // ── config + variables helpers (shared by render + render-batch) ────────────
@@ -913,15 +945,26 @@ function parseOutputResolution(raw: unknown): {
 // ── parse helpers ─────────────────────────────────────────────────────────
 
 // fallow-ignore-next-line complexity
-function parseIntFlag(raw: unknown): number | undefined {
+function parseIntFlag(raw: unknown, flagName: string): number | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
-  const n = Number.parseInt(String(raw), 10);
-  return Number.isFinite(n) ? n : undefined;
+  const token = String(raw);
+  if (!/^-?\d+$/.test(token)) {
+    throw new CliUsageError(
+      `[cloudrun] ${flagName} must be a whole integer token; got ${JSON.stringify(token)}`,
+    );
+  }
+  const n = Number.parseInt(token, 10);
+  if (!Number.isSafeInteger(n)) {
+    throw new CliUsageError(
+      `[cloudrun] ${flagName} must be a safe integer; got ${JSON.stringify(token)}`,
+    );
+  }
+  return n;
 }
 function parsePositiveInt(raw: unknown, flagName: string): number | undefined {
-  const n = parseIntFlag(raw);
+  const n = parseIntFlag(raw, flagName);
   if (n === undefined) return undefined;
-  if (!Number.isInteger(n) || n < 1) {
+  if (n < 1) {
     throw new CliUsageError(`[cloudrun] ${flagName} must be a positive integer; got ${n}`);
   }
   return n;

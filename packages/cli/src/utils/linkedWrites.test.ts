@@ -17,7 +17,8 @@ import { pullTemplate } from "../commands/templates.js";
 import { outDir, writeImage } from "../measure/media.js";
 import { writeParakeetTranscript } from "../whisper/parakeet.js";
 import { checkSnapshotDirectory } from "./checkSnapshotDirectory.js";
-import { writeTurn, type Turn } from "./historyOwner.js";
+import { openProjectHistory } from "@hyperframes/studio-server/history";
+import { historyDeps, writeTurn, type Turn } from "./historyOwner.js";
 import { recordReceivedFiles } from "./privateProjectFile.js";
 import { recordProjectRegistryItems, seedProjectAuthoringSkill } from "./projectConfig.js";
 import { withProjectLock } from "./projectLock.js";
@@ -60,22 +61,26 @@ describe("history turn markers", () => {
     parts: [],
   });
 
-  it("replace a linked marker instead of writing through it", () => {
+  it("replace a linked marker instead of writing through it", async () => {
     const { project, victim } = setup();
-    mkdirSync(records(project));
+    historyDeps.historyRoot = mkdtempSync(join(tmpdir(), "hf-record-links-history-"));
+    roots.push(historyDeps.historyRoot);
+    await (
+      await openProjectHistory({ projectDir: project, historyRoot: historyDeps.historyRoot })
+    ).close();
     const marker = join(records(project), "history-turn.json");
     symlinkSync(victim, marker);
 
-    writeTurn(project, turn("a1b2"));
+    await writeTurn(project, turn("a1b2"));
 
     expect(readFileSync(victim, "utf8")).toBe("keep me");
     expect(isLink(marker)).toBe(false);
   });
 
-  it("refuse a linked .hyperframes folder", () => {
+  it("refuse a linked .hyperframes folder", async () => {
     const { project, outside } = setup();
     linkRecordsFolderOut(project, outside);
-    expect(() => writeTurn(project, turn("a1b2"))).toThrow(/Could not write/);
+    await expect(writeTurn(project, turn("a1b2"))).rejects.toThrow(/Could not/);
     expect(readdirSync(outside)).toEqual(["victim.txt"]);
   });
 });

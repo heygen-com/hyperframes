@@ -8,7 +8,7 @@ import {
   isCompositionElement,
 } from "../core.types";
 import type { GsapAnimation } from "@hyperframes/parsers";
-import { serializeGsapAnimations, keyframesToGsapAnimations } from "@hyperframes/parsers";
+import { serializeTimelineScript, keyframesToGsapAnimations } from "@hyperframes/parsers";
 import { GSAP_CDN, BASE_STYLES, ZOOM_CONTAINER_STYLES } from "../templates/constants";
 import { COMPOSITION_ATTRIBUTES } from "../compositionContract.js";
 import { MEDIA_ELEMENT_LEAD_SECONDS } from "../runtime/mediaClock";
@@ -280,7 +280,7 @@ export function generateGsapTimelineScript(
   if (animations && animations.length > 0) {
     // Merge provided animations with keyframe animations
     const allAnimations = [...animations, ...keyframeAnimations];
-    gsapScript = serializeGsapAnimations(allAnimations, "tl", {
+    gsapScript = serializeTimelineScript(allAnimations, {
       includeMediaSync: hasMedia,
       mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });
@@ -299,7 +299,7 @@ export function generateGsapTimelineScript(
     }
   } else if (keyframeAnimations.length > 0) {
     // Use only keyframe animations
-    gsapScript = serializeGsapAnimations(keyframeAnimations, "tl", {
+    gsapScript = serializeTimelineScript(keyframeAnimations, {
       includeMediaSync: hasMedia,
       mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });
@@ -839,9 +839,16 @@ function generateDefaultGsapAnimations(
       const time = tl.time();
       document.querySelectorAll("video[data-start], audio[data-start]").forEach(function(media) {
         const start = parseFloat(media.dataset.start);
-        const end = parseFloat(media.dataset.end) || Infinity;
-        const mediaTime = time - start;
+        const parsedEnd = parseFloat(media.dataset.end);
+        const duration = parseFloat(media.dataset.duration);
+        const end = Number.isFinite(parsedEnd)
+          ? parsedEnd
+          : Number.isFinite(duration)
+            ? start + duration
+            : Infinity;
         if (time >= start && time < end) {
+          const offset = Number(media.dataset.mediaStart);
+          const mediaTime = time - start + (Number.isFinite(offset) && offset > 0 ? offset : 0);
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
             media.currentTime = mediaTime + ${MEDIA_ELEMENT_LEAD_SECONDS};
           }

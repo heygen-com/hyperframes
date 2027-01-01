@@ -1,22 +1,34 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { BodyReader } from "./body.js";
 import { busyWith } from "./mailbox.js";
-import { selfCommand } from "./cutouts.js";
-import { type Clip, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
-import { appendTo, isOwnFile, ownOrMissing, workFolder, writeOver } from "./output.js";
+import { selfCommand, useProjectFolders } from "./cutouts.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
+import { type Clip, clipFromPage, clipOf, refuse, type Scanned, scanned, wordsOf } from "./clip.js";
+import {
+  appendTo,
+  folderIn,
+  isOwnFile,
+  ownOrMissing,
+  refuseLinksBelow,
+  workFolder,
+  writeOver,
+} from "./output.js";
 import { Refused } from "./refused.js";
+import { fileBelow } from "./fileBelow.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
+import { useTemplates } from "./sameOrigin.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
@@ -40,6 +52,7 @@ export class Work {
   private readerKept: BodyReader | null = null;
   private scanKept: Promise<Scanned> | null = null;
   private presetKept: Preset | null | undefined = undefined;
+  private presetTextKept: string | undefined;
   private effectsKept: Promise<Map<string, Effect>> | null = null;
   private stylesKept: Promise<Style[]> | null = null;
   private brandKept: Brand | null = null;
@@ -49,7 +62,12 @@ export class Work {
     readonly dir: string,
     readonly state: State,
     readonly onStatus: (message: string) => void = () => {},
-  ) {}
+  ) {
+    useProjectFolders(state.project, dir);
+    useTemplates(state.project, async () =>
+      [...(await this.effects()).values()].map((one) => one.template),
+    );
+  }
 
   static async create(
     dir: string,
@@ -67,23 +85,29 @@ export class Work {
     dir: string,
     onStatus?: (message: string) => void,
     project?: string,
+    library?: string,
   ): Promise<Work> {
     // The folder is checked before its state is read: the state cannot vouch for the folder it sits in.
     const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
     const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
-      refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
+      refuse(
+        `${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`,
+        "work_folder",
+      ),
     );
     const state = objectOf(given);
-    workFolder(project ?? String(state.project), at);
+    const root = project === undefined ? keptProject(at, state.project) : resolve(project);
+    workFolder(root, at);
+    const style = typeof state.style === "string" ? keptStyle(state.style) : undefined;
     return new Work(
       at,
       {
-        project: project ?? String(state.project),
-        library: String(state.library),
+        project: root,
+        library: library === undefined ? keptLibrary(root, state.library) : resolve(library),
         clip: String(state.clip),
         run_id: String(state.run_id ?? ""),
-        ...(typeof state.style === "string" ? { style: state.style } : {}),
+        ...(style ? { style } : {}),
         library_version: typeof state.library_version === "string" ? state.library_version : null,
         library_serial: typeof state.library_serial === "number" ? state.library_serial : null,
       },
@@ -92,6 +116,10 @@ export class Work {
   }
 
   file(name: string): string {
+    if (!fileBelow(this.dir, name))
+      throw new Refused(
+        `${JSON.stringify(name)} is not a file inside the work folder ${this.dir}.`,
+      );
     return join(this.dir, name);
   }
 
@@ -117,8 +145,10 @@ export class Work {
     this.readerKept = null;
   }
 
-  async clip(): Promise<Clip> {
-    this.clipKept ??= await clipOf(this.state.project, this.state.clip);
+  async clip(page?: string): Promise<Clip> {
+    const { project, clip } = this.state;
+    this.clipKept ??=
+      page === undefined ? await clipOf(project, clip) : await clipFromPage(project, page, clip);
     return this.clipKept;
   }
 
@@ -201,19 +231,26 @@ export class Work {
       if (style && !this.presetKept)
         throw new Refused(
           `There is no style ${style} in the library: ${join(this.state.library, "presets", style, "preset.json")} is not there.`,
+          "no_style",
         );
     }
     return this.presetKept;
   }
 
-  /** The graphics to choose from: the preset's own (not its caption treatments), or the library's. */
+  presetText(preset: Preset): string {
+    return (this.presetTextKept ??= readFileSync(join(preset.folder, "STYLE.md"), "utf8"));
+  }
+
+  /** The graphics to choose from, excluding the preset's caption treatments. */
+  graphicsFor(clip: Clip, speech: boolean): Map<string, Effect> {
+    const preset = this.preset;
+    const all = pool(preset?.folder ?? this.state.library, clip, speech);
+    return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
+  }
+
   effects(): Promise<Map<string, Effect>> {
-    this.effectsKept ??= (async () => {
-      const clip = await this.clip();
-      const preset = this.preset;
-      const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
-      return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
-    })();
+    this.effectsKept ??= (async () =>
+      this.graphicsFor(await this.clip(), (await this.words()).length > 0))();
     this.effectsKept.catch(() => (this.effectsKept = null));
     return this.effectsKept;
   }
@@ -275,7 +312,7 @@ export class Work {
     const name = join(CLOCKS, `${key.replace(/[^a-z0-9]+/gi, "-")}.txt`);
     if (this.has(name)) return Number(await readFile(this.file(name), "utf8"));
     const now = Date.now();
-    await mkdir(this.file(CLOCKS), { recursive: true });
+    folderIn(this.dir, this.file(CLOCKS));
     await writeOver(this.file(name), String(now));
     return now;
   }
@@ -285,6 +322,38 @@ export class Work {
   }
 }
 
+function keptProject(dir: string, named: Json | undefined): string {
+  if (
+    typeof named !== "string" ||
+    !isAbsolute(named) ||
+    resolve(dir) !== join(resolve(named), ".hyperframes", "auto")
+  )
+    throw new Error(
+      `${dir} is not the .hyperframes/auto folder of the project its state.json names; give the project with --project`,
+    );
+  return resolve(named);
+}
+
+function keptLibrary(project: string, named: Json | undefined): string {
+  if (typeof named !== "string" || !isWithinProjectRoot(project, resolve(project, named)))
+    throw new Error(
+      `the library in the work folder's state.json is not inside ${project}; give the library with --library`,
+    );
+  const library = resolve(project, named);
+  refuseLinksBelow(project, library);
+  if (!statSync(library, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error(
+      "the library in the work folder's state.json is not a folder; give the library with --library",
+    );
+  return library;
+}
+
+function keptStyle(named: string): string {
+  if (!/^[\w][\w.-]*$/.test(named) || named.includes(".."))
+    throw new Error(`the style in the work folder's state.json is not a preset's name: ${named}`);
+  return named;
+}
+
 const execFileAsync = promisify(execFile);
 
 /** The CLI's own transcribe on HeyGen's speech model, run as a command; with no HeyGen sign-in it fails and says so. */
@@ -292,6 +361,7 @@ export async function transcribe(project: string, clip: string, into: string): P
   const [command, args] = selfCommand(["transcribe", clip, "--dir", into, "--engine", "heygen"]);
   await execFileAsync(command, args, {
     cwd: project,
+    env: projectEnvForChild(),
     timeout: 660_000,
     maxBuffer: 64 * 1024 * 1024,
   });

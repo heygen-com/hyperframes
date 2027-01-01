@@ -103,6 +103,8 @@ export const NLEPreview = memo(function NLEPreview({
     onStageRef?.(stageRef);
   }, [onStageRef]);
 
+  useEffect(() => () => usePlayerStore.getState().setPlayWhenReady(false), []);
+
   // Composition switch: drop any in-flight shadow reload (skipped on first mount).
   const previousActiveKeyRef = useRef(activeKey);
   useEffect(() => {
@@ -522,6 +524,7 @@ export const NLEPreview = memo(function NLEPreview({
                     applyInitialZoom();
                   }}
                   onCompositionLoadingChange={onCompositionLoadingChange}
+                  isPlayTarget
                   onReadyToShowChange={onLiveReadyToShowChange}
                   onPreviewError={onLivePreviewError}
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}
@@ -540,10 +543,11 @@ export const NLEPreview = memo(function NLEPreview({
                 // Loads hidden behind the live slot until promoted.
                 <Player
                   key={`${activeKey}-${slot.gen}`}
-                  ref={setShadowIframeNode}
+                  ref={(node) => setShadowIframeNode(node, slot.gen)}
                   directUrl={slot.url}
                   onLoad={() => onShadowIframeLoad(slot.gen)}
                   onReadyToShowChange={(ready) => onShadowReadyChange(slot.gen, ready)}
+                  readyWhileShaderWarms
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}
                   onPreviewError={(message) => onShadowError(slot.gen, message)}
                   portrait={portrait}

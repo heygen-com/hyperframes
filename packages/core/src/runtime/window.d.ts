@@ -7,6 +7,7 @@ import type {
 import type { HyperframePickerApi } from "../inline-scripts/pickerApi";
 import type { PlayerAPI } from "../core.types";
 import type { ClipTree } from "./clipTree";
+import type { RuntimeGifFinding } from "./runtimeGif";
 import type { SvgSelectorAliases } from "../compiler/svgSelectorAliases";
 
 type ThreeClockLike = {
@@ -56,6 +57,8 @@ declare global {
     __renderReady?: boolean;
     /** Set when start-up or the render-ready publish threw; readiness waits fail with it instead of seeking. */
     __hfStartupError?: string;
+    /** The rejected `buildReady` key, the startup error it recorded (a later startup error no longer equals `message`), and the other keys unsettled then. */
+    __hfBuildReadyRejection?: { key: string; message: string; pending: string[] };
     __hfRuntimeTeardown?: (() => void) | null;
     /** What each composition's scripts started on gsap's global timeline, by composition id. */
     __hfSceneAnimations?: Record<string, SceneAnimation[]> | null;
@@ -97,20 +100,27 @@ declare global {
      * freshly-injected `__render_frame__` images. See `forceDispatchSeekEvent`.
      */
     __hfReseekGpu?: (time: number) => void;
+    /** Capture-only timeline measurement, before playback adjusts the media volume. */
+    __hfSeekAudioProbe?: (seconds: number) => void;
     /**
      * Await GPU work registered synchronously by `hf-seek` listeners through
-     * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds.
+     * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds, `offScreenCopies: false`
+     * only those of clips not shown now, which may never load, and `"due"` those not due soon either.
      */
     __hfWaitForSeekCompletion?: (options?: {
       videoFrames?: boolean;
+      offScreenCopies?: boolean | "due";
       timeoutMs?: number;
     }) => Promise<void>;
+    /** What `__hfWaitForSeekCompletion()` would wait for now: open waits by kind. */
+    __hfPendingSeekHolds?: () => Partial<Record<string, number>>;
     /**
      * Canonical root-timeline start for a media element. Snapshot capture uses
      * this runtime-owned resolver so reference expressions, authored timing
      * restoration, and arbitrary composition nesting cannot drift.
      */
     __hfResolveMediaStartSeconds?: (element: Element) => number;
+    __hfRuntimeGifs?: () => Promise<RuntimeGifFinding[]>;
     __HF_PICKER_API?: HyperframePickerApi;
     gsap?: {
       timeline: (params?: { paused?: boolean }) => RuntimeTimelineLike;

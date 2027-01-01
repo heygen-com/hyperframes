@@ -54,7 +54,9 @@ export type CaptureWarningCode =
   | "sub_timeline_script_failure"
   | "script_error_isolated"
   | "vfx_failure"
-  | "live_map_detected";
+  | "live_map_detected"
+  | "hdr_effect_dropped"
+  | "hdr_colour_label_guessed";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -105,6 +107,12 @@ export interface CaptureOptions {
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
   injectsVideoFrames?: boolean;
+  largeRasterTiles?: boolean;
+  /**
+   * Draw SVG dash patterns far finer than a pixel as solid lines, on frames whose dash count would
+   * stall the browser. Absent means off; see `services/fineDashes.ts`.
+   */
+  solidFineDashes?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
@@ -113,6 +121,7 @@ export interface CaptureOptions {
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
   onScreenshotRetry?: () => void;
+  onSetupPassed?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
    * NTSC is `{ num: 30000, den: 1001 }`. Captures are scheduled by the
@@ -122,6 +131,11 @@ export interface CaptureOptions {
   fps: Fps;
   format?: "jpeg" | "png";
   transparent?: boolean;
+  /**
+   * Paint the page as the layered compositor sees it: html, body and the composition root
+   * cleared, over opaque black. An opaque capture then equals a layered composite of the frame.
+   */
+  layeredBackground?: boolean;
   hiddenElementIds?: string[];
   quality?: number;
   /**
@@ -166,6 +180,7 @@ export interface CaptureOptions {
   compositionHash?: string;
   /** The frames of this session's task, [start, end); an interleaved task captures only some of them. */
   staticDedupFrameRange?: { start: number; end: number };
+  visibilityChunkIndex?: number;
   deferStaticDedup?: boolean;
   onStaticDedupActivity?: () => void;
   /**

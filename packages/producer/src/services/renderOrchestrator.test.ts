@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, win32 } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { stat } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { dirname, join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -10,12 +20,18 @@ import type {
 } from "@hyperframes/engine";
 import {
   CaptureFailure,
+  classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
+  DrawElementVerificationError,
   executeParallelCapture,
   mergeWorkerFrames,
+  ownerFilesOf,
+  PageScriptBusyError,
+  readCaptureOverrides,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "./htmlCompiler.js";
+import { CaptureStageError } from "./render/captureStageError.js";
 
 // Replace only the two engine functions the adaptive-retry loop uses to touch
 // disk; everything else (distributeFrames, types, etc.) stays real so the loop
@@ -48,13 +64,14 @@ import {
   resetCaptureAttemptProgress,
   shouldRetryViaPinnedFallback,
   isDeRendererStallError,
+  isPageScriptBusyError,
   isSequentialCaptureStallError,
   isParallelCaptureStallError,
   isParallelStreamForced,
   fallbackCaptureModeLabel,
   isRetryableEncoderDeath,
   scanElementTags,
-  envInt,
+  integerSwitch,
   isDeParallelRouterEnabled,
   mergeWorkerInitObservability,
   PROBE_READ_TIMEOUT_MS,
@@ -70,6 +87,8 @@ import {
   resolveDeSingleMinFrames,
   isCaptureParallelStreamRouterEnabled,
   shouldSegmentCapture,
+  resolveVideoLayerWorkerCount,
+  assertDiskFallbackAllowed,
   SEGMENTED_MIN_SECONDS_AFTER_SOAK,
   resolveParallelCaptureMode,
   shouldStreamParallelCapture,
@@ -103,6 +122,8 @@ import {
   writeCompiledArtifacts,
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
+import { ObservedCaptureModes } from "./render/perfSummary.js";
+import { createOwnedRenderDir, createRenderWorkDir } from "./render/renderDirOwner.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -111,6 +132,41 @@ describe("resolveRenderWorkDirPrefix", () => {
     expect(resolveRenderWorkDirPrefix(outputPath, "long-render-job-id", "win32", "C:/Temp")).toBe(
       join("C:/Temp", "hf-render-"),
     );
+  });
+
+  it("renders in the Windows profile cache and clears dead work left in both earlier locations", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+    const local = join(home, "AppData", "Local");
+    const temp = join(local, "Temp");
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("TMPDIR", temp);
+    vi.stubEnv("TEMP", temp);
+    vi.stubEnv("TMP", temp);
+    try {
+      mkdirSync(temp, { recursive: true });
+      const legacy = join(local, "hyperframes", "work");
+      mkdirSync(legacy, { recursive: true });
+      const dead = createOwnedRenderDir(join(legacy, "hf-render-"));
+      const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
+
+      const temporary = createOwnedRenderDir(join(temp, "hf-render-"));
+      writeFileSync(join(temporary, "owner.json"), JSON.stringify({ ...owner, pid }));
+      const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
+      const workDir = createRenderWorkDir(prefix, local);
+
+      expect(dirname(workDir)).toBe(join(home, ".cache", "hyperframes", "work"));
+      expect(existsSync(dead)).toBe(false);
+      expect(existsSync(temporary)).toBe(false);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("keeps macOS frames out of the project folder, which a sync client may be watching", () => {
@@ -159,17 +215,20 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
-  it("propagates an untrusted drawElement frame even if all disk frames exist", async () => {
+  it.each([
+    new DrawElementCaptureError(0, "No cached paint record"),
+    new DrawElementVerificationError("drawElement self-verify failed", {
+      kind: "psnr",
+      frameIndex: 0,
+    }),
+  ])("propagates %s without merging untrusted disk frames", async (cause) => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-de-untrusted-"));
     const framesDir = join(workDir, "frames");
     mkdirSync(framesDir);
-    const error = new Error("capture stage failed", {
-      cause: new DrawElementCaptureError(0, "No cached paint record"),
-    });
+    const error = new Error("capture stage failed", { cause });
+    writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
     vi.mocked(executeParallelCapture).mockRejectedValueOnce(error);
-    vi.mocked(mergeWorkerFrames).mockImplementationOnce(async () => {
-      writeFileSync(join(framesDir, "frame_000000.jpg"), Buffer.alloc(100));
-    });
+    vi.mocked(mergeWorkerFrames).mockRejectedValueOnce(new Error("move failed"));
     try {
       await expect(
         executeDiskCaptureWithAdaptiveRetry({
@@ -188,6 +247,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         }),
       ).rejects.toBe(error);
       expect(executeParallelCapture).toHaveBeenCalledTimes(1);
+      expect(mergeWorkerFrames).not.toHaveBeenCalled();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -280,6 +340,312 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
     }
   });
 
+  it("drops a worker's frame file that landed without a record, so the retry captures it again", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-late-frame-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-late-frame-frames-"));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    const land = (outputDir: string, frame: number, body: string, onProgress?: Progress) => {
+      mkdirSync(outputDir, { recursive: true });
+      const path = join(outputDir, formatCaptureFrameName(frame, "jpg"));
+      writeFileSync(path, body);
+      onProgress?.({ landedFrame: { index: frame, path } });
+    };
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        const [first, second] = tasks;
+        land(first!.outputDir, 0, "beginframe", onProgress as Progress);
+        land(first!.outputDir, 1, "beginframe", onProgress as Progress);
+        // Its worker's deadline already passed: the file lands, its record never does.
+        land(second!.outputDir, 2, "late screenshot");
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: worker 1 timed out",
+          sessionModes: ["beginframe", "screenshot"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+        for (const task of tasks) {
+          for (let frame = task.startFrame; frame < task.endFrame; frame++) {
+            land(task.outputDir, frame, "beginframe", onProgress as Progress);
+          }
+        }
+        return tasks.map((task) => ({
+          workerId: task.workerId,
+          framesCaptured: task.endFrame - task.startFrame,
+          startFrame: task.startFrame,
+          endFrame: task.endFrame,
+          durationMs: 1,
+          captureMode: "beginframe" as const,
+          frameCaptureMode: "beginframe" as const,
+        }));
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(readFileSync(join(framesDir, formatCaptureFrameName(2, "jpg")), "utf8")).toBe(
+        "beginframe",
+      );
+      expect([...observedModes.frames]).toEqual(["beginframe"]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  describe("moving the workers' frames into one folder", () => {
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    type Land = (task: number, frame: number, body?: string) => string;
+
+    /** One capture of 4 frames by 2 workers; `draw` lands them and looks around while capture still runs. */
+    async function captureWith(
+      draw: (land: Land, framesDir: string) => Promise<void>,
+      cfg: Partial<EngineConfig> = {},
+    ) {
+      const workDir = mkdtempSync(join(tmpdir(), "hf-early-move-work-"));
+      const framesDir = mkdtempSync(join(tmpdir(), "hf-early-move-frames-"));
+      made.push(workDir, framesDir);
+      const actual =
+        await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+      vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+      vi.mocked(executeParallelCapture).mockImplementationOnce(
+        async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+          await draw((task, frame, body = "drawn frame") => {
+            const { outputDir } = tasks[task]!;
+            mkdirSync(outputDir, { recursive: true });
+            const path = join(outputDir, formatCaptureFrameName(frame, "jpg"));
+            writeFileSync(path, body);
+            (onProgress as Progress)({ landedFrame: { index: frame, path } });
+            return path;
+          }, framesDir);
+          return [];
+        },
+      );
+      const onFrameMoveActivity = vi.fn();
+      const onFramesMoved = vi.fn();
+      const result = await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: false,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: cfg as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        onFrameMoveActivity,
+        onFramesMoved,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const frames = readdirSync(framesDir).sort();
+      const read = (frame: number) =>
+        readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
+      return { result, frames, read, onFrameMoveActivity, onFramesMoved };
+    }
+    const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
+    /** Any move started before has run by now: file calls are taken in order. */
+    const fileWorkDone = async (dir: string) => {
+      for (let i = 0; i < 20; i++) await stat(dir);
+    };
+    const made: string[] = [];
+    afterEach(() => {
+      for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("moves a frame as soon as it is drawn, not all of them after the last one", async () => {
+      let gone = false;
+      const run = await captureWith(async (land, framesDir) => {
+        const first = land(0, 0);
+        await vi.waitFor(() => expect(existsSync(join(framesDir, name(0)))).toBe(true));
+        gone = !existsSync(first);
+        for (const [task, frame] of [
+          [0, 1],
+          [1, 2],
+          [1, 3],
+        ] as const)
+          land(task, frame);
+      });
+      expect(gone).toBe(true);
+      expect([run.result, run.frames]).toEqual([undefined, [0, 1, 2, 3].map(name)]);
+      expect(run.onFramesMoved.mock.calls.at(-1)).toEqual([4, 4]);
+    });
+
+    it("leaves drawElement's frames with their worker until capture ends, and reports their move", async () => {
+      let stayed = false;
+      const run = await captureWith(
+        async (land, framesDir) => {
+          const paths = [land(0, 0), land(0, 1), land(1, 2), land(1, 3)];
+          await fileWorkDone(framesDir);
+          stayed = paths.every((path) => existsSync(path));
+        },
+        { useDrawElement: true },
+      );
+      expect(stayed).toBe(true);
+      expect([run.result, run.frames]).toEqual([undefined, [0, 1, 2, 3].map(name)]);
+      expect(run.onFramesMoved.mock.calls).toEqual([1, 2, 3, 4].map((done) => [done, 4]));
+    });
+
+    it("has no move under way any more when a stopped capture ends", async () => {
+      const paths: string[] = [];
+      const stopped = new Error("stopped");
+      const run = await captureWith(async (land) => {
+        paths.push(land(0, 0), land(1, 2));
+        throw stopped;
+      });
+      expect(run.result).toBe(stopped);
+      expect(run.frames).toEqual([0, 2].map(name));
+      expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFrameMoveActivity).toHaveBeenCalledTimes(2);
+      expect(run.onFramesMoved).not.toHaveBeenCalled();
+    });
+
+    it("does not let an abandoned worker's late frame replace one already there", async () => {
+      let late: Land | undefined;
+      const run = await captureWith(async (land) => {
+        late = land;
+        for (const [task, frame] of [
+          [0, 0],
+          [0, 1],
+          [1, 2],
+          [1, 3],
+        ] as const)
+          land(task, frame);
+      });
+      const path = late!(0, 0, "late frame");
+      await fileWorkDone(tmpdir());
+      expect([run.read(0), existsSync(path)]).toEqual(["drawn frame", true]);
+    });
+  });
+
+  it("never lets a writer left from an abandoned capture overwrite a later capture's frame", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stale-writer-work-"));
+    const framesDirs = [0, 1].map(() => mkdtempSync(join(tmpdir(), "hf-stale-writer-frames-")));
+    const actual =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    let abandonedFrame = "";
+    const capture = (body: string) =>
+      vi
+        .mocked(executeParallelCapture)
+        .mockImplementationOnce(async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+          const task = tasks[0]!;
+          mkdirSync(task.outputDir, { recursive: true });
+          const path = join(task.outputDir, formatCaptureFrameName(0, "jpg"));
+          writeFileSync(path, body);
+          (onProgress as Progress)({ landedFrame: { index: 0, path } });
+          // The abandoned capture's worker writes once more, after this capture recorded its frame.
+          if (abandonedFrame) writeFileSync(abandonedFrame, "stale beginframe");
+          abandonedFrame = path;
+          return [];
+        });
+    capture("beginframe");
+    capture("screenshot");
+    const run = (framesDir: string) =>
+      executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 1,
+        initialWorkerCount: 1,
+        allowRetry: false,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+      });
+    try {
+      await run(framesDirs[0]!);
+      await run(framesDirs[1]!);
+      expect(readFileSync(join(framesDirs[1]!, formatCaptureFrameName(0, "jpg")), "utf8")).toBe(
+        "screenshot",
+      );
+    } finally {
+      for (const dir of [workDir, ...framesDirs]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the modes of a failed attempt whose frames it kept, beside the retry's", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-modes-retry-frames-"));
+    const write = (frames: number[]) =>
+      frames.forEach((i) =>
+        writeFileSync(join(framesDir, formatCaptureFrameName(i, "jpg")), "captured-frame"),
+      );
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture)
+      .mockImplementationOnce(async () => {
+        write([0, 1, 2]);
+        throw new CaptureFailure({
+          kind: "transient_browser",
+          message: "[Parallel] Capture failed: Target closed",
+          sessionModes: ["beginframe"],
+          frameModes: ["beginframe"],
+        });
+      })
+      .mockImplementation(async () => {
+        write([3]);
+        return [
+          {
+            workerId: 0,
+            framesCaptured: 1,
+            startFrame: 3,
+            endFrame: 4,
+            durationMs: 1,
+            captureMode: "screenshot",
+            frameCaptureMode: "screenshot",
+          },
+        ];
+      });
+    const observedModes = new ObservedCaptureModes();
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        observedModes,
+      });
+      expect(executeParallelCapture).toHaveBeenCalledTimes(2);
+      expect([...observedModes.frames].sort()).toEqual(["beginframe", "screenshot"]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
   it("runs exactly one attempt (no worker-halving retries) when an attempt captures zero frames", async () => {
     // Capture writes nothing -> framesDir stays empty -> every frame still missing.
     vi.mocked(executeParallelCapture).mockResolvedValue([]);
@@ -320,7 +686,74 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
   });
 });
 
-describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () => {
+describe("executeDiskCaptureWithAdaptiveRetry: capture options after a stall", () => {
+  const stall = "[Parallel] Capture failed: Worker 0: Runtime.callFunctionOn timed out";
+  const crash = "[Parallel] Capture failed: Worker 0: Target closed";
+
+  afterEach(() => {
+    vi.mocked(executeParallelCapture).mockReset();
+    vi.mocked(mergeWorkerFrames).mockReset();
+  });
+
+  /** The tile choice each attempt launched with, when the first lands one of four frames and fails. */
+  async function tilesPerAttempt(failure: string, afterStall?: () => Partial<CaptureOptions>) {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-stall-options-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-stall-options-frames-"));
+    const land = (frame: number) =>
+      writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async () => {
+      if (vi.mocked(executeParallelCapture).mock.calls.length === 1) {
+        land(0);
+        throw new Error(failure);
+      }
+      for (const frame of [1, 2, 3]) land(frame);
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: { width: 1920 } as CaptureOptions,
+        ...(afterStall && { captureOptionsAfterStall: afterStall }),
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+        dedupPerfs: [],
+      });
+      return vi.mocked(executeParallelCapture).mock.calls.map((call) => call[3]);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  }
+
+  // fails without the fix: the retry launched with the options that had just stalled
+  it("change for the retry after a stall, never for the first attempt", async () => {
+    expect(await tilesPerAttempt(stall, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920, largeRasterTiles: true },
+    ]);
+  });
+
+  it("stay as they are after a browser crash", async () => {
+    expect(await tilesPerAttempt(crash, () => ({ largeRasterTiles: true }))).toEqual([
+      { width: 1920 },
+      { width: 1920 },
+    ]);
+  });
+
+  it("stay as they are for a caller that names no change, as a local render", async () => {
+    expect(await tilesPerAttempt(stall)).toEqual([{ width: 1920 }, { width: 1920 }]);
+  });
+});
+
+describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer workers", () => {
   const stopped = (sizes: string) =>
     new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);
   const makeLog = () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() });
@@ -330,11 +763,28 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
+  const landFrames = (
+    framesDir: string,
+    task: { startFrame: number; endFrame: number; frameStride?: number },
+    rangeStart = 0,
+  ) => {
+    for (let frame = task.startFrame; frame < task.endFrame; frame += task.frameStride ?? 1) {
+      const name = formatCaptureFrameName(frame - rangeStart, "jpg");
+      writeFileSync(join(framesDir, name), "captured-frame");
+    }
+  };
+
   /** Four workers of six frames each are stopped halfway; the batches after that capture what they are given. */
   async function capture(
     firstStop: Error,
     secondStop?: Error,
-    pool: { workers: number; allowRetry: boolean } = { workers: 4, allowRetry: true },
+    pool: {
+      workers: number;
+      allowRetry: boolean;
+      rangeStart?: number;
+      interleaveFrames?: boolean;
+      onCall?: (call: number, tasks: unknown[]) => void;
+    } = { workers: 4, allowRetry: true },
   ) {
     const workDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-frames-"));
@@ -343,11 +793,10 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
       const call = vi.mocked(executeParallelCapture).mock.calls.length;
       if (call === 2 && secondStop) throw secondStop;
+      pool.onCall?.(call, tasks);
       for (const task of tasks) {
         const end = call === 1 ? task.startFrame + 3 : task.endFrame;
-        for (let frame = task.startFrame; frame < end; frame++) {
-          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
-        }
+        landFrames(framesDir, { ...task, endFrame: end }, pool.rangeStart);
       }
       if (call === 1) throw firstStop;
       return [];
@@ -360,6 +809,8 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
         totalFrames: 24,
         initialWorkerCount: pool.workers,
         allowRetry: pool.allowRetry,
+        frameRangeStart: pool.rangeStart,
+        interleaveFrames: pool.interleaveFrames,
         frameExt: "jpg",
         captureOptions: {} as CaptureOptions,
         createBeforeCaptureHook: () => null,
@@ -430,15 +881,15 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     expect(retryBatches).toHaveLength(0);
   });
 
-  it("fails on a second stop without another retry", async () => {
-    const second = stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB");
+  // Browsers stopped while still small can be retried with more than will fit once they have drawn.
+  it("retries a second stop with fewer browsers again", async () => {
     const { outcome, retryBatches } = await capture(
       stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB"),
-      second,
+      stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB"),
     );
 
-    expect(outcome).toBe(second);
-    expect(retryBatches).toHaveLength(1);
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map((batch) => batch.length)).toEqual([2, 1, 1, 1, 1]);
   });
 
   // A capture whose worker count was set by hand must fail on the stop, not run again with another count.
@@ -463,6 +914,169 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
 
     expect(outcome).toBe(stop);
     expect(retryBatches).toHaveLength(0);
+  });
+
+  const busyPool = (pageBusy = true) =>
+    new CaptureFailure({
+      kind: "authoring",
+      message: "[Parallel] Capture failed: Worker 0: busy",
+      cause: new PageScriptBusyError(45_000),
+      pageBusy,
+    });
+
+  // Guards: a slow page that only outlasts the limit while other browsers share the CPUs failed the whole capture.
+  it("captures the missing frames again with one browser after a busy page", async () => {
+    const { outcome, retryBatches, log } = await capture(busyPool());
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches).toEqual([[[3, 6]], [[9, 12]], [[15, 18]], [[21, 24]]]);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("kept the page busy"),
+      expect.objectContaining({ fromWorkers: 4, toWorkers: 1, missingFrames: 12 }),
+    );
+  });
+
+  const busyWorker = (startFrame: number, endFrame: number) =>
+    new CaptureFailure({
+      kind: "authoring",
+      message: "[Parallel] Capture failed: Worker 1: busy",
+      cause: new CaptureFailure({
+        kind: "authoring",
+        message: "busy",
+        cause: new PageScriptBusyError(45_000),
+        workerDiagnostics: [{ workerId: 1, framesCaptured: 0, startFrame, endFrame, lines: [] }],
+      }),
+    });
+
+  // Guards: a page stuck for good redoing every other missing frame before it fails again.
+  it("starts the one-browser retry at the busy worker's frames", async () => {
+    const { outcome, retryBatches } = await capture(busyWorker(110, 112), undefined, {
+      workers: 4,
+      allowRetry: true,
+      rangeStart: 100,
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.flat()).toEqual([
+      [110, 112],
+      [103, 106],
+      [109, 110],
+      [115, 118],
+      [121, 124],
+    ]);
+  });
+
+  // Guards: a retry that loses the frames of workers before the busy one when workers take frames in turn.
+  it("captures every frame again when workers take frames in turn, the busy worker's first", async () => {
+    const busy = busyWorker(101, 124);
+    const { outcome, retryBatches } = await capture(busy, undefined, {
+      workers: 4,
+      allowRetry: true,
+      rangeStart: 100,
+      interleaveFrames: true,
+      onCall: (call) => {
+        if (call === 1) throw busy;
+      },
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map(([task]) => task?.[0])).toEqual([101, 100, 102, 103]);
+  });
+
+  it("does not retry a page busy alone in a later batch of a retry", async () => {
+    const timeout = new CaptureFailure({
+      kind: "protocol_timeout",
+      message: "[Parallel] Capture failed: Worker 0: timed out",
+    });
+    const busy = busyPool();
+    const { outcome, retryBatches } = await capture(timeout, undefined, {
+      workers: 4,
+      allowRetry: true,
+      onCall: (call, tasks) => {
+        if (call !== 3) return;
+        tasks.splice(1);
+        throw busy;
+      },
+    });
+
+    expect(outcome).toBe(busy);
+    expect(retryBatches).toHaveLength(2);
+  });
+
+  it("fails when the page is still busy with one browser", async () => {
+    const alone = busyPool();
+    const { outcome, retryBatches } = await capture(busyPool(), alone);
+
+    expect(outcome).toBe(alone);
+    expect(retryBatches).toHaveLength(1);
+  });
+
+  it.each([
+    ["another worker failed of something else", false, { workers: 4, allowRetry: true }],
+    ["one browser was busy on its own", true, { workers: 1, allowRetry: true }],
+    ["retries are not allowed", true, { workers: 4, allowRetry: false }],
+    [
+      "the engine ran one browser of four",
+      true,
+      {
+        workers: 4,
+        allowRetry: true,
+        onCall: (_call: number, tasks: unknown[]) => tasks.splice(1),
+      },
+    ],
+  ])("does not retry a busy page when %s", async (_name, pageBusy, pool) => {
+    const busy = busyPool(pageBusy);
+    const { outcome, retryBatches } = await capture(busy, undefined, pool);
+
+    expect(outcome).toBe(busy);
+    expect(retryBatches).toHaveLength(0);
+  });
+
+  it("forwards known calibration memory and GPU verification only on attempt 0", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-known-rss-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-known-rss-frames-"));
+    const log = makeLog();
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
+      const call = vi.mocked(executeParallelCapture).mock.calls.length;
+      for (const task of tasks) {
+        const end = call === 1 ? task.startFrame + 3 : task.endFrame;
+        for (let frame = task.startFrame; frame < end; frame++) {
+          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+        }
+      }
+      if (call === 1) throw stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 24,
+        initialWorkerCount: 4,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log,
+        dedupPerfs: [],
+        knownBrowserRssMb: 420,
+        knownSoftwareGpuVerified: true,
+      });
+      const hooks = vi.mocked(executeParallelCapture).mock.calls.map((call) => call[9]);
+      expect(hooks.length).toBeGreaterThan(1);
+      expect(hooks[0]?.knownBrowserRssMb).toBe(420);
+      expect(hooks[0]?.knownSoftwareGpuVerified).toBe(true);
+      for (const retryHooks of hooks.slice(1)) {
+        expect(retryHooks?.knownBrowserRssMb).toBeUndefined();
+        expect(retryHooks?.knownSoftwareGpuVerified).toBeUndefined();
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -543,12 +1157,15 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
     const workDir = mkdtempSync(join(tmpdir(), "hf-transient-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-transient-frames-"));
     const log = makeLog();
-    let call = 0;
-    vi.mocked(executeParallelCapture).mockImplementation(async () => {
-      call++;
-      if (call === 1) {
+    const requested: number[] = [];
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _work, tasks) => {
+      requested.push(tasks.length);
+      if (requested.length === 1) {
         throw new Error("[Parallel] Capture failed: Worker 0: Network.enable timed out");
       }
+      // The engine can fit just one browser after the first page loads.
+      tasks[0]!.endFrame = tasks[1]!.endFrame;
+      tasks.splice(1);
       writeAllFrames(framesDir, 4);
       return [];
     });
@@ -571,7 +1188,8 @@ describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single
       });
 
       expect(vi.mocked(executeParallelCapture)).toHaveBeenCalledTimes(2);
-      expect(attempts.map((a) => a.workers)).toEqual([4, 2]);
+      expect(requested).toEqual([4, 2]);
+      expect(attempts.map((a) => a.workers)).toEqual([4, 1]);
       expect(attempts.map((a) => a.reason)).toEqual(["initial", "retry"]);
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Browser initialization timed out"),
@@ -979,13 +1597,13 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     };
   }
 
-  it("leaves Windows frame paths already under compiledDir unchanged", () => {
+  it("leaves Windows frame paths already under compiledDir unchanged", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.join(compiledDir, "__hyperframes_video_frames", "video-1");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
     const extracted = createExtractedFrames(outputDir, framePath);
 
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => {
@@ -1007,8 +1625,73 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(framePath);
   });
 
+  it("gives a clip that shares another clip's extraction its own frames folder", async () => {
+    // Two clips with the same source window are extracted once; the second
+    // comes back pointing at the first one's folder inside compiledDir.
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map([[0, posix.join(leaderDir, "frame_00001.jpg")]]),
+    };
+    const copies: Array<{ src: string; dest: string }> = [];
+
+    await materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: () => undefined,
+        symlinkSync: () => {
+          throw new Error("copy path should not invoke symlinkSync");
+        },
+        cpSync: (src, dest) => {
+          copies.push({ src, dest });
+        },
+      },
+      materializeSymlinks: true,
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(copies).toEqual([{ src: leaderDir, dest: ownDir }]);
+    expect(follower.outputDir).toBe(ownDir);
+    expect(follower.framePaths.get(0)).toBe(posix.join(ownDir, "frame_00001.jpg"));
+  });
+
+  it("gives a deferred clip that shares another clip's window an empty folder of its own", async () => {
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map<number, string>(),
+      deferredRange: { startTime: 0, durationSeconds: 2, format: "jpg" as const },
+    };
+    const made: string[] = [];
+
+    await materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: (path) => {
+          made.push(path);
+        },
+        symlinkSync: () => {
+          throw new Error("a deferred clip must not link to another clip's folder");
+        },
+        cpSync: () => {
+          throw new Error("a deferred clip must not copy another clip's folder");
+        },
+      },
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(made).toEqual([ownDir]);
+    expect(follower.outputDir).toBe(ownDir);
+  });
+
   // fallow-ignore-next-line code-duplication
-  it("remaps Windows cache frames under compiledDir using only the frame basename", () => {
+  it("remaps Windows cache frames under compiledDir using only the frame basename", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.resolve("D:\\cache\\abc123");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
@@ -1016,7 +1699,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const symlinks: Array<{ target: string; path: string }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1038,7 +1721,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("recursively copies frames into compiledDir when materializeSymlinks is true", () => {
+  it("recursively copies frames into compiledDir when materializeSymlinks is true", async () => {
     // Distributed plan() must produce a self-contained planDir — symlinks
     // don't survive S3 / GCS round-trips. With materializeSymlinks=true the
     // helper invokes cpSync(recursive) instead of symlinkSync.
@@ -1049,7 +1732,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1071,7 +1754,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("falls back to copying frames when symlinkSync fails with EPERM (Windows, no Developer Mode)", () => {
+  it("falls back to copying frames when symlinkSync fails with EPERM (Windows, no Developer Mode)", async () => {
     // Windows without Developer Mode/Administrator rejects symlink creation with
     // EPERM — high/standard-quality renders failed here while draft worked. The
     // helper must degrade to a recursive copy instead of throwing.
@@ -1082,7 +1765,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1104,13 +1787,13 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(win32.join(linkPath, "frame_000001.jpg"));
   });
 
-  it("rethrows a non-permission symlink error instead of masking it with a copy", () => {
+  it("rethrows a non-permission symlink error instead of masking it with a copy", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.resolve("D:\\cache\\abc123");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
     const extracted = createExtractedFrames(outputDir, framePath);
 
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
         pathModule: win32,
         fileSystem: {
@@ -1126,11 +1809,11 @@ describe("materializeExtractedFramesForCompiledDir", () => {
           },
         },
       }),
-    ).toThrow(/ENOSPC/);
+    ).rejects.toThrow(/ENOSPC/);
   });
 
   // fallow-ignore-next-line code-duplication
-  it("clears a stale dangling entry and re-stages when symlinkSync fails with EEXIST", () => {
+  it("clears a stale dangling entry and re-stages when symlinkSync fails with EEXIST", async () => {
     // After the extraction cache is GC'd, a symlink from a prior render dangles
     // (its target removed). existsSync() follows the dead link so the caller's
     // guard reads it as absent and reaches staging, but the link file itself
@@ -1146,7 +1829,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     let symlinkCalls = 0;
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1175,7 +1858,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("falls back to copying when symlinkSync fails with UNKNOWN (some Windows privilege denials)", () => {
+  it("falls back to copying when symlinkSync fails with UNKNOWN (some Windows privilege denials)", async () => {
     // Some Windows builds surface a no-symlink-privilege denial as an
     // UNKNOWN-coded error rather than EPERM/EACCES — it must still degrade to a
     // copy, not hard-fail the render.
@@ -1186,7 +1869,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1208,7 +1891,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("clears a stale entry and re-copies when the eager-copy path (materializeSymlinks) hits EEXIST", () => {
+  it("clears a stale entry and re-copies when the eager-copy path (materializeSymlinks) hits EEXIST", async () => {
     // #2025 routes Windows through the eager-copy branch. Reusing a dir a prior
     // Linux run populated with a (now dangling) symlink makes cpSync collide
     // with EEXIST — the recovery must clear the stale entry and re-copy, exactly
@@ -1223,7 +1906,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     let cpCalls = 0;
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       materializeSymlinks: true,
       fileSystem: {
@@ -1252,7 +1935,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(win32.join(linkPath, "frame_000001.jpg"));
   });
 
-  it("gives ids that differ only by case their own frames on a case-insensitive disk", () => {
+  it("gives ids that differ only by case their own frames on a case-insensitive disk", async () => {
     // macOS and Windows disks fold case: `s12-vB1` and `s12-vb1` named as-is are one folder.
     const entries = new Map<string, string>();
     const fold = (path: string) => path.toLowerCase();
@@ -1269,7 +1952,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const short = clip("s12-vB1", "/cache/hook", 64);
     const long = clip("s12-vb1", "/cache/sparks", 66);
 
-    materializeExtractedFramesForCompiledDir([short, long], "/job/compiled", {
+    await materializeExtractedFramesForCompiledDir([short, long], "/job/compiled", {
       fileSystem: {
         existsSync: (path) => entries.has(fold(String(path))),
         mkdirSync: () => undefined,
@@ -2046,6 +2729,34 @@ describe("capture calibration safeguards", () => {
 });
 
 describe("adaptive missing-frame retry helpers", () => {
+  // Guards: putting the busy worker's frames first losing or repeating a frame, with either way of sharing frames.
+  // The range starts off the stride, so its start has to be taken out. Taking turns needs the gaps in ascending order.
+  it.each([0, 1, 2, 3])("covers each missing frame once with worker %s's first", (busy) => {
+    const missing = [
+      { startFrame: 0, endFrame: 9 },
+      { startFrame: 11, endFrame: 24 },
+    ];
+    const wanted = Array.from({ length: 24 }, (_, f) => f).filter((f) => f !== 9 && f !== 10);
+    for (const stride of [1, 4]) {
+      const own =
+        stride === 1
+          ? { startFrame: 101 + busy * 6, endFrame: 107 + busy * 6 }
+          : { startFrame: 101 + busy, endFrame: 125 };
+      const tasks = buildMissingFrameRetryBatches(missing, 1, "/w", 1, 101, stride, own).flat();
+      const captured = tasks.flatMap((task) => {
+        const frames: number[] = [];
+        for (let f = task.startFrame; f < task.endFrame; f += stride) frames.push(f - 101);
+        return frames;
+      });
+      expect(wanted.filter((f) => !captured.includes(f))).toEqual([]);
+      expect(new Set(captured).size).toBe(captured.length);
+      const ownFrames = wanted.filter((f) =>
+        stride === 1 ? Math.floor(f / 6) === busy : f % 4 === busy,
+      );
+      expect(captured[0]).toBe(ownFrames[0]);
+    }
+  });
+
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -2103,6 +2814,30 @@ describe("adaptive missing-frame retry helpers", () => {
     }
 
     expect(findMissingFrameRanges(4, framesDir, "jpg")).toEqual([{ startFrame: 2, endFrame: 3 }]);
+  });
+
+  it("keeps separate gaps intact so a smaller pool can defer one without capturing a verified frame", () => {
+    const batches = buildMissingFrameRetryBatches(
+      [
+        { startFrame: 0, endFrame: 1 },
+        { startFrame: 4, endFrame: 15 },
+      ],
+      4,
+      "/w",
+      1,
+      101,
+    );
+    expect(batches).toHaveLength(1);
+    expect(
+      batches[0].map(({ startFrame, endFrame, outputFrameOffset }) => [
+        startFrame,
+        endFrame,
+        outputFrameOffset,
+      ]),
+    ).toEqual([
+      [101, 102, 101],
+      [105, 116, 101],
+    ]);
   });
 
   it("builds retry batches that cap active workers per attempt", () => {
@@ -3279,24 +4014,17 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
     });
   });
 
-  describe("envInt", () => {
-    afterEach(() => {
-      delete process.env.HF_TEST_ENV_INT;
+  describe("the short-band thresholds", () => {
+    const minFrames = (raw: string | undefined) =>
+      integerSwitch(readCaptureOverrides({ HF_DE_SHORT_MIN_FRAMES: raw }).shortBandMinFrames, 250);
+
+    it("fall back when unset, empty, non-numeric or fractional: a typo must not disable a guard", () => {
+      for (const raw of [undefined, "", "lots", "1.5"]) expect(minFrames(raw)).toBe(250);
     });
 
-    it("falls back when unset, empty, or non-numeric — a typo must not disable a guard", () => {
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-      process.env.HF_TEST_ENV_INT = "";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-      process.env.HF_TEST_ENV_INT = "lots";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(2500);
-    });
-
-    it("reads an explicit value, including 0 as a real disable", () => {
-      process.env.HF_TEST_ENV_INT = "700";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(700);
-      process.env.HF_TEST_ENV_INT = "0";
-      expect(envInt("HF_TEST_ENV_INT", 2500)).toBe(0);
+    it("read an explicit value, including 0 as a real disable", () => {
+      expect(minFrames("700")).toBe(700);
+      expect(minFrames("0")).toBe(0);
     });
   });
 
@@ -3336,11 +4064,16 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
   });
 
   it("is off unless HF_DE_SINGLE_MIN_FRAMES sets a floor", () => {
-    expect(resolveDeSingleMinFrames({})).toBe(0);
-    expect(resolveDeSingleMinFrames({ HF_DE_SINGLE_MIN_FRAMES: "" })).toBe(0);
-    expect(resolveDeSingleMinFrames({ HF_DE_SINGLE_MIN_FRAMES: "900" })).toBe(900);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({}))).toBe(0);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({ HF_DE_SINGLE_MIN_FRAMES: "" }))).toBe(0);
+    expect(resolveDeSingleMinFrames(readCaptureOverrides({ HF_DE_SINGLE_MIN_FRAMES: "900" }))).toBe(
+      900,
+    );
     expect(
-      shouldPreferSingleWorkerDrawElement({ ...eligible, minFrames: resolveDeSingleMinFrames({}) }),
+      shouldPreferSingleWorkerDrawElement({
+        ...eligible,
+        minFrames: resolveDeSingleMinFrames(readCaptureOverrides({})),
+      }),
     ).toBe(false);
   });
 
@@ -3360,10 +4093,6 @@ describe("shouldPreferSingleWorkerDrawElement (DE priority inversion)", () => {
     expect(
       shouldPreferSingleWorkerDrawElement({ ...eligible, singleWorkerStreamingOk: false }),
     ).toBe(false);
-  });
-
-  it("is a no-op when workers already resolved to 1", () => {
-    expect(shouldPreferSingleWorkerDrawElement({ ...eligible, workerCount: 1 })).toBe(false);
   });
 });
 
@@ -3446,22 +4175,32 @@ describe("resolveInversionRetryPlan (self-verify retry rollback)", () => {
 
 describe("isDeParallelRouterEnabled (kill switch parsing)", () => {
   it("defaults ON when unset or set-but-empty", () => {
-    expect(isDeParallelRouterEnabled({})).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "" })).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "   " })).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({}))).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "" }))).toBe(
+      true,
+    );
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "   " }))).toBe(
+      true,
+    );
   });
 
   it("honours every conventional spelling of off — an opt-out must never fail OPEN", () => {
     // A naive `!== "false"` would enable the router for all of these, handing
     // 3-worker parallel DE to a user who explicitly asked for none.
     for (const v of ["false", "FALSE", "False", "0", "off", "OFF", "no", "No", " false "]) {
-      expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: v })).toBe(false);
+      expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: v }))).toBe(
+        false,
+      );
     }
   });
 
   it("treats any other value as enabled", () => {
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "true" })).toBe(true);
-    expect(isDeParallelRouterEnabled({ HF_DE_PARALLEL_ROUTER: "1" })).toBe(true);
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "true" }))).toBe(
+      true,
+    );
+    expect(isDeParallelRouterEnabled(readCaptureOverrides({ HF_DE_PARALLEL_ROUTER: "1" }))).toBe(
+      true,
+    );
   });
 });
 
@@ -3750,28 +4489,6 @@ describe("shouldRetryViaPinnedFallback (widen the self-verify retry to generic c
     ).toBe(false);
   });
 
-  it("retries OOM too when the router pinned the worker count (fallback's Chrome processes are already dead by the time this runs, and the fallback is pooled/lighter than the pinned path)", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: undefined,
-        deParallelRouter: "routed",
-      }),
-    ).toBe(true);
-  });
-
-  it("retries OOM too when the inversion pinned the worker count", () => {
-    expect(
-      shouldRetryViaPinnedFallback({
-        isVerifyError: false,
-        isCancellation: false,
-        deWorkerInversion: "inverted",
-        deParallelRouter: undefined,
-      }),
-    ).toBe(true);
-  });
-
   it("does not retry a generic failure on an already-reverted cohort (no pin left to retreat from)", () => {
     expect(
       shouldRetryViaPinnedFallback({
@@ -3902,6 +4619,28 @@ describe("sequential capture stall recovery", () => {
     ).toBe(true);
     expect(isSequentialCaptureStallError(new Error("ordinary screenshot failure"))).toBe(false);
   });
+
+  it("does not retry a page whose own script never returned, on any route or capture mode", () => {
+    const busy = new CaptureStageError({
+      cause: new Error(
+        "[Render] The composition's script kept the page busy for 60000ms (stuck at frame 60/180).",
+      ),
+      browserConsole: [],
+    });
+    expect(isPageScriptBusyError(busy)).toBe(true);
+    expect(classifyCaptureFailure(busy).kind).toBe("authoring");
+    expect(
+      shouldRetryViaPinnedFallback({
+        isVerifyError: false,
+        isCancellation: false,
+        isEncoderInterrupted: false,
+        deWorkerInversion: "inverted",
+        deParallelRouter: "routed",
+        isBeginFrameCapture: true,
+        isPageScriptBusy: true,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("resolveParallelCaptureMode", () => {
@@ -3960,9 +4699,17 @@ describe("resolveParallelCaptureMode", () => {
   });
 });
 
+/** shouldSegmentCapture with switches read from `env` the way resolution reads them. */
+const segment = ({
+  env,
+  ...rest
+}: Omit<Parameters<typeof shouldSegmentCapture>[0], "overrides"> & {
+  env: Record<string, string | undefined>;
+}) => shouldSegmentCapture({ ...rest, overrides: readCaptureOverrides(env) });
+
 describe("shouldWindowVideoFrames", () => {
   const segmentsAt = (env: Record<string, string | undefined>, outputFormat: string) =>
-    shouldSegmentCapture({
+    segment({
       env: { HF_SEGMENTED_CAPTURE: "true", ...env },
       durationSeconds: 900,
       outputFormat,
@@ -3999,21 +4746,21 @@ describe("shouldSegmentCapture", () => {
   it("does not route on duration until the soak flip", () => {
     // The threshold ships disabled: the release that introduces the route
     // must not also change which route every long render takes.
-    expect(shouldSegmentCapture(base)).toBe(false);
-    expect(shouldSegmentCapture({ ...base, durationSeconds: 36_000 })).toBe(false);
+    expect(segment(base)).toBe(false);
+    expect(segment({ ...base, durationSeconds: 36_000 })).toBe(false);
   });
 
   it("routes long mp4/mov renders once a threshold is set", () => {
     const env = { HF_SEGMENTED_MIN_SECONDS: String(SEGMENTED_MIN_SECONDS_AFTER_SOAK) };
-    expect(shouldSegmentCapture({ ...base, env })).toBe(true);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "mov" })).toBe(true);
-    expect(shouldSegmentCapture({ ...base, env, durationSeconds: 599 })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, durationSeconds: 600 })).toBe(true);
+    expect(segment({ ...base, env })).toBe(true);
+    expect(segment({ ...base, env, outputFormat: "mov" })).toBe(true);
+    expect(segment({ ...base, env, durationSeconds: 599 })).toBe(false);
+    expect(segment({ ...base, env, durationSeconds: 600 })).toBe(true);
   });
 
   it("is forced at any duration by the explicit opt-in", () => {
     expect(
-      shouldSegmentCapture({
+      segment({
         ...base,
         durationSeconds: 5,
         env: { HF_SEGMENTED_CAPTURE: "true" },
@@ -4023,19 +4770,17 @@ describe("shouldSegmentCapture", () => {
 
   it("honours the kill switch and the exclusions", () => {
     const env = { HF_SEGMENTED_MIN_SECONDS: "60" };
-    expect(shouldSegmentCapture({ ...base, env: { ...env, HF_SEGMENTED_CAPTURE: "false" } })).toBe(
-      false,
-    );
+    expect(segment({ ...base, env: { ...env, HF_SEGMENTED_CAPTURE: "false" } })).toBe(false);
     // The kill switch beats the force flag's other spellings too.
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_CAPTURE: "off" } })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "webm" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "png-sequence" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, outputFormat: "hls" })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, layeredOrEffectRoute: true })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env, streamingOk: false })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_CAPTURE: "off" } })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "webm" })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "png-sequence" })).toBe(false);
+    expect(segment({ ...base, env, outputFormat: "hls" })).toBe(false);
+    expect(segment({ ...base, env, layeredOrEffectRoute: true })).toBe(false);
+    expect(segment({ ...base, env, streamingOk: false })).toBe(false);
     // Even the explicit force cannot route an excluded output.
     expect(
-      shouldSegmentCapture({
+      segment({
         ...base,
         env: { HF_SEGMENTED_CAPTURE: "true" },
         outputFormat: "webm",
@@ -4044,47 +4789,63 @@ describe("shouldSegmentCapture", () => {
   });
 
   it("ignores an unparseable threshold rather than routing on it", () => {
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "soon" } })).toBe(
-      false,
-    );
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "-5" } })).toBe(false);
-    expect(shouldSegmentCapture({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "0" } })).toBe(true);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "soon" } })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "-5" } })).toBe(false);
+    expect(segment({ ...base, env: { HF_SEGMENTED_MIN_SECONDS: "0" } })).toBe(true);
   });
 });
 
 describe("isCaptureParallelStreamRouterEnabled", () => {
   it("is on by default only where capture will run BeginFrame", () => {
-    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "linux")).toBe(true);
+    expect(
+      isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "beginframe", "linux"),
+    ).toBe(true);
     // The default was measured on Linux; a Windows BeginFrame launch can still fall back after routing.
-    expect(isCaptureParallelStreamRouterEnabled({}, "beginframe", "win32")).toBe(false);
+    expect(
+      isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "beginframe", "win32"),
+    ).toBe(false);
     expect(
       isCaptureParallelStreamRouterEnabled(
-        { HF_CAPTURE_PARALLEL_STREAM: "true" },
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" }),
         "beginframe",
         "win32",
       ),
     ).toBe(true);
     // macOS/Windows screenshot capture stays opt-in: its opt-in cohort runs a
     // 5.5% error rate against a ~1.1% baseline (stall watchdog / EPIPE class).
-    expect(isCaptureParallelStreamRouterEnabled({}, "screenshot")).toBe(false);
+    expect(isCaptureParallelStreamRouterEnabled(readCaptureOverrides({}), "screenshot")).toBe(
+      false,
+    );
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: "" }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "" }),
+        "screenshot",
+      ),
     ).toBe(false);
   });
 
   it("honours the explicit opt-in for either mode", () => {
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: "true" }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" }),
+        "screenshot",
+      ),
     ).toBe(true);
     expect(
-      isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: " TRUE " }, "screenshot"),
+      isCaptureParallelStreamRouterEnabled(
+        readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: " TRUE " }),
+        "screenshot",
+      ),
     ).toBe(true);
   });
 
   it("honours the kill switch, using the same off-spellings as the DE router", () => {
     for (const off of ["false", "FALSE", "0", "off", "no"]) {
       expect(
-        isCaptureParallelStreamRouterEnabled({ HF_CAPTURE_PARALLEL_STREAM: off }, "beginframe"),
+        isCaptureParallelStreamRouterEnabled(
+          readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: off }),
+          "beginframe",
+        ),
       ).toBe(false);
     }
   });
@@ -4116,9 +4877,64 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("only applies to mp4", () => {
-    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
+  it("routes mp4, mov, and webm by default, and excludes png-sequence and gif", () => {
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
+  });
+
+  it("routes webm on Linux BeginFrame by default and honours kill switch and non-Linux opt-in", () => {
+    const defaultOverrides = readCaptureOverrides({});
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "beginframe",
+          "linux",
+        ),
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "screenshot",
+          "darwin",
+        ),
+      }),
+    ).toBe(false);
+
+    const optInOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "screenshot", "darwin"),
+      }),
+    ).toBe(true);
+
+    const offOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "false" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(offOverrides, "beginframe", "linux"),
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: false,
+      }),
+    ).toBe(false);
   });
 
   it("respects the streaming-encode config/duration gates", () => {
@@ -4127,6 +4943,53 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
 
   it("skips HDR-layered and shader-transition routes", () => {
     expect(shouldStreamParallelCapture({ ...eligible, layeredOrEffectRoute: true })).toBe(false);
+  });
+});
+
+describe("resolveVideoLayerWorkerCount", () => {
+  it("keeps parallel workers when videoLayer runs on parallel streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, true)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(2, true, true)).toBe(2);
+  });
+
+  it("clamps to 1 worker when videoLayer cannot use parallel streaming so capture stays on streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, false)).toBe(1);
+    expect(resolveVideoLayerWorkerCount(1, true, false)).toBe(1);
+  });
+
+  it("leaves non-videoLayer renders untouched", () => {
+    expect(resolveVideoLayerWorkerCount(4, false, false)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(4, false, true)).toBe(4);
+  });
+});
+
+describe("videoLayer passthrough route guards", () => {
+  it("excludes video-layer passthrough renders from segmented capture", () => {
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: true,
+        streamingOk: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: false,
+        streamingOk: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses disk fallback when video-layer passthrough is active", () => {
+    expect(() => assertDiskFallbackAllowed(true)).toThrow(/streaming encoder/i);
+    expect(() => assertDiskFallbackAllowed(false)).not.toThrow();
   });
 });
 
@@ -4141,7 +5004,8 @@ describe("calibrationCaptureConfig", () => {
 
   it("keeps drawElement when parallel drawElement was opted into", () => {
     const cfg = drawElementCfg();
-    expect(calibrationCaptureConfig(cfg, { PRODUCER_EXPERIMENTAL_FAST_CAPTURE: "true" })).toBe(cfg);
+    const optedIn = { ...cfg, captureOverrides: { drawElementOptIn: true } };
+    expect(calibrationCaptureConfig(optedIn, {})).toBe(optedIn);
     expect(calibrationCaptureConfig(cfg, { HF_DE_PARALLEL_STREAM: "true" })).toBe(cfg);
   });
 });
@@ -4515,5 +5379,84 @@ describe("applyRenderWarningPolicy", () => {
       details: { sources: ["runtime-error:vfx: #host: unknown effect"] },
     };
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
+  });
+
+  it("keeps the project paths of the files that stopped the render, and of no other address", () => {
+    const page = "http://localhost:4173";
+    const blocked = new RenderQualityError([
+      {
+        code: "vfx_failure",
+        message: "A VFX chain failed",
+        details: {
+          sources: [
+            "https://cdn.example/lib.js",
+            `runtime-error:vfx: glow at ${page}/js/scene.js:3:1`,
+          ],
+        },
+      },
+    ]);
+    expect(ownerFilesOf(blocked)).toEqual(["js/scene.js"]);
+    expect(ownerFilesOf(new RenderQualityError([]))).toEqual([]);
+  });
+
+  it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
+    const dropped = {
+      code: "hdr_effect_dropped" as const,
+      message: "The HDR render does not apply: filter on #footage",
+      details: { sources: ["filter:#footage@#footage"] },
+    };
+    const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
+    const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
+    expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
+    const noSound = {
+      code: "audio_processing_failed" as const,
+      message: "No such file",
+      details: { retryable: false },
+    };
+    const job = strict();
+    expect(() => applyRenderWarningPolicy(job, [guessed, dropped, noSound])).toThrow(
+      expect.objectContaining({
+        code: "RENDER_BLOCKED",
+        message: expect.stringContaining("blocked by 1 correctness warning:"),
+        warnings: [expect.objectContaining({ code: "audio_processing_failed" })],
+      }),
+    );
+    expect(job.warnings).toHaveLength(3);
+    expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
+      RenderQualityError,
+    );
+  });
+});
+
+describe("executeRenderJob worker phase cleanup", () => {
+  it("forgets recorded worker phases when executeRenderJob settles", async () => {
+    const { describeWorkerPhases, reportWorkerStartup } = await import("./render/shared.js");
+    const { executeRenderJob } = await import("./renderOrchestrator.js");
+    const job = createRenderJob({ fps: 30, quality: "standard" });
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        latestWorkerPhase: { workerId: 0, phase: "frame_capture", readStep: () => "capturing" },
+      } as never,
+      undefined,
+    );
+    expect(describeWorkerPhases(job)).toContain("worker 0 frame_capture");
+
+    const dir = mkdtempSync(join(tmpdir(), "hf-worker-phases-"));
+    try {
+      await expect(
+        executeRenderJob(job, join(dir, "missing"), join(dir, "out.mp4")),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(describeWorkerPhases(job)).toBeUndefined();
   });
 });

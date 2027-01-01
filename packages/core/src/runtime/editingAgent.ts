@@ -13,6 +13,8 @@ import {
   EDITING_CONNECT,
   EDITING_PORT,
   DRAFT_CHROME,
+  DUE_COPIES,
+  OFF_SCREEN_COPIES,
   EDITING_PROTOCOL_VERSION,
   isPlainRecord,
   EDITING_REQUEST_KINDS,
@@ -36,6 +38,7 @@ import {
 } from "./editingHandles";
 import { elementGeometry } from "./editingGeometry";
 import { pointerTargetsAt } from "./editingTargets";
+import { hitTestAt } from "./hitTest";
 import { layersOf } from "./editingLayers";
 import { drawDrafts } from "./editingDraft";
 import { clearDragChrome } from "./editing/dragChrome";
@@ -256,7 +259,7 @@ const HANDLERS: Handlers = {
   hello: () => ({
     version: EDITING_PROTOCOL_VERSION,
     kinds: [...EDITING_REQUEST_KINDS],
-    accepts: [DRAFT_CHROME],
+    accepts: [DRAFT_CHROME, OFF_SCREEN_COPIES, DUE_COPIES],
   }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),
@@ -264,10 +267,10 @@ const HANDLERS: Handlers = {
     clipManifest: window.__clipManifest ?? null,
     clipParents: clipParents(window.__clipTree?.roots ?? []),
   }),
-  "wait-for-seek": async () => {
+  "wait-for-seek": async ({ offScreenCopies }) => {
     const wait = window.__hfWaitForSeekCompletion;
     if (typeof wait !== "function") return { waited: false };
-    await wait();
+    await wait({ offScreenCopies });
     return { waited: true };
   },
   "set-loop-start": ({ seconds }) => {
@@ -289,6 +292,7 @@ const HANDLERS: Handlers = {
   "authored-styles": authoredStyles,
   "font-faces": () => fontFaces(),
   "elements-at-point": ({ x, y }) => ({ elements: elementsAtPoint(x, y) }),
+  "hit-test": ({ x, y }) => ({ hit: hitTestAt(document, window, x, y) }),
   "pointer-targets": ({ x, y }) => pointerTargetsAt(x, y),
   describe: ({ handles }) => ({ elements: describeHandles(handles) }),
   ancestors: ({ handles }) => ({ ancestors: ancestorHandles(handles) }),
@@ -437,7 +441,7 @@ export function offerEditingPort(
         source: "hf-preview",
         type: EDITING_PORT,
         v: EDITING_PROTOCOL_VERSION,
-        ...(documentSecret && { doc: documentSecret }),
+        ...(documentSecret && markedForStudio(document) && { doc: documentSecret }),
       },
       "*",
       [channel.give],

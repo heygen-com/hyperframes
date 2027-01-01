@@ -5,13 +5,14 @@ const GENERATED_SUFFIX = /~[0-9a-f]{12}$/;
 const READABLE_MAX_BYTES = 64;
 
 /**
- * The one path segment a media id names on disk. A plain segment maps to itself. Any other id,
- * including a plain one that already ends like a generated name, maps to a byte-capped readable
- * form plus a digest of the whole id, so the two namespaces never meet.
+ * The one path segment a media id names on disk. A plain id of at most 64 bytes maps to itself. Any other
+ * id maps to a byte-capped readable form plus a digest of the whole id, so the two namespaces never meet
+ * and every work-file name built on it fits one file-name component.
  */
 export function mediaIdPathSegment(id: string): string {
   if (
     PLAIN_SEGMENT.test(id) &&
+    Buffer.byteLength(id, "utf8") <= READABLE_MAX_BYTES &&
     !GENERATED_SUFFIX.test(id) &&
     survivesCaseAndUnicodeFoldingOnMacAndWindowsDisks(id)
   )

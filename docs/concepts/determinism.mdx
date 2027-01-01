@@ -1,13 +1,14 @@
 ---
 title: Deterministic Rendering
-description: "Same input, identical output. Every time."
+description: "How HyperFrames keeps renders of the same input alike, and where frames can still differ."
 ---
 
-The same [composition](/concepts/compositions) always produces the same video.
-That is the guarantee everything else rests on — it is why automated pipelines,
-CI tests, and AI-driven editing can be trusted.
+HyperFrames is built to render the same video from the same
+[composition](/concepts/compositions). Automated pipelines, CI tests, and AI-driven
+editing rely on it. The pixels of some frames
+[can still differ between renders](#when-frames-can-still-differ).
 
-## Why the same frame always comes out the same
+## Why a frame depends on its number
 
 Rendering never plays your video. It asks for one frame at a time, and the
 answer to "what does frame 90 look like?" depends on exactly one thing that
@@ -18,7 +19,7 @@ flowchart TD
     F["Frame 90"] --> T
     L["Locked before frame 0:<br/>fps, width, height, variables"] --> T
     T["t = 90 / fps<br/>integer math, never a clock"] --> S["Every animation seeked<br/>to exactly t"]
-    S --> P["The same pixels, every run"]
+    S --> P["The picture for frame 90"]
     S -.-> X["Breaks if a frame reads:<br/>Date.now, unseeded Math.random,<br/>or a mid-render fetch"]
 ```
 
@@ -45,8 +46,10 @@ So the rules are short:
     [GSAP](/guides/gsap-animation) timelines are paused and seeked, never played.
   </Step>
   <Step title="Capture">
-    Chrome's `HeadlessExperimental.beginFrame` grabs the pixels in one atomic
-    operation. No half-painted frames.
+    Headless Chrome captures the pixels atomically via
+    `HeadlessExperimental.beginFrame` where BeginFrame is active, or via
+    screenshot capture otherwise. Both redraw whole tiles
+    (`--disable-partial-raster`).
   </Step>
   <Step title="Encode">
     FFmpeg turns the captured frames into the MP4 and mixes in the audio from
@@ -61,28 +64,104 @@ write your own, it must follow the
 order, nothing resolves after the frame is committed, and the lifecycle stays
 `init` → `seekFrame` (many times) → `destroy`.
 
-With screenshot capture, Chrome redraws each changed raster tile whole, so a frame's
-pixels don't depend on what the page drew before it. The worker count, chunk boundaries
-and seek order don't change them. [Motion blur](/guides/motion-blur#cost-and-limits) is
-the exception.
+### When frames can still differ
+
+Chrome redraws each changed raster tile whole, so earlier frames leave less behind in the
+pixels of later ones. It does not make every render identical. We rendered the nine
+examples in `registry/examples` on Linux x64 with a software GPU, several times each. Four
+matched pixel for pixel every time. In the other five, some frames differed between
+renders of the same input on the same machine.
+
+One difference is traced to a scene shrinking: a 1 px line at its edge. Why Chrome draws
+it, and what causes the others, is not known yet. [Motion blur](/guides/motion-blur#cost-and-limits) also changes
+pixels with the worker count.
+
+If a test compares renders, allow for pixel differences instead of comparing files
+byte for byte.
+
+## How HyperFrames enforces determinism
+
+HyperFrames enforces determinism across three runtime layers and an authoring-time lint pass:
+
+1. **Page-side virtual clock (`VIRTUAL_TIME_SHIM`).** Before page scripts execute on any
+   render path (`packages/producer/src/services/fileServer.ts`), HyperFrames installs a
+   virtual clock (`window.__HF_VIRTUAL_TIME__`). From install, `Date`,
+   `performance.now()`, and `requestAnimationFrame` read virtual frame time, and
+   `Math.random()` and `crypto.getRandomValues()` are reseeded on each seek from that
+   frame time with a mulberry32 PRNG. `setTimeout` and `setInterval` stay on the wall
+   clock during page setup and switch to film time once the first seek runs after
+   `window.__renderReady === true`, so timers scheduled during rendering fire on film
+   time. Draws at page load or inside a frame repeat across re-renders and worker counts;
+   a random value resolved lazily on a tween's first render still depends on whichever
+   frame a worker reaches first.
+2. **Deterministic Chromium launch and raster pinning.** Every render launch pins text
+   and color rendering with `--font-render-hinting=none`, `--disable-lcd-text`,
+   `--force-color-profile=srgb` and `--force-device-scale-factor=1`, and redraws each
+   changed raster tile whole with `--disable-partial-raster`
+   (`packages/engine/src/services/browserManager.ts`). Capture-mode flags then branch by
+   platform and fallback:
+   - **BeginFrame capture** (when running `chrome-headless-shell` without forced
+     screenshot capture, on Linux by default, Windows when
+     `PRODUCER_WINDOWS_BEGINFRAME=true`, and never macOS; see `beginFrameRunsOn` in
+     `packages/engine/src/services/beginFramePlatform.ts` and `requestedCaptureMode` in
+     `browserManager.ts`) adds
+     `--deterministic-mode`, `--enable-begin-frame-control`,
+     `--run-all-compositor-stages-before-draw`, `--disable-threaded-animation`,
+     `--disable-checker-imaging`, and `--disable-image-animation-resync`.
+   - **Screenshot capture** (macOS, default Windows, launches without
+     `chrome-headless-shell`, forced screenshot mode, or a BeginFrame launch/probe
+     fallback) omits the BeginFrame flags.
+3. **Pre-extracted video frames.** Rather than seeking `<video>.currentTime` live in the
+   browser during capture, FFmpeg pre-extracts exact frames into the extraction cache and
+   swaps each `<video>` element for an `<img>` frame at capture time
+   (`packages/engine/src/services/videoFrameExtractor.ts`). Project files are cache-keyed
+   by source path, mtime, and size (plus extraction parameters); downloaded media are
+   keyed by content SHA-256 (`packages/engine/src/services/extractionCache.ts`). Animated
+   GIFs are pre-converted the same way.
+4. **Authoring-time lint rules.** `hyperframes lint` catches non-deterministic patterns
+   before a render starts (`non_deterministic_code`, `timer_in_composition`,
+   `seek_waits_on_timer`, `requestanimationframe_in_composition`, and
+   `gsap_infinite_repeat`).
+
+### Parallel workers and frame-history verification
+
+Default parallel renders split frames into contiguous chunks across workers
+(`distributeFrames`); interleaved round-robin distribution
+(`distributeFramesInterleaved` in `packages/engine/src/services/parallelCoordinator.ts`)
+is used only when `HF_DE_PARALLEL_STREAM=true` or when the router forces a parallel
+stream (`packages/producer/src/services/render/stages/captureStreamingStage.ts`), to
+shrink the ordered writer's reorder window. Frame independence comes from absolute
+per-frame seeks, the virtual clock, and whole-tile raster. The motion blur, lazy
+first-render tween and unexplained differences noted above still apply.
+
+Draw-history independence is verified pixel-for-pixel in
+`packages/engine/src/services/frameIndependence.browser.test.ts`: launching headless
+Chrome with `captureMode: "screenshot"` (SwiftShader everywhere, plus Metal hardware mode
+on macOS) and with `captureMode: "beginframe"` (SwiftShader on Linux) on a fixed
+rotated-card and opacity scene driven via `page.evaluate`, both a forward pass and a
+reverse pass assert that every captured frame is byte-identical to the
+same frame drawn on a fresh page with no prior history
+(`framesDifferingFromFresh(...) === []`). That test specifically covers
+whole-tile raster on that scene rather than scaled or moving elements, the virtual clock,
+worker orchestration, frame adapters, or encoding.
 
 ## Rule out your machine as a variable
 
 Fonts and Chrome versions differ between computers, so a local render can shift
-by a pixel from one machine to the next. Render in Docker when you need exact
-reproducibility:
+by a pixel from one machine to the next. Docker pins the Chromium version, the
+font set, and the FFmpeg encoder for one CPU architecture:
 
 ```bash
 npx hyperframes render --docker --output output.mp4
 ```
 
-Docker pins the Chromium version, the font set, and the FFmpeg encoder, so the
-platform stops being an input. The [Rendering guide](/guides/rendering) covers
-every other option.
+An arm64 machine runs an arm64 Chrome build, whose pixels can differ from an amd64
+render. Docker does not remove the [differences above](#when-frames-can-still-differ)
+either. The [Rendering guide](/guides/rendering) covers every other option.
 
 ## Will the preview match the render?
 
-Every frame looks the same in both, because both run the same
+Frames are meant to look the same in both, because both run the same
 `hyperframe.runtime`, the [producer's](/packages/producer) seek behavior is the
 single source of truth, and the `__playerReady` and `__renderReady` gates hold
 capture until the composition is fully loaded.

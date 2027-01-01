@@ -1,7 +1,8 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
+import { ErrLoginChanged } from "../auth/errors.js";
 import { AuthClient } from "../auth/client.js";
-import { persistFreshOAuth, startAuthorizationCodeFlow } from "../auth/oauth.js";
+import { startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
@@ -12,6 +13,7 @@ import { readProjectConfig } from "../utils/projectConfig.js";
 export interface Plan {
   plan: string;
   credits: number;
+  canBuyAddons: boolean;
 }
 
 const UNPAID = new Set(["incomplete", "incomplete_expired"]);
@@ -59,6 +61,7 @@ export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
     return {
       plan: paid ? String(sub.plan_name ?? "paid") : "none",
       credits: Number(usage.remaining_units ?? 0) || 0,
+      canBuyAddons: data.can_buy_addons === true,
     };
   } catch {
     return null;
@@ -94,19 +97,21 @@ export async function signInToOwnSpace(
   stop: AbortSignal,
   switching: () => void,
 ): Promise<boolean> {
-  const credential = await refreshIfNeeded(await resolveCredential());
+  const selected = await resolveCredential({ forSignIn: true });
+  if (selected.type !== "oauth" || envCredentialVar(selected.source)) return false;
+  const credential = await refreshIfNeeded(selected);
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
+  if (credential.loginId !== selected.loginId) throw ErrLoginChanged();
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
-  const { tokens } = await startAuthorizationCodeFlow({
+  await startAuthorizationCodeFlow({
     workspaceHint: username,
+    expectedUsername: username,
+    expectedLoginId: selected.loginId,
     timeoutMs,
     signal: stop,
-    persist: false,
+    beforePersist: switching,
   });
-  stop.throwIfAborted();
-  switching();
-  await persistFreshOAuth(tokens);
   return (await signedInSpace()) === username;
 }
 

@@ -10,6 +10,8 @@ describe("buildWaveformCacheKey", () => {
   it("is stable for the same file", () => {
     const a = buildWaveformCacheKey("assets/music-bed.m4a", { size: 4187869, mtimeMs: 1000 });
     const b = buildWaveformCacheKey("assets/music-bed.m4a", { size: 4187869, mtimeMs: 1000 });
+    expect(typeof a).toBe("string");
+    expect(a.length).toBeGreaterThan(0);
     expect(a).toBe(b);
   });
 
@@ -40,8 +42,28 @@ describe("buildWaveformCacheKey", () => {
   });
 });
 
-describe("decodeAudioPeaks on a video file", () => {
+describe("decodeAudioPeaks", () => {
   const ffmpeg = findFfBinary("ffmpeg");
+  it.skipIf(!ffmpeg)("keeps a hit in the first 15 ms of a recording", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-wave-hit-"));
+    const file = join(dir, "hit.wav");
+    try {
+      execFileSync(ffmpeg ?? "ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=500:sample_rate=48000:duration=0.015,apad=whole_dur=1",
+        file,
+      ]);
+      const peaks = await decodeAudioPeaks(file);
+      expect(Math.max(...peaks.slice(0, peaks.length * 0.015))).toBeCloseTo(1, 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(!ffmpeg)("reads the audio track of an .mp4", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-wave-video-"));
     const file = join(dir, "talk.mp4");

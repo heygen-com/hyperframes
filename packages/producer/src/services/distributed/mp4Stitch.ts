@@ -2,13 +2,15 @@
 // 64-bit mdat header); the payloads follow it unchanged and in order (a separate audio file's
 // first, then the chunks'), so storage can copy them into place.
 
-import { createReadStream, createWriteStream, mkdirSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 // ── Box reading ─────────────────────────────────────────────────────────────
 
@@ -31,7 +33,7 @@ function boxAt(src: Buffer, off: number, at: number, limit: number): Box {
   return { type: src.toString("latin1", off + 4, off + 8), start: at, bodyStart, end: at + size };
 }
 
-function childBoxes(buf: Buffer, parent: Box): Box[] {
+export function childBoxes(buf: Buffer, parent: Box = boxAt(buf, 0, 0, buf.length)): Box[] {
   const boxes: Box[] = [];
   for (let at = parent.bodyStart; at < parent.end; at = boxes.at(-1)!.end) {
     boxes.push(boxAt(buf, at, at, parent.end));
@@ -456,11 +458,13 @@ export function buildStitchedHeader(layouts: readonly Mp4Layout[], audio?: Mp4La
   return Buffer.concat([ftyp, buildMoov(dataStart), mdat]);
 }
 
-export function fileRange(path: string): ReadRange {
+export function fileRange(path: string, signal?: AbortSignal): ReadRange {
   return async (start, end) => {
+    signal?.throwIfAborted();
     // Read-only, so the mode never applies; an explicit one keeps CodeQL's temp-file rule quiet.
     const file = await open(path, "r", 0o600);
     try {
+      signal?.throwIfAborted();
       const buf = Buffer.alloc(end - start);
       const { bytesRead } = await file.read(buf, 0, buf.length, start);
       return buf.subarray(0, bytesRead);
@@ -498,7 +502,14 @@ export async function writeStitchedMp4(
 ): Promise<void> {
   signal?.throwIfAborted();
   const sourcePaths = audioPath ? [audioPath, ...chunkPaths] : chunkPaths;
-  const layouts = await Promise.all(sourcePaths.map((path) => readMp4Layout(fileRange(path))));
+  const reads = await Promise.allSettled(
+    sourcePaths.map((path) => readMp4Layout(fileRange(path, signal))),
+  );
+  signal?.throwIfAborted();
+  const layouts = reads.map((read) => {
+    if (read.status === "rejected") throw read.reason;
+    return read.value;
+  });
   const header = audioPath
     ? buildStitchedHeader(layouts.slice(1), layouts[0])
     : buildStitchedHeader(layouts);
@@ -511,6 +522,7 @@ export async function writeStitchedMp4(
       await copyPayload(path, layouts[i]!, i, out, signal);
     out.end();
     await finished(out);
+    checkRenderOutput(outputPath, "file", sourcePaths);
     await publishUnlessCancelled(join(workDir, "out.mp4"), outputPath, {
       ...(signal && { signal }),
     });
@@ -518,7 +530,7 @@ export async function writeStitchedMp4(
     signal?.throwIfAborted();
     throw error;
   } finally {
-    out.destroy();
-    rmSync(workDir, { recursive: true, force: true });
+    if (!out.closed) await new Promise((resolve) => out.destroy().once("close", resolve));
+    removeWorkDir(workDir);
   }
 }

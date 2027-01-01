@@ -1,6 +1,7 @@
 ---
-title: "Frame adapters"
-description: "Connect a seekable animation timeline to a custom HyperFrames host."
+title: "Frame adapters: render Three.js, WebGL and GSAP frame by frame"
+sidebarTitle: "Frame adapters"
+description: "Turn a Three.js or WebGL animation into an MP4: draw each frame from the time HyperFrames seeks to. Plus the FrameAdapter API for custom hosts."
 ---
 
 <Info>
@@ -11,6 +12,52 @@ description: "Connect a seekable animation timeline to a custom HyperFrames host
 A frame adapter answers one question: what state should an animation have at frame N?
 
 Most composition authors do not implement this interface. HyperFrames already seeks registered GSAP, CSS, Anime.js, Lottie, Three.js, Web Animations, and TypeGPU animation through its browser runtime. Use the [GSAP guide](/guides/gsap-animation) for the normal authoring path. For a Three.js scene with a raster preview and a path-traced export, start from the [path-traced 3D example](/guides/path-tracing).
+
+## Render a Three.js or WebGL scene to MP4
+
+To turn a Three.js or WebGL animation into an MP4, draw each frame from the time HyperFrames gives you, not from a clock, then render the composition. On every seek, HyperFrames sets `window.__hfThreeTime` and fires an `hf-seek` event with the time in seconds in `event.detail.time`. The renderer seeks frame by frame instead of recording the screen in real time, so a heavy scene never drops frames and the same frame comes out the same on every render.
+
+Put a canvas inside your composition's root element and draw from the seek time:
+
+```html
+<canvas id="scene" width="1920" height="1080"></canvas>
+<script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+  import * as THREE from "three";
+
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("scene"), antialias: true });
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 1920 / 1080, 0.1, 100);
+  camera.position.z = 5;
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.6), new THREE.MeshNormalMaterial());
+  scene.add(cube);
+
+  // Draw the frame for time t, in seconds. Everything that moves is set from t.
+  function renderAt(t) {
+    cube.rotation.set(t * 0.8, t * 1.2, 0);
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener("hf-seek", (event) => renderAt(Number(event.detail?.time) || 0));
+  renderAt(window.__hfThreeTime ?? 0);
+</script>
+```
+
+Then render it:
+
+```bash
+npx hyperframes render -o scene.mp4
+```
+
+Keep these rules so every frame is right:
+
+- **Set everything that moves from `t`:** object transforms, the camera, shader uniforms. Don't run your own `requestAnimationFrame` loop or `THREE.Clock`, and don't call `Math.random()` per frame. See [Deterministic rendering](/concepts/determinism).
+- **Redraw when a texture or model finishes loading:** pass a callback such as `new THREE.TextureLoader().load("texture.png", () => renderAt(window.__hfThreeTime ?? 0))`. Without it, the first frame can be captured before the texture arrives (in our test, frame 0 came out black).
+- **Plain WebGL and other canvas libraries work the same way:** listen for `hf-seek` and draw from `event.detail.time`. The event fires whether or not three.js is on the page.
+
+For ready-made 3D, start from catalog blocks that use this pattern, such as [Canopy part title](/catalog/blocks/canopy-part-title) and [Glass shard title](/catalog/blocks/glass-shard-title), or describe the scene to your agent with the HyperFrames skills installed.
 
 Use `FrameAdapter` when you are building a custom host around a seekable animation object.
 

@@ -26,15 +26,13 @@ import { resolveMasterCompositionPath } from "../../utils/studioUrlState";
 import { isScalarVariableValue as isScalar } from "@hyperframes/core/variables";
 import { RENDER_VARIABLES_FILE } from "@hyperframes/core/project-folders";
 import { renderHandoffCommand, saveRenderVariables } from "./renderHandoff";
+import type { RecordEditInput } from "../../utils/studioFileHistory";
 
 export interface StudioEditPersistenceProps {
   sdkSession: Composition | null;
   publishSdkSession: PublishSdkSession;
   reloadPreview: () => void;
-  recordEdit: (entry: {
-    label: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
 }
 
 type VariablesPanelProps = StudioEditPersistenceProps;
@@ -531,7 +529,7 @@ export const VariablesPanel = memo(function VariablesPanel({
         />
         {usage?.scanIncomplete && (
           <p className="text-[9px] text-neutral-600">
-            Scripts access variables dynamically, so usage info may be incomplete.
+            Some scripts could not be checked, so usage info may be incomplete.
           </p>
         )}
         {declarations.length > 0 && (

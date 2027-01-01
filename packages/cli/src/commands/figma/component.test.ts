@@ -205,6 +205,41 @@ describe("runComponentImport", () => {
     ).rejects.toThrow(/rate limit/);
   });
 
+  it.each([
+    ["카드", "배너"],
+    ["カード", "バナー"],
+    ["Card 카드", "Card 배너"],
+    ["🔥", "⭐"],
+  ])("keeps frames named %s and %s in separate folders", async (first, second) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const importFrame = (nodeId: string, name: string) =>
+      runComponentImport(`FILE:${nodeId}`, {
+        projectDir: dir,
+        client: { ...client(), nodeTree: () => Promise.resolve({ ...TREE, id: nodeId, name }) },
+        download: () => Promise.resolve(SVG),
+      });
+    const one = await importFrame("1:1", first);
+    const two = await importFrame("1:2", second);
+    expect(two.name).not.toBe(one.name);
+    expect(warn).not.toHaveBeenCalled();
+    for (const { name, htmlPath } of [one, two]) {
+      expect(name).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      expect(readFileSync(join(dir, htmlPath), "utf8")).toContain(`<div id="${name}"`);
+    }
+    expect((await importFrame("1:1", first)).name).toBe(one.name);
+    warn.mockRestore();
+  });
+
+  it("keeps the folder name of an accented Latin frame", async () => {
+    const out = await runComponentImport("FILE:1-1", {
+      projectDir: dir,
+      client: client(),
+      download: () => Promise.resolve(SVG),
+      name: "Título",
+    });
+    expect(out.name).toBe("t-tulo");
+  });
+
   it("honors a name override so variant frames don't slug-collide", async () => {
     const out = await runComponentImport("FILE:1-1", {
       projectDir: dir,

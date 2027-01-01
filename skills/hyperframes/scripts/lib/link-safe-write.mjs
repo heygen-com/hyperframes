@@ -39,12 +39,12 @@ export function writeTempBeside(path, content) {
 }
 
 /** Writes `content` to a temp file beside `path`, then renames it over: a link at `path` is replaced, not followed. */
-export function replaceFile(path, content) {
-  publish(writeTempBeside(path, content), path);
+export function replaceFile(path, content, beforeRename) {
+  publish(writeTempBeside(path, content), path, beforeRename);
 }
 
 /** As replaceFile, with `write(temp)` filling the temp file (an ffmpeg run, say); a throw leaves `path` as it was. */
-export function replaceFileWith(path, write) {
+export function replaceFileWith(path, write, beforeRename) {
   const temp = writeTempBeside(path, "");
   try {
     write(temp);
@@ -52,12 +52,12 @@ export function replaceFileWith(path, write) {
     rmSync(temp, { force: true });
     throw error;
   }
-  publish(temp, path);
+  publish(temp, path, beforeRename);
 }
 
-function publish(temp, path) {
+function publish(temp, path, beforeRename) {
   try {
-    renameRidingWindowsHolds(temp, path);
+    renameRidingWindowsHolds(temp, path, beforeRename);
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;
@@ -68,16 +68,32 @@ function publish(temp, path) {
 const WINDOWS_HOLD = new Set(["EPERM", "EACCES", "EBUSY"]);
 const HOLD_BACKOFF_MS = [10, 20, 40, 80, 160, 320, 640];
 
-function renameRidingWindowsHolds(from, to) {
+function retryFileHold(run, retryBusy) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return renameSync(from, to);
+      return run();
     } catch (error) {
-      const held = process.platform === "win32" && WINDOWS_HOLD.has(error?.code);
+      const held =
+        (retryBusy && error?.code === "EBUSY") ||
+        (process.platform === "win32" && WINDOWS_HOLD.has(error?.code));
       if (!held || attempt >= HOLD_BACKOFF_MS.length) throw error;
       sleepMs(HOLD_BACKOFF_MS[attempt]);
     }
   }
+}
+
+export function renameRidingWindowsHolds(from, to, beforeRename) {
+  return retryFileHold(() => {
+    // Another editor can save while Windows holds the file between attempts.
+    beforeRename?.();
+    renameSync(from, to);
+  }, false);
+}
+
+export function removeRidingFileHolds(path, options = { force: true }, shouldRemove = () => true) {
+  return retryFileHold(() => {
+    if (shouldRemove()) rmSync(path, options);
+  }, true);
 }
 
 /** Sync sleep (no busy-spin). */

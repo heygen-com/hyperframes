@@ -16,7 +16,7 @@ const makeAnimation = (target: Element, kind: typeof FakeAnimation = FakeCSSAnim
   }) as unknown as Animation;
 
 // The browser answers the same list per element and document-wide; returns a setter to replace it.
-const mockLiveAnimations = (el: HTMLElement, initial: Animation[]) => {
+const mockLiveAnimations = (el: Element, initial: Animation[]) => {
   let live = initial;
   el.getAnimations = () => live;
   document.getAnimations = () => live;
@@ -37,6 +37,32 @@ describe("css adapter", () => {
   afterEach(() => {
     Reflect.deleteProperty(document, "getAnimations");
     vi.unstubAllGlobals();
+  });
+
+  it("seeks SVG graphics and counts their CSS timing even with motion blur off", () => {
+    const line = Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "line"), {
+      getBBox: vi.fn(),
+      getScreenCTM: vi.fn(),
+    });
+    line.setAttribute("data-start", "1");
+    line.style.animationName = "slide";
+    line.style.animationDelay = "0.5s";
+    line.style.animationDuration = "2s";
+    const animation = makeAnimation(line);
+    Object.assign(animation.effect!, { getComputedTiming: () => ({ endTime: 2500 }) });
+    mockLiveAnimations(line, [animation]);
+    document.body.appendChild(line);
+    try {
+      const adapter = createCssAdapter();
+      adapter.discover();
+      expect(adapter.getAnimationCycleEndSeconds?.()).toBe(3.5);
+      expect(adapter.getInferredDurationSeconds?.()).toBe(3.5);
+      adapter.seek({ time: 2 });
+      expect(animation.currentTime).toBe(1000);
+      expect(animation.pause).toHaveBeenCalled();
+    } finally {
+      line.remove();
+    }
   });
 
   it("has correct name", () => {

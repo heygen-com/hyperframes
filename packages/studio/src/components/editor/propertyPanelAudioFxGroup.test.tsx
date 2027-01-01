@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
 import { AudioFxGroup } from "./propertyPanelAudioFxGroup.js";
 import type { DomEditSelection } from "./domEditingTypes";
@@ -28,12 +28,33 @@ const CHAIN = JSON.stringify({
   nodes: [{ type: "lowpass", id: "n1", params: { frequency: 900, q: 1.2, poles: "2" } }],
 });
 
+const roots: ReturnType<typeof createRoot>[] = [];
+
+/** A root unmounted after the test, so none keeps scheduled work past the test environment's teardown. */
+function trackedRoot(host: HTMLElement): ReturnType<typeof createRoot> {
+  const root = createRoot(host);
+  roots.push(root);
+  return root;
+}
+
 // Each mount appends its tracks to the document; without clearing, a later
 // "only one audio track" case would still find the previous test's sibling.
 afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
   usePlayerStore.setState(usePlayerStore.getInitialState());
 });
+
+/** Clips with no project path come from another site, so they decode in the page. */
+function fromAnotherSite(): void {
+  let base: HTMLBaseElement;
+  beforeEach(() => {
+    base = document.createElement("base");
+    base.href = "https://cdn.example/";
+    document.head.append(base);
+  });
+  afterEach(() => base.remove());
+}
 
 /**
  * A selected `<audio>` with sibling tracks, so carve — which needs another track
@@ -83,6 +104,24 @@ function byTextButton(host: HTMLElement, text: string): HTMLButtonElement | unde
 
 const SAMPLE_RATE = 48000;
 
+function recordAttributes(
+  initial: Record<string, string>,
+  record: (attr: string, value: string | null) => void,
+): import("./carveEdit").WriteCarve {
+  const current = { ...initial };
+  return (attr, edit) => {
+    const updates =
+      edit !== null && typeof edit === "object"
+        ? edit.resolve((name) => current[name.slice(5)] ?? null)
+        : { [attr]: edit };
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null) delete current[key.slice(5)];
+      else current[key.slice(5)] = value;
+      record(key, value);
+    }
+  };
+}
+
 function mount(dataAttributes: Record<string, string>, alone = false, voices = 2) {
   // Every write is quiet: persisted without the preview reload that would
   // restart every playing track, but with a selection resync so the panel sees
@@ -93,10 +132,10 @@ function mount(dataAttributes: Record<string, string>, alone = false, voices = 2
   document.body.append(host);
   const selection = audioSelection(dataAttributes, alone, voices);
   act(() => {
-    createRoot(host).render(
+    trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
-        onSetAttributeQuiet={onSetAttributeQuiet}
+        onSetAttributeQuiet={recordAttributes(dataAttributes, onSetAttributeQuiet)}
         onSetAttributeLive={onSetAttributeLive}
       />,
     );
@@ -124,7 +163,7 @@ function mountGroup(memberStart: number, memberTag: "audio" | "video" = "audio")
     tagName: "hf-audio-group",
   } as unknown as DomEditSelection;
   act(() => {
-    createRoot(host).render(
+    trackedRoot(host).render(
       <AudioFxGroup
         element={selection}
         onSetAttributeQuiet={vi.fn()}
@@ -154,6 +193,64 @@ const writeTo = (calls: unknown[][], attr: string): unknown[] | undefined =>
   calls.filter((c) => c[0] === attr).at(-1);
 
 describe("AudioFxGroup automation", () => {
+  it.each(["drag", "Enter"])(
+    "drops a failed %s when the saved dial setting comes back unchanged",
+    (gesture) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = trackedRoot(host);
+      const element = audioSelection({ "fx-chain": CHAIN }, true);
+      const quiet = vi.fn();
+      const live = vi.fn();
+      const render = (selection: DomEditSelection) =>
+        act(() => {
+          root.render(
+            <AudioFxGroup
+              element={selection}
+              onSetAttributeQuiet={quiet}
+              onSetAttributeLive={live}
+            />,
+          );
+        });
+      render(element);
+      const slider = host.querySelector<HTMLInputElement>(".hf-fx-slider")!;
+      const number = host.querySelector<HTMLInputElement>(".hf-fx-number")!;
+      const original = slider.value;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      if (gesture === "drag") {
+        act(() => {
+          number.focus();
+          slider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          slider.focus();
+          set.call(slider, "15000");
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(number.value).not.toBe("900");
+        act(() => slider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+        // Chromium sends change after pointerup, with the range rounded to a step.
+        act(() => {
+          set.call(slider, "15005");
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      } else {
+        act(() => {
+          number.focus();
+          set.call(number, "1800");
+          number.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        act(() =>
+          number.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+        );
+      }
+      expect(live).toHaveBeenCalledTimes(1);
+      render(element);
+      expect(quiet).toHaveBeenCalledTimes(1);
+      expect(number.value).not.toBe("900");
+      render({ ...element });
+      expect(number.value).toBe("900");
+      expect(slider.value).toBe(original);
+    },
+  );
+
   it("renders the chain's parameters", () => {
     const { host } = mount({ "fx-chain": CHAIN });
     // The one knob that carries the module is on the open face; the rest are one
@@ -372,6 +469,7 @@ describe("AudioFxGroup carve", () => {
 });
 
 describe("AudioFxGroup dynamic carve", () => {
+  fromAnotherSite();
   const carvedChain = JSON.stringify({
     version: 1,
     nodes: [{ type: "lowpass", id: "n1", params: { frequency: 400, q: 0.9, poles: "2" } }],
@@ -534,9 +632,10 @@ describe("AudioFxGroup dynamic carve", () => {
 
   /** A project file: the preview frame's base is the project's preview path, so its clips read the server's PCM. */
   function inProject(): () => void {
+    usePlayerStore.setState({ timelineProjectId: "p" });
     const base = document.createElement("base");
-    base.href = "http://localhost/api/projects/p/preview/";
-    document.head.append(base);
+    base.href = `${window.location.origin}/api/projects/p/preview/`;
+    document.head.prepend(base);
     return () => base.remove();
   }
 
@@ -587,7 +686,7 @@ describe("AudioFxGroup dynamic carve", () => {
       const { host, onSetAttributeQuiet } = mount({ "fx-chain": CHAIN });
       document.getElementById("bed")?.setAttribute("src", "bed.wav");
       await runLeveller(host);
-      expect(askedUrls()).toEqual([`http://localhost/api/projects/p/pcm/bed.wav?rate=${rate}`]);
+      expect(askedUrls()).toEqual([`/api/projects/p/pcm/bed.wav?rate=${rate}`]);
       expect(decode).not.toHaveBeenCalled();
       expect(writeTo(onSetAttributeQuiet.mock.calls, "data-automation")).toBeTruthy();
       leave();
@@ -987,8 +1086,8 @@ describe("AudioFxGroup dynamic carve", () => {
       dial.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     });
     expect(askedUrls().sort()).toEqual([
-      "http://localhost/api/projects/p/pcm/bed.m4a?rate=24000",
-      "http://localhost/api/projects/p/pcm/voice.wav?rate=24000",
+      "/api/projects/p/pcm/bed.m4a?rate=24000",
+      "/api/projects/p/pcm/voice.wav?rate=24000",
     ]);
     expect(decode).not.toHaveBeenCalled();
     const chainWrite = writeTo(onSetAttributeQuiet.mock.calls, "data-fx-chain");
@@ -1388,7 +1487,7 @@ describe("AudioFxGroup carve visibility", () => {
       element: voice,
     } as unknown as DomEditSelection;
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={selection}
           onSetAttributeQuiet={vi.fn()}
@@ -1418,7 +1517,7 @@ describe("AudioFxGroup carve visibility", () => {
       element: bed,
     } as unknown as DomEditSelection;
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={selection}
           onSetAttributeQuiet={vi.fn()}
@@ -1766,7 +1865,7 @@ describe("AudioFxGroup carve by default", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -1834,7 +1933,7 @@ describe("AudioFxGroup carve source list", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             { dataAttributes: bedAttrs, id: "bed", element: bed } as unknown as DomEditSelection
@@ -1912,7 +2011,7 @@ describe("AudioFxGroup carve source list", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -1987,20 +2086,6 @@ describe("AudioFxGroup carve source list", () => {
 });
 
 describe("AudioFxGroup carve targets groups (B6)", () => {
-  // These tests are the only ones in this file whose auto-carve effect makes a
-  // real cross-element write call (`onAutoGroupCarveSources`), which can be a
-  // genuine Promise. None of this file's other `mount*` helpers ever unmount
-  // their React root — harmless everywhere else because their effects only
-  // ever touch a plain `onSetAttributeQuiet` mock, so an orphaned root left
-  // over from an earlier test does nothing observable if it ever re-renders.
-  // Here it can re-fire the auto-group effect against WHATEVER a later test's
-  // fixture put in the (file-global) `document`, calling a long-dead test's
-  // mock — unmounting is what prevents that.
-  const roots: ReturnType<typeof createRoot>[] = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) act(() => root.unmount());
-  });
-
   /** A bed, plus tracks that may carry `data-audio-group`, plus an optional auto-group handler. */
   const mountWith = (
     tracks: { id: string; group?: string; start?: string; duration?: string }[],
@@ -2020,8 +2105,7 @@ describe("AudioFxGroup carve targets groups (B6)", () => {
     const onSetAttributeQuiet = vi.fn();
     const host = document.createElement("div");
     document.body.append(host);
-    const root = createRoot(host);
-    roots.push(root);
+    const root = trackedRoot(host);
     act(() => {
       root.render(
         <AudioFxGroup
@@ -2137,7 +2221,7 @@ describe("AudioFxGroup carve source range", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2201,7 +2285,7 @@ describe("AudioFxGroup carve across tracks", () => {
     document.body.append(host);
     const onSetAttributeQuiet = vi.fn();
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2278,7 +2362,7 @@ describe("AudioFxGroup carve against a deleted voice", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2291,7 +2375,10 @@ describe("AudioFxGroup carve against a deleted voice", () => {
               element: bed,
             } as unknown as DomEditSelection
           }
-          onSetAttributeQuiet={onSetAttributeQuiet}
+          onSetAttributeQuiet={recordAttributes(
+            { "fx-carve": carve, "fx-chain": CARVED_CHAIN, automation: CARVED_AUTOMATION },
+            onSetAttributeQuiet,
+          )}
           onSetAttributeLive={vi.fn()}
         />,
       );
@@ -2333,7 +2420,7 @@ describe("AudioFxGroup carve against a deleted voice", () => {
     const host = document.createElement("div");
     document.body.append(host);
     act(() => {
-      createRoot(host).render(
+      trackedRoot(host).render(
         <AudioFxGroup
           element={
             {
@@ -2382,6 +2469,7 @@ describe("AudioFxGroup carve against a deleted voice", () => {
 });
 
 describe("AudioFxGroup while the carve is measuring", () => {
+  fromAnotherSite();
   /**
    * `analyse` captures the chain and the automation before its fetch and decode,
    * then rewrites the whole `data-fx-chain` from that snapshot. An effect added
@@ -2417,7 +2505,7 @@ describe("AudioFxGroup while the carve is measuring", () => {
       const host = document.createElement("div");
       document.body.append(host);
       await act(async () => {
-        createRoot(host).render(
+        trackedRoot(host).render(
           <AudioFxGroup
             element={
               {

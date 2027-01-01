@@ -29,11 +29,54 @@ describe("hyperframes contract docs", () => {
     expect(pull).not.toMatch(/not downloaded again/);
   });
 
+  it("tells agents a later fromTo needs immediateRender: false", () => {
+    const runtimes = read("skills", "hyperframes", "references", "runtimes.md");
+
+    expect(runtimes).toContain("`immediateRender: false`");
+  });
+
+  it("tells agents what else each hand retime of a clip changes", () => {
+    const format = read("skills", "hyperframes", "references", "format.md");
+    const retiming = format.match(/\n## Retiming a clip\n[\s\S]*?(?=\n## )/)?.[0] ?? "";
+
+    expect(format).toMatch(
+      /- Every member keeps the same [^\n]*`data-playback-rate` and `rate` lane/,
+    );
+    expect(read("skills", "hyperframes", "SKILL.md")).toMatch(
+      /\| [^\n]*retiming[^\n]*`references\/format\.md`/,
+    );
+    expect(retiming).toMatch(/helper calls included/);
+    expect(retiming).toMatch(/everything in a scene's file already follow `data-start`/);
+    expect(retiming).toMatch(/- Move[^\n]*shift[^\n]*by the change in `data-start`, never below 0/);
+    expect(retiming).toMatch(/`"\+=0\.5"` the timeline's end[^\n]*write the absolute time/);
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*`data-media-start` on media[^\n]*`data-playback-start` on a scene host/,
+    );
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
+    );
+    expect(retiming).toMatch(
+      /- Start trim with the clip's own `data-automation`, never its group's: subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0` at the lane's value there/,
+    );
+    expect(retiming).toMatch(/`rate`[^\n]*lanes ease by ratio[^\n]*halfway from 1 to 4 is 2/);
+    expect(retiming).toMatch(
+      /Under a `rate` lane the in-point moves by the footage[^\n]*not by `data-playback-rate`: per segment, \(v2 − v1\) \/ ln\(v2 \/ v1\) × seconds/,
+    );
+    expect(retiming).toMatch(/- New end, earlier or later: move the exit/);
+  });
+
   it("teaches check as the canonical quality gate", () => {
     const skill = read("skills", "hyperframes", "SKILL.md");
 
     expect(skill).toContain("`npx hyperframes check --json`");
     expect(skill).not.toContain("`lint` / `validate` / `inspect`");
+  });
+
+  it("tells agents to declare a variable before binding it", () => {
+    expect(read("skills", "hyperframes", "SKILL.md")).toContain("`data-composition-variables`");
+    expect(read("skills", "hyperframes", "references", "format.md")).toContain(
+      "`unknown_variable_binding`",
+    );
   });
 
   it("requires actionable reproduction packets in CLI defect feedback", () => {
@@ -162,7 +205,9 @@ describe("media treatment routing documentation", () => {
     expect(treatments).toContain("Recipes are optional macros");
     expect(recipes).toContain("optional tested seeds");
     expect(treatments).toContain("hyperframes add <name> --dir <project>");
-    expect(treatments).toContain("snapshots/treatment-before/contact-sheet.jpg");
+    expect(treatments).toContain("--output snapshots/treatment-before --json");
+    expect(treatments).toContain("contactSheets[0]");
+    expect(treatments).not.toContain("snapshots/treatment-before/contact-sheet.jpg");
     expect(treatments).toMatch(/Do not report visual\s+quality from command success alone/);
   });
 

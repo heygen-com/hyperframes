@@ -4,6 +4,7 @@ import {
   existsSync,
   readdirSync,
   openSync,
+  fstatSync,
   closeSync,
   writeFileSync,
   writeSync,
@@ -13,8 +14,16 @@ import {
   constants,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { debuglog } from "node:util";
 import { basename, join } from "node:path";
-import { ownFolder, replaceFile, sleepMs, writeTempBeside } from "./link-safe-write.mjs";
+import { fileId } from "./received-env.mjs";
+import {
+  ownFolder,
+  removeRidingFileHolds,
+  replaceFile,
+  sleepMs,
+  writeTempBeside,
+} from "./link-safe-write.mjs";
 
 export { ownFolder, replaceFile, writeTempBeside };
 
@@ -281,38 +290,105 @@ function nextFreeId(projectDir, type, ext) {
 
 function reservedFile(projectDir, type, ext) {
   const allocation = allocateId(projectDir, type, ext);
-  return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
+  return { ...allocation, ...exclusiveFile(join(projectDir, allocation.localPath)) };
 }
 
-function releaseReservation(reservation, committed) {
-  if (!committed) rmSync(reservation.fullPath, { force: true });
-  rmSync(reservation.markerPath, { force: true });
+function exclusiveFile(fullPath) {
+  let created;
+  function write(bytes) {
+    const fd = openSync(fullPath, "wx");
+    created = null;
+    try {
+      writeFileSync(fd, bytes);
+    } finally {
+      try {
+        created = fstatSync(fd, { bigint: true });
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }
+  function removePartial() {
+    if (created === undefined) return;
+    removeRidingFileHolds(fullPath, { force: true }, () => {
+      const current = lstatSync(fullPath, { bigint: true, throwIfNoEntry: false });
+      if (!current) return false;
+      if (!created || !fileId(created) || !fileId(current)) {
+        throw new Error("Could not identify the partial file");
+      }
+      if (fileId(current) !== fileId(created) || current.birthtimeNs !== created.birthtimeNs) {
+        return false;
+      }
+      return current.size === created.size && current.mtimeNs === created.mtimeNs;
+    });
+  }
+  return { fullPath, write, removePartial };
 }
 
-// A reservation is committed only when populate returns a non-null value.
-// Throwing/rejecting or returning null means no usable asset was produced, so
-// the reservation and any partial asset are released. Keeping this transaction
-// beside allocateId prevents provider/cache/LUT paths from forgetting the rollback.
+export function writeNewFile(fullPath, bytes) {
+  const file = exclusiveFile(fullPath);
+  try {
+    file.write(bytes);
+  } catch (error) {
+    rollbackPartial(file, error);
+    throw error;
+  }
+}
+
+// A leftover marker or staging folder must not send a finished download
+// through provider fallback. The finished file already holds its own id.
+export function discardReservationTemp(path, options) {
+  try {
+    removeRidingFileHolds(path, options);
+  } catch (error) {
+    debuglog("media-use")(error);
+  }
+}
+
+function rollbackPartial({ removePartial, localPath, fullPath }, writeError) {
+  try {
+    removePartial();
+  } catch (cause) {
+    const reason = writeError == null ? "no file was produced" : (writeError.message ?? writeError);
+    throw new Error(
+      `Could not save ${localPath ?? fullPath} (${reason}). Could not remove the partial file (${cause.message}).`,
+      { cause },
+    );
+  }
+}
+
+function releaseReservation(reservation, result, writeError) {
+  try {
+    if (result == null) rollbackPartial(reservation, writeError);
+  } finally {
+    discardReservationTemp(reservation.markerPath);
+  }
+}
+
 export function withReservedFileSync(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result, writeError;
   try {
-    const result = populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = populate(reservation);
     return result;
   } catch (error) {
-    releaseReservation(reservation, false);
+    writeError = error;
     throw error;
+  } finally {
+    releaseReservation(reservation, result, writeError);
   }
 }
 
 export async function withReservedFile(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result, writeError;
   try {
-    const result = await populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = await populate(reservation);
     return result;
   } catch (error) {
-    releaseReservation(reservation, false);
+    writeError = error;
     throw error;
+  } finally {
+    releaseReservation(reservation, result, writeError);
   }
 }

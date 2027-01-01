@@ -47,3 +47,16 @@ test("snapshotProject, snapshotFiles, and ignore matching share forward-slash ke
   assert.notEqual(picked.get("boards/storyboard.html"), undefined);
   assert.equal(picked.get("assets/raw.mov"), undefined);
 });
+
+test(
+  "full snapshots omit nonportable filesystem entries",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "hf-share-portable-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, "name\\with-backslash.txt"), "unused");
+    await mkdir(join(dir, "assets"));
+    await writeFile(join(dir, "assets", "poster.txt"), "poster");
+    assert.deepEqual([...(await snapshotProject(dir)).keys()], ["assets/poster.txt"]);
+  },
+);

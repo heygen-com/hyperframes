@@ -14,7 +14,8 @@ import { toneMapReferenceNits } from "@hyperframes/core";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { makeOutputFolder } from "../../utils/outputFolder.js";
-import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
+import { assertCopyOutput } from "../../measure/outputPath.js";
+import { pathArg } from "../../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -51,7 +52,7 @@ const hasFilter = (name: string) =>
 
 /** A constant-rate SDR H.264 copy: what the measuring tools, diff and the render all read the same way. */
 function normalize(info: VideoInfo, out: string): { path: string; fps: string } {
-  assertLiteralMediaOutput(out);
+  assertCopyOutput(info.path, out, "--normalize");
   const fps = info.vfr ? standardRate(info) : info.fpsText;
   const filters = [`fps=${fps}`];
   if (info.hdr) {
@@ -76,6 +77,7 @@ function normalize(info: VideoInfo, out: string): { path: string; fps: string } 
       ...["-c:v", "libx264", "-crf", "12", "-preset", "medium", "-c:a", "aac", "-b:a", "192k"],
     ],
     out,
+    [info.path],
   );
   return { path: out, fps };
 }
@@ -119,7 +121,7 @@ export function probeReport(video: string, normalizeTo?: string): object {
     notes,
     ...((info.vfr || info.hdr) && !made
       ? {
-          fix: `npx hyperframes measure probe ${video} --normalize <working-copy.mp4>`,
+          fix: `npx hyperframes measure probe ${pathArg(video) ?? "<video>"} --normalize <working-copy.mp4>`,
         }
       : {}),
   };

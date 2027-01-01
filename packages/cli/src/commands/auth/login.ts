@@ -1,5 +1,10 @@
 import { failCommand, failUsage, requestCliExit } from "../../utils/commandResult.js";
-import { isCI, isRemoteOrHeadless, isUnattended } from "../../utils/attendedTerminal.js";
+import {
+  isCI,
+  isManagedCloudSandbox,
+  isRemoteOrHeadless,
+  isUnattended,
+} from "../../utils/attendedTerminal.js";
 /**
  * `hyperframes auth login` — sign in to HeyGen.
  *
@@ -18,9 +23,8 @@ import { isCI, isRemoteOrHeadless, isUnattended } from "../../utils/attendedTerm
  *     source of truth for whether the key is actually valid — we do
  *     NOT shape-check the prefix (real keys come in multiple formats:
  *     `sk_V2_…`, `hg_…`, partner keys, etc.).
- *   - Verify via `GET /v3/users/me`. On 401, roll back to the previous
- *     state. Network/5xx errors keep the new credential in place per
- *     the transient-blip rationale.
+ *   - Check the key before saving it. A rejected key leaves the file alone.
+ *     Network/5xx errors still save the key for a later retry.
  */
 
 import { defineCommand } from "../../utils/defineCommand.js";
@@ -28,24 +32,28 @@ import { stdin as input } from "node:process";
 import {
   AuthClient,
   assertOAuthConfiguredOrExit,
-  clearUserInfo,
-  deleteStore,
-  hasPreservedUnknownData,
+  ErrLoginChanged,
   isAuthError,
   isHeaderSafe,
-  isUserInfoEmpty,
-  readStore,
+  readBeforeSignIn,
   revokeTokens,
-  saveUserInfo,
+  updateStore,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
+  clearPendingDeviceLogin,
+  issueDeviceAuthorization,
+  pollIssuedDeviceAuthorization,
+  readPendingDeviceLogin,
+  savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
   userDisplayName,
-  writeStore,
-  type Credentials,
+  withUserInfo,
+  type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
+import { oauthIdentity } from "../../auth/config.js";
+import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
@@ -84,63 +92,51 @@ export default defineCommand({
       await runApiKeyLogin(inlineKey);
       return;
     }
-    if (args.device) {
-      await runDeviceLogin();
+    // No browser of the person's can reach a loopback callback here, so a device code is the only way in.
+    if (args.device || isRemoteOrHeadless()) {
+      await runDeviceLogin(Boolean(args.device));
       return;
-    }
-    if (isRemoteOrHeadless()) {
-      console.error(
-        c.error(
-          "Browser callback login is unavailable in this remote/headless terminal. Run `hyperframes auth login --device`.",
-        ),
-      );
-      failUsage();
     }
     await runOAuthLogin();
   },
 });
 
-function assertDeviceFlowAllowed(): void {
+function assertDeviceFlowAllowed(deviceFlag: boolean): void {
   if (isCI()) {
+    const what = deviceFlag ? "`--device`" : "Sign-in";
     console.error(
       c.error(
-        "`--device` needs a person to approve it and is disabled in CI. Use an API key or workload credential for automation.",
+        `${what} needs a person to approve it and is disabled in CI. Use an API key or workload credential for automation.`,
       ),
     );
     failUsage();
   }
 }
 
-async function runDeviceLogin(): Promise<void> {
-  assertDeviceFlowAllowed();
+async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
+  assertDeviceFlowAllowed(deviceFlag);
   assertOAuthConfiguredOrExit();
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  let tokens;
+  const previous = await readBeforeSignIn({ oauth: true });
+  const issuer = oauthIdentity();
+  let tokens: OAuthTokens | null;
   try {
-    tokens = await startDeviceAuthorizationFlow({
-      onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
-        console.log(
-          `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
-        );
-        if (!verificationUriComplete) console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
-        console.log(c.dim("Waiting for approval…"));
-      },
-    });
+    tokens = await deviceTokens();
   } catch (err) {
-    const message = (err as Error).message || "Device authorization failed.";
-    trackAuthLoginFailed("device", /expired/i.test(message) ? "flow_timeout" : "flow_error");
-    console.error(c.error(terminalLines(message)));
-    failCommand();
+    trackAuthLoginFailed("device", await reportDeviceFailure(err));
+    return failCommand();
   }
+  if (!tokens) return;
+  await clearPendingDeviceLogin();
 
   let user: UserInfo;
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
-    await revokeDeviceTokens(tokens);
+    await revokeDeviceTokens({ ...tokens, ...issuer });
     trackAuthLoginFailed("device", "rejected");
     console.error(
       c.error(
@@ -151,9 +147,9 @@ async function runDeviceLogin(): Promise<void> {
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), previous);
   } catch (err) {
-    await revokeDeviceTokens(tokens);
+    await revokeDeviceTokens({ ...tokens, ...issuer });
     trackAuthLoginFailed("device", "flow_error");
     console.error(
       c.error(
@@ -170,6 +166,57 @@ async function runDeviceLogin(): Promise<void> {
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
 }
 
+/** Keeps a saved code that may still be approved; drops one that expired or was denied. */
+async function reportDeviceFailure(err: unknown): Promise<"flow_timeout" | "flow_error"> {
+  const message = (err as Error).message || "Device authorization failed.";
+  if (/expired|denied/i.test(message)) await clearPendingDeviceLogin();
+  console.error(c.error(terminalLines(message)));
+  if (isAuthError(err) && err.hint) console.error(terminalLines(err.hint));
+  return /expired/i.test(message) ? "flow_timeout" : "flow_error";
+}
+
+/** Null when the code was handed off: a managed sandbox kills this process when the model's turn ends, so the next `auth login` redeems it. */
+async function deviceTokens(): Promise<OAuthTokens | null> {
+  const pending = await readPendingDeviceLogin();
+  if (pending) {
+    const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
+    console.log(
+      `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))} (${c.accent(link)}). Waiting for approval…`,
+    );
+    return pollIssuedDeviceAuthorization(pending);
+  }
+  if (isManagedCloudSandbox()) {
+    const issued = await issueDeviceAuthorization();
+    await savePendingDeviceLogin(issued);
+    printDeviceChallenge(issued);
+    return null;
+  }
+  return startDeviceAuthorizationFlow({
+    onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
+      console.log(
+        `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
+      );
+      if (!verificationUriComplete) console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
+      console.log(c.dim("Waiting for approval…"));
+    },
+  });
+}
+
+function printDeviceChallenge(issued: IssuedDeviceAuthorization): void {
+  const link = terminalText(issued.verificationUriComplete ?? issued.verificationUri);
+  console.log(`Open ${c.accent(link)} in a browser.`);
+  console.log(`Code: ${c.bold(terminalText(issued.userCode))}`);
+  const minutes = Math.max(1, Math.round((issued.expiresAt - Date.now()) / 60_000));
+  console.log(
+    [
+      "",
+      "Sign-in is not finished yet. Agent: send the person the link and the code above in your reply now.",
+      "The HeyGen account signed in on the browser they open it in is the one that gets connected.",
+      `When they say they approved, run \`npx hyperframes auth login\` again to finish (the code is valid for about ${minutes} minutes).`,
+    ].join("\n"),
+  );
+}
+
 // The tokens this login just issued, never a resolved credential: an env credential can outrank them.
 function issuedCredential(tokens: { access_token: string; refresh_token?: string }) {
   return {
@@ -181,15 +228,10 @@ function issuedCredential(tokens: { access_token: string; refresh_token?: string
   };
 }
 
-async function revokeDeviceTokens(tokens: {
-  access_token: string;
-  refresh_token?: string;
-}): Promise<void> {
-  await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
-  if (tokens.refresh_token) {
-    await revokeTokens(tokens.refresh_token, {
-      token_type_hint: "refresh_token",
-    });
+async function revokeDeviceTokens(grant: OAuthTokens): Promise<void> {
+  await revokeTokens(grant.access_token, { token_type_hint: "access_token", grant });
+  if (grant.refresh_token) {
+    await revokeTokens(grant.refresh_token, { token_type_hint: "refresh_token", grant });
   }
 }
 
@@ -263,28 +305,6 @@ async function confirmAccountSwitch(
   }
 }
 
-/**
- * Persist the friendly-display block (best-effort). A non-empty block is
- * saved; an empty one (the API returned no identity fields) clears any
- * stale block so a wrong account can't surface in `auth status`. A
- * persist/clear failure is warned, never fatal — the credential is valid
- * on disk and that's what matters.
- */
-async function persistUserInfo(user: UserInfo): Promise<void> {
-  const stored = toStoredUserInfo(user);
-  try {
-    if (isUserInfoEmpty(stored)) {
-      await clearUserInfo();
-    } else {
-      await saveUserInfo(stored);
-    }
-  } catch (err) {
-    console.error(
-      c.dim(`(warning: could not persist user info: ${terminalLines((err as Error).message)})`),
-    );
-  }
-}
-
 // fallow-ignore-next-line complexity
 async function runApiKeyLogin(inlineKey: string): Promise<void> {
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
@@ -322,70 +342,42 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const previous = await snapshotStore();
-  const next: Credentials = { ...previous, api_key: key };
-  await writeStore(next);
-
-  const user = await verifyAndReport(key);
+  const previous = await readBeforeSignIn();
+  const save = async (user?: UserInfo) => {
+    await updateStore(async (read) => {
+      const current = await read({ replaceInvalid: true, signIn: previous });
+      if (current.api_key !== previous.api_key || (previous.oauth && !current.oauth)) {
+        throw ErrLoginChanged();
+      }
+      if (!user && current.api_key === key) return;
+      current.api_key = key;
+      return current.oauth ? current : withUserInfo(current, user ? toStoredUserInfo(user) : {});
+    });
+  };
+  const user = await fetchVerifiedUser(key).catch(async (err) => {
+    await save();
+    throw err;
+  });
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
-    await rollback(previous);
     failCommand();
   }
+  await save(user);
+  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("api_key", who?.distinctId);
 }
 
-async function snapshotStore(): Promise<Credentials> {
-  try {
-    const { credentials } = await readStore();
-    return { ...credentials };
-  } catch {
-    return {};
-  }
-}
-
-async function rollback(previous: Credentials): Promise<void> {
-  try {
-    if (previous.api_key || previous.oauth || hasPreservedUnknownData(previous)) {
-      // Restore the prior state. This branch also covers the case where
-      // the only prior content was an unknown/foreign top-level key (a
-      // future credential another CLI owns): writing `previous` back
-      // re-emits that key, so the rollback doesn't clobber cross-CLI data
-      // the file had before this login attempt.
-      await writeStore(previous);
-      console.error(c.dim("Rolled back to the previous credential."));
-    } else {
-      // No prior credential and nothing worth preserving — restore true
-      // absence. Leaving the rejected key on disk would make the next
-      // `auth status` / command silently resolve a known-bad key.
-      await deleteStore();
-      console.error(c.dim("Removed the rejected credential."));
-    }
-  } catch (err) {
-    console.error(c.error(`Failed to roll back: ${terminalLines((err as Error).message)}`));
-  }
-}
-
-// Returns the verified user on success (so the caller can attribute the
-// completed sign-in to that identity), or null when the backend rejects the
-// key. Other errors propagate.
-// fallow-ignore-next-line complexity
-async function verifyAndReport(key: string): Promise<UserInfo | null> {
+async function fetchVerifiedUser(key: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
-    const user = await client.getCurrentUser({
+    return await client.getCurrentUser({
       type: "api_key",
       key,
       source: "file_json",
     });
-    // Persist the friendly-display block next to the now-verified api_key
-    // so `auth status` can show a recognizable identity. Best-effort.
-    await persistUserInfo(user);
-    const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-    console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
-    return user;
   } catch (err) {
     if (isAuthError(err) && err.code === "UNAUTHENTICATED") {
       console.error(

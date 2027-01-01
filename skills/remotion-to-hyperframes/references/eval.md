@@ -8,10 +8,10 @@ they gate translation quality.
 
 ## The tools
 
-| Tool                       | Input                       | Output                                                                        |
-| -------------------------- | --------------------------- | ----------------------------------------------------------------------------- |
-| `scripts/lint_source.py`   | Remotion source dir or file | JSON findings + exit code (0 clean, 1 has blockers)                           |
-| `npx hyperframes diff A B` | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, `worst.jpg` sheet; exit 1 on fail |
+| Tool                       | Input                       | Output                                                                         |
+| -------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
+| `scripts/lint_source.py`   | Remotion source dir or file | JSON findings + exit code (0 clean, 1 has blockers)                            |
+| `npx hyperframes diff A B` | original MP4, HF MP4        | per-frame SSIM, worst cell per frame, cuts, optional sheet. Exits 1 on failure |
 
 Run them in this order: **lint → render → diff → (if fail) read the sheet**.
 
@@ -40,7 +40,7 @@ cd .. && node "$HYPERFRAMES_CLI_ENTRY" render hf-src/ --output hf.mp4
 # 5. SSIM diff, gated on the tier's mean threshold only
 mkdir -p diff && node "$HYPERFRAMES_CLI_ENTRY" diff ./remotion-src/out/baseline.mp4 ./hf.mp4 \
   --min-mean 0.95 --min-p05 0 --min-cell 0 --out ./diff --json > diff/summary.json
-# -> diff/summary.json, diff/worst.jpg, diff/ssim.log
+# -> diff/summary.json, diff/ssim.log and the sheet named in the summary, if any
 ```
 
 Before rendering, `npx hyperframes diff <baseline.mp4> hf-src --at 0.5,2,4.1`
@@ -53,7 +53,16 @@ scores the project at chosen times with no render.
   "pass": true,
   "ssim": { "frames": 90, "mean": 0.974, "p05": 0.972, "min": 0.971, "cell_p05": 0.93 },
   "worst": [
-    { "t": 1.2, "frame": 36, "ssim": 0.971, "cell": { "roi": [480, 270, 480, 270], "ssim": 0.88 } }
+    {
+      "t": 1.2,
+      "frame": 36,
+      "ssim": 0.971,
+      "cell": {
+        "roi": [480, 270, 480, 270],
+        "ssim": 0.88,
+        "picture": "diff/worst-cells/worst-01-cell.png"
+      }
+    }
   ],
   "cuts": { "reference": [1.5], "yours": [1.5], "missing": [], "extra": [], "pass": true },
   "duration": { "reference": 3, "yours": 3, "pass": true },
@@ -83,7 +92,9 @@ re-rendered on different hardware will drift.
 
 ## When the diff fails
 
-1. **Look at `diff/worst.jpg` first.** The worst moments side by side, each
+1. **Open the `sheet` path in the latest JSON result, if present.**
+   Each run replaces `worst.jpg` and the pictures in `worst-cells/`. A run with no worst moments clears both. Keep other files outside that folder.
+   The worst moments side by side, each
    with its failing cell boxed, show whether the failure is structural
    (wrong scene durations, missing element) or cosmetic (different font
    weight, slight timing skew).

@@ -1,5 +1,5 @@
 import { refreshSvgSelectorAliases } from "../compiler/svgSelectorAliases";
-import { recordStartupError } from "./diagnostics";
+import { postPageStep, recordStartupFailure } from "./bridge";
 import {
   initSandboxRuntimeModular,
   installAuthoredMediaCapture,
@@ -60,7 +60,12 @@ installFlatGsapTransforms();
 trackAcceleratedCanvases();
 window.__hfHasFrameSources = hasFrameSources;
 
-hideTimedClipsUntilFirstPass();
+const defersFirstPass =
+  document.readyState === "loading" ||
+  Boolean((window as { __hfTimelinesBuilding?: boolean }).__hfTimelinesBuilding) ||
+  document.querySelector(AFTER_FONTS_SCRIPTS) !== null ||
+  document.querySelector("[data-composition-src]") !== null;
+hideTimedClipsUntilFirstPass({ deferFirstPass: defersFirstPass });
 deferMediaUntilDue();
 
 // Expose runtime helpers immediately so composition scripts can use them
@@ -85,12 +90,14 @@ function bootstrapHyperframeRuntime(): void {
     return;
   }
   win.__hyperframeRuntimeBootstrapped = true;
+  postPageStep("no-player");
   keepInlineHideRulesForOlderShaders();
   initSandboxRuntimeModular();
 }
 
 // Compiled composition scripts wait for web fonts, so what they measure matches every run.
 function startAfterCompositionScripts(): void {
+  postPageStep("scripts-waiting");
   try {
     parkFarScenesAtBoot();
     refreshSvgSelectorAliases();
@@ -98,12 +105,12 @@ function startAfterCompositionScripts(): void {
     if (deferred.length === 0) bootstrapHyperframeRuntime();
     else {
       void runScriptsAfterFonts(deferred, bootstrapHyperframeRuntime).catch((err: unknown) => {
-        recordStartupError(err);
+        recordStartupFailure(err);
         reportError(err);
       });
     }
   } catch (err) {
-    recordStartupError(err);
+    recordStartupFailure(err);
     throw err;
   }
 }

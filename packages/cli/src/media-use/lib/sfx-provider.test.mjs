@@ -27,16 +27,28 @@ test(
   },
   async (t) => {
     const bin = mkdtempSync(join(tmpdir(), "sfx-provider-heygen-"));
-    const savedPath = process.env.PATH;
+    // No sign-in, so the search goes to the fake heygen CLI and never to HeyGen with the runner's own login.
+    const names = [
+      "PATH",
+      "HYPERFRAMES_CONFIG_DIR",
+      "HEYGEN_API_KEY",
+      "HYPERFRAMES_API_KEY",
+      "HEYGEN_ACCESS_TOKEN",
+    ];
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     try {
       writeFileSync(join(bin, "heygen"), `#!/bin/sh\necho '{"data":[]}'\n`);
       chmodSync(join(bin, "heygen"), 0o755);
-      process.env.PATH = `${bin}${delimiter}${savedPath}`;
+      process.env.PATH = `${bin}${delimiter}${saved.PATH}`;
+      process.env.HYPERFRAMES_CONFIG_DIR = bin;
+      for (const name of names.slice(2)) delete process.env[name];
       const lines = captureStderr(t);
       assert.equal(await heygenSfxProvider.search(`whoosh${HOSTILE}`), null);
       assertEscaped(lines);
     } finally {
-      process.env.PATH = savedPath;
+      for (const [name, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
       rmSync(bin, { recursive: true, force: true });
     }
   },

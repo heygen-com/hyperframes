@@ -114,4 +114,22 @@ describe("PlayerControls timecode", () => {
     expect(writes.length).toBeGreaterThan(0);
     observer.disconnect();
   });
+
+  it("renders the Studio Console deck with prev and next 1-frame steppers", async () => {
+    expect(host.querySelector('[data-testid="player-console-deck"]')).not.toBeNull();
+    const prevBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Previous frame"]');
+    const nextBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Next frame"]');
+    expect(prevBtn?.disabled).toBe(false);
+    expect(nextBtn?.disabled).toBe(false);
+
+    act(() => nextBtn!.click());
+    expect(onSeek).toHaveBeenLastCalledWith(expect.closeTo(2 + 1 / 30, 5), { settled: true });
+
+    act(() => prevBtn!.click());
+    expect(onSeek).toHaveBeenLastCalledWith(expect.closeTo(2 - 1 / 30, 5), { settled: true });
+
+    await act(async () => usePlayerStore.setState({ timelineReady: false }));
+    expect(prevBtn?.disabled).toBe(true);
+    expect(nextBtn?.disabled).toBe(true);
+  });
 });

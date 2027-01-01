@@ -57,6 +57,7 @@ export interface RenderToCloudRunOptions {
   config: SerializableDistributedRenderConfig;
   /** GCS bucket from the Terraform output (`render_bucket_name`). */
   bucketName: string;
+  bucketProjectId?: string;
   /** GCP project id hosting the workflow. */
   projectId: string;
   /** Workflow location, e.g. `us-central1`. */
@@ -149,6 +150,7 @@ export async function renderToCloudRun(opts: RenderToCloudRunOptions): Promise<R
     (await deploySite({
       projectDir: opts.projectDir as string,
       bucketName: opts.bucketName,
+      bucketProjectId: opts.bucketProjectId,
       onNotice: opts.onNotice,
       includeOutsideFiles: opts.includeOutsideFiles,
       storage: opts.storage,

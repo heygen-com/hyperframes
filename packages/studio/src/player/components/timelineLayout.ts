@@ -1,3 +1,4 @@
+import { roundToCenti } from "../../utils/rounding";
 import { AUTOMATION_LANE_H } from "./automationLaneHeight";
 import type { ZoomMode } from "../store/playerStore";
 import type { TimelineTimeRange } from "../lib/timelineClipIndex";
@@ -441,14 +442,14 @@ export function getTimelineScrubTime(input: {
   duration: number;
 }): number {
   const { clientX, viewportLeft, scrollLeft, contentOrigin, pixelsPerSecond, duration } = input;
-  if (!(pixelsPerSecond > 0) || !Number.isFinite(duration)) return 0;
+  if (!Number.isFinite(duration)) return 0;
   const x = getTimelineContentXFromClient({
     clientX,
     rectLeft: viewportLeft,
     scrollLeft,
     contentOrigin,
   });
-  return Math.max(0, Math.min(duration, x / pixelsPerSecond));
+  return Math.max(0, Math.min(duration, timelinePixelsToSeconds(x, pixelsPerSecond)));
 }
 const PLAYBACK_FOLLOW_POSITION = 0.75;
 
@@ -516,7 +517,20 @@ export function getDefaultDroppedTrack(trackOrder: number[], rowIndex?: number):
   return trackOrder[rowIndex] ?? trackOrder[trackOrder.length - 1] ?? 0;
 }
 
+export function timelinePixelsToSeconds(pixels: number, pixelsPerSecond: number): number {
+  return pixelsPerSecond > 0 ? pixels / pixelsPerSecond : 0;
+}
+
 export function resolveTimelineAssetDrop(
+  input: Parameters<typeof resolveTimelineDropPointer>[0],
+  clientX: number,
+  clientY: number,
+) {
+  const { start, track } = resolveTimelineDropPointer(input, clientX, clientY);
+  return { start: roundToCenti(start), track };
+}
+
+export function resolveTimelineDropPointer(
   input: {
     rectLeft: number;
     rectTop: number;
@@ -537,8 +551,7 @@ export function resolveTimelineAssetDrop(
     contentOrigin: input.contentOrigin,
   });
   const contentY = clientY - input.rectTop + input.scrollTop;
-  const pointerStart = Math.round((x / Math.max(input.pixelsPerSecond, 1)) * 100) / 100;
-  const start = Math.max(0, pointerStart);
+  const start = Math.max(0, timelinePixelsToSeconds(x, input.pixelsPerSecond));
   // Row from the shared row→y inverse so the top pad is honoured; a drop in the
   // pad above the first lane floors to row 0, a drop in the bottom pad rounds
   // past the last lane (getDefaultDroppedTrack then appends a new track).

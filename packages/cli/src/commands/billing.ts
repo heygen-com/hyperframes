@@ -70,7 +70,7 @@ function refuseUnreadCheckout(): null {
 
 type CheckoutSource = { skill?: string; baseline?: number };
 
-type Measured = { baseline: number } | null;
+type Measured = { baseline: number | undefined } | null;
 
 type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
 
@@ -124,7 +124,7 @@ async function offerCheckout(
   done: (p: Plan | null) => boolean,
   ownSpace?: PlanInOwnSpaceOrNull,
 ): Promise<CheckoutError | null> {
-  if (kind === "credits" && before.plan === "none") return null;
+  if (kind === "credits" && !before.canBuyAddons) return null;
   const { deadline, ...from } = source;
   const offer = await readOffer(signal);
   if (signal.aborted) return null;
@@ -262,12 +262,13 @@ export default defineCommand({
     const atDeadline = setTimeout(() => stop.abort(), deadline - Date.now());
     atDeadline.unref?.();
     const before = await readPlanBefore(stop.signal);
-    let measured: Measured = { baseline: before?.credits ?? 0 };
-    const done = (p: Plan | null, m = measured) =>
-      !!m &&
-      !!p &&
-      p.plan !== "none" &&
-      (action === "subscribe" || p.credits >= (needed ?? m.baseline + 1));
+    let measured: Measured = { baseline: before?.credits };
+    const done = (p: Plan | null, m = measured) => {
+      if (!m || !p || p.plan === "none") return false;
+      if (action === "subscribe") return true;
+      if (needed !== undefined) return p.credits >= needed;
+      return m.baseline !== undefined && p.credits >= m.baseline + 1;
+    };
     let landedElsewhere = false;
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
       let switched = false;
@@ -308,7 +309,9 @@ export default defineCommand({
         await new Promise((r) => setTimeout(r, 2000));
         const m: Measured = measured;
         const now = m && (await readPlan(stop.signal));
-        if (m === measured && done(now, m)) return now;
+        if (m !== measured || !m || !now) continue;
+        m.baseline ??= now.credits;
+        if (done(now, m)) return now;
       }
       return null;
     })().finally(() => {

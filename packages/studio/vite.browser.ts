@@ -1,9 +1,12 @@
 // Shared Puppeteer browser management and thumbnail generation for Studio dev server.
 
+import { terminalText } from "../core/src/terminalText";
 import {
   getElementScreenshotClip,
   grantCaptureLoads,
   thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
+  thumbnailLoadLimitMs,
   thumbnailSeekReadyInBrowser,
   type ScreenshotClip,
 } from "@hyperframes/studio-server";
@@ -50,8 +53,8 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
       });
     } catch (error) {
       console.warn(
-        `[Studio] Thumbnail browser launch failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail browser launch failed (${terminalText(describeBrowser())}):`,
+        terminalText(error instanceof Error ? error.message : String(error)),
       );
       throw error;
     }
@@ -122,7 +125,10 @@ async function prepareThumbnailPage(
     deviceScaleFactor: thumbnailDeviceScaleFactor(opts),
   });
   await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-  await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+  await page.goto(opts.previewUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: thumbnailLoadLimitMs(),
+  });
   await page.evaluate(() => {
     document.documentElement.style.background = "#1c2028";
     document.body.style.background = "#1c2028";
@@ -171,8 +177,8 @@ export async function generateThumbnail(opts: GenerateThumbnailOptions): Promise
   } catch (error) {
     if (!opts.signal.aborted) {
       console.warn(
-        `[Studio] Thumbnail generation failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail generation failed (${terminalText(describeBrowser())}):`,
+        terminalText(thumbnailFailureWithoutValues(error, opts.previewUrl)),
       );
     }
     return null;

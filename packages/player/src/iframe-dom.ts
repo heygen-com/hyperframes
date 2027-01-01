@@ -48,7 +48,7 @@ export function createCompositionIframe(): {
   const iframe = document.createElement("iframe");
   iframe.className = "hfp-iframe";
   iframe.sandbox.add("allow-scripts", "allow-same-origin");
-  iframe.referrerPolicy = "same-origin";
+  iframe.referrerPolicy = "strict-origin";
   iframe.title = "HyperFrames Composition";
   iframe.setAttribute(PLAYER_FRAME_ATTR, "");
   iframe.name = PLAYER_FRAME_NAME;
@@ -68,13 +68,18 @@ export function scaleIframeToFit(
   iframe: HTMLIFrameElement,
   compositionWidth: number,
   compositionHeight: number,
+  measuredWidth?: number,
+  measuredHeight?: number,
 ): boolean {
-  const w = playerElement.offsetWidth;
-  const h = playerElement.offsetHeight;
+  const w = measuredWidth ?? playerElement.offsetWidth;
+  const h = measuredHeight ?? playerElement.offsetHeight;
   if (w === 0 || h === 0) return false;
   const scale = Math.min(w / compositionWidth, h / compositionHeight);
-  iframe.style.width = `${compositionWidth}px`;
-  iframe.style.height = `${compositionHeight}px`;
-  iframe.style.transform = `translate(-50%, -50%) scale(${scale})`;
+  const nextWidth = `${compositionWidth}px`;
+  const nextHeight = `${compositionHeight}px`;
+  const nextTransform = `translate(-50%, -50%) scale(${scale})`;
+  if (iframe.style.width !== nextWidth) iframe.style.width = nextWidth;
+  if (iframe.style.height !== nextHeight) iframe.style.height = nextHeight;
+  if (iframe.style.transform !== nextTransform) iframe.style.transform = nextTransform;
   return true;
 }

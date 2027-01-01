@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { resolveProject } from "../utils/project.js";
 import { loadProducer } from "../utils/producer.js";
 import { producerLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { c } from "../ui/colors.js";
 import { formatBytes, formatDuration, errorBox } from "../ui/format.js";
 import * as clack from "../ui/prompts.js";
@@ -53,9 +53,9 @@ const DEFAULT_CONFIGS: BenchmarkConfig[] = [
 type Producer = Awaited<ReturnType<typeof loadProducer>>;
 
 function parseRunsPerConfig(runs: string | undefined): number {
-  const runsPerConfig = parseInt(runs ?? "3", 10);
-  if (isNaN(runsPerConfig) || runsPerConfig < 1 || runsPerConfig > 20) {
-    errorBox("Invalid runs", `Got "${runs ?? "3"}". Must be between 1 and 20.`);
+  const runsPerConfig = Number(runs ?? "3");
+  if (!Number.isInteger(runsPerConfig) || runsPerConfig < 1 || runsPerConfig > 20) {
+    errorBox("Invalid runs", `Got "${runs ?? "3"}". Must be an integer from 1 to 20.`);
     failUsage();
   }
   return runsPerConfig;
@@ -102,11 +102,11 @@ async function benchmarkConfig(
   const runs: RunResult[] = [];
   let failures = 0;
 
-  const s = !ctx.jsonOutput ? clack.spinner() : undefined;
-  s?.start(`Benchmarking ${config.label}...`);
+  const s = ctx.jsonOutput ? clack.lineSpinner() : clack.spinner();
+  s.start(`Benchmarking ${config.label}...`);
 
   for (let i = 0; i < runsPerConfig; i++) {
-    s?.message(`${config.label} — run ${i + 1}/${runsPerConfig}`);
+    s.message(`${config.label} — run ${i + 1}/${runsPerConfig}`);
     const outputPath = join(
       ctx.benchDir,
       `${config.label.replace(/[^a-zA-Z0-9]/g, "_")}_run${i}.mp4`,
@@ -130,7 +130,7 @@ async function benchmarkConfig(
     }
   }
 
-  s?.stop(`${config.label} — ${runs.length} runs${failures > 0 ? `, ${failures} failed` : ""}`);
+  s.stop(`${config.label} — ${runs.length} runs${failures > 0 ? `, ${failures} failed` : ""}`);
 
   const avgTime = average(runs.filter((r) => r.elapsedMs > 0).map((r) => r.elapsedMs));
   const avgSize = average(runs.map((r) => r.fileSize).filter((s): s is number => s != null));
@@ -258,9 +258,7 @@ export default defineCommand({
     }
 
     // ── Run benchmarks ───────────────────────────────────────────────────
-    const allowOutsideProjectAssets = outsideAssetsAllowed(project.dir, undefined, (line) =>
-      console.warn(c.warn(`  ${line}`)),
-    );
+    const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(project.dir, undefined);
     const results: ConfigResult[] = [];
     // Each run's producer trace is noise in a benchmark table; --debug brings it back.
     requestTraceLogs({ debug: args.debug });

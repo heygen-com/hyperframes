@@ -6,7 +6,8 @@ async function requestedGoogleFontUrl(html: string): Promise<URL> {
   let requestedUrl = "";
   const fetchImpl = (async (input: unknown) => {
     requestedUrl = String(input);
-    return new Response("", { status: 400 });
+    // A transient reply leaves the next lookup observable even for the same character set.
+    return new Response("", { status: 503 });
   }) as unknown as typeof fetch;
 
   await injectDeterministicFontFaces(html, {

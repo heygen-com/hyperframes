@@ -4,6 +4,7 @@ import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { dragCases } from "./drags.mjs";
+import { packByTime } from "../../packByTime.mjs";
 
 export const COMPOSITION = { width: 1920, height: 1080 };
 /** Frame-aligned at 30 fps, inside every tween, so preview and producer sample the same instant. */
@@ -295,14 +296,7 @@ export const expectedSeconds = (c, timings = TIMINGS) =>
  * the shards finish together; a case with no timing counts as the slowest. Returned longest first.
  */
 export function shardCases(cases, shard, shards, timings = TIMINGS) {
-  const cost = (c) => expectedSeconds(c, timings);
-  const bins = Array.from({ length: shards }, () => ({ cases: [], seconds: 0 }));
-  for (const c of [...cases].sort((a, b) => cost(b) - cost(a) || a.id.localeCompare(b.id))) {
-    const lightest = bins.reduce((min, bin) => (bin.seconds < min.seconds ? bin : min));
-    lightest.cases.push(c);
-    lightest.seconds += cost(c);
-  }
-  return bins[shard - 1].cases;
+  return packByTime(cases, shard, shards, (c) => expectedSeconds(c, timings));
 }
 
 /** Writes the case's project into `dir` and returns the files a gesture may rewrite. */

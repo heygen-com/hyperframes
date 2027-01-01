@@ -64,6 +64,15 @@ function resolveCliBucketSeed(): string | null {
   }
 }
 
+/** Whether the person said yes with `telemetry enable`, which Studio needs where consent is required. */
+function cliTelemetryConsentGiven(): boolean {
+  try {
+    return telemetryShouldTrack() && readConfig().telemetryConsent === "yes";
+  } catch {
+    return false;
+  }
+}
+
 // JSON.stringify does not escape "<" or "/". Escaping both means no
 // "</script>" (or "</…") sequence can form in the emitted value, so it can
 // never terminate the inline <script> or open a new tag. (The values are
@@ -110,6 +119,7 @@ export function buildCliIdentityScript(options: { includeIdentity?: boolean } = 
   const { includeIdentity = true } = options;
   const parts: string[] = [];
   parts.push(`window.__HF_CLI_TELEMETRY_DISABLED=${!telemetryShouldTrack()};`);
+  if (cliTelemetryConsentGiven()) parts.push("window.__HF_CLI_TELEMETRY_CONSENT=true;");
 
   // Identity is the only part gated on a trusted Host. The decisions map below
   // is not identifying, and withholding it would push a LAN/remote Studio

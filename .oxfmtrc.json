@@ -7,6 +7,7 @@
   "printWidth": 100,
   "ignorePatterns": [
     "packages/share/src/sources/contract/path-policy.json",
-    "packages/share/tests/fixtures/compositionSync/manifest-vectors.json"
+    "packages/share/tests/fixtures/compositionSync/manifest-vectors.json",
+    "packages/cli/src/auto/__fixtures__/sweepPlans.json"
   ]
 }
