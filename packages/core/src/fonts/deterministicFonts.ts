@@ -1,19 +1,12 @@
 /// <reference types="./postcss-tokenize" />
 
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
-import { replaceFileAtomically } from "../atomicFile.js";
+import { replaceFileAtomicallyAsync } from "../atomicFile.js";
 import { fontShorthandFamilies } from "@hyperframes/parsers/composition";
 import { FONT_ALIAS_MAP, resolveAliasDisplayName } from "./aliases.js";
 import { extractSfntFace } from "./sfntNames.js";
@@ -1407,6 +1400,18 @@ function fontSlug(familyName: string): string {
 
 let ephemeralFontCacheRoot: string | undefined;
 
+const FONT_CACHE_WAIT_MS = 1000;
+
+/** The font is in memory already: a refused write only costs a later download, and a slow one ends on its own. */
+function saveToFontCache(
+  path: string,
+  content: string | Uint8Array,
+  { cacheWrites }: InternalFontFetchOptions,
+): void {
+  const write = replaceFileAtomicallyAsync(path, content, 0o644, undefined, { durable: false });
+  cacheWrites.push(write.catch(() => {}));
+}
+
 function fontCacheDir(slug: string): string {
   const dir = join(resolveFontCacheRoot(), slug);
   if (!existsSync(dir)) {
@@ -1552,6 +1557,7 @@ interface InternalFontFetchOptions {
   familyDiag?: FontFamilyDiag;
   /** Coalesces concurrent/repeated Google Font lookups within one compile per canonical target. */
   fetchedFacesCache?: Map<string, Promise<GoogleFontFace[]>>;
+  cacheWrites: Promise<void>[];
 }
 
 /**
@@ -1798,7 +1804,7 @@ async function ensureWoff2DataUri(
       return null;
     }
     fetchedBuf = downloadedWoff2(fontResult.body);
-    replaceFileAtomically(cachePath, fetchedBuf, 0o644);
+    saveToFontCache(cachePath, fetchedBuf, options);
     tally.fetchedOk += 1;
   } catch (err) {
     throwIfCallerAborted(options.abortSignal);
@@ -1900,19 +1906,6 @@ function readCachedGoogleFontCss(url: string): GoogleFontCssResult | null {
   return seedPath ? parseCachedGoogleFontCss(seedPath) : null;
 }
 
-/** Keeps only a lookup that named faces; written aside and renamed, so a reader never sees half of it. */
-function writeCachedGoogleFontCss(url: string, body: string, status: number): void {
-  if (!FONT_FACE_RULE_RE.test(body)) return;
-  const path = googleFontCssCachePath(url);
-  const partial = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(partial, JSON.stringify({ status, body }), { mode: 0o644 });
-    renameSync(partial, path);
-  } catch {
-    rmSync(partial, { force: true });
-  }
-}
-
 /** Rejects with `signal`'s own abort reason without cancelling `promise` itself. */
 function raceAgainstAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
@@ -1952,7 +1945,13 @@ function fetchGoogleFontCss(
       { ...options, abortSignal: undefined },
     ).then((result) => {
       if (result.ok) {
-        writeCachedGoogleFontCss(url, result.body, result.response.status);
+        const { body, response } = result;
+        if (FONT_FACE_RULE_RE.test(body))
+          saveToFontCache(
+            googleFontCssCachePath(url),
+            JSON.stringify({ status: response.status, body }),
+            options,
+          );
         return { ok: true as const, body: result.body, status: result.response.status };
       }
       // A transient status must not stick for the process lifetime.
@@ -2692,6 +2691,7 @@ export async function injectDeterministicFontFaces(
     authoredStylesheets: authoredGoogleFontStylesheets(html),
     diag,
     fetchedFacesCache: new Map(),
+    cacheWrites: [],
   };
 
   const existingFaces = extractExistingFontFaces(html);
@@ -2721,6 +2721,8 @@ export async function injectDeterministicFontFaces(
       `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open", diag.refusalSummary())}`,
     ),
   );
+  const written = Promise.all(fetchOptions.cacheWrites);
+  await Promise.race([written, wait(FONT_CACHE_WAIT_MS, undefined, { ref: false })]);
   // An optional family that no source serves, or that stayed unavailable, is tolerated.
   const required = unresolved.filter(
     (family) => !pendingFamilies.get(family.toLowerCase())?.optional,
