@@ -211,7 +211,7 @@ export function releaseOwnedBrowserInstallLock(): void {
 
 function releaseBrowserInstallLock(ownerToken: string): void {
   if (ownedInstallLockToken === ownerToken) ownedInstallLockToken = undefined;
-  removeFromInstallLock([ownerToken]);
+  if (existsSync(join(INSTALL_LOCK_DIR, ownerToken))) removeFromInstallLock([ownerToken]);
 }
 
 export type BrowserSource = "env" | "cache" | "system" | "download";

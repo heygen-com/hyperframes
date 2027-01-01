@@ -2203,6 +2203,29 @@ describe("downloadBrowser — too little disk for the browser", () => {
     }
   });
 
+  it("finds a browser in a cache folder it cannot write to when it never took the lock", async () => {
+    const { end } = useRealLock();
+    const found = { executablePath: "/chrome", source: "env" };
+    vi.doMock("../utils/cancellableProcess.js", async (importOriginal) => ({
+      ...(await importOriginal<object>()),
+      runRenderSetupWorker: async () => found,
+    }));
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const refuse = () => {
+        throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+      };
+      return { ...actual, rmdirSync: refuse, rmSync: refuse };
+    });
+    try {
+      const { ensureBrowser } = await import("./manager.js");
+      expect(await ensureBrowser({ signal: new AbortController().signal })).toEqual(found);
+    } finally {
+      vi.doUnmock("../utils/cancellableProcess.js");
+      end();
+    }
+  });
+
   it("installs only with its lock in place when another install removes the folder first", async () => {
     const { root, lock, end } = useRealLock();
     justBefore("writeFileSync", lock, () => rmSync(lock, { recursive: true }));
