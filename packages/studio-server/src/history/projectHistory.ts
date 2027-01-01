@@ -58,6 +58,13 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./stepWriter.js";
+import {
+  keepTargetsOfItsFiles,
+  splitAt,
+  takeFiled,
+  takePendingAndFiled,
+  type LateClaim,
+} from "./filedChanges.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
@@ -133,6 +140,8 @@ interface ClaimOptions {
   whole?: boolean;
   /** Per path, the version (fileContentVersion) the claimer overwrote: earlier changes stay their writer's. */
   overwrote?: Readonly<Record<string, string>>;
+  /** A path with nothing uncommitted is taken out of what another's open window filed, if that was its last change. */
+  filedToo?: boolean;
 }
 
 interface Writing {
@@ -244,6 +253,7 @@ interface Group {
   idleTimer?: NodeJS.Timeout;
   entry?: HistoryEntry | null;
   parts?: Set<string>;
+  refiles?: boolean;
   wentAheadOf?: Set<string>;
   /** Stats of files left unread as the window began: one that still stands was never written by it. */
   leftAt?: Map<string, LeftNote>;
@@ -496,20 +506,6 @@ const sameWho = (a: HistoryWho, b: HistoryWho) => a.kind === b.kind && a.name ==
 
 type SaveDuringStep = { path: string; replaced: string; unclaimed: boolean };
 
-/** Cuts a change at the overwritten `at`: [kept before it, claimed after]; `at` unknown or not kept claims all. */
-function splitAt(
-  change: HistoryFileChange,
-  at: string | undefined,
-  kept: boolean,
-): [HistoryFileChange | null, HistoryFileChange | null] {
-  if (at === change.after) return [change, null];
-  if (!at || at === change.before || !kept) return [null, change];
-  return [
-    { ...change, after: at },
-    { ...change, before: at },
-  ];
-}
-
 /** Whether the project's disk treats `A` and `a` as one name: its history-id file answers when upper-cased. */
 async function ignoresCase(dir: string): Promise<boolean> {
   const [self, other] = await Promise.all([
@@ -597,20 +593,16 @@ function addChange(group: Group, path: string, before: string | null, after: str
   else group.changes.set(path, { path, before: from, after });
 }
 
+function addTaken(group: Group, taken: readonly HistoryFileChange[], refiled: boolean): void {
+  for (const change of taken) addChange(group, change.path, change.before, change.after);
+  if (refiled) group.refiles = true;
+}
+
 const targetKey = (target: HistoryTarget) =>
   JSON.stringify([target.file, target.id, target.hfId, target.selector, target.selectorIndex]);
 
 const keptHash = (kept: Record<string, string>, path: string) =>
   Object.hasOwn(kept, path) ? kept[path] : undefined;
-
-function keepTargetsOfItsFiles(entry: HistoryEntry): HistoryEntry {
-  const targets = entry.targets?.filter((target) =>
-    entry.files.some((file) => file.path === target.file),
-  );
-  if (targets?.length) entry.targets = targets;
-  else delete entry.targets;
-  return entry;
-}
 
 class Engine {
   readonly dir: string;
@@ -631,6 +623,7 @@ class Engine {
   predatesWindow = new Map<string, PendingImport>();
   owed: HistoryEntry[] = [];
   refused: { error: unknown } | null = null;
+  refiled = new WeakSet<HistoryEntry>();
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
@@ -1823,23 +1816,61 @@ class Engine {
     who: HistoryWho,
     label: string,
     paths: readonly string[],
-    { coalesceKey, idleMs, whole, overwrote = {}, targets = [] }: ClaimOptions,
+    { coalesceKey, idleMs, whole, overwrote = {}, targets = [], filedToo }: ClaimOptions,
     pending: string[] = [],
   ): Promise<{ id: string } | null> {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     this.markWentAhead(pending);
     const ofStep = whole || this.isStep(coalesceKey);
     this.noteStepPages(coalesceKey, overwrote);
-    const taken = await this.takeClaimed(who, paths, overwrote);
+    const { taken, refiled } = await this.takeForClaim(who, paths, overwrote, filedToo);
     this.settleSaves(ofStep, taken, overwrote);
     if (ofStep && this.clipAlreadyTaken(taken, overwrote)) await this.endStep();
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
     const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
-    for (const change of taken) addChange(group, change.path, change.before, change.after);
+    addTaken(group, taken, refiled);
     this.markWentAhead(pending, group);
     this.addTargets(group, targets);
     return this.holdOrCommit(group, coalesceKey, idleMs, ofStep);
+  }
+
+  async takeForClaim(
+    who: HistoryWho,
+    paths: readonly string[],
+    overwrote: Readonly<Record<string, string>>,
+    filedToo = false,
+  ): Promise<{ taken: HistoryFileChange[]; refiled: boolean }> {
+    const late = filedToo ? this.lateClaims(who, paths, overwrote) : [];
+    const begunEarlier = late.flatMap((claim) => takePendingAndFiled(this.log, claim));
+    const taken = [...begunEarlier, ...(await this.takeClaimed(who, paths, overwrote))];
+    const notPending = late.filter(({ path }) => !taken.some((change) => change.path === path));
+    const filed = notPending.flatMap((claim) => takeFiled(this.log, claim));
+    return { taken: [...taken, ...filed], refiled: begunEarlier.length + filed.length > 0 };
+  }
+
+  lateClaims(
+    who: HistoryWho,
+    paths: readonly string[],
+    overwrote: Readonly<Record<string, string>>,
+  ): LateClaim[] {
+    const named = this.versionsNamed(overwrote);
+    const windows = this.windows.filter((open) => !sameWho(open.who, who));
+    return [...new Set(paths.map((path) => this.logPath(path)))]
+      .filter(this.studioWouldWrite)
+      .map((path) => {
+        const cut = this.seen.sawAt(path, named.get(path));
+        return {
+          path,
+          cut,
+          cutIsForgotten: !cut && !!named.get(path) && this.seen.mayHaveForgotten(path),
+          hasCutBytes: cut !== undefined && this.blobs.has(cut),
+          seenOldestFirst: [...(this.seen.get(path) ?? [])],
+          onDisk: this.tracked.get(path)?.hash ?? null,
+          ownWrites: this.overwritten.get(path),
+          windows,
+        };
+      });
   }
 
   async holdOrCommit(
@@ -2370,6 +2401,7 @@ class Engine {
       Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
     );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
+    if (group.refiles) this.refiled.add(entry);
     this.owed.push(entry);
     await this.fileOwed();
     return entry;
@@ -2380,7 +2412,7 @@ class Engine {
     for (let entry = this.owed[0]; entry; entry = this.owed[0]) {
       this.log.entries.push(entry);
       try {
-        this.persistLog({ type: "entry", entry });
+        this.persistLog(this.refiled.has(entry) ? undefined : { type: "entry", entry });
       } catch (error) {
         this.log.entries.pop();
         this.refused ??= { error };
@@ -2427,6 +2459,8 @@ class Engine {
   }
 
   async keepWithinBudget(): Promise<void> {
+    // Folding rewrites the log, which would drop an owed entry's changes from disk before it is filed.
+    if (this.owed.some((entry) => this.refiled.has(entry))) return;
     const budget = this.budget();
     let folded = false;
     while (this.historyBytes() > budget) {

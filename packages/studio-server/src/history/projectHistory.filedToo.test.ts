@@ -1,0 +1,245 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { fileContentVersion } from "../helpers/fileVersion";
+import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
+
+const disk = vi.hoisted(() => ({ full: new Set<string>(), refusals: 0 }));
+vi.mock("./historyLog", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./historyLog")>();
+  const refuseWhenFull = (logFile: string) => {
+    const refuses = disk.refusals > 0 || disk.full.has(dirname(dirname(logFile)));
+    disk.refusals -= 1;
+    if (refuses) throw new Error("The disk is full.");
+  };
+  return {
+    ...real,
+    saveRecord: ((...args) => {
+      refuseWhenFull(args[0]);
+      return real.saveRecord(...args);
+    }) satisfies typeof real.saveRecord,
+    writeLog: ((...args) => {
+      refuseWhenFull(args[0]);
+      return real.writeLog(...args);
+    }) satisfies typeof real.writeLog,
+  };
+});
+
+const { project, open, reset } = createHistoryHarness();
+afterEach(reset);
+
+type Opened = Awaited<ReturnType<typeof project>>;
+type History = Opened["history"];
+const START = { "a.html": "A0", "b.html": "B0", "c.html": "C0" };
+
+const over = (path: string, text: string) => ({ [path]: fileContentVersion(text) });
+const late = (history: History, path: string, overwrote: string, options = {}) =>
+  history.claim(you, `Save ${path}`, [path], {
+    overwrote: over(path, overwrote),
+    filedToo: true,
+    ...options,
+  });
+
+/** Each entry as its writer, and each file's text before and after. */
+const steps = (history: History) =>
+  Promise.all(
+    history.list().map(async ({ who, files }) => {
+      const text = async (hash: string | null) => hash && String(await history.readBlob(hash));
+      const changes = files.map(
+        async ({ path, before, after }) =>
+          [path, [await text(before), await text(after)].join(" > ")] as const,
+      );
+      return [who.name, Object.fromEntries(await Promise.all(changes))] as const;
+    }),
+  );
+
+/** An agent's turn in which you saved a.html and b.html; the claim of a.html filed the rest as the agent's. */
+async function firstSaveClaimed(agentWrote: Record<string, string> = {}, options = {}) {
+  const opened = await project(START, { quietMs: 60_000, ...options });
+  const { history, write } = opened;
+  const turn = await history.beginWindow(agent, "Turn");
+  for (const [path, text] of Object.entries(agentWrote)) write(path, text);
+  await history.claim(you, "sweep", []);
+  write("a.html", "A1");
+  write("b.html", "B1");
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A0") });
+  return { ...opened, turn };
+}
+
+const reopened = async ({ history, projectDir, historyRoot }: Opened) => {
+  await history.close();
+  return open(projectDir, historyRoot);
+};
+
+it("leaves a filed change where it is unless the claim asks for it", async () => {
+  const { history, turn } = await firstSaveClaimed();
+  expect(await late(history, "b.html", "B0", { filedToo: false })).toBeNull();
+  await turn.close();
+  expect(await steps(history)).toEqual([
+    ["Agent", { "b.html": "B0 > B1" }],
+    ["You", { "a.html": "A0 > A1" }],
+  ]);
+});
+
+it("takes a late save out of what the open turn filed, and leaves the turn's other files", async () => {
+  const opened = await firstSaveClaimed({ "c.html": "C1" });
+  expect(await late(opened.history, "b.html", "B0")).not.toBeNull();
+  await opened.turn.close();
+  const expected = [
+    ["Agent", { "c.html": "C0 > C1" }],
+    ["You", { "a.html": "A0 > A1" }],
+    ["You", { "b.html": "B0 > B1" }],
+  ];
+  expect(await steps(opened.history)).toEqual(expected);
+  expect(await steps(await reopened(opened))).toEqual(expected);
+});
+
+it("leaves the turn what it wrote in the same file before the save", async () => {
+  const { history, turn } = await firstSaveClaimed({ "b.html": "B agent" });
+  await late(history, "b.html", "B agent");
+  await turn.close();
+  expect(await steps(history)).toEqual([
+    ["Agent", { "b.html": "B0 > B agent" }],
+    ["You", { "a.html": "A0 > A1" }],
+    ["You", { "b.html": "B agent > B1" }],
+  ]);
+});
+
+it("drops a part the save was all of, on disk too, and the turn then recorded nothing", async () => {
+  const opened = await firstSaveClaimed();
+  await late(opened.history, "b.html", "B0");
+  expect(await opened.turn.close()).toBeNull();
+  expect(await steps(await reopened(opened))).toEqual([
+    ["You", { "a.html": "A0 > A1" }],
+    ["You", { "b.html": "B0 > B1" }],
+  ]);
+});
+
+it("keeps a part that is pinned, without the save's file", async () => {
+  const { history } = await firstSaveClaimed();
+  const part = history.list().find(({ who }) => who.name === "Agent")!;
+  history.pin(part.id, true);
+  await late(history, "b.html", "B0");
+  expect(history.list().find(({ id }) => id === part.id)).toMatchObject({
+    files: [],
+    pinned: true,
+  });
+});
+
+it("takes a filed file also when another of the same claim is not filed yet", async () => {
+  const { history, turn, write } = await firstSaveClaimed();
+  write("c.html", "C1");
+  await history.claim(you, "Save", ["c.html", "b.html"], {
+    overwrote: { ...over("c.html", "C0"), ...over("b.html", "B0") },
+    filedToo: true,
+  });
+  expect(await turn.close()).toBeNull();
+  expect((await steps(history)).at(-1)).toEqual([
+    "You",
+    { "c.html": "C0 > C1", "b.html": "B0 > B1" },
+  ]);
+});
+
+it("takes nothing once the turn has ended, or once the file has changed again", async () => {
+  const ended = await firstSaveClaimed();
+  await ended.turn.close();
+  expect(await late(ended.history, "b.html", "B0")).toBeNull();
+
+  const { history, turn, write, projectDir } = await firstSaveClaimed();
+  const other = await history.beginWindow({ kind: "agent", name: "Other" }, "Other turn");
+  write("b.html", "B other");
+  await history.claim(you, "sweep", []);
+  await other.close();
+  expect(projectDir).toBeTruthy();
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await turn.close();
+});
+
+it.each(["has room", "is full"])(
+  "takes a file saved twice, the first filed and the second not, as one save when the disk %s",
+  async (state) => {
+    const opened = await firstSaveClaimed();
+    const { history, historyRoot, turn, write } = opened;
+    write("b.html", "B2");
+    if (state === "is full") disk.full.add(historyRoot);
+    const claimed = late(history, "b.html", "B0");
+    if (state === "is full") await expect(claimed).rejects.toThrow("The disk is full.");
+    else await claimed;
+    disk.full.clear();
+    expect(await turn.close()).toBeNull();
+    const expected = [
+      ["You", { "a.html": "A0 > A1" }],
+      ["You", { "b.html": "B0 > B2" }],
+    ];
+    expect(await steps(history)).toEqual(expected);
+    expect(await steps(await reopened(opened))).toEqual(expected);
+  },
+);
+
+it("writes a claim held for more saves together with the part it came out of", async () => {
+  const opened = await firstSaveClaimed();
+  const { history, turn, write } = opened;
+  const held = { coalesceKey: "typing", idleMs: 60_000 };
+  await late(history, "b.html", "B0", held);
+  write("b.html", "B2");
+  await late(history, "b.html", "B1", held);
+  await turn.close();
+  expect(await steps(await reopened(opened))).toEqual([
+    ["You", { "a.html": "A0 > A1" }],
+    ["You", { "b.html": "B0 > B2" }],
+  ]);
+});
+
+it("undoes the late save alone, and then the turn alone", async () => {
+  const { history, read, turn } = await firstSaveClaimed({ "c.html": "C1" });
+  const save = await late(history, "b.html", "B0");
+  await turn.close();
+  expect(await history.undo(save!.id, { who: you })).toMatchObject({ ok: true });
+  expect(["a.html", "b.html", "c.html"].map(read)).toEqual(["A1", "B0", "C1"]);
+  const part = history.list().find(({ who }) => who.name === "Agent")!;
+  expect(await history.undo(part.id, { who: you })).toMatchObject({ ok: true });
+  expect(["a.html", "b.html", "c.html"].map(read)).toEqual(["A1", "B0", "C0"]);
+});
+
+it("takes only the unfiled change when the history dropped the text the save started from", async () => {
+  const long = "B agent ".repeat(1_000);
+  const { history, turn, write } = await firstSaveClaimed({ "b.html": long }, { budgetBytes: 500 });
+  write("b.html", "B2");
+  await late(history, "b.html", long);
+  await turn.close();
+  const ofB = history.list().filter(({ files }) => files.some(({ path }) => path === "b.html"));
+  expect(ofB.map(({ who }) => who.name)).toEqual(["Agent", "You"]);
+});
+
+it("never drops a taken change from disk while its own entry is still to be written", async () => {
+  const long = "C agent ".repeat(200);
+  const opened = await firstSaveClaimed({ "c.html": long }, { budgetBytes: 500 });
+  // The long text is now one the history may drop: folding rewrites the log after the refused writes.
+  opened.write("c.html", "C2");
+  // The turn's own new write is refused first, then the late save.
+  disk.refusals = 2;
+  await expect(late(opened.history, "b.html", "B0")).rejects.toThrow("The disk is full.");
+  const saved = createHash("sha256").update("B1").digest("hex");
+  const log = readdirSync(opened.historyRoot, { recursive: true, encoding: "utf-8" })
+    .filter((name) => name.endsWith(".jsonl"))
+    .map((name) => readFileSync(join(opened.historyRoot, name), "utf-8"));
+  expect(log.join()).toContain(saved);
+});
+
+it("files a late save that joins a claim already held under its key", async () => {
+  const opened = await firstSaveClaimed();
+  const { history, turn, write } = opened;
+  const held = { coalesceKey: "typing", idleMs: 60_000 };
+  write("c.html", "C1");
+  await late(history, "c.html", "C0", held);
+  await late(history, "b.html", "B0", held);
+  await turn.close();
+  const expected = [
+    ["You", { "a.html": "A0 > A1" }],
+    ["You", { "b.html": "B0 > B1", "c.html": "C0 > C1" }],
+  ];
+  expect(await steps(history)).toEqual(expected);
+  expect(await steps(await reopened(opened))).toEqual(expected);
+});
