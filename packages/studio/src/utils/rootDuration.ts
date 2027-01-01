@@ -1,13 +1,5 @@
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
-
-/**
- * Matches the opening tag of the ROOT composition element — the first tag that
- * carries a `data-composition-id` attribute, regardless of where the attribute
- * sits in the tag or how its value is quoted. `[^>]*` keeps the match inside a
- * single tag, so the first hit is the first composition in document order (the
- * same element `doc.querySelector("[data-composition-id]")` resolves to).
- */
-const ROOT_COMPOSITION_OPEN_TAG_RE = /<[^>]*\bdata-composition-id(?=[\s=/>])[^>]*>/i;
+import { findCompositionRootOpenTag } from "./compositionPatterns";
 
 /**
  * Matches a `data-duration="..."` attribute inside a single opening tag. Quote
@@ -57,15 +49,15 @@ export function rootCompositionDurationOf(doc: Document): number | null {
  * root tag has no `data-duration` attribute to replace.
  */
 export function patchRootCompositionDuration(source: string, newValue: string): string {
-  const rootTag = ROOT_COMPOSITION_OPEN_TAG_RE.exec(source);
+  const rootTag = findCompositionRootOpenTag(source);
   if (!rootTag) return source;
-  const patchedTag = rootTag[0].replace(
+  const patchedTag = rootTag.text.replace(
     DATA_DURATION_ATTR_RE,
     (_full, prefix: string, quote: string) => `${prefix}${quote}${newValue}${quote}`,
   );
-  if (patchedTag === rootTag[0]) return source;
+  if (patchedTag === rootTag.text) return source;
   return (
-    source.slice(0, rootTag.index) + patchedTag + source.slice(rootTag.index + rootTag[0].length)
+    source.slice(0, rootTag.index) + patchedTag + source.slice(rootTag.index + rootTag.text.length)
   );
 }
 

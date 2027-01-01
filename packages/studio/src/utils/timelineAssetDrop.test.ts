@@ -205,6 +205,25 @@ describe("insertTimelineAssetIntoSource", () => {
     expect(html).toContain('data-composition-id="main">');
     expect(html).toContain('<img id="photo_asset" data-start="0" data-duration="3" />');
   });
+
+  it.each([
+    ["an HTML comment", `<!-- Mount with <div data-composition-id="main"> here -->`],
+    ["a script", `<script>const tag = '<div data-composition-id="main">';</script>`],
+  ])("skips a root tag written inside %s", (_, text) => {
+    const source = `${text}\n<div data-composition-id="main"></div>`;
+    expect(insertTimelineAssetIntoSource(source, "<img />")).toBe(
+      `${text}\n<div data-composition-id="main">\n  <img /></div>`,
+    );
+  });
+
+  it.each(["data-composition-id='main'", "data-composition-id=main"])(
+    "finds a root written as %s",
+    (attribute) => {
+      expect(insertTimelineAssetIntoSource(`<div ${attribute}></div>`, "<img />")).toBe(
+        `<div ${attribute}>\n  <img /></div>`,
+      );
+    },
+  );
 });
 
 describe("buildTimelineAssetInsertHtml — video audio", () => {

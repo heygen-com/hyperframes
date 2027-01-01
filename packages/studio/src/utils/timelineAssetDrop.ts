@@ -3,7 +3,7 @@ export { buildTimelineAssetId } from "@hyperframes/core/timeline-asset-id";
 import { AUDIO_EXT, IMAGE_EXT, VIDEO_EXT } from "./mediaTypes";
 import { roundToCenti } from "./rounding";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
-import { COMPOSITION_ROOT_OPEN_TAG_RE } from "./compositionPatterns";
+import { findCompositionRootOpenTag } from "./compositionPatterns";
 import { patchRootCompositionDuration, readRootCompositionDuration } from "./rootDuration";
 
 export const TIMELINE_ASSET_MIME = "application/x-hyperframes-asset";
@@ -172,13 +172,13 @@ export function placeUnderCompositionRoot(
   source: string,
   assetHtml: string,
 ): { insertAt: number; written: string } {
-  const match = COMPOSITION_ROOT_OPEN_TAG_RE.exec(source);
-  if (!match || match.index == null) {
+  const root = findCompositionRootOpenTag(source);
+  if (!root) {
     throw new Error("No composition root found in target source");
   }
-  const insertAt = match.index + match[0].length;
-  const lineStart = source.lastIndexOf("\n", match.index);
-  const leadingWhitespace = source.slice(lineStart + 1, match.index).match(/^(\s*)/)?.[1] ?? "";
+  const insertAt = root.index + root.text.length;
+  const lineStart = source.lastIndexOf("\n", root.index);
+  const leadingWhitespace = source.slice(lineStart + 1, root.index).match(/^(\s*)/)?.[1] ?? "";
   const childIndent = leadingWhitespace + "  ";
   const indented = assetHtml
     .split("\n")
