@@ -97,6 +97,8 @@ function nextFreeSplitId(source: string, base: string): string {
   return `${prefix}-${suffix}`;
 }
 
+const isAfter = (a: number, b: number) => a > b && !sameInstant(a, b);
+
 function parseMutationTime(
   context: MutationContext,
   expression: string,
@@ -104,7 +106,7 @@ function parseMutationTime(
 ): ParsedMutationTime {
   const value = context.parseTime(expression);
   if (!value.ok) return { ok: false, reason: value.reason, fix };
-  if (value.seconds < 0 || value.seconds > context.duration) {
+  if (value.seconds < 0 || isAfter(value.seconds, context.duration)) {
     return {
       ok: false,
       reason: `time ${value.seconds} is outside the composition duration`,
@@ -180,7 +182,7 @@ function moveMutation(context: MutationContext, args: Record<string, unknown>): 
   const time = parseMutationTime(context, expression, "pass a valid time expression");
   if (!time.ok) return time;
   const end = time.seconds + context.row.duration;
-  if (end > context.duration) {
+  if (isAfter(end, context.duration)) {
     return {
       ok: false,
       reason: `move would end at ${end}, beyond composition duration ${context.duration}`,
