@@ -160,24 +160,26 @@ export function replaySampler(
 ) {
   const epoch = startedAt / 1000;
   let remaining = 30000;
-  const spend = async <T>(work: () => Promise<T>) => {
+  let walkRemaining = 5000;
+  const timed = async <T>(work: () => Promise<T>) => {
     const start = performance.now();
     const result = await work();
-    remaining -= performance.now() - start;
-    return result;
+    return { result, took: performance.now() - start };
   };
   return {
     restoredFrame: async (time: number) => {
       if (remaining <= 0) throw new ReplayBudgetExceeded();
-      const frame = await spend(() =>
+      const { result: frame, took } = await timed(() =>
         restoredFrame(page, url, time, held, Math.min(remaining, 5000), epoch),
       );
+      remaining -= took;
       if (remaining <= 0 && frame === undefined) throw new ReplayBudgetExceeded();
       return frame;
     },
-    stillFrame: async (times: number[], mustChangeAt: number[]) =>
-      spend(() =>
-        onFreshPage(page, Math.min(remaining, 5000), async (opened) => {
+    stillFrame: async (times: number[], mustChangeAt: number[]) => {
+      if (walkRemaining <= 0) return undefined;
+      const { result, took } = await timed(() =>
+        onFreshPage(page, walkRemaining, async (opened) => {
           const session = await open(opened, url, held, epoch);
           const first = session && (await shootAt(opened, session, times[0]!, held));
           if (!first) return undefined;
@@ -192,6 +194,9 @@ export function replaySampler(
           if (!redraws || (await differsAt(times[0]!)) !== false) return undefined;
           return first;
         }),
-      ),
+      );
+      walkRemaining -= took;
+      return result;
+    },
   };
 }

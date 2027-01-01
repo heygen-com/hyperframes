@@ -1,6 +1,7 @@
 import type { CheckAuditDriver, CraftFinding } from "./checkTypes.js";
 import { deadStretch } from "./craftAudit.js";
 import { filmFinding } from "./craftFinding.js";
+import { END_CARD_HOLD_SEC } from "./motionAudit.js";
 
 export class ReplayBudgetExceeded extends Error {}
 
@@ -60,6 +61,10 @@ async function redrawsYetStaysStill(
   duration: number,
 ) {
   const [start, end] = [times[0]!, times.at(-1)!];
+  const changesBeforeEndCard = [start - 0.5, end + 0.5].some(
+    (t) => t >= 0 && t < duration - END_CARD_HOLD_SEC,
+  );
+  if (!changesBeforeEndCard) return false;
   const mustChangeAt = [end + 0.5, end + 2, start - 0.5, start - 2].filter(
     (t) => t >= 0 && t < duration,
   );

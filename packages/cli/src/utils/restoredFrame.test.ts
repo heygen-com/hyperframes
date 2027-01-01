@@ -96,6 +96,38 @@ it("spends at most 30 s on replays in one check", async () => {
   }
 });
 
+it("walks for at most 5 s in one check and leaves the replays their 30 s", async () => {
+  vi.useFakeTimers();
+  try {
+    const createBrowserContext = vi.fn(() => new Promise<never>(() => {}));
+    const page = {
+      viewport: () => ({ width: 160, height: 90 }),
+      browser: () => ({ createBrowserContext }),
+    } as unknown as Page;
+    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS, async () => false);
+    const walk = replay.stillFrame([1, 2], [3]);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await walk).toBeUndefined();
+    expect(await replay.stillFrame([4, 5], [6])).toBeUndefined();
+    expect(createBrowserContext).toHaveBeenCalledTimes(1);
+
+    let replays = 0;
+    const until = async () => {
+      for (;;) {
+        await replay.restoredFrame(replays);
+        replays++;
+      }
+    };
+    const spent = expect(until()).rejects.toBeInstanceOf(ReplayBudgetExceeded);
+    await vi.advanceTimersByTimeAsync(29000);
+    expect(replays).toBe(5);
+    await vi.advanceTimersByTimeAsync(1001);
+    await spent;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("says the replay budget ran out instead of ending the check", async () => {
   const { verifyHolds } = await import("./verifyHolds.js");
   const { deadStretch } = await import("./craftAudit.js");
@@ -131,4 +163,22 @@ it.each([
   expect(stillFrame).toHaveBeenCalledWith(expect.arrayContaining([2.5, 6]), [6.5, 2, 0.5]);
   expect(restoredFrame.mock.calls.slice(0, 3).map(([time]) => time)).toEqual(firstCalls);
   expect(restoredFrame.mock.calls.length > 1).toBe(firstCalls.length > 1);
+});
+
+it.each([
+  [6, 0],
+  [9, 0],
+  [12, 1],
+])("walks a hold over the first 6 s of a %i s film %i times", async (duration, walks) => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const stillFrame = vi.fn(async () => "still");
+  const driver = {
+    restoredFrame: async () => "still",
+    stillFrame,
+    framesDiffer: async (a: string, b: string) => a !== b,
+  } as unknown as import("./checkTypes.js").CheckAuditDriver;
+  const hold = deadStretch(0, 6);
+  expect(await verifyHolds(driver, [hold], false, duration)).toEqual([hold]);
+  expect(stillFrame).toHaveBeenCalledTimes(walks);
 });
