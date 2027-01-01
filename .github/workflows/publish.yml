@@ -207,9 +207,16 @@ jobs:
     if: needs.release-source.outputs.sha != ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &lambda_arm64_ffmpeg_checkout
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *lambda_arm64_ffmpeg_checkout
       - name: Find a verified FFmpeg build
         id: media
         env:
@@ -283,9 +290,16 @@ jobs:
       sha256: ${{ steps.zip.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &lambda_handler_zip_checkout
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *lambda_handler_zip_checkout
       - name: Verify immutable release checkout
         run: |
           ACTUAL_SHA="$(git rev-parse HEAD)"
@@ -330,9 +344,16 @@ jobs:
       sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &lambda_video_image_checkout
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *lambda_video_image_checkout
       - name: Verify immutable release checkout
         run: |
           ACTUAL_SHA="$(git rev-parse HEAD)"
@@ -393,12 +414,19 @@ jobs:
     if: needs.release-source.outputs.sha != ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &pack_checkout
           fetch-depth: 0
           # Pin every release to an immutable ref: main may advance before this job starts, so check out
           # the exact commit release-source found.
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *pack_checkout
 
       - name: Verify immutable release checkout
         run: |
@@ -563,12 +591,19 @@ jobs:
     steps:
       # Only git reads this checkout, for the release tag, which needs the release commit alone.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &publish_checkout
           fetch-depth: 1
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           # Keep the write token out of .git/config. Only "Create release tag"
           # pushes, and it authenticates its own git calls.
           persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *publish_checkout
 
       - name: Verify immutable release checkout
         run: |

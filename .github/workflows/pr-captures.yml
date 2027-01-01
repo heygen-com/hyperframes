@@ -35,8 +35,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &captures_checkout
           fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *captures_checkout
       - id: pr
         run: node scripts/ci/resolve-workflow-pr.mjs
         env:

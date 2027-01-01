@@ -54,6 +54,12 @@ jobs:
       # The API path can fail the whole workflow on transient listFiles
       # timeouts before any regression shard even starts.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
       - name: Fetch the history the diffs read
         timeout-minutes: 2
@@ -106,6 +112,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/preflight
 
   build-image:
@@ -120,6 +132,12 @@ jobs:
     steps:
       # Dockerfile.test.dockerignore excludes packages/producer/tests, so no LFS download is needed here.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
 
       - name: Set up Docker Buildx
