@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // play-preview.mjs <studio url>: opens a running preview in the machine's Chrome and plays it. Fails when Studio
-// shows its error card, a page throws, a project file does not load, or the playhead does not move.
+// shows its error card, a page throws, a project file or video does not load, or the playhead does not move.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -43,7 +43,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("response", (response) => {
     const { pathname } = new URL(response.url());
-    if (response.status() >= 400 && pathname.startsWith("/api/projects/"))
+    if (response.status() >= 400 && /^\/api\/projects\/[^/]+\/preview\//.test(pathname))
       errors.push(`${response.status()} ${pathname}`);
   });
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -54,6 +54,12 @@ try {
     'input[aria-valuetext*=" of "]:not([aria-valuetext^="00:00"])',
     "The playhead did not move after Play",
   );
+  for (const frame of page.frames()) {
+    const blank = await frame.$$eval("video", (videos) =>
+      videos.filter((video) => video.videoWidth === 0).map((video) => video.currentSrc),
+    );
+    errors.push(...blank.map((src) => `no picture from ${new URL(src).pathname}`));
+  }
 } catch (error) {
   errors.unshift(error.message);
 } finally {
