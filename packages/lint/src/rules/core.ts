@@ -652,7 +652,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
 
   // missing_timeline_registry
   // fallow-ignore-next-line complexity
-  ({ source, rawSource, rootTag, options }) => {
+  ({ scripts, rawSource, rootTag, options }) => {
     // Sub-compositions inherit window.__timelines from the host composition
     if (options.isSubComposition || rawSource.trimStart().toLowerCase().startsWith("<template")) {
       return [];
@@ -661,7 +661,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     if (options.scriptsOutsideProjectUnread?.length) return [];
     if (options.linkedFilesOverLimit?.some((file) => file.kind === "script")) return [];
     const findings: HyperframeLintFinding[] = [];
-    const registered = [source, ...(options.externalScripts ?? []).map((script) => script.content)];
+    const registered = scripts.map((script) => stripJsComments(script.content));
     if (
       !registered.some(
         (text) =>
@@ -709,13 +709,14 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
   },
 
   // timeline_id_mismatch
-  ({ source, compositionIds }) => {
+  ({ scripts, compositionIds }) => {
     const findings: HyperframeLintFinding[] = [];
     const htmlCompIds = new Set(compositionIds);
-    const timelineRegKeys = new Set<string>();
-    for (const key of extractTimelineRegistryKeys(source)) {
-      timelineRegKeys.add(key);
-    }
+    const timelineRegKeys = new Set(
+      scripts
+        .filter((script) => script.index !== -1)
+        .flatMap((script) => extractTimelineRegistryKeys(stripJsComments(script.content))),
+    );
     for (const key of timelineRegKeys) {
       if (!htmlCompIds.has(key)) {
         findings.push({

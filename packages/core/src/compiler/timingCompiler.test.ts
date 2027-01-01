@@ -406,6 +406,31 @@ const manyClips = (attrs: string) =>
 const eachClip = (duration: number) =>
   Array.from({ length: CLIPS }, (_, i) => ({ id: `a${i}`, duration }));
 
+describe("generated media ids", () => {
+  it.each(["video", "audio"])("keeps separate source lengths for each %s", (name) => {
+    const first = `<${name} id="hf-${name}-0" src="short"></${name}>`;
+    const second = `<${name} src="long" data-start="1"></${name}>`;
+    const { html, unresolved } = compileTimingAttrs(first + second);
+    const resolved = injectDurations(
+      html,
+      unresolved.map(({ id }, i) => ({
+        id,
+        duration: i === 0 ? 1 : 6,
+      })),
+    );
+    expect(extractResolvedMedia(resolved).map(({ duration }) => duration)).toEqual([1, 6]);
+    expect(unresolved.map(({ id }) => id)).toEqual([`hf-${name}-0`, `hf-${name}-1`]);
+  });
+
+  it("reserves later ids including encoded values on non-media elements", () => {
+    const source =
+      '<video id=""></video><div id="hf-video-&#48;"></div><video id="hf-video-1"></video>';
+    const { html, unresolved } = compileTimingAttrs(source);
+    expect(unresolved.map(({ id }) => id)).toEqual(["hf-video-2", "hf-video-1"]);
+    expect(compileTimingAttrs(html).html).toBe(html);
+  });
+});
+
 describe("injectDurations", () => {
   it("adds data-duration and data-end for resolved elements", () => {
     const html = '<video id="v1" src="a.mp4" data-start="2">';

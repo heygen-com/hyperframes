@@ -52,6 +52,30 @@ describe("nodeToHtml", () => {
     expect(out.html).toContain("background-color: #0066FF");
   });
 
+  it("keeps corners that have their own radius", () => {
+    const corners = (over: Partial<FigmaNodeDocument>) =>
+      nodeToHtml(
+        frame([
+          {
+            id: "1:2",
+            name: "Card Header",
+            type: "RECTANGLE",
+            absoluteBoundingBox: BOX(140, 260, 120, 40),
+            fills: [SOLID_BLUE],
+            ...over,
+          },
+        ]),
+        { resolved: [], unresolved: [] },
+      ).html;
+    expect(corners({ rectangleCornerRadii: [24, 16, 0, 4.5] })).toContain(
+      "border-radius: 24px 16px 0px 4.5px",
+    );
+    expect(corners({ cornerRadius: 8, rectangleCornerRadii: [8, 8, 8, 8] })).toContain(
+      'border-radius: 8px"',
+    );
+    expect(corners({ rectangleCornerRadii: [0, 0, 0, 0] })).not.toContain("border-radius");
+  });
+
   it("positions nested children relative to their PARENT, not the root", () => {
     const out = nodeToHtml(
       frame([
@@ -445,11 +469,79 @@ describe("nodeToHtml paint opacity and shadows", () => {
     expect(html.match(/box-shadow/g)).toHaveLength(1);
   });
 
+  const card = { type: "FRAME", fills: [SOLID_BLUE], clipsContent: true };
+  it.each<[string, Partial<FigmaNodeDocument>, string]>([
+    ["a rectangle", {}, "box-shadow: 0px 10px 15px -3px rgba"],
+    ["a filled frame that clips", card, "box-shadow: 0px 10px 15px -3px rgba"],
+    [
+      "no frame that shows overflow",
+      { ...card, clipsContent: false },
+      "box-shadow: 0px 10px 15px rgba",
+    ],
+    ["no frame without a fill", { ...card, fills: [] }, "box-shadow: 0px 10px 15px rgba"],
+    ["no text", { type: "TEXT", characters: "Hi" }, "text-shadow: 0px 10px 15px rgba"],
+  ])("draws a shadow's spread on %s, as figma does", (_layer, over, expected) => {
+    const node = shape({ effects: [{ ...shadow(10, 15), spread: -3 }], ...over });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain(expected);
+  });
+
   it("puts a text layer's shadow on its letters", () => {
     const node = shape({ type: "TEXT", characters: "Hi", effects: [shadow(2, 4)] });
     const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
     expect(html).toContain("text-shadow: 0px 2px 4px rgba(0, 0, 0, 0.25)");
     expect(html).not.toContain("box-shadow");
+  });
+});
+
+describe("nodeToHtml text layout", () => {
+  const textStyle = (characters: string, style: Record<string, unknown>): string => {
+    const text: FigmaNodeDocument = {
+      id: "4:1",
+      name: "Headline",
+      type: "TEXT",
+      absoluteBoundingBox: BOX(100, 200, 400, 120),
+      characters,
+      style: { fontSize: 40, lineHeightPx: 48, ...style },
+    };
+    const { html } = nodeToHtml(frame([text]), { resolved: [], unresolved: [] });
+    return html.slice(html.indexOf('id="headline"'));
+  };
+
+  it("keeps the line breaks and repeated spaces typed in figma", () => {
+    const html = textStyle("Ship it\nin  one afternoon", {});
+    expect(html).toContain("white-space: pre-wrap");
+    expect(html).toContain(">Ship it\nin  one afternoon</div>");
+  });
+
+  it("turns a Shift+Enter break into a line break", () => {
+    expect(textStyle("Ship it\u2028today", {})).toContain(">Ship it\ntoday</div>");
+  });
+
+  it.each([
+    ["LEFT", "left"],
+    ["CENTER", "center"],
+    ["RIGHT", "right"],
+    ["JUSTIFIED", "justify"],
+  ])("aligns %s text to %s", (textAlignHorizontal, css) => {
+    expect(textStyle("Ship it", { textAlignHorizontal })).toContain(`text-align: ${css}`);
+  });
+
+  it.each([
+    ["CENTER", "center"],
+    ["BOTTOM", "end"],
+  ])("places %s text at the %s of a taller box", (textAlignVertical, css) => {
+    expect(textStyle("Ship it", { textAlignVertical })).toContain(`align-content: ${css}`);
+  });
+
+  it("leaves TOP text at the top of its box", () => {
+    expect(textStyle("Ship it", { textAlignVertical: "TOP" })).not.toContain("align-content");
+  });
+
+  it("ignores an alignment figma does not document", () => {
+    const html = textStyle("Ship it", { textAlignHorizontal: "center; color: red" });
+    expect(html).not.toContain("text-align");
+    expect(html).not.toContain("color: red");
   });
 });
 
@@ -502,5 +594,82 @@ describe("nodeToHtml review fixes", () => {
     const { html } = nodeToHtml(frame([text]), { resolved: [], unresolved: [] });
     expect(html).not.toContain('onerror="');
     expect(html).not.toMatch(/style="[^"]*" onerror/);
+  });
+});
+
+describe("nodeToHtml strokes", () => {
+  const NONE = { resolved: [], unresolved: [] };
+  const BLUE = "#0066FF";
+  const stroked = (over: Partial<FigmaNodeDocument>): FigmaNodeDocument => ({
+    id: "4:1",
+    name: "Button",
+    type: "RECTANGLE",
+    absoluteBoundingBox: BOX(0, 0, 200, 60),
+    strokes: [SOLID_BLUE],
+    strokeWeight: 2,
+    strokeAlign: "INSIDE",
+    ...over,
+  });
+  const styleOf = (over: Partial<FigmaNodeDocument>) =>
+    nodeToHtml(stroked(over), NONE).html.match(/style="([^"]*)"/)?.[1];
+
+  it.each([
+    ["INSIDE", `outline: 2px solid ${BLUE}; outline-offset: -2px`],
+    ["CENTER", `outline: 2px solid ${BLUE}; outline-offset: -1px`],
+    ["OUTSIDE", `outline: 2px solid ${BLUE}`],
+  ])("draws a stroke aligned %s without moving the layout", (strokeAlign, css) => {
+    const style = styleOf({ strokeAlign });
+    expect(style?.endsWith(css)).toBe(true);
+    expect(style).not.toContain("border:");
+  });
+
+  it("keeps a stroke dashed and its paint translucent", () => {
+    const strokes = [{ ...SOLID_BLUE, opacity: 0.5 }];
+    expect(styleOf({ strokes, strokeDashes: [4, 4] })).toContain(
+      "outline: 2px dashed rgba(0, 102, 255, 0.5)",
+    );
+  });
+
+  it("draws only the stroked sides, together with the drop shadow", () => {
+    const style = styleOf({
+      individualStrokeWeights: { top: 0, right: 0, bottom: 1, left: 3 },
+      effects: [
+        {
+          type: "DROP_SHADOW",
+          color: { r: 0, g: 0, b: 0, a: 1 },
+          offset: { x: 0, y: 4 },
+          radius: 8,
+        },
+      ],
+    });
+    expect(style).toContain(
+      `box-shadow: inset 0px -1px 0px ${BLUE}, inset 3px 0px 0px ${BLUE}, 0px 4px 8px #000000`,
+    );
+    expect(style).not.toContain("outline");
+  });
+
+  it.each([
+    { strokes: [] },
+    { strokes: [{ ...SOLID_BLUE, visible: false }] },
+    { strokeWeight: 0 },
+    { type: "TEXT", characters: "Hi" },
+    { type: "VECTOR" },
+  ])("adds no stroke for %j", (over) => {
+    expect(styleOf(over)).not.toMatch(/outline|box-shadow/);
+  });
+
+  it("keeps a token-bound stroke linked, and flags one it has to bake", () => {
+    const bindings = {
+      resolved: [
+        { nodeId: "4:1", property: "strokes", figmaId: "V:1", compositionVariableId: "figma:Line" },
+      ],
+      unresolved: [],
+    };
+    expect(nodeToHtml(stroked({}), bindings).html).toContain(
+      `outline: 2px solid var(--figma-line, ${BLUE})`,
+    );
+    const baked = nodeToHtml(stroked({ strokes: [{ ...SOLID_BLUE, opacity: 0.5 }] }), bindings);
+    expect(baked.html).toContain('data-figma-unresolved="strokes"');
+    expect(baked.html).not.toContain("var(");
   });
 });

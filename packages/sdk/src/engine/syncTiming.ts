@@ -1,7 +1,7 @@
 import {
   findSyncPartner,
   moveIntoSyncStart,
-  readLinkTiming,
+  readSyncTiming,
   slipIntoSyncMediaStart,
   syncOffsetFrames,
 } from "@hyperframes/core/media-link";
@@ -22,7 +22,7 @@ function pairOf(document: Document, id: HfId): { own: Element; partner: Element 
 export function syncOffsetOf(document: Document, id: HfId, fps: number): number | null {
   const pair = pairOf(document, id);
   if (!pair) return null;
-  return syncOffsetFrames(readLinkTiming(pair.own), readLinkTiming(pair.partner), fps);
+  return syncOffsetFrames(readSyncTiming(pair.own), readSyncTiming(pair.partner), fps);
 }
 
 const formatSeconds = (value: number) => String(Number(value.toFixed(6)));
@@ -31,8 +31,10 @@ const formatSeconds = (value: number) => String(Number(value.toFixed(6)));
 export function syncFixFor(document: Document, id: HfId, mode: "move" | "slip"): SyncFix {
   const pair = pairOf(document, id);
   if (!pair) throw new Error(`${id} has no source partner (data-sync-origin)`);
-  const own = readLinkTiming(pair.own);
-  const partner = readLinkTiming(pair.partner);
+  const own = readSyncTiming(pair.own);
+  const partner = readSyncTiming(pair.partner);
+  if (!own || !partner)
+    throw new Error(`${id} or its partner changes speed, so no single sync exists`);
   if (syncOffsetFrames(own, partner, 1000) === null) {
     throw new Error(`${id} and its partner play at different rates; no single sync exists`);
   }

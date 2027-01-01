@@ -2,7 +2,7 @@ import { terminalLines, terminalText } from "@hyperframes/core";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { renderWorkRoot } from "@hyperframes/core/cache-dir";
+import { renderCleanupRoots } from "@hyperframes/core/cache-dir";
 import { defineCommand } from "../utils/defineCommand.js";
 import {
   EXTRACT_CACHE_MIN_AGE_MS,
@@ -243,11 +243,17 @@ function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void
   });
 }
 
-function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
+function configuredFrameCache(): string | undefined {
+  if (process.platform === "win32" && process.env["HYPERFRAMES_EXTRACT_CACHE_DIR"] === undefined)
+    return undefined;
+  return resolveExtractCacheDir().dir;
+}
+
+function sweepWindowsFrameCache(sweep: Sweep, root: string): void {
   if (process.platform !== "win32") return;
-  const dir = defaultExtractCacheDir(temp);
+  const dir = defaultExtractCacheDir(root);
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
-  const current = resolveExtractCacheDir().dir;
+  const current = configuredFrameCache();
   if (!current || !sameFile(current, dir)) sweepExtractCache(sweep, dir);
 }
 
@@ -300,7 +306,8 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     if (isProject(other)) await attempt(sweep, () => sweepProxies(sweep, other, "global"));
   }
   const temp = realDir(tempDir);
-  for (const parent of new Set([temp, realDir(renderWorkRoot(process.platform, tempDir))]))
+  const roots = new Set(renderCleanupRoots(temp).map(realDir));
+  for (const parent of roots)
     if (parent !== project && !otherProjects.has(parent))
       dropAbandoned("Render leftovers", parent, "global");
   dropAbandoned("Cloud upload leftovers", temp, "global", { names: CLOUD_ZIP_DIR });
@@ -309,8 +316,8 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     ownerlessIdleMs: OWNERLESS_IDLE_MS,
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
-  await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
-  await attempt(sweep, () => sweepExtractCacheWindowsKeptUpTo01074(sweep, temp));
+  await attempt(sweep, () => sweepExtractCache(sweep, configuredFrameCache()));
+  for (const root of roots) await attempt(sweep, () => sweepWindowsFrameCache(sweep, root));
   return sweep.result;
 }
 

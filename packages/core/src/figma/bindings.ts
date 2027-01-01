@@ -98,16 +98,17 @@ export function upsertBindings(projectDir: string, records: FigmaBindingRecord[]
   replaceFileAtomically(bindingsPath(projectDir), lines.length > 0 ? lines + "\n" : "");
 }
 
-/** Exact-ID lookup, checking alias chains too. Never value/name matching. */
+/** The id's own record, else one whose alias chain holds it. Never value/name matching. */
 export function findBindingByFigmaId(
   projectDir: string,
   figmaId: string,
 ): FigmaBindingRecord | null {
-  for (const b of readBindings(projectDir)) {
-    if (b.figmaId === figmaId) return b;
-    if (b.aliasChain?.includes(figmaId)) return b;
-  }
-  return null;
+  const bindings = readBindings(projectDir);
+  return (
+    bindings.find((b) => b.figmaId === figmaId) ??
+    bindings.find((b) => b.aliasChain?.includes(figmaId)) ??
+    null
+  );
 }
 
 /** Answered "which file is this library?" mappings — asked once per project. */

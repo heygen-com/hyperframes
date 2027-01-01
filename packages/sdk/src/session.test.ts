@@ -434,6 +434,35 @@ describe("override-set replay on open", () => {
     expect(reopened.serialize()).toBe(comp.serialize());
   });
 
+  it("undo puts a deleted word or clip back among the same text", async () => {
+    const film = `<div data-hf-id="hf-stage" data-hf-root data-duration="5">
+  <h1 data-hf-id="hf-title">Ship <em data-hf-id="hf-word">faster</em> and <b data-hf-id="hf-free">free</b> today</h1>
+  <p data-hf-id="hf-sub">subtitle</p>
+</div>`;
+    const comp = await openComposition(film);
+    const before = comp.serialize();
+    comp.dispatch({ type: "removeElement", target: ["hf-word", "hf-free"] });
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    comp.removeElement("hf-title");
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+  });
+
+  it("undo keeps the element order when the text around a deleted element was merged", async () => {
+    const comp = await openComposition(`<div data-hf-id="hf-stage" data-hf-root data-duration="5">
+  <i data-hf-id="hf-a">A</i>
+  <i data-hf-id="hf-b">B</i>
+  <i data-hf-id="hf-c">C</i>
+</div>`);
+    comp.removeElement("hf-b");
+    comp.setText("hf-stage", "x");
+    comp.undo();
+    comp.undo();
+    const ids = comp.serialize().match(/hf-[abc]\b/g);
+    expect(ids).toEqual(["hf-a", "hf-b", "hf-c"]);
+  });
+
   it("replaces the base element once when reopening an undone removal", async () => {
     const comp = await openComposition(BASE_HTML);
     comp.setText("hf-title", "Edited headline");

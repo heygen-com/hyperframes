@@ -268,12 +268,86 @@ test("nested template media, a mounted picture and stylesheet fonts keep transit
   ]);
 });
 
+test("a local source for a video cannot cover a missing audio track", async () => {
+  const { missing, missingGroups } = await sourceGraph({
+    "index.html": page(
+      '<video><source src="gone.webm"><source src="used.mp4"></video>' +
+        '<audio><source src="missing.ogg"><source src="missing.wav"></audio>',
+    ),
+    "used.mp4": "video",
+  }).deps();
+  assert.deepEqual(missing, [
+    { path: "gone.webm", alternative: true },
+    { path: "missing.ogg", alternative: true },
+    { path: "missing.wav", alternative: true },
+  ]);
+  assert.deepEqual(missingGroups, [
+    { missing: ["gone.webm"], present: ["used.mp4"] },
+    { missing: ["missing.ogg", "missing.wav"], present: [] },
+  ]);
+});
+
+test("a missing path belongs to each picture that names it and separately to a poster", async () => {
+  const { missing, missingGroups } = await sourceGraph({
+    "index.html": page(
+      '<picture><source srcset="ok.jpg, ./ok.jpg?x 2x"><img src="a.jpg"></picture>' +
+        '<picture><source srcset="a.jpg, ./a.jpg 2x"><img src="b.jpg"></picture>' +
+        '<video poster="a.jpg" src="ok.mp4"></video>',
+    ),
+    "ok.jpg": "image",
+    "ok.mp4": "video",
+  }).deps();
+  assert.deepEqual(missing, [
+    { path: "a.jpg", alternative: false },
+    { path: "b.jpg", alternative: true },
+  ]);
+  assert.deepEqual(missingGroups, [
+    { missing: ["a.jpg"], present: ["ok.jpg"] },
+    { missing: ["a.jpg", "b.jpg"], present: [] },
+    { missing: ["a.jpg"], present: [] },
+  ]);
+});
+
+test("font faces list their own local files, excluding remote sources and installed fonts", async () => {
+  const { missingGroups } = await sourceGraph({
+    "index.html": page(
+      face("src:url(ok.woff),url(a.woff2)") +
+        face("src:local(A),url(a.woff2),url(https://example.org/b.woff)"),
+    ),
+    "ok.woff": "font",
+  }).deps();
+  assert.deepEqual(missingGroups, [
+    { missing: ["a.woff2"], present: ["ok.woff"] },
+    { missing: ["a.woff2"], present: [] },
+  ]);
+});
+
+test("a mounted scene can use a root file that the same page in an iframe cannot", async () => {
+  const graph = sourceGraph({
+    "index.html": page(
+      '<div data-composition-src="d/p.html"></div><iframe src="d/p.html"></iframe>',
+    ),
+    "d/p.html": '<video><source src="gone.webm"><source src="ok.mp4"></video>',
+    "ok.mp4": "video",
+  });
+  const { missingGroups } = await graph.deps();
+  assert.equal(graph.reads.get("d/p.html"), 1);
+  assert.deepEqual(
+    new Set(missingGroups),
+    new Set([
+      { missing: ["d/gone.webm"], present: ["ok.mp4"] },
+      { missing: ["d/gone.webm", "d/ok.mp4"], present: [] },
+    ]),
+  );
+});
+
 test("a static import is required and a dynamic import is optional", async () => {
   const deps = await sourceGraph({
     "index.html": '<script type="module" src="main.js"></script>',
     "main.js": 'import "./gone-static.js"; import("./gone-dynamic.js");',
   }).deps();
   assert.deepEqual(deps.missing, [{ path: "gone-static.js", alternative: false }]);
+  assert.deepEqual(deps.missingGroups, [{ missing: ["gone-static.js"], present: [] }]);
 });
 
 test("a file that is there reports its own missing files, also when only a dynamic import leads to it", async () => {

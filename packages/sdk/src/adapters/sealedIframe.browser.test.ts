@@ -1,5 +1,5 @@
 // Real Chrome: a composition in a frame sandboxed without same-origin access, read through each preview adapter.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -20,6 +20,7 @@ const COMPOSITION = `<!doctype html><html><head></head><body style="margin:0">
 const CHROME = ["HYPERFRAMES_BROWSER_PATH", "PUPPETEER_EXECUTABLE_PATH", "CHROME_PATH"]
   .map((name) => process.env[name])
   .find(Boolean);
+const LINUX_CHROME = "/usr/bin/google-chrome";
 
 let browser: Browser;
 let bundle: string;
@@ -42,8 +43,9 @@ beforeAll(async () => {
     globalName: "hfSdk",
   });
   bundle = out.outputFiles[0]!.text;
+  const executablePath = CHROME ?? (existsSync(LINUX_CHROME) ? LINUX_CHROME : undefined);
   browser = await puppeteer.launch({
-    executablePath: CHROME ?? "/usr/bin/google-chrome",
+    ...(executablePath ? { executablePath } : { channel: "chrome" }),
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
   });

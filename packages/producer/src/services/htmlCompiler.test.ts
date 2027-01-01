@@ -1533,6 +1533,30 @@ describe("detectRenderModeHints", () => {
     }
   });
 
+  it("compileForRender keeps a page that starts with a comment as its own document", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-commented-root-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!-- Q3 recap -->
+<!doctype html>
+<html lang="en"><head><style>.card { padding: 40px; }</style></head><body>
+  <div data-composition-id="main" data-width="640" data-height="360" data-duration="1"><h1 class="card">Hi</h1></div>
+</body></html>`,
+    );
+    try {
+      const { html } = await compileForRender(projectDir, indexPath, projectDir);
+      const { document } = parseHTML(html);
+      expect(document.documentElement.getAttribute("lang")).toBe("en");
+      expect(document.querySelector("head")?.textContent).toContain(".card");
+      // The fragment wrapper's reset changes the size and background of a page written without it.
+      expect(html).not.toContain("*{margin:0;padding:0;box-sizing:border-box");
+      expect(html.match(/<html[\s>]/gi)).toHaveLength(1);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("compileForRender succeeds when the sub-composition file is valid (happy path)", async () => {
     const projectDir = makeSubCompProject(
       "hf-valid-subcomp-",
@@ -4101,11 +4125,45 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect((caught as NotMediaPayloadError).message).not.toContain("clip.m3u8");
   });
 
-  it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
+  it("refuses a <video> streaming playlist before ffprobe, as the author's to fix", async () => {
+    const projectDir = writeProject(
+      '<video id="v1" src="assets/clip.m3u8" data-start="0" muted></video>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code: "NOT_MEDIA_PAYLOAD", owner: "user", retryable: false });
+    expect((caught as Error).message).toContain("streaming playlists");
+    expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
+  });
+
+  // fails without the fix: the warning says the element is dropped, but the audio mix stops the render
+  it("says an <audio> streaming playlist is one, and that a render using it stops", async () => {
+    const projectDir = writeProject(
+      '<audio id="a1" src="assets/clip.m3u8" data-start="0"></audio>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+    await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, { log });
+    expect(warnings.join("\n")).toContain(
+      "is a streaming playlist, not a media file, so a render that uses it stops.",
+    );
+  });
+
+  it("drops an <audio> document payload to duration 0 and warns instead of failing the compile", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
-    // failure. A hard abort here would take down renders that used to succeed
-    // without the offending audio.
+    // failure. A render that uses the audio still stops later, at the audio mix.
     const projectDir = writeProject(
       '<audio id="a1" src="assets/nested.html" data-start="0"></audio>',
     );

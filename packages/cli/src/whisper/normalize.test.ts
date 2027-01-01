@@ -193,12 +193,43 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("keeps each timed segment from whisper-cli --output-json without word tokens", () => {
+    const transcription = [
+      { text: " Please open the window.", offsets: { from: 0, to: 1300 } },
+      { text: " [BLANK_AUDIO]", offsets: { from: 1300, to: 3200 } },
+      { text: "下雪了。", offsets: { from: 3260, to: 5320 } },
+    ];
+    const { words, format } = loadTranscript(
+      tmpFile("plain.json", JSON.stringify({ transcription })),
+    );
+    expect(format).toBe("whisper-cpp");
+    expect(words).toEqual([
+      { id: "w0", text: "Please open the window.", start: 0, end: 1.3 },
+      { id: "w1", text: "下雪了。", start: 3.26, end: 5.32 },
+    ]);
+  });
+
+  it("does not invent timings for whisper-cpp segments with missing or invalid offsets", () => {
+    const transcription = [
+      { text: " No timing" },
+      { text: " No end", offsets: { from: 100 } },
+      { text: " Negative", offsets: { from: -100, to: 100 } },
+      { text: " Empty", offsets: { from: 100, to: 100 } },
+      { text: " Backwards", offsets: { from: 500, to: 300 } },
+    ];
+    expect(
+      loadTranscript(tmpFile("untimed.json", JSON.stringify({ transcription }))).words,
+    ).toEqual([]);
+  });
+
   it("parses whisper-cpp JSON with punctuation merging", () => {
     const path = tmpFile(
       "transcript.json",
       JSON.stringify({
         transcription: [
           {
+            text: " Hello, world.",
+            offsets: { from: 0, to: 1300 },
             tokens: [
               { text: " Hello", offsets: { from: 0, to: 500 } },
               { text: ",", offsets: { from: 500, to: 550 } },
@@ -354,6 +385,17 @@ describe("loadTranscript", () => {
     expect(words[0]).toMatchObject({ start: 1.5, end: 2.05 });
   });
 
+  it.each([
+    ["srt", "00:01:04", "00:01:06"],
+    ["vtt", "00:01:04", "00:01:06"],
+    ["vtt", "01:04", "01:06"],
+  ])("reads whole-second times in %s cues (%s)", (ext, start, end) => {
+    const header = ext === "srt" ? "1" : "WEBVTT\n";
+    const source = [header, start + " --> " + end, "First cue"].join("\n");
+    const { words } = loadTranscript(tmpFile("whole." + ext, source));
+    expect(words[0]).toMatchObject({ text: "First cue", start: 64, end: 66 });
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
@@ -369,6 +411,38 @@ How are you
     expect(words).toEqual([
       { text: "Hello world", start: 1.0, end: 3.5, id: "w0" },
       { text: "How are you", start: 4.0, end: 6.0, id: "w1" },
+    ]);
+  });
+
+  it.each([
+    ["   ", "2\r\n"],
+    ["\t", "2\r\n"],
+    [" \t ", ""],
+  ])("keeps SRT cues separate across a %j line", (separator, index) => {
+    const first = "1\r\n00:00:01,000 --> 00:00:02,000\r\nFirst\r\nline";
+    const second = `${index}00:00:03,000 --> 00:00:04,000\r\nSecond`;
+    const srt = [first, separator, second].join("\r\n");
+
+    expect(loadTranscript(tmpFile("padded.srt", srt)).words).toEqual([
+      { text: "First line", start: 1, end: 2, id: "w0" },
+      { text: "Second", start: 3, end: 4, id: "w1" },
+    ]);
+  });
+
+  it("keeps text after a padded line inside the same SRT cue", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\nFirst\n \nline\n";
+    expect(loadTranscript(tmpFile("multiline.srt", srt)).words[0]?.text).toMatch(/^First\s+line$/);
+  });
+
+  it("keeps a partial timestamp line and its tail in the original SRT cue", () => {
+    const srt = "00:00:01,000 --> 00:00:02,000\nFirst\n \n00:00:03,000 --> a note\ntail";
+    expect(loadTranscript(tmpFile("partial.srt", srt)).words).toEqual([
+      {
+        text: expect.stringMatching(/^First\s+00:00:03,000 --> a note tail$/),
+        start: 1,
+        end: 2,
+        id: "w0",
+      },
     ]);
   });
 

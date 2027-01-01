@@ -196,6 +196,28 @@ describe("capture command — vision control", () => {
     },
   );
 
+  it("preserves a local file at the failure report path", async () => {
+    const output = mkdtempSync(join(tmpdir(), "hf-local-capture-"));
+    const input = join(output, "BLOCKED.md");
+    writeFileSync(input, "original");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    captureWebsiteMock.mockRejectedValueOnce(new Error("capture failed"));
+    try {
+      await expect(
+        captureCommand.run!({
+          args: { "local-file": input, output, json: true },
+        } as never),
+      ).rejects.toThrow(CliRuntimeError);
+      expect(readFileSync(input, "utf8")).toBe("original");
+      expect(captureWebsiteMock).not.toHaveBeenCalled();
+      expect(error.mock.calls.flat().join(" ")).toContain("--output");
+    } finally {
+      captureWebsiteMock.mockReset();
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
   it("passes a local HTML file and its root into capture", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const site = mkdtempSync(join(tmpdir(), "hf-capture-local-cmd-"));

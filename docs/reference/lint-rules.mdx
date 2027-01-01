@@ -378,6 +378,8 @@ For a state of your own, toggle a class or data attribute from your script and s
 
 **Error.** A script uses a non-deterministic value source (`Math.random`, `Date.now`, `gsap.utils.random`, `"random(...)"`), so renders can differ between frames or runs.
 
+Library code is not checked: `*.min.js` files, and a local GSAP or Three.js build that keeps its license banner and file name, such as `gsap.js`, `ScrollTrigger.js` or `three.module.js`.
+
 **Fix:** Precompute the value once at build time and pass a constant, or seed and freeze it.
 
 ### `duplicate_script_id`

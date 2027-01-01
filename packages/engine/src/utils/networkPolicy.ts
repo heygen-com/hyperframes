@@ -106,13 +106,18 @@ export function carriedIPv4(address: string): string | undefined {
 
 const NON_PUBLIC_IPV6_ADDRESSES = new BlockList();
 for (const [network, prefix] of [
+  ["::", 96],
   ["::", 128],
   ["::1", 128],
+  ["::ffff:0:0:0", 96],
+  ["100::", 64],
   ["fc00::", 7],
   ["fe80::", 10],
   ["fec0::", 10],
   ["ff00::", 8],
+  ["2001::", 32],
   ["2001:db8::", 32],
+  ["2002::", 16],
   ["64:ff9b:1::", 48],
 ] as const) {
   NON_PUBLIC_IPV6_ADDRESSES.addSubnet(network, prefix, "ipv6");

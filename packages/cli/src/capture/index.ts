@@ -1,3 +1,4 @@
+import { localCaptureSource } from "./captureFile.js";
 import { createCaptureWatchdog, runWithWatchdog } from "./captureWatchdog.js";
 import { createPartialCaptureState, writePartialCaptureBundle } from "./partialCapture.js";
 import type { PartialCaptureState } from "./partialCapture.js";
@@ -23,16 +24,18 @@ export async function captureWebsite(
     if (opts.localRoot !== undefined) throw new Error("localRoot requires localFile");
     return captureTarget(opts, onProgress);
   }
-  const local = resolveLocalCaptureTarget(opts.localFile, opts.localRoot);
-  const server = await startLocalPageServer(local);
-  const rewrite = localUrlRewriter(server.origin, local.root);
-  try {
-    const result = await captureTarget({ ...opts, url: server.url }, onProgress, server.origin);
-    return { ...rewriteStrings(result, rewrite), url: local.fileUrl };
-  } finally {
-    await server.close();
-    rewriteLocalCaptureOutput(opts.outputDir, rewrite, local.fileUrl);
-  }
+  const local = resolveLocalCaptureTarget(opts.localFile, opts.localRoot, opts.outputDir);
+  return localCaptureSource.run(local.entry, async () => {
+    const server = await startLocalPageServer(local);
+    const rewrite = localUrlRewriter(server.origin, local.root);
+    try {
+      const result = await captureTarget({ ...opts, url: server.url }, onProgress, server.origin);
+      return { ...rewriteStrings(result, rewrite), url: local.fileUrl };
+    } finally {
+      await server.close();
+      rewriteLocalCaptureOutput(opts.outputDir, rewrite, local.fileUrl);
+    }
+  });
 }
 
 async function captureTarget(

@@ -291,20 +291,30 @@ function readWrapper(path: string): { mode: number; text: string } {
   }
 }
 
+function readProjectManifest(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 export async function upgradeProjectPins(
   dir: string,
   opts: { json: boolean; check: boolean },
 ): Promise<{ changed: boolean; from: string[]; to: string; path: string }> {
   const pkgPath = resolve(dir, "package.json");
-  if (!existsSync(pkgPath)) {
-    return { changed: false, from: [], to: "", path: pkgPath };
-  }
-  const raw = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+  const missing = { changed: false, from: [], to: "", path: pkgPath };
+  if (!existsSync(pkgPath)) return missing;
+  const { latest } = await checkForUpdate(true);
+  if (!isSafeVersion(latest)) return { changed: false, from: [], to: latest, path: pkgPath };
+  const contents = readProjectManifest(pkgPath);
+  if (contents === undefined) return missing;
+  const raw = JSON.parse(contents) as {
     scripts?: Record<string, string>;
   };
   const scripts = raw.scripts ?? {};
-  const { latest } = await checkForUpdate(true);
-  if (!isSafeVersion(latest)) return { changed: false, from: [], to: latest, path: pkgPath };
   const rewrite = rewriteProjectPinnedScripts(scripts, latest);
   const wrapperRewrites = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".sh"))
@@ -313,11 +323,11 @@ export async function upgradeProjectPins(
       const { mode, text } = readWrapper(path);
       return { path, mode, rewrite: rewritePinnedHyperframesText(text, latest) };
     });
-  if (rewrite.changed && !opts.check) {
-    raw.scripts = rewrite.scripts;
-    replaceFileAtomically(pkgPath, `${JSON.stringify(raw, null, 2)}\n`);
-  }
   if (!opts.check) {
+    if (rewrite.changed) {
+      raw.scripts = rewrite.scripts;
+      replaceFileAtomically(pkgPath, `${JSON.stringify(raw, null, 2)}\n`);
+    }
     for (const wrapper of wrapperRewrites) {
       if (wrapper.rewrite.changed)
         replaceFileAtomically(wrapper.path, wrapper.rewrite.text, wrapper.mode);

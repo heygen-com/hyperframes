@@ -85,6 +85,10 @@ describe("MEDIA_VISUAL_STYLE_PROPERTIES", () => {
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-color");
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-offset");
   });
+
+  it("includes the property that hides a flipped video card's back", () => {
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("backface-visibility");
+  });
 });
 
 describe("copyMediaVisualStyles", () => {

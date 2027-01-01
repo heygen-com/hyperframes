@@ -440,6 +440,44 @@ it.concurrent("serves snapshots that show a project edit made after the warm pro
   expect(await snapshotColour(onTestFinished, dir, env)).toEqual([0, 0, 255]);
 }, 150_000);
 
+// fails without the fix: the warm process waited for Chrome to close before it answered.
+it.skipIf(process.platform === "win32").concurrent(
+  "answers a snapshot before its Chrome has closed, then exits with that Chrome",
+  async ({ onTestFinished }) => {
+    const { ensureBrowser } = await import("./browser/manager.js");
+    const real = (await ensureBrowser()).executablePath;
+    const held = temporary(onTestFinished, "hf-chrome-held-");
+    const release = join(held, "release");
+    const browser = join(held, "chrome-held");
+    writeFileSync(
+      browser,
+      `#!/bin/sh\n'${real}' "$@" &\nwhile [ ! -e '${release}' ]; do sleep 0.05; done\n`,
+      { mode: 0o755 },
+    );
+    const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: browser };
+    const dir = paintedProject(onTestFinished, "#ff0000");
+    const warm = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
+    const out = temporary(onTestFinished, "hf-warm-snapshot-out-");
+    const served = client(onTestFinished, dir, env, [
+      "snapshot",
+      dir,
+      "--no-browser-gpu",
+      "--at",
+      "0",
+      "--keep",
+      "--output",
+      out,
+    ]);
+    expect(await served.done, served.stderr()).toBe(0);
+    expect(served.stdout()).not.toContain("NOT SERVED");
+    expect(readdirSync(out).some((name) => name.endsWith(".png"))).toBe(true);
+    expect(await warm.chromeGone()).toBe(false);
+    writeFileSync(release, "");
+    await stoppedWithItsChrome(warm);
+  },
+  150_000,
+);
+
 // fails without the fix: a warm snapshot kept using the Chrome build it started with after Chrome changed.
 it.skipIf(process.platform === "win32").concurrent(
   "declines a snapshot once Chrome has changed, and exits for a fresh process",

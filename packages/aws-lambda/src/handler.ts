@@ -980,11 +980,20 @@ export function stitchHelper(lambda?: LambdaClient): StitchHelper | undefined {
   return { send, maxInvocations };
 }
 
+const BARE_BUCKET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 async function handleStitchParts(
   event: StitchPartsEvent,
   deps?: HandlerDeps,
 ): Promise<StitchPartsLambdaResult> {
   const { Bucket, Key, UploadId, Parts } = event;
+  if (!BARE_BUCKET_NAME.test(Bucket)) {
+    const err = new Error(
+      `[handler] S3_URI_NOT_ALLOWED: stitchParts Bucket ${JSON.stringify(Bucket)} is not a valid bare bucket name`,
+    );
+    err.name = "S3_URI_NOT_ALLOWED";
+    throw err;
+  }
   assertAllowedBuckets([
     `s3://${Bucket}/${Key}`,
     ...Parts.flatMap((part) => part.ranges.map((r) => r.uri)),

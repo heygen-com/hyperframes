@@ -73,6 +73,8 @@ function urlFinders(source: string, nonSpace = /\S/g) {
   return {
     ws: finder(source, nonSpace),
     stop: finder(source, /[)"']/g),
+    dquote: finder(source, /"/g),
+    squote: finder(source, /'/g),
     close: finder(source, nonSpace),
   };
 }
@@ -83,19 +85,25 @@ function quotedArgument(
   w: number,
   f: UrlFinders,
   trimmed: boolean,
-  e = f.stop(w + 1),
+  e?: number,
 ): UrlArgument | null {
   const quote = source[w]!;
-  if (e === w + 1 || source[e] !== quote) return null;
-  if (trimmed && (isWs(source[w + 1]) || isWs(source[e - 1]))) return null;
-  const z = f.close(e + 1);
-  return source[z] === ")" ? { end: z + 1, quote, url: source.slice(w + 1, e) } : null;
+  const end = e ?? (quote === '"' ? f.dquote(w + 1) : f.squote(w + 1));
+  if (end === w + 1 || source[end] !== quote) return null;
+  if (trimmed && (isWs(source[w + 1]) || isWs(source[end - 1]))) return null;
+  const z = f.close(end + 1);
+  return source[z] === ")" ? { end: z + 1, quote, url: source.slice(w + 1, end) } : null;
 }
 
 /** `\s*(["']?)([^)"']+)\1\s*\)` from `start`. */
-function rawUrlArgument(source: string, start: number, f: UrlFinders): UrlArgument | null {
+function rawUrlArgument(
+  source: string,
+  start: number,
+  f: UrlFinders,
+  quotedEnd?: (w: number) => number,
+): UrlArgument | null {
   const w = f.ws(start);
-  if (isQuote(source[w])) return quotedArgument(source, w, f, false);
+  if (isQuote(source[w])) return quotedArgument(source, w, f, false, quotedEnd?.(w));
   if (source[w] === ")") return w > start ? { end: w + 1, quote: "", url: source[w - 1]! } : null;
   const e = f.stop(w);
   return source[e] === ")" ? { end: e + 1, quote: "", url: source.slice(w, e) } : null;
@@ -126,10 +134,10 @@ function* urlMatches(
   }
 }
 
-/** Matches of `/\burl\(\s*(["']?)([^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g`. */
+/** Matches of `/\burl\(\s*(["']?)((?<=")[^"\s](?:[^"]*[^"\s])?|(?<=')[^'\s](?:[^']*[^'\s])?|(?<!["'])[^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g`. */
 export const cssUrlMatches = (source: string) => urlMatches(source, trimmedUrlArgument);
 
-/** Matches of `/\burl\(\s*(["']?)([^)"']+)\1\s*\)/g`. */
+/** Matches of `/\burl\(\s*(["']?)((?<=")[^"]+|(?<=')[^']+|(?<!["'])[^)"']+)\1\s*\)/g`. */
 export const rawCssUrlMatches = (source: string) => urlMatches(source, rawUrlArgument);
 
 function cssStringEnd(source: string, start: number): number {
@@ -179,23 +187,43 @@ function styleUrlArgument(
   return { end: badUrlEnd(source, i) };
 }
 
+function quotedImportArgument(source: string, start: number): UrlArgument | { end: number } {
+  const quote = source[start]!;
+  const close = cssStringEnd(source, start);
+  const end = close + 1;
+  if (source[close] !== quote) return { end };
+  return { end, quote, url: source.slice(start + 1, close) };
+}
+
+function styleAssetToken(
+  source: string,
+  open: RegExpExecArray,
+  f: UrlFinders,
+): UrlArgument | { end: number } | null {
+  const start = open.index + open[0].length;
+  if (open[0][0] === "\\") return null;
+  if (open[0] === "/*") {
+    const close = source.indexOf("*/", start);
+    return { end: close < 0 ? source.length : close + 2 };
+  }
+  if (isQuote(open[0])) return { end: cssStringEnd(source, open.index) + 1 };
+  if (open[0][0] === "@") return quotedImportArgument(source, start);
+  return styleUrlArgument(source, start, f);
+}
+
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
-export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
-  const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
+export function* styleAssetUrlMatches(
+  source: string,
+  mode: "rewrite" | "references" = "rewrite",
+): Generator<ScanMatch<UrlParts>> {
+  const pattern = /\\[\s\S]|\/\*|["']|\burl\(/g;
+  const token =
+    mode === "references"
+      ? new RegExp(pattern.source + String.raw`|@import\s+(?=["'])`, "gi")
+      : pattern;
   const f = urlFinders(source, /[^ \t\r\n\f]/g);
   for (let open = token.exec(source); open; open = token.exec(source)) {
-    if (open[0][0] === "\\") continue;
-    if (open[0] === "/*") {
-      const end = source.indexOf("*/", token.lastIndex);
-      if (end < 0) return;
-      token.lastIndex = end + 2;
-      continue;
-    }
-    if (isQuote(open[0])) {
-      token.lastIndex = cssStringEnd(source, open.index) + 1;
-      continue;
-    }
-    const arg = styleUrlArgument(source, token.lastIndex, f);
+    const arg = styleAssetToken(source, open, f);
     if (!arg) continue;
     token.lastIndex = arg.end;
     if (!("url" in arg)) continue;
@@ -223,7 +251,7 @@ export function replaceMatches<M extends ScanMatch<Array<string | undefined>>>(
 
 function importTarget(source: string, w: number, f: UrlFinders, quoteStop: Finder) {
   if (source.startsWith("url(", w)) {
-    const arg = rawUrlArgument(source, w + 4, f);
+    const arg = rawUrlArgument(source, w + 4, f, (pos) => f.stop(pos + 1));
     return arg && { end: arg.end, groups: [arg.quote, arg.url, undefined, undefined] as const };
   }
   const quote = source[w];
