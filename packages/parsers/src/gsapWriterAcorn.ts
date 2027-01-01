@@ -3137,14 +3137,15 @@ function loopBodyStatements(loopNode: Node): Node[] | null {
   return (body.body ?? []).filter((s: Node) => s?.type === "ExpressionStatement");
 }
 
+const addsOne = (update: Node): boolean =>
+  update?.operator === "++" || (update?.operator === "+=" && update.right.value === 1);
+
 /** The name in `for (let i = 0; …; i++)`, used for per-iteration substitution. */
 function loopIndexVarName(loopNode: Node): string | null {
-  const decl = loopNode?.type === "ForStatement" ? loopNode.init?.declarations?.[0] : null;
-  const update = loopNode?.update;
-  const addsOne =
-    update?.operator === "++" || (update?.operator === "+=" && update.right.value === 1);
-  const counter = (update?.argument ?? update?.left)?.name;
-  return decl?.init?.value === 0 && addsOne && counter === decl.id.name ? counter : null;
+  if (loopNode?.type !== "ForStatement" || !addsOne(loopNode.update)) return null;
+  const counter = loopNode.init?.declarations?.[0];
+  const stepped = loopNode.update.argument ?? loopNode.update.left;
+  return counter?.init?.value === 0 && counter.id.name === stepped.name ? stepped.name : null;
 }
 
 /**
@@ -3199,9 +3200,11 @@ const UNROLLED_TIMING: readonly string[] = [
   "yoyoEase",
 ];
 
+type TimingVars = Partial<Record<string, string>>;
+
 /** What the call for one element writes after its keyframes. */
 interface UnrollTiming {
-  vars: Partial<Record<string, string>>;
+  vars: TimingVars;
   position?: string;
 }
 
@@ -3230,6 +3233,11 @@ function writtenTiming(call: TweenCallInfo): Map<string, Node> | null {
   const timed = props.filter((p) => UNROLLED_TIMING.includes(String(propKeyName(p))));
   return new Map(timed.map((p) => [String(propKeyName(p)), p.value]));
 }
+
+const timingVars = (written: Map<string, Node>, sourceOf: (node: Node) => string): TimingVars => ({
+  ease: '"none"',
+  ...Object.fromEntries([...written].map(([key, node]) => [key, sourceOf(node)])),
+});
 
 /** The name that counts a loop's passes 0, 1, 2, or null. */
 function passIndexName(loopNode: Node): string | null {
@@ -3287,22 +3295,30 @@ function loopTiming(
       ? substituteLoopIndex(node, indexVar, idx, script)
       : script.slice(node.start, node.end);
   return (idx) => ({
-    vars: {
-      ease: '"none"',
-      ...Object.fromEntries([...written].map(([key, node]) => [key, sourceAt(node, idx)])),
-    },
+    vars: timingVars(written, (node) => sourceAt(node, idx)),
     position: position && sourceAt(position, idx),
   });
+}
+
+function staggerSeconds(animation: GsapAnimation): number | null {
+  const stagger = animation.inspectionTiming?.stagger;
+  return stagger && "each" in stagger ? stagger.each : null;
 }
 
 /** Seconds between two targets of one tween, or null when they do not start one even step apart. */
 function evenStagger(call: TweenCallInfo, animation: GsapAnimation): number | null {
   const node = findPropertyNode(call.varsArg, "stagger")?.value;
   if (!node) return 0;
-  const stagger = animation.inspectionTiming?.stagger;
-  if (node.type === "ObjectExpression" || !stagger || !("each" in stagger)) return null;
-  const repeats = findPropertyNode(call.varsArg, "repeat");
-  return stagger.each < 0 || (stagger.each > 0 && repeats) ? null : stagger.each;
+  const each = node.type === "ObjectExpression" ? null : staggerSeconds(animation);
+  if (!each) return each;
+  return each > 0 && !findPropertyNode(call.varsArg, "repeat") ? each : null;
+}
+
+const isRelativePosition = (position: string): boolean => /^[<>+-]/.test(position);
+
+/** "<" is where the element before started, its delay included. */
+function afterPrevious({ delay: _delay, ...vars }: TimingVars, each: number): UnrollTiming {
+  return { vars, position: scriptJson(each > 0 ? `<${each}` : "<") };
 }
 
 /** Timing for one tween split by element: they start together, or a stagger apart. */
@@ -3313,21 +3329,18 @@ function selectorTiming(
 ): UnrollTimingOf | null {
   const written = writtenTiming(call);
   const each = evenStagger(call, animation);
-  const { positionArg } = call;
+  if (!written || each === null) return null;
+  const sourceOf = (node: Node) => script.slice(node.start, node.end);
+  const vars = timingVars(written, sourceOf);
+  if (!call.positionArg) return (idx) => (idx === 0 ? { vars } : afterPrevious(vars, each));
   const start = animation.position;
-  if (!written || each === null || String(start).startsWith("__raw:")) return null;
-  const vars: UnrollTiming["vars"] = { ease: '"none"' };
-  for (const [key, node] of written) vars[key] = script.slice(node.start, node.end);
-  if (positionArg && typeof start === "number") {
+  if (typeof start === "number") {
     return (idx) => ({ vars, position: String(Math.round((start + idx * each) * 1000) / 1000) });
   }
-  const isLabel = typeof start === "string" && !/^[<>+-]/.test(start);
-  const position = positionArg && script.slice(positionArg.start, positionArg.end);
-  if (isLabel && each === 0) return () => ({ vars, position });
-  // "<" is where the element before started, its delay included.
-  const { delay: _delay, ...rest } = vars;
-  return (idx) =>
-    idx === 0 ? { vars, position } : { vars: rest, position: scriptJson(`<${each || ""}`) };
+  if (start.startsWith("__raw:")) return null;
+  const first = { vars, position: sourceOf(call.positionArg) };
+  const together = each === 0 && !isRelativePosition(start);
+  return (idx) => (idx === 0 || together ? first : afterPrevious(vars, each));
 }
 
 export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
