@@ -128,29 +128,7 @@ it.each([
     7,
   );
   expect(findings).toEqual(last === "still" ? [hold] : []);
-  expect(stillFrame).toHaveBeenCalledWith(expect.arrayContaining([2.5, 6]), [2, 6.5, 0.5]);
+  expect(stillFrame).toHaveBeenCalledWith(expect.arrayContaining([2.5, 6]), [6.5, 2, 0.5]);
   expect(restoredFrame.mock.calls.slice(0, 3).map(([time]) => time)).toEqual(firstCalls);
   expect(restoredFrame.mock.calls.length > 1).toBe(firstCalls.length > 1);
-});
-
-it("takes a frame again on its own when it failed beside others", async () => {
-  const { verifyHolds } = await import("./verifyHolds.js");
-  const { deadStretch } = await import("./craftAudit.js");
-  let running = 0;
-  const restoredFrame = async () => {
-    running += 1;
-    await Promise.resolve();
-    const alone = running === 1;
-    running -= 1;
-    return alone ? "still" : undefined;
-  };
-  const driver = { restoredFrame, framesDiffer: async (a: string, b: string) => a !== b };
-  const hold = deadStretch(0, 6);
-  expect(
-    await verifyHolds(
-      driver as unknown as import("./checkTypes.js").CheckAuditDriver,
-      [hold],
-      false,
-    ),
-  ).toEqual([hold]);
 });

@@ -160,15 +160,11 @@ export function replaySampler(
 ) {
   const epoch = startedAt / 1000;
   let remaining = 30000;
-  let running = 0;
-  let busySince = 0;
   const spend = async <T>(work: () => Promise<T>) => {
-    if (!running++) busySince = performance.now();
-    try {
-      return await work();
-    } finally {
-      if (!--running) remaining -= performance.now() - busySince;
-    }
+    const start = performance.now();
+    const result = await work();
+    remaining -= performance.now() - start;
+    return result;
   };
   return {
     restoredFrame: async (time: number) => {
@@ -181,7 +177,7 @@ export function replaySampler(
     },
     stillFrame: async (times: number[], mustChangeAt: number[]) =>
       spend(() =>
-        onFreshPage(page, remaining / 3, async (opened) => {
+        onFreshPage(page, Math.min(remaining, 5000), async (opened) => {
           const session = await open(opened, url, held, epoch);
           const first = session && (await shootAt(opened, session, times[0]!, held));
           if (!first) return undefined;
@@ -189,11 +185,11 @@ export function replaySampler(
             const frame = await shootAt(opened, session, time, held);
             return frame === undefined ? undefined : framesDiffer(first, frame);
           };
+          for (const time of times.slice(1))
+            if ((await differsAt(time)) !== false) return undefined;
           let redraws = false;
           for (const time of mustChangeAt) if ((redraws = (await differsAt(time)) === true)) break;
-          if (!redraws) return undefined;
-          for (const time of [...times.slice(1), times[0]!])
-            if ((await differsAt(time)) !== false) return undefined;
+          if (!redraws || (await differsAt(times[0]!)) !== false) return undefined;
           return first;
         }),
       ),

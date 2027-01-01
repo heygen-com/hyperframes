@@ -3877,11 +3877,7 @@ describe("check pipeline", () => {
     }
 
     // fails without the fix: all 14 frames were replayed, then the result was thrown away.
-    it.each([
-      [1, 2],
-      [5, 8],
-      [13, 14],
-    ])("stops replaying once comparison %i fails", async (failure, replayed) => {
+    it.each([1, 5, 13])("stops replaying once comparison %i fails", async (failure) => {
       let count = 0;
       const restoredFrame = vi.fn(async () => "frame");
       const driver = craftDriver({
@@ -3896,7 +3892,7 @@ describe("check pipeline", () => {
       expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
         { code: "hold_unverified", severity: "info" },
       ]);
-      expect(restoredFrame).toHaveBeenCalledTimes(replayed);
+      expect(restoredFrame).toHaveBeenCalledTimes(failure + 1);
     });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({

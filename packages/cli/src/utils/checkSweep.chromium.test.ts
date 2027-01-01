@@ -234,8 +234,9 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
 
   const SVG = (color: string) =>
     `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><rect width='160' height='90' fill='${color}'/></svg>`;
-  const BOX = `const box=(color)=>{const c=document.querySelector("canvas").getContext("2d");c.fillStyle=color;c.fillRect(0,0,160,90)};`;
+  const BOX = `const box=(color,width=160)=>{const c=document.querySelector("canvas").getContext("2d");c.fillStyle=color;c.fillRect(0,0,width,90)};`;
   const edges = `t < 1 || t > 6 ? "red" : "blue"`;
+  const changesAfter = `document.body.style.background = t > 6 ? "red" : "black";`;
   it.sequential.each([
     ["a still stretch", "<canvas>", `box(${edges})`, true, true],
     [
@@ -261,6 +262,20 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       false,
     ],
     [
+      "a canvas that only draws forwards",
+      "<canvas>",
+      `${changesAfter} if (t > last) box((last = t) > 3 && t < 4 ? "green" : "blue", 80)`,
+      false,
+      false,
+    ],
+    [
+      "a card removed for good",
+      "<p style='width:80px;height:90px;margin:0;background:green'>",
+      `${changesAfter} const card = document.querySelector("p"); if (t >= 5) card?.remove(); else if (card) card.style.opacity = Number(t >= 3)`,
+      false,
+      false,
+    ],
+    [
       "an image that arrives late",
       "<img>",
       `setTimeout(() => (document.images[0].src = t < 3 ? a : t < 7 ? b : a), 150)`,
@@ -273,7 +288,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const html = `<!doctype html><body style="margin:0">${element}</canvas></video>
       <script>
         const a="${SVG("red")}", b="${SVG("blue")}";
-        let seeks=0, landed;
+        let seeks=0, last=-1, landed;
         ${BOX}
         const play=(at)=>{
           const video=document.querySelector("video");
