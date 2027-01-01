@@ -489,3 +489,53 @@ describe("useFileManager renames", () => {
     expect(await rename({ unchangedReferences: [] })).not.toHaveBeenCalled();
   });
 });
+
+describe("useFileManager with a file open", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function mountWithOpenFile(path: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        Response.json(init?.method ? { ok: true } : { content: `read from ${url}` }),
+      ),
+    );
+    const mounted = await mountTestFileManager();
+    act(() => mounted.manager.setEditingFile({ path, content: "before" }));
+    return mounted;
+  }
+
+  it.each([
+    ["the file", "scenes/intro.html", "scenes/opening.html", "scenes/opening.html"],
+    ["its folder", "scenes", "parts", "parts/intro.html"],
+  ])("follows a rename of %s", async (_, from, to, opened) => {
+    const { manager, root, current } = await mountWithOpenFile("scenes/intro.html");
+
+    await act(() => manager.handleRenameFile(from, to));
+
+    expect(current().editingFile).toEqual({
+      path: opened,
+      content: `read from /api/projects/project-a/files/${encodeURIComponent(opened)}`,
+    });
+    await act(async () => root.unmount());
+  });
+
+  it.each(["scenes/intro.html", "scenes"])("closes when %s is deleted", async (deleted) => {
+    const { manager, root, current } = await mountWithOpenFile("scenes/intro.html");
+
+    await act(() => manager.handleDeleteFile(deleted));
+
+    expect(current().editingFile).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("stays open when a folder that only shares its first letters changes", async () => {
+    const { manager, root, current } = await mountWithOpenFile("scenes-old/intro.html");
+
+    await act(() => manager.handleRenameFile("scenes", "parts"));
+    await act(() => manager.handleDeleteFile("scenes"));
+
+    expect(current().editingFile).toEqual({ path: "scenes-old/intro.html", content: "before" });
+    await act(async () => root.unmount());
+  });
+});
