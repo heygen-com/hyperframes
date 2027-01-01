@@ -59,6 +59,19 @@ async function waitForDraws() {
     await Reflect.apply(wait, window, [{ videoFrames: true, timeoutMs: 500 }]);
 }
 
+const FRAME_A_MOVED_VIDEO_STILL_NEEDS_MS = 17;
+
+export async function takePicture(page: Page, session: CDPSession, signal: AbortSignal) {
+  const picture = page.screenshot({ encoding: "base64", type: "png", optimizeForSpeed: true });
+  const settled = picture.then(
+    () => true,
+    () => true,
+  );
+  while (!(await Promise.race([settled, delay(100, false, { signal })])))
+    await advance(session, FRAME_A_MOVED_VIDEO_STILL_NEEDS_MS);
+  return picture;
+}
+
 interface FreshPage {
   fresh: Page;
   viewport: NonNullable<ReturnType<Page["viewport"]>>;
@@ -98,7 +111,7 @@ async function shootAt(
   signal.throwIfAborted();
   return held.shoot(fresh, time, () => {
     signal.throwIfAborted();
-    return fresh.screenshot({ encoding: "base64", type: "png", optimizeForSpeed: true });
+    return takePicture(fresh, session, signal);
   });
 }
 

@@ -1,7 +1,8 @@
-import type { BrowserContext, Page } from "puppeteer-core";
+import { EventEmitter } from "node:events";
+import type { BrowserContext, CDPSession, Page } from "puppeteer-core";
 import { it, expect, vi } from "vitest";
 import { NO_HELD_VIDEOS } from "./checkHeldVideos.js";
-import { restoredFrame, replaySampler } from "./restoredFrame.js";
+import { restoredFrame, replaySampler, takePicture } from "./restoredFrame.js";
 import { ReplayBudgetExceeded } from "./verifyHolds.js";
 
 it.each(["create", "close"])("bounds replay when context %s hangs", async (phase) => {
@@ -181,4 +182,53 @@ it.each([
   const hold = deadStretch(0, 6);
   expect(await verifyHolds(driver, [hold], false, duration)).toEqual([hold]);
   expect(stillFrame).toHaveBeenCalledTimes(walks);
+});
+
+function stoppedClock(screenshot: (ticked: Promise<void>) => Promise<string>) {
+  const clock = new EventEmitter();
+  let tick!: () => void;
+  const ticked = new Promise<void>((resolve) => {
+    tick = resolve;
+  });
+  const send = vi.fn(async (_method: string, _policy: { budget: number }) => {
+    tick();
+    clock.emit("Emulation.virtualTimeBudgetExpired");
+  });
+  const session = Object.assign(clock, { send }) as unknown as CDPSession;
+  const page = { screenshot: () => screenshot(ticked) } as unknown as Page;
+  return { page, session, send };
+}
+
+it("gives a picture that waits for a frame one more frame", async () => {
+  const { page, session, send } = stoppedClock((ticked) => ticked.then(() => "png"));
+  expect(await takePicture(page, session, new AbortController().signal)).toBe("png");
+  expect(send.mock.calls.map(([, { budget }]) => budget)).toEqual([17]);
+});
+
+it("ends its frame before the next step, also when the picture arrives first", async () => {
+  const clock = new EventEmitter();
+  let arrive!: (png: string) => void;
+  const send = vi.fn(async () => {
+    arrive("png");
+    setTimeout(() => clock.emit("Emulation.virtualTimeBudgetExpired"), 20);
+  });
+  const session = Object.assign(clock, { send }) as unknown as CDPSession;
+  const screenshot = () => new Promise<string>((resolve) => (arrive = resolve));
+  const page = { screenshot } as unknown as Page;
+  expect(await takePicture(page, session, new AbortController().signal)).toBe("png");
+  expect(clock.listenerCount("Emulation.virtualTimeBudgetExpired")).toBe(0);
+});
+
+it("leaves the clock alone when the picture arrives by itself", async () => {
+  const { page, session, send } = stoppedClock(async () => "png");
+  expect(await takePicture(page, session, new AbortController().signal)).toBe("png");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("stops waiting for a picture once the page is given up", async () => {
+  const { page, session } = stoppedClock(() => new Promise(() => {}));
+  const given = new AbortController();
+  const picture = takePicture(page, session, given.signal);
+  given.abort();
+  await expect(picture).rejects.toThrow("aborted");
 });
