@@ -26,7 +26,7 @@ const CRAFT_THRESHOLDS = {
   measureToleranceSec: 1 / 30,
   /** Halvings of a grid step when re-measuring a line's edges (0.125 s → ~8 ms). */
   refineSteps: 4,
-  maxRefinedLines: 24,
+  maxRefineSeeks: 192,
 } as const;
 
 const T = CRAFT_THRESHOLDS;
@@ -440,6 +440,7 @@ async function refineWindow(
   };
   const window = { ...candidate.window };
   for (let step = 0; step < T.refineSteps; step += 1) {
+    if (window.endIn - window.startIn >= candidate.floor) break;
     if (window.startIn > window.startOut) {
       const mid = (window.startOut + window.startIn) / 2;
       if (await visibleAt(mid)) window.startIn = mid;
@@ -454,7 +455,25 @@ async function refineWindow(
   return window;
 }
 
-/** A candidate that still warns after its window is re-measured. */
+/** Re-measures lines until the seeks run out; after that a line's longest hold is what its samples allow. */
+function lineMeasurer(probe: CraftProbe | undefined, canvas: Canvas) {
+  let seeks = 0;
+  const counted = (time: number) => {
+    seeks += 1;
+    return probe!(time);
+  };
+  const blocksAt = lineProbe(probe && counted, canvas);
+  return async (candidate: LineCandidate) => {
+    if (blocksAt && seeks < T.maxRefineSeeks) {
+      const window = await refineWindow(candidate, blocksAt);
+      const held = windowSeconds(window);
+      return { window, held, longestHeld: held };
+    }
+    const { window } = candidate;
+    return { window, held: windowSeconds(window), longestHeld: window.endOut - window.startOut };
+  };
+}
+
 interface FailingLine {
   candidate: LineCandidate;
   window: LineWindow;
@@ -469,15 +488,11 @@ export async function detectLineUnread(
   probe?: CraftProbe,
 ): Promise<CraftFinding[]> {
   const candidates = lineCandidates(frames, duration, canvas);
-  const blocksAt = lineProbe(probe, canvas);
+  const measure = lineMeasurer(probe, canvas);
   const failing: FailingLine[] = [];
-  for (const [index, candidate] of candidates.entries()) {
-    const window =
-      blocksAt && index < T.maxRefinedLines
-        ? await refineWindow(candidate, blocksAt)
-        : candidate.window;
-    const held = windowSeconds(window);
-    if (held >= candidate.floor - T.measureToleranceSec) continue;
+  for (const candidate of candidates) {
+    const { window, held, longestHeld } = await measure(candidate);
+    if (longestHeld >= candidate.floor - T.measureToleranceSec) continue;
     const error = Math.max(window.startIn - window.startOut, window.endOut - window.endIn) / 2;
     failing.push({ candidate, window, held, error });
   }

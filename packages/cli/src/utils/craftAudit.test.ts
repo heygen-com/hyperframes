@@ -74,8 +74,8 @@ function grid(duration: number, step = STEP): number[] {
   return times;
 }
 
-function film(duration: number, shown: Shown[]): CraftFrame[] {
-  return grid(duration).map((time) => frameAt(time, shown));
+function film(duration: number, shown: Shown[], step = STEP): CraftFrame[] {
+  return grid(duration, step).map((time) => frameAt(time, shown));
 }
 
 /** An exact probe: re-samples the same scene at any time, as a seek would. */
@@ -156,6 +156,54 @@ describe("line_unread", () => {
     for (const line of lines) expect(line.seconds).toBeCloseTo(0.7, 1);
     expect(seeks.length).toBeGreaterThan(0);
     expect(seeks.length).toBe(new Set(seeks).size);
+  });
+
+  describe("in a long film, sampled every 0.86 s, with more short-looking lines than it can re-measure", () => {
+    const DURATION = 516;
+    const lines = (count: number, held: number): Shown[] =>
+      Array.from({ length: count }, (_, index) => ({
+        key: index + 1,
+        text: `Caption number ${index}`,
+        from: 2 + index * 1.873,
+        to: 2 + index * 1.873 + held,
+      }));
+    const closing: Shown = { key: 999, text: "The end", from: 500, to: DURATION };
+    const unread = (shown: Shown[]) =>
+      detectLineUnread(film(DURATION, shown, 0.86), DURATION, CANVAS, probeFor(shown));
+
+    it("does not warn on lines that hold past their floor", async () => {
+      expect(await unread([...lines(90, 1.25), closing])).toEqual([]);
+    });
+
+    it("still measures a short line that comes after many long enough ones", async () => {
+      const shown = lines(40, 1.5);
+      shown[36] = { ...shown[36]!, to: shown[36]!.from + 0.78 };
+      const findings = await unread([...shown, closing]);
+      expect(findings.map((finding) => finding.selector)).toEqual(["#t37"]);
+      expect(findings[0]?.seconds).toBeCloseTo(0.78, 1);
+    });
+
+    it("spends a bounded number of seeks", async () => {
+      const shown = [...lines(90, 1.06), closing];
+      let seeks = 0;
+      await detectLineUnread(film(DURATION, shown, 0.86), DURATION, CANVAS, async (time) => {
+        seeks += 1;
+        return frameAt(time, shown);
+      });
+      expect(seeks).toBeGreaterThan(150);
+      expect(seeks).toBeLessThan(200);
+    });
+
+    it("still warns on a late line that is short however its samples are read", async () => {
+      const late: Shown = {
+        key: 500,
+        text: "Every team gets one shared calendar from today until the end of next year",
+        from: 300,
+        to: 301,
+      };
+      const findings = await unread([...lines(90, 1.25), late, closing]);
+      expect(findings.map((finding) => finding.selector)).toEqual(["#t500"]);
+    });
   });
 
   it("warns on a 7-word line on screen 0.7 s, measured between grid samples", async () => {
