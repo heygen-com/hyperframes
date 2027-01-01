@@ -494,6 +494,57 @@ describe("nodeToHtml paint opacity and shadows", () => {
   });
 });
 
+describe("nodeToHtml text layout", () => {
+  const textStyle = (characters: string, style: Record<string, unknown>): string => {
+    const text: FigmaNodeDocument = {
+      id: "4:1",
+      name: "Headline",
+      type: "TEXT",
+      absoluteBoundingBox: BOX(100, 200, 400, 120),
+      characters,
+      style: { fontSize: 40, lineHeightPx: 48, ...style },
+    };
+    const { html } = nodeToHtml(frame([text]), { resolved: [], unresolved: [] });
+    return html.slice(html.indexOf('id="headline"'));
+  };
+
+  it("keeps the line breaks and repeated spaces typed in figma", () => {
+    const html = textStyle("Ship it\nin  one afternoon", {});
+    expect(html).toContain("white-space: pre-wrap");
+    expect(html).toContain(">Ship it\nin  one afternoon</div>");
+  });
+
+  it("turns a Shift+Enter break into a line break", () => {
+    expect(textStyle("Ship it\u2028today", {})).toContain(">Ship it\ntoday</div>");
+  });
+
+  it.each([
+    ["LEFT", "left"],
+    ["CENTER", "center"],
+    ["RIGHT", "right"],
+    ["JUSTIFIED", "justify"],
+  ])("aligns %s text to %s", (textAlignHorizontal, css) => {
+    expect(textStyle("Ship it", { textAlignHorizontal })).toContain(`text-align: ${css}`);
+  });
+
+  it.each([
+    ["CENTER", "center"],
+    ["BOTTOM", "end"],
+  ])("places %s text at the %s of a taller box", (textAlignVertical, css) => {
+    expect(textStyle("Ship it", { textAlignVertical })).toContain(`align-content: ${css}`);
+  });
+
+  it("leaves TOP text at the top of its box", () => {
+    expect(textStyle("Ship it", { textAlignVertical: "TOP" })).not.toContain("align-content");
+  });
+
+  it("ignores an alignment figma does not document", () => {
+    const html = textStyle("Ship it", { textAlignHorizontal: "center; color: red" });
+    expect(html).not.toContain("text-align");
+    expect(html).not.toContain("color: red");
+  });
+});
+
 describe("nodeToHtml review fixes", () => {
   it("routes TEXT color through the binding-aware path (var() when resolved)", () => {
     const text: FigmaNodeDocument = {

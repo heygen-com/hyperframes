@@ -165,7 +165,32 @@ function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
     styles.push(`${node.type === "TEXT" ? "text" : "box"}-shadow: ${shadows.join(", ")}`);
 }
 
+/** Chrome draws U+2028, figma's Shift+Enter break, as nothing. */
+function textOf(node: FigmaNodeDocument): string {
+  return typeof node.characters === "string" ? node.characters.replaceAll("\u2028", "\n") : "";
+}
+
+const TEXT_ALIGN = new Map<unknown, string>([
+  ["LEFT", "left"],
+  ["CENTER", "center"],
+  ["RIGHT", "right"],
+  ["JUSTIFIED", "justify"],
+]);
+
+const TEXT_BLOCK_ALIGN = new Map<unknown, string>([
+  ["CENTER", "center"],
+  ["BOTTOM", "end"],
+]);
+
+function textAlignmentCss(style: Record<string, unknown>, styles: string[]): void {
+  const inline = TEXT_ALIGN.get(style.textAlignHorizontal);
+  if (inline !== undefined) styles.push(`text-align: ${inline}`);
+  const block = TEXT_BLOCK_ALIGN.get(style.textAlignVertical);
+  if (block !== undefined) styles.push(`align-content: ${block}`);
+}
+
 function textCss(node: FigmaNodeDocument, styles: string[]): void {
+  styles.push("white-space: pre-wrap");
   const s = node.style;
   if (!isRecord(s)) return;
   // fontFamily is the one content-controlled string that reaches CSS — strip
@@ -178,6 +203,7 @@ function textCss(node: FigmaNodeDocument, styles: string[]): void {
   if (typeof s.lineHeightPx === "number") styles.push(`line-height: ${round(s.lineHeightPx)}px`);
   if (typeof s.letterSpacing === "number" && s.letterSpacing !== 0)
     styles.push(`letter-spacing: ${round(s.letterSpacing)}px`);
+  textAlignmentCss(s, styles);
   if (isVerticallyTrimmed(node, s.lineHeightPx)) {
     styles.push("text-box-trim: trim-both", "text-box-edge: cap alphabetic");
   }
@@ -194,7 +220,7 @@ function isVerticallyTrimmed(node: FigmaNodeDocument, lineHeightPx: unknown): bo
   if (typeof lineHeightPx !== "number") return false;
   const box = boxOf(node);
   if (box === null || box.height >= lineHeightPx - 1) return false;
-  return typeof node.characters === "string" && !node.characters.includes("\n");
+  return typeof node.characters === "string" && !textOf(node).includes("\n");
 }
 
 interface RenderContext {
@@ -370,8 +396,7 @@ function renderNodeHtml(
   }
 
   if (node.type === "TEXT") {
-    const text = typeof node.characters === "string" ? escapeHtml(node.characters) : "";
-    return `<div ${idAttrs} style="${style}">${text}</div>`;
+    return `<div ${idAttrs} style="${style}">${escapeHtml(textOf(node))}</div>`;
   }
 
   return `<div ${idAttrs} style="${style}">${renderChildren(node, ctx, depth, boxOf(node) ?? parentBox)}</div>`;
