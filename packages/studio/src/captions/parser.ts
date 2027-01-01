@@ -36,7 +36,6 @@ export interface SourceWindow {
   rate: number;
 }
 
-// Treat machine-scale differences at a cut as equality on both sides of the cut.
 function beforeCut(time: number, cut: number): boolean {
   const tolerance = Number.EPSILON * Math.max(Math.abs(time), Math.abs(cut));
   return cut - time > tolerance;
