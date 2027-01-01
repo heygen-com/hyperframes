@@ -20,6 +20,7 @@ import type { AudioSignal } from "@hyperframes/core/audio-analysis";
 import { decodeAudio } from "../audio/analysis/decode.js";
 import { c } from "../ui/colors.js";
 import { pathArg } from "../utils/shellArg.js";
+import { childMediaSrc, mediaSrc } from "../utils/mediaElementSrc.js";
 
 export const examples: Example[] = [
   ["Generate the beat file for the current project", "hyperframes beats"],
@@ -32,22 +33,12 @@ function fail(message: string): never {
   failCommand();
 }
 
-function mediaSrc(element: Element): string | null {
-  return (
-    Array.from(element.attributes).find((attribute) => attribute.name.toLowerCase() === "src")
-      ?.value ?? null
-  );
-}
-
 function findMusicSrc(html: string): string | null {
   const document = parseHTMLContent(html);
   walkCompositionDescendants(document, (element) => {
     const tag = element.tagName.toLowerCase();
     if ((tag !== "audio" && tag !== "video") || mediaSrc(element)) return;
-    const sources = Array.from(element.querySelectorAll("source"))
-      .map(mediaSrc)
-      .filter((src): src is string => Boolean(src));
-    const src = sources.find((value) => !/^https?:\/\//i.test(value)) ?? sources[0];
+    const src = childMediaSrc(element);
     if (src) element.setAttribute("src", src);
   });
   return findMusicAudioSrc(document.toString());
@@ -85,6 +76,9 @@ async function decode(audioPath: string): Promise<AudioSignal> {
   fail(`Beat detection failed: ${audioPath} has no audio stream`);
 }
 
+const analyze = async (audioPath: string) =>
+  analyzeMusicFromSignal(await decode(audioPath), { keepChannelData: false });
+
 function report(file: string, result: MusicBeatAnalysis, json: boolean): void {
   if (json) {
     console.log(
@@ -108,7 +102,7 @@ function answerNoBeats(rel: string, json: boolean): void {
 }
 
 async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
-  const result = await analyzeMusicFromSignal(await decode(audioPath));
+  const result = await analyze(audioPath);
   if (json) {
     console.log(
       JSON.stringify(
@@ -166,7 +160,7 @@ export default defineCommand({
     const { rel, audioPath } = target;
     if (!args.json) console.log(c.dim(`Analyzing ${terminalText(rel)}…`));
 
-    const result = await analyzeMusicFromSignal(await decode(audioPath));
+    const result = await analyze(audioPath);
     // The Studio ignores a 0-beat file (treats it as a stale seed), so don't write one.
     if (result.beatTimes.length === 0) return answerNoBeats(rel, Boolean(args.json));
 

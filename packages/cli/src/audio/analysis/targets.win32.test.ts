@@ -57,6 +57,7 @@ function row(ref: string, src: string, absStart: number): TimelineRow {
     start: absStart,
     duration: 2,
     end: absStart + 2,
+    mainTimelineOrigin: 0,
     file: "index.html",
     index: 0,
     nested: false,

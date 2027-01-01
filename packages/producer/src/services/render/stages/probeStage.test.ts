@@ -1356,6 +1356,49 @@ describe("runProbeStage — forceScreenshot threading", () => {
     },
   );
 
+  it("mixes a video once at its authored gain when a source child selects another file", async () => {
+    resetRetryMocks();
+    const timing = { start: 0, mediaStart: 0, loop: false };
+    browserMediaResults = [
+      {
+        ...timing,
+        id: "clip",
+        tagName: "video",
+        src: "selected.mp4",
+        end: 5,
+        duration: 5,
+        durationInferred: true,
+        hasAudio: true,
+        muted: false,
+        volume: 0.4,
+      },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    const { appendAutoDetectedVideoAudio } = await import("./extractVideosStage.js");
+    const input = makeProbeInput({});
+    input.composition.duration = 5;
+    const placeholder = { ...timing, src: "placeholder.mp4", end: 3 };
+    input.composition.videos.push({ ...placeholder, id: "clip", hasAudio: true });
+    input.composition.audios.push({
+      ...placeholder,
+      id: videoAudioId("clip"),
+      layer: 0,
+      type: "video",
+      volume: 0.4,
+    });
+    input.compiled.html = `<video id="clip" data-hf-inferred-duration data-volume="0.4">
+      <source src="placeholder.mp4" data-var-src="take">
+    </video>`;
+    input.job.config.variables = { take: "selected.mp4" };
+
+    await runProbeStage(input);
+    appendAutoDetectedVideoAudio(input.composition, [
+      { videoId: "clip", metadata: { hasAudio: true } },
+    ]);
+
+    expect(input.composition.audios).toMatchObject([{ src: "selected.mp4", end: 5, volume: 0.4 }]);
+  });
+
   it("uses selected intrinsic duration only when the variable-bound duration was inferred", async () => {
     resetRetryMocks();
     const media = (

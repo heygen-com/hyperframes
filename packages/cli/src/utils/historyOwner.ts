@@ -1,4 +1,4 @@
-import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
+import { studioRequestHeaders } from "@hyperframes/core/preview-proof";
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -305,7 +305,7 @@ export async function withPreviewCommit<T>(projectDir: string, work: () => Promi
 function previewOwner(projectDir: string, route: (path: string) => string): Owner {
   const call = async (path: string, body?: object, signal?: AbortSignal) => {
     const init = {
-      headers: { ...studioKeyHeaders(), ...(body && { "content-type": "application/json" }) },
+      headers: { ...studioRequestHeaders(), ...(body && { "content-type": "application/json" }) },
       ...(body && { method: "POST", body: JSON.stringify(body) }),
       ...(signal && { signal }),
     };
@@ -496,7 +496,7 @@ async function connect(
   if (route) {
     // 404, 401 (no key this CLI can send), silent or gone: no preview serves this history; the engine's lock guards the rest.
     const answer = {
-      headers: studioKeyHeaders(),
+      headers: studioRequestHeaders(),
       signal: AbortSignal.timeout(historyDeps.previewAnswerMs),
     };
     const status = await fetch(route(""), answer).then(

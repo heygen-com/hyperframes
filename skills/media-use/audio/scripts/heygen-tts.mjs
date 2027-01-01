@@ -15,12 +15,13 @@
 //
 // The full flag list is USAGE below. An unknown flag is refused, never spoken.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { heygenAuthHeaders, heygenJSON, loadEnvFromDir } from "./lib/heygen.mjs";
+import { fileId, fileIdentity, realFilePath } from "../../scripts/lib/received-env.mjs";
 import { replaceFile } from "../../scripts/lib/manifest.mjs";
 import { terminalText } from "../../scripts/lib/terminal-text.mjs";
-import { ffprobeDuration, resolveVoiceId, synthesizeOne, withWordIds } from "./lib/tts.mjs";
+import { ffprobeDuration, resolveVoiceId, synthesizeHeygen, withWordIds } from "./lib/tts.mjs";
 
 const USAGE = `Usage: node heygen-tts.mjs <text | script.txt> [-o out.wav|out.mp3] [options]
        node heygen-tts.mjs [options] -- <text that starts with ->
@@ -144,18 +145,71 @@ const text = positional.endsWith(".txt")
   : positional;
 if (!text.trim()) die("input text is empty");
 
+// Speech alone replaces a link at its name. With two outputs, a linked folder can be the way to the other one.
+function refuseFolder(path, flag) {
+  const look = wordsPath ? statSync : lstatSync;
+  if (look(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${flag} is a folder`);
+}
+
+// The folders can be aliases before either file exists.
+function separateOutputs() {
+  if (!wordsPath) return;
+  const speech = fileIdentity(output);
+  const timings = fileIdentity(wordsPath);
+  const missing = !speech || !timings;
+  const speechName = basename(output);
+  const timingsName = basename(wordsPath);
+  const sameName =
+    speechName === timingsName ||
+    (missing && speechName.toLowerCase() === timingsName.toLowerCase());
+  if (
+    (speech && speech === timings) ||
+    (sameName && realFilePath(dirname(output)) === realFilePath(dirname(wordsPath)))
+  )
+    throw new Error("--words must differ from --output");
+}
+
+// Null on a drive that reports no file IDs: there the resolved path alone identifies the folder.
+function folderId(real) {
+  const folder = lstatSync(real, { bigint: true, throwIfNoEntry: false });
+  if (!folder?.isDirectory()) throw new Error("file changed");
+  return fileId(folder);
+}
+
+// Bind each folder as soon as it exists. It can move while speech is in flight.
+const parents = wordsPath ? [dirname(output), dirname(wordsPath)] : [dirname(output)];
+const folders = [];
+try {
+  for (const path of parents) {
+    mkdirSync(path, { recursive: true });
+    const real = realFilePath(path);
+    folders.push({ path, real, id: folderId(real) });
+  }
+  checkOutputs();
+} catch (error) {
+  die(error.message);
+}
+
+function checkOutputs() {
+  refuseFolder(output, "--output");
+  if (wordsPath) refuseFolder(wordsPath, "--words");
+  separateOutputs();
+  for (const { path, real, id } of folders) {
+    if (realFilePath(path) !== real || folderId(real) !== id) throw new Error("file changed");
+  }
+}
+
 const voiceId = await resolveVoiceId({ provider: "heygen", userVoice, lang });
 if (!userVoice) console.error(terminalText(`· using voice ${voiceId}`));
 
 // ---------- synthesize (shared engine code) ----------
-const { ok, words, error } = await synthesizeOne({
-  provider: "heygen",
+const { ok, words, error } = await synthesizeHeygen({
   text,
   voiceId,
   lang,
   speed,
   wavAbs: output,
-  hyperframesDir: process.cwd(),
+  checkOutputs,
 });
 // HeyGen's own refusal, verbatim: a caller shows it or acts on it (a deleted voice, a limit).
 if (!ok) die(error ?? "synthesis failed (HeyGen request/transcode error)");
@@ -163,8 +217,13 @@ if (!ok) die(error ?? "synthesis failed (HeyGen request/transcode error)");
 let wordCount = 0;
 if (wordsPath) {
   if (words && words.length) {
-    mkdirSync(dirname(wordsPath), { recursive: true });
-    replaceFile(wordsPath, JSON.stringify(withWordIds(words), null, 2));
+    try {
+      const timings = JSON.stringify(withWordIds(words), null, 2);
+      checkOutputs();
+      replaceFile(wordsPath, timings, checkOutputs);
+    } catch (error) {
+      die(error.message);
+    }
     wordCount = words.length;
   } else {
     console.error("⚠ no word_timestamps in response — run `hyperframes transcribe` instead");

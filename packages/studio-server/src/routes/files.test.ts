@@ -3728,6 +3728,32 @@ tl.to("#k", { keyframes: [{ x: 10 }, { x: 40 }], duration: 2 }, 1.5);
     expect(stretched).toContain('tl.to("#dot", { x: 1, duration: 1 }, 1.5);');
   });
 
+  it("ungroups a moved group with a keyframe where the group shows its members", async () => {
+    const projectDir = createProjectDir();
+    writeHtml(
+      projectDir,
+      "index.html",
+      `<div data-composition-id="main"><div id="group-1" data-hf-group="Group 1" style="position:absolute;left:300px;top:300px;translate:500px 250px"><div id="a" style="position:absolute;left:0px;top:0px"></div></div></div>
+<script>const tl = gsap.timeline({ paused: true });
+tl.set("#group-1", { x: 500, y: 250, data: "hf-hold" }, 0);
+window.__timelines = { main: tl };</script>`,
+    );
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(projectDir));
+    const response = await app.request(
+      "http://localhost/projects/demo/file-mutations/unwrap-elements/index.html",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: { id: "group-1" } }),
+      },
+    );
+    expect(response.status).toBe(200);
+    const saved = readFileSync(join(projectDir, "index.html"), "utf-8");
+    expect(saved).toMatch(/left: ?800px; ?top: ?550px/);
+    expect(saved).not.toContain(".set(");
+  });
+
   it("rejects a shift-positions-batch with a missing/non-array `shifts` field (400)", async () => {
     const projectDir = createProjectDir();
     writeHtml(

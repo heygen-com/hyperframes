@@ -1697,7 +1697,8 @@ A Chrome that is not ready 3 minutes after the check begins to start it ends the
 `check_deadline` finding that says Chrome did not start and how long each step took. On a first run Chrome
 may still be downloading: run `hyperframes browser ensure` once, then run check again. A check that makes
 no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is longer, also ends with
-`check_deadline`, naming the phase it was in and the script that had not finished.
+`check_deadline`, naming the phase it was in and the script that had not finished. Each slow scene the
+check times again counts as progress, so a film with many of them takes longer and does not end this way.
 
 Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
 headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
@@ -2231,6 +2232,10 @@ result's `layer` reports the moments; it does not change `pass`.
 
 Print the project's tracks and clips, or edit one clip.
 
+For audio and video, `timeline` uses the element's `src` first. If it has none,
+the command reads its `<source>` children, preferring a local file over an HTTP URL.
+It uses that file to measure clips without an authored duration.
+
 ```bash
 npx hyperframes timeline [dir]
 npx hyperframes timeline --json
@@ -2252,6 +2257,10 @@ graphics (3)
 
 For a scene mounted at `/scenes/take%201.html?v=2#cut`, `timeline --json`
 lists its clips under `scenes/take 1.html`. Edits to those clips go to that file.
+
+For video and audio that share a `data-sync-origin`, `timeline` reports any
+drift in frames. If the video starts at `data-start="intro"` and the intro
+ends at 2s, audio that starts at 2s with the same in-point is in sync.
 
 The edit commands take a clip ref, such as `#outro`, and write the change to the
 file that holds the clip:
@@ -2275,7 +2284,7 @@ npx hyperframes timeline delete '#outro' --start 6 --end 7   # cut one second ou
 | `delete <ref>`              | Remove the clip, or only its `--start` to `--end` range, keeping the parts before and after                                               |
 | `set <ref> <field>=<value>` | Set `volume`, `rate` (playback rate) or `track` (a whole number)                                                                          |
 | `duplicate <ref>`           | Copy the clip to `--at <time>` (default: right after the clip)                                                                            |
-| `apply <file>`              | Apply a JSON array of edits, such as `[{"verb": "move", "ref": "#intro", "time": "+1"}]`, all or nothing. Pass `-` to read it from stdin. |
+| `apply <file>`              | Apply a JSON array of edits, such as `[{"verb": "move", "ref": "#intro", "time": "+1"}]`, all or nothing. A value can be text or a number. Pass `-` to read it from stdin. |
 | `undo <receipt>`            | Restore the files an edit changed, from its receipt (the JSON or its file)                                                                |
 | `ids`                       | Stamp stable ids on the timeline's clips                                                                                                  |
 
@@ -2287,8 +2296,9 @@ moving their end with their start.
 
 A time is seconds (`4.5`), an offset from the clip's start (`+1`, `-0.5`),
 frames (`30f`), `end`, or an anchor on another clip: `after:#intro`,
-`before:#intro`, `start-of:#intro` or `end-of:#intro`. A flag an edit command does not
-use is refused before anything is written.
+`before:#intro`, `start-of:#intro` or `end-of:#intro`. The other clip can be in another
+file: its time in the film is what counts. A flag an edit command does not use is refused
+before anything is written.
 
 | Flag          | Applies to                                                     | Description                                                   |
 | ------------- | -------------------------------------------------------------- | ------------------------------------------------------------- |

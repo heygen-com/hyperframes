@@ -451,6 +451,25 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it("reads a number in an apply edit as it reads the same value in text", async () => {
+    const applied = async (start: unknown, end: unknown) => {
+      const dir = project();
+      try {
+        const planPath = join(dir, "edits.json");
+        writeFileSync(planPath, JSON.stringify([{ verb: "delete", ref: "#clip", start, end }]));
+        const result = await run(dir, "apply", planPath);
+        return { status: result.status, html: readFileSync(join(dir, "index.html"), "utf8") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const asText = await applied("1.5", "2");
+    expect(asText.status).toBe(0);
+    expect(asText.html).toContain('id="clip"');
+    expect(await applied(1.5, 2)).toEqual(asText);
+    expect((await applied(null, 2)).status).toBe(2);
+  });
+
   it("uses the next free numeric split suffix on repeat", async () => {
     const dir = project();
     try {
@@ -757,6 +776,66 @@ describe.concurrent("timeline edit command", () => {
         start: 1.1,
       });
       expect(readFileSync(join(dir, "index.html"), "utf8")).toContain('data-start="1.1"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lines a clip up with a clip in another file at the time it plays in the film", async () => {
+    const dir = batchProject().dir;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main" data-duration="20"><div id="clip" data-start="12" data-duration="2" data-track-index="0"></div><div id="scene" data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="4.1" data-duration="10" data-track-index="1"></div></div>`,
+    );
+    writeFileSync(
+      join(dir, "compositions/scene.html"),
+      `<div data-composition-id="scene"><div id="nested" data-start="3" data-duration="2" data-track-index="0"></div></div>`,
+    );
+    const timing = (file: string, id: string) => {
+      const clip = parseHTML(readFileSync(join(dir, file), "utf8")).document.getElementById(id);
+      return [clip?.getAttribute("data-start"), clip?.getAttribute("data-duration")];
+    };
+    try {
+      expect((await run(dir, "move", "#clip", "after:#nested")).status).toBe(0);
+      expect(timing("index.html", "clip")).toEqual(["9.1", "2"]);
+      expect((await run(dir, "move", "#nested", "start-of:#clip")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "2"]);
+      expect((await run(dir, "trim", "#nested", "--end", "end")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "5"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      "ends a clip where a scene that starts partway in ends",
+      `data-start="4" data-media-start="5" data-duration="6"`,
+      `<div id="nested" data-start="5" data-duration="3" data-track-index="0"></div>`,
+      ["trim", "#nested", "--end", "end"],
+      ["5", "6"],
+    ],
+    [
+      "keeps a legacy video on the film's clock",
+      `data-start="4" data-duration="20"`,
+      `<video id="nested" src="a.mp4" data-hf-media-start-basis="global" data-start="6" data-duration="1" data-track-index="0"></video>`,
+      ["move", "#nested", "after:#clip"],
+      ["14", "1"],
+    ],
+  ])("%s", async (_, scene, nested, edit, expected) => {
+    const dir = batchProject().dir;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main" data-duration="30"><div id="clip" data-start="12" data-duration="2" data-track-index="0"></div><div id="scene" data-composition-id="scene" data-composition-src="compositions/scene.html" ${scene} data-track-index="1"></div></div>`,
+    );
+    const file = join(dir, "compositions/scene.html");
+    writeFileSync(file, `<div data-composition-id="scene">${nested}</div>`);
+    try {
+      expect((await run(dir, ...edit)).status).toBe(0);
+      const clip = parseHTML(readFileSync(file, "utf8")).document.getElementById("nested");
+      expect(["data-start", "data-duration"].map((name) => clip?.getAttribute(name))).toEqual(
+        expected,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
