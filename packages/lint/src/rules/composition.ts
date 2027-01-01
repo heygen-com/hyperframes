@@ -1242,7 +1242,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ rawSource, options }) => {
     const findings: HyperframeLintFinding[] = [];
     if (options.isSubComposition) return findings;
-    const trimmed = rawSource.trimStart().toLowerCase();
+    const trimmed = stripHtmlComments(rawSource).trimStart().toLowerCase();
     if (trimmed.startsWith("<template")) {
       findings.push({
         code: "standalone_composition_wrapped_in_template",
@@ -1262,7 +1262,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ rawSource, rootTag, options }) => {
     const findings: HyperframeLintFinding[] = [];
     if (options.isSubComposition) return findings;
-    const trimmed = rawSource.trimStart().toLowerCase();
+    const trimmed = stripHtmlComments(rawSource).trimStart().toLowerCase();
     // Compositions inside <template> are caught by standalone_composition_wrapped_in_template
     if (trimmed.startsWith("<template")) return findings;
     const hasDoctype = trimmed.startsWith("<!doctype") || trimmed.startsWith("<html");

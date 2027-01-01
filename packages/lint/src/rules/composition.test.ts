@@ -796,6 +796,23 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(finding).toBeUndefined();
     });
 
+    it.each([
+      ["a doctype", "<!-- Q3 recap -->\n<!-- fonts: Inter -->\n<!DOCTYPE html>\n<html>"],
+      ["<html>", "<!-- Q3 recap --><html>"],
+    ])("does not flag a document with comments before %s", async (_, opening) => {
+      const html = `${opening}<body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="5"></div>
+</body></html>`;
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.map((f) => f.code)).not.toContain("root_composition_missing_html_wrapper");
+    });
+
+    it("flags a bare composition that follows a commented-out doctype", async () => {
+      const html = `<!-- <!DOCTYPE html> --><div data-composition-id="main" data-width="1920" data-height="1080"></div>`;
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.map((f) => f.code)).toContain("root_composition_missing_html_wrapper");
+    });
+
     it("does not flag sub-compositions", async () => {
       const html = `<div data-composition-id="sub" data-width="1920" data-height="1080">
   <script>
@@ -851,6 +868,14 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       );
       expect(finding).toBeDefined();
       expect(finding?.severity).toBe("error");
+    });
+
+    it("flags a root template that starts with a comment", async () => {
+      const html = `<!-- Q3 recap -->
+<template><div data-composition-id="main" data-width="1920" data-height="1080"></div></template>`;
+      const codes = (await lintHyperframeHtml(html)).findings.map((f) => f.code);
+      expect(codes).toContain("standalone_composition_wrapped_in_template");
+      expect(codes).not.toContain("root_composition_missing_html_wrapper");
     });
 
     it("does not flag sub-compositions in template", async () => {
