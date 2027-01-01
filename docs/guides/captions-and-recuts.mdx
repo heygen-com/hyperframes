@@ -44,6 +44,9 @@ Use `--to vtt` for WebVTT. Transcription runs locally with Whisper, or Parakeet 
 language; add `--language es` for other languages. In a pipeline that should carry on when Whisper isn't installed,
 add `--optional`. See the [`transcribe` reference](/packages/cli#transcribe) for every flag.
 
+When the media-use skill reads Parakeet MLX output, the first word of each sentence keeps its own timestamp,
+even when the first token has no leading space.
+
 To burn styled, animated captions into the video itself, ask for them as shown above, in HyperFrames Studio or with
 your own agent.
 
