@@ -47,7 +47,12 @@ it.each([true, false])(
         viewport: () => ({ width: 160, height: 90 }),
         browser: () => ({ createBrowserContext }),
       } as unknown as Page;
-      const restoredFrame = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+      const { restoredFrame } = replaySampler(
+        page,
+        "http://localhost/",
+        NO_HELD_VIDEOS,
+        async () => false,
+      );
       const { verifyHolds } = await import("./verifyHolds.js");
       const { deadStretch } = await import("./craftAudit.js");
       const result = verifyHolds(
@@ -79,12 +84,44 @@ it("spends at most 30 s on replays in one check", async () => {
       viewport: () => ({ width: 160, height: 90 }),
       browser: () => ({ createBrowserContext: () => new Promise<never>(() => {}) }),
     } as unknown as Page;
-    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS, async () => false);
     const until = async (calls: number) => {
-      for (let i = 0; i < calls; i++) await replay(i);
+      for (let i = 0; i < calls; i++) await replay.restoredFrame(i);
     };
     const spent = expect(until(7)).rejects.toBeInstanceOf(ReplayBudgetExceeded);
     await vi.advanceTimersByTimeAsync(30001);
+    await spent;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("walks for at most 5 s in one check and leaves the replays their 30 s", async () => {
+  vi.useFakeTimers();
+  try {
+    const createBrowserContext = vi.fn(() => new Promise<never>(() => {}));
+    const page = {
+      viewport: () => ({ width: 160, height: 90 }),
+      browser: () => ({ createBrowserContext }),
+    } as unknown as Page;
+    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS, async () => false);
+    const walk = replay.stillFrame([1, 2], [3]);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await walk).toBeUndefined();
+    expect(await replay.stillFrame([4, 5], [6])).toBeUndefined();
+    expect(createBrowserContext).toHaveBeenCalledTimes(1);
+
+    let replays = 0;
+    const until = async () => {
+      for (;;) {
+        await replay.restoredFrame(replays);
+        replays++;
+      }
+    };
+    const spent = expect(until()).rejects.toBeInstanceOf(ReplayBudgetExceeded);
+    await vi.advanceTimersByTimeAsync(29000);
+    expect(replays).toBe(5);
+    await vi.advanceTimersByTimeAsync(1001);
     await spent;
   } finally {
     vi.useRealTimers();
@@ -102,4 +139,46 @@ it("says the replay budget ran out instead of ending the check", async () => {
   expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
     { code: "hold_unverified", message: expect.stringContaining("30 s replay budget") },
   ]);
+});
+
+it.each([
+  ["trusts a reused page that matches a fresh one", "still", "still", [6]],
+  ["replays every frame when a fresh page disagrees", "still", "moved", [6, 2.5, 2.5]],
+  ["replays every frame when the reused page proves nothing", undefined, "still", [2.5, 2.5, 3]],
+])("%s", async (_name, reused, last, firstCalls) => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const restoredFrame = vi.fn(async (time: number) => (time === 6 ? last : "still"));
+  const stillFrame = vi.fn(async () => reused);
+  const framesDiffer = async (a: string, b: string) => a !== b;
+  const driver = { restoredFrame, stillFrame, framesDiffer };
+  const hold = deadStretch(2.5, 6);
+  const findings = await verifyHolds(
+    driver as unknown as import("./checkTypes.js").CheckAuditDriver,
+    [hold],
+    false,
+    7,
+  );
+  expect(findings).toEqual(last === "still" ? [hold] : []);
+  expect(stillFrame).toHaveBeenCalledWith(expect.arrayContaining([2.5, 6]), [6.5, 2, 0.5]);
+  expect(restoredFrame.mock.calls.slice(0, 3).map(([time]) => time)).toEqual(firstCalls);
+  expect(restoredFrame.mock.calls.length > 1).toBe(firstCalls.length > 1);
+});
+
+it.each([
+  [6, 0],
+  [9, 0],
+  [12, 1],
+])("walks a hold over the first 6 s of a %i s film %i times", async (duration, walks) => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const stillFrame = vi.fn(async () => "still");
+  const driver = {
+    restoredFrame: async () => "still",
+    stillFrame,
+    framesDiffer: async (a: string, b: string) => a !== b,
+  } as unknown as import("./checkTypes.js").CheckAuditDriver;
+  const hold = deadStretch(0, 6);
+  expect(await verifyHolds(driver, [hold], false, duration)).toEqual([hold]);
+  expect(stillFrame).toHaveBeenCalledTimes(walks);
 });

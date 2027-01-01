@@ -644,10 +644,14 @@ export async function runBrowserCheck(
       return { merged, broken };
     };
     let finished: ReturnType<typeof finishPage> | undefined;
-    const replay = replaySampler(page, server.url, held, launchSettleStart);
+    const replay = replaySampler(page, server.url, held, driver.framesDiffer, launchSettleStart);
     driver.restoredFrame = async (time) => {
       await (finished ??= finishPage(true));
-      return replay(time);
+      return replay.restoredFrame(time);
+    };
+    driver.stillFrame = async (times, mustChangeAt) => {
+      await (finished ??= finishPage(true));
+      return replay.stillFrame(times, mustChangeAt);
     };
     const result = await runGrid(
       driver,
@@ -1471,12 +1475,12 @@ export function createPageDriver(
   projectDir?: string,
   buildsSettled = true,
   held: HeldVideos = NO_HELD_VIDEOS,
-  restoredFrame?: CheckAuditDriver["restoredFrame"],
+  replay?: Pick<CheckAuditDriver, "restoredFrame" | "stillFrame">,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
   let missingFrame = false;
-  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "framesDiffer">;
+  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "stillFrame" | "framesDiffer">;
   const sampling = failWhenPageDies<PageOperations>(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
@@ -1585,7 +1589,7 @@ export function createPageDriver(
   });
   return {
     ...sampling,
-    restoredFrame,
+    ...replay,
     framesDiffer: async (first, second) => framesDiffer(first, second),
   };
 }
