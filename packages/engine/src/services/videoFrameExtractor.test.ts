@@ -254,6 +254,45 @@ describe("resolveVideoExtractionDuration", () => {
     });
   });
 
+  describe("a clip whose end is only its scene's close", () => {
+    const sceneBound = (overrides: Partial<VideoElement>) =>
+      video({ start: 1, end: 6, endsWithSource: true, ...overrides });
+    const endOf = (clip: VideoElement, sourceSeconds: number, filmEnd = 10) => {
+      rebaseVideoToWindow(
+        clip,
+        resolveVideoExtractionWindow(clip, metadata(sourceSeconds), filmEnd),
+      );
+      return clip.end;
+    };
+
+    it.each([
+      ["its source", {}, 2, 3],
+      ["what is left after its source offset", { mediaStart: 1.5 }, 2, 1.5],
+      ["its slowed source", { playbackRate: 0.5 }, 2, 5],
+      ["a rate that does not divide evenly", { playbackRate: 0.7, mediaStart: 0.3 }, 2, 3.428571],
+      ["its scene when the source is longer", {}, 60, 6],
+      ["its scene when the source is already spent", { mediaStart: 2 }, 2, 6],
+    ])("ends with %s", (_, overrides, sourceSeconds, end) => {
+      expect(endOf(sceneBound(overrides), sourceSeconds)).toBeCloseTo(end, 5);
+    });
+
+    it("keeps its source end when rounding leaves it just past the last source frame", () => {
+      for (let step = 1; step <= 500; step++) {
+        const clip = sceneBound({ mediaStart: step / 700, playbackRate: 0.3 + step / 300 });
+        const end = 1 + (2 - clip.mediaStart) / Number(clip.playbackRate);
+        expect(endOf(clip, 2)).toBeCloseTo(Math.min(end, 6), 5);
+      }
+    });
+
+    it("refuses a source whose length cannot be read, and never ends the clip at once", () => {
+      expect(() => endOf(sceneBound({}), 0)).toThrow("Video source has no positive duration");
+    });
+
+    it("still holds its last frame when a length was written", () => {
+      expect(endOf(sceneBound({ endsWithSource: undefined }), 2)).toBe(6);
+    });
+  });
+
   it("trims materially negative preroll and advances the source offset", () => {
     const preroll = video({ start: -60, end: 120, mediaStart: 0 });
     expect(resolveVideoExtractionWindow(preroll, metadata(120), 2)).toEqual({

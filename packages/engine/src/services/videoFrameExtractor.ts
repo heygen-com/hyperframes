@@ -136,6 +136,8 @@ export interface VideoElement {
   volume?: number;
   hidden?: boolean;
   graded?: boolean;
+  /** No end was written for the clip: `end` is only where its scene closes, so a shorter source still ends it. */
+  endsWithSource?: boolean;
 }
 
 export interface ExtractedFrames {
@@ -2083,6 +2085,7 @@ export interface TimelineExtractionWindow {
    * through the remainder of the authored slot.
    */
   preserveTimelineEnd?: boolean;
+  sourceEnd?: number;
   /** This window reaches a held tail and must be checked against the actual
    *  final decoded-frame timestamp before extraction. */
   ensureFinalFrame?: boolean;
@@ -2094,8 +2097,7 @@ export interface TimelineExtractionWindow {
 }
 
 type TimelineWindowVideo = Pick<VideoElement, "start" | "end" | "mediaStart"> &
-  Partial<Pick<VideoElement, "playbackRate">> &
-  Partial<Pick<VideoElement, "loop">>;
+  Partial<Pick<VideoElement, "playbackRate" | "loop" | "endsWithSource">>;
 
 function canHoldFinalFramePastEof(video: TimelineWindowVideo): boolean {
   const timelineDuration = video.end - video.start;
@@ -2150,6 +2152,8 @@ export function rebaseVideoToWindow(video: VideoElement, window: TimelineExtract
   video.start = start;
   if (!window.preserveTimelineEnd) {
     video.end = start + (window.timelineDurationSeconds ?? window.durationSeconds);
+  } else if (window.sourceEnd !== undefined) {
+    video.end = window.sourceEnd;
   }
   video.mediaStart = window.mediaStart;
 }
@@ -2314,6 +2318,7 @@ export async function resolveFinalFrameExtractionWindow(
       ? { timelineDurationSeconds: window.timelineDurationSeconds }
       : {}),
     preserveTimelineEnd: true,
+    ...(window.sourceEnd !== undefined ? { sourceEnd: window.sourceEnd } : {}),
     finalFrameOnly: true,
   };
 }
@@ -2344,6 +2349,19 @@ export function resolveVideoExtractionWindow(
     );
   }
   const playbackRate = normalizeRateSpec(video.playbackRate);
+  const sourceTimelineDuration = timeAtSourceTime(
+    playbackRate,
+    playableDuration - video.mediaStart,
+  );
+  if (
+    video.endsWithSource &&
+    sourceTimelineDuration > 0 &&
+    sourceTimelineDuration < requestedTimelineDuration
+  ) {
+    const sourceEnd = video.start + sourceTimelineDuration;
+    const bounded = { ...video, end: sourceEnd, endsWithSource: false };
+    return { ...resolveVideoExtractionWindow(bounded, metadata, timelineEnd), sourceEnd };
+  }
   const resolvedDuration =
     Number.isFinite(requestedTimelineDuration) && requestedTimelineDuration > 0
       ? requestedTimelineDuration

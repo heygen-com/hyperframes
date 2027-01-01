@@ -206,6 +206,10 @@ function startAtPlayed<T extends AudioElement | VideoElement>(
   };
 }
 
+function isEndedOnlyByScene(video: VideoElement, sceneEnd: number): boolean {
+  return video.end === Infinity && sceneEnd < Infinity && !video.loop;
+}
+
 export interface RenderMedia {
   videos: VideoElement[];
   audios: AudioElement[];
@@ -241,9 +245,9 @@ export function collectRenderMedia(html: string): RenderMedia {
       droppedMediaIds.add(video.id);
       continue;
     }
-    videos.push(
-      startAtPlayed({ ...video, start: absolute.start, end: absolute.end }, absolute.played),
-    );
+    const placed = { ...video, start: absolute.start, end: absolute.end };
+    if (isEndedOnlyByScene(video, absolute.end)) placed.endsWithSource = true;
+    videos.push(startAtPlayed(placed, absolute.played));
   }
 
   const images: ImageElement[] = [];
