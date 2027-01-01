@@ -756,6 +756,34 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it.each([
+    {
+      name: "moves a clip to end exactly with the film",
+      start: "10",
+      args: ["move", "#outro", "19.8"],
+      after: { ref: "#outro", start: 19.8, duration: 6.4 },
+    },
+    {
+      name: "duplicates the clip that ends the film",
+      start: "19.8",
+      args: ["duplicate", "#outro"],
+      after: { ref: "#outro-copy", start: 19.8 + 6.4, duration: 6.4 },
+    },
+  ])("$name when the float sum lands just past it", async ({ start, args, after }) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-timeline-film-end-"));
+    try {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<div data-composition-id="main" data-duration="26.2"><div id="outro" data-start="${start}" data-duration="6.4" data-track-index="0"></div></div>`,
+      );
+      const result = await run(dir, ...args);
+      expect(result.status, result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout).after).toContainEqual(expect.objectContaining(after));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("snaps a known project fps to one frame", async () => {
     const dir = project();
     try {
