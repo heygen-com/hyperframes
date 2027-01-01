@@ -31,7 +31,7 @@ vi.mock("./historyLog", async (importOriginal) => {
   };
 });
 
-const stored = vi.hoisted(() => ({ page: undefined as (() => void) | undefined }));
+const stored = vi.hoisted((): { before?: () => void; page?: () => void } => ({}));
 vi.mock("./blobStore", async (importOriginal) => {
   const real = await importOriginal<typeof import("./blobStore")>();
   return {
@@ -40,8 +40,10 @@ vi.mock("./blobStore", async (importOriginal) => {
       const blobs = await real.openBlobStore(...args);
       const put = blobs.put.bind(blobs);
       blobs.put = async (...file) => {
+        const isPage = file[0].endsWith("b.html");
+        if (isPage) stored.before?.();
         const hash = await put(...file);
-        if (!file[0].endsWith("b.html")) return hash;
+        if (!isPage) return hash;
         const then = stored.page;
         stored.page = undefined;
         then?.();
@@ -497,10 +499,32 @@ it.each(["through the server", "by another program"])(
   },
 );
 
-it("takes nothing when the text from before the turn came back after the save", async () => {
+it("takes nothing when the text came back just before the history read the file", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, write } = opened;
+  const turn = await history.beginWindow(agent, "Turn");
+  write("b.html", "B agent");
+  await fileTheRest(opened, "A0", "A1");
+  write("b.html", "B agent");
+  stored.before = () => {
+    stored.before = undefined;
+    serverSave(opened, "b.html", "B agent", "B1");
+    write("b.html", "B agent");
+  };
+  await fileTheRest(opened, "A1", "A2");
+  expect(stored.before).toBeUndefined();
+  write("b.html", "B agent 2");
+  await fileTheRest(opened, "A2", "A3");
+  expect(await late(history, "b.html", "B agent")).toBeNull();
+  await turn.close();
+});
+
+it.each([0, 4100])("takes nothing when the text came back, %i saves later", async (saves) => {
   const opened = await turnAfterQuiet();
   const { history, turn, write } = opened;
   for (const [i, text] of ["B1", "B0", "B agent"].entries()) {
+    for (let n = 0; i === 2 && n < saves; n++)
+      serverSave(opened, "b.html", n ? `V${n - 1}` : "B0", `V${n}`);
     write("b.html", text);
     await fileTheRest(opened, `A${i}`, `A${i + 1}`);
   }

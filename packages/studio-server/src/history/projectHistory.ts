@@ -282,6 +282,7 @@ type Copied =
       readAfterStep?: true;
       /** Save receipts heard by the moment of the read: after hash to the hash it replaced. */
       heardAtRead?: Map<string, string>;
+      seenAtRead: number;
     }
   | "gone"
   | "changing";
@@ -572,7 +573,7 @@ const SEEN_PER_PATH = 4096;
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
   sightings = 0;
-  /** `sightings` as the read now being noted began: a save heard since then is newer than what it read. */
+  /** `sightings` at the read now being noted: a save heard since then is newer than what it read. */
   readFrom = Infinity;
   private readonly newest = new Map<string, string>();
   private heldWhenIdle = new Map<string, string>();
@@ -598,9 +599,10 @@ class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boole
     this.heldWhenIdle = new Map(this.newest);
   }
   sawOnceAt(path: string, hash: string | undefined): number | undefined {
+    if (this.mayHaveForgotten(path)) return undefined;
     const sighting = hash ? this.get(path)?.get(hash) : undefined;
     if (hash && !sighting && this.heldWhenIdle.get(path) === hash) return 0;
-    return sighting && !sighting.cameBack && !this.mayHaveForgotten(path) ? sighting.at : undefined;
+    return sighting && !sighting.cameBack ? sighting.at : undefined;
   }
   sawAt(path: string, hash: string | undefined): string | undefined {
     return hash && this.get(path)?.has(hash) ? hash : undefined;
@@ -1673,7 +1675,9 @@ class Engine {
       const { size } = await stat(abs);
       let readAfterStep: true | undefined;
       let heardAtRead: Map<string, string> | undefined;
+      let seenAtRead = Infinity;
       const noteRead = () => {
+        seenAtRead = this.seen.sightings;
         readAfterStep = this.wentAhead.has(path) || undefined;
         heardAtRead = new Map(this.overwritten.get(path));
       };
@@ -1682,12 +1686,12 @@ class Engine {
         const referenced = await this.referenceNow(abs, whileWriting, handed);
         if (!referenced) return "changing";
         noteRead();
-        return { ...referenced, referenced: true, readAfterStep, heardAtRead };
+        return { ...referenced, referenced: true, readAfterStep, heardAtRead, seenAtRead };
       }
       const hash = await this.blobs.put(abs, pin, noteRead);
       if (hash === null) return "changing";
       const release = pin ? { release: () => this.blobs.unpin(hash) } : {};
-      return { hash, ...release, readAfterStep, heardAtRead };
+      return { hash, ...release, readAfterStep, heardAtRead, seenAtRead };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "gone";
       throw error;
@@ -1749,12 +1753,11 @@ class Engine {
     }
     const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
-    const readFrom = this.seen.sightings;
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read, settled } = copied;
-    this.seen.readFrom = readFrom;
+    this.seen.readFrom = copied.seenAtRead;
     this.trackRead(path, hash, stat, read, settled);
     this.seen.readFrom = Infinity;
     this.forgetWritesBefore(path, hash, heard);
