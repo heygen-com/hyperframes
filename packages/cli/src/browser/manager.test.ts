@@ -2102,6 +2102,78 @@ describe("downloadBrowser — too little disk for the browser", () => {
     }
   });
 
+  /** Runs `then` right after this process wrote `file`, or `first` in place of that write's start. */
+  function aroundWriteOf(file: string, { first, then }: { first?: () => void; then?: () => void }) {
+    let isDone = false;
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const write = (...args: Parameters<typeof actual.writeFileSync>) => {
+        if (args[0] !== file || isDone) return actual.writeFileSync(...args);
+        isDone = true;
+        first?.();
+        actual.writeFileSync(...args);
+        then?.();
+      };
+      return { ...actual, writeFileSync: write };
+    });
+  }
+
+  it("leaves a lock that another install took over before this process wrote its name in it", async () => {
+    const home = useRealCacheHome();
+    const root = join(home, ".cache", "hyperframes");
+    const lock = join(root, ".chrome.install.lock");
+    const owner = join(lock, "owner");
+    const takeOver = () => {
+      rmSync(lock, { recursive: true });
+      mkdirSync(lock);
+      writeFileSync(owner, "another install");
+      mkdirSync(join(root, ".chrome-staging-running"));
+    };
+    aroundWriteOf(owner, { first: takeOver });
+    try {
+      const { sweepKilledInstalls } = await import("./manager.js");
+      mkdirSync(join(root, ".chrome-staging-killed"), { recursive: true });
+      await sweepKilledInstalls();
+      expect(readFileSync(owner, "utf8")).toBe("another install");
+      expect(existsSync(join(root, ".chrome-staging-running"))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["at once", "a little later"])(
+    "installs only with its lock in place when a takeover begun before it deletes that lock %s",
+    async (when) => {
+      const home = useRealCacheHome();
+      const root = join(home, ".cache", "hyperframes");
+      const lock = join(root, ".chrome.install.lock");
+      const takeover = join(root, ".chrome.install.reclaim.lock");
+      const finishTakeover = () => {
+        rmSync(lock, { recursive: true, force: true });
+        rmSync(takeover, { recursive: true, force: true });
+      };
+      const then = () => {
+        mkdirSync(takeover);
+        if (when === "at once") finishTakeover();
+        else setImmediate(finishTakeover);
+      };
+      aroundWriteOf(join(lock, "owner"), { then });
+      try {
+        const { withInstallLock } = await import("./manager.js");
+        const isLocked = async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          return existsSync(lock);
+        };
+        expect(await withInstallLock(isLocked, { ...TEST_LOCK_TIMINGS, staleMs: 5_000 })).toBe(
+          true,
+        );
+        expect(readdirSync(root)).toEqual([]);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([
     { platform: "linux", unzipsFirst: true },
     { platform: "darwin", unzipsFirst: true },

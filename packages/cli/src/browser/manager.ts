@@ -158,16 +158,20 @@ function touchInstallLock(): void {
 
 function claimInstallLock(): boolean {
   if (!tryAcquireDirLock(INSTALL_LOCK_DIR)) return false;
-  ownedInstallLockToken = process.env[INSTALL_LOCK_OWNER_ENV] ?? randomUUID();
+  const token = process.env[INSTALL_LOCK_OWNER_ENV] ?? randomUUID();
   try {
-    writeFileSync(INSTALL_LOCK_OWNER_FILE, ownedInstallLockToken);
+    writeFileSync(INSTALL_LOCK_OWNER_FILE, token, { flag: "wx" });
   } catch (error) {
-    ownedInstallLockToken = undefined;
+    const wasTakenOver = isErrno(error, "EEXIST") || isErrno(error, "ENOENT");
+    if (wasTakenOver) return false;
     rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
     throw error;
   }
-  rmSync(INSTALL_RECLAIM_LOCK_DIR, { recursive: true, force: true });
-  return true;
+  ownedInstallLockToken = token;
+  // A takeover that began before this lock may still delete it, and is over once its own lock is gone.
+  if (!existsSync(INSTALL_RECLAIM_LOCK_DIR) && ownsInstallLock(token)) return true;
+  releaseBrowserInstallLock(token);
+  return false;
 }
 
 // fallow-ignore-next-line complexity
@@ -184,10 +188,8 @@ export async function withInstallLock<T>(
   let lastNoticeMs = 0;
   for (;;) {
     if (existsSync(INSTALL_RECLAIM_LOCK_DIR)) {
-      // A process can die after acquiring the reclaim gate but before its
-      // synchronous cleanup runs. Without aging out that gate, every future
-      // installer sleeps here forever and never reaches the install-lock
-      // timeout/reclaim path below.
+      // A process can die while it holds the reclaim gate. Unless that gate ages
+      // out, every later installer sleeps here forever.
       reclaimAbandonedReclaimLock(timings.staleMs);
       await sleep(timings.pollMs);
       continue;
@@ -229,12 +231,15 @@ export function releaseOwnedBrowserInstallLock(): void {
 
 function releaseBrowserInstallLock(ownerToken: string): void {
   if (ownedInstallLockToken === ownerToken) ownedInstallLockToken = undefined;
+  if (ownsInstallLock(ownerToken)) rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
+}
+
+function ownsInstallLock(ownerToken: string): boolean {
   try {
-    if (readFileSync(INSTALL_LOCK_OWNER_FILE, "utf8") !== ownerToken) return;
+    return readFileSync(INSTALL_LOCK_OWNER_FILE, "utf8") === ownerToken;
   } catch {
-    return;
+    return false;
   }
-  rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
 }
 
 export type BrowserSource = "env" | "cache" | "system" | "download";
