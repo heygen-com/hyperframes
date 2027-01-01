@@ -2062,6 +2062,24 @@ describe("downloadBrowser — too little disk for the browser", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "deletes nothing from a cache folder that another account can change",
+    async () => {
+      const home = useRealCacheHome();
+      const root = join(home, ".cache", "hyperframes");
+      const staging = join(root, ".chrome-staging-killed");
+      try {
+        const { sweepKilledInstalls } = await import("./manager.js");
+        mkdirSync(staging, { recursive: true });
+        chmodSync(root, 0o777);
+        await expect(sweepKilledInstalls()).rejects.toThrow("can be changed by another user");
+        expect(existsSync(staging)).toBe(true);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("does not wait for an install that starts just as the cleanup begins", async () => {
     const home = useRealCacheHome();
     const root = join(home, ".cache", "hyperframes");
