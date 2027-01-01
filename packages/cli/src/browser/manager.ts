@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   utimesSync,
@@ -75,8 +75,6 @@ const PUPPETEER_CACHE_DIR = join(homedir(), ".cache", "puppeteer", "chrome-headl
 // mkdirSync is atomic (EEXIST if another process already holds it), so it
 // doubles as a zero-dependency cross-process mutex — no lockfile library needed.
 const INSTALL_LOCK_DIR = join(CACHE_ROOT_DIR, ".chrome.install.lock");
-const INSTALL_RECLAIM_LOCK_DIR = join(CACHE_ROOT_DIR, ".chrome.install.reclaim.lock");
-const INSTALL_LOCK_OWNER_FILE = join(INSTALL_LOCK_DIR, "owner");
 const INSTALL_LOCK_OWNER_ENV = "HYPERFRAMES_BROWSER_LOCK_OWNER";
 let ownedInstallLockToken: string | undefined;
 const INSTALL_LOCK_TIMINGS = {
@@ -123,55 +121,52 @@ function isDirLockStale(lockDir: string, timeoutMs: number): boolean {
   }
 }
 
-function reclaimStaleInstallLock(timeoutMs: number): void {
-  if (!tryAcquireDirLock(INSTALL_RECLAIM_LOCK_DIR)) return;
+/** Takes these names out of the lock. It is gone once empty; a name added since keeps it. */
+function removeFromInstallLock(names: readonly string[]): void {
+  for (const name of names) rmSync(join(INSTALL_LOCK_DIR, name), { recursive: true, force: true });
   try {
-    const mtimeMs = statSync(INSTALL_LOCK_DIR).mtimeMs;
-    if (Date.now() - mtimeMs > timeoutMs) {
-      rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
-    }
+    rmdirSync(INSTALL_LOCK_DIR);
   } catch (err) {
-    if (!isErrno(err, "ENOENT")) throw err;
-  } finally {
-    rmSync(INSTALL_RECLAIM_LOCK_DIR, { recursive: true, force: true });
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].some((code) => isErrno(err, code))) throw err;
   }
 }
 
-function reclaimAbandonedReclaimLock(timeoutMs: number): void {
+function reclaimStaleInstallLock(staleMs: number): void {
+  let names: string[];
   try {
-    if (isDirLockStale(INSTALL_RECLAIM_LOCK_DIR, timeoutMs)) {
-      rmSync(INSTALL_RECLAIM_LOCK_DIR, { recursive: true, force: true });
-    }
+    names = readdirSync(INSTALL_LOCK_DIR);
   } catch (err) {
-    if (!isErrno(err, "ENOENT")) throw err;
+    if (isErrno(err, "ENOENT")) return;
+    throw err;
   }
+  // Names before age: a lock made after this check holds a name not listed here.
+  if (isDirLockStale(INSTALL_LOCK_DIR, staleMs)) removeFromInstallLock(names);
 }
 
-function touchInstallLock(): void {
+function touchInstallLock(token: string): void {
   try {
     const now = new Date();
-    utimesSync(INSTALL_LOCK_DIR, now, now);
+    if (existsSync(join(INSTALL_LOCK_DIR, token))) utimesSync(INSTALL_LOCK_DIR, now, now);
   } catch {
     // ponytail: heartbeat is best-effort; stale-lock reclaim remains the fallback.
   }
 }
 
-function claimInstallLock(): boolean {
-  if (!tryAcquireDirLock(INSTALL_LOCK_DIR)) return false;
+/** The lock is held by the one name in it. Two names, or a folder removed meanwhile: nobody has it yet. */
+function claimInstallLock(): string | undefined {
+  if (!tryAcquireDirLock(INSTALL_LOCK_DIR)) return undefined;
   const token = process.env[INSTALL_LOCK_OWNER_ENV] ?? randomUUID();
   try {
-    writeFileSync(INSTALL_LOCK_OWNER_FILE, token, { flag: "wx" });
-  } catch (error) {
-    const wasTakenOver = isErrno(error, "EEXIST") || isErrno(error, "ENOENT");
-    if (wasTakenOver) return false;
-    rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
-    throw error;
+    writeFileSync(join(INSTALL_LOCK_DIR, token), "");
+    if (readdirSync(INSTALL_LOCK_DIR).join() === token) return (ownedInstallLockToken = token);
+  } catch (err) {
+    if (!isErrno(err, "ENOENT")) {
+      removeFromInstallLock([token]);
+      throw err;
+    }
   }
-  ownedInstallLockToken = token;
-  // A takeover that began before this lock may still delete it, and is over once its own lock is gone.
-  if (!existsSync(INSTALL_RECLAIM_LOCK_DIR) && ownsInstallLock(token)) return true;
-  releaseBrowserInstallLock(token);
-  return false;
+  removeFromInstallLock([token]);
+  return undefined;
 }
 
 // fallow-ignore-next-line complexity
@@ -183,18 +178,13 @@ export async function withInstallLock<T>(
   // Keep lock dirs outside CACHE_DIR so force-clearing the Chrome cache cannot
   // delete another installer's in-flight lock.
   ensurePrivateCacheDir(CACHE_ROOT_DIR, CACHE_ROOT_DIR);
-  let deadline = Date.now() + timings.staleMs;
   const waitStart = Date.now();
   let lastNoticeMs = 0;
+  let token: string | undefined;
   for (;;) {
-    if (existsSync(INSTALL_RECLAIM_LOCK_DIR)) {
-      // A process can die while it holds the reclaim gate. Unless that gate ages
-      // out, every later installer sleeps here forever.
-      reclaimAbandonedReclaimLock(timings.staleMs);
-      await sleep(timings.pollMs);
-      continue;
-    }
-    if (claimInstallLock()) break;
+    reclaimStaleInstallLock(timings.staleMs);
+    token = claimInstallLock();
+    if (token) break;
     const waitedMs = Date.now() - waitStart;
     if (waitedMs - lastNoticeMs >= timings.waitNoticeMs) {
       lastNoticeMs = waitedMs;
@@ -202,25 +192,15 @@ export async function withInstallLock<T>(
         `[browser] Waiting for another hyperframes process to finish installing chrome-headless-shell (${Math.round(waitedMs / 1000)}s elapsed)...`,
       );
     }
-    if (isDirLockStale(INSTALL_LOCK_DIR, timings.staleMs) || Date.now() > deadline) {
-      // The reclaim gate matters when multiple waiters cross the timeout at
-      // once: without it, waiter A can delete the stale lock and acquire a
-      // fresh one, then waiter B (whose old deadline also expired) can delete
-      // A's fresh lock. The gate serializes reclaimers, and the mtime re-check
-      // after the gate prevents deleting a fresh lock another waiter just won.
-      reclaimStaleInstallLock(timings.staleMs);
-      deadline = Date.now() + timings.staleMs;
-      continue;
-    }
     await sleep(timings.pollMs);
   }
-  const heartbeat = setInterval(touchInstallLock, timings.heartbeatMs);
+  const heartbeat = setInterval(touchInstallLock, timings.heartbeatMs, token);
   if (typeof heartbeat.unref === "function") heartbeat.unref();
   try {
     return await fn();
   } finally {
     clearInterval(heartbeat);
-    releaseOwnedBrowserInstallLock();
+    releaseBrowserInstallLock(token);
   }
 }
 
@@ -231,15 +211,7 @@ export function releaseOwnedBrowserInstallLock(): void {
 
 function releaseBrowserInstallLock(ownerToken: string): void {
   if (ownedInstallLockToken === ownerToken) ownedInstallLockToken = undefined;
-  if (ownsInstallLock(ownerToken)) rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
-}
-
-function ownsInstallLock(ownerToken: string): boolean {
-  try {
-    return readFileSync(INSTALL_LOCK_OWNER_FILE, "utf8") === ownerToken;
-  } catch {
-    return false;
-  }
+  removeFromInstallLock([ownerToken]);
 }
 
 export type BrowserSource = "env" | "cache" | "system" | "download";
@@ -1018,13 +990,13 @@ export async function sweepKilledInstalls(): Promise<void> {
   const names = existsSync(CACHE_ROOT_DIR) ? readdirSync(CACHE_ROOT_DIR) : [];
   if (!names.some(isInstallLeftover)) return;
   ensurePrivateCacheDir(CACHE_ROOT_DIR, CACHE_ROOT_DIR);
-  const { staleMs } = INSTALL_LOCK_TIMINGS;
-  if (isDirLockStale(INSTALL_LOCK_DIR, staleMs)) reclaimStaleInstallLock(staleMs);
-  if (existsSync(INSTALL_RECLAIM_LOCK_DIR) || !claimInstallLock()) return;
+  reclaimStaleInstallLock(INSTALL_LOCK_TIMINGS.staleMs);
+  const token = claimInstallLock();
+  if (!token) return;
   try {
     removeInstallLeftovers();
   } finally {
-    releaseOwnedBrowserInstallLock();
+    releaseBrowserInstallLock(token);
   }
 }
 
