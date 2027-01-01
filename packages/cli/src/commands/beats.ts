@@ -85,6 +85,9 @@ async function decode(audioPath: string): Promise<AudioSignal> {
   fail(`Beat detection failed: ${audioPath} has no audio stream`);
 }
 
+const analyze = async (audioPath: string) =>
+  analyzeMusicFromSignal(await decode(audioPath), { keepChannelData: false });
+
 function report(file: string, result: MusicBeatAnalysis, json: boolean): void {
   if (json) {
     console.log(
@@ -108,7 +111,7 @@ function answerNoBeats(rel: string, json: boolean): void {
 }
 
 async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
-  const result = await analyzeMusicFromSignal(await decode(audioPath));
+  const result = await analyze(audioPath);
   if (json) {
     console.log(
       JSON.stringify(
@@ -166,7 +169,7 @@ export default defineCommand({
     const { rel, audioPath } = target;
     if (!args.json) console.log(c.dim(`Analyzing ${terminalText(rel)}…`));
 
-    const result = await analyzeMusicFromSignal(await decode(audioPath));
+    const result = await analyze(audioPath);
     // The Studio ignores a 0-beat file (treats it as a stale seed), so don't write one.
     if (result.beatTimes.length === 0) return answerNoBeats(rel, Boolean(args.json));
 
