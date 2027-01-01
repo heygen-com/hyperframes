@@ -1,3 +1,4 @@
+import { registryEnv } from "../test-published-versions.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +32,7 @@ function repo(change, between) {
   write("packages/core/src/index.ts", "export const a = 1;\n");
   write("docs/changelog.mdx", CHANGELOG("0.8.1"));
   git("add", "-A");
-  git("commit", "-qm", "base");
+  git("commit", "-qm", "chore: release v0.8.1");
   if (between) between(write, git);
   change(write);
   git("add", "-A");
@@ -46,7 +47,7 @@ const run = (root, ...args) => {
     const stdout = execFileSync("node", [SCRIPT, ...args], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: out },
+      env: { ...registryEnv(root, ["0.8.1"]), GITHUB_OUTPUT: out },
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { code: 0, stdout, output: readFileSync(out, "utf8") };
@@ -168,6 +169,22 @@ test("--verify passes once the notes link that commit", () => {
   assert.equal(run(root, "--verify").code, 0);
 });
 
+// fails without the fix: a PR merged after the cut failed the release in the queue, so it was recut.
+test("--verify --queue passes a release whose notes miss a commit merged after the cut", () => {
+  const { root } = repoWithLateCommit(() => NOTES("0.8.2", "Nothing listed."));
+  const result = run(root, "--verify", "--queue");
+  assert.equal(result.code, 0, result.stderr);
+});
+
+test("--verify --queue still refuses what the release itself owns", () => {
+  const { root } = repoWithLateCommit(
+    () => "<!-- TODO: write a 1-2 sentence release summary here. -->\n",
+  );
+  const result = run(root, "--verify", "--queue");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /still has the generated TODO/);
+});
+
 test("commits that release notes leave out never count as missing", () => {
   const root = repo(bump("0.8.2"), (write, git) => {
     git("commit", "-q", "--allow-empty", "-m", "chore: release v0.8.1 (#1)");
@@ -244,6 +261,12 @@ test("--verify refuses a patch release that carries a breaking change", () => {
   assert.match(result.stderr, /Release it as v0\.9\.0/);
 });
 
+test("--verify --queue still refuses a patch release that carries a breaking change", () => {
+  const result = run(repoWithBreakingChange("0.8.2"), "--verify", "--queue");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /too small a bump for a breaking change/);
+});
+
 test("--verify passes a breaking change released as the next minor below 1.0", () => {
   assert.equal(run(repoWithBreakingChange("0.9.0"), "--verify").code, 0);
 });
@@ -304,6 +327,11 @@ test("a release whose checks fail cannot merge: the required Build fails with th
 test("the merge queue runs the release checks on a release diff", () => {
   const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /release-checks:[\s\S]*merge_group[\s\S]*release_diff/);
+  assert.match(
+    ci,
+    /release-only-diff\.mjs --verify \$\{\{ github\.event_name == 'merge_group' && '--queue' \|\| '' \}\}/,
+    "the queue checks only what the release owns",
+  );
 });
 
 // fails without the fix: a fix to an earlier release's notes counted as a release, so its checks wanted a bump.
@@ -378,4 +406,14 @@ test("every heavy workflow asks the release-only action, and the decision is use
       new RegExp(`${key}: \\$\\{\\{[^\\n]*release_only == 'true' && 'false' \\|\\|`),
       name,
     );
+});
+
+test("a failed minor cut does not require another minor bump for the same breaking change", () => {
+  const root = repo(bump("0.9.1"), (write, git) => {
+    git("commit", "-q", "--allow-empty", "-m", "fix(cli)!: needs Node 22");
+    bump("0.9.0")(write);
+    git("add", "-A");
+    git("commit", "-qm", "chore: release v0.9.0");
+  });
+  assert.equal(run(root, "--verify", "--queue").code, 0);
 });

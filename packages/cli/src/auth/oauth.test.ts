@@ -1,3 +1,4 @@
+import { credentialPath } from "./paths.js";
 import { oauthIdentity } from "./config.js";
 import { promises as fs } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,13 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { readStore, writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import {
+  readBeforeSignIn,
+  readStore,
+  removeLogin,
+  writeStore as writeUnboundStore,
+  type Credentials,
+} from "./store.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -26,6 +33,7 @@ vi.mock("./loopback.js", () => ({
       redirectUri: "http://127.0.0.1:12345/oauth/callback",
     }),
     redirectUri: "http://127.0.0.1:12345/oauth/callback",
+    startUrl: (signInPage: string) => signInPage,
     timeoutLabel: "60 minutes",
     close: vi.fn(async () => {}),
   })),
@@ -193,14 +201,87 @@ describe("auth/oauth", () => {
             token_endpoint: oauthIdentity().token_endpoint,
           },
         });
+        const before = await fs.readFile(credentialPath(), "utf8");
         const fetchImpl = vi.fn<typeof fetch>();
         await expect(refreshTokens("rt", { fetchImpl })).rejects.toMatchObject({
           code: "LOGIN_EXPIRED",
         });
         expect(fetchImpl).not.toHaveBeenCalled();
-        expect((await readStore()).credentials.oauth?.refresh_token).toBe("rt");
+        expect(await fs.readFile(credentialPath(), "utf8")).toBe(before);
       },
     );
+
+    it("leaves an older file untouched when the refresh token no longer matches", async () => {
+      await writeStore({ oauth: { access_token: "at", refresh_token: "current" } });
+      const before = await fs.readFile(credentialPath(), "utf8");
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(refreshTokens("stale", { fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(await fs.readFile(credentialPath(), "utf8")).toBe(before);
+    });
+
+    it("takes the current login if the first refresh lands while opening an older file", async () => {
+      await writeStore({ oauth: { access_token: "original", refresh_token: "before" } });
+      const path = credentialPath();
+      const read = fs.readFile;
+      let rotation: Promise<unknown> | undefined;
+      const spy = vi.spyOn(fs, "readFile").mockImplementation(async (name, options) => {
+        const data = await read(name, options);
+        if (name === path && !rotation) {
+          // Let a competing refresh finish here if this reader hasn't acquired the file lock.
+          const locked = await fs.stat(path + ".lock").then(
+            () => true,
+            () => false,
+          );
+          rotation = refreshTokens("before", {
+            fetchImpl: tokenFetch({ access_token: "new", refresh_token: "after" }),
+          });
+          if (!locked) await rotation;
+        }
+        return data;
+      });
+      try {
+        const previous = await readBeforeSignIn({ oauth: true });
+        expect(rotation).toBeDefined();
+        await rotation;
+        const saved = (await readStore()).credentials.oauth;
+        expect(saved?.access_token).toBe("new");
+        expect(previous.oauth?.login_id).toBeDefined();
+        expect(previous.oauth?.login_id).toBe(saved?.login_id);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("assigns independent ids to older logins with the same tokens and retains them on refresh", async () => {
+      const ids = [];
+      for (let i = 0; i < 2; i++) {
+        await writeStore({ oauth: { access_token: "at", refresh_token: "rt" } });
+        expect((await readStore()).credentials.oauth?.login_id).toBeUndefined();
+        await refreshTokens("rt", { fetchImpl: tokenFetch({ access_token: "first" }) });
+        const id = (await readStore()).credentials.oauth?.login_id;
+        expect(id).toBeDefined();
+        ids.push(id);
+        await refreshTokens("rt", { fetchImpl: tokenFetch({ access_token: "second" }) });
+        expect((await readStore()).credentials.oauth?.login_id).toBe(id);
+      }
+      expect(ids[0]).not.toBe(ids[1]);
+    });
+
+    it("does not apply an old refresh after signing in again with the same refresh token", async () => {
+      const tokens = { access_token: "first", refresh_token: "shared" };
+      await persistFreshOAuth(tokens);
+      const fetchImpl = (async () => {
+        await persistFreshOAuth({ ...tokens, access_token: "next" });
+        return Response.json({ access_token: "late" });
+      }) as typeof fetch;
+      await expect(refreshTokens("shared", { fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect((await readStore()).credentials.oauth?.access_token).toBe("next");
+    });
 
     it("posts grant_type=refresh_token and persists the response", async () => {
       process.env["HEYGEN_API_URL"] = "https://api.test.example";
@@ -441,8 +522,25 @@ describe("auth/oauth", () => {
     const loopbackStub = (timeoutLabel: string) => ({
       result: new Promise<never>(() => {}),
       redirectUri: "http://127.0.0.1:12345/oauth/callback",
+      startUrl: (signInPage: string) => signInPage,
       timeoutLabel,
       close: vi.fn(async () => {}),
+    });
+
+    // fails without the fix: the browser was sent straight to the sign-in page.
+    it("opens the browser at the listener's start page", async () => {
+      vi.mocked(openBrowser).mockClear();
+      const startUrl = vi.fn((_signInPage: string) => "http://127.0.0.1:12345/oauth/start");
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
+        ...loopbackStub("60 minutes"),
+        startUrl,
+        result: Promise.reject(new Error("stop here")),
+      }));
+
+      await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
+
+      expect(vi.mocked(openBrowser).mock.calls).toEqual([["http://127.0.0.1:12345/oauth/start"]]);
+      expect(new URL(startUrl.mock.calls[0]?.[0] ?? "").searchParams.get("state")).toBeTruthy();
     });
 
     it("closes the listener when the browser step throws", async () => {
@@ -455,12 +553,26 @@ describe("auth/oauth", () => {
       expect(loopback.close).toHaveBeenCalled();
     });
 
+    // fails without the fix: a stopped sign-in kept waiting for the browser and stored the login it got.
+    it("stops waiting for the browser when its signal fires, and stores nothing", async () => {
+      await writeStore({ oauth: { access_token: "kept_at" } });
+      const loopback = loopbackStub("60 minutes");
+      vi.mocked(startLoopback).mockResolvedValueOnce(loopback);
+      const stop = new AbortController();
+      vi.mocked(openBrowser).mockImplementationOnce(async () => (stop.abort(), { opened: true }));
+
+      await expect(startAuthorizationCodeFlow({ signal: stop.signal })).rejects.toThrow();
+
+      expect(loopback.close).toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("kept_at");
+    });
+
     it("states the listener's own limit while waiting", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
-      vi.mocked(startLoopback).mockResolvedValueOnce({
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
         ...loopbackStub("7 minutes"),
         result: Promise.reject(new Error("stop here")),
-      });
+      }));
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
@@ -485,6 +597,16 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("new_at");
       // Fresh login is a clean session — the old refresh_token is gone.
       expect(credentials.oauth?.refresh_token).toBeUndefined();
+    });
+
+    it("asks the sign-in page to pick the hinted workspace first", async () => {
+      vi.mocked(openBrowser).mockClear();
+      const body = { access_token: "new_at", expires_in: 3600 };
+      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body), workspaceHint: "me0123" });
+      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body) });
+      const [hinted, plain] = vi.mocked(openBrowser).mock.calls.map(([url]) => new URL(url));
+      expect(hinted?.searchParams.get("workspace_hint")).toBe("me0123");
+      expect(plain?.searchParams.has("workspace_hint")).toBe(false);
     });
 
     it("preserves a co-located api_key across fresh login", async () => {
@@ -512,9 +634,12 @@ describe("auth/oauth", () => {
         }),
         { mode: 0o600 },
       );
+      // The same stub answers the account read, so it names the stored account.
       const credentials = await loginWithTokens({
         access_token: "new_at",
         expires_in: 3600,
+        email: "jane@example.com",
+        username: "jdoe",
       });
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user).toEqual({
@@ -525,6 +650,422 @@ describe("auth/oauth", () => {
       // The unknown key is on a hidden slot — assert via the raw file.
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
       expect(onDisk.future_field).toEqual({ keep: true });
+    });
+  });
+
+  describe("startAuthorizationCodeFlow account check", () => {
+    const BOB = { username: "bob", email: "bob@example.com" };
+    const revoked: string[] = [];
+
+    /** Answers the token exchange, the account read (null: unreachable) and revokes. */
+    function signInAs(account: Record<string, unknown> | null): typeof fetch {
+      return (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        if (target.endsWith("/v3/users/me")) {
+          return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
+        }
+        if (target.endsWith("/oauth/revoke")) {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({ access_token: "new_at", refresh_token: "new_rt" });
+      }) as typeof fetch;
+    }
+
+    async function signedInAsAlice(): Promise<void> {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { username: "alice", email: "alice@example.com" },
+      });
+    }
+
+    beforeEach(() => {
+      revoked.length = 0;
+      vi.spyOn(console, "log").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    // fails without the fix: the login was stored before the account was read.
+    it("stores nothing and revokes the new login when the account cannot be read", async () => {
+      await signedInAsAlice();
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(null) })).rejects.toThrow(
+        /nothing was saved/,
+      );
+
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("alice_at");
+      expect(credentials.user?.username).toBe("alice");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("revokes an unverified grant even when the old file is malformed", async () => {
+      await fs.writeFile(credentialPath(), "{broken");
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(null) })).rejects.toThrow(
+        /nothing was saved/,
+      );
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a sign-in for another account replaced the stored one unasked.
+    it("keeps the stored login when another account signs in and nobody can be asked", async () => {
+      await signedInAsAlice();
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        /bob@example\.com.*alice@example\.com.*auth logout/s,
+      );
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: `persist: false` handed the other account's login to the caller to store.
+    it("returns no login for another account to a caller that stores it itself", async () => {
+      await signedInAsAlice();
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), persist: false }),
+      ).rejects.toThrow(/auth logout/);
+
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps the stored login when the person declines the other account", async () => {
+      await signedInAsAlice();
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+      ).rejects.toThrow(/auth logout/);
+
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("does not sign back in after logout removes the only saved API key", async () => {
+      await writeStore({ api_key: "saved_key" });
+      const answer = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) await removeLogin(false);
+        return answer(url, init);
+      }) as typeof fetch;
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect((await readStore()).source).toBe("absent");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("revokes a pending first login after a newer login and logout", async () => {
+      const answer = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) {
+          await signedInAsAlice();
+          await removeLogin(false);
+        }
+        return answer(url, init);
+      }) as typeof fetch;
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
+        code: "LOGIN_CHANGED",
+      });
+      expect((await readStore()).source).toBe("absent");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps an empty profile equivalent to an omitted profile during a first sign-in", async () => {
+      await writeStore({ oauth: { access_token: "first" } });
+      const path = credentialPath();
+      const saved = JSON.parse(await fs.readFile(path, "utf8"));
+      await fs.writeFile(path, JSON.stringify({ ...saved, user: {} }));
+      const previous = await readBeforeSignIn({ oauth: true });
+      await persistVerifiedOAuthSession({ access_token: "second" }, BOB, previous);
+      expect((await readStore()).credentials.oauth?.access_token).toBe("second");
+    });
+
+    it("does not follow another sign-in during billing refresh recovery", async () => {
+      const { signInToOwnSpace } = await import("../heygen/plan.js");
+      await writeStore({
+        oauth: {
+          access_token: "original",
+          refresh_token: "before",
+          expires_at: "2001-01-01T00:00:00Z",
+        },
+      });
+      vi.mocked(openBrowser).mockClear();
+      const switching = vi.fn();
+      vi.spyOn(globalThis, "fetch")
+        .mockImplementation(signInAs(BOB))
+        .mockImplementationOnce(async () => {
+          await persistVerifiedOAuthSession(
+            { access_token: "winner", refresh_token: "after" },
+            BOB,
+          );
+          return new Response("rotated", { status: 401 });
+        });
+      await expect(
+        signInToOwnSpace(60_000, new AbortController().signal, switching),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(switching).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("winner");
+    });
+
+    it.each([1, 2])(
+      "allows a refresh during billing account lookup %i without losing the new login",
+      async (during) => {
+        const { signInToOwnSpace } = await import("../heygen/plan.js");
+        await writeStore({ oauth: { access_token: "original", refresh_token: "before" } });
+        const switching = vi.fn();
+        const answer = signInAs(BOB);
+        let lookups = 0;
+        vi.spyOn(globalThis, "fetch").mockImplementation((async (
+          url: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const target = String(url);
+          if (target.endsWith("/v3/users/me") && ++lookups === during) {
+            await refreshTokens("before", {
+              fetchImpl: tokenFetch({ access_token: "renewed", refresh_token: "rotated" }),
+            });
+          }
+          if (target.endsWith("/v1/pacific/account.get"))
+            return Response.json({ data: { space_info: { space_id: BOB.username } } });
+          return answer(url, init);
+        }) as typeof fetch);
+
+        await expect(
+          signInToOwnSpace(60_000, new AbortController().signal, switching),
+        ).resolves.toBe(true);
+        expect(lookups).toBe(2);
+        expect(switching).toHaveBeenCalledOnce();
+        expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+        expect(revoked).toEqual([]);
+      },
+    );
+
+    it("keeps the same login through two refreshes during account confirmation", async () => {
+      await persistVerifiedOAuthSession(
+        { access_token: "original", refresh_token: "before" },
+        { username: "alice" },
+      );
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs(BOB),
+        confirmAccountSwitch: async () => {
+          await refreshTokens("before", {
+            fetchImpl: tokenFetch({ access_token: "first", refresh_token: "rotated" }),
+          });
+          await refreshTokens("rotated", { fetchImpl: tokenFetch({ access_token: "second" }) });
+          return true;
+        },
+      });
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user?.username).toBe(BOB.username);
+      expect(revoked).toEqual([]);
+    });
+
+    it.each([
+      { access_token: "won", refresh_token: "again", revoke: ["new_at", "new_rt"] },
+      { access_token: "won", refresh_token: "new_rt", revoke: ["new_at"] },
+      { access_token: "new_at", refresh_token: "new_rt", revoke: [] },
+    ])(
+      "protects the newer login when the same account signs in twice ($access_token, $refresh_token)",
+      async ({ access_token, refresh_token, revoke }) => {
+        const tokens = { access_token, refresh_token };
+        await persistVerifiedOAuthSession(tokens, BOB);
+        const answer = signInAs(BOB);
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (String(url).endsWith("/v3/users/me")) await persistVerifiedOAuthSession(tokens, BOB);
+          return answer(url, init);
+        }) as typeof fetch;
+        await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toMatchObject({
+          code: "LOGIN_CHANGED",
+        });
+        expect((await readStore()).credentials.oauth?.access_token).toBe(access_token);
+        expect(revoked).toEqual(revoke);
+      },
+    );
+
+    it.each(["logout", "switch"])(
+      "stops billing sign-in after %s during the initial account lookup",
+      async (action) => {
+        const { signInToOwnSpace } = await import("../heygen/plan.js");
+        await writeStore({ oauth: { access_token: "original" } });
+        vi.mocked(openBrowser).mockClear();
+        const switching = vi.fn();
+        vi.spyOn(globalThis, "fetch")
+          .mockImplementation(signInAs(BOB))
+          .mockImplementationOnce(async () => {
+            if (action === "logout") await removeLogin(false);
+            else await writeStore({ oauth: { access_token: "later" } });
+            return Response.json({ data: BOB });
+          });
+
+        await expect(
+          signInToOwnSpace(60_000, new AbortController().signal, switching),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect(openBrowser).not.toHaveBeenCalled();
+        expect(switching).not.toHaveBeenCalled();
+        const { credentials } = await readStore();
+        expect(credentials.oauth?.access_token).toBe(action === "logout" ? undefined : "later");
+      },
+    );
+
+    it("refuses a different billing account even without a saved profile", async () => {
+      await writeStore({ oauth: { access_token: "alice_at" } });
+      const beforePersist = vi.fn();
+      await expect(
+        startAuthorizationCodeFlow({
+          fetchImpl: signInAs(BOB),
+          expectedUsername: "alice",
+          beforePersist,
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(beforePersist).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("lets the same account switch workspaces without a saved profile", async () => {
+      await writeStore({ oauth: { access_token: "old_at" } });
+      const beforePersist = vi.fn();
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs(BOB),
+        expectedUsername: BOB.username,
+        beforePersist,
+      });
+      expect(beforePersist).toHaveBeenCalledOnce();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+      expect(revoked).toEqual([]);
+    });
+
+    it("does not replace a newer sign-in during account confirmation", async () => {
+      await signedInAsAlice();
+      await expect(
+        startAuthorizationCodeFlow({
+          fetchImpl: signInAs(BOB),
+          confirmAccountSwitch: async () => {
+            await writeStore({ oauth: { access_token: "carol_at" }, user: { username: "carol" } });
+            return true;
+          },
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).credentials.user?.username).toBe("carol");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("stores the other account and its name once the person agrees", async () => {
+      await signedInAsAlice();
+
+      const { user } = await startAuthorizationCodeFlow({
+        fetchImpl: signInAs(BOB),
+        confirmAccountSwitch: async () => true,
+      });
+
+      const { credentials } = await readStore();
+      expect(user.username).toBe("bob");
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user).toEqual(BOB);
+      expect(revoked).toEqual([]);
+    });
+
+    it("asks nothing when the same account signs in again", async () => {
+      await signedInAsAlice();
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs({ username: "alice", email: "Alice@Example.com" }),
+        confirmAccountSwitch,
+      });
+
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+    });
+
+    it("asks nothing when only the email names the same account, in another case", async () => {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { email: "alice@example.com" },
+      });
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({
+        fetchImpl: signInAs({ email: "Alice@Example.com" }),
+        confirmAccountSwitch,
+      });
+
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+    });
+
+    // fails without the fix: a sign-in stopped after its login was issued left that login live.
+    it("revokes the new login when the sign-in is stopped after it was issued", async () => {
+      await signedInAsAlice();
+      const stop = new AbortController();
+      const answer = signInAs({ username: "alice" });
+      const stopOnAccountRead = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) stop.abort();
+        return answer(url, init);
+      }) as typeof fetch;
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: stopOnAccountRead, signal: stop.signal }),
+      ).rejects.toThrow();
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a question that failed left the new login live.
+    it("revokes the new login when the question to the person fails", async () => {
+      await signedInAsAlice();
+
+      await expect(
+        startAuthorizationCodeFlow({
+          fetchImpl: signInAs(BOB),
+          confirmAccountSwitch: async () => {
+            throw new Error("no terminal");
+          },
+        }),
+      ).rejects.toThrow("no terminal");
+
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: a login that could not be written to disk stayed live.
+    it("revokes the new login when it cannot be stored", async () => {
+      await writeStore({ api_key: "keep" });
+      const rename = fs.rename;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === credentialPath()) throw new Error("disk full");
+        return rename(from, to);
+      });
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        "disk full",
+      );
+
+      expect((await readStore()).credentials).toEqual({ api_key: "keep" });
+      expect(await fs.readdir(fixture.dir)).toEqual(["credentials"]);
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("stores a first sign-in with its account, without asking", async () => {
+      const confirmAccountSwitch = vi.fn(async () => false);
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch });
+
+      const { credentials } = await readStore();
+      expect(confirmAccountSwitch).not.toHaveBeenCalled();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user).toEqual(BOB);
     });
   });
 

@@ -18,6 +18,7 @@ const cliLibDir = resolve("packages/cli/src/media-use/lib");
 
 export const MEDIA_USE_COPY_NAMES = [
   "config-lock.mjs",
+  "consent-region.mjs",
   "credit-limit.mjs",
   "cutlist.mjs",
   "duck.mjs",
@@ -32,8 +33,10 @@ export const MEDIA_USE_COPY_NAMES = [
   "received-env.mjs",
   "recipe-store.mjs",
   "telemetry.mjs",
+  "telemetry-opt-out.mjs",
   "terminal-text.mjs",
   "transcriptCutFade.mjs",
+  "walk-budget.mjs",
   "words.mjs",
 ];
 

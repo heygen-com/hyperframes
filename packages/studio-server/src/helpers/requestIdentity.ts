@@ -104,6 +104,15 @@ export function wildcardBindHostAllowed(
   );
 }
 
+export const PAGE_DESTS: ReadonlySet<string> = new Set([
+  "document",
+  "iframe",
+  "frame",
+  "embed",
+  "object",
+  "fencedframe",
+]);
+
 function refererNamesHost(referer: string | undefined, host: string): boolean {
   if (!referer) return false;
   try {
@@ -125,6 +134,53 @@ export function requestFromAnotherSite(headers: {
   return !refererNamesHost(headers.referer, host);
 }
 
+export function fileLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  fetchDest?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const { fetchSite, fetchDest, host } = headers;
+  if (fetchSite !== "cross-site" && fetchSite !== "same-site") return false;
+  if (fetchDest === undefined || PAGE_DESTS.has(fetchDest)) return false;
+  return !host || !refererNamesHost(headers.referer, host);
+}
+
+const EMBED_DESTS: ReadonlySet<string> = new Set(["embed", "object"]);
+
+export function embeddedLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  fetchDest?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const { fetchSite, fetchDest, host } = headers;
+  if (fetchSite !== "cross-site" && fetchSite !== "same-site") return false;
+  if (fetchDest === undefined || !EMBED_DESTS.has(fetchDest)) return false;
+  return !host || !refererNamesHost(headers.referer, host);
+}
+
+export function unlabelledFileLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  return headers.fetchSite === undefined && requestFromAnotherSite(headers);
+}
+
+export function namesPage(contentType: string | null | undefined): boolean {
+  if (!contentType || contentType.includes(",")) return false;
+  return contentType.split(";")[0]?.trim().toLowerCase() === "text/html";
+}
+
+export function carriesFileNotPage(res: Response): boolean {
+  return res.ok && !namesPage(res.headers.get("content-type"));
+}
+
+export function dropUnsent(res: Response): void {
+  void res.body?.cancel().catch(() => undefined);
+}
+
 export function proxyWorkFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;
@@ -135,6 +191,28 @@ export function proxyWorkFromAnotherSite(headers: {
   return !headers.host || !refererNamesHost(headers.referer, headers.host);
 }
 
+export function urlHost(url: string): string | undefined {
+  try {
+    return new URL(url).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function urlScheme(url: string): string | undefined {
+  try {
+    return new URL(url).protocol.replace(/:$/, "") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const siteHeadersOf = (request: Request) => ({
+  fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
+  host: request.headers.get("host") ?? urlHost(request.url),
+  referer: request.headers.get("referer") ?? undefined,
+});
+
 export function documentFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;
@@ -144,7 +222,7 @@ export function documentFromAnotherSite(headers: {
   return !refererNamesHost(headers.referer, headers.host);
 }
 
-function firstForwarded(value: string | undefined): string | undefined {
+export function firstForwarded(value: string | undefined): string | undefined {
   const first = value?.split(",")[0]?.trim();
   return first === "" ? undefined : first;
 }

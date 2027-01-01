@@ -15,14 +15,17 @@ import {
   createManualOffsetDragMember,
   restoreManualOffsetDragMembers,
 } from "./manualOffsetDrag";
+import { sealedResizeStartBox } from "./resizeStartBox";
 import {
   askShownGestureStarts,
-  gestureStartLayout,
+  measureLiveGrow,
   measurePreviewGestureStart,
+  previewSettled,
   UNANSWERED,
   unansweredMoveReason,
   type PreviewGestureStart,
 } from "./previewGestureStartRead";
+import { isPreviewChanging, whileScriptWrites } from "../../player/previewReloading";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { standInFor } from "./previewSelection";
 import { collectSnapContext } from "./snapTargetCollection";
@@ -216,7 +219,8 @@ describe("a gesture's start on an opaque frame", () => {
     expect(start).toEqual({
       layout: { width: 200, height: 100 },
       screenToOffset: { a: -2, b: 0, c: 0, d: 2 },
-      gsap: { x: 200, y: 5, moving: false },
+      gsap: { x: 200, y: 5, moving: false, drawsTranslate: true },
+      gsapAt: { x: 200, y: 5 },
       gsapRotation: 0,
       grow: { a: -0.25, b: 0, c: 0, d: 0.25 },
       cssRotation: null,
@@ -288,6 +292,18 @@ const START: PreviewGestureStart = {
 };
 const SNAP = { targets: [], compositionTarget: null, gridEdges: null, snapEnabled: true };
 
+// fails without the fix: the live read asked for the overlay scale without the frame's document, got none, and an
+// unsealed corner resize pinned by half the size change, so an xPercent-centred box jumped off its centre.
+describe("a resize on a frame Studio scripts", () => {
+  it("measures the grow the sealed frame reports for the same element", async () => {
+    const live = measureLiveGrow(overlayEl(), liveFrame(), document.getElementById("card")!);
+    const { iframe, handle } = await opaqueCard();
+    const read = await measurePreviewGestureStart(iframe, overlayEl(), [handle]);
+    expect(live).toEqual({ a: -0.25, b: 0, c: 0, d: 0.25 });
+    expect(live).toEqual(read!.elements[0]!.start.grow);
+  });
+});
+
 describe("starting a gesture from what an opaque frame read", () => {
   it("grows a resize from the frame's layout size, and snaps with the targets it read", () => {
     const element = document.createElement("div");
@@ -296,6 +312,7 @@ describe("starting a gesture from what an opaque frame read", () => {
     // The element has no box here; its rect over the edit scale would give 100 x 50.
     const g = opts.gestureRef.current!;
     expect([g.actualWidth, g.actualHeight]).toEqual([200, 100]);
+    expect(g.startLayout).toEqual(START.layout);
     expect(g.snapContext).toBe(SNAP);
     restoreManualOffsetDragMembers(g.pathOffsetMember ? [g.pathOffsetMember] : []);
   });
@@ -334,15 +351,14 @@ describe("a resize in a preview Studio cannot script", () => {
       configurable: true,
     });
     const handle = (await queryPreviewElements(iframe, "#last"))!.matches[0]!.handle;
-    await measurePreviewGestureStart(iframe, overlayEl(), [handle]);
-    expect(gestureStartLayout(handle)).toBeNull();
+    const standIn = standInFor(iframe, (await describePreviewElements(iframe, [handle]))![0]!);
+    expect(await sealedResizeStartBox(standIn)).toBeNull();
   });
 
-  it("scales from the box its gesture started from, not a 200 px fallback", async () => {
+  it("scales from the box the frame measures, not a 200 px fallback, with no press", async () => {
     const iframe = opaqueFrame();
     const handle = (await queryPreviewElements(iframe, "#last"))!.matches[0]!.handle;
     const standIn = standInFor(iframe, (await describePreviewElements(iframe, [handle]))![0]!);
-    await measurePreviewGestureStart(iframe, overlayEl(), [handle]);
     const scaleKeys = {
       id: "#last-scale",
       targetSelector: "#last",
@@ -367,10 +383,39 @@ describe("a resize in a preview Studio cannot script", () => {
       [scaleKeys],
       iframe,
       commitMutation,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      await sealedResizeStartBox(standIn),
     );
 
     const scales = JSON.stringify(commitMutation.mock.calls.map((call) => call[1]));
-    // It measured 120 x 60 at the press, so 240 x 120 is a scale of 2; the 200 px fallback gave 1.2.
+    // The frame measures 120 x 60, so 240 x 120 is a scale of 2; the 200 px fallback gave 1.2.
     expect(scales).toMatch(/"scale":2\b/);
   });
+});
+
+it("a key press that gave up on one change still waits for one made right after", async () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "setTimeout", "performance"] });
+  let [landStuck, landNext] = [() => {}, () => {}];
+  const stuck = whileScriptWrites(() => new Promise<void>((resolve) => (landStuck = resolve)));
+  try {
+    let settled = false;
+    const waiting = previewSettled(() => isPreviewChanging()).then(() => (settled = true));
+    while (isPreviewChanging()) await vi.advanceTimersByTimeAsync(1);
+    const next = whileScriptWrites(() => new Promise<void>((resolve) => (landNext = resolve)));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(isPreviewChanging()).toBe(true);
+    expect(settled).toBe(false);
+    landNext();
+    await next;
+    await vi.advanceTimersByTimeAsync(100);
+    await waiting;
+    expect(settled).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    landStuck();
+    await stuck;
+  }
 });

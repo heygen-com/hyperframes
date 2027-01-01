@@ -23,6 +23,7 @@
  */
 
 import type {
+  ChunkReceiptFields,
   DistributedFormat,
   SerializableDistributedRenderConfig,
 } from "@hyperframes/producer/distributed";
@@ -90,8 +91,12 @@ export type RenderChunkV2Event = RenderChunkEvent;
 /** Activity C: fetch planDir + all chunks + audio, assemble, upload final. */
 export interface AssembleEvent {
   Action: "assemble";
-  /** GCS URIs of every chunk, ordered by chunk index. Length must equal `chunkCount`. */
-  ChunkGcsUris: string[];
+  /** GCS URIs of every chunk in chunk order; when sent, they must match the objects `ChunkResults` name. */
+  ChunkGcsUris?: string[];
+  ChunkCaptureModes?: (string | null)[];
+  /** Each chunk's result in chunk order; assemble names its object from the attempt under `ChunkOutputGcsPrefix`. */
+  ChunkResults: ChunkReceipt[];
+  ChunkOutputGcsPrefix?: string;
   /** Final output GCS URI (`gs://bucket/key.mp4`). */
   OutputGcsUri: string;
   /** Output container format; drives file vs frame-dir handling. */
@@ -137,20 +142,26 @@ export interface PlanResultBody {
   PlanV2ManifestGcsUri: string;
   PlanV2ArtifactGcsPrefix: string;
   AudioGcsUri: null;
+  /** The chunk record shape this service returns; the workflow refuses a service reporting another. */
+  ChunkRecordVersion: number;
 }
 
 /** Compatibility alias for the only supported plan result. */
 export type PlanV2ResultBody = PlanResultBody;
 
 /** Result of a `renderChunk` invocation. Sized ≤200 bytes. */
-export interface RenderChunkResultBody {
+/** A current chunk's receipt: `renderChunk` returns one and assemble takes them back in `ChunkResults`. */
+export interface ChunkReceipt extends ChunkReceiptFields {
+  ChunkGcsUri?: string;
+}
+
+export interface RenderChunkResultBody extends ChunkReceipt {
   Action: "renderChunk";
   ChunkGcsUri: string;
   ChunkIndex: number;
+  Attempt: string;
   Sha256: string;
   FramesEncoded: number;
-  /** Effective engine mode after browser probing. Emitted by current handlers. */
-  CaptureMode?: "beginframe" | "screenshot" | "drawelement";
   DurationMs: number;
 }
 

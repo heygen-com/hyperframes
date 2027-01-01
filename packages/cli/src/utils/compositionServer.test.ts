@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import {
   buildRangeResponse,
+  listenOnFreePort,
   refuseUnknownHosts,
   sandboxForAnotherSite,
   scriptsAfterWorkersDropped,
 } from "./compositionServer.js";
+import { findPortAndServe } from "../server/portUtils.js";
+import { outlivesClosedStderr, workOutlivesClosedStderr } from "./stepLines.js";
 
 const TAGGED_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGNJQ1ABAQABlXPCVgAAAAxJREFUeJxj0NfXBwABHgCOTp25kgAAAABJRU5ErkJggg==",
@@ -95,6 +99,51 @@ describe("refuseUnknownHosts", () => {
   });
 });
 
+describe("sandboxForAnotherSite on a LAN address with no fetch metadata", () => {
+  const unreleasable = () =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("file bytes"));
+      },
+      cancel() {
+        throw new Error("the stream would not let go");
+      },
+    });
+
+  // fails without the fix: the refusal waited on the stream being dropped, so a stream that refused turned the 403 into a server error
+  it("still refuses a file whose stream cannot be dropped", async () => {
+    const app = new Hono();
+    sandboxForAnotherSite(app, "/composition/*");
+    app.get(
+      "/composition/*",
+      () => new Response(unreleasable(), { headers: { "content-type": "image/png" } }),
+    );
+    const res = await app.request("http://192.168.1.20:3003/composition/logo.png");
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("file bytes");
+  });
+
+  // fails without the fix: a page whose type is written in another case was refused as a file
+  it("serves a page whatever the case of its type, and refuses a type that only starts like a page's", async () => {
+    const app = new Hono();
+    sandboxForAnotherSite(app, "/composition/*");
+    app.get(
+      "/composition/page",
+      () =>
+        new Response("<p>page</p>", { headers: { "content-type": "Text/HTML; charset=utf-8" } }),
+    );
+    app.get(
+      "/composition/other",
+      () => new Response("not a page", { headers: { "content-type": "text/htmlx" } }),
+    );
+    const page = await app.request("http://192.168.1.20:3003/composition/page");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts");
+    expect(await page.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
+    expect((await app.request("http://192.168.1.20:3003/composition/other")).status).toBe(403);
+  });
+});
+
 describe("scriptsAfterWorkersDropped", () => {
   it("adds the page's scripts in order only after every worker on the origin is unregistered", async () => {
     const steps: string[] = [];
@@ -129,5 +178,18 @@ describe("sandboxForAnotherSite", () => {
     expect((await get({ "service-worker": "script" })).status).toBe(403);
     expect((await get({ "sec-fetch-dest": "serviceworker" })).status).toBe(403);
     expect((await get({ "sec-fetch-dest": "script" })).status).toBe(200);
+  });
+});
+
+describe("a server and the reader of its stderr", () => {
+  it.each(["play and present", "preview"])("%s end when that reader goes", async (command) => {
+    workOutlivesClosedStderr();
+    const server = createServer();
+    if (command === "preview") {
+      const served = await findPortAndServe(() => new Response(), 3947, "/nowhere", true);
+      if (served.type === "started") served.server.close();
+    } else await listenOnFreePort(server, 3957);
+    server.close();
+    expect(outlivesClosedStderr()).toBe(false);
   });
 });

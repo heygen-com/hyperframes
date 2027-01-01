@@ -15,6 +15,7 @@ import { persistTimelineMoveEditsAtomically } from "./timelineMoveAdapter";
 import { persistMoveEdits, type DragCommitDeps } from "../player/components/timelineClipDragCommit";
 import { LANE_OVERLAP_NOTICE } from "../player/components/timelineCollision";
 import { keyHint } from "../player/components/studioShortcuts";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
 installReactActEnvironment();
 
@@ -68,6 +69,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
   type DeleteOpsOptions = Parameters<typeof useTimelineDeleteOps>[0];
 
   function mountDeleteHarness(overrides: {
+    elements?: TimelineElement[];
     handleTimelineGroupMove: DeleteOpsOptions["handleTimelineGroupMove"];
     showToast?: DeleteOpsOptions["showToast"];
     recordEdit?: DeleteOpsOptions["recordEdit"];
@@ -75,7 +77,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     writeProjectFile?: DeleteOpsOptions["writeProjectFile"];
     alsoMount?: () => void;
   }) {
-    const elements = [el("hf-a", 0, 2), el("hf-b", 2, 2), el("hf-c", 4, 2)];
+    const elements = overrides.elements ?? [el("hf-a", 0, 2), el("hf-b", 2, 2), el("hf-c", 4, 2)];
     const editQueueRef = overrides.editQueueRef ?? {
       current: Promise.resolve(),
       projectId: "test-project",
@@ -100,6 +102,31 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     return { elements, b: elements[1], getHook: () => hook! };
   }
 
+  it("keeps the saved and playing end of a relative scene when deleting an overlay", async () => {
+    const overlay = '<div data-hf-id="hf-b" data-start="2" data-duration="1"></div>';
+    const source = `<div data-composition-id="main" data-duration="8">
+      <div data-hf-id="hf-a" id="intro" data-start="0" data-duration="4"></div>
+      ${overlay}
+      <div data-hf-id="hf-c" data-start="intro + 1" data-duration="3"></div>
+    </div>`;
+    const afterRemoval = source.replace(overlay, "");
+    stubRemoveElementsFetch(source, afterRemoval);
+    const writeProjectFile = vi.fn().mockResolvedValue(undefined);
+    const { b, getHook } = mountDeleteHarness({
+      elements: [el("hf-a", 0, 4), el("hf-b", 2, 1, 1), el("hf-c", 5, 3)],
+      handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
+      writeProjectFile,
+    });
+    usePlayerStore.getState().setDuration(8);
+
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(b);
+    });
+
+    expect(writeProjectFile).toHaveBeenCalledWith("index.html", afterRemoval, afterRemoval);
+    expect(usePlayerStore.getState().duration).toBe(8);
+  });
+
   it("drops the deleted clip from the timeline while the ripple is still saving", async () => {
     let finishRipple = () => {};
     const handleTimelineGroupMove = vi.fn(
@@ -120,9 +147,9 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     });
   });
 
-  it("a delete that lands names the clip and the undo key, as the ripple toast does", async () => {
+  it("a first ripple delete raises one notice that says so, later deletes the short one", async () => {
     const showToast = vi.fn();
-    const { b, getHook } = mountDeleteHarness({
+    const { elements, b, getHook } = mountDeleteHarness({
       handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
       showToast,
     });
@@ -130,10 +157,15 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     await act(async () => {
       await getHook().handleTimelineElementDelete(b);
     });
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(elements[0]);
+    });
 
     const undo = keyHint("undo");
-    expect(showToast.mock.calls[0]).toEqual([`Deleted hf-b. Undo (${undo}) restores it.`, "info"]);
-    expect(showToast.mock.calls[1]?.[0]).toContain(`Undo (${undo}) restores it`);
+    expect(showToast.mock.calls).toEqual([
+      [`Deleted hf-b. Ripple closed the gap. Undo (${undo}) restores it.`, "info"],
+      [`Deleted hf-a. Undo (${undo}) restores it.`, "info"],
+    ]);
   });
 
   // editHistory.ts's coalescing keeps the LAST recordEdit call's label, so the
@@ -418,6 +450,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     ],
     [423, "busy", "index.html is open in another program. Close it there, then try again."],
   ])("a delete the server refuses with %i names the file and why", async (status, why, words) => {
+    // fails without the fix: the refused delete passed only its words, so the host could not count why it failed.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
@@ -433,7 +466,19 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
       await getHook().handleTimelineElementDelete(b);
     });
 
-    expect(showToast.mock.calls.map(([message]) => message)).toEqual([words]);
+    expect(showToast.mock.calls).toEqual([
+      [
+        words,
+        undefined,
+        {
+          operation: "delete",
+          error_class: "StudioSaveHttpError",
+          error_key: "held",
+          server_why: why,
+          block_reason: undefined,
+        },
+      ],
+    ]);
   });
 
   it("shows exactly one toast when a ripple fails to persist after a committed delete", async () => {
@@ -626,5 +671,55 @@ describe("useTimelineDeleteOps: live preview", () => {
 
     expect(preview.querySelector('[data-hf-id="hf-b"]')).toBeNull();
     expect(preview.querySelector('[data-hf-id="hf-a"]')).not.toBeNull();
+  });
+
+  // fails without the fix: the deleted clip's selection outline stayed until Studio re-read the preview, which a
+  // sealed preview answers frames later (R77: outline gone at 128-228 ms after the clip, against 91-111 unsealed).
+  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", async () => {
+    const preview = document.implementation.createHTMLDocument();
+    preview.documentElement.innerHTML = html;
+    const iframe = { contentDocument: preview } as unknown as HTMLIFrameElement;
+    const clip = (id: string, start: number): TimelineElement => ({
+      id,
+      tag: "div",
+      start,
+      duration: 2,
+      track: 0,
+      hfId: id,
+      sourceFile: "index.html",
+    });
+    const elements = [clip("hf-a", 0), clip("hf-b", 2)];
+    usePlayerStore.getState().setElements(elements);
+    const selected = (hfId: string) =>
+      ({
+        element: preview.querySelector(`[data-hf-id="${hfId}"]`)!,
+        hfId,
+        sourceFile: "index.html",
+      }) as unknown as DomEditSelection;
+    const [kept, deleted] = [selected("hf-a"), selected("hf-b")];
+    const applyMarqueeSelection = vi.fn();
+    let hook: ReturnType<typeof useTimelineDeleteOps> | null = null;
+    function Harness() {
+      hook = useTimelineDeleteOps({
+        activeCompPath: "index.html",
+        showToast: vi.fn(),
+        writeProjectFile: vi.fn().mockResolvedValue(undefined),
+        recordEdit: vi.fn().mockResolvedValue(undefined),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        canvasSelectionsRef: { current: [deleted, kept] },
+        applyMarqueeSelectionRef: { current: applyMarqueeSelection },
+        editQueueRef: { current: Promise.resolve(), projectId: "test-project" },
+        handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
+      });
+      return null;
+    }
+    mountReactHarness(<Harness />);
+
+    const deleting = hook!.handleTimelineElementDelete(elements[1]);
+
+    expect(preview.querySelector('[data-hf-id="hf-b"]')).toBeNull();
+    expect(applyMarqueeSelection).toHaveBeenCalledExactlyOnceWith([deleted], "subtract");
+    await act(() => deleting);
   });
 });

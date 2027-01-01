@@ -1,11 +1,11 @@
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
-  DISTRIBUTED_FPS,
   formatRenderOutputTimestamp,
   fpsToNumber,
   isAspectAgnosticResolutionAlias,
-  isDistributedFps,
   normalizeResolutionFlag,
   parseFps,
   type CanvasResolution,
@@ -84,6 +84,7 @@ export interface RenderCommandArgs {
   "page-motion-blur"?: string;
   workers?: string;
   docker?: boolean;
+  background?: boolean;
   hdr?: boolean;
   sdr?: boolean;
   crf?: string;
@@ -227,12 +228,7 @@ export interface RenderRange {
   endSeconds?: number;
 }
 
-function parseRenderRange(
-  args: Pick<RenderCommandArgs, "start" | "end">,
-  format: RenderFormat,
-  fps: Fps,
-  hdr: boolean | undefined,
-): RenderRange | undefined {
+function parseRenderRange(args: Pick<RenderCommandArgs, "start" | "end">): RenderRange | undefined {
   if (args.start === undefined && args.end === undefined) return undefined;
   const seconds = (flag: string, raw: string): number => {
     const parsed = raw.trim() === "" ? Number.NaN : Number(raw);
@@ -248,25 +244,7 @@ function parseRenderRange(
     errorBox("Invalid range", `--end (${endSeconds}) must be after --start (${startSeconds}).`);
     failUsage();
   }
-  const limit = rangeLimit(format, fps, hdr);
-  if (limit) {
-    errorBox(
-      "A range renders what chunked renders can",
-      limit,
-      "Remove --start/--end to render the whole film.",
-    );
-    failUsage();
-  }
   return { startSeconds, endSeconds };
-}
-
-function rangeLimit(format: RenderFormat, fps: Fps, hdr: boolean | undefined): string | undefined {
-  if (format !== "mp4") return `--start/--end render MP4 only, not ${format}.`;
-  if (fps.den !== 1 || !isDistributedFps(fps.num)) {
-    return `--start/--end need a whole frame rate in ${DISTRIBUTED_FPS.join(", ")}, not ${fps.num}/${fps.den}.`;
-  }
-  if (hdr) return "--start/--end render SDR only, not --hdr.";
-  return undefined;
 }
 
 function positiveInteger(raw: string, title: string, message: string, min = 1): number {
@@ -331,7 +309,10 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   });
   const hfEnvOverrides = resolveHfEnvOverrides();
   const hasExplicitComposition = hasExplicitCompositionArg(args.composition);
-  const project = resolveProject(args.dir, { requireIndex: !hasExplicitComposition });
+  const project = resolveProject(args.dir, {
+    requireIndex: !hasExplicitComposition,
+    entry: hasExplicitComposition ? args.composition : undefined,
+  });
   const entryFile = resolveCompositionEntryArg(args.composition, project.dir, statSync);
   const renderTarget = entryFile ? resolve(project.dir, entryFile) : project.indexPath;
   const fpsArg = resolveDefaultFpsArg(args.fps, project.dir, project.indexPath, entryFile);
@@ -548,13 +529,22 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
 
   const rendersDir = join(project.dir, "renders");
   const ext = FORMAT_EXT[format];
-  const timestamp = formatRenderOutputTimestamp(now);
+  const runName = args.output
+    ? ""
+    : `${project.name}_${formatRenderOutputTimestamp(now)}_${randomBytes(6).toString("hex")}`;
   const batchOutputTemplate = args.output
     ? args.output
-    : join(rendersDir, `${project.name}_${timestamp}_{index}${ext}`);
-  const outputPath = args.output
-    ? resolve(args.output)
-    : join(rendersDir, `${project.name}_${timestamp}${ext}`);
+    : join(rendersDir, `${runName}_{index}${ext}`);
+  const outputPath = args.output ? resolve(args.output) : join(rendersDir, `${runName}${ext}`);
+
+  if (args.output) {
+    try {
+      checkRenderOutput(outputPath, format, projectInputs(project.dir, entryFile));
+    } catch (error) {
+      errorBox("Cannot use this output", error instanceof Error ? error.message : String(error));
+      failUsage();
+    }
+  }
 
   const useDocker = args.docker ?? false;
   const useGpu = args.gpu ?? false;
@@ -564,6 +554,18 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
       "Browser GPU is local-only",
       "--browser-gpu uses the host Chrome GPU backend. Docker mode keeps browser rendering deterministic and does not expose a cross-platform Chrome GPU backend.",
       "Run without --docker, or use --gpu for Docker GPU encoding where your Docker host supports GPU passthrough.",
+    );
+    failUsage();
+  }
+
+  const readsStdin = [args.variables, args["variables-file"]].some((arg) => arg?.trim() === "-");
+  if (args.background && (useDocker || readsStdin)) {
+    errorBox(
+      "Conflicting flags",
+      useDocker
+        ? "--background cannot be combined with --docker."
+        : "--background cannot read variables from stdin.",
+      useDocker ? "Drop one of them." : "Save them to a file and pass --variables-file <file>.",
     );
     failUsage();
   }
@@ -634,7 +636,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     failUsage();
   }
 
-  const range = parseRenderRange(args, format, fps, args.hdr);
+  const range = parseRenderRange(args);
   const quiet = args.quiet ?? false;
   const batchJson = args.json ?? false;
   return Object.freeze({

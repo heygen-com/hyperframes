@@ -27,15 +27,22 @@ function plainLabel(effectId: string, key: string): string {
   if (!label) throw new Error(`no copy for ${effectId}.${key}`);
   return label;
 }
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { FxSection } from "./propertyPanelFxSection.js";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const roots: Root[] = [];
+function rootIn(host: HTMLElement): Root {
+  const root = createRoot(host);
+  roots.push(root);
+  return root;
+}
+
 function renderInto(node: React.ReactElement) {
   const host = document.createElement("div");
   document.body.append(host);
-  const root = createRoot(host);
+  const root = rootIn(host);
   act(() => {
     root.render(node);
   });
@@ -157,6 +164,7 @@ const typeInto = (input: HTMLInputElement, value: string) => {
 };
 
 afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -345,7 +353,7 @@ describe("FxSection chain", () => {
 
     const host = document.createElement("div");
     document.body.append(host);
-    const root = createRoot(host);
+    const root = rootIn(host);
     const render = (chain: HfAudioFxChain) =>
       act(() => {
         root.render(

@@ -1,12 +1,14 @@
 // fallow-ignore-file code-duplication complexity
 import { runsWithoutInstallPrompt } from "../utils/appleStubs.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { downloadFile } from "../utils/download.js";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { stoppableExecFile } from "../utils/stoppableExecFile.js";
+import { sourceBuildEnv } from "./buildEnv.js";
 import { verifies, type ModelFile } from "./modelFile.js";
 import {
   assertPrivateCachePath,
@@ -47,6 +49,7 @@ export function isWhisperUnavailable(err: unknown): err is WhisperUnavailableErr
 }
 
 const MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1";
+const ONE_PLAIN_FILE_NAME_PART = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function getModelUrl(model: string): string {
   return `https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODEL_REVISION}/ggml-${model}.bin`;
@@ -146,6 +149,7 @@ const WHISPER_COMMIT = "d1be6fde11ac6e0407606b4e42fe72d34add8037";
 function assertPinnedCheckout(git: string): void {
   const head = execFileSync(git, ["rev-parse", "HEAD"], {
     cwd: BUILD_DIR,
+    env: sourceBuildEnv(BUILD_DIR),
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "ignore"],
     timeout: 10_000,
@@ -172,7 +176,7 @@ function findBuiltBinary(): WhisperResult | undefined {
 }
 
 async function buildFromSource(
-  { git, cmake }: BuildTools,
+  { git, cmake, generator }: BuildTools,
   onProgress?: (msg: string) => void,
   signal?: AbortSignal,
 ): Promise<WhisperResult> {
@@ -192,7 +196,7 @@ async function buildFromSource(
         cwd: BUILD_DIR,
         stdio: "ignore",
         timeout: 60_000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        env: sourceBuildEnv(BUILD_DIR),
         signal,
       },
     );
@@ -202,15 +206,18 @@ async function buildFromSource(
   onProgress?.("Building whisper.cpp (this may take a minute)...");
   sealCacheInstall(BUILD_DIR, CODE_ROOT);
   assertPrivateCachePath(BUILD_DIR, CODE_ROOT);
+  const configureArgs = generator ? ["-B", "build", "-G", generator] : ["-B", "build"];
   try {
-    await stoppableExecFile(cmake, ["-B", "build"], {
+    await stoppableExecFile(cmake, configureArgs, {
       cwd: BUILD_DIR,
+      env: sourceBuildEnv(BUILD_DIR),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 120_000,
       signal,
     });
     await stoppableExecFile(cmake, ["--build", "build", "--config", "Release", "-j"], {
       cwd: BUILD_DIR,
+      env: sourceBuildEnv(BUILD_DIR),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 300_000,
       signal,
@@ -224,7 +231,7 @@ async function buildFromSource(
     }
     rmSync(BUILD_DIR, { recursive: true, force: true });
     throw new Error(
-      `whisper-cpp build failed. Ensure cmake and a C compiler are installed.${detail}`,
+      `whisper-cpp build failed. Ensure cmake, make, and C/C++ compilers are installed.${detail}`,
     );
   }
 
@@ -257,10 +264,10 @@ export function getInstallInstructions(): string {
     return "brew install whisper-cpp";
   }
   if (platform() === "linux") {
-    return "sudo apt-get install -y git cmake build-essential (Debian/Ubuntu; other distros: git, cmake and a C compiler, see https://github.com/ggml-org/whisper.cpp#building), then re-run";
+    return "sudo apt install whisper.cpp (Ubuntu 26.04+/Debian testing+), or sudo apt-get install -y git cmake build-essential (older Debian/Ubuntu; other distros: git, cmake, make and C/C++ compilers) so hyperframes transcribe builds whisper.cpp on first use, or set HYPERFRAMES_WHISPER_PATH to whisper-cli (see https://github.com/ggml-org/whisper.cpp#building)";
   }
   if (platform() === "win32") {
-    return 'winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools", then re-run in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)';
+    return 'winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools", then run hyperframes transcribe in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)';
   }
   return "See https://github.com/ggml-org/whisper.cpp#building";
 }
@@ -268,11 +275,83 @@ export function getInstallInstructions(): string {
 interface BuildTools {
   git: string;
   cmake: string;
+  generator?: "Ninja";
 }
+
+interface BuildToolsCheck {
+  ready: BuildTools | null;
+  missing: string[];
+}
+
+type WhisperAutoInstallMethod = "brew" | "build" | null;
 
 function trustedGit(): string | undefined {
   const git = findTrustedExecutable("git");
   return git !== undefined && runsWithoutInstallPrompt(git) ? git : undefined;
+}
+
+function findAnyTrustedExecutable(names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const found = findTrustedExecutable(name);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function checkBuildTools(): BuildToolsCheck {
+  const os = platform();
+  const git = trustedGit();
+  const cmake = findTrustedExecutable("cmake");
+  if (os === "win32") {
+    if (git && cmake) return { ready: { git, cmake }, missing: [] };
+    return {
+      ready: null,
+      missing: [!git && "git", !cmake && "cmake"].filter((tool): tool is string => Boolean(tool)),
+    };
+  }
+  if (os === "darwin") {
+    const clt = runsWithoutInstallPrompt("cc");
+    if (git && cmake && clt) return { ready: { git, cmake }, missing: [] };
+    return {
+      ready: null,
+      missing: [!git && "git", !cmake && "cmake", !clt && "cc"].filter((tool): tool is string =>
+        Boolean(tool),
+      ),
+    };
+  }
+  const cCompiler = findAnyTrustedExecutable(["cc", "gcc", "clang"]);
+  const cxxCompiler = findAnyTrustedExecutable(["c++", "g++", "clang++"]);
+  const make = findTrustedExecutable("make");
+  const ninja = make ? undefined : findTrustedExecutable("ninja");
+  const buildProgram = make ?? ninja;
+  if (git && cmake && cCompiler && cxxCompiler && buildProgram) {
+    return {
+      ready: ninja ? { git, cmake, generator: "Ninja" } : { git, cmake },
+      missing: [],
+    };
+  }
+  const missing = [
+    !git && "git",
+    !cmake && "cmake",
+    !cCompiler && "cc",
+    !cxxCompiler && "c++",
+    !buildProgram && "make",
+  ].filter((tool): tool is string => Boolean(tool));
+  return { ready: null, missing };
+}
+
+function joinMissingTools(tools: readonly string[]): string {
+  if (tools.length <= 1) return tools[0] ?? "";
+  return `${tools.slice(0, -1).join(", ")} and ${tools[tools.length - 1]}`;
+}
+
+export function whisperAutoInstallMethod(): WhisperAutoInstallMethod {
+  if (platform() === "darwin" && findTrustedExecutable("brew")) {
+    return "brew";
+  }
+  // Windows cmake needs Visual Studio Build Tools (not on PATH), so git + cmake alone do not confirm auto-build.
+  if (platform() === "win32") return null;
+  return checkBuildTools().ready ? "build" : null;
 }
 
 export async function ensureWhisper(options?: {
@@ -314,18 +393,18 @@ export async function ensureWhisper(options?: {
   }
 
   // 3. Build from source (needs git + cmake + C compiler)
-  const git = trustedGit();
-  const cmake = findTrustedExecutable("cmake");
-  if (git && cmake && runsWithoutInstallPrompt("cc")) {
+  const buildTools = checkBuildTools();
+  if (buildTools.ready) {
     try {
-      return await buildFromSource({ git, cmake }, options?.onProgress, signal);
+      return await buildFromSource(buildTools.ready, options?.onProgress, signal);
     } catch (err) {
       causes.push(why(err));
     }
     signal?.throwIfAborted();
   } else {
-    const missing = [!git && "git", !cmake && "cmake"].filter(Boolean).join(" and ");
-    causes.push(`cannot build whisper.cpp: ${missing} not found on PATH`);
+    causes.push(
+      `cannot build whisper.cpp: ${joinMissingTools(buildTools.missing)} not found on PATH`,
+    );
   }
 
   // 4. Give up — tell the user why and how
@@ -342,17 +421,27 @@ export async function ensureModel(
     onDownloadProgress?: (receivedBytes: number, totalBytes: number | null) => void;
   },
 ): Promise<string> {
+  if (!ONE_PLAIN_FILE_NAME_PART.test(model)) {
+    throw new Error(
+      `"${model}" is not a whisper model name. Use a name such as small.en or large-v3-turbo.`,
+    );
+  }
   const modelPath = join(MODELS_DIR, `ggml-${model}.bin`);
   const pin = PINNED_MODELS.get(model);
   ensurePrivateCacheDir(MODELS_DIR, hyperframesCacheDir());
   const cachedBytes = statSync(modelPath, { throwIfNoEntry: false })?.size;
-  if (cachedBytes !== undefined && (!pin || cachedBytes === pin.bytes)) return modelPath;
+  if (
+    cachedBytes !== undefined &&
+    (!pin || (cachedBytes === pin.bytes && (await cachedCopyVerified(modelPath, pin))))
+  )
+    return modelPath;
 
   rmSync(modelPath, { force: true });
+  rmSync(verifiedMarker(modelPath), { force: true });
   options?.onProgress?.(
     cachedBytes === undefined
       ? `Downloading model ${model}...`
-      : `Model ${model} is incomplete; downloading it again...`,
+      : `Model ${model} does not match its pinned copy; downloading it again...`,
   );
   await downloadFile(getModelUrl(model), modelPath, {
     signal: options?.signal,
@@ -365,7 +454,32 @@ export async function ensureModel(
       }
     },
   });
+  if (pin) replaceFileAtomically(verifiedMarker(modelPath), verifiedStamp(modelPath, pin));
   return modelPath;
+}
+
+const verifiedMarker = (modelPath: string) => `${modelPath}.verified`;
+
+function verifiedStamp(modelPath: string, pin: ModelFile): string {
+  const { size, mtimeMs, ino } = statSync(modelPath);
+  return `${pin.sha256} ${size} ${mtimeMs} ${ino}`;
+}
+
+const readStamp = (marker: string) => {
+  try {
+    return readFileSync(marker, "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+async function cachedCopyVerified(modelPath: string, pin: ModelFile): Promise<boolean> {
+  const marker = verifiedMarker(modelPath);
+  const stamp = verifiedStamp(modelPath, pin);
+  if (readStamp(marker) === stamp) return true;
+  if (!(await verifies(modelPath, pin))) return false;
+  replaceFileAtomically(marker, stamp);
+  return true;
 }
 
 export function hasFFmpeg(): boolean {

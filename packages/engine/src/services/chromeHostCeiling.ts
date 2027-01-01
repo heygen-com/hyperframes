@@ -1,9 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
 import { debuglog } from "node:util";
 import { release } from "node:os";
 import { dirname, join } from "node:path";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import {
   chromeSandboxArgs,
@@ -32,7 +38,7 @@ export function exceedsChromeCeiling(versionName: string, ceiling: number | unde
 
 // Chrome Stable, so the managed shell keeps receiving stable security fixes. macOS 12 gets 150, the last headless
 // shell that launches there; it exposes canvas.drawElementImage under CanvasDrawElement.
-const CHROME_VERSION = "158.0.8127.36";
+const CHROME_VERSION = "158.0.8127.107";
 const MACOS_12_CHROME_VERSION = "150.0.7871.124";
 
 export function managedChromeVersion(
@@ -47,12 +53,12 @@ export function managedChromeVersion(
 /** Each pinned build's headless shell folder (Chrome for Testing), by `headlessShellDigest`, one per platform.
  * Regenerate with `bun run --cwd packages/cli pin:chrome <builds>` whenever a version above moves. */
 export const PINNED_SHELL_DIGESTS: Readonly<Record<string, readonly string[]>> = {
-  "158.0.8127.36": [
-    "564ba9876826b3a3ce71f862a37c85ee7938191975afad9f427918db6b073e13",
-    "32499804ce68213b7a3d5f622c8c94004522b02ed35bab7913495e6c8986c904",
-    "2ba780aa9f4afc4f79f4d6c1b32eb0fb9c0217faaa88ac56b5c82facfb31742d",
-    "ca7a3db192eb40cf690d8c338e5e15b62ebaaee4b02e0996521e22f6081c6db3",
-    "dee5819f7bd47d82915bc0598a80288b7f09b9b3f819eef4008fdc208dc6f345",
+  "158.0.8127.107": [
+    "e145db2eb7e5c8d7fb85b2dcc403fc3e297c637f04a8e5f19ce830a62702cd3a",
+    "457e8ac7106add4ecff4d4306c3348ce59663f1a8a57a84c30870849eb1e6ca5",
+    "4eff4a51547d2fc519131b43c8d6b03f91ff3eef5ef98c843385feb6b07b6e42",
+    "e106cb9bac55fec6b27917fc5841d59fcfdb9ee655e0e5006f0e0f23a4dbbdd2",
+    "35dc67c347e189859659dee776c0fe1850c1900b686d916b5809ce4b82bc6a57",
   ],
   "150.0.7871.124": [
     "8c1c8a8f68f53b66b2ca340bcf0d6b3f50f9961b3042b759cefdecc7d2eacd4b",
@@ -105,7 +111,39 @@ const verdicts = new Map<string, { stamp: string; pinned: boolean }>();
 // stamp unchanged: a verdict is kept only once every file is older than this, as git treats a racily clean index.
 const RACY_MS = 2000;
 
-/** Whether `executable` is in a pinned build's untouched folder; rehashed when a file's size, inode or ctime moves. */
+type SavedVerdicts = Record<string, { stamp: string; digest: string }>;
+const savedVerdictsPath = (root: string) => join(root, "chrome", "pinned-shells.json");
+
+/** Folders a past run hashed to a pinned build; empty when the file is missing, unreadable or not private. */
+function readSavedVerdicts(root: string): SavedVerdicts {
+  const path = savedVerdictsPath(root);
+  try {
+    if (foreignWritablePath(path, root)) return {};
+    const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return saved && typeof saved === "object" ? (saved as SavedVerdicts) : {};
+  } catch {
+    // expected: no run has saved a verdict yet, or the file is damaged; either way the folder is hashed
+    return {};
+  }
+}
+
+function saveVerdict(folder: string, stamp: string, digest: string): void {
+  const root = trustedCacheRoot();
+  try {
+    const path = savedVerdictsPath(root);
+    ensurePrivateCacheDir(dirname(path), root);
+    const saved = { ...readSavedVerdicts(root), [folder]: { stamp, digest } };
+    replaceFileAtomically(path, JSON.stringify(saved), 0o600);
+  } catch (error) {
+    // expected: a read-only or foreign cache only costs the next run a rehash
+    debug("could not save the verdict for %s: %s", folder, error);
+  }
+}
+
+const isPinnedDigest = (digest: string | undefined) =>
+  digest !== undefined && Object.values(PINNED_SHELL_DIGESTS).some((list) => list.includes(digest));
+
+/** Whether `executable` sits in an untouched pinned build; a saved verdict needs an exact stamp. */
 export function isPinnedHeadlessShell(executable: string): boolean {
   const folder = dirname(executable);
   try {
@@ -118,13 +156,18 @@ export function isPinnedHeadlessShell(executable: string): boolean {
       .join("|");
     const known = verdicts.get(folder);
     if (known?.stamp === stamp) return known.pinned;
+    const saved = readSavedVerdicts(trustedCacheRoot())[folder];
+    if (saved?.stamp === stamp && isPinnedDigest(saved.digest)) {
+      verdicts.set(folder, { stamp, pinned: true });
+      return true;
+    }
     const digest = headlessShellDigest(folder);
-    const pinned = Object.values(PINNED_SHELL_DIGESTS).some(
-      (list) => digest !== undefined && list.includes(digest),
-    );
+    const pinned = isPinnedDigest(digest);
     if (!pinned) debug("skipping %s: its folder is not a pinned build", executable);
-    if (stats.every(({ ctimeMs }) => ctimeMs < Date.now() - RACY_MS))
+    if (stats.every(({ ctimeMs }) => ctimeMs < Date.now() - RACY_MS)) {
       verdicts.set(folder, { stamp, pinned });
+      if (pinned && digest) saveVerdict(folder, stamp, digest);
+    }
     return pinned;
   } catch {
     // expected: a folder that is gone or unreadable holds no pinned build

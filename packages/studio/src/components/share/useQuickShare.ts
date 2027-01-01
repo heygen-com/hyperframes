@@ -120,7 +120,7 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     setNotice("");
     setProgress("Preparing share…");
     try {
-      if (["share", "update"].includes(action.action)) await beforeShare?.();
+      if (["share", "update", "sync"].includes(action.action)) await beforeShare?.();
       if (!signal.aborted) await poll(await shareAction(token, action, signal), signal);
     } catch (cause) {
       await recoverActionFailure(cause, signal);
@@ -161,8 +161,11 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     shareInteraction(token, { event: "share_opened", link });
   }
   function resetSelection(next: LocalShareSnapshot) {
-    setAudience(next.share.audience ?? "");
-    setSpaceId(next.share.spaceId ?? next.spaces.find((space) => space.bound)?.id ?? "");
+    const spaceId = next.share.spaceId ?? next.spaces.find((space) => space.bound)?.id ?? "";
+    const allowed = next.spaces.find((space) => space.id === spaceId)?.audiences ?? [];
+    const fallback = allowed.includes("public") ? "public" : (allowed[0] ?? "");
+    setAudience(next.share.audience ?? fallback);
+    setSpaceId(spaceId);
   }
   function reportFailure(cause: unknown, signal: AbortSignal) {
     if (signal.aborted) return;
@@ -209,10 +212,7 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     copy,
   };
 }
-export type QuickShareModel = ReturnType<typeof useQuickShare> & {
-  includeSource: boolean;
-  setIncludeSource: (value: boolean) => void;
-};
+export type QuickShareModel = ReturnType<typeof useQuickShare>;
 
 function completionNotice(job: LocalShareJob) {
   if (job.state !== "done") return "";

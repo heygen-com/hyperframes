@@ -29,28 +29,37 @@ interface HarnessProps {
   pps?: number;
   scroll: HTMLDivElement;
   dragging?: boolean;
+  isDraggingRef?: React.RefObject<boolean>;
   zoomMode?: ZoomMode;
   syncScrollViewport?: (scroll: HTMLDivElement) => void;
+  onSeek?: (
+    time: number,
+    options?: { keepPlaying?: boolean; follow?: boolean; settled?: boolean },
+  ) => void;
+  onHandle?: (handle: { seekFromX: (clientX: number) => void }) => void;
 }
 
 function Harness({
   pps: fixedPps,
   scroll,
   dragging = false,
+  isDraggingRef,
   zoomMode = "manual",
   syncScrollViewport = () => {},
+  onSeek,
+  onHandle,
 }: HarnessProps) {
   const storePps = usePlayerStore((s) => s.timelinePps);
   const pps = fixedPps ?? storePps;
   const scrollRef = useRef(scroll);
   const durationRef = useRef(60);
-  useTimelinePlayhead({
+  const handle = useTimelinePlayhead({
     playheadRef: { current: document.createElement("div") },
     scrollRef,
     syncScrollViewport,
     ppsRef: { current: pps },
     durationRef,
-    isDragging: { current: dragging },
+    isDragging: isDraggingRef ?? { current: dragging },
     currentTime: 0,
     zoomMode,
     zoomModeRef: { current: zoomMode },
@@ -60,8 +69,10 @@ function Harness({
     pps,
     timelineReady: true,
     elementsLength: 1,
+    onSeek,
     contentOrigin: ORIGIN,
   });
+  onHandle?.(handle);
   return null;
 }
 
@@ -403,5 +414,29 @@ describe("useTimelinePlayhead wheel zoom", () => {
     const pps = usePlayerStore.getState().timelinePps;
     expect(pps).toBeGreaterThan(150);
     expect(ORIGIN + (700 / 150) * pps - scroll.scrollLeft).toBeCloseTo(432);
+  });
+});
+
+describe("useTimelinePlayhead scrub settled flag", () => {
+  it("marks seeks unsettled while dragging and settled once dragging ends", () => {
+    const scroll = scrollBox(0);
+    vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 120));
+    const isDraggingRef = { current: true };
+    const onSeek = vi.fn();
+    let seekFromX: (clientX: number) => void = () => {};
+    mount({
+      pps: 100,
+      scroll,
+      isDraggingRef,
+      onSeek,
+      onHandle: (handle) => {
+        seekFromX = handle.seekFromX;
+      },
+    });
+    act(() => seekFromX(ORIGIN + 250));
+    expect(onSeek).toHaveBeenLastCalledWith(2.5, { settled: false });
+    isDraggingRef.current = false;
+    act(() => seekFromX(ORIGIN + 250));
+    expect(onSeek).toHaveBeenLastCalledWith(2.5, { settled: true });
   });
 });

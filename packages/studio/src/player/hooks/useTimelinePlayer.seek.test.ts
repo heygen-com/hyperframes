@@ -13,6 +13,7 @@ import {
 } from "./timelinePlayerTestHarness";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import { setPreviewFrame } from "../store/previewFrameStore";
+import { bridgePlaybackAdapter } from "../lib/bridgePlayback";
 import { setTimelinePerformanceFixtureLease } from "../lib/timelinePerformanceFixture";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -585,5 +586,72 @@ describe("useTimelinePlayer RAF loop wrap-around", () => {
     } finally {
       raf.restore();
     }
+  });
+});
+
+describe("useTimelinePlayer over a sealed preview that stops after the pause was posted", () => {
+  function sealedFrame() {
+    const postMessage = vi.fn();
+    const frame = new Proxy({} as Record<string, unknown>, {
+      get: (_target, key) => {
+        if (key === "postMessage") return postMessage;
+        throw new DOMException(`blocked read of ${String(key)}`, "SecurityError");
+      },
+    });
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts");
+    Object.defineProperty(iframe, "contentWindow", { value: frame });
+    Object.defineProperty(iframe, "contentDocument", { value: null });
+    const at = (currentTime: number, isPlaying: boolean) =>
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: frame as never,
+            origin: "null",
+            data: { source: "hf-preview", type: "state", currentTime, isPlaying },
+          }),
+        );
+      });
+    return { iframe, at, adapter: bridgePlaybackAdapter(iframe)! };
+  }
+  function sealedPlayer() {
+    const { api, root } = renderTimelinePlayerHarness();
+    const live = sealedFrame();
+    api.iframeRef.current = live.iframe;
+    live.adapter.play();
+    live.at(1, true);
+    setStorePlaying();
+    return { api, root, ...live };
+  }
+  const shown = () => [liveTime.latest(), usePlayerStore.getState().currentTime];
+
+  // fails without the fix: the playhead and the time an edit is made at stayed where the frame was before the pause.
+  it("moves the playhead and the edit time to where it stopped", () => {
+    const { api, root, at } = sealedPlayer();
+    act(() => api.pause());
+    expect(shown()).toEqual([1, 1]);
+    at(1.04, false);
+    expect(shown()).toEqual([1.04, 1.04]);
+    unmountWithAct(root);
+    at(1.09, false);
+    expect(shown()).toEqual([1.04, 1.04]);
+  });
+
+  it("moves neither while the player plays, or when another frame is the live one by then", () => {
+    const { api, root, at, adapter } = sealedPlayer();
+    adapter.pause();
+    at(1.04, false);
+    expect(shown()[1]).toBe(0);
+    act(() => api.pause());
+    const other = sealedFrame();
+    other.at(5, false);
+    adapter.play();
+    at(2, true);
+    adapter.pause();
+    api.iframeRef.current = other.iframe;
+    const before = shown();
+    at(2.04, false);
+    expect(shown()).toEqual(before);
+    unmountWithAct(root);
   });
 });

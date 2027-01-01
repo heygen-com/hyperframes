@@ -7,10 +7,12 @@
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
 import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
   ensureHfIds,
   isCompositionTemplate,
+  isNonContentElement,
   walkCompositionDescendants,
 } from "@hyperframes/core/hf-ids";
 
@@ -59,34 +61,18 @@ export function escapeHfId(id: string): string {
  * querySelectorAll does not, so template-based sub-comp content would be
  * unreachable for resolution/dispatch even though buildRoots models it.
  *
- * Implemented as a document-order DOM walk (not qsa + append) so duplicate-id
- * tiebreaks resolve in TRUE document order — appending template matches after
- * all top-level matches would make resolveScoped pick a different duplicate
- * than the preview's unwrapped DOM does. Plain templates (runtime clone
- * sources) are skipped, matching buildChildren and ensureHfIds.
- *
- * Throws like querySelectorAll on an invalid selector (Element.matches).
+ * Each composition template is replaced by its own matches, in place, so
+ * duplicate-id tiebreaks resolve in TRUE document order, as in the preview's
+ * unwrapped DOM. Plain templates (runtime clone sources) are skipped, matching
+ * buildChildren and ensureHfIds.
  */
 export function querySelectorAllDeep(root: Document | Element, selector: string): Element[] {
-  const out: Element[] = [];
-  const start: Element | null =
-    "body" in root ? ((root as Document).body ?? null) : (root as Element);
-  const walk = (parent: Element): void => {
-    for (const child of Array.from(parent.children)) {
-      if (child.tagName.toLowerCase() === "template") {
-        if (isCompositionTemplate(child)) walk(child);
-        continue;
-      }
-      if (child.matches(selector)) out.push(child);
-      walk(child);
-    }
-  };
-  if (start) {
-    // When rooted at an Element (scoped-path step), the root itself is the
-    // context, not a candidate — only descendants match, like querySelectorAll.
-    walk(start);
-  }
-  return out;
+  const start = "body" in root ? root.body : root;
+  if (!start) return [];
+  return Array.from(start.querySelectorAll(`template, ${selector}`)).flatMap((match) => {
+    if (match.localName !== "template") return [match];
+    return isCompositionTemplate(match) ? querySelectorAllDeep(match, selector) : [];
+  });
 }
 
 /**
@@ -102,48 +88,69 @@ function isCanonicalScope(el: Element): boolean {
   return true;
 }
 
+function scopedIdInPrefix(el: Element, scopePrefix: string): string | null {
+  const hfId = el.getAttribute("data-hf-id");
+  if (!hfId) return null;
+  return scopePrefix ? `${scopePrefix}/${hfId}` : hfId;
+}
+
+/**
+ * Walk the document body (unwrapping composition `<template>`s like `document.ts`)
+ * to find the element whose canonical scopedId equals `id`.
+ */
+export function findByExactScopedId(document: Document, id: string): Element | null {
+  const body = (document as Document & { body?: Element | null }).body ?? null;
+  if (!body) return null;
+  const visit = (child: Element, scopePrefix: string): Element | null => {
+    if (child.tagName.toLowerCase() === "template") {
+      return isCompositionTemplate(child) ? walk(child, scopePrefix) : null;
+    }
+    const scopedId = scopedIdInPrefix(child, scopePrefix);
+    if (scopedId === id) return child;
+    return walk(child, scopedId && isNewHostBoundary(child) ? scopedId : scopePrefix);
+  };
+  const walk = (parent: Element, scopePrefix: string): Element | null => {
+    for (const child of Array.from(parent.children)) {
+      const hit = visit(child, scopePrefix);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(body, "");
+}
+
+function walkScopedFallback(document: Document, id: string): Element | null {
+  let context: Element | Document = document;
+  for (const part of id.split("/")) {
+    const escaped = escapeHfId(part);
+    const matches = querySelectorAllDeep(context, `[data-hf-id="${escaped}"]`);
+    const found: Element | null =
+      (context === document ? matches.find((el) => isCanonicalScope(el)) : undefined) ??
+      matches[0] ??
+      null;
+    if (!found) return null;
+    context = found;
+  }
+  return context as Element;
+}
+
 /**
  * Resolve a bare or scoped hf-id to its DOM element.
- *
- * Bare id ("hf-x"): top-level document search. When the bare id is ambiguous
- * (duplicated across a sub-composition and the top level), prefer the canonical
- * (top-level) instance — the one whose scopedId equals the bare id — falling
- * back to document order when no canonical match exists. This matches
- * getElement()'s resolution rule so removeElement / getElement agree on which
- * instance an ambiguous bare id targets.
- *
- * Scoped id ("hf-HOST/hf-LEAF", any depth): each segment narrows the search
- * into the subtree of the previous match. This unambiguously addresses an
- * element inside a sub-composition even when bare ids collide.
+ * Bare ids prefer the canonical top-level match (falling back to a sub-composition's
+ * data-composition-id when no hf-id matches); scoped ids match exact host-chain
+ * scopedId first, then fall back to legacy segment narrowing.
  */
 export function resolveScoped(document: Document, id: string): Element | null {
-  const parts = id.split("/");
-
-  // Bare id: prefer the canonical (top-level) match when one exists, so
-  // resolution agrees with getElement (scopedId === id wins over document order).
-  if (parts.length === 1) {
+  if (!id.includes("/")) {
     const escaped = escapeHfId(id);
     const matches = querySelectorAllDeep(document, `[data-hf-id="${escaped}"]`);
     if (matches.length > 0) {
       return matches.find((el) => isCanonicalScope(el)) ?? matches[0] ?? null;
     }
-    // Fall back to a sub-composition ROOT addressed by its composition id. A
-    // host element carries data-hf-id (its own leaf id) AND data-composition-id
-    // (the id studio passes when targeting the sub-comp root). data-hf-id takes
-    // precedence above; only when no hf-id matches do we treat the bare id as a
-    // composition id, making comp-ids first-class resolvable addresses.
     return querySelectorAllDeep(document, `[data-composition-id="${escaped}"]`)[0] ?? null;
   }
 
-  let context: Element | Document = document;
-  for (const part of parts) {
-    const escaped = escapeHfId(part);
-    const found: Element | null =
-      querySelectorAllDeep(context, `[data-hf-id="${escaped}"]`)[0] ?? null;
-    if (!found) return null;
-    context = found;
-  }
-  return context as Element;
+  return findByExactScopedId(document, id) ?? walkScopedFallback(document, id);
 }
 
 /**
@@ -160,6 +167,18 @@ export function bareId(scopedId: string): string {
   return parts[parts.length - 1] ?? scopedId;
 }
 
+export function scopedIdForElement(el: Element): string | null {
+  const leaf = el.getAttribute("data-hf-id");
+  if (!leaf) return null;
+  const segments = [leaf];
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    if (!isNewHostBoundary(cur)) continue;
+    const hostId = cur.getAttribute("data-hf-id");
+    if (hostId) segments.push(hostId);
+  }
+  return segments.reverse().join("/");
+}
+
 /**
  * Returns true when this element starts a new sub-composition scope — i.e. it
  * is a host element (has data-composition-file) and is NOT the outerHTML
@@ -170,6 +189,7 @@ export function bareId(scopedId: string): string {
  * A genuine nested host inside a sub-comp has a DIFFERENT dcf value.
  */
 export function isNewHostBoundary(el: Element): boolean {
+  if (el.tagName.toLowerCase() === "template") return false;
   const dcf = el.getAttribute("data-composition-file");
   if (!dcf) return false;
   const parentDcf = el.parentElement?.getAttribute("data-composition-file") ?? null;
@@ -227,104 +247,184 @@ export function findRoot(document: Document): Element | null {
 
 // ─── Inline style helpers ─────────────────────────────────────────────────────
 
+const VENDOR_CAMEL_RE = /^(?:webkit|moz|ms)(?=[A-Z])/;
+
 export function toCamel(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/-([a-z])/g, (_, c: string) => (c as string).toUpperCase());
+  return toKebab(prop).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 }
 
-function toKebab(prop: string): string {
+export function toKebab(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop.replace(/([A-Z])/g, (c) => `-${c.toLowerCase()}`);
+  if (prop.includes("-")) return prop.toLowerCase();
+  if (prop === "cssFloat") return "float";
+  if (/^[A-Z](?:[a-z]*|[A-Z]+)$/.test(prop)) return prop.toLowerCase();
+  const normalized = VENDOR_CAMEL_RE.test(prop) ? `-${prop}` : prop;
+  return normalized.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** Parse style attribute string → camelCase map (custom props kept as-is). */
-interface StyleDeclarationScan {
-  depth: number;
-  quote: "'" | '"' | null;
-  skip: boolean;
+const blockEnd = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
+
+// The /* in url(/assets/*icon.svg) belongs to the path.
+function startsRawUrl(style: string, i: number): boolean {
+  if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
+  if (/[#@\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
+  let next = i + 1;
+  while (/[ \t\n\r\f]/.test(style[next] ?? "")) next++;
+  return style[next] !== "'" && style[next] !== '"';
 }
 
-function advanceStyleDeclarationScan(scan: StyleDeclarationScan, ch: string, next: string): void {
-  if (ch === "\\" && next) {
-    scan.skip = true;
-    return;
+// An unescaped newline ends a CSS string and can expose another declaration.
+function tokenEnd(style: string, start: number, end: string): number {
+  for (let i = start + 1; i < style.length; i++) {
+    const ch = style[i] ?? "";
+    if (ch === end || (end !== ")" && /[\r\n\f]/.test(ch))) return i;
+    if (ch === "\\") i += style.startsWith("\r\n", i + 1) ? 2 : 1;
   }
-  if (scan.quote) {
-    if (ch === scan.quote) scan.quote = null;
-    return;
-  }
-  if (ch === "'" || ch === '"') {
-    scan.quote = ch;
-    return;
-  }
-  if (ch === "(") scan.depth++;
-  else if (ch === ")") scan.depth = Math.max(0, scan.depth - 1);
+  return style.length;
 }
 
-function splitStyleDeclarations(style: string): string[] {
+export function styleTokenEnd(style: string, i: number): number {
+  const ch = style[i] ?? "";
+  if (ch === "\\") return i + 1;
+  if (ch === "'" || ch === '"') return tokenEnd(style, i, ch);
+  if (startsRawUrl(style, i)) return tokenEnd(style, i, ")");
+  if (!style.startsWith("/*", i)) return i;
+  const end = style.indexOf("*/", i + 2);
+  return end < 0 ? style.length : end + 1;
+}
+
+export function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
-  const scan: StyleDeclarationScan = { depth: 0, quote: null, skip: false };
+  const closers: string[] = [];
   let start = 0;
   for (let i = 0; i < style.length; i++) {
-    if (scan.skip) {
-      scan.skip = false;
+    const end = styleTokenEnd(style, i);
+    if (end !== i) {
+      i = end;
       continue;
     }
     const ch = style[i] ?? "";
-    if (ch === ";" && scan.depth === 0 && scan.quote === null) {
+    const closer = blockEnd.get(ch);
+    if (closer) closers.push(closer);
+    else if (ch === closers.at(-1)) closers.pop();
+    else if (ch === ";" && closers.length === 0) {
       declarations.push(style.slice(start, i));
       start = i + 1;
-    } else {
-      advanceStyleDeclarationScan(scan, ch, style[i + 1] ?? "");
     }
   }
   declarations.push(style.slice(start));
   return declarations;
 }
 
-function parseStyleAttr(styleAttr: string): Record<string, string> {
-  const result: Record<string, string> = {};
+export function keepsVariableStyleBoundary(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
+// "one; display: none" adds a declaration and "Don't stop" consumes the next one.
+export function variableCssValue(value: string | number | boolean | null): string | null {
+  if (typeof value !== "string") return value === null ? null : String(value);
+  if (/[;{}[\]\\\r\n\f]|\/\*/.test(value)) return null;
+  if (/url\([ \t]*[^ \t'")][^)]*['"]/i.test(value)) return null;
+  return keepsVariableStyleBoundary(value) ? value : null;
+}
+
+interface StyleDeclaration {
+  prop: string;
+  name: string;
+  value: string;
+}
+
+// CSS reads a declared name in any case, so `COLOR` is color and `fontSize` is not font-size.
+const declaredProp = (name: string) => (name.startsWith("--") ? name : toCamel(name.toLowerCase()));
+
+function parseStyleAttr(styleAttr: string): StyleDeclaration[] {
+  const declarations: StyleDeclaration[] = [];
   for (const decl of splitStyleDeclarations(styleAttr)) {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
-    const rawProp = decl.slice(0, idx).trim();
-    const value = decl.slice(idx + 1).trim();
-    if (!rawProp) continue;
-    result[toCamel(rawProp)] = value;
+    const name = decl.slice(0, idx).trim();
+    const raw = decl.slice(idx + 1).trimStart();
+    const trimmed = raw.trimEnd();
+    const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
+    if (!name) continue;
+    declarations.push({ prop: declaredProp(name), name, value });
   }
-  return result;
+  return declarations;
 }
 
-/** Serialize camelCase style map → style attribute string. */
-function serializeStyleAttr(styles: Record<string, string>): string {
-  return Object.entries(styles)
-    .map(([k, v]) => `${toKebab(k)}: ${v}`)
-    .join("; ");
+const isImportant = (value: string) =>
+  /!\s*important\s*(?:\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/\s*)*$/i.test(value);
+
+/** The declaration that wins each property: the last one, unless an earlier one is `!important`. */
+function winningDeclarations(declarations: StyleDeclaration[]): Map<string, StyleDeclaration> {
+  const winners = new Map<string, StyleDeclaration>();
+  for (const declaration of declarations) {
+    const current = winners.get(declaration.prop);
+    if (current && isImportant(current.value) && !isImportant(declaration.value)) continue;
+    winners.set(declaration.prop, declaration);
+  }
+  return winners;
 }
 
+export function isStylePropertyName(name: string): boolean {
+  return /^[\w\u0080-\uFFFF-]+$/.test(name) && name.trim() === name;
+}
+
+// Undo tracks one property per patch. A second declaration would survive it.
+export function isSingleStyleEntry(prop: string, value: string | null): boolean {
+  if (!isStylePropertyName(prop)) return false;
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  // Escaped function names can turn a normal block into a raw URL.
+  if (/\\(?:[\da-f]{1,6}\s?|.)[\w-]*\(/i.test(value)) return false;
+  const trimmed = value.trim();
+  return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
+}
+
+function keepsStyleSeparator(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
+function writeStyleAttr(el: Element, declarations: StyleDeclaration[]): void {
+  const entries = [...declarations];
+  const trailing = entries.findIndex(({ value }) => !keepsStyleSeparator(value));
+  if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
+  if (entries.length === 0) el.removeAttribute("style");
+  else el.setAttribute("style", entries.map(({ name, value }) => `${name}: ${value}`).join("; "));
+}
+
+/** Winning inline styles, keyed camelCase (custom props kept as-is). */
 export function getElementStyles(el: Element): Record<string, string> {
-  const attr = el.getAttribute("style") ?? "";
-  return parseStyleAttr(attr);
+  const winners = winningDeclarations(parseStyleAttr(el.getAttribute("style") ?? ""));
+  return Object.fromEntries([...winners].map(([prop, { value }]) => [prop, value]));
 }
 
 export function setElementStyles(el: Element, updates: Record<string, string | null>): void {
-  const current = getElementStyles(el);
-  for (const [prop, value] of Object.entries(updates)) {
-    // Stored map is keyed camelCase (parseStyleAttr); custom props (--foo) stay
-    // verbatim. Normalize the incoming key the same way for both set and delete.
-    const key = toCamel(prop);
-    if (value === null) {
-      delete current[key];
-    } else {
-      current[key] = value;
-    }
+  let declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  for (const [key, value] of Object.entries(updates)) {
+    const prop = toCamel(key);
+    if (value !== null && !isStylePropertyName(prop)) continue;
+    const winner = winningDeclarations(declarations).get(prop);
+    declarations = declarations.filter((d) => d.prop !== prop || (value !== null && d === winner));
+    if (value === null) continue;
+    if (winner) winner.value = value;
+    else declarations.push({ prop, name: toKebab(key), value });
   }
-  const serialized = serializeStyleAttr(current);
-  if (serialized) {
-    el.setAttribute("style", serialized);
-  } else {
-    el.removeAttribute("style");
-  }
+  writeStyleAttr(el, declarations);
+}
+
+/** Removes every inline declaration that loads a `url()`, also one another declaration overrides. */
+export function removeUrlStyles(el: Element): void {
+  const declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  const kept = declarations.filter(({ value }) => !value.includes("url("));
+  if (kept.length < declarations.length) writeStyleAttr(el, kept);
 }
 
 // ─── Text helpers ─────────────────────────────────────────────────────────────
@@ -371,7 +471,7 @@ function isTextOrBrLeaf(el: Element): boolean {
 function resolveSingleChildTextTarget(el: Element): Element | null {
   const inner = el.children.length === 1 ? el.firstElementChild : null;
   if (!inner || !isHTMLElementTarget(inner)) return null;
-  if (VOID_TEXT_TARGET_TAGS.has(inner.tagName)) return null;
+  if (VOID_TEXT_TARGET_TAGS.has(inner.tagName) || isNonContentElement(inner)) return null;
   return inner;
 }
 
@@ -388,12 +488,19 @@ export function getOwnText(el: Element): string {
   return text;
 }
 
-/** Replace the SDK text target without destroying multi-child element structure. */
-export function setOwnText(el: Element, text: string): void {
+/** The element, or its lone child, is a script, style or other non-content element. */
+function declinesText(el: Element): boolean {
+  const lone = el.children.length === 1 ? el.firstElementChild : null;
+  return isNonContentElement(el) || (lone !== null && isNonContentElement(lone));
+}
+
+/** Replace the SDK text target, keeping multi-child structure; false, writing nothing, on non-content. */
+export function setOwnText(el: Element, text: string): boolean {
+  if (declinesText(el)) return false;
   const singleChild = resolveSingleChildTextTarget(el);
   if (singleChild) {
     singleChild.textContent = text;
-    return;
+    return true;
   }
 
   const doc = el.ownerDocument;
@@ -411,7 +518,7 @@ export function setOwnText(el: Element, text: string): void {
       if (index > 0) el.appendChild(spareBrs.shift() ?? doc.createElement("br"));
       if (line) el.appendChild(doc.createTextNode(line));
     });
-    return;
+    return true;
   }
 
   const children = Array.from(el.childNodes);
@@ -432,6 +539,7 @@ export function setOwnText(el: Element, text: string): void {
     const ref = firstTextIdx >= 0 ? (current[firstTextIdx] ?? null) : null;
     el.insertBefore(doc.createTextNode(text), ref);
   }
+  return true;
 }
 
 // ─── CSS style helpers ────────────────────────────────────────────────────────
@@ -481,35 +589,80 @@ export function getGsapScripts(document: Document): string[] {
     .filter(isGsapScriptText);
 }
 
-export function findGsapScriptElement(document: Document): Element | null {
-  const scripts = findScriptElementsDeep(document);
-  return (
+/** `host` as a sub-composition scope, or null for the top level: the root and any composition holding it. */
+function asScope(document: Document, host: Element | null): Element | null {
+  const root = findRoot(document);
+  return host === null || (root !== null && (host === root || host.contains(root))) ? null : host;
+}
+
+const compositionScopeOf = (document: Document, el: Element) =>
+  asScope(document, el.parentElement?.closest("[data-composition-id]") ?? null);
+
+/** One composition's GSAP script: its text, the patch path that names it, and a writer ("" removes it). */
+export interface GsapScriptSlot {
+  readonly element: Element | null;
+  readonly text: string | null;
+  readonly path: string;
+  write(next: string): void;
+}
+
+function slotFor(document: Document, scope: Element | null): GsapScriptSlot {
+  const scripts = findScriptElementsDeep(document).filter(
+    (s) => compositionScopeOf(document, s) === scope,
+  );
+  const element =
     findTimelineScript(scripts) ??
     scripts.find((s) => isGsapScriptText(s.textContent ?? "")) ??
-    null
+    null;
+  return {
+    element,
+    text: element ? (element.textContent ?? "") : null,
+    path: gsapScriptPath(scope ? (scope.getAttribute("data-hf-id") ?? "") : null),
+    write(next) {
+      if (!next) return element?.remove();
+      const target = element ?? document.createElement("script");
+      if (!element) {
+        const parent =
+          scope ??
+          (document.querySelector("head") as unknown as Element | null) ??
+          (document.body as unknown as Element);
+        parent.appendChild(target);
+      }
+      target.textContent = next;
+    },
+  };
+}
+
+/** The script of the nearest composition around `el` that has one: the timeline that drives it. */
+export function gsapScriptFor(document: Document, el: Element | null): GsapScriptSlot {
+  let scope = el ? compositionScopeOf(document, el) : null;
+  for (let slot = slotFor(document, scope); scope; slot = slotFor(document, scope)) {
+    if (slot.element) return slot;
+    scope = compositionScopeOf(document, scope);
+  }
+  return slotFor(document, null);
+}
+
+/** The script of the sub-composition hosted by the element `hostHfId` names; null means the top level. */
+export function gsapScriptOfHost(document: Document, hostHfId: string | null): GsapScriptSlot {
+  if (hostHfId === null) return slotFor(document, null);
+  const host = querySelectorAllDeep(document, `[data-hf-id="${escapeHfId(hostHfId)}"]`)[0] ?? null;
+  return slotFor(document, asScope(document, host));
+}
+
+/** The first composition's script that `holds` accepts, else the top level's. */
+export function gsapScriptWhere(
+  document: Document,
+  holds: (script: string) => boolean,
+): GsapScriptSlot {
+  const scopes = new Set(
+    findScriptElementsDeep(document).map((s) => compositionScopeOf(document, s)),
   );
-}
-
-export function getGsapScript(document: Document): string | null {
-  const el = findGsapScriptElement(document);
-  return el ? (el.textContent ?? "") : null;
-}
-
-export function setGsapScript(document: Document, newScript: string): void {
-  const existing = findGsapScriptElement(document);
-  if (!newScript) {
-    existing?.remove();
-    return;
+  for (const scope of scopes) {
+    const slot = slotFor(document, scope);
+    if (slot.text && holds(slot.text)) return slot;
   }
-  let el = existing;
-  if (!el) {
-    el = document.createElement("script") as unknown as Element;
-    const head =
-      (document.querySelector("head") as unknown as Element | null) ??
-      (document.body as unknown as Element);
-    (head as any).appendChild(el);
-  }
-  el.textContent = newScript;
+  return slotFor(document, null);
 }
 
 // ─── Sibling index ────────────────────────────────────────────────────────────

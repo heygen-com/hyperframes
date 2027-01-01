@@ -1,6 +1,18 @@
-import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { outputConflict, sameFile, unchangedFile } from "@hyperframes/core/file-id";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { decodeJsonText } from "../utils/jsonFlag.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
@@ -10,10 +22,13 @@ import {
 import { DEFAULT_MODEL, findWhisper, isWhisperUnavailable } from "../whisper/manager.js";
 import { initialModelForLanguage } from "../whisper/modelForLanguage.js";
 import {
+  fillWordIds,
   formatSrt,
   formatVtt,
   loadTranscript,
   patchCaptionHtml,
+  type CaptionPatch,
+  type MissingWordIds,
   type TranscriptFormat,
   type Word,
 } from "../whisper/normalize.js";
@@ -34,7 +49,9 @@ import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import {
   transcribe as transcribeWithWhisper,
   type TranscribeProgress,
+  removePreparedWav,
 } from "../whisper/transcribe.js";
+import { PLAYLIST_LEAVES_FOLDER, playlistLeavingItsFolder } from "../utils/playlistInput.js";
 
 // Smallest accepted whisper timeout. Below it the whisper spawn has no realistic chance of
 // finishing even on the fastest hardware for the shortest clip.
@@ -105,12 +122,19 @@ export type TranscribeResult =
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
+      captionFiles: CaptionPatch;
       durationSeconds: number;
       speechOnsetSeconds: number | null;
       transcriptPath: string;
       captions?: { format: CaptionFormat; outputPath: string };
     }
-  | { kind: "imported"; format: TranscriptFormat; wordCount: number; transcriptPath: string }
+  | {
+      kind: "imported";
+      format: TranscriptFormat;
+      wordCount: number;
+      captionFiles: CaptionPatch;
+      transcriptPath: string;
+    }
   | { kind: "exported"; format: CaptionFormat; wordCount: number; outputPath: string };
 
 export type TranscribeErrorCode =
@@ -178,6 +202,9 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   if (!existsSync(inputPath)) {
     throw new TranscribeError("input_not_found", `File not found: ${options.input}`);
   }
+  if (await playlistLeavingItsFolder([inputPath])) {
+    throw new TranscribeError("failed", `${options.input} ${PLAYLIST_LEAVES_FOLDER}`);
+  }
 
   // Default to the directory containing the input file so transcript.json
   // lands next to narration.wav regardless of where the command is run from.
@@ -187,7 +214,13 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
   const sidecar = parseSidecar(options.captions, inputPath, dir);
 
   if (sidecar && isImport) return exportTranscript(inputPath, sidecar);
-  if (isImport) return importTranscript(inputPath, dir);
+  const transcriptPath = join(dir, TRANSCRIPT_FILE);
+  const transcript = prepareTranscriptOutput(inputPath, transcriptPath, isImport);
+  if (transcript) {
+    const { words, format } = transcript;
+    const captionFiles = patchCaptionHtml(dir, words, inputPath);
+    return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
+  }
 
   const { timeoutMs } = options;
   if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS)) {
@@ -197,6 +230,96 @@ export async function runTranscribe(options: TranscribeRequest): Promise<Transcr
     );
   }
   return transcribeAudio(inputPath, dir, sidecar, options);
+}
+
+function prepareTranscriptOutput(inputPath: string, transcriptPath: string, isImport: boolean) {
+  const aliasesInput = () => outputConflict(transcriptPath, [inputPath], "file") === "source";
+  const wasInput = inputPath === transcriptPath || aliasesInput();
+  const transcript = isImport ? readTranscript(inputPath, transcriptPath) : undefined;
+  if (wasInput || (isImport && aliasesInput())) reimportWordList(transcriptPath, transcript);
+  else if (transcript)
+    replaceFileAtomically(transcriptPath, JSON.stringify(transcript.words, null, 2));
+  return transcript;
+}
+
+function reimportWordList(path: string, transcript: ReturnType<typeof readTranscript> | undefined) {
+  if (transcript?.format !== "words-json") {
+    throw new TranscribeError(
+      "invalid_option",
+      "The transcript would overwrite the input. Choose another folder with --dir.",
+    );
+  }
+  if (transcript.missingIds) saveWordIds(path, transcript.missingIds, transcript.original);
+}
+
+function wordIdEncoding(bytes: Buffer, source: string) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "utf8";
+  const bom = bytes.toString(encoding, 0, encoding === "utf8" ? 3 : 2) === "\uFEFF" ? "\uFEFF" : "";
+  if (!bytes.equals(Buffer.from(bom + source, encoding))) {
+    throw new TranscribeError("failed", "Cannot save word IDs because the transcript changed.");
+  }
+  return { encoding, bom } as const;
+}
+
+type WordFile = { file: BigIntStats; bytes: Buffer; linked: boolean };
+
+function checkWordFile(file: BigIntStats, now: BigIntStats) {
+  if (
+    !unchangedFile(file, now) ||
+    now.nlink !== 1n ||
+    now.mode !== file.mode ||
+    now.ctimeNs !== file.ctimeNs
+  ) {
+    throw new Error("The transcript changed.");
+  }
+}
+
+function readWordFile(path: string, original?: WordFile): WordFile {
+  const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+  let file: BigIntStats;
+  let bytes: Buffer;
+  const fd = openSync(path, original ? flags | (constants.O_NOFOLLOW ?? 0) : flags);
+  try {
+    file = fstatSync(fd, { bigint: true });
+    if (!file.isFile())
+      throw new TranscribeError("invalid_transcript", "Expected a transcript file.");
+    if (original) checkWordFile(original.file, file);
+    bytes = readFileSync(fd);
+    if (original && !original.bytes.equals(bytes)) throw new Error("The transcript changed.");
+  } finally {
+    closeSync(fd);
+  }
+  const named = lstatSync(path, { bigint: true });
+  if (original) checkWordFile(original.file, named);
+  return { file, bytes, linked: !named.isFile() };
+}
+
+function saveWordIds(path: string, missing: MissingWordIds, original: WordFile | undefined): void {
+  if (!original || original.file.nlink !== 1n || original.linked) {
+    throw new TranscribeError(
+      "invalid_option",
+      "Cannot save word IDs through a link. Choose another folder with --dir.",
+    );
+  }
+  const { file, bytes } = original;
+  if ((file.mode & 0o222n) === 0n) {
+    throw new TranscribeError("failed", "Cannot save word IDs. The transcript is read-only.");
+  }
+  const { encoding, bom } = wordIdEncoding(bytes, missing.source);
+  try {
+    const updated = Buffer.from(bom + fillWordIds(missing), encoding);
+    replaceFileAtomically(path, updated, Number(file.mode & 0o777n), undefined, {
+      beforeRename() {
+        readWordFile(path, original);
+      },
+    });
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    const reason = ["EACCES", "EPERM", "EROFS"].includes(code ?? "")
+      ? "The transcript is read-only."
+      : normalizeErrorMessage(cause);
+    throw new TranscribeError("failed", `Cannot save word IDs. ${reason}`, { cause });
+  }
 }
 
 function parseExportFormat(value: string | undefined): CaptionFormat | undefined {
@@ -244,45 +367,23 @@ function overwriteProblem(outPath: string, keep: string[]): string | undefined {
   return hit && `The caption file would overwrite ${hit}; choose another file with --output`;
 }
 
-function sameFile(out: string, file: string): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const [a, b] = [statSync(out, { bigint: true }), statSync(file, { bigint: true })];
-    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
-  }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  return (
-    realDir(out) === realDir(file) && basename(out).toLowerCase() === basename(file).toLowerCase()
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Import and export existing transcripts
 // ---------------------------------------------------------------------------
 
-function readTranscript(inputPath: string): { words: Word[]; format: TranscriptFormat } {
-  let transcript: { words: Word[]; format: TranscriptFormat };
+function readTranscript(inputPath: string, destination?: string) {
+  let original: WordFile | undefined;
+  let transcript: ReturnType<typeof loadTranscript>;
   try {
-    transcript = loadTranscript(inputPath);
+    if (inputPath === destination) original = readWordFile(inputPath);
+    transcript = loadTranscript(inputPath, original && decodeJsonText(original.bytes));
   } catch (err) {
     throw new TranscribeError("invalid_transcript", normalizeErrorMessage(err), { cause: err });
   }
   if (transcript.words.length === 0) {
     throw new TranscribeError("no_words", "No words found in transcript.");
   }
-  return transcript;
-}
-
-function importTranscript(inputPath: string, dir: string): TranscribeResult {
-  const { words, format } = readTranscript(inputPath);
-
-  const transcriptPath = join(dir, TRANSCRIPT_FILE);
-  replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
-  return { kind: "imported", format, wordCount: words.length, transcriptPath };
+  return { ...transcript, original };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {
@@ -382,6 +483,7 @@ interface EngineTranscript {
 /** Every engine's words end the same way: normalized, patched into caption scripts, and as a sidecar if asked. */
 function finishTranscript(
   result: EngineTranscript,
+  inputPath: string,
   engine: "parakeet" | "whisper" | "heygen",
   dir: string,
   sidecar: CaptionSidecar | undefined,
@@ -389,7 +491,7 @@ function finishTranscript(
   const { words } = loadTranscript(result.transcriptPath);
 
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
+  const captionFiles = patchCaptionHtml(dir, words, inputPath);
   if (sidecar) {
     try {
       writeCaptionSidecar(words, sidecar, false);
@@ -408,6 +510,7 @@ function finishTranscript(
     model: result.model,
     detectedLanguage: result.detectedLanguage,
     wordCount: words.length,
+    captionFiles,
     durationSeconds: result.durationSeconds,
     speechOnsetSeconds: result.speechOnsetSeconds,
     transcriptPath: result.transcriptPath,
@@ -426,7 +529,7 @@ async function transcribeOnHeygen(
       diarize: options.speakers,
       onStatus: options.onStatus,
     });
-    return finishTranscript(result, "heygen", dir, sidecar);
+    return finishTranscript(result, inputPath, "heygen", dir, sidecar);
   } catch (err) {
     if (err instanceof TranscribeError) throw err;
     const fix =
@@ -557,7 +660,7 @@ async function transcribeAudio(
       }
     }
 
-    return finishTranscript(result, engineOf(runner), dir, sidecar);
+    return finishTranscript(result, inputPath, engineOf(runner), dir, sidecar);
   } catch (err) {
     if (err instanceof TranscribeError) throw err;
     if (err instanceof DecodeCancelled || cancellation?.signal.aborted) {
@@ -576,6 +679,6 @@ async function transcribeAudio(
     throw new TranscribeError("failed", message, { cause: err });
   } finally {
     cancellation?.dispose();
-    if (wavPath !== inputPath) rmSync(wavPath, { force: true });
+    removePreparedWav(wavPath, inputPath);
   }
 }

@@ -32,15 +32,13 @@ import {
   crossfade,
   initTransparentBackground,
   initializeSession,
+  isPageBusyOnly,
+  sessionFailure,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
-import {
-  type HdrCompositeContext,
-  type TransitionRange,
-  compositeHdrFrame,
-} from "../../hdrCompositor.js";
-import { type HdrPerfCollector, addHdrTiming, timeHdrPhaseAsync } from "../hdrPerf.js";
+import { type HdrCompositeContext, type TransitionRange } from "../../hdrCompositor.js";
+import { type HdrPerfCollector, addHdrTiming } from "../hdrPerf.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { writeFileExclusiveSync } from "../shared.js";
 import {
@@ -48,14 +46,23 @@ import {
   createShaderTransitionWorkerPool,
 } from "../../shaderTransitionWorkerPool.js";
 import {
+  type LayeredBlend,
   type LayeredTransitionBuffers,
+  blendLayeredTransition,
   captureTransitionFrameOnWorker,
+  alphaPlaneFor,
+  createLayeredTransitionBuffers,
   distributeLayeredHybridFrameRanges,
+  drawNormalFrame,
   ensureFrameWritten,
   partitionTransitionFrames,
   seekInjectAndQueryStacking,
+  transitionAtFrame,
+  transitionOutputAlpha,
+  writeLayeredFrame,
 } from "./captureHdrFrameShared.js";
-import { reportFrameProgress } from "../shared.js";
+import { reportFrameProgress, streamingCaptureProgress } from "../shared.js";
+import { windowStartFrame } from "../frameWindow.js";
 
 export interface HybridLoopInput {
   job: RenderJob;
@@ -66,18 +73,16 @@ export interface HybridLoopInput {
   height: number;
   totalFrames: number;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   hdrCompositeCtx: HdrCompositeContext;
   hdrPerf: HdrPerfCollector | undefined;
   hdrEncoder: StreamingEncoder;
+  alphaRgba?: Buffer;
   domSession: CaptureSession;
   fileServer: FileServerHandle;
   buildCaptureOptions: () => CaptureOptions;
   createRenderVideoFrameInjector: () => Parameters<typeof createCaptureSession>[3];
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
-  compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   workerCount: number;
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
@@ -94,25 +99,24 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     height,
     totalFrames,
     nativeHdrIds,
-    nativeHdrImageIds,
     hdrCompositeCtx,
     hdrPerf,
     hdrEncoder,
+    alphaRgba,
     domSession,
     fileServer,
     buildCaptureOptions,
     createRenderVideoFrameInjector,
     transitionRanges,
     sceneElements,
-    compositeTransfer,
-    hdrTargetTransfer,
     workerCount,
     debugDumpEnabled,
     debugDumpDir,
     assertNotAborted,
     onProgress,
   } = input;
-  const transitionFramesSet = partitionTransitionFrames(transitionRanges, totalFrames);
+  const firstFrame = windowStartFrame(job.frameWindow);
+  const transitionFramesSet = partitionTransitionFrames(transitionRanges, totalFrames, firstFrame);
   const hasTransitions = transitionRanges.length > 0;
   const bufSize = width * height * 6;
 
@@ -127,9 +131,13 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
         createRenderVideoFrameInjector(),
         cfg,
       );
-      await initializeSession(s);
-      await initTransparentBackground(s.page, { clearCompositionRoot: true });
       workerSessions.push(s);
+      try {
+        await initializeSession(s);
+        await initTransparentBackground(s.page, { clearCompositionRoot: true });
+      } catch (error) {
+        throw sessionFailure(s, error);
+      }
     }
     const sessions: CaptureSession[] = [domSession, ...workerSessions];
     const activeWorkerCount = sessions.length;
@@ -146,6 +154,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     }
 
     const workerCanvases: Buffer[] = sessions.map(() => Buffer.alloc(bufSize));
+    const workerAlphas = sessions.map(() => alphaPlaneFor(alphaRgba, width, height));
     // hf#732 PR 5: K-deep ring of transition buffer-triples per worker. The
     // ring lets capture-N+1 proceed on the DOM worker while the shader-blend
     // pool is still working on frames N-K+1..N. Without the ring (PR 4), each
@@ -169,22 +178,43 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       if (!hasTransitions) return null;
       const ring: LayeredTransitionBuffers[] = [];
       for (let k = 0; k < TRANSITION_RING_DEPTH; k++) {
-        ring.push({
-          bufferA: Buffer.alloc(bufSize),
-          bufferB: Buffer.alloc(bufSize),
-          output: Buffer.alloc(bufSize),
-        });
+        ring.push(createLayeredTransitionBuffers(width, height, alphaRgba !== undefined));
       }
       return ring;
     });
     const workerRanges = distributeLayeredHybridFrameRanges(totalFrames, activeWorkerCount);
     let framesWritten = 0;
     const reorderBuffer = createFrameReorderBuffer(0, totalFrames);
+    // The first failure on any worker stops the loop and wakes every worker
+    // parked on the reorder buffer for a frame that will never be written.
+    let failure: Error | null = null;
+    const fail = (err: unknown): void => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (failure) {
+        if (isPageBusyOnly(failure) && !isPageBusyOnly(error)) failure = error;
+        return;
+      }
+      failure = error;
+      reorderBuffer.abort(error);
+    };
+    const throwIfFailed = (): void => {
+      if (failure) throw failure;
+    };
 
-    const writeEncoded = async (frameIdx: number, buf: Buffer): Promise<void> => {
+    const writeEncoded = async (
+      frameIdx: number,
+      buf: Buffer,
+      plane: Uint16Array | undefined,
+    ): Promise<void> => {
       await reorderBuffer.waitForFrame(frameIdx);
       const writeStart = Date.now();
-      ensureFrameWritten(await hdrEncoder.writeFrame(buf), frameIdx, hdrEncoder);
+      // Frames reach here one at a time, in order, so they share the one rgba64le buffer.
+      const alpha = plane && alphaRgba ? { plane, rgba: alphaRgba } : undefined;
+      ensureFrameWritten(
+        await writeLayeredFrame(hdrEncoder, buf, alpha, hdrPerf),
+        frameIdx,
+        hdrEncoder,
+      );
       addHdrTiming(hdrPerf, "encoderWriteMs", writeStart);
       reorderBuffer.advanceTo(frameIdx + 1);
       framesWritten += 1;
@@ -192,7 +222,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       reportFrameProgress(
         job,
         `Layered composite frame ${framesWritten}/${job.totalFrames}`,
-        Math.round(25 + (framesWritten / totalFrames) * 55),
+        streamingCaptureProgress(framesWritten, totalFrames),
         onProgress,
         framesWritten,
         totalFrames,
@@ -202,6 +232,9 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
 
     const workerTaskOf = async (w: number): Promise<void> => {
       const session = sessions[w];
+      const pageFailure = (error: unknown): never => {
+        throw sessionFailure(session, error);
+      };
       const canvas = workerCanvases[w];
       const range = workerRanges[w];
       const ring = workerTransitionRings[w];
@@ -210,132 +243,104 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       // promise is non-null; before reusing the slot for a new capture we
       // await it so the buffer triple is free + the encoder has seen the
       // earlier frame (writeEncoded gates ordering via the reorder buffer).
+      // Slot promises never reject; their failure goes to `fail`.
       const ringInFlight: Array<Promise<void> | null> = ring ? ring.map(() => null) : [];
       let nextRingIdx = 0;
-      for (let i = range.start; i < range.end; i++) {
-        assertNotAborted();
-        const time = (i * job.config.fps.den) / job.config.fps.num;
-        const activeTransition = transitionFramesSet.has(i)
-          ? transitionRanges.find((t) => i >= t.startFrame && i <= t.endFrame)
-          : undefined;
-        if (activeTransition && ring) {
-          // Pick the next ring slot. If it's still in flight from an earlier
-          // capture, await it to drain before reusing its buffer triple.
-          const slot = nextRingIdx;
-          nextRingIdx = (nextRingIdx + 1) % TRANSITION_RING_DEPTH;
-          const prev = ringInFlight[slot];
-          if (prev) await prev;
-          const buffers = ring[slot];
-          if (!buffers) continue;
-          // CAPTURE on the DOM worker (this thread). Fills bufferA/bufferB
-          // synchronously w.r.t. this loop — DOM work can't be pipelined
-          // because the per-worker browser session is single-threaded.
-          await captureTransitionFrameOnWorker({
-            session,
-            frameIdx: i,
-            time,
-            transition: activeTransition,
-            buffers,
-            nativeHdrIds,
-            nativeHdrImageIds,
-            sceneElements,
-            hdrCompositeCtx,
-            width,
-            height,
-            compositeTransfer,
-            hdrTargetTransfer,
-            hdrPerf,
-            log,
-          });
-          const progress =
-            activeTransition.endFrame === activeTransition.startFrame
-              ? 1
-              : (i - activeTransition.startFrame) /
-                (activeTransition.endFrame - activeTransition.startFrame);
-          // BLEND + ENCODE without awaiting. The promise drains back into
-          // `ringInFlight[slot]`; the next iteration that picks `slot`
-          // awaits it. The encoder reorder buffer fences ordering so out-
-          // of-order blend completion is fine.
-          const frameIdx = i;
-          // When the @hyperframes/shader-transitions composition omits the
-          // shader on a transition entry, it requests a CSS crossfade. The
-          // engine-side path uses applyFallbackTransition() on the page; the
-          // producer's Node-side layered pipeline runs the equivalent here
-          // by routing the blend through `crossfade`.
-          const shaderName = activeTransition.shader;
-          const dispatch: Promise<void> = (async () => {
-            if (poolRef && shaderName) {
+      try {
+        for (let i = range.start; i < range.end; i++) {
+          throwIfFailed();
+          assertNotAborted();
+          const frame = firstFrame + i;
+          const time = (frame * job.config.fps.den) / job.config.fps.num;
+          const activeTransition = transitionFramesSet.has(frame)
+            ? transitionAtFrame(transitionRanges, frame)
+            : undefined;
+          if (activeTransition && ring) {
+            // Pick the next ring slot. If it's still in flight from an earlier
+            // capture, await it to drain before reusing its buffer triple.
+            const slot = nextRingIdx;
+            nextRingIdx = (nextRingIdx + 1) % TRANSITION_RING_DEPTH;
+            const prev = ringInFlight[slot];
+            if (prev) await prev;
+            throwIfFailed();
+            const buffers = ring[slot];
+            if (!buffers) continue;
+            // CAPTURE on the DOM worker (this thread). Fills bufferA/bufferB
+            // synchronously w.r.t. this loop — DOM work can't be pipelined
+            // because the per-worker browser session is single-threaded.
+            await captureTransitionFrameOnWorker({
+              session,
+              frameIdx: frame,
+              time,
+              transition: activeTransition,
+              buffers,
+              nativeHdrIds,
+              sceneElements,
+              hdrCompositeCtx,
+              hdrPerf,
+            }).catch(pageFailure);
+            const progress =
+              activeTransition.endFrame === activeTransition.startFrame
+                ? 1
+                : (frame - activeTransition.startFrame) /
+                  (activeTransition.endFrame - activeTransition.startFrame);
+            // BLEND + ENCODE without awaiting. The promise drains back into
+            // `ringInFlight[slot]`; the next iteration that picks `slot`
+            // awaits it. The encoder reorder buffer fences ordering so out-
+            // of-order blend completion is fine.
+            const frameIdx = i;
+            // When the @hyperframes/shader-transitions composition omits the
+            // shader on a transition entry, it requests a CSS crossfade. The
+            // engine-side path uses applyFallbackTransition() on the page; the
+            // producer's Node-side layered pipeline runs the equivalent here
+            // by routing the blend through `crossfade`.
+            const shaderName = activeTransition.shader;
+            const blend = layeredBlendOf(poolRef, shaderName, width, height, progress);
+            const dispatch: Promise<void> = (async () => {
               const blendStart = Date.now();
-              const result = await poolRef.run({
-                shader: shaderName,
-                bufferA: buffers.bufferA,
-                bufferB: buffers.bufferB,
-                output: buffers.output,
-                width,
-                height,
-                progress,
-              });
-              buffers.bufferA = result.bufferA;
-              buffers.bufferB = result.bufferB;
-              buffers.output = result.output;
+              await blendLayeredTransition(blend, buffers, hdrPerf);
               addHdrTiming(hdrPerf, "transitionCompositeMs", blendStart);
-            } else {
-              const transitionFn: TransitionFn = shaderName
-                ? (TRANSITIONS[shaderName] ?? crossfade)
-                : crossfade;
-              const blendStart = Date.now();
-              transitionFn(
-                buffers.bufferA,
-                buffers.bufferB,
-                buffers.output,
-                width,
-                height,
-                progress,
+              await writeEncoded(frameIdx, buffers.output, transitionOutputAlpha(buffers));
+            })();
+            ringInFlight[slot] = dispatch.then(() => undefined, fail);
+          } else {
+            // Rebind ctx to this worker's session and hook for per-layer captures
+            const wctx: HdrCompositeContext = {
+              ...hdrCompositeCtx,
+              domSession: session,
+              beforeCaptureHook: session.onBeforeCapture,
+            };
+            await drawNormalFrame(wctx, canvas, workerAlphas[w], { index: i, frame, time }, () =>
+              seekInjectAndQueryStacking(
+                session.page,
+                time,
+                session.onBeforeCapture,
+                nativeHdrIds,
+                hdrPerf,
+                "frameSeekMs",
+                "frameInjectMs",
+                "stackingQueryMs",
+              ),
+            ).catch(pageFailure);
+            if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
+              writeFileExclusiveSync(
+                join(debugDumpDir, `frame_${String(i).padStart(4, "0")}_final_rgb48le.bin`),
+                canvas,
               );
-              addHdrTiming(hdrPerf, "transitionCompositeMs", blendStart);
             }
-            await writeEncoded(frameIdx, buffers.output);
-          })();
-          // Catch on a separate handle so an unhandled-rejection can't fire
-          // if no one awaits this slot before the worker exits. The error
-          // is re-thrown on the next await (slot reuse OR end-of-task drain).
-          ringInFlight[slot] = dispatch.catch((err: unknown) => {
-            throw err instanceof Error ? err : new Error(String(err));
-          });
-        } else {
-          const stackingInfo = await seekInjectAndQueryStacking(
-            session.page,
-            time,
-            session.onBeforeCapture,
-            nativeHdrIds,
-            hdrPerf,
-            "frameSeekMs",
-            "frameInjectMs",
-            "stackingQueryMs",
-          );
-          canvas.fill(0);
-          // Rebind ctx to this worker's session for per-layer captures
-          const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
-          await timeHdrPhaseAsync(hdrPerf, "normalCompositeMs", () =>
-            compositeHdrFrame(wctx, canvas, time, stackingInfo, undefined, i),
-          );
-          if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
-            writeFileExclusiveSync(
-              join(debugDumpDir, `frame_${String(i).padStart(4, "0")}_final_rgb48le.bin`),
-              canvas,
-            );
+            await writeEncoded(i, canvas, workerAlphas[w]);
           }
-          await writeEncoded(i, canvas);
         }
+      } catch (err) {
+        fail(err);
+      } finally {
+        await Promise.all(ringInFlight);
       }
-      // Drain any pipelined blends still in flight on this worker before
-      // returning. If any rejected, the rejection bubbles here so
-      // `Promise.all` over `workerTaskOf` sees the failure.
-      for (const pending of ringInFlight) {
-        if (pending) await pending;
-      }
+      throwIfFailed();
     };
-    await Promise.all(sessions.map((_, w) => workerTaskOf(w)));
+    // allSettled: every worker's ring settles before the pool is terminated.
+    await Promise.allSettled(sessions.map((_, w) => workerTaskOf(w)));
+    throwIfFailed();
     await reorderBuffer.waitForAllDone();
   } finally {
     for (const s of workerSessions) {
@@ -353,4 +358,25 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       });
     }
   }
+}
+
+/** The transition's blend: on the worker pool when there is one and a named shader, else inline. */
+function layeredBlendOf(
+  pool: ShaderTransitionWorkerPool | null,
+  shaderName: string | undefined,
+  width: number,
+  height: number,
+  progress: number,
+): LayeredBlend {
+  if (pool && shaderName) {
+    return (bufferA, bufferB, output) =>
+      pool.run({ shader: shaderName, bufferA, bufferB, output, width, height, progress });
+  }
+  const transitionFn: TransitionFn = shaderName
+    ? (TRANSITIONS[shaderName] ?? crossfade)
+    : crossfade;
+  return async (bufferA, bufferB, output) => {
+    transitionFn(bufferA, bufferB, output, width, height, progress);
+    return { bufferA, bufferB, output };
+  };
 }

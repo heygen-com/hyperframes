@@ -62,10 +62,13 @@ vi.mock("node:fs", async () => {
 vi.mock("./privateProjectFile.js", async () => {
   const { win32 } = await vi.importActual<typeof import("node:path")>("node:path");
   return {
-    receivedRecordStatus: (projectDir: string) => ({
-      path: win32.join(projectDir, ".hyperframes", "received-files.json"),
-      listed: [win32.join(projectDir, "index.html")],
-    }),
+    *receivedRecordStatusSteps(projectDir: string) {
+      yield* [];
+      return {
+        path: win32.join(projectDir, ".hyperframes", "received-files.json"),
+        listed: [win32.join(projectDir, "index.html")],
+      };
+    },
     linksOutside: (projectDir: string, path: string) => {
       disk.touched.push(path);
       const rel = win32.relative(projectDir, path);
@@ -127,6 +130,20 @@ describe("outsideAssetsAllowed under Windows rules", () => {
     }
     expect(line).toContain("D:\\media\\pic.png");
     expect(disk.touched).toContain("D:\\media\\pic.png");
+  });
+
+  it("keeps Windows separators in CSS imports and drive paths", () => {
+    const css = `@import "\\\\host\\share\\theme.css"; body { background: url("D:\\media\\pic.png") }`;
+    const { line } = decide(PROJECT, '<link rel="stylesheet" href="style.css">', css);
+    expect(line).toContain(`\\\\host\\share\\theme.css`);
+    expect(line).toContain(`D:\\media\\pic.png`);
+    expect(disk.touched.filter(onAShare)).toEqual([]);
+  });
+
+  it("decodes an escaped space when the CSS also escapes the drive separators", () => {
+    const css = String.raw`body { background: url(D:\\media\\draft\ 1.gif) }`;
+    decide(PROJECT, '<link rel="stylesheet" href="style.css">', css);
+    expect(disk.touched).toContain(String.raw`D:\media\draft 1.gif`);
   });
 
   it("still checks a file on the share the project itself lives on", () => {

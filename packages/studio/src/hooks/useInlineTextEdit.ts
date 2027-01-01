@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
 import { usePreviewReadOnly } from "../components/editor/previewReadOnlyContext";
+import { usePlayerStore } from "../player/store/playerStore";
 import { holdSealedFrameKeyboard } from "../player/lib/sealedFrameKeyboard";
-import { settleOnDrain, trackStudioPendingEdit } from "../utils/studioPendingEdits";
+import { inStudioEdit, startStudioPendingEdit } from "../utils/studioPendingEdits";
+import { settleOnDrain } from "../utils/openTextEdits";
+import { rememberFileAtOpen } from "./savedText";
+import { sealedTextEditAway } from "./textEditAway";
 import {
   isTextTargetWriting,
   landedTextFor,
@@ -16,11 +20,18 @@ import {
   endStudioManualEditGesture,
   countStudioManualEditSave,
 } from "../components/editor/manualEditGesture";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import { previewStandIn } from "../components/editor/previewDrafts";
 import { requestOverlayFrames } from "../components/editor/overlayFrameLoop";
 import { previewEditingClient, previewRequest } from "../player/lib/previewChannel";
 import { editPreviewElement, previewTextEdit } from "../player/lib/previewElements";
-import { caretRangeAt, takePlainTextOnly } from "@hyperframes/core/runtime/editing-port";
+import {
+  caretRangeAt,
+  placeCaretAtEnd,
+  takePlainTextOnly,
+} from "@hyperframes/core/runtime/editing-port";
+import { isImeComposing } from "../utils/imeComposition";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 /**
  * Editing an element's text where it sits, in the composition itself.
@@ -75,6 +86,7 @@ export interface InlineTextEditSession {
    * restore the colours it replaced, not just the letters.
    */
   original: string;
+  before?: Element;
   /** The element's own outline, to put back when the session ends. */
   outline: string;
   /** The element's own outline offset, restored with the outline. */
@@ -83,6 +95,8 @@ export interface InlineTextEditSession {
   gesture?: string;
   /** A sealed preview's stand-in: the frame runs the edit, reached through its editing port. */
   sealed?: { iframe: HTMLIFrameElement; handle: string };
+  /** The selection this edit opened on, so its save needs no second read of a sealed frame. */
+  openedOn?: DomEditSelection;
   keyboard?: () => void;
 }
 
@@ -92,6 +106,8 @@ export interface InlineTextEditCommit {
   element: HTMLElement;
   html: string;
   previousHtml: string;
+  /** The selection the edit opened on, for a save that would otherwise read the element again. */
+  openedOn?: DomEditSelection;
 }
 
 export interface InlineTextEditControls {
@@ -101,7 +117,11 @@ export interface InlineTextEditControls {
    * document, so the caret can open where the user pointed rather than at a
    * fixed end. Returns false when a session is already open.
    */
-  start: (element: HTMLElement, caretAt?: { x: number; y: number }) => boolean;
+  start: (
+    element: HTMLElement,
+    caretAt?: { x: number; y: number },
+    openedOn?: DomEditSelection,
+  ) => boolean;
   /** Hand the current text to the commit function and close. */
   commit: () => void;
   /** Put the original text back and close, persisting nothing. */
@@ -134,6 +154,7 @@ const PREVIEW_DID_NOT_ANSWER = "the preview did not answer";
 // The newest session per element: an older one that settles late must not write over it.
 const latestEdit = new WeakMap<HTMLElement, InlineTextEditSession>();
 const openSealedEdit = new WeakMap<HTMLElement, InlineTextEditSession>();
+const notYetEditable = new WeakSet<InlineTextEditSession>();
 const settledWhileSaving = new WeakMap<HTMLElement, InlineTextEditSession>();
 
 // The frame shows this session's original once it ends unsaved; a save that landed meanwhile shows over it.
@@ -237,6 +258,7 @@ function settleWhileOpen(
   const settle = () => openRef.current === session && save.current();
   const stop = settleOnDrain(settle);
   openOn.set(session.element, settle);
+  rememberFileAtOpen(session.element, session.openedOn);
   return () => {
     stop();
     if (openOn.get(session.element) === settle) openOn.delete(session.element);
@@ -247,6 +269,16 @@ function settleWhileOpen(
 /** Ends the frame's session with its original back, as a refused or failed reply must. */
 function endWithOriginal(sealed: NonNullable<InlineTextEditSession["sealed"]>): void {
   void previewTextEdit(sealed.iframe, { handle: sealed.handle, action: "end", keep: false });
+}
+
+/** Read as the edit opens, so a press already on its way when the preview fails opens nothing. */
+const editRefused = (readOnly: boolean) => readOnly || usePlayerStore.getState().previewFailed;
+
+function useSaveOnPreviewFailure(commit: () => void): void {
+  const previewFailed = usePlayerStore((state) => state.previewFailed);
+  useEffect(() => {
+    if (previewFailed) commit();
+  }, [previewFailed, commit]);
 }
 
 export function useInlineTextEdit({
@@ -287,9 +319,7 @@ export function useInlineTextEdit({
     open.element.style.outline = open.outline;
     open.element.style.outlineOffset = open.outlineOffset;
     if (open.element.isConnected) {
-      // Drop the highlight too. Removing contenteditable and blurring leaves a
-      // selection made inside the element painted on screen, so a word picked
-      // with a double press stayed grey after the click that closed the edit.
+      // Drop the highlight too: blurring leaves a selection inside the element painted on screen.
       clearSelectionWithin(open.element);
       open.element.blur();
     }
@@ -297,8 +327,12 @@ export function useInlineTextEdit({
   }, []);
 
   const start = useCallback(
-    (element: HTMLElement, caretAt?: { x: number; y: number }): boolean => {
-      if (openRef.current || readOnly) return false;
+    (
+      element: HTMLElement,
+      caretAt?: { x: number; y: number },
+      openedOn?: DomEditSelection,
+    ): boolean => {
+      if (openRef.current || editRefused(readOnly)) return false;
       const sealed = previewStandIn(element);
       if (sealed) {
         const gesture = beginStudioManualEditGesture(element, "edit");
@@ -309,6 +343,7 @@ export function useInlineTextEdit({
           outline: "",
           outlineOffset: "",
           sealed,
+          openedOn,
           gesture,
           keyboard,
         };
@@ -318,7 +353,12 @@ export function useInlineTextEdit({
         setSession(open);
         onPause?.();
         sealed.iframe.focus();
-        const params = { handle: sealed.handle, action: "start" as const, caret: caretAt ?? null };
+        const params = {
+          handle: sealed.handle,
+          action: "start" as const,
+          caret: caretAt ?? null,
+          ...sealedTextEditAway(sealed.iframe, sealed.handle),
+        };
         // Saves land in gesture order, as a scriptable preview applies them, so the edit opens on their text.
         const begin = () =>
           openRef.current === open ? previewTextEdit(sealed.iframe, params) : Promise.resolve(null);
@@ -338,14 +378,12 @@ export function useInlineTextEdit({
       const open = {
         element,
         original: element.innerHTML,
+        before: element.cloneNode(true) as Element,
         outline: element.style.outline,
         outlineOffset: element.style.outlineOffset,
         gesture: beginStudioManualEditGesture(element, "edit"),
       };
-      // Drawn on the element itself, not in Studio's overlay above it. This is
-      // the only mark that says the caret is in the TEXT rather than the
-      // element being selected, and it has to sit in the same document as the
-      // caret to read that way.
+      // Drawn on the element itself, in the caret's document, so it says the caret is in the text.
       element.style.outline = EDITING_OUTLINE;
       element.style.outlineOffset = "2px";
       openRef.current = open;
@@ -353,48 +391,65 @@ export function useInlineTextEdit({
       setSession(open);
       onPause?.();
 
-      element.setAttribute("contenteditable", EDITABLE);
-      // Focused and selected on the next frame, not now. The press that opened
-      // this is still in flight: the canvas overlay takes focus on its own
-      // pointer-down, and the click that follows puts a caret in the element
-      // and collapses any selection. Doing it after all of that is what lands.
-      const view = element.ownerDocument.defaultView;
-      const raf = view?.requestAnimationFrame(() => {
-        framesRef.current = null;
-        if (openRef.current?.element !== element) return;
-        element.focus({ preventScroll: true });
-        placeCaret(element, caretAt);
-      });
-      framesRef.current = raf ?? null;
+      const begin = () => {
+        if (openRef.current !== open) return;
+        notYetEditable.delete(open);
+        open.original = element.innerHTML;
+        open.before = element.cloneNode(true) as Element;
+        element.setAttribute("contenteditable", EDITABLE);
+        // Focused and selected on the next frame, not now. The press that opened
+        // this is still in flight: the canvas overlay takes focus on its own
+        // pointer-down, and the click that follows puts a caret in the element
+        // and collapses any selection. Doing it after all of that is what lands.
+        const view = element.ownerDocument.defaultView;
+        const raf = view?.requestAnimationFrame(() => {
+          framesRef.current = null;
+          if (openRef.current?.element !== element) return;
+          element.focus({ preventScroll: true });
+          placeCaret(element, caretAt);
+        });
+        framesRef.current = raf ?? null;
+      };
+      const settled = textSavesSettled(element);
+      if (settled) {
+        notYetEditable.add(open);
+        void settled.then(begin);
+      } else begin();
       return true;
     },
     [onPause, readOnly, teardown],
   );
 
   const endSealed = useCallback(
-    (open: InlineTextEditSession, keep: boolean) => {
-      const sealed = open.sealed!;
-      const order = nextTextSaveOrder();
-      // A session the frame already closed (a blur) posted its outcome ahead of this end's reply.
-      let endedFirst: { html: string | null; previous: string } | null = null;
-      const stopListening = previewEditingClient(sealed.iframe).onTextEditEnded((ended) => {
-        if (ended.handle === sealed.handle) endedFirst ??= ended;
-      });
-      const params = { handle: sealed.handle, action: "end" as const, keep };
-      const ended = previewTextEdit(sealed.iframe, params).then((reply) => {
-        stopListening();
-        const outcome = reply?.applied ? reply : endedFirst;
-        if (!outcome) return reply === null && frameGone(open, keep, onLost);
-        const kept = keptMarkup(outcome);
-        if (!kept) return;
-        if (keep) return onCommit(orderedSave({ element: open.element, ...kept }, order));
-        if (outcome === endedFirst) {
-          const back = { html: kept.previousHtml, expect: kept.html };
-          void editPreviewElement(sealed.iframe, sealed.handle, back);
-        }
-      });
-      return trackStudioPendingEdit(ended.finally(() => sealedEditSettled(open)));
-    },
+    (open: InlineTextEditSession, keep: boolean) =>
+      startStudioPendingEdit((editIds) => {
+        const sealed = open.sealed!;
+        const order = nextTextSaveOrder();
+        // A session the frame already closed (a blur) posted its outcome ahead of this end's reply.
+        let endedFirst: { html: string | null; previous: string } | null = null;
+        const stopListening = previewEditingClient(sealed.iframe).onTextEditEnded((ended) => {
+          if (ended.handle === sealed.handle) endedFirst ??= ended;
+        });
+        const params = { handle: sealed.handle, action: "end" as const, keep };
+        const ended = previewTextEdit(sealed.iframe, params).then((reply) => {
+          stopListening();
+          const outcome = reply?.applied ? reply : endedFirst;
+          if (!outcome) return reply === null && frameGone(open, keep, onLost);
+          const kept = keptMarkup(outcome);
+          if (!kept) return;
+          if (keep)
+            return inStudioEdit(editIds, () =>
+              onCommit(
+                orderedSave({ element: open.element, openedOn: open.openedOn, ...kept }, order),
+              ),
+            );
+          if (outcome === endedFirst) {
+            const back = { html: kept.previousHtml, expect: kept.html };
+            void editPreviewElement(sealed.iframe, sealed.handle, back);
+          }
+        });
+        return ended.finally(() => sealedEditSettled(open));
+      }),
     [onCommit, onLost],
   );
 
@@ -405,24 +460,30 @@ export function useInlineTextEdit({
       teardown();
       return handedOff(open.element, endSealed(open, true));
     }
+    if (notYetEditable.has(open)) return void teardown();
     // Sanitised here, in the element, so the preview shows exactly what will be
     // saved rather than something the server will quietly cut down.
-    sanitizeRichTextChildren(open.element);
+    sanitizeRichTextChildren(open.element, open.before);
     const html = takeDraft(open);
     if (html === open.original) return void teardown();
     // Counted and pending before the edit closes, so a reload waits for the save, not the mark.
     let settle: (saving: unknown) => void = () => {};
-    const saving = trackStudioPendingEdit(new Promise((resolve) => (settle = resolve)));
+    let editIds!: StudioEditIds;
+    const saving = startStudioPendingEdit((ids) => {
+      editIds = ids;
+      return new Promise((resolve) => (settle = resolve));
+    });
     const commitText = () => {
       teardown();
       // After teardown, so the commit path's own resync does not fight an
       // element that is still editable.
       return onCommit(orderedSave({ element: open.element, html, previousHtml: open.original }));
     };
-    settle(countStudioManualEditSave(open.element, commitText));
+    settle(inStudioEdit(editIds, () => countStudioManualEditSave(open.element, commitText)));
     return handedOff(open.element, saving);
   }, [onCommit, teardown, endSealed]);
   const commit = useCallback(() => void save(), [save]);
+  useSaveOnPreviewFailure(commit);
 
   const cancel = useCallback(() => {
     const open = openRef.current;
@@ -431,7 +492,7 @@ export function useInlineTextEdit({
       teardown();
       return void endSealed(open, false);
     }
-    open.element.innerHTML = open.original;
+    if (!notYetEditable.has(open)) open.element.innerHTML = open.original;
     teardown();
   }, [teardown, endSealed]);
 
@@ -446,10 +507,14 @@ export function useInlineTextEdit({
       const kept = keptMarkup(ended);
       if (ended.html === null) endWithOriginal(sealed);
       const saving = kept
-        ? trackStudioPendingEdit(
+        ? startStudioPendingEdit(() =>
             handedOff(
               session.element,
-              Promise.resolve(onCommit(orderedSave({ element: session.element, ...kept }))),
+              Promise.resolve(
+                onCommit(
+                  orderedSave({ element: session.element, openedOn: session.openedOn, ...kept }),
+                ),
+              ),
             ),
           )
         : undefined;
@@ -475,6 +540,7 @@ export function useInlineTextEdit({
     if (!element || session.sealed) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       // Shift+Enter is a line break in a multi-line element, and is left alone.
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
@@ -529,34 +595,4 @@ function placeCaret(element: HTMLElement, at?: { x: number; y: number }): void {
     return;
   }
   placeCaretAtEnd(element);
-}
-
-/**
- * Put the caret after the last character, with nothing selected.
- *
- * Selecting the whole text would mean the next keystroke silently destroys it,
- * which is a bad thing to do to someone who double-clicked to fix a typo. A
- * caret at the end is where a person who wants to keep typing expects to be,
- * and everything else stays available: click anywhere to move it, drag to
- * select, Cmd+A to take the lot.
- */
-function placeCaretAtEnd(element: HTMLElement): void {
-  const doc = element.ownerDocument;
-  const selection = doc.defaultView?.getSelection();
-  if (!selection) return;
-  const range = doc.createRange();
-  // Into the text node, not just past the last child: collapsing the element's
-  // contents leaves the caret at a node boundary, which types in the right
-  // place but reports itself as "after child 0" and is a different position
-  // from the one the user sees at the end of the word.
-  const last = element.lastChild;
-  if (last && last.nodeType === 3) {
-    range.setStart(last, last.textContent?.length ?? 0);
-    range.collapse(true);
-  } else {
-    range.selectNodeContents(element);
-    range.collapse(false);
-  }
-  selection.removeAllRanges();
-  selection.addRange(range);
 }

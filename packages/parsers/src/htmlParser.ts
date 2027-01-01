@@ -14,7 +14,11 @@ import type {
 import { validateCompositionGsap } from "./gsapSerialize";
 import { parseCompositionVariables } from "./compositionVariables.js";
 import { walkCompositionDescendants } from "./hfIds.js";
-import { firstTemplateContent } from "./subCompositionValidity.js";
+import {
+  firstTemplateContent,
+  holdsCompositionRoot,
+  type HoldsCompositionRootOptions,
+} from "./subCompositionValidity.js";
 import { assignHfIds } from "./hfIdAssignment.js";
 import { queryByAttr } from "./utils/cssSelector.js";
 import { removeAnimationsForSelectors } from "./gsapWriterAcorn.js";
@@ -89,8 +93,7 @@ function getElementName(el: Element): string {
   return el.id || el.className?.toString().split(" ")[0] || "Element";
 }
 
-function getZIndex(el: Element): number {
-  const timing = readClipTiming(el);
+function getZIndex(el: Element, timing = readClipTiming(el)): number {
   if (timing.trackSource !== "default" && timing.trackSource !== "invalid") {
     return timing.trackIndex;
   }
@@ -242,7 +245,7 @@ export function parseHtml(html: string): ParsedHtml {
     // persist until the user re-saves the composition through Studio. Not a bug.
     const id = el.getAttribute("data-hf-id") || el.id || `element-${++idCounter}`;
     const name = getElementName(el);
-    const zIndex = getZIndex(el);
+    const zIndex = getZIndex(el, timing);
 
     // Parse data-keyframes attribute if present
     const keyframesAttr = el.getAttribute("data-keyframes");
@@ -759,7 +762,11 @@ export function removeElementWithGsapCascade(doc: Document, element: Element): v
   }
 }
 
-export function removeElementFromHtml(html: string, elementId: string): string {
+export function removeElementFromHtml(
+  html: string,
+  elementId: string,
+  options?: HoldsCompositionRootOptions,
+): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
   if (!doc.documentElement) {
@@ -768,7 +775,9 @@ export function removeElementFromHtml(html: string, elementId: string): string {
     );
   }
   const element = doc.getElementById(elementId);
-  if (element) removeElementWithGsapCascade(doc, element);
+  if (element && !holdsCompositionRoot(doc, element, options)) {
+    removeElementWithGsapCascade(doc, element);
+  }
   return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
 }
 

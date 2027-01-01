@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Canopy Part Title</h1>
   <p>Leaves sweep through the frame and part to reveal the headline.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-canopy-part-title&amp;prompt=Make%20a%20video%20with%20the%20Canopy%20Part%20Title%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -18,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/canopy-part-title/canopy-part-title.html"
   title="Canopy Part Title"
   variables={[{"id":"headline1","type":"string","label":"Headline 1","default":"Understory"},{"id":"headline2","type":"string","label":"Headline 2","default":"Move slowly"},{"id":"font","type":"string","label":"Headline font","default":"Helvetica"},{"id":"fontWeight","type":"number","label":"Font weight","default":900,"min":100,"max":900,"step":100},{"id":"fontSize","type":"number","label":"Font size (1 = auto-fit)","default":1,"min":0.3,"max":2,"step":0.01},{"id":"letterSpacing","type":"number","label":"Letter spacing (em)","default":0.01,"min":-0.2,"max":1,"step":0.01},{"id":"background","type":"color","label":"Background","default":"#020805"},{"id":"leafCount","type":"number","label":"Leaves per sweep","default":170,"min":40,"max":320,"step":1},{"id":"stayCount","type":"number","label":"Leaves left behind","default":5,"min":0,"max":20,"step":1},{"id":"sweepSpeed","type":"number","label":"Sweep speed","default":1,"min":0.3,"max":3,"step":0.05},{"id":"retainedBreeze","type":"number","label":"Retained leaf breeze","default":1,"min":0,"max":2,"step":0.05}]}
-  meta={{"duration":12,"width":1920,"height":1080,"category":"3D motion","badge":"Stable","codeLines":1389}}
+  meta={{"duration":12,"width":1920,"height":1080,"category":"3D motion","badge":"Stable","codeLines":1394}}
   attribution={{"path":"registry/blocks/canopy-part-title","tags":["3d-motion","title-card","leaves","organic","depth-of-field","two-headlines","sweep"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/blocks/canopy-part-title/canopy-part-title.html"
@@ -1345,10 +1349,15 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       }
 
       function onSeek(event) {
-        const time = clamp(Number(event.detail?.time) || 0, 0, DUR);
-        const timeline = window.__timelines["canopy-part-title"];
-        timeline.totalTime(time, true);
-        renderAt(time);
+        repaint(event.detail?.time);
+      }
+      function repaint(time) {
+        const local = tl ? tl.time() : 0;
+        const host = renderer.domElement.closest("[data-composition-id]");
+        const start = host && window.__hfResolveMediaStartSeconds?.(host);
+        const offset = start ?? Number(host?.dataset.start ?? 0);
+        const precise = time - offset;
+        renderAt(Math.abs(precise - local) < 1e-6 ? precise : local);
       }
       window.addEventListener("hf-seek", onSeek);
       window.__cptInstance = {
@@ -1382,7 +1391,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       for (const { group } of leaves) group.visible = true;
       renderer.compile(scene, camera);
       renderAt(0);
-      renderAt(window.__hfThreeTime ?? (tl ? tl.time() : 0));
+      repaint(window.__hfThreeTime);
       /* Draw across the timeline and flush the GPU before ready, so shader links
          and texture uploads land in the readiness gate, not the first visible frames. */
       async function warmGpu() {

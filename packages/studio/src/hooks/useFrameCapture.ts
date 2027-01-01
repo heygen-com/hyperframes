@@ -1,6 +1,7 @@
 import { useMemo, useState, useCallback, useRef, type MouseEvent } from "react";
 import { useMountEffect } from "./useMountEffect";
 import { liveTime, usePlayerStore } from "../player";
+import { usePreviewVariablesStore } from "./previewVariablesStore";
 import { buildFrameCaptureFilename, buildFrameCaptureUrl } from "../utils/frameCapture";
 import { studioApiFetch } from "../utils/studioApiFetch";
 
@@ -109,6 +110,7 @@ export function useFrameCapture({
     [activeCompPath, playheadTime, projectId, showToast, waitForPendingDomEditSaves],
   );
 
+  const previewValues = usePreviewVariablesStore((s) => s.values);
   const captureFrameHref = useMemo(
     () =>
       projectId
@@ -117,9 +119,10 @@ export function useFrameCapture({
             compositionPath: activeCompPath,
             currentTime: captureFrameTime,
             version: captureStamp,
+            variables: previewValues,
           })
         : "#",
-    [projectId, activeCompPath, captureFrameTime, captureStamp],
+    [projectId, activeCompPath, captureFrameTime, captureStamp, previewValues],
   );
   const captureFrameFilename = buildFrameCaptureFilename(activeCompPath, captureFrameTime);
 

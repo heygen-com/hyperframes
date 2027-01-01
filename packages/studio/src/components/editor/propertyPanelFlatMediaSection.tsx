@@ -89,6 +89,11 @@ export function FlatMediaSection({
   const constantRate = Number.parseFloat(element.dataAttributes["playback-rate"] ?? "1") || 1;
   const playbackRate =
     rate?.automated && rate.automatedValue !== undefined ? rate.automatedValue : constantRate;
+  const commitSpeed = (speed: number) => {
+    if (rate?.automated) return rate.onCommitAt(speed);
+    void onSetAttribute("playback-rate", formatNumericValue(speed));
+    return true;
+  };
   const sourceDuration =
     Number.parseFloat(element.dataAttributes["source-duration"] ?? "") ||
     (el as HTMLMediaElement).duration ||
@@ -279,20 +284,10 @@ export function FlatMediaSection({
                 max={1000}
                 tier={playbackRate === 1 ? "default" : "explicitCustom"}
                 displayValue={`${formatNumericValue(playbackRate)}x`}
-                onCommit={(next) => {
-                  const speed = fromUnit(RATE_RANGE, next / 1000);
-                  if (rate?.automated) {
-                    rate.onCommitAt(speed);
-                  } else {
-                    void onSetAttribute("playback-rate", formatNumericValue(speed));
-                  }
-                }}
+                onCommit={(next) => commitSpeed(fromUnit(RATE_RANGE, next / 1000))}
                 onCommitText={(text) => {
                   const speed = parseRateInput(text);
-                  if (speed === null) return false;
-                  if (rate?.automated) rate.onCommitAt(speed);
-                  else void onSetAttribute("playback-rate", formatNumericValue(speed));
-                  return true;
+                  return speed !== null && commitSpeed(speed);
                 }}
               />
             </div>

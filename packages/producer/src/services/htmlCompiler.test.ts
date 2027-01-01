@@ -1,7 +1,14 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync } from "node:fs";
+import {
+  mkdtempSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runInThisContext } from "node:vm";
@@ -10,7 +17,7 @@ import { interpolateVolumeGain } from "@hyperframes/core/media-volume-envelope";
 import { redactTelemetryString } from "@hyperframes/core";
 import { _clearGoogleFontCssCacheForTests } from "@hyperframes/core/fonts/embed";
 import { defaultLogger } from "../logger.js";
-import { NotMediaPayloadError, _setDownloadFetchForTests } from "@hyperframes/engine";
+import { NotMediaPayloadError, _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import {
   collectExternalAssets,
   compileForRender,
@@ -23,6 +30,7 @@ import {
   discoverAudioVolumeAutomationFromTimeline,
   discoverVideoVisibilityFromTimeline,
   inlineExternalScripts,
+  isOperatorMirrorGsapUrl,
   localizeRemoteMediaSources,
   localizeRemoteImageSources,
   localizeRemoteFontFaces,
@@ -295,6 +303,20 @@ describe("collectExternalAssets", () => {
     expect(result.html).toBe(html); // unchanged
   });
 
+  it("leaves out a private project file named by a path spelled outside the project", () => {
+    const alias = `${projectDir}-alias`;
+    symlinkSync(projectDir, alias);
+    mkdirSync(join(projectDir, ".git"), { recursive: true });
+    writeFileSync(join(projectDir, ".git", "clip.png"), "fake-private");
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+    const html = `<html><body><img src="../project-alias/.git/clip.png"><img src="../project-alias/logo.png"></body></html>`;
+    const result = collectExternalAssets(html, projectDir, log);
+    rmSync(alias, { force: true });
+    expect([...result.externalAssets.values()]).toEqual([join(alias, "logo.png")]);
+    expect(warnings).toHaveLength(1);
+  });
+
   it("collects and rewrites assets outside projectDir via src attribute", () => {
     const html = `<html><body><img src="../external/hero.png"></body></html>`;
     const result = collectExternalAssets(html, projectDir);
@@ -427,6 +449,120 @@ describe("inlineExternalScripts", () => {
       if (previous === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
       else process.env.HYPERFRAMES_GSAP_BASE_URL = previous;
     }
+  });
+
+  const MIRROR_ROOT = "http://127.0.0.1:8080/vendor/npm";
+
+  async function withMirror<T>(
+    respond: (url: string) => Response,
+    run: (asked: string[]) => Promise<T>,
+    env: Record<string, string | undefined> = {},
+  ): Promise<T> {
+    const asked: string[] = [];
+    const record = mock(async (url: string | URL | Request) => {
+      asked.push(String(url instanceof Request ? url.url : url));
+      return respond(String(url));
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = record as unknown as typeof fetch;
+    _setDownloadFetchForTests(record);
+    const vars = { HYPERFRAMES_GSAP_BASE_URL: MIRROR_ROOT, ...env };
+    const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+    for (const [key, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    try {
+      return await run(asked);
+    } finally {
+      globalThis.fetch = originalFetch;
+      _setDownloadFetchForTests();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  it("never requests other paths under a loopback mirror from Node", async () => {
+    const others = [
+      `${MIRROR_ROOT}/private/config.json`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/..%2f..%2fadmin.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js?token=1`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js#x`,
+      `${MIRROR_ROOT}/gsap@latest/dist/gsap.min.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/sub/x.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.json`,
+      `${MIRROR_ROOT}/left-pad@1.0.0/dist/index.js`,
+    ];
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(
+          others.map((src) => `<script src="${src}"></script>`).join(""),
+        );
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+    );
+  });
+
+  it("recognises only the GSAP files the compiler names under the mirror", () => {
+    const mirror = `${MIRROR_ROOT}/`;
+    for (const file of ["gsap.min.js", "CustomEase.min.js", "MotionPathPlugin.min.js", "gsap.js"]) {
+      expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/${file}`, mirror)).toBe(true);
+    }
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/gsap.min.js`, undefined)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/%2e%2e/x.js`, mirror)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0\\dist\\gsap.min.js`, mirror)).toBe(false);
+    expect(
+      isOperatorMirrorGsapUrl(
+        "http://127.0.0.1:8081/vendor/npm/gsap@3.15.0/dist/gsap.min.js",
+        mirror,
+      ),
+    ).toBe(false);
+  });
+
+  it("stops reading a mirror script once it passes the size limit", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/Oversized.min.js`;
+    await withMirror(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled += 1;
+              if (pulled > 64) controller.close();
+              else controller.enqueue(chunk);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([src]);
+        expect(cancelled).toBe(true);
+        expect(pulled).toBeLessThan(24);
+        expect(result).toContain(`src="${src}"`);
+      },
+    );
+  });
+
+  it("refuses a non-public mirror when the render network is restricted", async () => {
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/CustomEase.min.js`;
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+      { PRODUCER_RESTRICT_PAGE_NETWORK: "true" },
+    );
   });
 
   it("checks every redirect of a CDN script before following it", async () => {
@@ -1040,6 +1176,66 @@ describe("detectRenderModeHints", () => {
 </body></html>`;
   }
 
+  it.each([
+    [
+      '<div data-composition-id="intro"><b data-composition-id="credits">Nested</b></div>',
+      "credits",
+    ],
+    ['<div data-composition-id="intro">Intro</div>', " credits "],
+  ])("renders only the selected outer scene after %s", async (prefix, id) => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-outer-scenes-", [{ id: "credits", src }], {
+      "scenes.html": `<template>${prefix}<div data-composition-id="${id}">Actual</div></template>`,
+    });
+    const result = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    const host = parseHTML(result.html).document.querySelector('[data-composition-id="credits"]');
+    expect(host?.textContent?.trim()).toBe("Actual");
+  });
+
+  it("retains a differently named scene following a sibling in a template", async () => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-alias-scene-", [{ id: "captions-comp", src }], {
+      "scenes.html":
+        '<template><b>Prefix</b><div data-composition-id="captions">Captions</div></template>',
+    });
+    const result = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    expect(result.html).toContain(">Captions</div>");
+  });
+
+  it.each(["</template><template>", ""])(
+    "rejects two credits scenes separated by %s",
+    async (separator) => {
+      const src = "compositions/scenes.html";
+      const projectDir = makeSubCompProject("hf-duplicate-scenes-", [{ id: "credits", src }], {
+        "scenes.html": `<template id="credits-template"><div data-composition-id="credits">One</div>${separator}<div data-composition-id="credits">Two</div></template>`,
+      });
+      await expect(
+        compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+      ).rejects.toThrow(/scenes\.html.*2 scenes are rooted at credits/);
+    },
+  );
+
+  it.each(["credits", " credits "])(
+    "rejects empty credits after a valid intro in the same file: %s",
+    async (id) => {
+      const src = "compositions/scenes.html";
+      const projectDir = makeSubCompProject(
+        "hf-shared-scenes-",
+        [
+          { id: "intro", src },
+          { id, src },
+        ],
+        {
+          "scenes.html":
+            '<template id="intro-template"><div data-composition-id="intro">Intro</div></template><template id="credits-template"></template>',
+        },
+      );
+      await expect(
+        compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+      ).rejects.toThrow(/scenes\.html/);
+    },
+  );
+
   it("compileForRender aborts with EmptyCompositionError when a sub-composition file is empty", async () => {
     // The shared inliner (inlineSubCompositions.ts, packages/core) stays
     // tolerant of empty/unparsable sub-compositions — it skips the scene and
@@ -1164,6 +1360,35 @@ describe("detectRenderModeHints", () => {
     }
   });
 
+  it.each(["index.html", "compositions/intro.html"])(
+    "keeps a scene picture in stylesheets and inline styles from %s",
+    async (entry) => {
+      const css = "background-image:url(he\\9 ro😀\\ \\(1\\).png\\ )";
+      const projectDir = makeSubCompProject(
+        "hf-scene-picture-",
+        [{ id: "intro", src: "compositions/intro.html" }],
+        {
+          "hero😀 (1).png": "scene",
+          "intro.html": `<!doctype html><html><head><style>.photo{${css}}</style></head>
+          <body><div class="backdrop" data-composition-id="intro" data-width="100" data-height="100" style="${css}">
+          <div id="photo" class="photo" style="${css}"></div></div></body></html>`,
+        },
+      );
+      try {
+        writeFileSync(join(projectDir, "hero😀 (1).png"), "root");
+        const { html } = await compileForRender(projectDir, join(projectDir, entry), projectDir);
+        const { document } = parseHTML(html);
+        const expected = "url(compositions/hero%F0%9F%98%80%20%281%29.png)";
+        const styles = [...document.querySelectorAll("style")];
+        expect(styles.some((style) => style.textContent?.includes(expected))).toBe(true);
+        expect(document.getElementById("photo")?.getAttribute("style")).toContain(expected);
+        expect(document.querySelector(".backdrop")?.getAttribute("style")).toContain(expected);
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("compileForRender re-points a sibling asset of a sub-composition whose folder is %20-encoded", async () => {
     const projectDir = makeSubCompProject(
       "hf-encoded-dir-subcomp-",
@@ -1282,6 +1507,27 @@ describe("detectRenderModeHints", () => {
       expect(document.querySelector(".fragment-title")?.textContent).toBe("Bare fragment");
       expect(result.html).toContain("rgb(12, 34, 56)");
       expect(result.html).toContain("window.__fragmentLoaded = true");
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: with no <head> to move them into, every scene's styles were dropped from the page.
+  it("compileForRender keeps a scene's styles when the root page has no <head>", async () => {
+    const projectDir = makeSubCompProject(
+      "hf-headless-root-",
+      [{ id: "intro", src: "compositions/intro.html" }],
+      {
+        "intro.html": `<template><style>.scene-title { color: rgb(12, 34, 56); }</style><div data-composition-id="intro" data-width="100" data-height="100"><div class="scene-title">Scene</div></div></template>`,
+      },
+    );
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(indexPath, readFileSync(indexPath, "utf8").replace("<head></head>", ""));
+    try {
+      const result = await compileForRender(projectDir, indexPath, projectDir);
+      const { document } = parseHTML(result.html);
+      expect(document.querySelector(".scene-title")?.textContent).toBe("Scene");
+      expect(document.querySelector("head")?.textContent).toContain("rgb(12, 34, 56)");
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }
@@ -2869,6 +3115,194 @@ h1 { font-size: 2rem; }`;
   });
 });
 
+function audioTrack(id: string) {
+  return { id, start: 0, end: 0 };
+}
+
+describe("walks over a long film", () => {
+  class TestAudioElement {
+    dataset = { start: "0", duration: "60", volume: "0.5" };
+    volume = 0.5;
+    constructor(readonly id: string) {}
+  }
+  const saved = new Map<string, unknown>();
+  const stand = (name: string, value: unknown) => {
+    if (!saved.has(name)) saved.set(name, Reflect.get(globalThis, name));
+    Reflect.set(globalThis, name, value);
+  };
+  afterEach(() => {
+    for (const [name, value] of saved) Reflect.set(globalThis, name, value);
+    saved.clear();
+  });
+
+  /** A page whose seeks take `seekMs`; `calls` holds how long each browser call lasted. */
+  function open(
+    seekMs: (time: number) => number,
+    onSeek: (time: number) => void,
+    elements: Record<string, unknown>,
+  ) {
+    const calls: number[] = [];
+    let now = 0;
+    let at = 0;
+    const timeline = {
+      time: () => at,
+      totalTime: (time: number) => {
+        now += seekMs(time);
+        // As GSAP does: a seek to where it already is draws nothing.
+        if (time !== at) onSeek(time);
+        at = time;
+      },
+    };
+    stand("window", {
+      __timelines: { root: timeline },
+      getComputedStyle: (el: { opacity: string }) => el,
+    });
+    stand("document", { querySelector: () => ({ getAttribute: () => "root" }), ...elements });
+    stand("HTMLAudioElement", TestAudioElement);
+    stand("HTMLVideoElement", class {});
+    stand(
+      "Event",
+      class {
+        timeStamp = now;
+      },
+    );
+    const page = (betweenCalls: (tl: typeof timeline) => void = () => {}) =>
+      ({
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+          betweenCalls(timeline);
+          const startedAt = now;
+          const answer = fn(arg);
+          calls.push(now - startedAt);
+          return answer;
+        },
+      }) as unknown as Parameters<typeof discoverAudioVolumeAutomationFromTimeline>[0];
+    return { calls, page };
+  }
+
+  it("samples each scene's copy of the same video name at its own time", async () => {
+    const first = new TestAudioElement("clip");
+    const second = new TestAudioElement("clip");
+    first.dataset.volume = "0";
+    second.dataset.volume = "0";
+    for (const el of [first, second]) el.dataset.duration = "1";
+    const { page } = open(
+      () => 0,
+      (time) => {
+        first.volume = Math.min(time, 1);
+        second.volume = 1 - Math.max(0, time - 1);
+      },
+      { getElementById: (id: string) => (id === "clip" ? first : null) },
+    );
+    stand("HTMLVideoElement", TestAudioElement);
+    Object.assign(window, { __hfMediaEl: (id: string) => (id === "clip__hf2" ? second : null) });
+    const fades = await discoverAudioVolumeAutomationFromTimeline(
+      page(),
+      [
+        { id: "clip", start: 0, end: 1 },
+        { id: "clip__hf2", start: 1, end: 2 },
+      ],
+      2,
+      2,
+    );
+    expect(
+      fades.map(({ id, keyframes }) => [id, keyframes.map(({ time, volume }) => [time, volume])]),
+    ).toEqual([
+      [
+        "clip",
+        [
+          [0, 0],
+          [0.5, 0.5],
+          [1, 1],
+        ],
+      ],
+      [
+        "clip__hf2",
+        [
+          [1, 1],
+          [1.5, 0.5],
+          [2, 0],
+        ],
+      ],
+    ]);
+  });
+
+  it("reads volume changes in short browser calls, also when the film turns slow half way", async () => {
+    const audio = new TestAudioElement("music");
+    const { page, calls } = open(
+      (time) => (time < 30 ? 0.01 : 25),
+      (time) => (audio.volume = time >= 30 ? 0.2 : 0.5),
+      { getElementById: () => audio },
+    );
+    const walked: number[] = [];
+
+    const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+      page(),
+      [audioTrack("music")],
+      60,
+      30,
+      (done, total) => walked.push(done / total),
+    );
+
+    expect(automation?.keyframes.map(({ volume }) => volume)).toEqual([0.5, 0.5, 0.2, 0.2]);
+    expect(Math.max(...calls)).toBeLessThan(1_100);
+    expect(walked).toEqual([...walked].sort((a, b) => a - b));
+    expect(walked.length).toBeGreaterThan(20);
+    expect(walked.at(-1)).toBe(1);
+  });
+
+  it("keeps out of the volumes what the page does between two calls", async () => {
+    const read = async (betweenCalls?: Parameters<ReturnType<typeof open>["page"]>[0]) => {
+      const clips = new Map(["a", "b"].map((id) => [id, new TestAudioElement(id)]));
+      for (const clip of clips.values()) clip.volume = 0.2;
+      // One picture a call, so there is a gap between every two, also between the clips.
+      const { page } = open(
+        () => 1_000,
+        // The film's own changes end at 10 s, so nothing after that would set a volume right again.
+        (time) => time <= 10 && clips.forEach((clip) => (clip.volume = 0.2 + time / 100)),
+        { getElementById: (id: string) => clips.get(id) },
+      );
+      clips.get("b")!.dataset.duration = "30";
+      return discoverAudioVolumeAutomationFromTimeline(
+        page(betweenCalls),
+        ["a", "b"].map(audioTrack),
+        60,
+        1,
+      );
+    };
+
+    const undisturbed = await read();
+    const disturbed = await read((timeline) => {
+      timeline.totalTime(0);
+      const clip = document.getElementById("a") as HTMLAudioElement;
+      clip.volume = 0.9;
+    });
+
+    expect(undisturbed.map(({ id }) => id)).toEqual(["a", "b"]);
+    expect(disturbed).toEqual(undisturbed);
+  });
+
+  it("finds when a video is on screen in short browser calls, with progress", async () => {
+    const scene = { opacity: "0", getAnimations: () => [] };
+    const video = { id: "v", closest: () => scene };
+    const { page, calls } = open(
+      () => 25,
+      (time) => (scene.opacity = time >= 12 && time < 40 ? "1" : "0"),
+      { querySelectorAll: () => [video] },
+    );
+    const walked: number[] = [];
+
+    const [found] = await discoverVideoVisibilityFromTimeline(page(), 60, (done, total) =>
+      walked.push(done / total),
+    );
+
+    expect(found?.visibleStart).toBeCloseTo(12, 1);
+    expect(found?.visibleEnd).toBeCloseTo(40, 1);
+    expect(Math.max(...calls)).toBeLessThan(1_500);
+    expect(walked.length).toBeGreaterThan(10);
+    expect(walked.at(-1)).toBe(1);
+  });
+});
+
 describe("discoverAudioVolumeAutomationFromTimeline", () => {
   it("treats trailing-garbage duration as unknown instead of truncating automation sampling", async () => {
     class TestAudioElement {
@@ -2895,7 +3329,12 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
     globalThis.HTMLVideoElement = TestVideoElement as any;
     try {
       const page = { evaluate: async (fn: (arg: any) => unknown, arg: unknown) => fn(arg) } as any;
-      const [automation] = await discoverAudioVolumeAutomationFromTimeline(page, ["music"], 10, 1);
+      const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("music")],
+        10,
+        1,
+      );
       expect(automation?.keyframes).toContainEqual({ time: 7, volume: 1 });
     } finally {
       globalThis.window = previous.window;
@@ -2943,7 +3382,12 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
         evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
       } as any;
 
-      const [automation] = await discoverAudioVolumeAutomationFromTimeline(page, ["music"], 3, 10);
+      const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("music")],
+        3,
+        10,
+      );
 
       expect(automation?.keyframes).toContainEqual({ time: 1, volume: 0.8 });
       expect(automation?.keyframes).toContainEqual({ time: 1.1, volume: 0.2 });
@@ -2999,14 +3443,14 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
 
       const result = await discoverAudioVolumeAutomationFromTimeline(
         page,
-        ["bg-video-audio"],
+        [{ id: "bg-video", start: 0, end: 0.25 }],
         1,
         2,
       );
 
       expect(result).toEqual([
         {
-          id: "bg-video-audio",
+          id: "bg-video",
           keyframes: [
             { time: 0, volume: 0 },
             { time: 0.5, volume: 0.5 },
@@ -3016,6 +3460,69 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
       ]);
       expect(seekCalls.length).toBeGreaterThan(0);
       expect(seekCalls.every((call) => call.suppressEvents === true)).toBe(true);
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.document = previousDocument;
+      globalThis.HTMLAudioElement = previousAudioElement;
+      globalThis.HTMLVideoElement = previousVideoElement;
+    }
+  });
+
+  // Fails without the fix: every clip walks the timeline alone, so eight clips cost eight walks.
+  it("walks the timeline twice for clips that share one window", async () => {
+    class TestAudioElement {
+      dataset = { start: "0", duration: "2", volume: "1" };
+      volume = 1;
+      constructor(public id: string) {}
+    }
+    class TestVideoElement {}
+
+    const ids = Array.from({ length: 8 }, (_, index) => `clip-${index}`);
+    const elements = new Map(ids.map((id) => [id, new TestAudioElement(id)]));
+    let seeks = 0;
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    const previousAudioElement = globalThis.HTMLAudioElement;
+    const previousVideoElement = globalThis.HTMLVideoElement;
+
+    globalThis.window = {
+      __timelines: {
+        root: {
+          totalTime: (time: number) => {
+            seeks += 1;
+            for (const el of elements.values()) el.volume = time < 1 ? 1 : 0.5;
+          },
+        },
+      },
+    } as any;
+    globalThis.document = {
+      querySelector: () => ({ getAttribute: () => "root" }),
+      getElementById: (id: string) => elements.get(id) ?? null,
+    } as any;
+    globalThis.HTMLAudioElement = TestAudioElement as any;
+    globalThis.HTMLVideoElement = TestVideoElement as any;
+
+    try {
+      const page = {
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      } as any;
+
+      const [alone] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("clip-0")],
+        2,
+        10,
+      );
+      const rewind = 1;
+      const seeksPerWalk = seeks - rewind;
+      seeks = 0;
+
+      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids.map(audioTrack), 2, 10);
+
+      expect(seeksPerWalk).toBeGreaterThan(1);
+      expect(seeks).toBe(2 * seeksPerWalk + rewind);
+      expect(all.map((entry) => entry.id)).toEqual(ids);
+      for (const entry of all) expect(entry.keyframes).toEqual(alone!.keyframes);
     } finally {
       globalThis.window = previousWindow;
       globalThis.document = previousDocument;
@@ -3235,6 +3742,37 @@ describe("sub-composition variable injection (render path, #2064)", () => {
     const compiled = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
     expect(compiled.html).toMatch(/window\.__hfVariablesByComp\s*=\s*Object\.assign/);
     expect(compiled.html).toContain('"card-1":{"color":"#000000"}');
+  });
+
+  it("renders without the data-composition-file marks the entry file authored", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-entry-file-marks-"));
+    mkdirSync(join(projectDir, "compositions"), { recursive: true });
+    writeFileSync(
+      join(projectDir, "compositions", "card.html"),
+      `<div data-composition-id="card" data-width="320" data-height="240"><p id="inside">in</p></div>`,
+    );
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!DOCTYPE html>
+<html>
+  <body>
+    <div id="root" data-composition-id="host" data-start="0" data-duration="3" data-width="640" data-height="240">
+      <p id="claim" data-composition-file="compositions/card.html">claim</p>
+      <div data-composition-id="card" data-composition-src="compositions/card.html" data-start="0" data-duration="3"></div>
+    </div>
+  </body>
+</html>`,
+    );
+    const compiled = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    const { document } = parseHTML(compiled.html);
+    const fileOf = (id: string) =>
+      document
+        .getElementById(id)
+        ?.closest("[data-composition-file]")
+        ?.getAttribute("data-composition-file") ?? null;
+
+    expect(fileOf("claim")).toBeNull();
+    expect(fileOf("inside")).toBe("compositions/card.html");
   });
 
   it("scopes per-instance values when one sub-comp is mounted multiple times (template reuse)", async () => {
@@ -3519,9 +4057,30 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     // message that producer forwards to API clients.
     expect(err.elementFingerprints).toHaveLength(1);
     expect(err.message).not.toContain("assets/nested.html");
+    expect(ownerFilesOf(err)).toEqual(["assets/nested.html"]);
     // Also the ordering pin: this fixture is an input ffprobe rejects, so if
     // the sniff ran after the probe the rejection would be ffprobe's untyped
     // error and this assertion would fail.
+  });
+
+  it("names the file from the project folder when a sub-composition links it", async () => {
+    const projectDir = writeProject(
+      '<div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="4"></div>',
+    );
+    mkdirSync(join(projectDir, "compositions"));
+    const video = (id: string) =>
+      `<video id="${id}" src="../assets/nested.html" data-start="0" muted></video>`;
+    writeFileSync(
+      join(projectDir, "compositions", "scene.html"),
+      `<html><body><div data-composition-id="scene" data-width="640" data-height="360" data-duration="4">${video("v1")}${video("v2")}</div></body></html>`,
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(NotMediaPayloadError);
+    expect(ownerFilesOf(caught)).toEqual(["assets/nested.html"]);
   });
 
   it("aborts before ffprobe when a <video> playlist names a file outside its folder", async () => {
@@ -3542,11 +4101,45 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     expect((caught as NotMediaPayloadError).message).not.toContain("clip.m3u8");
   });
 
-  it("drops an <audio> document payload to duration 0 and warns instead of failing the render", async () => {
+  it("refuses a <video> streaming playlist before ffprobe, as the author's to fix", async () => {
+    const projectDir = writeProject(
+      '<video id="v1" src="assets/clip.m3u8" data-start="0" muted></video>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code: "NOT_MEDIA_PAYLOAD", owner: "user", retryable: false });
+    expect((caught as Error).message).toContain("streaming playlists");
+    expect(ownerFilesOf(caught)).toEqual(["assets/clip.m3u8"]);
+  });
+
+  // fails without the fix: the warning says the element is dropped, but the audio mix stops the render
+  it("says an <audio> streaming playlist is one, and that a render using it stops", async () => {
+    const projectDir = writeProject(
+      '<audio id="a1" src="assets/clip.m3u8" data-start="0"></audio>',
+    );
+    writeFileSync(
+      join(projectDir, "assets", "clip.m3u8"),
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8\n",
+    );
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+    await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, { log });
+    expect(warnings.join("\n")).toContain(
+      "is a streaming playlist, not a media file, so a render that uses it stops.",
+    );
+  });
+
+  it("drops an <audio> document payload to duration 0 and warns instead of failing the compile", async () => {
     // The audio/video split is the compiler's contract: an unprobeable audio
     // src is excluded from the render, and only video surfaces its probe
-    // failure. A hard abort here would take down renders that used to succeed
-    // without the offending audio.
+    // failure. A render that uses the audio still stops later, at the audio mix.
     const projectDir = writeProject(
       '<audio id="a1" src="assets/nested.html" data-start="0"></audio>',
     );
@@ -3583,6 +4176,33 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
       rmSync(projectDir, { recursive: true, force: true });
     },
   );
+
+  it("never probes a private project file named by a path spelled outside the project", async () => {
+    const projectDir = writeProject("<!--media-->");
+    const alias = `${projectDir}-alias`;
+    symlinkSync(projectDir, alias);
+    const src = join(alias, ".git", "clip.mp4");
+    writeFileSync(
+      join(projectDir, "index.html"),
+      readFileSync(join(projectDir, "index.html"), "utf8").replace(
+        "<!--media-->",
+        `<video id="v1" src="${src}" data-start="0" muted></video>`,
+      ),
+    );
+    mkdirSync(join(projectDir, ".git"), { recursive: true });
+    writeFileSync(src, readFileSync(join(projectDir, "assets", "nested.html")));
+    const warnings: string[] = [];
+    const log = { ...defaultLogger, warn: (message: string) => warnings.push(message) };
+
+    await compileForRender(projectDir, join(projectDir, "index.html"), projectDir, {
+      log,
+      allowOutsideProjectAssets: true,
+    });
+
+    expect(warnings.join("\n")).not.toContain("text document");
+    rmSync(alias, { force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  });
 });
 
 describe("duplicate media ids across nested compositions", () => {
@@ -3740,6 +4360,56 @@ describe("duplicate media ids across nested compositions", () => {
       ),
     ).toEqual(["clip", "clip__hf2"]);
   });
+
+  function writeSinglePageProject(body: string): { projectDir: string; indexPath: string } {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-single-page-ids-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!doctype html><html><head></head><body><div id="stage" data-composition-id="main" data-width="640" data-height="360" data-duration="6">${body}</div></body></html>`,
+    );
+    return { projectDir, indexPath };
+  }
+
+  function renderIdsOf(html: string): (string | null)[] {
+    const { document } = parseHTML(html);
+    return Array.from(document.querySelectorAll("video")).map((el) =>
+      el.getAttribute("data-hf-render-id"),
+    );
+  }
+
+  it("keeps two same-id videos distinct on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>` +
+        `<video id="clip" src="" data-start="3" data-duration="3" data-track-index="1"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+    expect(compiled.html.match(/ id="clip"/g)).toHaveLength(2);
+  });
+
+  it("repairs colliding stamps on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" data-hf-render-id="clip" src="" data-start="0" data-duration="3"></video>` +
+        `<video id="clip" data-hf-render-id="clip" src="" data-start="3" data-duration="3"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+  });
+
+  it("stamps a lone video on a hostless page with its own id", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip"]);
+  });
 });
 
 describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () => {
@@ -3795,6 +4465,38 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
+    // The message stays redacted; the CLI names the file from these instead.
+    expect(thrown).toMatchObject({ mediaInputRejected: true });
+    expect(ownerFilesOf(thrown)).toEqual(["assets/clip.mp4"]);
+  });
+
+  it.each([
+    ["../assets/take.mp4", "assets/take.mp4"],
+    ["../assets/my%20clip.mp4", "assets/my clip.mp4"],
+  ])("names a sub-composition's corrupt %s from the project folder", async (src, file) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-corrupt-sub-video-"));
+    try {
+      mkdirSync(join(projectDir, "assets"));
+      mkdirSync(join(projectDir, "compositions"));
+      writeFileSync(join(projectDir, file), "");
+      writeFileSync(
+        join(projectDir, "index.html"),
+        `<html><body><div data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div></div></body></html>`,
+      );
+      writeFileSync(
+        join(projectDir, "compositions", "scene.html"),
+        `<html><body><div data-composition-id="scene" data-width="320" data-height="180" data-duration="1"><video id="take" src="${src}" data-start="0" data-duration="1"></video></div></body></html>`,
+      );
+      const thrown = await compileForRender(
+        projectDir,
+        join(projectDir, "index.html"),
+        projectDir,
+      ).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(ownerFilesOf(thrown)).toEqual([file]);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   // The STUDIO-5433 case is a remote src, and that is the shape whose

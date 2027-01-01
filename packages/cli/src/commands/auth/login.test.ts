@@ -1,8 +1,11 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, writeStore } from "../../auth/store.js";
+import { deleteStore, readStore, removeLogin, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { heygenUserId } from "../../auth/telemetryIdentity.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
 // heygenUserId("alice"): the sha256-derived UUID the web app and Desktop also use.
@@ -16,6 +19,7 @@ const ALICE_USER_ID = "2bd806c9-7f0e-50af-9a1f-c3328fa763a9";
 const verifyState = vi.hoisted(
   () =>
     ({ reject: false, detail: "invalid token", user: { email: "alice@example.com" } }) as {
+      duringVerification?: () => Promise<void>;
       reject: boolean;
       detail: string;
       user: Record<string, unknown>;
@@ -52,6 +56,19 @@ const deviceAuth = vi.hoisted(() => ({
       token_type: "Bearer",
     };
   }),
+  issue: vi.fn(async () => ({
+    deviceCode: "device-code",
+    userCode: "WXYZ-6789",
+    verificationUri: "https://app.heygen.com/oauth/device",
+    verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=WXYZ-6789",
+    interval: 5,
+    expiresAt: Date.now() + 600_000,
+  })),
+  poll: vi.fn(async (_issued: { deviceCode: string }) => ({
+    access_token: "device-at",
+    refresh_token: "device-rt",
+    token_type: "Bearer",
+  })),
   persist: vi.fn(async () => {}),
   revoke: vi.fn(async () => {}),
 }));
@@ -59,18 +76,27 @@ const deviceAuth = vi.hoisted(() => ({
 const usersByToken = vi.hoisted((): Record<string, Record<string, unknown>> => ({}));
 
 const browserAuth = vi.hoisted(() => ({
-  start: vi.fn(async () => {
+  start: vi.fn(async (_options?: { confirmAccountSwitch?: unknown }) => {
     const tokens = { access_token: "browser-at", token_type: "Bearer" };
+    const user = usersByToken[tokens.access_token] ?? verifyState.user;
     const { writeStore: write } = await import("../../auth/store.js");
-    await write({ oauth: { access_token: tokens.access_token } });
-    return { tokens };
+    await write({ oauth: { access_token: tokens.access_token }, user });
+    return { tokens, user };
   }),
+}));
+
+// Whether a person can be asked a question; each test that cares sets it.
+const terminal = vi.hoisted(() => ({ unattended: false }));
+vi.mock("../../utils/attendedTerminal.js", async (orig) => ({
+  ...(await orig<typeof import("../../utils/attendedTerminal.js")>()),
+  isUnattended: () => terminal.unattended,
 }));
 
 vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
     async getCurrentUser(credential: { access_token?: string }): Promise<Record<string, unknown>> {
+      await verifyState.duringVerification?.();
       if (verifyState.reject) {
         const { ErrUnauthenticated: rej } = await import("../../auth/errors.js");
         throw rej(verifyState.detail);
@@ -84,6 +110,8 @@ vi.mock("../../auth/index.js", async (orig) => {
     assertOAuthConfiguredOrExit: () => {},
     startAuthorizationCodeFlow: browserAuth.start,
     startDeviceAuthorizationFlow: deviceAuth.start,
+    issueDeviceAuthorization: deviceAuth.issue,
+    pollIssuedDeviceAuthorization: deviceAuth.poll,
     persistVerifiedOAuthSession: deviceAuth.persist,
     revokeTokens: deviceAuth.revoke,
   };
@@ -110,6 +138,8 @@ describe("auth login", () => {
         "REMOTE_CONTAINERS",
         "GITPOD_WORKSPACE_ID",
         "container",
+        "CODEX_EXEC_SERVER_REMOTE_BASE_URL",
+        "SITES_MANAGED_LINUX_CONTAINER",
         "CLAUDECODE",
         "CLAUDE_CODE_CHILD_SESSION",
         "CLAUDE_CODE_ENTRYPOINT",
@@ -128,6 +158,7 @@ describe("auth login", () => {
     });
     envFixture = await setupTempAuthEnv("hf-login-");
     dir = envFixture.dir;
+    terminal.unattended = false;
     verifyState.reject = false;
     verifyState.detail = "invalid token";
     verifyState.user = { email: "alice@example.com" };
@@ -141,6 +172,7 @@ describe("auth login", () => {
   });
 
   afterEach(async () => {
+    delete verifyState.duringVerification;
     vi.restoreAllMocks();
     await envFixture.restore();
     for (const [key, value] of Object.entries(runtimeEnv)) {
@@ -183,6 +215,69 @@ describe("auth login", () => {
     const { credentials } = await readStore();
     expect(credentials.api_key).toBe("hg_previous_good");
   });
+
+  it("leaves the store empty when logout wins during key verification", async () => {
+    await writeStore({ oauth: { access_token: "previous" } });
+    verifyState.duringVerification = async () => {
+      await deleteStore();
+      throw new Error("offline");
+    };
+    await expect(runLogin("hg_new_good_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect((await readStore()).source).toBe("absent");
+  });
+
+  it.each([true, false])(
+    "cannot restore a key after another login and logout leave the file absent (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ api_key: "hg_newer_key" });
+        await removeLogin(false);
+        if (offline) throw new Error("offline");
+      };
+      await expect(runLogin("hg_pending_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).source).toBe("absent");
+
+      delete verifyState.duringVerification;
+      await runLogin("hg_later_key");
+      expect((await readStore()).credentials.api_key).toBe("hg_later_key");
+    },
+  );
+
+  it("preserves a newer profile after an offline retry with the same key", async () => {
+    const key = { api_key: "hg_previous_good" };
+    await writeStore(key);
+    verifyState.duringVerification = async () => {
+      await writeStore({ ...key, user: { username: "verified" } });
+      throw new Error("offline");
+    };
+    await expect(runLogin(key.api_key)).rejects.toThrow("offline");
+    expect((await readStore()).credentials.user?.username).toBe("verified");
+  });
+
+  it("keeps a newer login when an earlier key is rejected", async () => {
+    verifyState.reject = true;
+    verifyState.duringVerification = () => writeStore({ api_key: "hg_newer_key" });
+    await expect(runLogin("hg_badnewkey")).rejects.toThrow(CliRuntimeError);
+    expect((await readStore()).credentials.api_key).toBe("hg_newer_key");
+  });
+
+  it.each([true, false])(
+    "keeps the OAuth profile during key verification (offline %s)",
+    async (offline) => {
+      verifyState.duringVerification = async () => {
+        await writeStore({ oauth: { access_token: "session" }, user: { username: "newer" } });
+        if (offline) throw new Error("offline");
+      };
+      const login = runLogin("hg_new_good_key");
+      if (offline) await expect(login).rejects.toThrow("offline");
+      else await login;
+      expect((await readStore()).credentials).toMatchObject({
+        api_key: "hg_new_good_key",
+        oauth: { access_token: "session" },
+        user: { username: "newer" },
+      });
+    },
+  );
 
   it("persists the key on a successful login", async () => {
     verifyState.reject = false;
@@ -258,19 +353,16 @@ describe("auth login", () => {
     verifyState.user = { email: "Alice@Example.com", username: "alice" };
     await runLogin("hg_goodkey456");
     expect(telemetry.identifyUser).toHaveBeenCalledWith(ALICE_USER_ID, {
-      email: "alice@example.com",
       heygen_username: "alice",
     });
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", ALICE_USER_ID);
   });
 
-  it("falls back to the email when the account has no username", async () => {
+  it("does not identify an account without a username, and never uses the email", async () => {
     verifyState.user = { email: "alice@example.com" };
     await runLogin("hg_goodkey456");
-    expect(telemetry.identifyUser).toHaveBeenCalledWith("alice@example.com", {
-      email: "alice@example.com",
-    });
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", "alice@example.com");
+    expect(telemetry.identifyUser).not.toHaveBeenCalled();
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", undefined);
   });
 
   it("does not identify when the identity probe returns nothing", async () => {
@@ -302,13 +394,11 @@ describe("auth login", () => {
     expect(onDisk.future_field).toEqual({ x: 1 });
   });
 
-  it("requires the explicit --device flag in a remote terminal", async () => {
+  it("uses a device code in a remote terminal, where no browser callback can arrive", async () => {
     process.env["SSH_CONNECTION"] = "192.0.2.1 1234 192.0.2.2 22";
-    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
-    expect(deviceAuth.start).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("hyperframes auth login --device"),
-    );
+    await runCommand({});
+    expect(deviceAuth.start).toHaveBeenCalledOnce();
+    expect(browserAuth.start).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -317,10 +407,78 @@ describe("auth login", () => {
     "REMOTE_CONTAINERS",
     "GITPOD_WORKSPACE_ID",
     "container",
-  ])("requires --device in the %s remote environment", async (name) => {
+  ])("uses a device code in the %s remote environment", async (name) => {
     process.env[name] = "true";
-    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
-    expect(deviceAuth.start).not.toHaveBeenCalled();
+    await runCommand({});
+    expect(deviceAuth.start).toHaveBeenCalledOnce();
+    expect(browserAuth.start).not.toHaveBeenCalled();
+  });
+
+  it.each(["CODEX_EXEC_SERVER_REMOTE_BASE_URL", "SITES_MANAGED_LINUX_CONTAINER"])(
+    "in a managed cloud sandbox (%s), hands the code off and finishes on the next run",
+    async (name) => {
+      process.env[name] =
+        name === "SITES_MANAGED_LINUX_CONTAINER" ? "1" : "https://example.test/api";
+      Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: undefined });
+
+      await runCommand({});
+      expect(deviceAuth.start).not.toHaveBeenCalled();
+      expect(deviceAuth.poll).not.toHaveBeenCalled();
+      expect(deviceAuth.persist).not.toHaveBeenCalled();
+      const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+      expect(printed).toContain("WXYZ-6789");
+      expect(printed).toContain("run `npx hyperframes auth login` again");
+      await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+
+      await runCommand({});
+      expect(deviceAuth.issue).toHaveBeenCalledOnce();
+      expect(deviceAuth.poll).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceCode: "device-code" }),
+      );
+      expect(deviceAuth.persist).toHaveBeenCalledOnce();
+      await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    },
+  );
+
+  it("drops a handed-off code that expired and asks for a new one", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await fs.writeFile(
+      join(dir, "device-login.json"),
+      JSON.stringify({
+        deviceCode: "old",
+        userCode: "OLD-0000",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() - 1,
+      }),
+    );
+    await runCommand({});
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    expect(deviceAuth.issue).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a handed-off code after a dropped request, and shows its link again", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    vi.mocked(console.log).mockClear();
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: authorization server request timed out"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
+    expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
+    expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
+    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+  });
+
+  it("drops a handed-off code that was denied", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: access was denied"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
   });
 
   it("lets a coding agent on this machine open the browser sign-in without a terminal", async () => {
@@ -328,6 +486,57 @@ describe("auth login", () => {
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: undefined });
     await runCommand({});
     expect(browserAuth.start).toHaveBeenCalledOnce();
+  });
+
+  // fails without the fix: the command gave the sign-in no way to ask before changing accounts.
+  it("lets the browser sign-in ask a person at the terminal before it changes accounts", async () => {
+    terminal.unattended = false;
+    await runCommand({});
+    expect(browserAuth.start.mock.calls[0]?.[0]?.confirmAccountSwitch).toBeTypeOf("function");
+  });
+
+  describe("the question before a sign-in changes accounts", () => {
+    type Ask = (
+      from: string,
+      to: string,
+      io: { input: PassThrough; output: PassThrough },
+    ) => Promise<boolean>;
+
+    /** Asks the command's own question and gives it `typed` (null: the input just ends). */
+    async function answerTo(typed: string | null): Promise<boolean | "never answered"> {
+      terminal.unattended = false;
+      await runCommand({});
+      const ask = browserAuth.start.mock.calls[0]?.[0]?.confirmAccountSwitch as Ask;
+      const input = new PassThrough();
+      const output = new PassThrough();
+      output.resume();
+      const answered = ask("alice@example.com", "bob@example.com", { input, output });
+      if (typed === null) input.end();
+      else input.write(typed);
+      const unanswered = new Promise<"never answered">((resolve) =>
+        setTimeout(() => resolve("never answered"), 500),
+      );
+      return Promise.race([answered, unanswered]);
+    }
+
+    it.each(["y\n", "Y\n", "yes\n", " YES \n"])("takes %j as a yes", async (typed) => {
+      expect(await answerTo(typed)).toBe(true);
+    });
+
+    it.each(["n\n", "\n", "yep\n", "no\n"])("takes %j as a no", async (typed) => {
+      expect(await answerTo(typed)).toBe(false);
+    });
+
+    // fails without the fix: input that ended left the question unanswered for good.
+    it("takes input that ends as a no", async () => {
+      expect(await answerTo(null)).toBe(false);
+    });
+  });
+
+  it("gives the browser sign-in nobody to ask when no person is at the terminal", async () => {
+    terminal.unattended = true;
+    await runCommand({});
+    expect(browserAuth.start.mock.calls[0]?.[0]).toEqual({ confirmAccountSwitch: undefined });
   });
 
   it("keeps a coding agent in CI off the browser sign-in", async () => {
@@ -351,16 +560,20 @@ describe("auth login", () => {
   });
 
   it("verifies the device token before persisting it", async () => {
-    verifyState.user = { email: "device@example.com" };
+    verifyState.user = { email: "device@example.com", username: "device-user" };
     await runCommand({ device: true });
 
     expect(deviceAuth.start).toHaveBeenCalledOnce();
     expect(deviceAuth.persist).toHaveBeenCalledWith(
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
+      expect.any(Object),
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith(
+      "device",
+      heygenUserId("device-user"),
+    );
   });
 
   it("revokes and never persists a device token that identity verification rejects", async () => {
@@ -384,14 +597,14 @@ describe("auth login", () => {
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {
     process.env["HEYGEN_ACCESS_TOKEN"] = "env-at";
-    usersByToken["env-at"] = { email: "a@example.com" };
-    usersByToken["browser-at"] = { email: "b@example.com" };
+    usersByToken["env-at"] = { email: "a@example.com", username: "user-a" };
+    usersByToken["browser-at"] = { email: "b@example.com", username: "user-b" };
     await runCommand({});
 
     const { credentials } = await readStore();
     expect(credentials.oauth?.access_token).toBe("browser-at");
     expect(credentials.user?.email).toBe("b@example.com");
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", "b@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", heygenUserId("user-b"));
   });
 
   it("tells a timed-out browser login how to recover", async () => {
@@ -442,6 +655,15 @@ describe("auth login", () => {
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("oauth", "aborted");
     expect(exit).toHaveBeenCalledWith(130);
     expect(process.listeners("SIGINT")).toEqual(before);
+  });
+
+  it("names sign-in, not a flag nobody passed, when CI refuses a remote device login", async () => {
+    process.env["CI"] = "true";
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
+    const said = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(said).toContain("Sign-in needs a person");
+    expect(said).not.toContain("--device");
   });
 
   it("refuses device authorization in CI", async () => {
@@ -527,14 +749,6 @@ describe("auth login", () => {
         expectShown(console.log, `${lead}${SHOWN}@example.com.`);
       },
     );
-
-    // fails without the fix: the raw reason is printed.
-    it("shows control characters in a failed identity check after browser sign-in as text", async () => {
-      verifyState.reject = true;
-      verifyState.detail = ODD;
-      await runCommand({});
-      expectShown(console.error, "Identity check failed (transient):");
-    });
 
     // fails without the fix: the raw reason is printed.
     it("shows control characters in a rejected API key's reason as text", async () => {

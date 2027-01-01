@@ -3,6 +3,7 @@
 // this way instead of drawing or generating them.
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { assertCopyOutput } from "../../measure/outputPath.js";
 import { makeOutputFolder } from "../../utils/outputFolder.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -10,6 +11,7 @@ import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import { jsonArg, num, roiArg, runMeasure, videoAndRoi, videoArg } from "../../measure/command.js";
 import {
+  ffmpegInput,
   Fix,
   frameAt,
   projectOf,
@@ -78,6 +80,7 @@ const crop = (roi: Roi) => `crop=${roi[2]}:${roi[3]}:${roi[0]}:${roi[1]}:exact=1
 
 /** The frame shown at `at` seconds, cropped, as a picture. */
 export async function cutStill(info: VideoInfo, at: number, roi: Roi, out: string) {
+  assertCopyOutput(info.path, out, "--out");
   const k = frameAt(at, info.fps);
   const t = k / info.fps;
   const { extractVideoFrameToBuffer } = await import("../snapshot.js");
@@ -89,7 +92,7 @@ export async function cutStill(info: VideoInfo, at: number, roi: Roi, out: strin
     const full = join(work, "frame.png");
     writeFileSync(full, png);
     encodeOnto(out, (staged) =>
-      runFfmpeg(["-y", "-i", full, "-vf", crop(roi), "-frames:v", "1", staged]),
+      runFfmpeg(["-y", ...ffmpegInput(full), "-vf", crop(roi), "-frames:v", "1", staged]),
     );
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -106,6 +109,7 @@ export function cutClip(
   out: string,
   opts: { audio?: boolean; crf?: number } = {},
 ) {
+  assertCopyOutput(info.path, out, "--out");
   const k0 = frameAt(from, info.fps);
   const k1 = Math.min(info.frames, Math.ceil(to * info.fps - 1e-6));
   if (k1 <= k0) throw new Fix("--to is not after --from", "--from 4 --to 9.5");
@@ -116,7 +120,7 @@ export function cutClip(
   // seek time, which at some rates is the one before k0.
   encodeOnto(out, (staged) =>
     runFfmpeg([
-      ...["-y", "-i", info.path],
+      ...["-y", ...ffmpegInput(info.path, { playlists: info.guarded })],
       ...[
         "-vf",
         `trim=start_frame=${k0}:end_frame=${k1},setpts=PTS-STARTPTS,${crop(roi)},format=yuv420p`,
@@ -155,6 +159,7 @@ export function cutClip(
 
 /** The sound from `from` to `to` seconds as an audio file, on the same clock as the picture. */
 export function cutSound(info: VideoInfo, from: number, to: number, out: string) {
+  assertCopyOutput(info.path, out, "--out");
   if (!info.audio) throw new Fix(`${info.path} has no sound`, "leave <audio> out of the rebuild");
   const [a, b] = [Math.max(0, from), Math.min(info.duration, to)];
   if (b <= a) throw new Fix("--to is not after --from", "--from 0 --to 12");
@@ -168,8 +173,7 @@ export function cutSound(info: VideoInfo, from: number, to: number, out: string)
       "-y",
       "-ss",
       String(a),
-      "-i",
-      info.path,
+      ...ffmpegInput(info.path, { playlists: info.guarded }),
       "-t",
       String(b - a),
       "-vn",

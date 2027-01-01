@@ -1,4 +1,5 @@
 import { useState, useRef, type CSSProperties } from "react";
+import { isMacPlatform } from "@hyperframes/core/key-combo";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { type AgentModalAnchorPoint, clampNumber } from "../utils/studioHelpers";
 import { useDialogBehavior } from "./ui/useDialogBehavior";
@@ -135,7 +136,7 @@ export function AskAgentModal({
         </div>
         <div className="flex items-center justify-between px-5 py-3 border-t border-neutral-800/60">
           <span className="text-[11px] text-neutral-600">
-            {navigator.platform.includes("Mac") ? "⌘" : "Ctrl"}+Enter to copy
+            {isMacPlatform() ? "⌘" : "Ctrl"}+Enter to copy
           </span>
           <button
             className="px-4 py-1.5 rounded-lg bg-accent text-xs font-medium text-on-accent hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed"

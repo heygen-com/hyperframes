@@ -38,6 +38,7 @@ import {
   sealCacheInstall,
   trustedCacheRoot,
 } from "@hyperframes/core/cache-dir";
+import { pathArg } from "../utils/shellArg.js";
 
 type PuppeteerBrowsers = typeof import("@puppeteer/browsers");
 
@@ -488,6 +489,32 @@ export async function findBrowser(): Promise<BrowserResult | undefined> {
   return fromSystem;
 }
 
+function refuseMissingConfiguredBrowser(): void {
+  const configured = browserPathFromEnv();
+  if (configured && !existsSync(configured.path)) {
+    throw new Error(
+      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+    );
+  }
+}
+
+async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<CacheLookupResult> {
+  refuseMissingConfiguredBrowser();
+  const fromEnv = findFromEnv();
+  if (fromEnv) return { result: fromEnv };
+  if (options?.force) return {};
+  return options?.preferManagedChrome ? findFromHyperframesCache() : findFromCache();
+}
+
+/** Render's browser without downloading: undefined means render downloads it first; throws where render refuses. */
+export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+  const found = await findBeforeDownload({ preferManagedChrome: true });
+  if (found.result) return found.result;
+  if (isLinuxArm()) return findBrowser();
+  assertPrivateCachePath(dirname(CACHE_ROOT_DIR), CACHE_ROOT_DIR);
+  return undefined;
+}
+
 /**
  * On Linux ARM64, attempt to auto-install system Chromium if not found.
  * This makes `hyperframes render` work out-of-the-box on DGX Spark / GB10 / Jetson.
@@ -580,33 +607,19 @@ export async function ensureBrowser(options?: EnsureBrowserOptions): Promise<Bro
 async function ensureBrowserInCurrentProcess(
   options?: EnsureBrowserOptions,
 ): Promise<BrowserResult> {
-  const configured = browserPathFromEnv();
-  if (configured && !existsSync(configured.path)) {
-    throw new Error(
-      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+  const found = await findBeforeDownload(options);
+  if (found.result) return found.result;
+  if (found.staleHyperframesCachePath) {
+    console.warn(
+      `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(found.staleHyperframesCachePath)} — re-downloading...`,
     );
+    return withInstallLock(() => downloadBrowser(options));
   }
-  const fromEnv = findFromEnv();
-  if (fromEnv) return fromEnv;
-
-  if (!options?.force) {
-    const fromCache = await (options?.preferManagedChrome
-      ? findFromHyperframesCache()
-      : findFromCache());
-    if (fromCache.result) return fromCache.result;
-    if (fromCache.staleHyperframesCachePath) {
-      console.warn(
-        `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(fromCache.staleHyperframesCachePath)} — re-downloading...`,
-      );
-      return withInstallLock(() => downloadBrowser(options));
-    }
-
-    if (!options?.preferManagedChrome) {
-      const fromSystem = findSystemBrowser();
-      if (fromSystem) {
-        warnSystemFallbackOnce(fromSystem.executablePath);
-        return fromSystem;
-      }
+  if (!options?.force && !options?.preferManagedChrome) {
+    const fromSystem = findSystemBrowser();
+    if (fromSystem) {
+      warnSystemFallbackOnce(fromSystem.executablePath);
+      return fromSystem;
     }
   }
 
@@ -713,7 +726,7 @@ function wrapDownloadFailureWithBrowserPathHint(
   const installed = findSystemBrowser()?.executablePath;
   const pointAt = installed
     ? `Point hyperframes at the Chrome already installed here instead:\n\n` +
-      `  export HYPERFRAMES_BROWSER_PATH="${installed}"\n\n` +
+      `  export HYPERFRAMES_BROWSER_PATH=${pathArg(installed) ?? "<its path>"}\n\n` +
       `Run \`hyperframes doctor\` to see which Chrome was found. Then re-run your command. `
     : `No Chrome or Chromium was found on this machine. Install Google Chrome, then set ` +
       `HYPERFRAMES_BROWSER_PATH to its executable. Run \`hyperframes doctor\` to see which ` +
@@ -730,21 +743,39 @@ function wrapDownloadFailureWithBrowserPathHint(
 
 const DOWNLOAD_STALL_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 3;
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_FIRST_WAIT_MS = 5_000;
+
+function isRateLimited(err: unknown): boolean {
+  return /\bcode 429\b/.test(normalizeErrorMessage(err));
+}
+
+function retryKind(err: unknown): "limited" | "stalled" | undefined {
+  if (isRateLimited(err)) return "limited";
+  return err instanceof BrowserDownloadStalledError ? "stalled" : undefined;
+}
 
 export async function retryOnStall<T>(
   run: () => Promise<T>,
   clear: () => void,
   attempts = DOWNLOAD_ATTEMPTS,
+  wait: (ms: number) => Promise<void> = sleep,
 ): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
+  const budget = { limited: RATE_LIMIT_RETRIES, stalled: attempts - 1 };
+  const tried = { limited: 0, stalled: 0 };
+  for (;;) {
     try {
       return await run();
     } catch (err) {
-      if (!(err instanceof BrowserDownloadStalledError) || attempt >= attempts) throw err;
+      const kind = retryKind(err);
+      if (!kind || ++tried[kind] > budget[kind]) throw err;
       console.warn(
-        `[hyperframes] ${terminalLines(err.message)} Retrying (${attempt}/${attempts - 1}).`,
+        terminalLines(
+          `[hyperframes] ${normalizeErrorMessage(err)} Retrying (${tried[kind]}/${budget[kind]}).`,
+        ),
       );
       clear();
+      if (kind === "limited") await wait(RATE_LIMIT_FIRST_WAIT_MS * 2 ** (tried.limited - 1));
     }
   }
 }

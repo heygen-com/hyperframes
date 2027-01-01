@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { runCommand as runCittyCommand, type CommandDef } from "citty";
 import {
   existsSync,
@@ -11,18 +12,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, isIP, type AddressInfo } from "node:net";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import type { RegistryItem, RegistryManifest } from "@hyperframes/core";
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import type { RunAddResult } from "./add.js";
 import addCommand, {
   AddError,
   buildSnippet,
+  componentMount,
   compositionRootId,
   describeInstallFailure,
   parseVariableValues,
   remapTarget,
   runAdd,
   tagAddJson,
+  timelineIntegrationLines,
 } from "./add.js";
 import { DEFAULT_REGISTRY_URL } from "../registry/index.js";
 import { stagePublishFiles } from "../utils/publishProject.js";
@@ -34,17 +39,49 @@ import { trackCommandFailures } from "../utils/command-failure-tracking.js";
 // be indistinguishable from no call at all.
 vi.mock("../telemetry/events.js", () => ({ trackRegistryItemAdded: vi.fn() }));
 
-// A write that fails on every platform: publishing the file whose target ends with `failing` throws.
-const failingWrite = vi.hoisted(() => ({ failing: null as string | null }));
-vi.mock("../registry/publication.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../registry/publication.js")>();
+const failingWrite = vi.hoisted(() => ({
+  failing: null as string | null,
+  beforeFailure: vi.fn(),
+  beforeMove: vi.fn(),
+  afterListing: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    renameSync(from: string, to: string) {
+      if (String(to).endsWith("my-block.html")) failingWrite.beforeMove();
+      if (failingWrite.failing && to.endsWith(failingWrite.failing)) {
+        failingWrite.beforeFailure();
+        throw new Error("could not write file");
+      }
+      fs.renameSync(from, to);
+    },
+  };
+});
+vi.mock("../utils/privateProjectFile.js", async (importOriginal) => {
+  const files = await importOriginal<typeof import("../utils/privateProjectFile.js")>();
+  return {
+    ...files,
+    writeReceivedFile(root: string, path: string, write: () => boolean) {
+      files.writeReceivedFile(root, path, () => {
+        failingWrite.afterListing();
+        return write();
+      });
+    },
+  };
+});
+
+// The stubbed fetch stands in for public hosts; a numeric host meets the real public-address check.
+vi.mock("@hyperframes/engine/public-network", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hyperframes/engine/public-network")>();
   return {
     ...actual,
-    publishRegistryFile: (...args: Parameters<typeof actual.publishRegistryFile>) => {
-      if (failingWrite.failing && args[1].endsWith(failingWrite.failing))
-        throw new Error(`could not write ${args[1]}`);
-      return actual.publishRegistryFile(...args);
-    },
+    publicRequest: vi.fn((url: string | URL, init?: RequestInit) =>
+      isIP(new URL(url).hostname)
+        ? actual.publicRequest(url, init)
+        : fetch(url, { ...init, redirect: "manual" }),
+    ),
   };
 });
 
@@ -256,6 +293,36 @@ function writeRegistryConfig(
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
+describe("timelineIntegrationLines", () => {
+  it("reads the lines between the note heading and the comment end", () => {
+    const html = [
+      "<!--",
+      "  Timeline integration: add these",
+      '  tl.from(".card", { y: 40 }, 0);',
+      "",
+      '  tl.to(".card", { opacity: 0 }, 2);',
+      "-->",
+      '<div class="card"></div>',
+    ].join("\n");
+    expect(timelineIntegrationLines(html)).toEqual([
+      'tl.from(".card", { y: 40 }, 0);',
+      'tl.to(".card", { opacity: 0 }, 2);',
+    ]);
+  });
+
+  it("finds no lines when the note is never closed", () => {
+    expect(timelineIntegrationLines("<!-- Timeline integration:\n tl.to(a, {});")).toEqual([]);
+    expect(timelineIntegrationLines("<!-- Timeline integration: no newline")).toEqual([]);
+    expect(timelineIntegrationLines("<div></div>")).toEqual([]);
+  });
+
+  it("reads a file of many unclosed note headings in one pass", () => {
+    const html = "Timeline integration: x\n".repeat(200_000);
+    expect(html.length).toBeGreaterThan(4_000_000);
+    expect(timelineIntegrationLines(html)).toEqual([]);
+  });
+});
+
 describe("add command pure helpers", () => {
   describe("remapTarget", () => {
     const PATHS = { blocks: "src/scenes", components: "src/fx" };
@@ -327,8 +394,36 @@ describe("add command pure helpers", () => {
 
     it("emits a paste hint for components", () => {
       const snip = buildSnippet(COMPONENT_ITEM, "src/fx/my-component/my-component.html");
-      expect(snip).toContain("paste from");
+      expect(snip).toContain("paste the markup, <style> and <script> from");
       expect(snip).toContain("my-component.html");
+    });
+
+    it("mounts a sub-composition component by its root id and length", () => {
+      const html = `<!doctype html><html data-composition-id="cursor" data-composition-duration="4.8"><body><template><div id="root" data-composition-id="cursor" data-duration="4.8"></div></template></body></html>`;
+      expect(componentMount(html)).toEqual({ id: "cursor", duration: "4.8" });
+      expect(
+        buildSnippet(COMPONENT_ITEM, "compositions/components/cursor.html", null, undefined, html),
+      ).toBe(
+        '<div id="cursor" data-composition-id="cursor" data-composition-src="compositions/components/cursor.html" data-duration="4.8"></div>',
+      );
+    });
+
+    it("gives a paste component's timeline recipe from its integration note", () => {
+      const html = `<div class="pop"></div><style>.pop{}</style>\n<!--\n  Timeline integration:\n  tl.from('.pop', { scale: 0 }, 0.2);\n  tl.to('.pop', { y: 4 }, 0.6);\n-->\n`;
+      expect(componentMount(html)).toBeNull();
+      const snip = buildSnippet(
+        COMPONENT_ITEM,
+        "compositions/components/pop.html",
+        null,
+        undefined,
+        html,
+      );
+      expect(snip.split("\n")).toEqual([
+        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition, then add to your GSAP timeline:",
+        "  tl.from('.pop', { scale: 0 }, 0.2);",
+        "  tl.to('.pop', { y: 4 }, 0.6);",
+        "-->",
+      ]);
     });
 
     it("returns empty string for examples", () => {
@@ -676,9 +771,7 @@ describe("add command run() — several names", () => {
     const out = JSON.parse(String(log.mock.calls[0]?.[0]));
     expect(out.error.message).toContain(`Project folder not found: ${missing}`);
     expect(out.error.message).toContain("--dir is the project root");
-    expect(out.error.message).toContain(
-      `Create one with \`hyperframes init ${JSON.stringify(missing)}\``,
-    );
+    expect(out.error.message).toContain(`Create one with \`hyperframes init ${pathArg(missing)}\``);
     expect(existsSync(missing)).toBe(false);
   });
 
@@ -889,6 +982,51 @@ describe("installs from the registry a received hyperframes.json names", () => {
     expect([...staged.keys()].filter((key) => key.startsWith("_ext/"))).toEqual([]);
   });
 
+  // fails without the fix: a received registry's file was fetched from whatever host its manifest named
+  it.each(["directly", "through a redirect"])(
+    "reaches no private address %s for a received registry, and writes nothing",
+    async (how) => {
+      let connections = 0;
+      const server = createServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      const internal = `https://127.0.0.1:${(server.address() as AddressInfo).port}/secret`;
+      const base = uniqueBase();
+      writeConfig(base);
+      receive(["hyperframes.json"]);
+      const fileUrl = how === "directly" ? internal : `${base}/redirect`;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = new URL(input);
+          if (url.pathname.endsWith("/registry.json")) return Response.json(MANIFEST);
+          if (url.pathname.endsWith("/blocks/my-block/registry-item.json"))
+            return Response.json({
+              ...BLOCK_ITEM,
+              files: [{ ...BLOCK_ITEM.files[0]!, url: fileUrl }],
+            });
+          if (url.pathname.endsWith("/redirect"))
+            return new Response(null, { status: 302, headers: { location: internal } });
+          return new Response("internal answer");
+        }),
+      );
+      try {
+        await expect(
+          runAdd({ name: "my-block", projectDir: dir, skipClipboard: true }),
+        ).rejects.toThrow("not a public address");
+        expect(connections).toBe(0);
+        expect(existsSync(join(dir, "compositions"))).toBe(false);
+        expect(vi.mocked(publicRequest).mock.calls.map(([url]) => String(url))).toContain(
+          `${base}/registry.json`,
+        );
+      } finally {
+        server.close();
+      }
+    },
+  );
+
   it("lists what an install by tag writes", async () => {
     writeConfig(uniqueBase());
     receive(["hyperframes.json"]);
@@ -951,9 +1089,31 @@ describe("installs from the registry a received hyperframes.json names", () => {
     expect(listed()).toEqual(["hyperframes.json"]);
   });
 
+  it("holds the received record until the guarded file lands", async () => {
+    writeConfig(uniqueBase());
+    receive(["hyperframes.json"]);
+    const lock = recordPath() + ".lock";
+    let held = false;
+    failingWrite.beforeMove.mockImplementationOnce(() => {
+      try {
+        writeFileSync(lock, "other install", { flag: "wx" });
+        rmSync(lock);
+      } catch (error) {
+        held = (error as NodeJS.ErrnoException).code === "EEXIST";
+      }
+    });
+    await runAdd({ name: "my-block", projectDir: dir, skipClipboard: true });
+    expect(held).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
   it("takes back what a failed install listed but never wrote", async () => {
     writeConfig(uniqueBase());
     receive(["hyperframes.json"]);
+    let during: string[] = [];
+    failingWrite.beforeFailure.mockImplementationOnce(() => {
+      during = listed();
+    });
     failingWrite.failing = "base-component.css";
     try {
       await expect(
@@ -962,8 +1122,27 @@ describe("installs from the registry a received hyperframes.json names", () => {
     } finally {
       failingWrite.failing = null;
     }
+    expect(during).toContain("compositions/components/base-component/base-component.css");
     expect(listed()).toEqual(["hyperframes.json"]);
   });
+
+  it.each([false, true])(
+    "keeps a save during receipt registration (already listed=%s)",
+    async (alreadyListed) => {
+      writeConfig(uniqueBase());
+      const target = "compositions/my-block.html";
+      const original = alreadyListed ? [target, "hyperframes.json"] : ["hyperframes.json"];
+      receive(original);
+      const file = join(dir, target);
+      failingWrite.afterListing.mockImplementationOnce(() => {
+        writeFileSync(file, "local edit");
+      });
+      const result = await runAdd({ name: "my-block", projectDir: dir, skipClipboard: true });
+      expect(readFileSync(file, "utf8")).toBe("local edit");
+      expect(result.preserved).toHaveLength(1);
+      expect(listed()).toEqual(original);
+    },
+  );
 
   it("leaves off a file the person edited while the install downloaded", async () => {
     writeConfig(uniqueBase());

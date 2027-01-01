@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
@@ -45,6 +45,25 @@ describe("tts command", () => {
     );
   });
 
+  it.each([
+    ["default output", "speech.wav", ["--text-file", "speech.wav"]],
+    ["explicit output", "script.txt", ["script.txt", "--output", "./script.txt"]],
+    ["linked output", "script.txt", ["script.txt", "--output", "speech.wav"]],
+  ] as const)("keeps the input when it is also the %s", async (kind, file, args) => {
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const input = join(dir, file);
+    writeFileSync(input, "Original text\n");
+    if (kind === "linked output") linkSync(input, join(dir, "speech.wav"));
+
+    await expect(runCommand(ttsCommand, { rawArgs: [...args, "--json"] })).rejects.toThrow(
+      CliUsageError,
+    );
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(readFileSync(input, "utf8")).toBe("Original text\n");
+    expect(errors.mock.calls.flat().join(" ")).toContain("--output");
+  });
+
   it("refuses a missing --text-file before passing its path to synthesis", async () => {
     const input = join(dir, "missing.txt");
 
@@ -64,6 +83,36 @@ describe("tts command", () => {
       input,
       expect.any(String),
       expect.objectContaining({ lang: "en-us" }),
+    );
+  });
+
+  it("refuses a .txt path that starts with two separators, and reads it with --text-file", async () => {
+    writeFileSync(join(dir, "script.txt"), "From the file\n");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const file = join(dir, "script.txt");
+
+    for (const input of ["//host/share/script.txt", "\\\\host\\share\\script.txt"]) {
+      await expect(runCommand(ttsCommand, { rawArgs: [input, "--json"] })).rejects.toThrow(
+        CliUsageError,
+      );
+    }
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(errors.mock.calls.flat().join(" ")).toContain("--text-file");
+
+    await runCommand(ttsCommand, { rawArgs: ["--text-file", file, "--json"] });
+    expect(synthesizeMock).toHaveBeenCalledWith(
+      "From the file",
+      expect.any(String),
+      expect.anything(),
+    );
+  });
+
+  it("speaks a word that starts with two separators and is not a .txt path", async () => {
+    await runCommand(ttsCommand, { rawArgs: ["// and then it happened", "--json"] });
+    expect(synthesizeMock).toHaveBeenCalledWith(
+      "// and then it happened",
+      expect.any(String),
+      expect.anything(),
     );
   });
 

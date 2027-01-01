@@ -4,17 +4,28 @@ import {
   existsSync,
   readdirSync,
   openSync,
+  fstatSync,
   closeSync,
   writeFileSync,
   writeSync,
   rmSync,
-  renameSync,
   lstatSync,
   realpathSync,
   constants,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { debuglog } from "node:util";
 import { basename, join } from "node:path";
+import { fileId } from "./received-env.mjs";
+import {
+  ownFolder,
+  removeRidingFileHolds,
+  replaceFile,
+  sleepMs,
+  writeTempBeside,
+} from "./link-safe-write.mjs";
+
+export { ownFolder, replaceFile, writeTempBeside };
 
 const MANIFEST_FILE = "manifest.jsonl";
 const INDEX_FILE = "index.md";
@@ -93,71 +104,10 @@ export function ownTypeDir(projectDir, type) {
   return ownFolder(ownMediaDir(projectDir), typeSubdir(type));
 }
 
-/** Folder `rel` under `base`, made if missing; throws when any folder on the way is a link. */
-export function ownFolder(base, rel) {
-  let dir = base;
-  // Each folder is looked at before it is made, so nothing is ever made through a link.
-  for (const part of rel.split(/[\\/]/).filter(Boolean)) {
-    dir = join(dir, part);
-    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(
-        `${dir} is a link; media is written only into real folders, so nothing was written there`,
-      );
-    }
-    mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
 /** Throws when `path` is a link. */
 export function refuseLink(path) {
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(`${path} is a link; nothing was written through it`);
-  }
-}
-
-/** A new temp file beside `path` holding `content`, with a random name, created exclusively. */
-export function writeTempBeside(path, content) {
-  // Same shape as core atomicTempPath, which Studio's project history skips.
-  const temp = `${path}.hf${randomBytes(3).toString("hex")}.tmp`;
-  try {
-    writeFileSync(temp, content, { flag: "wx" });
-  } catch (error) {
-    // EEXIST: the random name belongs to another writer, so it is left alone. A failed cleanup must not hide `error`.
-    if (error?.code !== "EEXIST") {
-      try {
-        rmSync(temp, { force: true });
-      } catch {}
-    }
-    throw error;
-  }
-  return temp;
-}
-
-/** Writes `content` to a temp file beside `path`, then renames it over: a link at `path` is replaced, not followed. */
-export function replaceFile(path, content) {
-  const temp = writeTempBeside(path, content);
-  try {
-    renameRidingWindowsHolds(temp, path);
-  } catch (error) {
-    rmSync(temp, { force: true });
-    throw error;
-  }
-}
-
-// Windows refuses a rename for a moment while antivirus or a just-exited process still holds the file.
-const WINDOWS_HOLD = new Set(["EPERM", "EACCES", "EBUSY"]);
-const HOLD_BACKOFF_MS = [10, 20, 40, 80, 160, 320, 640];
-
-function renameRidingWindowsHolds(from, to) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return renameSync(from, to);
-    } catch (error) {
-      const held = process.platform === "win32" && WINDOWS_HOLD.has(error?.code);
-      if (!held || attempt >= HOLD_BACKOFF_MS.length) throw error;
-      sleepMs(HOLD_BACKOFF_MS[attempt]);
-    }
   }
 }
 
@@ -257,11 +207,6 @@ export function nextId(projectDir, type) {
   return `${prefix}_${String(max + 1).padStart(3, "0")}`;
 }
 
-// Sync sleep (no busy-spin) for the allocation lock retry.
-function sleepMs(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 // Coarse per-project lock so concurrent resolves don't race on id allocation.
 // ponytail: one lock file with a 15s stale-steal (a crashed holder can't wedge
 // the project); fine for agent-scale concurrency — revisit if throughput needs
@@ -345,38 +290,105 @@ function nextFreeId(projectDir, type, ext) {
 
 function reservedFile(projectDir, type, ext) {
   const allocation = allocateId(projectDir, type, ext);
-  return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
+  return { ...allocation, ...exclusiveFile(join(projectDir, allocation.localPath)) };
 }
 
-function releaseReservation(reservation, committed) {
-  if (!committed) rmSync(reservation.fullPath, { force: true });
-  rmSync(reservation.markerPath, { force: true });
+function exclusiveFile(fullPath) {
+  let created;
+  function write(bytes) {
+    const fd = openSync(fullPath, "wx");
+    created = null;
+    try {
+      writeFileSync(fd, bytes);
+    } finally {
+      try {
+        created = fstatSync(fd, { bigint: true });
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }
+  function removePartial() {
+    if (created === undefined) return;
+    removeRidingFileHolds(fullPath, { force: true }, () => {
+      const current = lstatSync(fullPath, { bigint: true, throwIfNoEntry: false });
+      if (!current) return false;
+      if (!created || !fileId(created) || !fileId(current)) {
+        throw new Error("Could not identify the partial file");
+      }
+      if (fileId(current) !== fileId(created) || current.birthtimeNs !== created.birthtimeNs) {
+        return false;
+      }
+      return current.size === created.size && current.mtimeNs === created.mtimeNs;
+    });
+  }
+  return { fullPath, write, removePartial };
 }
 
-// A reservation is committed only when populate returns a non-null value.
-// Throwing/rejecting or returning null means no usable asset was produced, so
-// the reservation and any partial asset are released. Keeping this transaction
-// beside allocateId prevents provider/cache/LUT paths from forgetting the rollback.
+export function writeNewFile(fullPath, bytes) {
+  const file = exclusiveFile(fullPath);
+  try {
+    file.write(bytes);
+  } catch (error) {
+    rollbackPartial(file, error);
+    throw error;
+  }
+}
+
+// A leftover marker or staging folder must not send a finished download
+// through provider fallback. The finished file already holds its own id.
+export function discardReservationTemp(path, options) {
+  try {
+    removeRidingFileHolds(path, options);
+  } catch (error) {
+    debuglog("media-use")(error);
+  }
+}
+
+function rollbackPartial({ removePartial, localPath, fullPath }, writeError) {
+  try {
+    removePartial();
+  } catch (cause) {
+    const reason = writeError == null ? "no file was produced" : (writeError.message ?? writeError);
+    throw new Error(
+      `Could not save ${localPath ?? fullPath} (${reason}). Could not remove the partial file (${cause.message}).`,
+      { cause },
+    );
+  }
+}
+
+function releaseReservation(reservation, result, writeError) {
+  try {
+    if (result == null) rollbackPartial(reservation, writeError);
+  } finally {
+    discardReservationTemp(reservation.markerPath);
+  }
+}
+
 export function withReservedFileSync(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result, writeError;
   try {
-    const result = populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = populate(reservation);
     return result;
   } catch (error) {
-    releaseReservation(reservation, false);
+    writeError = error;
     throw error;
+  } finally {
+    releaseReservation(reservation, result, writeError);
   }
 }
 
 export async function withReservedFile(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result, writeError;
   try {
-    const result = await populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = await populate(reservation);
     return result;
   } catch (error) {
-    releaseReservation(reservation, false);
+    writeError = error;
     throw error;
+  } finally {
+    releaseReservation(reservation, result, writeError);
   }
 }

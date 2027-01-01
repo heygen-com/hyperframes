@@ -7,13 +7,18 @@ description: "Browse reusable HyperFrames scenes, transitions, captions, overlay
 
 import { catalogGalleryData } from "/snippets/catalog-gallery-data.mdx";
 import { CatalogGallery } from "/snippets/catalog-gallery.jsx";
+import CatalogList from "/snippets/catalog-list.mdx";
 
 <CatalogGallery catalog={catalogGalleryData} />
 
+<Accordion title="Every catalog item as a list">
+  <CatalogList />
+</Accordion>
+
 ## Related topics
 
-<CardGroup cols={3}>
-  <Card title="Add Catalog items in Studio" icon="wand-magic-sparkles" href="/studio/assets-and-blocks">
+<CardGroup cols={2}>
+  <Card title="How to add Catalog items" icon="wand-magic-sparkles" href="/studio/assets-and-blocks">
     Drop a catalog block or component into a project from the browser editor.
   </Card>
   <Card title="Put blocks together into one video" icon="layer-group" href="/concepts/compositions">
@@ -21,5 +26,8 @@ import { CatalogGallery } from "/snippets/catalog-gallery.jsx";
   </Card>
   <Card title="Contribute a Catalog item" icon="code-branch" href="/contributing/catalog">
     Add a new block or component to this catalog.
+  </Card>
+  <Card title="Make motion graphics in HyperFrames Studio" icon="sparkles" href="https://hyperframes.studio/tools/ai-motion-graphics">
+    Describe a title, chart or logo reveal and the agent builds it. No code needed.
   </Card>
 </CardGroup>

@@ -18,16 +18,11 @@ type ProbePage = Pick<Page, "evaluate">;
 
 const SAMPLES = 9;
 
-type FitOrReason = { fit: "fill" | "cover" } | { reason: string };
+type FitOrReason = { fit: "fill" | "cover" | "contain" } | { reason: string };
 
 /** Runs in the page; must stay self-contained. */
 // fallow-ignore-next-line complexity
-export function inspectVideoLayout(
-  id: string,
-  w: number,
-  h: number,
-  time: number,
-): { fit: "fill" | "cover" } | { reason: string } {
+export function inspectVideoLayout(id: string, w: number, h: number, time: number): FitOrReason {
   (window as unknown as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(time);
   const video = document.getElementById(id);
   if (!video) return { reason: "video_missing" };
@@ -45,7 +40,36 @@ export function inspectVideoLayout(
     const s = getComputedStyle(e);
     if (s.opacity !== "1") return { reason: "opacity" };
     if (s.transform !== "none" || s.filter !== "none") return { reason: "transform_or_filter" };
-    if (s.clipPath !== "none" || s.maskImage !== "none") return { reason: "clip_or_mask" };
+    if (
+      s.clip !== "auto" ||
+      s.clipPath !== "none" ||
+      s.maskImage !== "none" ||
+      s.contentVisibility === "hidden"
+    ) {
+      return { reason: "clip_or_mask" };
+    }
+    const clipsToBox =
+      s.overflow !== "visible" ||
+      s.contentVisibility === "auto" ||
+      /\b(paint|content|strict)\b/.test(s.contain);
+    if (e !== video && clipsToBox) {
+      const box = e.getBoundingClientRect();
+      const escapesBody =
+        e === document.body &&
+        s.overflow === "hidden" &&
+        box.height === 0 &&
+        document.elementsFromPoint(w / 2, h / 2).includes(video);
+      if (
+        s.borderRadius !== "0px" ||
+        s.borderWidth !== "0px" ||
+        box.left > 0 ||
+        box.top > 0 ||
+        box.left + box.width < w ||
+        (box.top + box.height < h && !escapesBody)
+      ) {
+        return { reason: "clip_or_mask" };
+      }
+    }
     if (s.mixBlendMode !== "normal") return { reason: "blend_mode" };
     if (s.visibility !== "visible" || s.display === "none") return { reason: "not_shown" };
     const cleared = e === document.body || e.hasAttribute("data-composition-id");
@@ -58,9 +82,18 @@ export function inspectVideoLayout(
       return { reason: "subcomposition_background" };
     }
   }
-  const fitStyle = getComputedStyle(video).objectFit;
-  if (fitStyle !== "fill" && fitStyle !== "cover") return { reason: "object_fit" };
-  const own = Number.parseInt(getComputedStyle(video).zIndex, 10) || 0;
+  const style = getComputedStyle(video);
+  const fit = style.objectFit;
+  if (
+    (fit !== "fill" && fit !== "cover" && fit !== "contain") ||
+    style.padding !== "0px" ||
+    style.borderWidth !== "0px" ||
+    style.borderRadius !== "0px" ||
+    style.objectPosition.split(" ").some((p) => p !== "0px" && !p.endsWith("%"))
+  ) {
+    return { reason: "object_fit" };
+  }
+  const own = Number.parseInt(style.zIndex, 10) || 0;
   for (const other of Array.from(document.body.querySelectorAll("*"))) {
     if (other === video || other.contains(video) || video.contains(other)) continue;
     if (other.tagName === "SCRIPT" || other.tagName === "STYLE") continue;
@@ -71,27 +104,24 @@ export function inspectVideoLayout(
       if (box.width > 0 && box.height > 0) return { reason: "paints_under" };
     }
   }
-  return { fit: fitStyle === "cover" ? "cover" : "fill" };
+  return { fit };
 }
 
-/** Checks, at sampled times, that the video fills the canvas with nothing painting under or around it. */
+/** Checks, on a page that never renders, that the video fills the canvas with nothing painting under or around it. */
 async function probeVideoLayout(
   page: ProbePage,
   videoId: string,
   canvas: { width: number; height: number },
   duration: number,
 ): Promise<FitOrReason> {
-  let fit: "fill" | "cover" = "fill";
+  let layout: FitOrReason = { fit: "fill" };
   for (let i = 0; i < SAMPLES; i++) {
     const t = (duration * i) / SAMPLES;
     const seen = await page.evaluate(inspectVideoLayout, videoId, canvas.width, canvas.height, t);
     if ("reason" in seen) return seen;
-    if (seen.fit === "cover") fit = "cover";
+    if (seen.fit === "contain" || layout.fit === "fill") layout = seen;
   }
-  await page.evaluate(() =>
-    (window as unknown as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(0),
-  );
-  return { fit };
+  return layout;
 }
 
 export async function planVideoLayerPassthrough(input: {
@@ -102,6 +132,7 @@ export async function planVideoLayerPassthrough(input: {
   page: ProbePage;
   projectDir: string;
   compiledDir: string;
+  signal?: AbortSignal;
 }): Promise<VideoLayerPlan> {
   const q = qualifyVideoLayer(input.videos, input.duration);
   if (!q.qualifies) return { reason: q.reason };
@@ -118,6 +149,7 @@ export async function planVideoLayerPassthrough(input: {
     input.fps,
     input.canvas,
     layout.fit,
+    input.signal,
   );
   return layer ? { videoId: video.id, layer } : { reason: "source_unsupported" };
 }

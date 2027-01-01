@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { duckVoiceSources, isDuckableBed, readBedCarve, setDuckUnderVoice } from "./clipMenuDuck";
+import {
+  duckVoiceSources,
+  isDuckableBed,
+  readBedCarve,
+  setDuckUnderVoice,
+  type WriteBedAttribute,
+} from "./clipMenuDuck";
 
 function compose(body: string): Document {
   const doc = document.implementation.createHTMLDocument("c");
@@ -37,6 +43,19 @@ describe("isDuckableBed", () => {
   });
 });
 
+function writer(bed: Element): WriteBedAttribute {
+  return async (attr, edit) => {
+    const updates =
+      edit !== null && typeof edit === "object"
+        ? edit.resolve((name) => bed.getAttribute(name))
+        : { [attr]: edit };
+    for (const [name, value] of Object.entries(updates)) {
+      if (value === null) bed.removeAttribute(name);
+      else bed.setAttribute(name, value);
+    }
+  };
+}
+
 describe("setDuckUnderVoice", () => {
   it("writes a carve at core's default strength naming the one voice", async () => {
     const doc = compose(
@@ -44,11 +63,8 @@ describe("setDuckUnderVoice", () => {
     );
     const bed = doc.getElementById("music");
     if (!bed) throw new Error("fixture");
-    const write = vi.fn(async (attr: string, value: string | null) => {
-      if (value === null) bed.removeAttribute(attr);
-      else bed.setAttribute(attr, value);
-    });
-    await expect(setDuckUnderVoice(doc, bed, true, write)).resolves.toBe("ducked");
+    const write = writer(bed);
+    await expect(setDuckUnderVoice(doc, bed, true, write, "p")).resolves.toBe("ducked");
     expect(readBedCarve(bed)).toEqual({ enabled: true, sources: ["voiceover"], strength: 0.25 });
   });
 
@@ -58,11 +74,9 @@ describe("setDuckUnderVoice", () => {
       <audio id="narration" src="n.wav" data-start="5" data-duration="3"></audio>`);
     const bed = doc.getElementById("music");
     if (!bed) throw new Error("fixture");
-    const write = vi.fn(async (attr: string, value: string | null) => {
-      if (value !== null) bed.setAttribute(attr, value);
-    });
+    const write = writer(bed);
     const group = vi.fn(async () => {});
-    await setDuckUnderVoice(doc, bed, true, write, group);
+    await setDuckUnderVoice(doc, bed, true, write, "p", group);
     expect(group).toHaveBeenCalledWith(["voiceover", "narration"], "voiceover-2");
     expect(readBedCarve(bed)?.sources).toEqual(["voiceover-2"]);
   });
@@ -72,8 +86,18 @@ describe("setDuckUnderVoice", () => {
     const bed = doc.getElementById("music");
     if (!bed) throw new Error("fixture");
     const write = vi.fn(async () => {});
-    await expect(setDuckUnderVoice(doc, bed, true, write)).resolves.toBe("no-voice");
+    await expect(setDuckUnderVoice(doc, bed, true, write, "p")).resolves.toBe("no-voice");
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("leaves ducking off when the saved automation format is unsupported", async () => {
+    const doc = compose(
+      `${BED}<audio id="voiceover" src="vo.wav" data-start="1" data-duration="3"></audio>`,
+    );
+    const bed = doc.getElementById("music")!;
+    bed.setAttribute("data-automation", '{"version":99,"lanes":[]}');
+    await expect(setDuckUnderVoice(doc, bed, true, writer(bed), "p")).rejects.toThrow();
+    expect(readBedCarve(bed)).toBeNull();
   });
 
   it("turning it off disables the carve and drops the generated nodes and lanes", async () => {
@@ -105,13 +129,9 @@ describe("setDuckUnderVoice", () => {
     );
     bed.setAttribute("data-fx-chain", JSON.stringify(chain));
     bed.setAttribute("data-automation", JSON.stringify(automation));
-    const writes: Array<[string, string | null]> = [];
-    await setDuckUnderVoice(doc, bed, false, async (attr, value) => {
-      writes.push([attr, value]);
-    });
-    const byAttr = new Map(writes);
-    expect(JSON.parse(byAttr.get("data-fx-carve") ?? "{}").enabled).toBe(false);
-    expect(byAttr.get("data-automation")).toBeNull();
-    expect(byAttr.get("data-fx-chain")).not.toContain("c1");
+    await setDuckUnderVoice(doc, bed, false, writer(bed), "p");
+    expect(JSON.parse(bed.getAttribute("data-fx-carve") ?? "{}").enabled).toBe(false);
+    expect(bed.getAttribute("data-automation")).toBeNull();
+    expect(bed.getAttribute("data-fx-chain")).not.toContain("c1");
   });
 });

@@ -9,6 +9,7 @@ import fs, {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -131,6 +132,27 @@ describe("downloadFile", () => {
     expect(events).toContainEqual({ receivedBytes: 5, totalBytes });
     expect(readFileSync(join(dir, "model"), "utf8")).toBe("hello");
   });
+
+  it.each([0, 5])(
+    "a report that throws at %d bytes costs one request, not the file",
+    async (at) => {
+      mockGet.mockImplementation(
+        httpsResponse(200, { "content-length": "5", etag: '"a"' }, "hello"),
+      );
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const onProgress = vi.fn((received: number) => {
+        if (received === at) throw new Error("no screen");
+      });
+      await expect(
+        downloadFile("https://example.test/model", join(dir, "model"), { onProgress }),
+      ).rejects.toThrow("no screen");
+      expect(onProgress.mock.calls.map(([received]) => received)).toEqual(at === 0 ? [0] : [0, 5]);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(readdirSync(dir)).toEqual(["model"]);
+      expect(readFileSync(join(dir, "model"), "utf8")).toBe("hello");
+    },
+  );
 
   it("keeps concurrent partial downloads separate", async () => {
     mockGet.mockImplementation(httpsResponse(200, {}, (url) => url));
@@ -628,6 +650,49 @@ describe("resuming across runs", () => {
     writeFileSync(`${dest}.lock`, String(deadPid()));
     return { dir, dest };
   }
+
+  it.runIf(process.platform !== "win32")(
+    "replaces links planted at the partial file names instead of writing through them",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const dest = join(dir, "model.onnx");
+      const victim = join(dir, "victim.txt");
+      const victimMeta = join(dir, "victim.json");
+      writeFileSync(victim, "keep");
+      writeFileSync(victimMeta, "keep");
+      symlinkSync(victim, `${dest}.part`);
+      symlinkSync(victimMeta, `${dest}.part.json`);
+      mockGet.mockImplementation(rangedHost("hello", '"v1"', []));
+
+      await downloadFile(url, dest);
+
+      expect(readFileSync(dest, "utf8")).toBe("hello");
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+      expect(readFileSync(victimMeta, "utf8")).toBe("keep");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "replaces a link planted at the partial file while the request is in flight",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const dest = join(dir, "model.onnx");
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "keep");
+      mockGet.mockImplementation(
+        httpsResponse(200, { "content-length": "5" }, "hello", () =>
+          symlinkSync(victim, `${dest}.part`),
+        ),
+      );
+
+      await downloadFile(url, dest);
+
+      expect(readFileSync(dest, "utf8")).toBe("hello");
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+    },
+  );
 
   it("finishes the one partial file a run stopped mid-download left behind", async () => {
     const { dir, dest } = stoppedRun("hel", '"v1"');

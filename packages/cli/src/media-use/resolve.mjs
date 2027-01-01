@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync, renameSync, rmSync } from "node:fs";
+import { existsSync, statSync, rmSync } from "node:fs";
 import { resolve, join, extname, basename, sep } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -15,6 +15,7 @@ import {
   ownTypeDir,
   withMediaLock,
   writeTempBeside,
+  discardReservationTemp,
   withReservedFile,
   withReservedFileSync,
 } from "./lib/manifest.mjs";
@@ -44,6 +45,7 @@ import { analyzeMediaGrade, formatMeasuredNote } from "./lib/grade-analyzer.mjs"
 import { FfBinarySettingError, ffmpegBinary, ffprobeBinary } from "./lib/ff-binaries.mjs";
 import {
   freezeLibraryLut,
+  publishValidatedLut,
   isLibraryLutOfflineMiss,
   matchColorLook,
 } from "./lib/lut-preset-provider.mjs";
@@ -71,9 +73,12 @@ import {
   scoreMatch,
 } from "./lib/sfx-provider.mjs";
 import { writeSfxCredit } from "./lib/openverse.mjs";
+import { consumeHeygenGenerateFailure, forgetGenerateRecord } from "./lib/heygen-generate.mjs";
 import { terminalText } from "./lib/terminal-text.mjs";
-import { discardPrivateOutput } from "./lib/private-output.mjs";
+import { discardPrivateOutput, hasPrivateOutput } from "./lib/private-output.mjs";
 import { mediaVectorRows, rankMediaRowsWithVectors } from "./lib/local-media-search.mjs";
+import { codexUnavailableReason } from "./lib/codex-provider.mjs";
+import { listModels } from "./lib/local-models.mjs";
 
 const INGEST_TYPES = listTypes();
 const DEFAULT_EXT = {
@@ -156,10 +161,18 @@ Options:
   --analyze       Return --for grade evidence without recording a candidate
   --local-only    Offline: skip every network provider
   --provider      Force one generator (e.g. codex, mflux, kokoro, heygen)
-  --avatar-id     Override the default avatar for heygen.video generation
-  --voice-id      Override the default voice for voice/heygen.video generation
+  --avatar-id     Your HeyGen avatar look id (from \`media-use avatars\`);
+                  heygen.video makes nothing without one
+  --voice-id      HeyGen voice id or language for voice/heygen.video (default: English)
   --json          Output JSON instead of one-line result
-  --help, -h      Show this help`);
+  --help, -h      Show this help
+
+Charges:
+  --type voice signed in to HyperFrames makes HeyGen speech through
+  \`media-use generate\` and spends HyperFrames credits, capped by
+  .hyperframes/credit-limit.json; --provider kokoro or --local-only stays free.
+  --type video with --avatar-id makes Avatar 6 video at 3000 credits a minute.
+  The result's provenance.charged_credits says what was spent.`);
   process.exit(0);
 }
 
@@ -359,6 +372,41 @@ function localizeImportedRecord(record, localPath) {
   return record;
 }
 
+/** The first match whose file downloads: a sound search hands over its other playable matches as `alternatives`. */
+async function freezeFirstDownloadable(projectDir, type, first) {
+  const candidates = [first, ...(first.alternatives ?? [])];
+  for (const [index, candidate] of candidates.entries()) {
+    const ext = candidate.ext || extFromUrl(candidate.url || "") || defaultExt(type);
+    let downloadError;
+    try {
+      const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
+        try {
+          await freezeIntoProject(candidate, reservation);
+          return reservation;
+        } catch (error) {
+          downloadError = error;
+          throw error;
+        }
+      });
+      return { searchResult: candidate, reserved };
+    } catch (error) {
+      // A different error means reserving or rolling back the file failed.
+      if (error !== downloadError || !candidate.url || index === candidates.length - 1) throw error;
+    }
+    console.error(
+      terminalText(
+        `media-use: could not download ${candidate.url} (${downloadError.message}); trying the next match`,
+      ),
+    );
+  }
+}
+
+function freezeIntoProject(result, { fullPath, write }) {
+  if (result.localPath) return freezeLocalFile(result.localPath, fullPath, write);
+  if (result.url) return freezeUrl(result.url, fullPath, write);
+  throw new Error("provider returned no url or localPath");
+}
+
 async function run() {
   // A forced provider bypasses reuse and pins the provider cascade; so does a variant,
   // since reuse is keyed on the intent and would hand back the default artwork.
@@ -367,7 +415,9 @@ async function run() {
   // 1. project manifest — exact-prompt match
   const projectHit = forced ? null : findByPrompt(projectDir, intent, type);
   if (recordAvailable(projectDir, projectHit)) {
-    return result(projectHit, "cached");
+    return args.for && type === "grade"
+      ? measuredGrade(projectHit, "cached")
+      : result(projectHit, "cached");
   }
 
   // 1b. entity match in project. icon and image are interchangeable for
@@ -411,6 +461,7 @@ async function run() {
       localizeImportedRecord(importFromCache(cacheHit, projectDir, id, localPath), localPath),
     );
     if (imported) {
+      if (args.for && type === "grade") imported.grading = mergeSmartAdjust(imported.grading);
       appendRecord(projectDir, imported);
       regenerateIndex(projectDir);
       return result(imported, "reused");
@@ -453,7 +504,7 @@ async function run() {
     if (similar > 0) {
       console.error(
         terminalText(
-          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} already ${similar === 1 ? "exists" : "exist"} — run \`resolve --candidates --type ${type} --intent "${intent}"\` to review and reuse instead of fetching.`,
+          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} for "${intent}" already ${similar === 1 ? "exists" : "exist"} — run the same resolve with --candidates to review and reuse instead of fetching.`,
         ),
       );
     }
@@ -538,12 +589,15 @@ async function run() {
       providerFailure instanceof BundledSfxAssetsError ||
       providerFailure instanceof FfBinarySettingError;
     const heygen = consumeHeygenRemediation();
-    const miss = heygen && !ownFailure ? heygenMiss(type, heygen) : null;
+    // A HeyGen voice or avatar video that `media-use generate` refused: its reason and fix
+    // (a billing refusal, a missing sign-in or avatar look) are the miss the person acts on.
+    const generated = consumeHeygenGenerateFailure();
+    const miss = ownFailure ? null : (generated ?? (heygen ? heygenMiss(type, heygen) : null));
     const typed = providerFailure instanceof BundledSfxAssetsError ? providerFailure : miss;
     const msg = ownFailure
       ? providerFailure.message
       : miss
-        ? miss.error
+        ? (miss.error ?? miss.message)
         : type === "brand"
           ? "no brand spec found — add a frame.md or design.md (colors/font/logo) to this project. Run the HyperFrames design flow to create one; brand tokens are read locally for deterministic rendering."
           : args.provider
@@ -566,23 +620,18 @@ async function run() {
   }
 
   // 5. freeze and register atomically.
-  const ext = searchResult.ext || extFromUrl(searchResult.url || "") || defaultExt(type);
   let reserved;
   try {
-    reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
-      if (searchResult.localPath) {
-        freezeLocalFile(searchResult.localPath, reservation.fullPath);
-      } else if (searchResult.url) {
-        await freezeUrl(searchResult.url, reservation.fullPath);
-      } else {
-        throw new Error("provider returned no url or localPath");
-      }
-      return reservation;
-    });
-  } finally {
-    // A local generator's private output folder is not needed once the file is in the project.
-    if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
+    // Before the reservation, so the id generate's dropped record held is free again.
+    if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
+      forgetGenerateRecord(projectDir, searchResult.localPath);
+    ({ reserved, searchResult } = await freezeFirstDownloadable(projectDir, type, searchResult));
+  } catch (error) {
+    const path = searchResult.localPath;
+    if (!path || !hasPrivateOutput(path)) throw error;
+    throw new Error(`${error.message}. File kept at ${resolve(path)}`, { cause: error });
   }
+  if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
   const { id, localPath, fullPath } = reserved;
 
   const record = {
@@ -620,7 +669,22 @@ async function run() {
   return result(record, searchResult.source || "search", searchResult.match);
 }
 
-function mergeSmartAdjust(block) {
+// A grade reused from the project for new --for media: the same look, with this media's measured
+// adjust, as a record of its own that points at the same LUT (the reused record is left as it was).
+function measuredGrade(hit, source) {
+  const { path: _path, ...kept } = hit;
+  const record = {
+    ...kept,
+    id: nextId(projectDir, "grade"),
+    grading: mergeSmartAdjust(hit.grading ?? { intensity: 1 }),
+    provenance: { ...hit.provenance, prompt: intent, measured: true, reused_from: hit.id },
+  };
+  appendRecord(projectDir, record);
+  regenerateIndex(projectDir);
+  return result(record, source);
+}
+
+function mergeSmartAdjust(block = { intensity: 1 }) {
   if (!args.for) return block;
   const mediaPath = resolve(args.for);
   // Clear upfront error beats an ffmpeg "No such file" stack on a typo'd path.
@@ -651,15 +715,14 @@ function freezeGeneratedLut(
   return withReservedFileSync(projectDir, type, ".cube", ({ id, localPath, fullPath }) => {
     let tmpPath = null;
     try {
-      // Write + validate at a temp file, then atomic rename, so a crash between write and
-      // validate can't leave an invalid .cube at the final path.
       tmpPath = writeTempBeside(fullPath, buildCube(params));
       const check = validateCubeFile(tmpPath);
       if (!check.ok) throw new Error(check.error);
-      renameSync(tmpPath, fullPath);
+      publishValidatedLut(tmpPath, fullPath);
     } catch (err) {
-      if (tmpPath) rmSync(tmpPath, { force: true });
       throw new Error(`${validationErrorPrefix}: ${err.message}`);
+    } finally {
+      if (tmpPath) discardReservationTemp(tmpPath);
     }
     return {
       id,
@@ -938,8 +1001,7 @@ async function ingest(src) {
     type,
     ext,
     async (reservation) => {
-      if (isUrl) await freezeUrl(src, reservation.fullPath);
-      else freezeLocalFile(resolve(src), reservation.fullPath);
+      await freezeIntoProject(isUrl ? { url: src } : { localPath: resolve(src) }, reservation);
       return reservation;
     },
   );
@@ -952,13 +1014,19 @@ async function ingest(src) {
       exitError(`ingested LUT is invalid: ${err.message}`, 1);
     }
   }
+  const measured = type === "lut" || type === "grade" ? {} : mediaFacts(fullPath);
   const record = {
     id,
     type,
     path: localPath,
     source: args.source || "ingested",
-    description: basename(src.split("?")[0]),
-    provenance: { provider: "local", from: src },
+    description: intent?.trim() || basename(isUrl ? new URL(src).pathname : src),
+    ...measured,
+    provenance: {
+      provider: isUrl ? "url" : "local",
+      from: src,
+      ...(intent?.trim() && { prompt: intent.trim() }),
+    },
   };
   appendRecord(projectDir, record);
   regenerateIndex(projectDir);
@@ -968,6 +1036,21 @@ async function ingest(src) {
     // best-effort
   }
   await result(record, "ingested");
+}
+
+// Duration and size read off the file itself (ffprobe), only the ones it has.
+function mediaFacts(fullPath) {
+  let facts;
+  try {
+    facts = probeMedia(fullPath);
+  } catch {
+    return {};
+  }
+  return {
+    ...(facts.duration != null && { duration: facts.duration }),
+    ...(facts.width != null && { width: facts.width }),
+    ...(facts.height != null && { height: facts.height }),
+  };
 }
 
 async function recordProjectFile(path) {
@@ -1062,6 +1145,18 @@ function runDoctor() {
     detail: bundledSfx.detail,
     fix: bundledSfx.fix,
   });
+  // Signed in, music and sound effects search HeyGen directly; the heygen CLI is then only for images and icons.
+  const method = heygenAuthMethod();
+  const signedIn = method !== null;
+  checks.push({
+    name: "HeyGen sound search",
+    ok: signedIn,
+    detail: signedIn
+      ? `music and sound effects search with your ${method === "oauth" ? "HyperFrames sign-in" : "HeyGen API key"}`
+      : "no HyperFrames sign-in: music and sound effects search goes through the heygen CLI",
+    fix: signedIn ? "" : HEYGEN_AUTH_COMMAND,
+  });
+  const cliChecksFrom = checks.length;
   const heygenVersionProbe = runCommand("heygen", ["--version"]);
   const heygenOnPath = heygenVersionProbe.status === 0;
   const heygenVersionText = commandText(heygenVersionProbe);
@@ -1130,6 +1225,8 @@ function runDoctor() {
     checks.push(heygenAuthCheck());
   }
 
+  if (signedIn) for (const check of checks.slice(cliChecksFrom)) check.optional = true;
+
   checks.push(ffDoctorCheck("ffmpeg", ffmpegBinary), ffDoctorCheck("ffprobe", ffprobeBinary));
 
   const nodeOk = !versionLessThan(process.versions.node, MIN_NODE_VERSION);
@@ -1140,6 +1237,8 @@ function runDoctor() {
     fix: nodeOk ? "" : `upgrade Node to >= v${MIN_NODE_VERSION}`,
   });
 
+  checks.push(...optionalGeneratorChecks());
+
   // ffmpeg AND ffprobe are both strictly required (see references/setup-providers.md); the exit code
   // must reflect that so a script gating on `--doctor` doesn't pass with ffprobe
   // missing and then break at the first probe call.
@@ -1148,12 +1247,63 @@ function runDoctor() {
   return { ok: bundledSfx.ok && !!ffmpeg?.ok && !!ffprobe?.ok, checks };
 }
 
+// The free local generators resolve falls back to. Each is optional: missing one only means its
+// fallback is skipped, so these never fail the doctor.
+function optionalGeneratorChecks() {
+  const python = process.env.HYPERFRAMES_PYTHON || "python3";
+  const kokoro = runCommand(python, [
+    "-I",
+    "-c",
+    "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(m) for m in ('kokoro_onnx','soundfile')) else 1)",
+  ]);
+  const codex = codexUnavailableReason();
+  return [
+    optionalCheck("kokoro (local voice)", kokoro.status === 0, {
+      found: `kokoro-onnx available to ${python}`,
+      missing: `kokoro-onnx not installed for ${python}: no free local voice`,
+      fix: "pip install kokoro-onnx soundfile (or set HYPERFRAMES_PYTHON to a venv that has it)",
+    }),
+    optionalModelCheck("mflux (local image)", "imagegen", "free local image generation"),
+    optionalCheck("codex (image)", !codex.reason, {
+      found: "codex image generation ready",
+      missing: `codex image generation unavailable: ${codex.reason}`,
+      fix: "",
+    }),
+    optionalModelCheck("ltx (local video)", "videogen", "free local video generation"),
+  ];
+}
+
+function optionalModelCheck(name, capability, what) {
+  const [model] = listModels(capability);
+  const bin = model.invoke.trim().split(/\s+/)[0];
+  return optionalCheck(name, onPath(bin), {
+    found: `${bin} on PATH`,
+    missing: `${bin} not on PATH: no ${what}`,
+    fix: model.install,
+  });
+}
+
+function optionalCheck(name, ok, { found, missing, fix }) {
+  return {
+    name,
+    ok,
+    optional: true,
+    detail: `${ok ? found : missing} (optional)`,
+    fix: ok ? "" : fix,
+  };
+}
+
+function onPath(bin) {
+  return runCommand(process.platform === "win32" ? "where" : "which", [bin]).status === 0;
+}
+
 function printDoctor(checks) {
   const heygenChecks = new Set(["heygen on PATH", "heygen version", "heygen authenticated"]);
+  const signedIn = checks.find((check) => check.name === "HeyGen sound search")?.ok;
   for (const check of checks) {
-    const prefix = check.ok ? "✓" : "✗";
+    const prefix = check.ok ? "✓" : check.optional ? "-" : "✗";
     const freePath = heygenChecks.has(check.name)
-      ? " — free-usage path: bgm/image/voice/avatar-video"
+      ? ` — HeyGen catalog search: ${signedIn ? "" : "music, sound effects, "}images, icons`
       : "";
     // Repairing a skill is the person's step, so that fix is addressed to them, not to the agent.
     const fix =
@@ -1318,9 +1468,16 @@ function warnLowConfidence(record, match) {
         : `found by its file name, sharing ${match.matched_words.length} of ${match.intent_words} words`;
   console.error(
     terminalText(
-      `media-use: low-confidence match for "${intent}": ${record.description || record.path} (${why}). Listen before placing it, or resolve again with other words.`,
+      `media-use: low-confidence match for "${intent}": ${record.description || record.path} (${why}). ${checkVerb(record.type)} it before placing it, or resolve again with other words.`,
     ),
   );
+}
+
+// How to check a match before placing it: hear a sound, look at a picture, watch a clip.
+function checkVerb(type) {
+  if (type === "sfx" || type === "bgm" || type === "voice") return "Listen to";
+  if (type === "video") return "Watch";
+  return "Look at";
 }
 
 // A reused record gets back the advisory its first resolve gave, rebuilt from its provenance.

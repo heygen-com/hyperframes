@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
+import { EDITING_PROTOCOL_VERSION, parseEditingRequest } from "./editingPort";
+import { buildElementLabel } from "./elementLabel";
 import { createPickerModule } from "./picker";
 
 // jsdom does not implement CSS.escape — polyfill a compact spec-adjacent
@@ -169,6 +171,58 @@ describe("createPickerModule", () => {
         "Every frame of this film was made by hand over three…",
       ]);
       expect(candidatesUnder(() => [word], "label")).toEqual([`${"x".repeat(55)}…`]);
+    });
+
+    it("labels a very long text from its start, without splitting the whole text", () => {
+      const para = document.createElement("p");
+      para.textContent = "x".repeat(1_000_000);
+      const split = vi.spyOn(Array, "from");
+      const label = buildElementLabel(para);
+      const longest = Math.max(
+        0,
+        ...split.mock.calls.map(([value]) => (typeof value === "string" ? value.length : 0)),
+      );
+      split.mockRestore();
+
+      expect(label).toBe(`${"x".repeat(55)}…`);
+      expect(longest).toBeGreaterThan(0);
+      expect(longest).toBeLessThan(1000);
+    });
+
+    it("counts a label's characters, not their code units", () => {
+      const para = document.createElement("p");
+      para.textContent = "😀".repeat(56);
+      expect(buildElementLabel(para)).toBe("😀".repeat(56));
+      para.textContent = "😀".repeat(57);
+      expect(buildElementLabel(para)).toBe(`${"😀".repeat(55)}…`);
+    });
+
+    // fails without the fix: a host outside the frame got no file and no animation state for a pick, so it could
+    // not tell which file to save to, or whether the element needs a GSAP edit rather than an element patch.
+    it("says which file a picked element comes from and whether GSAP animates it", () => {
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const scene = document.createElement("div");
+      scene.setAttribute("data-composition-file", "scenes/intro.html");
+      const title = document.createElement("h2");
+      title.id = "title";
+      scene.append(title);
+      const note = document.createElement("p");
+      note.id = "note";
+      document.body.append(scene, note);
+      const view = window as Window & { gsap?: { getTweensOf: (el: Element) => unknown[] } };
+      view.gsap = { getTweensOf: (el) => (el === title ? [{}] : []) };
+      try {
+        expect(candidatesUnder(() => [title], "sourceFile")).toEqual(["scenes/intro.html"]);
+        expect(candidatesUnder(() => [note], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [scene], "sourceFile")).toEqual([null]);
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([true]);
+        expect(candidatesUnder(() => [note], "animatedByGsap")).toEqual([false]);
+        delete view.gsap;
+        expect(candidatesUnder(() => [title], "animatedByGsap")).toEqual([false]);
+      } finally {
+        delete view.gsap;
+      }
     });
 
     it("includes the element classes needed by host hover identifiers", () => {
@@ -948,6 +1002,84 @@ describe("createPickerModule", () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       expect(document.body.classList.contains("__hf-pick-active")).toBe(true);
       picker.disablePickMode();
+    });
+  });
+
+  describe("selecting an element in a repeated section", () => {
+    it.each([
+      ["different source ids", 'data-hf-id="first"', 'data-hf-id="second"'],
+      ["a repeated source id", 'data-hf-id="copy"', 'data-hf-id="copy"'],
+      ["the same track", 'data-track-index="0"', 'data-track-index="0"'],
+      ["no attributes", "", ""],
+    ])("edits only the selected paragraph with %s", (_, first, second) => {
+      document.body.innerHTML = `<section><p ${first}>One</p></section><section><p ${second}>Two</p></section>`;
+      const target = document.querySelectorAll("p")[1]!;
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const restore = emulateHitTest(() => [target]);
+      try {
+        const picked = window.__HF_PICKER_API?.pickAtPoint(10, 10);
+        expect(picked?.textContent).toBe("Two");
+        const selector = picked!.selector;
+        const saved = new DOMParser().parseFromString(document.body.innerHTML, "text/html");
+        saved.querySelector(selector)!.textContent = "Edited";
+        expect(Array.from(saved.querySelectorAll("p"), (node) => node.textContent)).toEqual([
+          "One",
+          "Edited",
+        ]);
+        expect(Array.from(document.querySelectorAll(selector))).toEqual([target]);
+      } finally {
+        restore();
+      }
+    });
+
+    it("counts a filled host that the matching template never replaced", () => {
+      document.body.innerHTML = `<template id="scene-template"><p>Unused</p></template>
+        <div data-composition-id="scene"><p data-hf-id="copy">One</p></div>
+        <div data-composition-id="scene"><p data-hf-id="copy">Two</p></div>`;
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const target = document.querySelectorAll("p")[1]!;
+      expect(window.__HF_PICKER_API!.describe!(target)!.sourceIndex).toBe(1);
+    });
+
+    it("keeps a unique track when two copies share a source id", () => {
+      document.body.innerHTML = `<section><p data-hf-id="copy" data-track-index="1">One</p></section>
+        <section><p data-hf-id="copy" data-track-index="2">Two</p></section>`;
+      const target = document.querySelectorAll("p")[1]!;
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const selector = window.__HF_PICKER_API!.describe!(target)!.selector;
+      target.before(document.createElement("p"));
+      expect(document.querySelector(selector)).toBe(target);
+    });
+
+    it("keeps a long source id within the editing channel's selector limit", () => {
+      document.body.innerHTML = `<p data-hf-id="${"a".repeat(1990)}">Two</p>`;
+      const target = document.querySelector("p")!;
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const selector = window.__HF_PICKER_API!.describe!(target)!.selector;
+      expect(
+        parseEditingRequest({
+          id: 1,
+          v: EDITING_PROTOCOL_VERSION,
+          kind: "query",
+          params: { selector },
+        }).ok,
+      ).toBe(true);
+      expect(document.querySelector(selector)).toBe(target);
+    });
+
+    it("keeps the source id when another paragraph moves ahead of the selection", () => {
+      document.body.innerHTML =
+        '<section><p data-hf-id="first">One</p><p data-hf-id="two:2">Two</p></section>';
+      const target = document.querySelectorAll("p")[1]!;
+      const picker = createPickerModule({ postMessage: createMockPostMessage() });
+      picker.installPickerApi();
+      const selector = window.__HF_PICKER_API!.describe!(target)!.selector;
+      target.before(document.createElement("p"));
+      expect(document.querySelector(selector)).toBe(target);
     });
   });
 

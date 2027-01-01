@@ -1,5 +1,6 @@
 import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import { applyFileMutations, fileContentVersion } from "@hyperframes/studio-server";
+import { withCliWrites } from "../utils/cliWrites.js";
 import type { AppliedFileMutation } from "@hyperframes/studio-server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ import {
   mutationConflict,
   publicReceipt,
   refusal,
-  rowAt,
+  compositionEndOnClockOf,
   type MutationContext,
   type MutationDecision,
   type MutationVerb,
@@ -100,10 +101,11 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
     const found = resolveRef(timeline, anchorRef);
     return found.ok ? found.row : undefined;
   };
+  const duration = compositionEndOnClockOf(timeline, row);
   const parseTime = (expression: string) => {
     const parsed = parseTimeExpression(expression, {
       row,
-      duration: timeline.duration,
+      duration,
       fps: fpsFor(project.indexPath),
       resolveAnchor: anchor,
     });
@@ -130,9 +132,7 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
       before,
       resolved,
       parseTime,
-      // Nested rows use the visible host clip duration as their composition bound.
-      duration:
-        row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
+      duration,
     },
   };
 }
@@ -186,7 +186,9 @@ async function applyAndPrint(args: {
   result: ReturnType<typeof mutationResult>;
   describeSource: (source: string) => Promise<ProjectTimeline>;
 }): Promise<void> {
-  const receipt = applyMutation(args.setup, args.after);
+  const receipt = await withCliWrites(args.setup.project.dir, `timeline ${args.verb}`, () =>
+    applyMutation(args.setup, args.after),
+  );
   if (receipt && "error" in receipt)
     return refusal(receipt.error, "re-run hyperframes timeline", args.json);
   if (!receipt && args.after !== args.before) {

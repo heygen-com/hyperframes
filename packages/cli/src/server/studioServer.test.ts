@@ -3,7 +3,7 @@ import {
   cancelAndVerifyArtifacts,
 } from "../../../../test-utils/renderCancellation";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -28,6 +28,8 @@ import { loadHyperframeRuntimeSource } from "@hyperframes/core";
 import { loadRuntimeSource } from "./runtimeSource.js";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
+import { historyWritesSettled } from "./studioServerTestFixture.js";
+import { recordReceivedFiles } from "../utils/privateProjectFile.js";
 
 // Forces loadStudioProducer() down its production import branch (real
 // isDevMode() is true for a .ts test file, which instead throws a
@@ -71,6 +73,7 @@ const remoteGif = vi.hoisted(() => ({
   body: "GIF89a",
   requested: [] as string[],
   sourceAssets: undefined as Map<string, string> | undefined,
+  allowOutsideFiles: undefined as boolean | undefined,
 }));
 vi.mock("../../../producer/src/utils/urlDownloader.js", () => ({
   downloadToTemp: async (url: string, destDir: string) => {
@@ -86,9 +89,10 @@ vi.mock("../../../producer/src/utils/urlDownloader.js", () => ({
 vi.mock("../../../producer/src/services/animatedGifPrep.js", () => ({
   prepareAnimatedGifInputs: async (
     html: string,
-    options: { outputDir: string; sourceAssets?: Map<string, string> },
+    options: { outputDir: string; sourceAssets?: Map<string, string>; allowOutsideFiles?: boolean },
   ) => {
     remoteGif.sourceAssets = options.sourceAssets;
+    remoteGif.allowOutsideFiles = options.allowOutsideFiles;
     return { ...(await imagePrep.convert(html, options)), preparedGifs: [] };
   },
 }));
@@ -253,7 +257,6 @@ describe("createStudioServer project history (D-491)", () => {
     },
   );
 
-  // A preview an agent starts inside a host app's run can outlive it; holding the lock, it refused every later run.
   it("never opens the history inside a host app's run, which owns it", async () => {
     const opens: unknown[] = [];
     historyState.open = async (options) => {
@@ -266,6 +269,9 @@ describe("createStudioServer project history (D-491)", () => {
       server = createStudioServer({ projectDir, historyRoot: tmpProject() });
       const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
       expect((await server.app.request(historyUrl)).status).toBe(404);
+      writeFileSync(join(projectDir, "index.html"), "changed");
+      mockWatcher.emit("change", "change", "index.html");
+      await new Promise((settle) => setTimeout(settle, 500));
       expect(opens).toEqual([]);
       await server.shutdown();
     } finally {
@@ -292,7 +298,11 @@ describe("createStudioServer project history (D-491)", () => {
 
   it("waits for the history lock again once a history opened after a busy one", async () => {
     const waits: unknown[] = [];
-    const reopenable = { replacedAtPath: () => true, close: async () => {} };
+    const reopenable = {
+      replacedAtPath: () => true,
+      replacedNow: async () => true,
+      close: async () => {},
+    };
     let opens = 0;
     historyState.open = async (options) => {
       waits.push((options as { ownerWaitMs?: number }).ownerWaitMs);
@@ -318,6 +328,7 @@ describe("createStudioServer project history (D-491)", () => {
     server = createStudioServer({ projectDir, historyRoot: tmpProject() });
     const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
     expect((await server.app.request(historyUrl)).status).toBe(200);
+    await historyWritesSettled(server, projectDir);
     renameSync(projectDir, `${projectDir}-moved`);
     dirs.push(`${projectDir}-moved`);
     mkdirSync(projectDir);
@@ -477,6 +488,23 @@ describe("createStudioServer shutdown", () => {
     rmSync(outDir, { recursive: true, force: true });
   });
 
+  it("writes the sidecar next to the film when the requested path is an input", async () => {
+    const projectDir = tmpProject();
+    const output = join(projectDir, "source.mp4");
+    const saved = join(projectDir, "source (2).mp4");
+    writeFileSync(output, "original");
+    producerState.executeRenderJob = async (job) => {
+      writeFileSync(saved, "new");
+      if (typeof job === "object" && job !== null) Reflect.set(job, "outputPath", saved);
+    };
+    server = createStudioServer({ projectDir });
+    const state = server.adapter.startRender(startRenderOpts("job-copy", output));
+    await vi.waitFor(() => expect(state.status, state.error).toBe("complete"));
+    expect(state.outputPath).toBe(saved);
+    expect(readFileSync(output, "utf8")).toBe("original");
+    expect(readFileSync(join(projectDir, "source (2).meta.json"), "utf8")).toContain("complete");
+  });
+
   it("forwards GIF loop count and writes a metadata sidecar without overwriting output", async () => {
     producerState.executeRenderJob = async (job, _dir, outputPath) => {
       expect(job).toMatchObject({ format: "gif", gifLoop: 3 });
@@ -556,19 +584,23 @@ describe("createStudioServer shutdown", () => {
     expect(events).toEqual(["render-settled", "drain-and-shutdown-returned"]);
   });
 
-  it("refuses a render started after shutdown has begun instead of launching a fresh browser", async () => {
-    let releaseFirstRender: () => void = () => {};
+  function holdRender() {
     let started!: () => void;
     const startedPromise = new Promise<void>((resolve) => {
       started = resolve;
     });
+    let finishRender!: () => void;
+    const held = new Promise<void>((resolve) => (finishRender = resolve));
+    onTestFinished(() => finishRender());
     producerState.executeRenderJob = () => {
       started();
-      return new Promise<void>((resolve) => {
-        releaseFirstRender = resolve;
-      });
+      return held;
     };
+    return { startedPromise, finishRender };
+  }
 
+  it("refuses a render started after shutdown has begun instead of launching a fresh browser", async () => {
+    const { startedPromise, finishRender } = holdRender();
     server = createStudioServer({ projectDir: tmpProject() });
     const first = server.adapter.startRender(startRenderOpts("job-1", join(tmpdir(), "a.mp4")));
     await untilStarted(startedPromise, first);
@@ -582,8 +614,23 @@ describe("createStudioServer shutdown", () => {
     expect(late.status).toBe("failed");
     expect(late.error).toMatch(/shutting down/i);
 
-    releaseFirstRender();
+    finishRender();
     await shutdownPromise;
+  });
+
+  it("renders the part of the film a job asks for", async () => {
+    let rendered: unknown;
+    producerState.executeRenderJob = async (job) => {
+      rendered = job;
+    };
+    server = createStudioServer({ projectDir: tmpProject() });
+    const job = server.adapter.startRender({
+      ...startRenderOpts("job-range", join(tmpdir(), "part.mp4")),
+      range: { startSeconds: 2, endSeconds: 4 },
+    });
+
+    await vi.waitFor(() => expect(job.status, job.error).toBe("complete"));
+    expect(rendered).toMatchObject({ range: { startSeconds: 2, endSeconds: 4 } });
   });
 
   const thumbnailOpts = () => ({
@@ -608,67 +655,57 @@ describe("createStudioServer shutdown", () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it("releases a thumbnail browser that finished launching after shutdown began", async () => {
+  function holdBrowserLaunch(studio: StudioServer, finishRender?: () => void) {
     const release = vi.fn(async () => {});
-    let launched!: () => void;
-    const launchedPromise = new Promise<void>((resolve) => (launched = resolve));
-    let finishLaunch: () => void = () => {};
+    const launched = vi.fn();
+    let finishLaunch!: () => void;
+    const held = new Promise<void>((resolve) => (finishLaunch = resolve));
+    let closing: Promise<void> | undefined;
+    const shutdown = () => (closing ??= studio.shutdown());
+    onTestFinished(() => {
+      finishLaunch();
+      finishRender?.();
+      return shutdown();
+    });
     engineState.acquireBrowser = async () => {
       launched();
-      await new Promise<void>((resolve) => (finishLaunch = resolve));
+      await held;
       return { browser: new EventEmitter(), release };
     };
-    let reachedBrowserClose!: () => void;
-    const reachedBrowserClosePromise = new Promise<void>(
-      (resolve) => (reachedBrowserClose = resolve),
-    );
-    engineState.closeBrowserPool = async () => reachedBrowserClose();
-    server = createStudioServer({ projectDir: tmpProject() });
-    const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
-    await launchedPromise;
+    return { launched, finishLaunch, release, shutdown };
+  }
 
-    const shutdown = server.shutdown();
+  it("releases a thumbnail browser that finished launching after shutdown began", async () => {
+    const reachedBrowserClose = vi.fn(async () => {});
+    engineState.closeBrowserPool = reachedBrowserClose;
+    server = createStudioServer({ projectDir: tmpProject() });
+    const { launched, finishLaunch, release, shutdown } = holdBrowserLaunch(server);
+    const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
+    await vi.waitFor(() => expect(launched).toHaveBeenCalledOnce(), { timeout: 5_000 });
+
+    const closing = shutdown();
     // shutdown() starts the pool close alongside the thumbnail-browser close,
     // before it waits on renders: closing is the signal the close has begun
     // while the launch is still pending, without racing a fixed sleep.
-    await reachedBrowserClosePromise;
+    await vi.waitFor(() => expect(reachedBrowserClose).toHaveBeenCalledOnce());
     finishLaunch();
-    await shutdown;
+    await closing;
 
     await expect(thumbnail).resolves.toBeNull();
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("closes browsers within a bounded timeout even when a render's done promise never settles", async () => {
+  it("closes browsers within a bounded timeout while a render ignores cancellation", async () => {
     const closeBrowserPool = vi.fn(async () => {});
     engineState.closeBrowserPool = closeBrowserPool;
-    const release = vi.fn(async () => {});
-    let launched!: () => void;
-    const launchedPromise = new Promise<void>((resolve) => (launched = resolve));
-    let finishLaunch: () => void = () => {};
-    engineState.acquireBrowser = async () => {
-      launched();
-      await new Promise<void>((resolve) => (finishLaunch = resolve));
-      return { browser: new EventEmitter(), release };
-    };
-
-    let started!: () => void;
-    const startedPromise = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    producerState.executeRenderJob = () => {
-      started();
-      // Never settles, even once aborted -- the pathological case the CLI's
-      // 3s exit watchdog exists to survive.
-      return new Promise<void>(() => {});
-    };
-
+    const { startedPromise, finishRender } = holdRender();
     server = createStudioServer({ projectDir: tmpProject() });
+    const { launched, finishLaunch, release, shutdown } = holdBrowserLaunch(server, finishRender);
     const state = server.adapter.startRender(startRenderOpts("job-1", join(tmpdir(), "hang.mp4")));
     await untilStarted(startedPromise, state);
 
     const thumbnail = server.adapter.generateThumbnail?.(thumbnailOpts());
-    await launchedPromise;
+    await vi.waitFor(() => expect(launched).toHaveBeenCalledOnce(), { timeout: 5_000 });
     finishLaunch();
 
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -679,14 +716,16 @@ describe("createStudioServer shutdown", () => {
       );
     });
     try {
-      await Promise.race([server.shutdown(), never]);
+      await Promise.race([shutdown(), never]);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeBrowserPool).toHaveBeenCalledTimes(1);
+      await expect(thumbnail).resolves.toBeNull();
     } finally {
       clearTimeout(timer);
+      // Hold the render through shutdown, then let the server release the account's render slot.
+      finishRender();
     }
-
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(closeBrowserPool).toHaveBeenCalledTimes(1);
-    await expect(thumbnail).resolves.toBeNull();
+    await vi.waitFor(() => expect(state.status).toBe("cancelled"));
   });
 
   it("does not hand an already-leased browser to a new caller once shutdown has begun", async () => {
@@ -1394,6 +1433,27 @@ describe("createStudioServer preview image preparation", () => {
     const downloads = join(projectDir, ".hyperframes", "prepared-assets", "downloads");
     expect(readdirSync(downloads)).toEqual([]);
   });
+
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops preparing images outside the project once a received folder with its own record lands in %s",
+    async (folder) => {
+      const projectDir = tmpProject();
+      server = createStudioServer({ projectDir });
+      const prepare = () =>
+        server?.adapter.transformPreviewHtml?.({
+          html,
+          project: { id: "p", dir: projectDir },
+          activeCompositionPath: "index.html",
+        });
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(true);
+      mkdirSync(join(projectDir, folder), { recursive: true });
+      writeFileSync(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(false);
+    },
+  );
 
   it.each(["https://intranet.example.test/api?.gif", "https://intranet.example.test/api#.gif"])(
     "does not download %s, whose path does not end in .gif",

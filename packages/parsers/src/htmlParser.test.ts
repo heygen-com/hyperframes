@@ -638,7 +638,15 @@ describe("removeElementFromHtml", () => {
       'tl.to("#box", { x: 10 }).addLabel("hold", 1).to("#keep", { x: 20 });',
       'tl.addLabel("hold", 1).to("#keep", { x: 20 });',
     ],
-  ])("preserves surviving chain operations when deleting tweens: %s", (chain, expected) => {
+    [
+      'for (const x of [1, 2]) tl.to("#box", { x }, x);\nconst end = 3;',
+      "for (const x of [1, 2]) ;\nconst end = 3;",
+    ],
+    [
+      'if (true) tl.to("#box", { x: 1, onStart() { gsap.set("#box", { y: 1 }); } });\nconst end = 3;',
+      "if (true) ;\nconst end = 3;",
+    ],
+  ])("preserves the rest of the script when deleting tweens: %s", (chain, expected) => {
     const preamble = "const tl = gsap.timeline();";
     const html = `<html><body><div id="box"></div><div id="keep"></div><script>${preamble}${chain}</script></body></html>`;
     const updated = removeElementFromHtml(html, "box");
@@ -717,6 +725,29 @@ describe("removeElementFromHtml", () => {
 
     expect(updated).not.toContain('data-hf-id="box"');
     expect(updated).not.toContain("x: 100");
+  });
+
+  // fails without the fix: removeElementFromHtml removed a sub-composition's root element or its wrapper.
+  it("removes the last clip but keeps a file's composition root", () => {
+    const scene = `<!doctype html><html><body><div id="wrap"><div id="root" data-composition-id="scene-1" data-width="1920" data-height="1080"><div id="only" data-start="0" data-duration="4">Hi</div></div></div></body></html>`;
+    const afterLast = removeElementFromHtml(scene, "only");
+    expect(afterLast).not.toContain('id="only"');
+    expect(afterLast).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "root")).toContain('data-composition-id="scene-1"');
+    expect(removeElementFromHtml(afterLast, "wrap")).toContain('data-composition-id="scene-1"');
+
+    const index = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="scene-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html"></div></div></body></html>`;
+    const withoutHost = removeElementFromHtml(index, "scene-host");
+    expect(withoutHost).not.toContain('id="scene-host"');
+    expect(withoutHost).toContain('data-composition-id="main"');
+
+    const ownedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><div data-composition-id="child"></div><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    const withoutNested = removeElementFromHtml(ownedChildTpl, "nested");
+    expect(withoutNested).not.toContain('id="nested"');
+    expect(withoutNested).toContain('data-composition-id="main"');
+
+    const unmountedChildTpl = `<!doctype html><html><body><div id="root" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div data-composition-id="child"><p>Inner</p></div></template></div></div></body></html>`;
+    expect(removeElementFromHtml(unmountedChildTpl, "nested")).toContain('id="child-template"');
   });
 });
 

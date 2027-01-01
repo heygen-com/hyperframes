@@ -1,3 +1,5 @@
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
+import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { failUsage, setCommandExitCode } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
@@ -20,7 +22,12 @@ export const examples: Example[] = [
 ];
 import { resolve } from "node:path";
 import type { Hono } from "hono";
-import { terminalText } from "@hyperframes/core";
+import {
+  PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_LIGHT_PARAM,
+  parsePreviewProxyBox,
+  terminalText,
+} from "@hyperframes/core";
 import { requestSubPath } from "@hyperframes/studio-server";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
@@ -191,6 +198,7 @@ export async function buildPlayApp(
 ): Promise<Hono> {
   const { Hono } = await import("hono");
   const app = new Hono();
+  app.onError(answerFailedRoute);
   refuseStrayRequestsInertly(app);
   refuseUnknownHosts(app);
 
@@ -239,6 +247,7 @@ export async function registerCompositionRoute(
   // fallow-ignore-next-line complexity
   app.get("/composition/*", async (ctx) => {
     const reqPath = requestSubPath(ctx.req.url, "composition");
+    if (reqPath === null) return ctx.text("Not found", 404);
     const filePath = resolve(project.dir, reqPath);
 
     // Security: don't allow path traversal outside project dir. isSafePath
@@ -246,9 +255,13 @@ export async function registerCompositionRoute(
     // an in-project symlink to an external target nor a sibling dir whose name
     // shares the project-dir prefix (e.g. `<dir>-evil`) can escape.
     if (!isSafePath(project.dir, filePath)) return ctx.text("Forbidden", 403);
-    if (isPrivateCompositionFile(project.dir, filePath) || !existsSync(filePath)) {
-      return ctx.text("Not found", 404);
+    if (isPrivateCompositionFile(project.dir, filePath)) {
+      return (
+        (await referencedFontResponse(project.dir, reqPath, ctx.req.raw.method)) ??
+        ctx.text("Not found", 404)
+      );
     }
+    if (!existsSync(filePath)) return ctx.text("Not found", 404);
 
     // HTML gets the runtime + codec-map injected; other assets pass through.
     if (filePath.endsWith(".html")) {
@@ -278,9 +291,17 @@ export async function registerCompositionRoute(
       // Opt-out (or a non-video asset) 404s the param without attempting a
       // transcode; a missing asset already 404'd above.
       if (!autoProxy || !contentType.startsWith("video/")) return ctx.text("Not found", 404);
+      const boxParam = ctx.req.query(PREVIEW_PROXY_BOX_PARAM);
+      const proxyBox = boxParam === undefined ? undefined : parsePreviewProxyBox(boxParam);
+      const lightRequested = ctx.req.query(PREVIEW_PROXY_LIGHT_PARAM) !== undefined;
+      if (proxyBox === null || (lightRequested && !proxyBox)) return ctx.text("Not found", 404);
       try {
         const facts = await probeAssetCodec(filePath);
-        const eligibility = decideMediaProxyEligibility(facts);
+        const eligibility = decideMediaProxyEligibility(
+          facts,
+          lightRequested ? proxyBox : undefined,
+          proxyParam,
+        );
         if (!eligibility.eligible) {
           return ctx.text(`Media proxy unavailable: ${eligibility.reason}`, 422);
         }
@@ -290,7 +311,7 @@ export async function registerCompositionRoute(
           return ctx.text("Media proxy variant does not match asset", 422);
         }
         recordProxyRequest();
-        const proxyPath = await resolveProxy(project.dir, filePath, proxyVariant);
+        const proxyPath = await resolveProxy(project.dir, filePath, proxyVariant, proxyBox);
         return buildRangeResponse(
           proxyPath,
           PROXY_VARIANT_CONFIG[proxyVariant].contentType,

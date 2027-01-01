@@ -43,13 +43,18 @@ import { generatePkcePair, generateState } from "./pkce.js";
 import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
-import { ACCOUNT_REQUEST_TIMEOUT_MS } from "./client.js";
+import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { userDisplayName, withUserInfo } from "./user.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  type SignInSnapshot,
+  readGrantStore,
+  readBeforeSignIn,
   readStore,
-  writeStore,
-  type Credentials,
+  updateStore,
   type OAuthTokens,
   type StoredUserInfo,
 } from "./store.js";
@@ -85,12 +90,22 @@ export interface AuthorizeFlowOptions {
   fetchImpl?: typeof fetch;
   /** Override timeout in ms (default 60 minutes). */
   timeoutMs?: number;
+  workspaceHint?: string;
+  expectedUsername?: string;
+  expectedLoginId?: string;
+  /** Ends the wait for the browser; once it fires nothing is stored. */
+  signal?: AbortSignal;
+  /** Set false to return the verified login without saving it. */
+  persist?: boolean;
+  beforePersist?: () => void;
+  /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
+  confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
 }
 
 export interface AuthorizeFlowResult {
   tokens: OAuthTokens;
-  /** Returned identity info for friendly post-login UX. */
-  userInfo?: Record<string, unknown>;
+  /** The account these tokens belong to, read before anything was stored. */
+  user: UserInfo;
 }
 
 export interface RefreshOptions {
@@ -145,6 +160,11 @@ export async function startAuthorizationCodeFlow(
   const pkce = generatePkcePair();
   const state = generateState();
 
+  opts.signal?.throwIfAborted();
+  const previous = await readBeforeSignIn({ oauth: true });
+  if (opts.expectedLoginId !== undefined && previous.oauth?.login_id !== opts.expectedLoginId) {
+    throw ErrLoginChanged();
+  }
   const loopback = await startLoopback({ state, timeoutMs: opts.timeoutMs });
   let codeResult;
   try {
@@ -154,12 +174,13 @@ export async function startAuthorizationCodeFlow(
       scope,
       state,
       challenge: pkce.challenge,
+      workspaceHint: opts.workspaceHint,
     });
 
     // Print the host+path only (no state / code_challenge) so live
     // values can't leak into scrollback / CI logs during the wait.
     console.log(`Opening browser to ${c.dim(authorizeHost(authorizeUrl))} ...`);
-    const { opened } = await openBrowser(authorizeUrl);
+    const { opened } = await openBrowser(loopback.startUrl(authorizeUrl));
     if (!opened) {
       // openBrowser already printed the manual URL; surface it as the
       // last on-screen instruction so it isn't buried above "Waiting…".
@@ -169,11 +190,12 @@ export async function startAuthorizationCodeFlow(
       `Waiting for callback on ${c.accent(loopback.redirectUri)} (up to ${loopback.timeoutLabel}, Ctrl+C to cancel) ...`,
     );
 
-    codeResult = await loopback.result;
+    codeResult = await untilStopped(loopback.result, opts.signal);
   } finally {
     await loopback.close().catch(() => {});
   }
 
+  const issuer = oauthIdentity();
   const tokens = await exchangeCodeForTokens({
     clientId,
     code: codeResult.code,
@@ -182,9 +204,90 @@ export async function startAuthorizationCodeFlow(
     fetchImpl: opts.fetchImpl,
   });
 
-  // Fresh login → clean OAuth block (no inherited refresh_token).
-  await persistOAuth(tokens);
-  return { tokens };
+  try {
+    opts.signal?.throwIfAborted();
+    const user = await accountToStore(tokens, opts, previous.user);
+    opts.signal?.throwIfAborted();
+    // Fresh login → clean OAuth block (no inherited refresh_token).
+    if (opts.persist !== false) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), previous, () => {
+        opts.signal?.throwIfAborted();
+        opts.beforePersist?.();
+      });
+    }
+    return { tokens, user };
+  } catch (err) {
+    // A login that was issued but not stored or returned is handed back.
+    const { fetchImpl } = opts;
+    const grant = { ...tokens, ...issuer };
+    await revokeTokens(tokens.access_token, { fetchImpl, grant, token_type_hint: "access_token" });
+    if (tokens.refresh_token) {
+      await revokeTokens(tokens.refresh_token, {
+        fetchImpl,
+        grant,
+        token_type_hint: "refresh_token",
+      });
+    }
+    throw err;
+  }
+}
+
+async function readSignInAccount(accessToken: string, fetchImpl?: typeof fetch): Promise<UserInfo> {
+  try {
+    return await new AuthClient({ fetchImpl }).getCurrentUser({
+      type: "oauth",
+      access_token: accessToken,
+      source: "file_json",
+      refreshable: false,
+    });
+  } catch (err) {
+    throw new Error(
+      `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
+    );
+  }
+}
+
+// A declined switch leaves the old account intact and the caller revokes the new grant.
+async function accountToStore(
+  tokens: OAuthTokens,
+  opts: AuthorizeFlowOptions,
+  stored?: StoredUserInfo,
+): Promise<UserInfo> {
+  const user = await readSignInAccount(tokens.access_token, opts.fetchImpl);
+  if (opts.expectedUsername !== undefined && user.username !== opts.expectedUsername)
+    throw ErrLoginChanged();
+  if (!stored || !requiresAccountSwitch(stored, user)) return user;
+  const from = userDisplayName(stored) ?? "(unknown user)";
+  const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  if (await opts.confirmAccountSwitch?.(from, to)) return user;
+  throw new Error(
+    `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
+  );
+}
+
+function requiresAccountSwitch(stored: StoredUserInfo, fresh: UserInfo): boolean {
+  if (stored.username && fresh.username) return stored.username !== fresh.username;
+  if (stored.email && fresh.email) return stored.email.toLowerCase() !== fresh.email.toLowerCase();
+  return Boolean(stored.username || stored.email);
+}
+
+/** Project the API `/v3/users/me` view onto the on-disk identity block. */
+export function toStoredUserInfo(user: UserInfo): StoredUserInfo {
+  const out: StoredUserInfo = {};
+  if (user.email) out.email = user.email;
+  if (user.first_name) out.first_name = user.first_name;
+  if (user.last_name) out.last_name = user.last_name;
+  if (user.username) out.username = user.username;
+  return out;
+}
+
+function untilStopped<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return result;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const stopped = new Promise<never>((_, reject) =>
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+  );
+  return Promise.race([result, stopped]);
 }
 
 /**
@@ -196,14 +299,7 @@ export async function startAuthorizationCodeFlow(
 export async function startDeviceAuthorizationFlow(
   opts: DeviceAuthorizationFlowOptions = {},
 ): Promise<OAuthTokens> {
-  const runtime: DeviceFlowRuntime = {
-    clientId: resolveClientId(),
-    fetchImpl: opts.fetchImpl ?? fetch,
-    sleepImpl:
-      opts.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
-    now: opts.now ?? Date.now,
-    requestTimeoutMs: opts.requestTimeoutMs ?? DEVICE_REQUEST_TIMEOUT_MS,
-  };
+  const runtime = deviceFlowRuntime(opts);
   const issuance = await requestDeviceAuthorization(runtime, opts.scope ?? DEFAULT_SCOPES);
   await opts.onChallenge?.({
     userCode: issuance.userCode,
@@ -213,6 +309,58 @@ export async function startDeviceAuthorizationFlow(
       : {}),
   });
   return await pollDeviceToken(runtime, issuance);
+}
+
+/** A device code issued but not yet redeemed; it outlives the process that asked for it. */
+export interface IssuedDeviceAuthorization extends DeviceAuthorizationChallenge {
+  deviceCode: string;
+  interval: number;
+  /** Epoch milliseconds after which the code can no longer be approved. */
+  expiresAt: number;
+}
+
+/** Ask for a device code without waiting for its approval. */
+export async function issueDeviceAuthorization(
+  opts: DeviceAuthorizationFlowOptions = {},
+): Promise<IssuedDeviceAuthorization> {
+  const runtime = deviceFlowRuntime(opts);
+  const issuance = await requestDeviceAuthorization(runtime, opts.scope ?? DEFAULT_SCOPES);
+  return {
+    deviceCode: issuance.deviceCode,
+    userCode: issuance.userCode,
+    verificationUri: issuance.verificationUri,
+    ...(issuance.verificationUriComplete
+      ? { verificationUriComplete: issuance.verificationUriComplete }
+      : {}),
+    interval: issuance.interval,
+    expiresAt: runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000,
+  };
+}
+
+/** Wait until an issued device code is approved or expires. */
+export async function pollIssuedDeviceAuthorization(
+  issued: IssuedDeviceAuthorization,
+  opts: DeviceAuthorizationFlowOptions = {},
+): Promise<OAuthTokens> {
+  const runtime = deviceFlowRuntime(opts);
+  return await pollDeviceToken(runtime, {
+    deviceCode: issued.deviceCode,
+    userCode: issued.userCode,
+    verificationUri: issued.verificationUri,
+    expiresIn: Math.max(0, Math.floor((issued.expiresAt - runtime.now()) / 1000)),
+    interval: issued.interval,
+  });
+}
+
+function deviceFlowRuntime(opts: DeviceAuthorizationFlowOptions): DeviceFlowRuntime {
+  return {
+    clientId: resolveClientId(),
+    fetchImpl: opts.fetchImpl ?? fetch,
+    sleepImpl:
+      opts.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: opts.now ?? Date.now,
+    requestTimeoutMs: opts.requestTimeoutMs ?? DEVICE_REQUEST_TIMEOUT_MS,
+  };
 }
 
 interface DeviceFlowRuntime {
@@ -387,9 +535,12 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
 }
 
 async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<OAuthTokens> {
-  const { credentials } = await readStore();
-  if (credentials.oauth?.refresh_token !== refresh_token) throw ErrLoginChanged();
-  assertOAuthIdentity(credentials.oauth);
+  const { credentials } = await readGrantStore((login) => {
+    if (login.refresh_token !== refresh_token) throw ErrLoginChanged();
+    assertOAuthIdentity(login);
+    return true;
+  });
+  if (!credentials.oauth) throw ErrLoginChanged();
   const clientId = resolveClientId();
   const fetchImpl = opts.fetchImpl ?? fetch;
   const body = new URLSearchParams({
@@ -410,15 +561,20 @@ async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
   // Refresh grant → preserve a refresh_token the server didn't rotate.
-  await persistOAuth(tokens, { refreshed: refresh_token });
+  await persistOAuth(tokens, { refreshed: credentials.oauth });
   return tokens;
 }
 
 export interface RevokeOptions extends RefreshOptions {
+  grant?: OAuthTokens;
   /** Hint to the server about which token we're sending (RFC 7009). */
   token_type_hint?: "access_token" | "refresh_token";
   /** Abort the revoke after this many ms (default 5s). */
   timeoutMs?: number;
+}
+
+function grantIncludes(grant: OAuthTokens | undefined, token: string): boolean {
+  return grant?.access_token === token || grant?.refresh_token === token;
 }
 
 /**
@@ -430,13 +586,10 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
   let clientId: string;
   try {
     clientId = resolveClientId();
-    const { credentials } = await readStore();
-    if (
-      credentials.oauth &&
-      (credentials.oauth.access_token === token || credentials.oauth.refresh_token === token)
-    ) {
-      assertOAuthIdentity(credentials.oauth);
-    }
+    // A discarded grant can share a token with the login that won the race.
+    if (opts.grant && grantIncludes((await readBeforeSignIn()).oauth, token)) return;
+    const oauth = opts.grant ?? (await readStore()).credentials.oauth;
+    if (oauth && grantIncludes(oauth, token)) assertOAuthIdentity(oauth);
   } catch {
     // OAuth not configured — nothing to revoke server-side.
     return;
@@ -483,6 +636,7 @@ function buildAuthorizeUrl(args: {
   scope: string;
   state: string;
   challenge: string;
+  workspaceHint?: string;
 }): string {
   const params = new URLSearchParams({
     response_type: "code",
@@ -492,6 +646,7 @@ function buildAuthorizeUrl(args: {
     state: args.state,
     code_challenge: args.challenge,
     code_challenge_method: "S256",
+    ...(args.workspaceHint && { workspace_hint: args.workspaceHint }),
   });
   const urlWithEndpointQuery = new URL(authorizeEndpoint());
   for (const [key, value] of params) urlWithEndpointQuery.searchParams.set(key, value);
@@ -608,28 +763,36 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
  *     dropping it would brick future refreshes. Throws `LOGIN_CHANGED`
  *     without writing if the stored login is no longer the refreshed one.
  */
-async function persistOAuth(tokens: OAuthTokens, opts: { refreshed?: string } = {}): Promise<void> {
-  let existing: Credentials = {};
-  try {
-    const { credentials } = await readStore();
-    existing = credentials;
-  } catch (err) {
-    // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
-    if (opts.refreshed !== undefined) throw err;
-  }
+async function persistOAuth(
+  tokens: OAuthTokens,
+  opts: { refreshed?: OAuthTokens } = {},
+): Promise<void> {
+  await updateStore(async (read) => {
+    const existing = await read(
+      opts.refreshed === undefined ? { replaceInvalid: true } : undefined,
+    );
+    if (
+      opts.refreshed &&
+      (!sameLogin(existing.oauth, opts.refreshed) ||
+        existing.oauth?.refresh_token !== opts.refreshed.refresh_token)
+    )
+      throw ErrLoginChanged();
+    return { ...existing, oauth: storedGrant(tokens, opts.refreshed && existing.oauth) };
+  });
+}
 
-  if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
-    throw ErrLoginChanged();
-  }
-  const oauth: OAuthTokens =
-    opts.refreshed !== undefined
-      ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-      : { ...tokens, ...oauthIdentity() };
-  // Start from the existing record so co-located data survives: the
-  // api_key, the friendly-display `user` block, AND any unknown/foreign
-  // keys another CLI wrote (carried on a hidden symbol slot by spread).
-  // Only the `oauth` block is overwritten here.
-  await writeStore({ ...existing, oauth });
+function sameLogin(current?: OAuthTokens, previous?: OAuthTokens): boolean {
+  if (!current || !previous) return current === previous;
+  return !!current.login_id && current.login_id === previous.login_id;
+}
+
+function storedGrant(tokens: OAuthTokens, prior?: OAuthTokens): OAuthTokens {
+  return {
+    ...prior,
+    ...tokens,
+    ...oauthIdentity(),
+    login_id: prior?.login_id ?? randomUUID(),
+  };
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
@@ -647,35 +810,22 @@ export async function persistFreshOAuth(tokens: OAuthTokens): Promise<void> {
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
+  previous?: SignInSnapshot,
+  beforePersist?: () => void,
 ): Promise<void> {
-  let credentials: Credentials = {};
-  try {
-    ({ credentials } = await readStore());
-  } catch {
-    // Match the other fresh-login path: a corrupt prior file must not prevent
-    // installing a newly verified session.
-    credentials = {};
-  }
-  const next: Credentials = {
-    ...credentials,
-    oauth: { ...tokens, ...oauthIdentity() },
-  };
-  if (user.email || user.first_name || user.last_name || user.username) {
-    // Preserve only unknown/foreign user fields from the existing record.
-    // Assigning every known field (including undefined) prevents identity
-    // fields from the previous account surviving when the new response omits
-    // them; serializeUser skips undefined values.
-    next.user = {
-      ...credentials.user,
-      email: user.email,
-      first_name: user.first_name,
-      last_name: user.last_name,
-      username: user.username,
-    };
-  } else {
-    delete next.user;
-  }
-  await writeStore(next);
+  await updateStore(async (read) => {
+    const credentials = await read({ replaceInvalid: true, signIn: previous });
+    if (
+      previous &&
+      ((!previous.oauth && credentials.api_key !== previous.api_key) ||
+        !sameLogin(credentials.oauth, previous.oauth) ||
+        !isDeepStrictEqual(credentials.user, previous.user))
+    )
+      throw ErrLoginChanged();
+    beforePersist?.();
+    credentials.oauth = storedGrant(tokens);
+    return withUserInfo(credentials, user);
+  });
 }
 
 interface ParsedDeviceAuthorization {

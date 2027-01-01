@@ -16,7 +16,7 @@ import { Readable } from "node:stream";
 import type { Storage } from "@google-cloud/storage";
 
 export interface FakeGcsOp {
-  kind: "download" | "upload" | "exists" | "getMetadata";
+  kind: "download" | "upload" | "exists" | "getMetadata" | "listBuckets";
   uri: string;
   bytes?: number;
 }
@@ -33,6 +33,17 @@ export class FakeGcs {
   // fallow-ignore-next-line unused-class-member
   bucket(bucketName: string): FakeBucket {
     return new FakeBucket(this, bucketName);
+  }
+
+  bucketsByProject = new Map<string, string[]>();
+  listBucketsError?: Error;
+
+  // fallow-ignore-next-line unused-class-member
+  async getBuckets(query: { project?: string; prefix?: string }): Promise<[{ name: string }[]]> {
+    this.ops.push({ kind: "listBuckets", uri: `${query.project}/${query.prefix}` });
+    if (this.listBucketsError) throw this.listBucketsError;
+    const names = this.bucketsByProject.get(query.project ?? "") ?? [];
+    return [names.filter((n) => n.startsWith(query.prefix ?? "")).map((name) => ({ name }))];
   }
 
   /** Seed an object directly (e.g. a pre-built project tarball). */
@@ -72,6 +83,12 @@ class FakeBucket {
       preconditionOpts?: { ifGenerationMatch?: number };
     },
   ): Promise<unknown> {
+    const destinationBytes = Buffer.byteLength(opts.destination);
+    if (destinationBytes > 1024) {
+      throw new Error(
+        `FakeGcs: object name exceeds GCS's 1,024-byte limit (${destinationBytes} bytes): ${opts.destination}`,
+      );
+    }
     const uri = `gs://${this.bucketName}/${opts.destination}`;
     this.gcs.beforeUpload?.(uri);
     if (opts.preconditionOpts?.ifGenerationMatch === 0 && this.gcs.objects.has(uri)) {

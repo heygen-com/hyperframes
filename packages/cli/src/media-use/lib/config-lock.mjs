@@ -3,16 +3,34 @@
 export function withFileLock(lockPath, fs, task) {
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const started = Date.now();
+  let deniedSince;
   for (;;) {
     let fd;
     try {
       fd = fs.openSync(lockPath, "wx");
     } catch (error) {
+      // Windows refuses to open a lock another process is still deleting (EPERM) for a moment; a lasting one is real.
+      if (error.code === "EPERM" && Date.now() - (deniedSince ??= Date.now()) < 1000) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        continue;
+      }
       if (error.code !== "EEXIST") throw error;
-      // Never taken over: a lock older than any hold was left by a process that stopped, and a person removes it.
+      deniedSince = undefined;
+      // Never taken over. A lock whose holder still runs is waited for, however old it looks (a busy machine can
+      // stall a holder past 5 s); one older than any hold whose holder stopped or is unknown is left for a person.
       let leftover = false;
       try {
-        leftover = Date.now() - fs.statSync(lockPath).mtimeMs > 5000;
+        const holder = Number(fs.readFileSync(lockPath, "utf8").split("-")[0]);
+        let running = false;
+        if (Number.isInteger(holder) && holder > 0) {
+          try {
+            process.kill(holder, 0);
+            running = true;
+          } catch (probe) {
+            running = probe.code === "EPERM";
+          }
+        }
+        leftover = !running && Date.now() - fs.statSync(lockPath).mtimeMs > 5000;
       } catch {}
       if (leftover || Date.now() - started > 10000)
         throw Object.assign(

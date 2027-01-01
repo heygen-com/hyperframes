@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { dirname, extname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { assertLiteralMediaPath, selfContainedInput } from "./lib/literal-media-input.mjs";
 import {
   ERROR_DIFFUSION_ALGORITHMS,
   applyErrorDiffusionRgba,
@@ -61,7 +62,7 @@ try {
   if (args.json) console.log(JSON.stringify({ ok: true, ...result }));
   else {
     console.log(terminalText(`dithered ${result.input} -> ${result.out} (${result.algorithm})`));
-    console.log(terminalText(`next: resolve --from ${result.out} --type ${result.type}`));
+    console.log(terminalText(`next: resolve --from <that output> --type ${result.type}`));
   }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -74,6 +75,7 @@ async function run() {
   if (!args.input || !args.out) throw new Error("--input and --out are required");
   const inputPath = resolve(args.input);
   const outPath = resolve(args.out);
+  for (const path of [inputPath, outPath]) assertLiteralMediaPath(path);
   if (!existsSync(inputPath)) throw new Error(`input file not found: ${inputPath}`);
   if (inputPath === outPath) throw new Error("--out must differ from --input");
 
@@ -122,7 +124,10 @@ async function run() {
 function probe(filePath) {
   const raw = execFileSync(
     "ffprobe",
-    ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", "--", filePath],
+    [
+      ...["-v", "error", ...selfContainedInput(filePath), "-print_format", "json"],
+      ...["-show_streams", "-show_format", "--", filePath],
+    ],
     { encoding: "utf8", timeout: 10_000 },
   );
   const parsed = JSON.parse(raw);
@@ -131,11 +136,27 @@ function probe(filePath) {
     throw new Error(`no readable video/image stream: ${filePath}`);
   const fps = usableFrameRate(video.avg_frame_rate) ?? usableFrameRate(video.r_frame_rate) ?? "30";
   return {
-    width: video.width,
-    height: video.height,
+    ...decodedSize(filePath, video),
     fps,
+    duration: Number(parsed.format?.duration) || 0,
     colorTransfer: video.color_transfer || "",
   };
+}
+
+/** FFmpeg turns a rotated phone video or photo upright as it decodes; ffprobe reports the size before that. */
+function decodedSize(filePath, stored) {
+  const ppm = execFileSync(
+    "ffmpeg",
+    [
+      ...["-hide_banner", "-loglevel", "error", "-nostdin", ...selfContainedInput(filePath)],
+      ...["-i", filePath, "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "rgb24"],
+      ...["-c:v", "ppm", "-f", "image2pipe", "-"],
+    ],
+    { maxBuffer: stored.width * stored.height * 3 + 1024 },
+  );
+  const [, width, height] = /^P6\s+(\d+)\s+(\d+)/.exec(ppm.toString("latin1", 0, 64)) ?? [];
+  if (!width || !height) throw new Error(`no readable video/image stream: ${filePath}`);
+  return { width: Number(width), height: Number(height) };
 }
 
 function processImage(inputPath, outPath, metadata, options) {
@@ -147,6 +168,7 @@ function processImage(inputPath, outPath, metadata, options) {
       "-loglevel",
       "error",
       "-nostdin",
+      ...selfContainedInput(inputPath),
       "-i",
       inputPath,
       "-frames:v",
@@ -204,10 +226,15 @@ async function processVideo(inputPath, outPath, metadata, options) {
     "-loglevel",
     "error",
     "-nostdin",
+    ...selfContainedInput(inputPath),
     "-i",
     inputPath,
     "-map",
     "0:v:0",
+    // The encoder reads frames at this rate, so resample to it with the fps filter instead of -r
+    // (which can pad extra frames on sparse-to-dense variable-rate clips).
+    "-vf",
+    `fps=${metadata.fps}`,
     "-f",
     "rawvideo",
     "-pix_fmt",
@@ -229,6 +256,7 @@ async function processVideo(inputPath, outPath, metadata, options) {
     metadata.fps,
     "-i",
     "-",
+    ...selfContainedInput(inputPath),
     "-i",
     inputPath,
     "-map",
@@ -265,6 +293,10 @@ async function processVideo(inputPath, outPath, metadata, options) {
     "aac",
     "-b:a",
     "192k",
+    // Sound that ends before the picture gets silence past its end, or -shortest would cut the picture there.
+    // Unbounded, FFmpeg may write minutes of silence before -shortest applies.
+    "-af",
+    `apad=whole_dur=${metadata.duration + 1}`,
     "-shortest",
     "-movflags",
     "+faststart",

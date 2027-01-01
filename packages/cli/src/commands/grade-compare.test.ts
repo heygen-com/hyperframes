@@ -1,17 +1,19 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { HF_COLOR_GRADING_ATTR, serializeHfColorGrading } from "@hyperframes/core";
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
-import {
+import { CliUsageError, consumeCommandResult } from "../utils/commandResult.js";
+import gradeCompare, {
   buildGradeCompareHtml,
   buildGradeCompareSuccessPayload,
   capCandidateCells,
   loadReferenceFrame,
   parseGradeCompareArgs,
   parseGradesFile,
+  parseGradesJson,
   prepareGradeCompareTempProject,
   prependBaselineCell,
   resolveLutCells,
@@ -34,6 +36,110 @@ function validCubeLut(): string {
 1 1 1
 `;
 }
+
+vi.mock("../capture/captureCompositionFrame.js", () => ({
+  openSettledCompositionPage: async () => ({
+    browser: { close: vi.fn() },
+    page: {
+      screenshot: ({ path }: { path: string }) => {
+        beforeCapture();
+        writeFileSync(path, "comparison sheet");
+      },
+    },
+    renderReadyTimedOut: false,
+  }),
+  runFfmpegOnce: vi.fn(),
+}));
+vi.mock("../utils/staticProjectServer.js", () => ({
+  serveStaticProjectHtml: async () => ({ url: "http://localhost", close: vi.fn() }),
+}));
+vi.mock("@hyperframes/core/compiler", () => ({ bundleToSingleHtml: async () => "" }));
+vi.mock("../telemetry/events.js", () => ({ trackCompareSheet: vi.fn() }));
+const beforeCapture = vi.fn();
+
+function comparisonFlags(kind: string, dir: string, input: string, destination: string) {
+  if (kind === "distinct") writeFileSync(destination, "old sheet");
+  if (["hard link", "linked grade LUT", "switched input"].includes(kind))
+    linkSync(input, destination);
+  if (kind === "late alias")
+    beforeCapture.mockImplementationOnce(() => linkSync(input, destination));
+  if (kind.startsWith("moved"))
+    beforeCapture.mockImplementationOnce(() => renameSync(input, destination));
+  if (kind === "normalized grades") {
+    const sub = join(dir, "nested", "sub");
+    mkdirSync(sub, { recursive: true });
+    symlinkSync(sub, join(dir, "link"), "junction");
+    writeFileSync(join(dir, "nested", "grades.json"), "[]");
+    return { grades: join(dir, "link") + "/../grades.json" };
+  }
+  return kind === "typed LUT" ? { luts: "look.cube" } : { grades: "grades.json" };
+}
+describe("comparison output", () => {
+  it.each([
+    ["default", "grade-compare.png", undefined],
+    ["explicit", "frame.png", "./frame.png"],
+    ["linked grade LUT", "look.cube", "alias.cube"],
+    ["switched input", "frame.png", "sheet.png"],
+    ["hard link", "frame.png", "alias.png"],
+    ["grades file", "grades.json", "grades.json"],
+    ["typed LUT", "look.cube", "look.cube"],
+    ["grade LUT", "look.cube", "look.cube"],
+    ["normalized grades", "grades.json", "grades.json"],
+    ["moved frame", "frame.png", "sheet.png"],
+    ["moved LUT", "look.cube", "sheet.png"],
+    ["late alias", "frame.png", "late.png"],
+    ["distinct", "frame.png", "sheet.png"],
+  ] as [string, string, string | undefined][])(
+    "protects the input for %s",
+    async (kind, source, out) => {
+      const dir = tempDir();
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const frame = kind === "default" ? source : "frame.png";
+        await sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } })
+          .png()
+          .toFile(join(dir, frame));
+        writeFileSync(join(dir, "look.cube"), validCubeLut());
+        writeFileSync(
+          join(dir, "grades.json"),
+          JSON.stringify([{ label: "warm", grading: { lut: { src: "look.cube" } } }]),
+        );
+        const input = join(dir, source);
+        const original = readFileSync(input);
+        const destination = join(dir, out ?? "grade-compare.png");
+        const choice = comparisonFlags(kind, dir, input, destination);
+        const pending = Promise.resolve(
+          gradeCompare.run!({ args: { for: frame, project: dir, out, ...choice } } as never),
+        ).catch((e: unknown) => e);
+        if (kind === "switched input") {
+          rmSync(input);
+          writeFileSync(input, "new reference");
+        }
+        const result = await pending;
+        const moved = ["moved frame", "moved LUT", "switched input"].includes(kind);
+        expect(readFileSync(moved ? destination : input)).toEqual(original);
+        if (kind === "distinct") {
+          expect(result).toBeUndefined();
+          expect(readFileSync(destination, "utf8")).toBe("comparison sheet");
+          return;
+        }
+        expect(result).toBeInstanceOf(CliUsageError);
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("--out"));
+        expect(beforeCapture).toHaveBeenCalledTimes(
+          kind === "late alias" || kind.startsWith("moved") ? 1 : 0,
+        );
+        expect(readFileSync(destination)).toEqual(original);
+      } finally {
+        beforeCapture.mockReset();
+        error.mockRestore();
+        log.mockRestore();
+        consumeCommandResult();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 describe("parseGradesFile", () => {
   it("parses a valid grades array into labeled cells", () => {
@@ -91,6 +197,21 @@ describe("parseGradesFile", () => {
   });
 });
 
+describe("parseGradesJson", () => {
+  it("parses inline grades JSON into labeled cells", () => {
+    expect(parseGradesJson('[{"label":"warm","grading":{"preset":"warm-daylight"}}]')).toEqual([
+      { label: "warm", grading: { preset: "warm-daylight" } },
+    ]);
+  });
+
+  it("names --grades when inline JSON is not an array", () => {
+    expect(() => parseGradesJson('{"label":"warm"}')).toThrow(
+      "--grades must be a JSON array of { label, grading } objects",
+    );
+    expect(() => parseGradesJson("[oops")).toThrow("Could not parse grades JSON");
+  });
+});
+
 describe("prependBaselineCell", () => {
   it("prepends an ungraded 'original' reference cell", () => {
     const candidates = resolveLutCells("/tmp/luts/film.cube");
@@ -120,6 +241,21 @@ describe("parseGradeCompareArgs", () => {
     expect(() =>
       parseGradeCompareArgs({ for: "frame.png", grades: "grades.json", luts: "a.cube" }),
     ).toThrow("Exactly one of --grades or --luts is required");
+  });
+
+  it("reads --grades as inline JSON when it starts with [ or {, otherwise as a path", () => {
+    const inline = '[{"label":"warm","grading":{"preset":"warm-daylight"}}]';
+    expect(parseGradeCompareArgs({ for: "frame.png", grades: inline }).source).toEqual({
+      kind: "gradesInline",
+      text: inline,
+    });
+    expect(
+      parseGradeCompareArgs({ for: "frame.png", grades: ' {"label":"x"}', project: "/p" }).source
+        .kind,
+    ).toBe("gradesInline");
+    expect(
+      parseGradeCompareArgs({ for: "frame.png", grades: "grades.json", project: "/p" }).source,
+    ).toEqual({ kind: "grades", path: resolve("/p", "grades.json") });
   });
 
   it.each([

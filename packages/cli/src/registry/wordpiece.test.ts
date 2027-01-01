@@ -146,8 +146,4 @@ describe("parity with the reference tokenizer", () => {
     ).toEqual([]);
     expect(mismatches).toHaveLength(0);
   });
-
-  it.skipIf(hasFixture && hasVocab)("is skipped without the fixture and vocab", () => {
-    expect(true).toBe(true);
-  });
 });

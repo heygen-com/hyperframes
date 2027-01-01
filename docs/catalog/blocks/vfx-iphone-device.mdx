@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>iPhone &amp; MacBook 3D Showcase</h1>
   <p>Real GLTF iPhone 15 Pro Max and MacBook Pro models with live HTML-in-Canvas screen content, morphing glass lens, product review camera choreography, and 360° turntable.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-vfx-iphone-device&amp;prompt=Make%20a%20video%20with%20the%20iPhone%20%26%20MacBook%203D%20Showcase%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -17,7 +21,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/vfx-iphone-device.html"
   title="iPhone & MacBook 3D Showcase"
   variables={[]}
-  meta={{"duration":15,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":849}}
+  meta={{"duration":15,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":867}}
   attribution={{"path":"registry/blocks/vfx-iphone-device","tags":["html-in-canvas","3d","device","iphone","macbook","gltf"]}}
   video="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-iphone-device.mp4"
   poster="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-iphone-device.png"
@@ -71,6 +75,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-phone"
         layoutsubtree
+        content="drawable"
         width="390"
         height="844"
         style="
@@ -84,6 +89,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         "
       >
         <div
+          drawable
           id="phone-html"
           style="
             width: 390px;
@@ -176,6 +182,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-laptop"
         layoutsubtree
+        content="drawable"
         width="1440"
         height="900"
         style="
@@ -189,6 +196,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         "
       >
         <div
+          drawable
           id="laptop-html"
           style="
             width: 1440px;
@@ -402,8 +410,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
       var apiOk = (function () {
         var tc = document.createElement("canvas");
-        if (!("layoutSubtree" in tc)) return false;
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       })();
@@ -607,7 +614,26 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         if (fp.z > bp.z) root.rotation.y += Math.PI;
       }
 
-      loader.load("models/iphone.glb", function (gltf) {
+      function loadDevice(path, addDevice) {
+        function settled() {
+          ready++;
+          if (ready === 2) onReady();
+        }
+        loader.load(
+          path,
+          function (gltf) {
+            addDevice(gltf);
+            settled();
+          },
+          undefined,
+          function (error) {
+            console.error("Failed to load " + path, error);
+            settled();
+          },
+        );
+      }
+
+      loadDevice("models/iphone.glb", function (gltf) {
         var m = gltf.scene;
         var box = new THREE.Box3().setFromObject(m);
         var sz = box.getSize(new THREE.Vector3());
@@ -628,12 +654,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
         alignScreenToMinusZ(m, "front-glass", "rear-window");
         phoneGrp.add(m);
-        ready++;
-        if (ready === 2) onReady();
       });
 
       // MacBook
-      loader.load("models/macbook.glb", function (gltf) {
+      loadDevice("models/macbook.glb", function (gltf) {
         var m = gltf.scene;
         var box = new THREE.Box3().setFromObject(m);
         var sz = box.getSize(new THREE.Vector3());
@@ -652,8 +676,6 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         });
 
         lapGrp.add(m);
-        ready++;
-        if (ready === 2) onReady();
       });
 
       function waitForPaint(canvas) {
@@ -678,7 +700,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       function onReady() {
         Promise.all([waitForPaint(capPhoneCvs), waitForPaint(capLapCvs)]).then(function () {
           paintReady = true;
-          captureScreens();
+          render();
           window.__timelines = window.__timelines || {};
           window.__timelines["devices-canvas"] = tl;
         });
@@ -765,13 +787,13 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         captureScreens();
 
         phoneGrp.position.set(
-          S.phX + Math.sin(d * 0.5) * 0.015,
+          (lapGrp.children.length ? S.phX : 0) + Math.sin(d * 0.5) * 0.015,
           S.phY + Math.sin(d * 0.7) * 0.008,
           S.phZ + Math.cos(d * 0.4) * 0.008,
         );
         phoneGrp.rotation.set(S.phRX, S.phRY, S.phRZ);
         lapGrp.position.set(
-          S.lpX - Math.sin(d * 0.4) * 0.012,
+          (phoneGrp.children.length ? S.lpX : 0) - Math.sin(d * 0.4) * 0.012,
           S.lpY + Math.sin(d * 0.6) * 0.006,
           S.lpZ + Math.cos(d * 0.35) * 0.008,
         );

@@ -82,12 +82,6 @@ function expectSoftReloadedWith(
 }
 
 describe("applyPreviewSync", () => {
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-  });
-
   it("instantPatch + patch succeeds: skips both soft reload and full reload", () => {
     patchRuntimeTweenInPlace.mockReturnValue(true);
     const reloadPreview = vi.fn();
@@ -432,6 +426,18 @@ type HookApi = ReturnType<typeof useGsapScriptCommits>;
 
 let cleanup: (() => void) | null = null;
 
+beforeEach(() => {
+  patchRuntimeTweenInPlace.mockReset();
+  applySoftReload.mockReset();
+  trackStudioEvent.mockReset();
+  readNestedFiles.mockReset().mockReturnValue(null);
+});
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.unstubAllGlobals();
+});
+
 function renderCommitHook(
   options: {
     writeProjectFile?: (path: string, content: string) => Promise<void>;
@@ -719,18 +725,6 @@ describe("runCommit — instantPatch wiring", () => {
     expect(deps.reloadPreview).not.toHaveBeenCalled();
   });
 
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-    readNestedFiles.mockReset().mockReturnValue(null);
-  });
-  afterEach(() => {
-    cleanup?.();
-    cleanup = null;
-    vi.unstubAllGlobals();
-  });
-
   it.each([
     ["add-keyframe", "add"],
     ["add-with-keyframes", "add"],
@@ -786,6 +780,40 @@ describe("runCommit — instantPatch wiring", () => {
       { label: "Add", skipReload: true },
     );
     expect(trackStudioEvent.mock.calls.filter(([event]) => event === "keyframe")).toEqual([]);
+  });
+
+  it("syncs a replay without undo data when the original text expired", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ ok: true, changed: true, after: "AFTER", scriptText: "SCRIPT" }, 200),
+      ),
+    );
+    const deps = renderCommitHook();
+    await deps.api.commitMutation(
+      selection,
+      { type: "add-with-keyframes", gestureId: "retry" },
+      { label: "Record" },
+    );
+    expect(deps.onFileContentChanged).toHaveBeenCalledWith("index.html", "AFTER");
+    expect(deps.reloadPreview).toHaveBeenCalledOnce();
+    expect(deps.recordEdit).not.toHaveBeenCalled();
+  });
+
+  it("reports a refused recording group even when another group would reload", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: "File changed" }, 412)),
+    );
+    const deps = renderCommitHook();
+    await expect(
+      deps.api.commitMutation(
+        selection,
+        { type: "add-with-keyframes", gestureId: "first" },
+        { label: "Record", skipReload: true },
+      ),
+    ).rejects.toMatchObject({ statusCode: 412 });
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a refused write with the server's reason in a toast", async () => {

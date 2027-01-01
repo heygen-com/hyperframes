@@ -1,0 +1,151 @@
+import { spawnSync } from "node:child_process";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Browser, Page } from "puppeteer-core";
+import { resolveHeadlessShellPath } from "./browserManager.js";
+import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
+import { queryElementStacking } from "./videoFrameInjector.js";
+import { closeTestChrome, launchTestChrome } from "./__fixtures__/loopback.js";
+
+const chromePath = resolveHeadlessShellPath();
+const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
+
+const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+const scenesPage = `<body style="margin:0">
+  <div id="root" data-start="0" style="position:relative;width:320px;height:180px">
+    <section id="untimed" class="scene" style="position:absolute;inset:0;opacity:0.5">
+      <div id="untimed-child" style="width:10px;height:10px"></div>
+    </section>
+    <section id="timed" class="scene" data-start="0" style="position:absolute;inset:0"></section>
+  </div>
+</body>`;
+
+describe.skipIf(!hasBrowser)("queryElementStacking in Chrome", () => {
+  let browser: Browser;
+  let page: Page;
+
+  beforeAll(async () => {
+    browser = await launchTestChrome(chromePath);
+    page = await browser.newPage();
+    await page.setViewport({ width: 320, height: 180 });
+    await page.setContent(scenesPage);
+  });
+  afterAll(() => closeTestChrome(browser));
+
+  it("lists only the timed elements when no extra ids are named", async () => {
+    const stacking = await queryElementStacking(page, new Set());
+    expect(stacking.map((el) => el.id)).toEqual(["root", "timed"]);
+  });
+
+  it("adds the named elements that carry no data-start", async () => {
+    const stacking = await queryElementStacking(page, new Set(), ["untimed"]);
+    expect(stacking.map((el) => el.id)).toEqual(["root", "timed", "untimed"]);
+    expect(stacking.find((el) => el.id === "untimed")).toMatchObject({
+      opacity: 0.5,
+      visible: true,
+      width: 320,
+      height: 180,
+    });
+  });
+
+  it("lists a named element that carries data-start once", async () => {
+    const plain = await queryElementStacking(page, new Set());
+    const named = await queryElementStacking(page, new Set(), ["timed", "root"]);
+    expect(named).toEqual(plain);
+  });
+
+  it("skips named ids that are not in the page", async () => {
+    const stacking = await queryElementStacking(page, new Set(), ["missing"]);
+    expect(stacking.map((el) => el.id)).toEqual(["root", "timed"]);
+  });
+
+  it("distinguishes injector hiding from authored visibility and hidden ancestors", async () => {
+    const probe = await browser.newPage();
+    try {
+      await probe.setContent(`
+        <video id="authored" style="visibility:hidden!important"></video>
+        <video id="held" data-start="0"></video>
+        <div style="visibility:hidden"><video id="hidden" data-start="0"></video></div>
+        <div style="display:none"><video id="absent" data-start="0"></video></div>`);
+      await injectVideoFramesBatch(probe, [{ videoId: "held", dataUri: pixel }], [], {
+        activeVideoIds: ["held"],
+      });
+      await syncVideoFrameVisibility(probe, []);
+      const stack = await queryElementStacking(
+        probe,
+        new Set(["authored", "held", "hidden", "absent"]),
+        ["authored"],
+      );
+      expect(stack.find((el) => el.id === "held")?.renderFrameVisible).toBe(false);
+      expect(Object.fromEntries(stack.map((el) => [el.id, el.hdrPaintable]))).toEqual({
+        authored: false,
+        held: true,
+        hidden: false,
+        absent: false,
+      });
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it.each([
+    ["a visible replacement inside an ordinary hidden wrapper", "", "visibility:hidden", true],
+    [
+      "a hidden composition with a visible inner wrapper",
+      'data-composition-src="other.html" style="visibility:hidden"',
+      "visibility:visible",
+      false,
+    ],
+  ] as const)("honors %s", async (_reason, host, wrapper, paintable) => {
+    const probe = await browser.newPage();
+    try {
+      await probe.setContent(
+        `<div ${host}><div style="${wrapper}"><video data-start="0" width="32" height="32" id="hdr"></video></div></div>`,
+      );
+      await injectVideoFramesBatch(
+        probe,
+        [
+          {
+            videoId: "hdr",
+            dataUri: pixel,
+          },
+        ],
+        [],
+        { activeVideoIds: ["hdr"] },
+      );
+      const [hdr] = await queryElementStacking(probe, new Set(["hdr"]));
+      expect(hdr?.renderFrameVisible).toBe(paintable);
+      expect(hdr?.hdrPaintable).toBe(paintable);
+    } finally {
+      await probe.close();
+    }
+  });
+});
+
+it.skipIf(!hasBrowser)(
+  "keeps the frame on the video's box when the page styles every img",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <style>
+          img { max-width: 100%; max-height: 50px; min-width: 700px; margin: 24px; padding: 9px; }
+          #crop { position: relative; width: 300px; height: 360px; overflow: hidden; }
+          video { position: absolute; left: -170px; width: 640px; height: 360px; padding: 14px 14px 40px; }
+        </style>
+        <div id="crop"><video id="clip" data-start="0"></video></div>`);
+      await injectVideoFramesBatch(page, [{ videoId: "clip", dataUri: pixel }]);
+      const [video, frame] = await page.evaluate(() =>
+        ["video", "img.__render_frame__"].map((selector) => {
+          const element = document.querySelector(selector)!;
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height, padding: getComputedStyle(element).padding };
+        }),
+      );
+      expect(frame).toEqual(video);
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);

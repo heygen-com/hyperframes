@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+import {
+  quotedFilePath,
+  terminalFailure,
+  terminalLines,
+  terminalText,
+  terminalTextDeep,
+} from "./terminalText.js";
 
 describe("terminalText", () => {
   it("leaves ordinary text and tabs alone", () => {
@@ -50,5 +56,35 @@ describe("terminalTextDeep", () => {
     expect(terminalTextDeep({ "x\u001b]52;c;cGF5\u0007": 1 })).toEqual({
       "x\\x1b]52;c;cGF5\\x07": 1,
     });
+  });
+});
+
+describe("quotedFilePath", () => {
+  it("shows invisible, bidi and compatibility characters distinctly from literal escapes", () => {
+    const raw = "art/.assets/lo\u200bgo\u202e.ｐng";
+    const shown = quotedFilePath(raw);
+    expect(shown).toBe('"art/.assets/lo\\u200bgo\\u202e.\\uff50ng"');
+    expect(shown).not.toBe(quotedFilePath(String.raw`art/.assets/lo\u200bgo\u202e.\uff50ng`));
+    for (const path of [raw, 'a\n"tab\t', "a\u0085", "emoji\u{e0100}", "a\u2028b"]) {
+      expect(JSON.parse(quotedFilePath(path))).toBe(path);
+    }
+  });
+  it("keeps ordinary multilingual filenames readable", () => {
+    expect(quotedFilePath("ブランド/.صور/été 🐈.png")).toBe('"ブランド/.صور/été 🐈.png"');
+  });
+});
+
+describe("terminalFailure", () => {
+  it("shows a file error's stack on its own lines, with the marks in its path escaped", () => {
+    const shown = terminalFailure(new Error("ENOENT: open '/a\u001b[2J\u009b\u202eb'"));
+    expect(shown).toMatch(/^Error: ENOENT: open '\/a\\x1b\[2J\\x9b\\u202eb'\n\s+at /);
+  });
+
+  it("shows an error with no stack, and a thrown value, as their text", () => {
+    const bare = Object.assign(new Error("gone\u0007"), { stack: undefined });
+    expect([terminalFailure(bare), terminalFailure("no\u001b[0m")]).toEqual([
+      "gone\\x07",
+      "no\\x1b[0m",
+    ]);
   });
 });

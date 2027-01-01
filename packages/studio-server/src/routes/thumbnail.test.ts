@@ -23,7 +23,7 @@ import { proxyActivityMark } from "../helpers/proxyTranscoder.js";
 
 vi.mock("../helpers/proxyTranscoder.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../helpers/proxyTranscoder.js")>()),
-  proxyActivityMark: vi.fn(() => "0"),
+  proxyActivityMark: vi.fn(async () => "0"),
 }));
 
 const tempProjectDirs: string[] = [];
@@ -84,6 +84,45 @@ describe("registerThumbnailRoutes", () => {
     await app.request("http://localhost/projects/demo/thumbnail/scenes%2Fb.html?t=6");
 
     expect(loaded).toEqual([`?${PREVIEW_CAPTURE_PARAM}=1`, `?${PREVIEW_CAPTURE_PARAM}=1`]);
+  });
+
+  it("draws the variable values it is given, and never reuses a picture drawn with other values", async () => {
+    const adapter = createAdapter();
+    await writeComposition(adapter, 1920, 1080);
+    const project = await adapter.resolveProject("demo");
+    const app = new Hono();
+    registerThumbnailRoutes(app, adapter);
+    vi.mocked(adapter.generateThumbnail!).mockImplementation(async ({ previewUrl }) =>
+      Buffer.from(new URL(previewUrl).searchParams.get("variables") ?? "defaults"),
+    );
+    const typed = JSON.stringify({ TITLE: 'a&b=c #1 "ü"' });
+    const other = JSON.stringify({ TITLE: "other" });
+    const draw = async (values?: string) => {
+      const query = values === undefined ? "" : `&variables=${encodeURIComponent(values)}`;
+      const url = `http://localhost/projects/demo/thumbnail/index.html?t=1&format=png${query}`;
+      return (await app.request(url)).text();
+    };
+
+    expect(await draw()).toBe("defaults");
+    expect(await draw(typed)).toBe(typed);
+    expect(await draw(other)).toBe(other);
+    expect(await draw()).toBe("defaults");
+    expect(await draw(typed)).toBe(typed);
+    expect(adapter.generateThumbnail).toHaveBeenCalledTimes(3);
+    const files = readdirSync(join(project!.dir, ".thumbnails"));
+    expect(files).toHaveLength(3);
+    expect(files.join()).not.toContain("other");
+  });
+
+  it("refuses values that are not a JSON object, as the preview does", async () => {
+    const adapter = createAdapter();
+    const app = new Hono();
+    registerThumbnailRoutes(app, adapter);
+    const url = "http://localhost/projects/demo/thumbnail/index.html?variables=";
+
+    expect((await app.request(`${url}nope`)).status).toBe(400);
+    expect((await app.request(`${url}[1]`)).status).toBe(400);
+    expect(adapter.generateThumbnail).not.toHaveBeenCalled();
   });
 
   it("loads the capture page under the project's frame token when given one", async () => {
@@ -525,7 +564,7 @@ describe("registerThumbnailRoutes", () => {
     await writeComposition(adapter, 1920, 1080);
     const project = await adapter.resolveProject("demo");
     if (!project) throw new Error("missing project");
-    vi.mocked(proxyActivityMark).mockReturnValueOnce(null).mockReturnValueOnce(null);
+    vi.mocked(proxyActivityMark).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     const app = new Hono();
     registerThumbnailRoutes(app, adapter);
     const url = "http://localhost/projects/demo/thumbnail/index.html?t=3";
@@ -542,7 +581,7 @@ describe("registerThumbnailRoutes", () => {
     await writeComposition(adapter, 1920, 1080);
     const project = await adapter.resolveProject("demo");
     if (!project) throw new Error("missing project");
-    vi.mocked(proxyActivityMark).mockReturnValueOnce("0").mockReturnValueOnce("1");
+    vi.mocked(proxyActivityMark).mockResolvedValueOnce("0").mockResolvedValueOnce("1");
     const app = new Hono();
     registerThumbnailRoutes(app, adapter);
 
@@ -599,7 +638,7 @@ describe("registerThumbnailRoutes", () => {
     expect(adapter.generateThumbnail).toHaveBeenCalledTimes(2);
   });
 
-  it("prunes expired and over-budget files without touching protected work", () => {
+  it("prunes expired and over-budget files without touching protected work", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "hf-thumbnail-cache-test-"));
     tempProjectDirs.push(cacheDir);
     const expiredPath = join(cacheDir, "expired.jpg");
@@ -614,7 +653,7 @@ describe("registerThumbnailRoutes", () => {
     truncateSync(protectedPath, 400 * 1024 * 1024);
     truncateSync(overflowPath, 200 * 1024 * 1024);
 
-    pruneThumbnailCache(cacheDir, new Set([protectedPath]), now);
+    await pruneThumbnailCache(cacheDir, new Set([protectedPath]), now);
 
     expect(existsSync(expiredPath)).toBe(false);
     expect(existsSync(protectedPath)).toBe(true);

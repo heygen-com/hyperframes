@@ -34,6 +34,9 @@ export type RuntimeState = {
   webAudioMediaDisabled: boolean;
   /** Latch: the first refusal starts `media-autoplay-blocked`, which then follows the media list. */
   mediaAutoplayBlockedPosted: boolean;
+  parentCopiesPosted: boolean;
+  parentAudioClips: ReadonlySet<string>;
+  parentAudioClock: { time: number; rate: number; at: number } | null;
   /**
    * One-shot flag: force a hard media sync on the next tick. Set on
    * play/pause/seek/rate transitions to immediately correct any
@@ -49,8 +52,8 @@ export type RuntimeState = {
   /**
    * Max interval (ms) between outbound timeline samples on the parent-frame
    * control bridge. The bridge posts on every changed frame, but also at
-   * least once per this interval so a paused/idle timeline still confirms
-   * its position to any listener.
+   * least once per this interval, so a timeline that has just come to rest
+   * confirms its position to any listener. A still one does so once a second.
    *
    * **Cross-reference (do not change in isolation)**: the parent-frame
    * audio-mirror loop in `<hyperframes-player>` waits for
@@ -101,6 +104,9 @@ export function createRuntimeState(): RuntimeState {
     nativeMediaSyncDisabled: false,
     webAudioMediaDisabled: false,
     mediaAutoplayBlockedPosted: false,
+    parentCopiesPosted: false,
+    parentAudioClips: new Set(),
+    parentAudioClock: null,
     mediaForceSyncNextTick: false,
     playbackRate: 1,
     bridgeLastPostedFrame: -1,

@@ -1,9 +1,10 @@
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { existsSync } from "node:fs";
 import { redactUrlQueryStrings } from "@hyperframes/core";
 import {
   SELF_CONTAINED_FORMATS,
   assertLiteralMediaInput,
-  mediaInputFormatArgs,
+  mediaInputArgs,
 } from "@hyperframes/parsers/ff-binaries";
 import { resolveRestrictPageNetwork } from "../config.js";
 import { getFfmpegBinary, getFfprobeBinary } from "./ffmpegBinaries.js";
@@ -39,11 +40,16 @@ const ROUTES = new Map<string, "local" | "proxy">([
   ["https", "proxy"],
 ]);
 
-function restrictedRoute(input: string): "local" | "declared" | "proxy" {
+function schemeRoute(input: string): "local" | "proxy" {
   const scheme = /^subfile,/i.test(input) ? "subfile" : SCHEME.exec(input)?.[1]?.toLowerCase();
   const route = scheme === undefined ? "local" : ROUTES.get(scheme);
-  if (!route)
-    throw new Error(`[FFmpeg] a ${scheme}: input is not read with a restricted page network`);
+  if (route) return route;
+  const where = resolveRestrictPageNetwork() ? " with a restricted page network" : "";
+  throw new Error(`[FFmpeg] a ${scheme}: input is not read${where}`);
+}
+
+function restrictedRoute(input: string): "local" | "declared" | "proxy" {
+  const route = schemeRoute(input);
   return route === "proxy" && /^https:/i.test(input) && contentAddressedSha256(input)
     ? "declared"
     : route;
@@ -63,7 +69,9 @@ export function urlInputArgs(
 ): string[] {
   assertLiteralMediaInput(input);
   const mediaFormats = () =>
-    mediaInputFormatArgs(tool === "ffprobe" ? getFfprobeBinary() : getFfmpegBinary(), input);
+    mediaInputArgs(tool === "ffprobe" ? getFfprobeBinary() : getFfmpegBinary(), input, {
+      playlists: true,
+    });
   const restricted = resolveRestrictPageNetwork();
   const route = restricted ? restrictedRoute(input) : undefined;
   if (route === "proxy" && !/^https:\/\//i.test(input))
@@ -73,6 +81,10 @@ export function urlInputArgs(
       ...proxiedLimits(),
       ...PROXY_THAT_REACHES_NOTHING,
     ];
+  if ((route ?? schemeRoute(input)) === "local") {
+    assetReads.getStore()?.observe(input);
+    return mediaFormats();
+  }
   if (!/^https:\/\//i.test(input)) return mediaFormats();
   const caFile = caBundles.find((path) => existsSync(path));
   if (!caFile) {
@@ -135,6 +147,17 @@ async function startProxyFor(args: readonly string[], proxied: readonly number[]
 
 export const ffmpegInputIndexes = (args: readonly string[]): number[] =>
   args.flatMap((arg, at) => (arg === "-i" && at + 1 < args.length ? [at + 1] : []));
+
+export function redactUrlQueriesDeep(value: unknown): unknown {
+  if (typeof value === "string") return redactUrlQueryStrings(value);
+  if (Array.isArray(value)) return value.map(redactUrlQueriesDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactUrlQueriesDeep(item)]),
+    );
+  }
+  return value;
+}
 
 /** A signed URL grants access until it expires: strip query strings from every string field of an error and its causes. */
 export function redactUrlQueriesInError<T>(error: T): T {

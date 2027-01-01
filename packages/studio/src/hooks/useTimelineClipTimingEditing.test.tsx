@@ -12,6 +12,8 @@ import {
   type TimelineEditQueue,
 } from "./timelineEditQueue";
 import { LANE_OVERLAP_NOTICE } from "../player/components/timelineCollision";
+import { StudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { useTimelineGroupEditing } from "./useTimelineGroupEditing";
 import { useTimelineClipTimingEditing } from "./useTimelineClipTimingEditing";
 import { installReactActEnvironment, mountReactHarness } from "./domSelectionTestHarness";
 
@@ -22,10 +24,12 @@ vi.mock("../utils/sdkCutover", async (original) => ({
 vi.mock("./timelineEditingHelpers", async (original) => ({
   ...(await original<typeof import("./timelineEditingHelpers")>()),
   persistTimelineEdit: vi.fn(async () => undefined),
+  persistTimelineBatchEdit: vi.fn(async () => undefined),
 }));
 vi.mock("./timelineTimingSync", async (original) => ({
   ...(await original<typeof import("./timelineTimingSync")>()),
   finishClipTimingFallback: vi.fn(async () => undefined),
+  finishGroupTimingGsapFallback: vi.fn(async () => undefined),
   readFileContent: vi.fn(async (projectId: string, path: string) => `${projectId}:${path}`),
 }));
 
@@ -43,7 +47,6 @@ function mountClipTiming() {
   function Harness() {
     hook = useTimelineClipTimingEditing({
       activeCompPath: "index.html",
-      timelineElements: [],
       showToast,
       writeProjectFile: vi.fn(),
       recordEdit: vi.fn(),
@@ -67,6 +70,74 @@ const clipB: TimelineElement = {
   duration: 2,
   track: 0,
 };
+
+describe("editing a clip inside a mounted scene", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    usePlayerStore.getState().reset();
+  });
+
+  it.each(["move", "resize", "group move", "group resize"])(
+    "keeps the main preview duration on %s",
+    async (action) => {
+      const iframe = document.createElement("iframe");
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument!;
+      doc.body.innerHTML = `<div data-composition-id="main" data-duration="30">
+      <div data-start="0" data-duration="10"></div>
+      <div data-composition-file="a.html" data-start="10">
+        <div data-hf-inner-root="true" data-composition-id="scene">
+          <div id="b" data-hf-id="hf-b" data-start="2" data-duration="18"></div>
+        </div>
+      </div>
+    </div>`;
+      const element = { ...clipB, domId: "b", duration: 18, sourceFile: "a.html" };
+      const root = doc.querySelector("[data-composition-id]")!;
+      usePlayerStore.getState().setDuration(30);
+      const queue: TimelineEditQueue = { current: Promise.resolve(), projectId: "project" };
+      let timing: ReturnType<typeof useTimelineClipTimingEditing>;
+      let group: ReturnType<typeof useTimelineGroupEditing>;
+      function Harness() {
+        const options = {
+          activeCompPath: "index.html",
+          previewIframeRef: { current: iframe },
+          pendingTimelineEditPathRef: { current: new Set<string>() },
+          editQueueRef: queue,
+          showToast: vi.fn(),
+          writeProjectFile: vi.fn(),
+          recordEdit: vi.fn(),
+          reloadPreview: vi.fn(),
+        };
+        timing = useTimelineClipTimingEditing(options);
+        group = useTimelineGroupEditing(options);
+        return null;
+      }
+      const mounted = mountReactHarness(<Harness />);
+      try {
+        const move = { start: 1, track: 0 };
+        const resize = { start: 2, duration: 33 };
+        await act(async () => {
+          if (action === "move") await timing.handleTimelineElementMove(element, move);
+          if (action === "resize") await timing.handleTimelineElementResize(element, resize);
+          if (action === "group move") await group.handleTimelineGroupMove([{ element, ...move }]);
+          if (action === "group resize")
+            await group.handleTimelineGroupResize([{ element, ...resize }]);
+        });
+        const resizing = action.endsWith("resize");
+        expect(
+          doc.getElementById("b")?.getAttribute(resizing ? "data-duration" : "data-start"),
+        ).toBe(resizing ? "33" : "1");
+        expect([usePlayerStore.getState().duration, root.getAttribute("data-duration")]).toEqual([
+          30,
+          "30",
+        ]);
+      } finally {
+        act(() => mounted.unmount());
+        iframe.remove();
+      }
+    },
+  );
+});
 
 describe.each<[string, CutoverResult]>([
   ["the SDK path", { status: "committed", version: "1", before: "<p></p>", after: "<p></p>" }],
@@ -129,7 +200,9 @@ describe.each<[string, CutoverResult]>([
     await expect(drag).rejects.toThrow(LANE_OVERLAP_NOTICE);
     expect(sdkWrites).not.toHaveBeenCalled();
     expect(fileWrites).not.toHaveBeenCalled();
-    expect(showToast.mock.calls).toEqual([[LANE_OVERLAP_NOTICE, "info"]]);
+    expect(showToast.mock.calls).toEqual([
+      [LANE_OVERLAP_NOTICE, "info", expect.objectContaining({ operation: "move" })],
+    ]);
   });
 
   it("keeps a single-clip drag that stays clear of a restored clip", async () => {
@@ -152,7 +225,6 @@ describe("a single-clip trim queued before a project switch", () => {
       queue = useTimelineEditQueue(projectId);
       hook = useTimelineClipTimingEditing({
         activeCompPath: "index.html",
-        timelineElements: [],
         showToast: vi.fn(),
         writeProjectFile: vi.fn(),
         recordEdit: vi.fn(),
@@ -178,5 +250,41 @@ describe("a single-clip trim queued before a project switch", () => {
     await expect(sdkDeps?.readProjectFile?.("index.html")).resolves.toBe("old:index.html");
     expect(gsapSyncs.mock.calls.map(([sync]) => sync.projectId)).toEqual(["old"]);
     act(() => root.unmount());
+  });
+});
+
+// fails without the fix: a refused move or trim passed only its words, so the host could not count why it failed.
+describe("a refused move or trim tells the host why, as closed codes", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it.each(["move", "resize"] as const)("%s", async (operation) => {
+    sdkWrites.mockResolvedValue({ status: "declined", reason: "feature_disabled" });
+    fileWrites.mockRejectedValueOnce(
+      new StudioSaveHttpError("index.html is open elsewhere", 423, { why: "busy" }),
+    );
+    usePlayerStore.getState().setElements([clipB]);
+    const { getHook, showToast, unmount } = mountClipTiming();
+    await act(async () => {
+      const edit =
+        operation === "move"
+          ? getHook().handleTimelineElementMove(clipB, { start: 5, track: 0 })
+          : getHook().handleTimelineElementResize(clipB, { start: 2, duration: 3 });
+      await edit?.catch(() => undefined);
+    });
+    expect(showToast.mock.calls).toEqual([
+      [
+        expect.any(String),
+        "error",
+        {
+          operation,
+          error_class: "StudioSaveHttpError",
+          error_key: "http",
+          server_why: "busy",
+          block_reason: undefined,
+        },
+      ],
+    ]);
+    unmount();
+    usePlayerStore.getState().setElements([]);
   });
 });

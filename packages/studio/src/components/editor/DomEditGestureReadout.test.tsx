@@ -31,6 +31,7 @@ function mount(
   kind: "drag" | "resize" | "rotate",
   {
     overlayWidth = 500,
+    width = 100,
     height = 60,
     stageHeight = 400,
     angle = undefined as number | undefined,
@@ -52,7 +53,6 @@ function mount(
   doc.body.append(composition);
   let x = 70.25;
   let y = 40.75;
-  const width = 100;
   overlay.getBoundingClientRect = () => new DOMRect(20, 30, overlayWidth, 400);
   iframe.getBoundingClientRect = () => new DOMRect(20, 30, overlayWidth, stageHeight);
   composition.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800);
@@ -199,62 +199,52 @@ describe("gesture readout", () => {
     view.end();
     expect(view.label.style.display).toBe("none");
   });
-  it("sits below the element, centred, clear of the text toolbar above it", () => {
+  /** The chip's right edge: its left style, with the chip drawn to the left of it. */
+  const chipRight = (view: ReturnType<typeof mount>) => {
+    expect(view.label.style.transform).toBe("translateX(-100%)");
+    return view.label.style.left;
+  };
+  // fails without the fix: no side fit an element filling the stage, so the chip was clamped to the top centre.
+  it("puts the chip in the stage's bottom-right corner for an element filling the stage", () => {
+    const view = mount("drag", { width: 1000, height: 800 });
+    view.move(0, 0);
+    view.draw();
+    expect(chipRight(view)).toBe("496px");
+    expect(view.label.style.top).toBe("364px");
+  });
+  it("sits just below the element, its right edge on the element's right edge", () => {
     const view = mount("drag");
     view.move(300, 200);
     view.draw();
-    expect(view.label.style.left).toBe("175px");
+    expect(chipRight(view)).toBe("200px");
     expect(view.label.style.top).toBe("138px");
-    expect(view.label.style.transform).toBe("translateX(-50%)");
   });
-  it("goes beside the element when there is no room below it", () => {
-    const view = mount("drag");
-    view.move(300, 700);
+  // fails without the fix: a card on the stage's bottom edge, as captions and lower thirds sit, had the chip over it.
+  it("goes just above an element on the stage's bottom edge, never over it", () => {
+    const view = mount("drag", { width: 420, height: 140 });
+    view.move(300, 660);
     view.draw();
-    expect(view.label.style.left).toBe("208px");
-    expect(view.label.style.top).toBe("349px");
-    expect(view.label.style.transform).toBe("none");
-    view.move(880, 700);
-    view.draw();
-    expect(view.label.style.left).toBe("432px");
-    expect(view.label.style.transform).toBe("translateX(-100%)");
+    expect(chipRight(view)).toBe("360px");
+    expect(view.label.style.top).toBe(`${330 - 8 - 32}px`);
   });
-  it("goes above the toolbar's band when neither below nor either side has room", () => {
-    const view = mount("drag", { overlayWidth: 150 });
-    view.move(100, 700);
-    view.draw();
-    expect(view.label.style.top).toBe("266px");
-    expect(view.label.style.transform).toBe("translateX(-50%)");
+  it("keeps the chip inside the stage's right and left edges", () => {
+    const right = mount("drag");
+    right.move(1800, 700);
+    right.draw();
+    expect(chipRight(right)).toBe("496px");
+    const left = mount("drag");
+    left.move(-900, 900);
+    left.draw();
+    const width = left.gestureRef.current!.readout!.text.length * 8 + 36;
+    expect(chipRight(left)).toBe(`${4 + width}px`);
+    expect(left.label.style.top).toBe("364px");
   });
-  it("is not placed below an element whose toolbar has dropped below it", () => {
-    const view = mount("drag");
-    view.move(300, 10);
-    view.draw();
-    expect(view.label.style.transform).toBe("translateX(-100%)");
-    expect(view.label.style.left).toBe("142px");
-  });
-  it("keeps its side for the whole gesture while that side still fits", () => {
-    const view = mount("drag");
-    view.move(300, 700);
-    view.draw();
-    expect(view.label.style.transform).toBe("none");
-    view.move(300, 200);
-    view.draw();
-    expect(view.label.style.left).toBe("208px");
-    expect(view.label.style.top).toBe("99px");
-    view.move(900, 200);
-    view.draw();
-    expect(view.label.style.transform).toBe("translateX(-50%)");
-  });
-  it("clamps the label inside the visible overlay at either edge", () => {
+  it("drops below the snap toolbar's band at the stage's top right", () => {
     const view = mount("drag");
     view.move(900, -100);
     view.draw();
+    expect(chipRight(view)).toBe("496px");
     expect(view.label.style.top).toBe("40px");
-    view.move(-900, 900);
-    view.draw();
-    expect(view.label.style.left).toBe("78px");
-    expect(view.label.style.top).toBe("364px");
   });
   it("while rotating, places from the rotated box and keeps the angle apart from the size", () => {
     const view = mount("rotate");
@@ -294,30 +284,6 @@ describe("gesture readout", () => {
     view.move(300, 200);
     view.draw();
     expect(view.label.style.top).toBe("148px");
-  });
-  it("never puts a side chip off the stage, left or right, even when that side was kept", () => {
-    const first = mount("drag");
-    first.move(-900, 700);
-    first.draw();
-    expect(first.label.style.transform).toBe("translateX(-50%)");
-    const second = mount("drag");
-    second.move(1800, 700);
-    second.draw();
-    expect(second.label.style.transform).toBe("translateX(-50%)");
-    const keptRight = mount("drag");
-    keptRight.move(300, 700);
-    keptRight.draw();
-    expect(keptRight.label.style.transform).toBe("none");
-    keptRight.move(-900, 700);
-    keptRight.draw();
-    expect(keptRight.label.style.transform).toBe("translateX(-50%)");
-    const keptLeft = mount("drag");
-    keptLeft.move(880, 700);
-    keptLeft.draw();
-    expect(keptLeft.label.style.transform).toBe("translateX(-100%)");
-    keptLeft.move(1800, 700);
-    keptLeft.draw();
-    expect(keptLeft.label.style.transform).toBe("translateX(-50%)");
   });
   const inside = (label: HTMLElement, top: number, bottom: number) => {
     const y = Number.parseFloat(label.style.top);

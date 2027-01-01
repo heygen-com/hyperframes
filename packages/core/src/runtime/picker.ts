@@ -1,10 +1,12 @@
 import type { RuntimeJson, RuntimeOutboundMessage, RuntimePickerElementInfo } from "./types";
-import { PREVIEW_VIDEO_FRAME_ATTR } from "../studioPreviewMark";
+import { PREVIEW_VIDEO_FRAME_ATTR, previewElementSourceFile } from "../studioPreviewMark";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { swallow } from "./diagnostics";
 import { isElementNode } from "./domRealm";
 import { unproxiedSrc } from "./proxySrc";
 import { createDrawnProbe } from "./pickerDrawn";
+import { pickerSourceIndex } from "./pickerSourceIndex";
+import { escapeCssString, MAX_SELECTOR_LENGTH } from "./editingElement";
 import { buildElementLabel } from "./elementLabel";
 
 type PickerModuleDeps = {
@@ -224,29 +226,46 @@ export function createPickerModule(deps: PickerModuleDeps): PickerModule {
     return `[data-composition-id="${CSS.escape(hostId)}"] > [data-hf-inner-root]`;
   }
 
-  function buildElementSelector(el: Element): string {
+  function uniqueAnchor(el: Element, remaining: number): string | null {
+    const unique = (selector: string) => {
+      if (selector.length > remaining) return false;
+      const matches = el.ownerDocument.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === el;
+    };
     const innerRoot = innerRootSelector(el);
-    if (innerRoot) return innerRoot;
-    const htmlEl = el as HTMLElement;
-    // Escape the ID so digit-leading or otherwise CSS-illegal ids (e.g. `#0`,
-    // `#1`) produce valid selectors — `document.querySelector("#0")` throws
-    // SyntaxError per the CSS spec. Sibling branches below already escape.
-    if (htmlEl.id) return `#${CSS.escape(htmlEl.id)}`;
-    const compositionId = el.getAttribute("data-composition-id");
-    if (compositionId) return `[data-composition-id="${CSS.escape(compositionId)}"]`;
-    const compositionSrc = el.getAttribute("data-composition-src");
-    if (compositionSrc) return `[data-composition-src="${CSS.escape(compositionSrc)}"]`;
-    const track = el.getAttribute("data-track-index");
-    if (track) return `[data-track-index="${CSS.escape(track)}"]`;
-    const tag = el.tagName.toLowerCase();
-    const parent = el.parentElement;
-    if (!parent) return tag;
-    const siblings = parent.querySelectorAll(`:scope > ${tag}`);
-    if (siblings.length === 1) return tag;
-    for (let i = 0; i < siblings.length; i += 1) {
-      if (siblings[i] === el) return `${tag}:nth-of-type(${i + 1})`;
+    if (innerRoot && unique(innerRoot)) return innerRoot;
+    if (el.id) {
+      const id = `#${CSS.escape(el.id)}`;
+      if (unique(id)) return id;
     }
-    return tag;
+    for (const name of [
+      "data-composition-id",
+      "data-hf-id",
+      "data-composition-src",
+      "data-track-index",
+    ]) {
+      const value = el.getAttribute(name);
+      if (!value) continue;
+      const selector = `[${name}="${escapeCssString(value)}"]`;
+      if (unique(selector)) return selector;
+    }
+    return null;
+  }
+
+  // The editor resolves the first match in the entire preview. Even a source id can repeat
+  // when two sections mount the same composition.
+  function buildElementSelector(el: Element): string {
+    let path = "";
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const anchor = uniqueAnchor(node, MAX_SELECTOR_LENGTH - path.length);
+      if (anchor) return anchor + path;
+      const parent = node.parentElement;
+      const tag = CSS.escape(node.localName);
+      if (!parent || node === el.ownerDocument.body) return tag + path;
+      const position = Array.from(parent.children).indexOf(node) + 1;
+      path = ` > ${tag}:nth-child(${position})${path}`;
+    }
+    return path;
   }
 
   function getPickCandidatesFromPoint(clientX: number, clientY: number, limit?: number): Element[] {
@@ -296,7 +315,17 @@ export function createPickerModule(deps: PickerModuleDeps): PickerModule {
       textContent: el.textContent ? el.textContent.trim().slice(0, 200) : null,
       src: unproxiedSrc(el) || el.getAttribute("data-composition-src") || null,
       dataAttributes,
+      sourceFile: previewElementSourceFile(el) ?? null,
+      sourceIndex: pickerSourceIndex(el),
+      animatedByGsap: isAnimatedByGsap(el),
     };
+  }
+
+  function isAnimatedByGsap(el: Element): boolean {
+    const view = el.ownerDocument.defaultView as
+      | (Window & { gsap?: { getTweensOf?: (target: Element) => unknown[] } })
+      | null;
+    return (view?.gsap?.getTweensOf?.(el)?.length ?? 0) > 0;
   }
 
   function getPickInfosFromPoint(

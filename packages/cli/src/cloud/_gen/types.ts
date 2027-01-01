@@ -32,6 +32,13 @@ export interface AssetUrl {
 
 export type AudioVoiceType = "public" | "private";
 
+export type AvatarAPIServiceTier = "default" | "fast";
+
+export interface AvatarError {
+  code: string;
+  message: string;
+}
+
 export type AvatarFit = "contain" | "cover";
 
 export interface AvatarIIIEngineConfig {
@@ -42,10 +49,38 @@ export interface AvatarIVEngineConfig {
   type: "avatar_iv";
 }
 
+export interface AvatarLookItem {
+  id: string;
+  name: string;
+  avatar_type: AvatarLookType;
+  group_id?: string | null;
+  preview_image_url?: string | null;
+  preview_video_url?: string | null;
+  gender?: string | null;
+  tags?: Array<string>;
+  default_voice_id?: string | null;
+  supported_api_engines?: Array<string>;
+  image_width?: number | null;
+  image_height?: number | null;
+  preferred_orientation?: "portrait" | "landscape" | "square" | null;
+  status?: AvatarStatus | null;
+  error?: AvatarError | null;
+}
+
+export type AvatarLookType = "studio_avatar" | "digital_twin" | "photo_avatar";
+
+export type AvatarStatus = "processing" | "pending_consent" | "failed" | "completed";
+
 export interface AvatarVEngineConfig {
   type: "avatar_v";
   reference_look_id?: string | null;
   more_blinking?: boolean;
+}
+
+export interface AvatarVIEngineConfig {
+  type: "heygen-avatar-6" | "heygen-avatar-6-turbo";
+  motion_expressiveness?: "default" | "less";
+  reference_look_id?: string | null;
 }
 
 export interface AvatarVideoScene {
@@ -61,6 +96,7 @@ export interface BackgroundRemovalJob {
   created_at?: number | null;
   completed_at?: number | null;
   error?: string | null;
+  foreground_coverage?: number | null;
 }
 
 export interface BackgroundSetting {
@@ -78,6 +114,11 @@ export interface CaptionSetting {
 }
 
 export type CaptionStyle = "default";
+
+export interface CartesiaEngineSettings {
+  engine_type: "cartesia";
+  model?: "sonic-3.6" | "sonic-3.5" | null;
+}
 
 export type ChargedPool = "api_credits" | "hyperframes_credits" | "web_credits" | "free_images";
 
@@ -129,7 +170,7 @@ export interface CreateBackgroundRemovalRequest {
 
 export interface CreateHyperframesRenderRequest {
   project: AssetUrl | AssetId | AssetBase64;
-  fps?: number | null;
+  fps?: number | "24000/1001" | "30000/1001" | "60000/1001" | null;
   quality?: "draft" | "standard" | "high";
   format?: "mp4" | "webm" | "mov";
   crf?: number | null;
@@ -139,10 +180,12 @@ export interface CreateHyperframesRenderRequest {
   aspect_ratio?: HyperframesAspectRatio;
   composition?: string | null;
   variables?: Record<string, unknown> | null;
+  strict_variables?: boolean;
   title?: string | null;
   callback_id?: string | null;
   callback_url?: string | null;
   reverse_session_id?: string | null;
+  files?: Array<HyperframesRenderFile>;
 }
 
 export interface CreateHyperframesRenderResponse {
@@ -195,7 +238,15 @@ export interface CreateSpeechV3Request {
   language?: string | null;
   locale?: string | null;
   force_regenerate?: boolean;
-  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3" | null;
+  engine_settings?:
+    | ElevenLabsEngineSettings
+    | FishEngineSettings
+    | StarfishEngineSettings
+    | HeyGenVoiceEngineSettings
+    | CartesiaEngineSettings
+    | MockingbirdEngineSettings
+    | null;
+  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | null;
   settings?: ElevenLabsSpeechSettings | null;
   brand_glossary_id?: string | null;
   output_format?: CreateSpeechV3OutputFormat | null;
@@ -206,7 +257,8 @@ export interface CreateSpeechV3ResponseData {
   duration: number;
   request_id?: string | null;
   word_timestamps?: Array<WordWithTimestamp> | null;
-  engine: SpeechEngine;
+  engine: SpeechResponseEngine;
+  heygen_request_id?: string | null;
 }
 
 export interface CreateVideoFromAvatar {
@@ -231,9 +283,15 @@ export interface CreateVideoFromAvatar {
   type: "avatar";
   avatar_id: string;
   brand_glossary_id?: string | null;
+  service_tier?: AvatarAPIServiceTier;
   motion_prompt?: string | null;
   expressiveness?: Expressiveness | null;
-  engine?: AvatarVEngineConfig | AvatarIVEngineConfig | AvatarIIIEngineConfig | null;
+  engine?:
+    | AvatarVEngineConfig
+    | AvatarIVEngineConfig
+    | AvatarIIIEngineConfig
+    | AvatarVIEngineConfig
+    | null;
 }
 
 export interface CreateVideoFromCinematicAvatar {
@@ -273,12 +331,15 @@ export interface CreateVideoFromImage {
   type: "image";
   image: AssetUrl | AssetId | AssetBase64;
   brand_glossary_id?: string | null;
+  service_tier?: AvatarAPIServiceTier;
   motion_prompt?: string | null;
   expressiveness?: Expressiveness | null;
+  engine?: AvatarIVEngineConfig | AvatarVIEngineConfig | null;
 }
 
 export interface CreateVideoFromStudio {
   type: "studio";
+  service_tier?: AvatarAPIServiceTier;
   title?: string | null;
   folder_id?: string | null;
   aspect_ratio?: VideoAspectRatio | null;
@@ -301,6 +362,7 @@ export interface CreateVideoV3Response {
   video_id: string;
   status: string;
   output_format?: VideoOutputFormat;
+  service_tier?: AvatarAPIServiceTier | null;
   resolution?: VideoResolution | null;
   resolution_note?: string | null;
 }
@@ -323,20 +385,13 @@ export type DeliveryErrorCode =
 export type DeliveryStatus = "pending" | "in_progress" | "succeeded" | "failed";
 
 export interface ElevenLabsEngineSettings {
-  model?: ElevenLabsModel | null;
+  model?: "eleven_multilingual_v2" | "eleven_turbo_v2_5" | "eleven_v3" | "eleven_v4" | null;
   similarity_boost?: number | null;
   stability?: number | null;
   style?: number | null;
   use_speaker_boost?: boolean | null;
   engine_type: "elevenlabs";
 }
-
-export type ElevenLabsModel =
-  | "eleven_multilingual_v2"
-  | "eleven_turbo_v2_5"
-  | "eleven_flash_v2_5"
-  | "eleven_v3"
-  | "eleven_v4";
 
 export interface ElevenLabsSpeechSettings {
   model_id:
@@ -360,13 +415,27 @@ export interface FileDeliveryStatus {
 }
 
 export interface FishEngineSettings {
-  model?: FishModel | null;
+  model?: "s2.1-pro" | "s3-pro" | "s2-pro" | null;
   stability?: number | null;
   similarity?: number | null;
   engine_type: "fish";
 }
 
-export type FishModel = "s1" | "s2-pro" | "s2.1-pro";
+export interface Flux31ImageFastRequest {
+  model: "flux-3.1-image-fast";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface Flux31ImageRequest {
+  model: "flux-3.1-image";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
 
 export interface GptImage25Request {
   model: "gpt-image-2.5";
@@ -393,10 +462,15 @@ export interface GptImage26Request {
 }
 
 export interface HeyGenVoiceEngineSettings {
+  model?: "heygen-voice-1" | null;
+  similarity?: "medium" | "high" | "extra_high" | "max" | null;
+  expressiveness?: number | null;
+  pitch?: number | null;
+  inflection?: number | null;
   engine_type: "heygen_voice" | "orca";
 }
 
-export type HyperframesAspectRatio = "16:9" | "9:16" | "1:1";
+export type HyperframesAspectRatio = "16:9" | "9:16" | "1:1" | "4:5";
 
 export interface HyperframesReferenceBackground {
   kind: "solid" | "none" | "unsupported_non_solid" | "unknown";
@@ -412,6 +486,7 @@ export interface HyperframesRenderDetail {
   thumbnail_url?: string | null;
   duration?: number | null;
   fps?: number | null;
+  fps_exact?: "24000/1001" | "30000/1001" | "60000/1001" | null;
   quality?: "draft" | "standard" | "high" | null;
   format: "mp4" | "webm" | "mov";
   resolution?: HyperframesResolution | null;
@@ -422,6 +497,12 @@ export interface HyperframesRenderDetail {
   completed_at?: number | null;
   failure_message?: string | null;
   failure_code?: string | null;
+  failure_detail?: string | null;
+}
+
+export interface HyperframesRenderFile {
+  path: string;
+  asset: AssetId;
 }
 
 export type HyperframesRenderStatus = "queued" | "rendering" | "completed" | "failed";
@@ -433,7 +514,13 @@ export type ImageCreateRequest =
   | GptImage26Request
   | GptImage26FlareRequest
   | NanoBanana2Request
-  | NanoBanana21Request;
+  | NanoBanana21Request
+  | NanoBanana3Request
+  | MinimaxH3ImageRequest
+  | MinimaxH3Image4kRequest
+  | MuseImage20Request
+  | Flux31ImageFastRequest
+  | Flux31ImageRequest;
 
 export interface ImageScene {
   type: "image";
@@ -451,7 +538,7 @@ export interface ImageToVideoRequest {
   mode: "image_to_video";
   model: "heygen-video-1";
   prompt: string;
-  prompt_enhancement?: "turbo" | "quality" | "default" | "disabled" | "ultraquality";
+  prompt_enhancement?: "turbo" | "quality" | "disabled" | "ultraquality";
   resolution?: "480p" | "768p" | "1080p" | "2k";
   duration?: number | "auto";
   aspect_ratio?: "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "adaptive" | null;
@@ -483,14 +570,42 @@ export interface ListUploadedPartsResponse {
   parts: Array<UploadedPart>;
 }
 
-export interface LyriaMusicRequest {
-  model: "lyria-3-pro";
+export interface Lyria4MusicRequest {
   prompt: string;
-  duration_seconds: number;
   bpm?: number | null;
   intensity?: number | null;
   instrumental?: boolean;
   lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-4";
+  duration_seconds: number;
+}
+
+export interface LyriaMusicRequest {
+  prompt: string;
+  bpm?: number | null;
+  intensity?: number | null;
+  instrumental?: boolean;
+  lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-3-pro";
+  duration_seconds: number;
+}
+
+export interface MinimaxH3Image4kRequest {
+  model: "minimax-h3-image-4k";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface MinimaxH3ImageRequest {
+  model: "minimax-h3-image";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
 }
 
 export interface MintPartUrlsRequest {
@@ -501,6 +616,10 @@ export interface MintPartUrlsRequest {
 export interface MintPartUrlsResponse {
   parts: Array<PartUrl>;
   expires_in_seconds: number;
+}
+
+export interface MockingbirdEngineSettings {
+  engine_type: "mockingbird";
 }
 
 export interface ModelVideoResponse {
@@ -516,7 +635,12 @@ export interface ModelVideoResponse {
   height?: number | null;
   seed?: number | null;
   timings?: ModelVideoTimings | null;
-  failure_code?: "generation_failed" | "generation_cancelled" | "usage_limit_reached" | null;
+  failure_code?:
+    | "generation_failed"
+    | "generation_cancelled"
+    | "insufficient_credit"
+    | "usage_limit_reached"
+    | null;
   failure_message?: string | null;
 }
 
@@ -530,7 +654,15 @@ export interface MultipartUploadPlan {
   part_count: number;
 }
 
-export type MusicCreateRequest = LyriaMusicRequest;
+export interface MuseImage20Request {
+  model: "muse-image-2.0";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export type MusicCreateRequest = LyriaMusicRequest | Lyria4MusicRequest;
 
 export type MusicFailureCode =
   | "invalid_input"
@@ -545,7 +677,7 @@ export type MusicFailureCode =
 export interface MusicResponse {
   id: string;
   status: MusicStatus;
-  model: "lyria-3-pro";
+  model: "lyria-3-pro" | "lyria-4";
   created_at?: number | null;
   requested_duration_seconds: number;
   duration_seconds?: number | null;
@@ -567,6 +699,14 @@ export interface NanoBanana21Request {
 
 export interface NanoBanana2Request {
   model: "nano-banana-2";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface NanoBanana3Request {
+  model: "nano-banana-3";
   prompt: string;
   num_images?: number;
   aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
@@ -595,7 +735,7 @@ export interface ReferenceToVideoRequest {
   mode: "reference_to_video";
   model: "heygen-video-1";
   prompt: string;
-  prompt_enhancement?: "turbo" | "quality" | "default" | "disabled" | "ultraquality";
+  prompt_enhancement?: "turbo" | "quality" | "disabled" | "ultraquality";
   resolution?: "480p" | "768p" | "1080p" | "2k";
   duration?: number | "auto";
   aspect_ratio?: "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "adaptive";
@@ -616,7 +756,16 @@ export interface ScribeV2TranscriptionRequest {
   num_speakers?: number | null;
 }
 
-export type SpeechEngine = "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3";
+export type SpeechEngine = "starfish" | "heygen_voice" | "orca" | "elevenlabs";
+
+export type SpeechResponseEngine =
+  | "starfish"
+  | "heygen_voice"
+  | "orca"
+  | "elevenlabs"
+  | "fish"
+  | "cartesia"
+  | "mockingbird";
 
 export interface StandardAPIError {
   code: string;
@@ -633,6 +782,10 @@ export interface StandardAPIErrorDetail {
   node_id?: string;
   port?: string;
   path?: string;
+  required_credits?: number;
+  available_credits?: number;
+  video_seconds?: number;
+  limit_seconds?: number;
 }
 
 export interface StarfishEngineSettings {
@@ -649,7 +802,12 @@ export interface StudioAvatarInput {
   avatar_id: string;
   motion_prompt?: string | null;
   expressiveness?: Expressiveness | null;
-  engine?: AvatarVEngineConfig | AvatarIVEngineConfig | AvatarIIIEngineConfig | null;
+  engine?:
+    | AvatarVEngineConfig
+    | AvatarIVEngineConfig
+    | AvatarIIIEngineConfig
+    | AvatarVIEngineConfig
+    | null;
   background?:
     | StudioColorBackgroundInput
     | StudioImageBackgroundInput
@@ -678,7 +836,7 @@ export interface TextToVideoRequest {
   mode: "text_to_video";
   model: "heygen-video-1";
   prompt: string;
-  prompt_enhancement?: "turbo" | "quality" | "default" | "disabled" | "ultraquality";
+  prompt_enhancement?: "turbo" | "quality" | "disabled" | "ultraquality";
   resolution?: "480p" | "768p" | "1080p" | "2k";
   duration?: number | "auto";
   aspect_ratio?: "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16";
@@ -700,6 +858,7 @@ export interface ThirdPartyImageCharge {
 
 export type ThirdPartyImageFailureCode =
   | "content_policy_violation"
+  | "invalid_input"
   | "partial_generation"
   | "vendor_unavailable"
   | "ai_vendor_access_restricted"
@@ -793,6 +952,7 @@ export interface VideoDetail {
   subtitle_url?: string | null;
   duration?: number | null;
   folder_id?: string | null;
+  source_video_id?: string | null;
   output_language?: string | null;
   failure_code?: string | null;
   failure_message?: string | null;
@@ -833,6 +993,8 @@ export interface VoiceSettingsInput {
     | FishEngineSettings
     | StarfishEngineSettings
     | HeyGenVoiceEngineSettings
+    | CartesiaEngineSettings
+    | MockingbirdEngineSettings
     | null;
 }
 
@@ -847,6 +1009,9 @@ export interface VoiceV3Item {
   type: AudioVoiceType;
   default_engine?: SpeechEngine | null;
   available_engines?: Array<SpeechEngine>;
+  available_engine_settings_engines?: Array<
+    "heygen_voice" | "elevenlabs" | "fish" | "cartesia" | "starfish" | "mockingbird"
+  >;
 }
 
 export interface WatermarkInput {

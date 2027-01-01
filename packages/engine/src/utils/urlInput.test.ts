@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VideoSourceExtractionError } from "../services/videoFrameExtractor.js";
 import { getFfmpegBinary, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { _setDemuxerListingForTests } from "@hyperframes/parsers/ff-binaries";
-import { redactUrlQueriesInError, urlInputArgs } from "./urlInput.js";
+import { redactUrlQueriesDeep, redactUrlQueriesInError, urlInputArgs } from "./urlInput.js";
 
 const signed =
   "https://bucket.s3.us-east-2.amazonaws.com/a/b?X-Amz-Credential=AKID&X-Amz-Signature=deadbeef";
@@ -180,6 +180,66 @@ describe("urlInputArgs", () => {
     },
   );
 
+  // fails without the fix: off a render service a local input had no protocol limit and a scheme went to ffmpeg as
+  // is, so a relative src such as concat:a.wav|/elsewhere/b.wav made ffmpeg open files the project never held.
+  it("opens a local input with the file protocol only, in every mode", () => {
+    for (const restricted of ["", "true"]) {
+      vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", restricted);
+      try {
+        for (const input of [
+          "/plan/compiled/bg.mp4",
+          "clip.mp4",
+          "./a:b.wav",
+          "C:\\renders\\bg.mp4",
+        ])
+          expect(urlInputArgs(input).slice(0, 2)).toEqual(["-protocol_whitelist", "file"]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+
+  it.each(["ffmpeg", "ffprobe"] as const)(
+    "refuses, for %s, a scheme ffmpeg would open as something other than the file it names",
+    (tool) => {
+      for (const input of [
+        "concat:a.wav|/etc/passwd",
+        "subfile,,start,0,end,0,,:/etc/passwd",
+        "crypto:/etc/passwd",
+        "async:/etc/passwd",
+        "cache:/etc/passwd",
+        "data:,x",
+        "pipe:0",
+        "fd:3",
+      ])
+        expect(() => urlInputArgs(input, { tool })).toThrow(/input is not read/);
+      expect(urlInputArgs("http://127.0.0.1:8080/bg.mp4", { tool })).not.toContain(
+        "-protocol_whitelist",
+      );
+    },
+  );
+
+  it.skipIf(spawnSync(getFfprobeBinary(), ["-version"]).status !== 0)(
+    "keeps ffprobe from opening another protocol under a local input's options",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-url-input-"));
+      try {
+        const wav = join(dir, "outside.wav");
+        const tone = ["-f", "lavfi", "-i", "sine=frequency=440:duration=1"];
+        spawnSync(getFfmpegBinary(), ["-v", "error", "-y", ...tone, wav]);
+        const probe = (options: string[], input: string) =>
+          spawnSync(getFfprobeBinary(), ["-v", "error", ...options, "-show_format", "--", input])
+            .status;
+        const local = urlInputArgs(wav, { tool: "ffprobe" });
+        expect(probe(local, wav)).toBe(0);
+        expect(probe([], `concat:${wav}|${wav}`)).toBe(0);
+        expect(probe(local, `concat:${wav}|${wav}`)).not.toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("refuses an https input when no CA bundle exists", () => {
     expect(() => urlInputArgs(signed, { caBundles: ["/nonexistent.crt"] })).toThrow(/no CA bundle/);
   });
@@ -201,5 +261,60 @@ describe("redactUrlQueriesInError", () => {
       new Error("render failed", { cause: new Error(`read ${signed}`) }),
     );
     expect(String((error.cause as Error).message)).not.toContain("deadbeef");
+  });
+});
+
+describe("redactUrlQueriesDeep", () => {
+  it.each([
+    [
+      "https://cdn.example.com/media/a/b.png?Expires=1767225600&Signature=abc~def__&Key-Pair-Id=KTESTPAIR",
+      "https://cdn.example.com/media/a/b.png?…",
+    ],
+    [
+      "https://bucket.s3.amazonaws.com/k.mp3?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261221&X-Amz-Security-Token=tok&X-Amz-Signature=f00d",
+      "https://bucket.s3.amazonaws.com/k.mp3?…",
+    ],
+    [
+      "https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(5).png%22&X-Amz-Signature=f00d",
+      "https://bucket.s3.amazonaws.com/k.png?…",
+    ],
+    [
+      "see (https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(Copy%20(2)).png%22&X-Amz-Signature=f00d) here",
+      "see (https://bucket.s3.amazonaws.com/k.png?… here",
+    ],
+    ["https://cdn.example.com/plain/clip.mp4", "https://cdn.example.com/plain/clip.mp4"],
+    ["/assets/local.png", "/assets/local.png"],
+    ["not a url", "not a url"],
+    ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
+    ["blob:http://127.0.0.1:1234/uuid", "blob:http://127.0.0.1:1234/uuid"],
+  ])("redacts %s", (input, output) => {
+    expect(redactUrlQueriesDeep(input)).toBe(output);
+  });
+
+  it("redacts strings inside arrays and objects and keeps other values", () => {
+    const signedCloudFront =
+      "https://cdn.example.com/x.png?Expires=1&Signature=s3cr3t&Key-Pair-Id=K1";
+    expect(
+      redactUrlQueriesDeep({
+        mediaType: "image",
+        sources: [signedCloudFront, signed],
+        timeoutMs: 45000,
+        nested: { url: signed, ok: true, none: null },
+      }),
+    ).toEqual({
+      mediaType: "image",
+      sources: [
+        "https://cdn.example.com/x.png?…",
+        "https://bucket.s3.us-east-2.amazonaws.com/a/b?…",
+      ],
+      timeoutMs: 45000,
+      nested: { url: "https://bucket.s3.us-east-2.amazonaws.com/a/b?…", ok: true, none: null },
+    });
+  });
+
+  it("never throws on values that are not plain data", () => {
+    expect(redactUrlQueriesDeep(undefined)).toBeUndefined();
+    expect(redactUrlQueriesDeep(42)).toBe(42);
+    expect(redactUrlQueriesDeep([])).toEqual([]);
   });
 });

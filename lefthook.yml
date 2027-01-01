@@ -24,7 +24,7 @@ pre-commit:
             run: bun packages/cli/scripts/gen-skills-manifest.ts && git add skills-manifest.json
     - name: typecheck
       glob: "*.{ts,tsx}"
-      run: cd packages/core && node_modules/.bin/tsc --noEmit && cd ../studio && node_modules/.bin/tsc --noEmit && cd ../.. && node_modules/.bin/tsc --noEmit -p scripts/tsconfig.json
+      run: node scripts/typecheck-staged.mjs {staged_files}
     # Mirrors the CI gate (same `--base origin/main` so the local hook can't
     # pass on a branch CI would fail). Audits the working tree, which means
     # unstaged WIP in `packages/**` is part of the diff — stash before
@@ -35,9 +35,7 @@ pre-commit:
       # Unset git worktree env vars: fallow creates a temp worktree internally and
       # GIT_DIR/GIT_INDEX_FILE (set by git in worktree hook context) break that.
       # env -u is safe in non-worktree contexts (no-op when var is unset).
-      # fallow reuses one base-snapshot cache per checkout; `audit-cache prune` drops caches unused for a day,
-      # including those of removed checkouts. The commit gets the audit's own status.
-      run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE sh -c 'node_modules/.bin/fallow audit --base origin/main --fail-on-issues; status=$?; node_modules/.bin/fallow audit-cache prune --max-age-days 1 > /dev/null; exit $status'
+      run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE bash scripts/ci/fallow-audit.sh
     - name: cli-process-ownership
       glob: "packages/cli/src/**/*.ts"
       run: bun run check:cli-process-ownership
@@ -54,7 +52,7 @@ pre-commit:
       # an accidental force-add fails before the commit is created.
       run: bun run check:tracked-artifacts
     - name: committed-keys
-      run: bun run check:committed-keys
+      run: node scripts/check-committed-keys.mjs --staged
     - name: filesize
       # Scoped to packages/studio — the 600 LOC limit is a studio architecture
       # standard enforced as part of the App.tsx decomposition work. Player and

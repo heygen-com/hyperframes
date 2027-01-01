@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import {
   failedTimelineSave,
   projectForTimelineSave,
@@ -10,7 +11,7 @@ import { usePlayerStore } from "../player";
 import type { TimelineElementPatch } from "../player/store/timelineElement";
 import { invalidateGroupInfoCache } from "../player/lib/timelineGroupInfo";
 import {
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewFrameOpaque,
   previewRequest,
 } from "../player/lib/previewChannel";
@@ -174,8 +175,7 @@ export function resolveGroupSourceFile(groupEl: Element | null): string | undefi
   while (node) {
     const owner: Element | null = node.closest("[data-composition-id]");
     if (!owner) return undefined;
-    const file =
-      owner.getAttribute("data-composition-file") ?? owner.getAttribute("data-composition-src");
+    const file = owner.getAttribute("data-composition-file");
     if (file) return file;
     node = owner.parentElement;
   }
@@ -206,6 +206,9 @@ function groupSaveTarget(groupEl: Element | null, groupId: string, activeCompPat
     patchTarget: buildPatchTarget({ domId: groupId }),
   };
 }
+
+const sealedGroupCopy = (iframe: HTMLIFrameElement, groupId: string) =>
+  readPreviewDocumentCopy(iframe, (doc) => doc?.getElementById(groupId) ?? null);
 
 const liveGroupElement = (previewIframe: HTMLIFrameElement | null, groupId: string) =>
   previewIframe?.contentDocument?.getElementById(groupId) ?? null;
@@ -286,17 +289,16 @@ export function useSetAudioGroupAttribute({
 } {
   const liveLanes = useLiveLanes(projectIdRef, activeCompPath);
   // A sealed preview's gesture reads the group once, off a copy of the frame, before its first write.
-  const [sealedReads] = useState(() => new Map<string, Promise<Document | null>>());
+  const [sealedReads] = useState(() => new Map<string, Promise<Element | null>>());
   const openSealedLane = useCallback(
     (iframe: HTMLIFrameElement, groupId: string, attr: string) => {
       const key = audioGroupAttributeLiveKey(groupId, attr);
       const open = sealedReads.get(key);
       if (open) return open;
-      const read = previewDocumentCopy(iframe);
+      const read = sealedGroupCopy(iframe, groupId);
       sealedReads.set(key, read);
-      void read.then((doc) => {
+      void read.then((groupEl) => {
         if (sealedReads.get(key) !== read) return;
-        const groupEl = doc?.getElementById(groupId) ?? null;
         liveLanes.preview(
           key,
           () => groupEl?.getAttribute(attr) ?? null,
@@ -310,10 +312,10 @@ export function useSetAudioGroupAttribute({
   const sealedGroupElement = useCallback(
     async (iframe: HTMLIFrameElement, groupId: string, attr: string) => {
       const key = audioGroupAttributeLiveKey(groupId, attr);
-      const read = sealedReads.get(key) ?? previewDocumentCopy(iframe);
-      const doc = await read;
+      const read = sealedReads.get(key) ?? sealedGroupCopy(iframe, groupId);
+      const groupEl = await read;
       if (sealedReads.get(key) === read) sealedReads.delete(key);
-      return doc?.getElementById(groupId) ?? null;
+      return groupEl;
     },
     [sealedReads],
   );
@@ -370,6 +372,7 @@ export function useSetAudioGroupAttribute({
       value: string | null,
       label: string,
     ): Promise<TimelineEditOutcome> => {
+      const setAttribute = inCapturedStudioEdit(setAudioGroupAttribute);
       const project = projectIdRef.current;
       const pid = projectForTimelineSave(isRecordingRef?.current, project, showToast);
       // Settles on what the file holds, so overlapping saves that fail cannot leave
@@ -389,7 +392,7 @@ export function useSetAudioGroupAttribute({
       };
       if (typeof pid !== "string") return unsaved(pid);
       try {
-        const written = await setAudioGroupAttribute({
+        const written = await setAttribute({
           projectId: pid,
           source,
           value,

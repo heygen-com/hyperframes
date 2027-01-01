@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileSha256Base64, projectFingerprint } from "@hyperframes/share";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./activity.js", () => ({
   readShareActivity: () => mocks.activity(),
@@ -6,6 +10,8 @@ vi.mock("./activity.js", () => ({
 }));
 const mocks = vi.hoisted(() => ({
   source: vi.fn(),
+  adapter: vi.fn(),
+  prepareFiles: vi.fn(),
   activity: vi.fn(),
   status: vi.fn(),
   version: vi.fn(),
@@ -14,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   spaces: vi.fn(),
   flags: vi.fn(),
   render: vi.fn(),
+  execute: vi.fn(),
   create: vi.fn(),
   add: vi.fn(),
   pending: vi.fn(),
@@ -22,7 +29,17 @@ const mocks = vi.hoisted(() => ({
   access: vi.fn(),
   setAccess: vi.fn(),
 }));
-vi.mock("@hyperframes/share", () => ({
+vi.mock("../commands/render/plan.js", () => ({ createRenderPlan: (plan: unknown) => plan }));
+vi.mock("../commands/render/execute.js", () => ({ executeRenderPlan: mocks.execute }));
+vi.mock("../commands/render.js", () => ({
+  renderLocal: vi.fn(),
+  checkRenderResolutionPreflight: vi.fn(),
+}));
+vi.mock("@hyperframes/share", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/share")>()),
+  projectFingerprint: vi.fn(async () => "current-project"),
+  shareSources: mocks.adapter,
+  sourceReconnect: () => ({ list: vi.fn(), confirm: vi.fn() }),
   reviewClient: () => ({ project: mocks.project, spaces: mocks.spaces, reviewFlags: mocks.flags }),
   reviewStatus: mocks.status,
   reviewVersion: mocks.version,
@@ -54,7 +71,10 @@ vi.mock("./sources.js", () => ({
   prepareCliShareSource: mocks.source,
   uncheckedSource: () => ({ at: "not_checked" }),
 }));
-vi.mock("./render.js", () => ({ prepareShareRender: mocks.render }));
+vi.mock("./render.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./render.js")>()),
+  prepareShareRender: mocks.render,
+}));
 vi.mock("../telemetry/client.js", () => ({
   trackEvent: mocks.event,
   resetTelemetryPostureCache: vi.fn(),
@@ -106,6 +126,47 @@ describe("the review a share action reaches", () => {
     });
   });
 });
+function changeRetryInputs(change: string, font: string, video: string) {
+  if (change === "video") writeFileSync(video, "new video");
+  if (change === "missing render") rmSync(video);
+  if (change === "hidden font" || change === "update") writeFileSync(font, "changed");
+
+  if (change === "refresh failure" || change === "status then retry") {
+    mocks.refresh.mockImplementationOnce(async () => {
+      mocks.pending.mockResolvedValue(null);
+      mocks.version.mockResolvedValue({
+        last: null,
+        source: "ready",
+        failure: "Video rejected.",
+        failedUpload: true,
+      });
+    });
+    writeFileSync(font, "changed");
+  }
+}
+
+async function checkRetry(
+  change: string,
+  result: Promise<unknown>,
+  createExport: ReturnType<typeof vi.fn>,
+) {
+  if (change === "unchanged" || change === "update") {
+    await result;
+    expect(mocks.add).toHaveBeenCalledOnce();
+    expect(mocks.source.mock.calls[0]![3].reuseOnly).toBe(change === "unchanged");
+    const retry = mocks.add.mock.calls[0]![0].resumeOnly;
+    if (change === "unchanged") expect(retry.operationId).toBe("first-upload");
+    else expect(retry).toBeUndefined();
+    expect(mocks.execute).toHaveBeenCalledTimes(change === "update" ? 1 : 0);
+  } else {
+    await expect(result).rejects.toThrow("--update");
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(createExport).not.toHaveBeenCalled();
+    if (change === "lost operation") return;
+    expect(mocks.source).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  }
+}
 describe("share operation consent and identity", () => {
   it("reads an existing link without rendering or creating a version", async () => {
     mocks.status.mockResolvedValue(shared);
@@ -308,6 +369,103 @@ describe("share operation consent and identity", () => {
     expect(mocks.add.mock.calls[0]?.[0]).not.toHaveProperty("filesForExport");
     expect(mocks.add).toHaveBeenCalledWith(expect.objectContaining({ omitSource: true }));
   });
+  it.each([
+    { registration: "absent", record: null, confirmedReview: undefined },
+    {
+      registration: "unopened",
+      record: { projectId: shared.projectId, opened: false },
+      confirmedReview: shared.projectId,
+    },
+  ])(
+    "shares with an $registration registration after an old link left a pending upload",
+    async ({ record, confirmedReview }) => {
+      mocks.record.mockResolvedValue(record);
+      mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
+      mocks.create.mockImplementation(async () => {
+        mocks.status.mockResolvedValue(shared);
+        return shared;
+      });
+      mocks.add.mockResolvedValue(null);
+      const service = createShareService("/project");
+      expect((await service.status()).state).toBe("not_shared");
+      await expect(service.run({ action: "update" })).rejects.toMatchObject({
+        reason: "not_shared",
+      });
+
+      await service.run({ action: "share", audience: "public", confirmedReview });
+
+      expect(mocks.render).toHaveBeenCalledWith("/project", undefined);
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedUnopenedId: record?.projectId ?? null,
+          confirmed: confirmedReview,
+        }),
+      );
+      expect(mocks.add).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: shared.projectId }),
+      );
+      expect(mocks.add.mock.calls[0]![0]).not.toHaveProperty("resumeOnly");
+    },
+  );
+  it("refuses a previous link restored while an unconfirmed registration renders", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-share-rebind-")));
+    try {
+      const kernel =
+        await vi.importActual<typeof import("@hyperframes/share")>("@hyperframes/share");
+      kernel.bindShareHost({ normalize: realpathSync, channelSite: "https://hyperframes.dev" });
+      mkdirSync(join(dir, ".hyperframes"));
+      const file = join(dir, ".hyperframes", "review.json");
+      const save = (projectId: string, opened: boolean) =>
+        writeFileSync(file, JSON.stringify({ studioProjectId: "studio", projectId, opened }));
+      save("new", false);
+      mocks.record.mockImplementation(kernel.reviewRecord);
+      mocks.pending.mockResolvedValue({ projectId: shared.projectId, operationId: "old-upload" });
+      mocks.render.mockImplementation(async () => save(shared.projectId, true));
+      const read = vi.fn(async () => ({
+        project_id: shared.projectId,
+        review_url: shared.url,
+        access_mode: shared.access,
+        space: { space_id: shared.space.id },
+      }));
+      mocks.create.mockImplementation((request) =>
+        kernel.shareForReview({ ...request, client: { ...request.client, share: read } }),
+      );
+      mocks.add.mockImplementation(async () => {
+        mocks.status.mockResolvedValue(shared);
+        return null;
+      });
+
+      await expect(
+        createShareService(dir).run({ action: "share", audience: "public" }),
+      ).rejects.toMatchObject({ reason: "review_project_changed" });
+      expect(read).not.toHaveBeenCalled();
+      expect(mocks.add).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each([shared.projectId, null])(
+    "protects a pending upload for %s when its registered review has no open link yet",
+    async (projectId) => {
+      mocks.record.mockResolvedValue({ projectId: shared.projectId, opened: false });
+      mocks.pending.mockResolvedValue({ projectId, operationId: "first-upload" });
+      await expect(
+        createShareService("/project").run({ action: "share", audience: "public" }),
+      ).rejects.toThrow("--update");
+      expect(mocks.render).not.toHaveBeenCalled();
+      expect(mocks.add).not.toHaveBeenCalled();
+    },
+  );
+  it("refuses another project's pending upload while the folder still has a link", async () => {
+    mocks.pending.mockResolvedValue({ projectId: "old-project", operationId: "old-upload" });
+    mocks.status.mockResolvedValue(shared);
+    mocks.project.mockResolvedValue({ latest_ready_version_id: null });
+    await expect(createShareService("/project").run({ action: "share" })).rejects.toThrow(
+      "--update",
+    );
+    expect(mocks.render).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
   it("does not silently upload changed edits while resuming first share", async () => {
     mocks.status.mockResolvedValue(shared);
     mocks.project.mockResolvedValue({ latest_ready_version_id: null });
@@ -319,6 +477,78 @@ describe("share operation consent and identity", () => {
     expect(mocks.render).not.toHaveBeenCalled();
     expect(mocks.add).not.toHaveBeenCalled();
   });
+  it.each([
+    "hidden font",
+    "video",
+    "missing render",
+    "refresh failure",
+    "status then retry",
+    "lost operation",
+    "unchanged",
+    "update",
+  ])("retries only the intended first share (%s)", async (change) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-share-retry-")));
+    try {
+      const { prepareShareRender, latestShareRender } =
+        await vi.importActual<typeof import("./render.js")>("./render.js");
+      const share =
+        await vi.importActual<typeof import("@hyperframes/share")>("@hyperframes/share");
+      vi.mocked(projectFingerprint).mockImplementation(share.projectFingerprint);
+      const font = join(dir, "brand", ".fonts", "Inter.woff2");
+      mkdirSync(join(dir, "brand", ".fonts"), { recursive: true });
+      writeFileSync(
+        join(dir, "index.html"),
+        '<style>@font-face{font-family:test;src:url("brand/.fonts/Inter.woff2")}</style>',
+      );
+      writeFileSync(font, "original");
+      mocks.execute.mockImplementation(async ({ output }) => writeFileSync(output, "video"));
+      await prepareShareRender(dir);
+      const original = latestShareRender(dir)!;
+      mocks.execute.mockClear();
+      mocks.render.mockImplementation(prepareShareRender);
+      mocks.status.mockResolvedValue(shared);
+      mocks.project.mockResolvedValue({ latest_ready_version_id: null });
+      mocks.pending.mockResolvedValue({
+        projectId: "project",
+        videoId: "upload",
+        operationId: "first-upload",
+        fingerprint: original.fingerprint,
+        checksum: await fileSha256Base64(original.path),
+      });
+      mocks.add.mockResolvedValue(null);
+      mocks.flags.mockResolvedValue({ versionSharing: true, shareFiles: true });
+      mocks.source.mockResolvedValue({
+        source: { at: "video_only", reason: "source_sync_required" },
+        requireSource: false,
+      });
+      changeRetryInputs(change, font, original.path);
+      const createExport = vi.fn();
+      if (change === "lost operation") {
+        share.bindShareHost({
+          normalize: realpathSync,
+          projectFingerprint: share.projectFingerprint,
+          latestExportFile: () => original,
+        });
+        mocks.add.mockImplementation((request) =>
+          share.addVersion({
+            ...request,
+            client: { createExport },
+            probe: async () => ({ width: 320, height: 180, duration: 1 }),
+          }),
+        );
+      }
+      expect(await projectFingerprint(dir)).toBe(original.fingerprint);
+      if (change === "status then retry") await createShareService(dir).status();
+      const result = createShareService(dir).run({
+        action: change === "update" ? "update" : "share",
+        includeSource: true,
+      });
+      await checkRetry(change, result, createExport);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps an off link off on repeat share", async () => {
     mocks.status.mockResolvedValue({ ...shared, url: null });
     expect((await createShareService("/project").run({ action: "share" })).state).toBe("link_off");
@@ -386,6 +616,10 @@ describe("share rollout signals", () => {
       request.onProgress({ step: "processing", sent: 2, total: 2 });
       request.onAdded();
     });
+    mocks.source.mockResolvedValue({
+      source: { at: "video_only", reason: "source_sync_required" },
+      requireSource: false,
+    });
     await createShareService("/private/project", undefined, { surface: "local_studio" }).run({
       action: "update",
     });
@@ -395,6 +629,12 @@ describe("share rollout signals", () => {
       "share_mutation_admitted",
       "share_video_ready",
     ]);
+    expect(mocks.source).toHaveBeenCalledWith(
+      "/private/project",
+      expect.any(Function),
+      expect.any(String),
+      expect.objectContaining({ reuseOnly: true }),
+    );
     expect(mocks.event.mock.calls.every(([, data]) => data.client_surface === "local_studio")).toBe(
       true,
     );
@@ -577,3 +817,37 @@ it.each([false, true])(
     expect(mocks.source).toHaveBeenCalledTimes(includeSource ? 1 : 0);
   },
 );
+
+describe("Studio project file sync", () => {
+  beforeEach(() => {
+    mocks.flags.mockResolvedValue({ versionSharing: true, shareFiles: true });
+    mocks.adapter.mockReturnValue({ prepare: mocks.prepareFiles });
+  });
+  it("checks for an existing snapshot without uploading, then syncs only the requested workspace", async () => {
+    const service = createShareService("/project", undefined, { surface: "local_studio" });
+    mocks.prepareFiles.mockResolvedValueOnce({ at: "unavailable", reason: "source_sync_required" });
+    expect(await service.sourceStatus("space")).toBe("needs_sync");
+    expect(mocks.adapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ spaceId: "space", reuseOnly: true }),
+    );
+    mocks.prepareFiles.mockResolvedValue({ at: "ready" });
+    await service.syncProjectFiles("space", "a".repeat(64));
+    expect(mocks.adapter).toHaveBeenLastCalledWith({
+      spaceId: "space",
+      access: mocks.access,
+      expectedReferencedHiddenDigest: "a".repeat(64),
+    });
+    expect(await service.sourceStatus("space")).toBe("synced");
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.render).not.toHaveBeenCalled();
+    expect(mocks.add).not.toHaveBeenCalled();
+  });
+  it("refuses sync when source sharing is disabled or the workspace is unavailable", async () => {
+    const service = createShareService("/project");
+    await expect(service.syncProjectFiles("other", "a".repeat(64))).rejects.toThrow("unavailable");
+    mocks.flags.mockResolvedValue({ versionSharing: true, shareFiles: false });
+    expect(await service.sourceStatus("space")).toBe("off");
+    await expect(service.syncProjectFiles("space", "a".repeat(64))).rejects.toThrow("unavailable");
+    expect(mocks.adapter).not.toHaveBeenCalled();
+  });
+});

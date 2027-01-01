@@ -5,11 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
 
-// Four CPUs: two extraction slots.
-vi.mock("os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("os")>()),
-  availableParallelism: () => 4,
-  cpus: () => [{}, {}, {}, {}],
+// Four CPUs: two extraction slots, also where a quota leaves fewer.
+vi.mock("./systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemMemory.js")>()),
+  usableCpuCount: () => 4,
+  cpuBudget: () => 4,
 }));
 
 const { extractVideoFramesRange } = await import("./videoFrameExtractor.js");
@@ -58,8 +58,17 @@ describe.skipIf(process.platform === "win32")("a failed segment of a split range
         timeout: 10_000,
       });
       const range = extractVideoFramesRange(failing, "failing", 0, 250, { fps: 1, outputDir: run });
-      await expect(range).rejects.toThrow(/could not be decoded/);
+      const failed = expect(range).rejects.toThrow(/could not be decoded/);
+      // Its second try waits until it is alone.
+      await vi.waitFor(
+        () =>
+          expect(
+            readFileSync(join(run, "alive"), "utf8").trim().split("\n").length,
+          ).toBeGreaterThanOrEqual(2),
+        { timeout: 10_000 },
+      );
       writeFileSync(join(run, "release"), "");
+      await failed;
       await holder;
     } finally {
       writeFileSync(join(run, "release"), "");

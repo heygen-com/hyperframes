@@ -16,12 +16,14 @@
 // submodule so Windows builds don't emit backslash-separated paths (or worse,
 // drive-letter-prefixed artifacts from `resolve("/", ...)`).
 import { posix } from "path";
-import { cssUrlMatches, replaceMatches } from "./cssUrlScans.js";
+import { replaceMatches, styleAssetUrlMatches } from "./cssUrlScans.js";
+import { linkAsBrowsersReadIt } from "./utils/urlPath.js";
 import { rewriteSrcsetUrls } from "./srcset.js";
 const { join, resolve, dirname } = posix;
 
 import {
   PATH_ATTRS,
+  decodeCssEscapes,
   isNonRelativeUrl,
   splitUrlSuffix,
   decodeWellFormedEscapes,
@@ -86,8 +88,11 @@ export function rewriteAssetPath(
   const slashed = basePath.replace(/\\/g, "/");
   if (!slashed || slashed.startsWith("/")) return relativePath;
   const filePath = decodeWellFormedEscapes(slashed);
-  const sibling = resolve("/", join(compDir, filePath)).slice(1);
-  if (!needsRewrite(filePath) && (!assetExists || !assetExists(sibling))) return relativePath;
+  const siblingOf = (name: string) => resolve("/", join(compDir, name)).slice(1);
+  const sibling = needsRewrite(filePath)
+    ? siblingOf(filePath)
+    : [filePath, slashed].map(siblingOf).find((name) => assetExists?.(name));
+  if (sibling === undefined) return relativePath;
   const rebased = encodeUrlPath(sibling) + suffix;
   charge?.(rebased.length - relativePath.length);
   return rebased;
@@ -163,10 +168,22 @@ export function rewriteCssAssetUrls(
   charge?: ChargeRebase,
 ): string {
   if (!cssText) return cssText;
-  return replaceMatches(cssText, cssUrlMatches(cssText), (full, quote, rawUrl) => {
-    const urlValue = (rawUrl || "").trim();
-    const rewritten = rewriteAssetPath(compSrcPath, urlValue, assetExists, charge);
+  return replaceMatches(cssText, styleAssetUrlMatches(cssText), (full, quote, rawUrl) => {
+    const urlValue = linkAsBrowsersReadIt(decodeCssEscapes(rawUrl));
+    const rewritten = rewriteAssetPath(compSrcPath, urlValue, assetExists);
     if (rewritten === urlValue) return full;
-    return `url(${quote || ""}${rewritten}${quote || ""})`;
+    const path =
+      rawUrl === urlValue
+        ? rewritten
+        : rewritten.replace(
+            quote ? /[\p{Cc}"'\\<>]/gu : /[\s\p{Cc}"'()\\<>]/gu,
+            (char) => `\\${char.codePointAt(0)!.toString(16).padStart(6, "0")}`,
+          );
+    const result = `url(${quote}${path}${quote})`;
+    if (charge) {
+      const encoder = new TextEncoder();
+      charge(encoder.encode(result).byteLength - encoder.encode(full).byteLength);
+    }
+    return result;
   });
 }

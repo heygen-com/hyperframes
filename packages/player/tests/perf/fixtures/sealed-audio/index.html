@@ -17,6 +17,14 @@
     >
       <div id="card" style="width: 640px; height: 360px; background: #2a6"></div>
       <audio id="tone" src="tone.m4a" data-start="0" data-duration="4" preload="auto"></audio>
+      <audio
+        id="trimmed"
+        src="tone.m4a?trimmed"
+        data-start="0"
+        data-duration="4"
+        data-hidden="true"
+        preload="auto"
+      ></audio>
     </div>
     <script>
       var tl = gsap.timeline({ paused: true });

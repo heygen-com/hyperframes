@@ -21,9 +21,24 @@ function media(tagName = "VIDEO", networkState = 2, readyState = 0, id = "", ren
     networkState,
     readyState,
     preload: "metadata",
+    error: null,
+    querySelectorAll: () => [],
     load: vi.fn(),
   };
 }
+
+function videoReading(state: { networkState: number; readyState?: number; code?: number }) {
+  const video = document.createElement("video");
+  video.load = vi.fn();
+  Object.defineProperties(video, {
+    networkState: { get: () => state.networkState },
+    readyState: { get: () => state.readyState ?? 0 },
+    error: { get: () => (state.code ? { code: state.code } : null) },
+  });
+  return video;
+}
+
+const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
 
 describe("a video the render replaces with extracted frames", () => {
   const ids = window as Window & { __HF_RENDER_FRAME_VIDEO_IDS?: readonly string[] };
@@ -106,6 +121,105 @@ describe("initial media preload", () => {
     preloadMedia(element);
     expect(element.preload).toBe("auto");
     expect(element.load).not.toHaveBeenCalled();
+  });
+});
+
+describe("a preload load per source list", () => {
+  it("loads a video on <source> children once while its selection reads idle with no data", () => {
+    const video = videoReading({ networkState: 1 });
+    video.innerHTML = '<source src="down.mp4"><source src="a.mp4">';
+    preloadMedia(video);
+    preloadMedia(video);
+    expect(video.load).toHaveBeenCalledOnce();
+  });
+
+  it("loads a suspended preload none video once, and gives it eager preload", () => {
+    const video = videoReading({ networkState: 1 });
+    video.setAttribute("src", "a.mp4");
+    video.preload = "none";
+    preloadMedia(video);
+    preloadMedia(video);
+    expect(video.load).toHaveBeenCalledOnce();
+    expect(video.preload).toBe("auto");
+  });
+
+  it.each([
+    ["an error", { networkState: 3, code: 4 }],
+    ["no source left", { networkState: 3 }],
+  ])("loads a single src video again once its load ended with %s", (_, ended) => {
+    const state = { networkState: 1 };
+    const video = videoReading(state);
+    video.setAttribute("src", "down.mp4");
+    preloadMedia(video);
+    Object.assign(state, ended);
+    preloadMedia(video);
+    expect(video.load).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads again when the source list changes", () => {
+    const video = videoReading({ networkState: 1 });
+    video.setAttribute("src", "a.mp4");
+    preloadMedia(video);
+    video.setAttribute("src", "b.mp4");
+    preloadMedia(video);
+    expect(video.load).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["", false, 2],
+    [" in Studio's preview, where the release loads once itself", true, 3],
+  ])("loads again after its download was released%s", (_, studio, loads) => {
+    const mark = studio
+      ? document.head.appendChild(
+          Object.assign(document.createElement("meta"), { name: STUDIO_PREVIEW_MARK_META }),
+        )
+      : null;
+    const video = videoReading({ networkState: 1 });
+    video.setAttribute("src", "a.mp4");
+    preloadMedia(video);
+    releaseMedia(video);
+    preloadMedia(video);
+    mark?.remove();
+    expect(video.load).toHaveBeenCalledTimes(loads);
+  });
+
+  describe("shared with the prefetch, on Chromium", () => {
+    beforeEach(() =>
+      vi
+        .spyOn(navigator, "userAgent", "get")
+        .mockReturnValue(
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+        ),
+    );
+    afterEach(() => vi.restoreAllMocks());
+
+    it("prefetches a clip once while its selection reads idle with no data", () => {
+      const video = videoReading({ networkState: 1 });
+      video.setAttribute("src", "a.mp4");
+      prefetchMedia(video);
+      prefetchMedia(video);
+      expect(video.load).toHaveBeenCalledOnce();
+      expect(video.preload).toBe("metadata");
+    });
+
+    it("does not prefetch a clip its preload already loaded", () => {
+      const video = videoReading({ networkState: 1 });
+      video.setAttribute("src", "a.mp4");
+      preloadMedia(video);
+      prefetchMedia(video);
+      expect(video.load).toHaveBeenCalledOnce();
+    });
+
+    it("loads a prefetched clip again when it is shown short of future data, as raising preload alone does not", () => {
+      const state = { networkState: 1, readyState: 0 };
+      const video = videoReading(state);
+      video.setAttribute("src", "a.mp4");
+      prefetchMedia(video);
+      state.readyState = 1;
+      preloadMedia(video);
+      expect(video.load).toHaveBeenCalledTimes(2);
+      expect(video.preload).toBe("auto");
+    });
   });
 });
 
@@ -208,7 +322,6 @@ describe("prefetching an upcoming clip", () => {
   const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36";
   const EDGE = `${CHROME} Edg/120.0`;
   const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
-  const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
   const ANDROID_CHROME =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
   const IOS_CHROME =
@@ -266,10 +379,37 @@ describe("preparing upcoming video playback", () => {
     element.remove();
   });
 
+  // fails without the fix: the clip was sought at its cut, and what it had loaded was from the wrong place.
+  // load() reports an abort for the empty element before it opens the file.
+  it.each([
+    ["Chrome", "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36", 6],
+    ["Firefox", "Gecko/20100101 Firefox/140.0", 6],
+    ["Safari, where an early seek can hang", SAFARI, 0],
+  ])("moves a clip to second 6 once load() has opened it: %s", (_, agent, second) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    const element = video();
+    prepareUpcomingMedia(element, () => true);
+    for (const type of ["abort", "emptied", "loadedmetadata"])
+      element.dispatchEvent(new Event(type));
+    expect(element.currentTime).toBe(second && mediaElementTime(second));
+    element.remove();
+  });
+
   it("cancels preparation when the clip leaves the preload window", () => {
     const element = video();
     prepareUpcomingMedia(element, () => true);
     releaseMedia(element);
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBe(0);
+    element.remove();
+  });
+
+  it("leaves a clip alone that stops being due while load() opens it", () => {
+    let due = true;
+    const element = video();
+    prepareUpcomingMedia(element, () => due);
+    element.dispatchEvent(new Event("abort"));
+    due = false;
     element.dispatchEvent(new Event("loadedmetadata"));
     expect(element.currentTime).toBe(0);
     element.remove();

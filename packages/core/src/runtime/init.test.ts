@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { readFileSync } from "node:fs";
@@ -14,6 +13,7 @@ import { collectRuntimeTimelinePayload } from "./timeline";
 import { TYPEGPU_PRESENT_HEARTBEAT_MS } from "./adapters/typegpu";
 import { WebAudioTransport } from "./webAudioTransport";
 import { bytesOfSource } from "./preloadMedia";
+import { hasPendingSeekCompletion, registerSeekCompletion } from "./adapters/seek-dispatch";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import {
   registerRuntimeDataHandler,
@@ -24,6 +24,9 @@ import gsap from "gsap";
 
 // Importing gsap installs it on window; a test opts in by setting window.gsap itself.
 delete window.gsap;
+// A sleeping ticker wakes on the next tween with the frame function then installed, and under a synchronous stub
+// it requests its next tick inside the current one forever. Kept awake, it stays on the timer it started with.
+gsap.config({ autoSleep: 0 });
 
 it("schedules WebAudio element gain from author volume without bridge volume", () => {
   const source = readFileSync("src/runtime/init.ts", "utf8");
@@ -367,6 +370,47 @@ describe("initSandboxRuntimeModular", () => {
 
     expect(bus.hasAttribute("data-start")).toBe(false);
     expect(bus.hasAttribute("data-duration")).toBe(false);
+    expect(caption.getAttribute("data-start")).toBe("0");
+  });
+
+  it("does not stamp timing onto an element the runtime marks as its own", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-duration", "10");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const gradingCanvas = document.createElement("canvas");
+    gradingCanvas.id = "__hf_color_grading_clip";
+    gradingCanvas.setAttribute("data-hf-ignore", "");
+    root.appendChild(gradingCanvas);
+    const helperHost = document.createElement("div");
+    helperHost.setAttribute("data-hyperframes-ignore", "");
+    const helperChild = document.createElement("div");
+    helperChild.id = "helper-child";
+    helperHost.appendChild(helperChild);
+    root.appendChild(helperHost);
+    const caption = document.createElement("div");
+    caption.id = "cap-1";
+    root.appendChild(caption);
+
+    const main = createMockTimeline(10);
+    const tweenOnHelper = { ...mockTween(0, 10), targets: () => [helperChild] };
+    main.getChildren = () => [tweenOnHelper as unknown as RuntimeTimelineLike];
+    window.__timelines = { main };
+    const realParent = window.parent;
+    Object.defineProperty(window, "parent", { value: {}, configurable: true });
+    try {
+      initSandboxRuntimeModular();
+    } finally {
+      Object.defineProperty(window, "parent", { value: realParent, configurable: true });
+    }
+
+    expect(gradingCanvas.hasAttribute("data-start")).toBe(false);
+    expect(helperChild.hasAttribute("data-start")).toBe(false);
     expect(caption.getAttribute("data-start")).toBe("0");
   });
 
@@ -1752,7 +1796,7 @@ describe("initSandboxRuntimeModular", () => {
       window.__player?.renderSeek(5);
 
       expect(video.style.visibility).toBe("visible");
-      expect(video.currentTime).toBe(mediaElementTime(2.5));
+      expect(video.currentTime).toBeCloseTo(mediaElementTime(2.5 - 1 / 30), 9);
       expect(video.paused).toBe(true);
       expect(video.play).not.toHaveBeenCalled();
     });
@@ -1886,7 +1930,7 @@ describe("initSandboxRuntimeModular", () => {
 
     const child = document.createElement("div");
     child.setAttribute("data-composition-id", "sub");
-    child.setAttribute("data-composition-src", "https://example.com/compositions/sub.html");
+    child.setAttribute("data-composition-src", "compositions/sub.html");
     child.setAttribute("data-start", "0");
     child.setAttribute("data-duration", "3");
     root.appendChild(child);
@@ -1903,7 +1947,7 @@ describe("initSandboxRuntimeModular", () => {
     await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 
     const injectedLink = document.head.querySelector<HTMLLinkElement>(
-      'link[href="https://example.com/compositions/sub.css"]',
+      `link[href="${new URL("compositions/sub.css", document.baseURI).href}"]`,
     );
     expect(injectedLink).not.toBeNull();
 
@@ -3500,6 +3544,44 @@ describe("initSandboxRuntimeModular", () => {
     expect(video.currentTime).toBe(0);
   });
 
+  describe("a looped sound in a slot longer than its source", () => {
+    function audioIn(loop: boolean): HTMLAudioElement {
+      const root = document.createElement("div");
+      root.setAttribute("data-composition-id", "main");
+      root.setAttribute("data-root", "true");
+      root.setAttribute("data-width", "1920");
+      root.setAttribute("data-height", "1080");
+      document.body.appendChild(root);
+      const audio = document.createElement("audio");
+      audio.setAttribute("data-start", "2");
+      audio.setAttribute("data-duration", "18");
+      audio.loop = loop;
+      root.appendChild(audio);
+      Object.defineProperty(audio, "duration", { value: 4, writable: true, configurable: true });
+      Object.defineProperty(audio, "paused", { value: true, writable: true, configurable: true });
+      Object.defineProperty(audio, "readyState", { value: 4, writable: true, configurable: true });
+      Object.defineProperty(audio, "currentTime", { value: 0, writable: true, configurable: true });
+      audio.load = () => {};
+      audio.pause = () => {};
+      window.__timelines = { main: createMockTimeline(20) };
+      initSandboxRuntimeModular();
+      return audio;
+    }
+
+    // fails without the fix: the clip ended at its 4 s source, so preview paused it after one pass.
+    it("is placed on its second pass at 7 s", () => {
+      const audio = audioIn(true);
+      window.__player?.seek(7);
+      expect(audio.currentTime).toBeCloseTo(1, 3);
+    });
+
+    it("still ends with its source when it does not loop", () => {
+      const audio = audioIn(false);
+      window.__player?.seek(7);
+      expect(audio.currentTime).toBe(0);
+    });
+  });
+
   it("seeks sub-composition timelines at data-start near 0 during renderSeek", () => {
     // Regression: sub-compositions starting at or near t=0 kept their initial CSS state
     // in render. Each scene now gets its own seek, so the paused root need not reach it.
@@ -3666,6 +3748,39 @@ describe("initSandboxRuntimeModular", () => {
     window.__player?.renderSeek(2);
 
     expect(seekCalls).toEqual([{ time: 2, suppressEvents: false }]);
+  });
+
+  // A sealed frame gets each seek as its own message, so Studio re-renders it with one seek to the time it shows.
+  const rootSeeking = (children?: unknown[]) => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0" data-duration="10" data-width="1920" data-height="1080"></div>`;
+    const seekCalls: Array<{ time: number; suppressEvents?: boolean }> = [];
+    const rootTimeline = createMockTimeline(10);
+    const originalTotalTime = rootTimeline.totalTime;
+    rootTimeline.totalTime = (time: number, suppressEvents?: boolean) => {
+      if (time !== undefined) seekCalls.push({ time, suppressEvents });
+      return originalTotalTime?.(time, suppressEvents);
+    };
+    if (children) Object.assign(rootTimeline, { getChildren: () => children });
+    window.__timelines = { main: rootTimeline };
+    initSandboxRuntimeModular();
+    window.__player?.seek(2);
+    seekCalls.length = 0;
+    window.__player?.seek(2);
+    return seekCalls;
+  };
+
+  it("redraws the root timeline on a seek to the time it already shows", () => {
+    expect(rootSeeking()).toEqual([
+      { time: 2, suppressEvents: false },
+      { time: 1.999, suppressEvents: true },
+      { time: 2, suppressEvents: true },
+    ]);
+  });
+
+  it("does not redraw a root timeline holding a zero-duration callback on a seek to its own time", () => {
+    const callback = { vars: { onComplete: () => {} }, duration: () => 0, totalDuration: () => 0 };
+    // Known limit: a redraw would fire the callback again, so only the seek itself lands.
+    expect(rootSeeking([callback])).toEqual([{ time: 2, suppressEvents: false }]);
   });
 
   it("keeps a later root tween's value over a nested scene the root already drew", () => {
@@ -4344,6 +4459,193 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("ignores the async media-metadata duration rebind on a still-capture page once renderSeek has started", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // A still-capture page (check / snapshot / validate / compare) sets this
+    // before navigation (openSettledCompositionPage); no export render-seek
+    // config is present, exactly as on a real check page. Once the sweep has
+    // started driving frames with renderSeek, a metadata rebind racing the
+    // sweep would rewind the scene timelines to 0 between the seek and the
+    // read, so the rebind must be ignored.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      // The check sweep has claimed the timeline and is now driving frames
+      // deterministically (window.__hf.seek(t) -> player.renderSeek(t)).
+      window.__player?.renderSeek(0);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // A clip's metadata resolves late, mid-sweep.
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(0);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
+  it("still applies the media-metadata duration rebind on a still-capture page before any renderSeek", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // The flag is set, but no seek has claimed the timeline yet: the
+    // self-correction must still fire, as on a Studio preview page.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(1);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
+  it("tracks a corrected audio duration in both directions on an empty root", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const raf = createManualRaf();
+    window.requestAnimationFrame = raf.requestAnimationFrame;
+    window.cancelAnimationFrame = raf.cancelAnimationFrame;
+    document.body.innerHTML =
+      '<div data-composition-id="main" data-root="true" data-start="0">' +
+      '<audio data-start="10.8"></audio></div>';
+    const audio = document.querySelector("audio")!;
+    const root = gsap.timeline({ paused: true });
+    window.gsap = gsap;
+    window.__timelines = { main: root };
+    const timelines = vi.spyOn(gsap, "timeline");
+    try {
+      initSandboxRuntimeModular();
+      vi.advanceTimersByTime(0);
+      const report = (duration: number, event: string) => {
+        Object.defineProperty(audio, "duration", { value: duration, configurable: true });
+        audio.dispatchEvent(new Event(event));
+        vi.advanceTimersByTime(100);
+        raf.step(0);
+        return window.__player!.getDuration();
+      };
+      expect(report(6, "loadedmetadata")).toBeCloseTo(16.8);
+      expect(report(9, "durationchange")).toBeCloseTo(19.8);
+      expect(report(2, "durationchange")).toBeCloseTo(12.8);
+    } finally {
+      window.__hfRuntimeTeardown?.();
+      for (const result of timelines.mock.results) {
+        if (result.type === "return") result.value.kill();
+      }
+      root.kill();
+    }
+  });
+
+  it("keeps a sought standalone scene at its local time after a later media length report", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const raf = createManualRaf();
+    window.requestAnimationFrame = raf.requestAnimationFrame;
+    window.cancelAnimationFrame = raf.cancelAnimationFrame;
+    document.body.innerHTML =
+      '<div data-composition-id="main" data-root="true" data-start="0">' +
+      '<audio data-start="0"></audio></div>';
+    const audio = document.querySelector("audio")!;
+    const root = gsap.timeline({ paused: true });
+    window.gsap = gsap;
+    window.__timelines = { main: root };
+    const timelines = vi.spyOn(gsap, "timeline");
+    try {
+      initSandboxRuntimeModular();
+      vi.advanceTimersByTime(0);
+      Object.defineProperty(audio, "duration", { value: 9, configurable: true });
+      audio.dispatchEvent(new Event("loadedmetadata"));
+      vi.advanceTimersByTime(100);
+      const host = document.createElement("div");
+      host.setAttribute("data-composition-id", "scene");
+      host.setAttribute("data-start", "3");
+      host.setAttribute("data-duration", "3");
+      document.querySelector('[data-composition-id="main"]')!.append(host);
+      const value = { x: 0 };
+      const scene = gsap.timeline({ paused: true }).to(value, { x: 90, duration: 3, ease: "none" });
+      window.__timelines.scene = scene;
+      window.__player?.seek(4.5);
+      expect(scene.time()).toBeCloseTo(1.5);
+      expect(value.x).toBeCloseTo(45);
+      const parent = scene.parent;
+      Object.defineProperty(audio, "duration", { value: 10, configurable: true });
+      audio.dispatchEvent(new Event("durationchange"));
+      vi.advanceTimersByTime(100);
+      expect(scene.time()).toBeCloseTo(1.5);
+      expect(value.x).toBeCloseTo(45);
+      expect(scene.parent).toBe(parent);
+      expect(window.__player?.getTime()).toBeCloseTo(4.5);
+      raf.step(0);
+      expect(window.__player?.getDuration()).toBe(10);
+    } finally {
+      window.__hfRuntimeTeardown?.();
+      for (const result of timelines.mock.results) {
+        if (result.type === "return") result.value.kill();
+      }
+      root.kill();
+    }
+  });
+
   it("keeps a root rebound during playback paused on GSAP's ticker", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     let nowMs = 1000;
@@ -4662,6 +4964,7 @@ describe("initSandboxRuntimeModular", () => {
 
     afterEach(() => {
       delete window.__hfStartupError;
+      delete window.__hfBuildReadyRejection;
     });
 
     it("records a startup error naming the key and the reason", async () => {
@@ -4678,6 +4981,45 @@ describe("initSandboxRuntimeModular", () => {
       expect(window.__hfStartupError).toContain('window.__hf.buildReady["scene"] rejected');
       expect(window.__hfStartupError).toContain("Error: build failed: bad baked data");
       expect(window.__hfStartupError).not.toContain('"mesh"');
+    });
+
+    it("records which key rejected beside the startup error, so a reader need not parse the text", async () => {
+      mountRoot();
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        mesh: Promise.resolve(),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection).toEqual({
+        key: "scene",
+        message: window.__hfStartupError,
+        pending: [],
+      });
+
+      window.__hfRuntimeTeardown?.();
+
+      expect(window.__hfBuildReadyRejection).toBeUndefined();
+    });
+
+    it("records the keys still unsettled when one rejects, even if they settle before anyone reads", async () => {
+      mountRoot();
+      let finishLate = (): void => {};
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        late: new Promise<void>((resolve) => (finishLate = resolve)),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+      finishLate();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection?.pending).toEqual(["late"]);
     });
 
     it("holds render-ready until the rejection, then releases it with the error set", async () => {
@@ -4754,6 +5096,18 @@ describe("initSandboxRuntimeModular", () => {
     await Promise.resolve();
 
     expect(window.__renderReady).toBe(true);
+  });
+
+  // fails without the fix: a never-loaded video's frame wait outlived teardown and held the next timeline post.
+  it("forgets the seeks a torn-down composition still waits on", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true"></div>`;
+    window.__timelines = { main: createMockTimeline(10) };
+    initSandboxRuntimeModular();
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+
+    window.__hfRuntimeTeardown?.();
+
+    expect(hasPendingSeekCompletion()).toBe(false);
   });
 
   it("drops motion-blur filters and its window api on teardown", () => {
@@ -5320,6 +5674,42 @@ describe("initSandboxRuntimeModular", () => {
     expect(seekTimes[seekTimes.length - 1]).toBe(0);
   });
 
+  it("posts assets-ready past a stalled opening picture, but not where a play range goes back to it", async () => {
+    document.body.innerHTML = `<div data-composition-id="root" data-root="true" data-duration="5" data-width="1920" data-height="1080">
+      <img data-start="0" data-duration="1"></div>`;
+    const img = document.querySelector("img")!;
+    Object.defineProperty(img, "complete", { value: false });
+    img.decode = () => new Promise<void>(() => {});
+    window.__timelines = { root: createMockTimeline(5) };
+    const types: unknown[] = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      types.push((message as { type?: unknown } | null)?.type);
+    });
+
+    initSandboxRuntimeModular();
+    const range = (startSeconds: number, endSeconds: number | null) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: "hf-parent",
+            type: "control",
+            action: "set-play-range",
+            startSeconds,
+            endSeconds,
+          },
+        }),
+      );
+    range(0, 2);
+    window.__player!.seek(3);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(types).not.toContain("assets-ready");
+
+    range(0, null);
+    window.__player!.seek(3);
+    await vi.waitFor(() => expect(types).toContain("assets-ready"), { timeout: 4000 });
+  });
+
   it("posts assets-ready once, after the timeline, and only once a pending image settles", async () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "root");
@@ -5844,6 +6234,89 @@ describe("initSandboxRuntimeModular", () => {
     expect(redrawAnimated).toHaveBeenCalledTimes(1);
   });
 
+  it("defers video color-grading redraws on export renderSeek and flushes before seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080"></div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const runtime = (
+      window as Window & {
+        __hf?: {
+          colorGrading?: {
+            redraw: (options?: { skipVideos?: boolean }) => number;
+            flushDeferredVideos: () => number;
+          };
+        };
+      }
+    ).__hf?.colorGrading;
+    if (!runtime) throw new Error("Expected color grading runtime");
+    const redraw = vi.spyOn(runtime, "redraw");
+    const flushDeferredVideos = vi.spyOn(runtime, "flushDeferredVideos");
+
+    window.__player?.renderSeek?.(0.5);
+    expect(redraw).toHaveBeenLastCalledWith({ skipVideos: false });
+
+    (
+      window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+    ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+    try {
+      window.__player?.renderSeek?.(1.0);
+      expect(redraw).toHaveBeenLastCalledWith({ skipVideos: true });
+      await window.__hfWaitForSeekCompletion?.();
+      expect(flushDeferredVideos).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
+  it("defers hf-seek during export renderSeek when video exists and flushes once on reseek or seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080">
+        <video id="clip" src="clip.mp4" muted></video>
+      </div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const times: number[] = [];
+    const onSeek = (event: Event) => {
+      times.push((event as CustomEvent<{ time: number }>).detail.time);
+    };
+    window.addEventListener("hf-seek", onSeek);
+
+    try {
+      window.__player?.renderSeek?.(0.5);
+      expect(times).toEqual([0.5]);
+
+      (
+        window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+      ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.0);
+      expect(times).toEqual([]);
+      expect(window.__hfThreeTime).toBe(1.0);
+      expect(window.__hfTypegpuTime).toBe(1.0);
+
+      window.__hfReseekGpu?.(1.0);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.0]);
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.5);
+      expect(times).toEqual([]);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.5]);
+    } finally {
+      window.removeEventListener("hf-seek", onSeek);
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
   it("keeps a usable bound timeline when the registry entry is replaced", () => {
     const raf = createManualRaf();
     vi.spyOn(performance, "now").mockImplementation(() => raf.now());
@@ -6009,9 +6482,37 @@ describe("initSandboxRuntimeModular", () => {
       initSandboxRuntimeModular();
 
       expect(title.style.display).toBe("none");
+      expect(title.getAttribute("data-hf-clip-hidden")).toBe("display:");
       expect(title.style.position).toBe("absolute");
       expect(title.style.top).toBe("");
       expect(title.style.left).toBe("");
+    });
+
+    it("notes the display of a hidden scene's clips only where the scene's copy shows them", () => {
+      const root = makeRoot();
+      const clip = (id: string, start: number, duration: number, inner = "") =>
+        `<div id="${id}" style="position: ${inner ? "absolute" : "relative"}" data-start="${start}" data-duration="${duration}">${inner}</div>`;
+      root.innerHTML =
+        clip("out", 0, 4, clip("a", 0, 2) + clip("b", 2, 2)) +
+        clip(
+          "in",
+          4,
+          6,
+          clip("title", 4, 6) +
+            clip("sub", 4, 6, clip("first", 4, 2) + clip("late", 8, 2)) +
+            clip("later-sub", 6, 4, clip("nested", 6, 2)),
+        );
+      window.__timelines = { main: createMockTimeline(10) };
+      initSandboxRuntimeModular();
+      const noted = (time: number, scene: string) => {
+        window.__player?.renderSeek(time);
+        const clips = document.querySelectorAll(`#${scene} [data-hf-clip-hidden^="display:"]`);
+        return Array.from(clips, (el) => el.id);
+      };
+
+      expect(noted(3, "in")).toEqual(["title", "first"]);
+      expect(noted(1, "in")).toEqual(["title", "first"]);
+      expect(noted(5, "out")).toEqual(["b"]);
     });
 
     it("sizes an empty clip that starts later like one showing at load", () => {
@@ -6253,10 +6754,16 @@ describe("initSandboxRuntimeModular", () => {
     const SAFARI =
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-    const startRouted = async (userAgent?: string, duration = 10, src = "/assets/track.mp3") => {
+    const startRouted = async (
+      userAgent?: string,
+      duration = 10,
+      src = "/assets/track.mp3",
+      loop = false,
+    ) => {
       if (userAgent) vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
       const audio = mountAudio(src);
       Object.defineProperty(audio, "duration", { value: duration });
+      audio.loop = loop;
       const capture = vi
         .spyOn(WebAudioTransport.prototype, "scheduleMediaElementPlayback")
         .mockResolvedValue({ el: audio } as never);
@@ -6273,6 +6780,13 @@ describe("initSandboxRuntimeModular", () => {
 
     it("hands the sound to a decoded buffer on the context clock once it is decoded", async () => {
       const { audio, schedule, release } = await startRouted(SAFARI);
+      await vi.waitFor(() => expect(release).toHaveBeenCalledWith(audio));
+      expect(schedule).toHaveBeenCalledTimes(1);
+    });
+
+    // fails without the fix: a looped clip stayed on its element, heard ~300 ms behind the picture on iOS.
+    it("hands a looped clip to a decoded buffer too", async () => {
+      const { audio, schedule, release } = await startRouted(SAFARI, 10, "/assets/track.mp3", true);
       await vi.waitFor(() => expect(release).toHaveBeenCalledWith(audio));
       expect(schedule).toHaveBeenCalledTimes(1);
     });

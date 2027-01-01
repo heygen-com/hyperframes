@@ -13,6 +13,8 @@ import {
 import type { ShaderLoaderState } from "./shader-loader-state.js";
 import type { ShaderTransitionState } from "./shader-options.js";
 import { inspectRuntimeProtocol } from "@hyperframes/core/runtime/protocol";
+import { readFrameList } from "./frame-list.js";
+import { STUDIO_PREVIEW_ERROR_MESSAGE } from "@hyperframes/core/studio-preview-mark";
 import {
   parseStaticComposition,
   STATIC_COMPOSITION,
@@ -22,8 +24,7 @@ import {
 type SceneRecord = { id: string; start: number; duration: number };
 
 function extractScenes(raw: unknown): SceneRecord[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
+  return readFrameList("scenes", raw).filter(
     (s): s is SceneRecord =>
       typeof s === "object" &&
       s !== null &&
@@ -56,7 +57,7 @@ export interface MessageHandlerCallbacks extends PlaybackStateCallbacks {
   onRuntimeTimelineReady: (duration: number, assetsReady: boolean | undefined) => void;
   /** The frame's own static read, posted before its runtime boots, for a player that can't read the frame. */
   onStaticComposition?: (read: StaticComposition) => void;
-  setBuffering?: (buffering: boolean) => void;
+  onFrameError?: (message: unknown) => void;
   setRuntimeFps?: (fps: number) => void;
   setRuntimeOwnsPlayRange?: (owns: boolean) => void;
   setRuntimeAnnounces?: (announces: boolean) => void;
@@ -66,6 +67,7 @@ export interface MessageHandlerCallbacks extends PlaybackStateCallbacks {
    *  Slideshow embeds keep iframe media under native element ownership because
    *  presenter/audience sync mirrors those media events directly. */
   shouldPromoteMediaAutoplayFallback?: () => boolean;
+  onParentCopies?: () => void;
 }
 
 // fallow-ignore-next-line complexity
@@ -77,6 +79,10 @@ export function handleRuntimeMessage(
   if (event.source !== frameWindow) return;
   const data = event.data as Record<string, unknown> | undefined;
   if (!data || data["source"] !== "hf-preview") return;
+  if (data["type"] === STUDIO_PREVIEW_ERROR_MESSAGE) {
+    callbacks.onFrameError?.(data["message"]);
+    return;
+  }
   const protocol = inspectRuntimeProtocol(data);
   if (protocol.status === "unsupported") {
     callbacks.dispatchEvent(
@@ -108,6 +114,13 @@ export function handleRuntimeMessage(
     return;
   }
 
+  if (data["type"] === "preview-timing") {
+    const timing = data["timing"];
+    if (timing && typeof timing === "object")
+      callbacks.dispatchEvent(new CustomEvent("previewtiming", { detail: timing }));
+    return;
+  }
+
   if (data["type"] === STATIC_COMPOSITION) {
     const read = parseStaticComposition(data);
     if (read) callbacks.onStaticComposition?.(read);
@@ -135,6 +148,7 @@ export function handleRuntimeMessage(
   }
 
   if (data["type"] === "state") {
+    const buffering = data["buffering"] === true;
     callbacks.setPlaybackState(
       applyRuntimeStateMessage(
         {
@@ -143,13 +157,20 @@ export function handleRuntimeMessage(
           ended: typeof data["ended"] === "boolean" ? data["ended"] : undefined,
           isPlaying: !!data["isPlaying"],
           ownsRange: ownsPlayRange,
+          playSeq: typeof data["playSeq"] === "number" ? data["playSeq"] : undefined,
+          buffering,
         },
         protocol.fps,
         callbacks.getPlaybackState(),
         callbacks,
       ),
     );
-    callbacks.setBuffering?.(data["buffering"] === true);
+    return;
+  }
+
+  if (data["type"] === "parent-copies") {
+    callbacks.media.setupFromList(data["media"], callbacks.getCompositionUrl());
+    callbacks.onParentCopies?.();
     return;
   }
 

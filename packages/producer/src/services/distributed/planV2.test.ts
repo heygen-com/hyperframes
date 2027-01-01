@@ -1,5 +1,6 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -14,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { mediaIdPathSegment } from "@hyperframes/engine";
+import { mediaIdPathSegment, ownerFilesOf } from "@hyperframes/engine";
 import { planFileSha256, recomputePlanHashFromPlanDir } from "../render/stages/freezePlan.js";
 import { canonicalJsonStringify, sha256Hex } from "../render/stages/planHash.js";
 import { chunkAudioSlicePath } from "./chunkAudio.js";
@@ -39,7 +40,9 @@ import {
 } from "./planV2.js";
 import { planV2BlobPath } from "./planV2Layout.js";
 import { LocalPlanV2ArtifactPublisher, type PlanV2ArtifactPublisher } from "./planV2Publisher.js";
+import { removeWorkDir } from "./removeWorkDir.js";
 import { buildPlanVideosJson, isPlanAudioArtifactPath, type PlanVideosJson } from "./shared.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 // Frozen public reader/materializer from base 5e50ac1; execute it rather than imitating its hash rules.
 const legacySource = readFileSync(
@@ -1039,6 +1042,56 @@ describe("Plan v2 artifact publisher", () => {
     },
   );
 
+  // fails without the fix: a logger that threw while reporting a failed removal rejected a committed plan.
+  it("keeps a cleanup quiet when its logger throws as well", () => {
+    const realRm = fs.rmSync;
+    const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).endsWith("held-scratch")) throw new Error("EBUSY: folder held");
+      return realRm(...args);
+    });
+    const warn = mock(() => {
+      throw new Error("log sink closed");
+    });
+    try {
+      expect(() =>
+        removeWorkDir("held-scratch", { info() {}, debug() {}, warn, error() {} }),
+      ).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  // fails without the fix: a blob's staging folder that could not be removed failed the whole publish.
+  it("publishes when a blob's staging folder cannot be removed", async () => {
+    const root = tempPath("hf-plan-v2-publisher-held-");
+    const v1 = createV1Plan(root);
+    const destination = join(root, "v2");
+    const realRm = fs.rmSync;
+    const remove = spyOn(fs, "rmSync").mockImplementation((...args) => {
+      if (String(args[0]).includes(".plan-v2-blob-")) throw new Error("EBUSY: folder held");
+      return realRm(...args);
+    });
+    try {
+      const manifest = await publishPlanV2FromV1(v1, new LocalPlanV2ArtifactPublisher(destination));
+      expect(remove.mock.calls.some(([path]) => String(path).includes(".plan-v2-blob-"))).toBe(
+        true,
+      );
+      for (const artifact of manifest.artifacts) {
+        const blob = join(
+          destination,
+          "artifacts",
+          "sha256",
+          artifact.sha256.slice(0, 2),
+          artifact.sha256,
+        );
+        expect(readFileSync(blob)).toEqual(readFileSync(join(v1, artifact.path)));
+      }
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
   it("produces byte-identical local CAS output through both publication paths", async () => {
     const root = tempPath("hf-plan-v2-publisher-parity-");
     const v1 = createV1Plan(root, { audio: true });
@@ -1157,8 +1210,6 @@ describe("Plan v2 artifact publisher", () => {
 });
 
 describe("Plan v2 planning", () => {
-  const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
-
   it("reuses a digest taken earlier in the plan instead of rehashing the file", () => {
     const planDir = createV1Plan(tempPath("hf-plan-v2-digests-"));
     const asset = join(planDir, "compiled", "asset.txt");
@@ -1170,7 +1221,7 @@ describe("Plan v2 planning", () => {
     );
   });
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "publishes the compiled tree while the audio mixes, with the serial manifest",
     async () => {
       const root = tempPath("hf-plan-v2-overlap-");
@@ -1178,7 +1229,7 @@ describe("Plan v2 planning", () => {
       const stagingParentDir = join(root, "staging");
       mkdirSync(projectDir);
       mkdirSync(stagingParentDir);
-      const silence = spawnSync("ffmpeg", [
+      const silence = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi"],
         ...["-i", "anullsrc=channel_layout=mono:sample_rate=44100", "-t", "1"],
         ...["-c:a", "pcm_s16le", join(projectDir, "silence.wav")],
@@ -1263,14 +1314,14 @@ describe("Plan v2 planning", () => {
     60_000,
   );
 
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "cuts the audio into one slice per chunk when chunks carry their audio",
     async () => {
       const root = tempPath("hf-plan-v2-audio-slices-");
       const projectDir = join(root, "project");
       mkdirSync(projectDir);
       // 2.1 s is not a whole number of 1024-sample AAC frames.
-      const tone = spawnSync("ffmpeg", [
+      const tone = spawnSync(FFMPEG, [
         ...["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"],
         ...["-t", "2.1", "-c:a", "pcm_s16le", join(projectDir, "tone.wav")],
       ]);
@@ -1304,5 +1355,50 @@ describe("Plan v2 hash schema", () => {
     const manifest = readPlanV2Manifest(result.planDir);
     expect(manifest.artifacts.some((artifact) => artifact.sha256 === result.planHash)).toBe(false);
     expect(sha256Hex(readFileSync(result.manifestPath))).not.toBe(result.planHash);
+  });
+});
+
+describe("the owner's files when a file of a materialized plan is edited in place", () => {
+  const chunk = { role: "chunk", chunkIndex: 0 } as const;
+  // fails without the fix: ownerFilesOf had the plan's own copy for the first three.
+  it.each([
+    ["video-frames/hero/frame_00001.jpg", chunk, []],
+    ["audio.aac", { role: "assembler" }, []],
+    ["audio.m4a", { role: "assembler" }, []],
+    ["compiled/_remote_media/hero.mp4", chunk, []],
+    ["compiled/clips/hero.mp4", chunk, ["clips/hero.mp4"]],
+    ["compiled/video-frames/hero.jpg", chunk, ["video-frames/hero.jpg"]],
+  ] as const)("%s", (path, target, owned) => {
+    const root = tempPath("hf-v2-owner-");
+    const v1Dir = createV1Plan(root, { audio: true, video: true });
+    if (path === "audio.aac") fs.renameSync(join(v1Dir, "audio.m4a"), join(v1Dir, path));
+    if (path.startsWith("compiled/")) {
+      mkdirSync(dirname(join(v1Dir, path)), { recursive: true });
+      writeFileSync(join(v1Dir, path), "a clip");
+    }
+    refreshV1PlanHash(v1Dir);
+    createPlanV2FromExecutionPlan(v1Dir, join(root, "v2"));
+    materializePlanV2Target(join(root, "v2"), target, join(root, "target"));
+    const { linkedMedia } = readValidatedPlanV2Materialization(join(root, "target"), target)!;
+
+    writeFileSync(join(root, "target", path), "other bytes, of another length");
+    const error = linkedMedia.changeError();
+    expect(error?.message).toBe(
+      `source file changed during the render: ${path.replace("compiled/", "")}`,
+    );
+    expect(ownerFilesOf(error)).toEqual([...owned]);
+  });
+
+  it("names only the project's file when a copy the plan made changed too", () => {
+    const root = tempPath("hf-v2-owner-both-");
+    const v1Dir = createV1Plan(root, { video: true });
+    writeFileSync(join(v1Dir, "compiled/hero.mp4"), "a clip");
+    refreshV1PlanHash(v1Dir);
+    createPlanV2FromExecutionPlan(v1Dir, join(root, "v2"));
+    materializePlanV2Target(join(root, "v2"), chunk, join(root, "chunk"));
+    const { linkedMedia } = readValidatedPlanV2Materialization(join(root, "chunk"), chunk)!;
+    for (const path of ["video-frames/hero/frame_00001.jpg", "compiled/hero.mp4"])
+      writeFileSync(join(root, "chunk", path), "other bytes, of another length");
+    expect(ownerFilesOf(linkedMedia.changeError())).toEqual(["hero.mp4"]);
   });
 });

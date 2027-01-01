@@ -13,6 +13,7 @@ import {
   appendAutoDetectedVideoAudio,
   assertVideoExtractionSucceeded,
   buildHdrProbeStageError,
+  logShortenedVideoDurations,
   resolveVideoExtractionPolicy,
   safeVideoExtractionSourceLogMetadata,
   VideoExtractionStageError,
@@ -113,6 +114,41 @@ describe("encoder interruption classification", () => {
         message: "ENOSPC: no space left on device, extracting the frames of 2 video source(s)",
       }),
     );
+  });
+});
+
+describe("logShortenedVideoDurations", () => {
+  // Guards: a clip cut down to the frames its source delivered leaving no trace in the render's logs.
+  it("logs one line for each clip whose probed duration was replaced, and none for the others", () => {
+    const shortened = makeExtracted("v1", false);
+    shortened.probedVideoStreamDurationSeconds = 37;
+    shortened.metadata.videoStreamDurationSeconds = 9.4;
+    const result = { ...extractionResult([]), extracted: [shortened, makeExtracted("v2", false)] };
+    const lines: Array<[string, Record<string, unknown> | undefined]> = [];
+    const log = {
+      error: () => {},
+      warn: () => {},
+      debug: () => {},
+      info: (message: string, meta?: Record<string, unknown>) => {
+        lines.push([message, meta]);
+      },
+    };
+
+    logShortenedVideoDurations(result, log);
+
+    expect(lines).toEqual([
+      [
+        "Video duration shortened to the frames delivered",
+        {
+          videoId: "v1",
+          framesDelivered: 150,
+          probedSeconds: 37,
+          shortenedSeconds: 9.4,
+          cacheHits: 0,
+          cacheMisses: 0,
+        },
+      ],
+    ]);
   });
 });
 
@@ -421,6 +457,39 @@ describe("assertVideoExtractionSucceeded", () => {
         failures: [{ kind: "download_transient", count: 2 }],
       }),
     );
+  });
+
+  it.each([0, 120])("keeps a %i second wait with its source past the group limit", (wait) => {
+    const failed = (id: number, wait?: number): VideoExtractionFailure => ({
+      videoId: String(id),
+      kind: "download_transient",
+      retryable: true,
+      error: "limited",
+      group: {
+        sourceFingerprint: `sha256:${String(id).padStart(64, "0")}`,
+        ...(wait !== undefined && { retryAfterSeconds: wait }),
+      },
+    });
+    const errors = [
+      ...Array.from({ length: 8 }, (_, i) => failed(i)),
+      failed(8, wait === 0 ? undefined : 20),
+      failed(8, wait),
+    ];
+    for (const order of [errors, [...errors].reverse()]) {
+      try {
+        assertVideoExtractionSucceeded(extractionResult(order));
+        expect.fail("expected a failed extraction");
+      } catch (error) {
+        if (!(error instanceof VideoExtractionStageError)) throw error;
+        const { groups, omittedGroupCount } = error.extractionFailure;
+        expect(omittedGroupCount).toBe(1);
+        expect(groups.map((group) => group.sourceFingerprint)).toEqual(
+          [0, 1, 2, 3, 4, 5, 6, 8].map((id) => failed(id).group?.sourceFingerprint),
+        );
+        expect(groups.at(-1)).toMatchObject({ retryAfterSeconds: wait, affectedElementCount: 2 });
+        expect(groups[0]).not.toHaveProperty("retryAfterSeconds");
+      }
+    }
   });
 
   it("attaches bounded, deterministic v1 groups while keeping kind counts exhaustive", () => {

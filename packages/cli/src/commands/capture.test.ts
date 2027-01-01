@@ -196,6 +196,28 @@ describe("capture command — vision control", () => {
     },
   );
 
+  it("preserves a local file at the failure report path", async () => {
+    const output = mkdtempSync(join(tmpdir(), "hf-local-capture-"));
+    const input = join(output, "BLOCKED.md");
+    writeFileSync(input, "original");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    captureWebsiteMock.mockRejectedValueOnce(new Error("capture failed"));
+    try {
+      await expect(
+        captureCommand.run!({
+          args: { "local-file": input, output, json: true },
+        } as never),
+      ).rejects.toThrow(CliRuntimeError);
+      expect(readFileSync(input, "utf8")).toBe("original");
+      expect(captureWebsiteMock).not.toHaveBeenCalled();
+      expect(error.mock.calls.flat().join(" ")).toContain("--output");
+    } finally {
+      captureWebsiteMock.mockReset();
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
   it("passes a local HTML file and its root into capture", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const site = mkdtempSync(join(tmpdir(), "hf-capture-local-cmd-"));
@@ -395,6 +417,32 @@ describe("capture command — vision control", () => {
     });
     expect(line).not.toContain("secret");
     expect(line).not.toContain("/private");
+  });
+
+  it("reports a non-HTML document even without JSON or trace logging", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-capture-file-"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const event = {
+      schema: CAPTURE_PHASE_SCHEMA,
+      phase: "navigation",
+      status: "degraded",
+      remainingMs: null,
+      reason: "non-html",
+    };
+    captureWebsiteMock.mockImplementationOnce(async (options: unknown) => {
+      Reflect.get(options as object, "onPhase")(event);
+      throw new Error("Expected a web page");
+    });
+    try {
+      await expect(
+        captureCommand.run!({
+          args: { url: "https://example.com", output: dir, json: false },
+        } as never),
+      ).rejects.toBeInstanceOf(CliRuntimeError);
+      expect(error).toHaveBeenCalledWith(`HYPERFRAMES_CAPTURE_PHASE ${JSON.stringify(event)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps required capture failures nonzero", async () => {

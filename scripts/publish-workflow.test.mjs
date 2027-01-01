@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -18,6 +19,9 @@ import { parse } from "yaml";
 
 const workflow = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
 const config = parse(workflow);
+const lambdaImage = parse(
+  readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+);
 const publish = config.jobs.publish;
 const pack = config.jobs.pack;
 const checkout = publish.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
@@ -64,12 +68,14 @@ test("stable publishing has one reviewed immutable event path", () => {
   assert.equal(checkout.with.ref, "${{ env.EXPECTED_RELEASE_SHA }}");
 });
 
-test("a release run waits behind another run of the same release, never behind main", () => {
+test("stable publishes share a queue while prereleases keep their version groups", () => {
   // A ref-wide group on main lets any later push cancel a release run that is still pending.
   assert.equal(config.concurrency, undefined);
   assert.deepEqual(publish.concurrency, {
-    group: "publish-${{ needs.release-source.outputs.version }}",
+    group:
+      "publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}",
     "cancel-in-progress": false,
+    queue: "max",
   });
 });
 
@@ -166,7 +172,10 @@ esac
         ...push(history.push, history.total),
         FAKE_REVIEWS: JSON.stringify(reviews),
         FAKE_COMMITS: JSON.stringify(history.commits),
-        FAKE_PULL: JSON.stringify({ commits: history.listed ?? history.commits.length }),
+        FAKE_PULL: JSON.stringify({
+          ...history.byNumber,
+          commits: history.listed ?? history.commits.length,
+        }),
         FAKE_ACTIVITY: JSON.stringify(history.activity),
         FAKE_EVENTS: JSON.stringify(history.events),
         FAKE_PERMISSIONS: history.permissions,
@@ -222,6 +231,22 @@ esac
       run([], releaseSubject).status,
       1,
       "a release commit whose PR is not listed yet fails, never skips",
+    );
+    // GitHub links a merge commit to its PR seconds after the merge; the subject's own number is read at once.
+    assert.deepEqual(run([], releaseSubject, approved, { byNumber: pull() }), {
+      status: 0,
+      outputs: { sha, version: "0.9.61", source: "release-pr", ref: "release/v0.9.61" },
+    });
+    assert.deepEqual(
+      run([pull()], releaseSubject, approved, { byNumber: pull() }).outputs.ref,
+      "release/v0.9.61",
+      "the same PR from both lookups is one release",
+    );
+    assert.equal(
+      run([], releaseSubject, approved, { byNumber: pull({ merge_commit_sha: "b".repeat(40) }) })
+        .status,
+      1,
+      "a subject naming a PR merged as another commit is no release",
     );
     assert.equal(
       run([], { ...releaseSubject, HEAD_MESSAGE: "fix: name chore: release v1 in the docs" })
@@ -376,6 +401,12 @@ esac
       1,
       "a release commit below the tip that GitHub has not linked yet fails, never skips",
     );
+    assert.deepEqual(
+      run([], main, approved, { ...batched([]), byNumber: pull({ merge_commit_sha: release }) })
+        .outputs.sha,
+      release,
+      "a release commit below the tip is found by its subject's number before GitHub links it",
+    );
     assert.equal(
       run([], main, approved, batched([pull({ merge_commit_sha: release })], 300)).status,
       1,
@@ -503,6 +534,65 @@ test("stable release tag creation survives retries and rejects a mismatched comm
   }
 });
 
+test("the publish checkout fetches only the release commit, and the release checks and tag still work in it", () => {
+  // fails without the fix: the publish job fetched every branch and tag of the repo.
+  assert.equal(checkout.with["fetch-depth"], 1);
+  const root = mkdtempSync(join(tmpdir(), "hyperframes-shallow-tag-test-"));
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  const shallow = join(root, "shallow");
+
+  try {
+    execFileSync("git", ["init", "--bare", origin], { stdio: "pipe", timeout: 5_000 });
+    execFileSync("git", ["init", work], { stdio: "pipe", timeout: 5_000 });
+    git(work, "config", "user.name", "HyperFrames Test");
+    git(work, "config", "user.email", "test@hyperframes.invalid");
+    for (const message of ["older", "release", "later"]) {
+      git(work, "commit", "--allow-empty", "-m", message);
+    }
+    git(work, "push", origin, "HEAD:refs/heads/main");
+    const releaseSha = git(work, "rev-parse", "HEAD~1");
+    git(work, "push", origin, "HEAD~2:refs/tags/v9.8.6");
+
+    // What the pinned actions/checkout runs for a commit ref.
+    execFileSync("git", ["init", shallow], { stdio: "pipe", timeout: 5_000 });
+    git(shallow, "remote", "add", "origin", `file://${origin}`);
+    git(
+      shallow,
+      "fetch",
+      "--no-tags",
+      `--depth=${checkout.with["fetch-depth"]}`,
+      "origin",
+      releaseSha,
+    );
+    git(shallow, "checkout", "--detach", releaseSha);
+    assert.equal(git(shallow, "rev-parse", "--is-shallow-repository"), "true");
+
+    const guard = spawnSync("bash", ["-eo", "pipefail", "-c", checkoutGuard.run], {
+      cwd: shallow,
+      encoding: "utf8",
+      env: { ...process.env, EXPECTED_RELEASE_SHA: releaseSha },
+      timeout: 5_000,
+    });
+    assert.equal(guard.status, 0, `${guard.stdout}\n${guard.stderr}`);
+
+    const tagged = runCreateReleaseTag(shallow, "9.8.7");
+    assert.equal(tagged.status, 0, `${tagged.stdout}\n${tagged.stderr}`);
+    assert.equal(git(origin, "rev-parse", "refs/tags/v9.8.7"), releaseSha);
+    assert.match(
+      runCreateReleaseTag(shallow, "9.8.7").stdout,
+      /already exists at the expected commit/,
+    );
+
+    // A tag already on a commit outside the fetched history is still fetched and refused.
+    const mismatch = runCreateReleaseTag(shallow, "9.8.6");
+    assert.equal(mismatch.status, 1, `${mismatch.stdout}\n${mismatch.stderr}`);
+    assert.match(mismatch.stdout, /points to .* expected/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the publish checkout keeps no token and only the tag push gets one for git", () => {
   assert.equal(checkout.with["persist-credentials"], false);
   assert.ok(!JSON.stringify(publish.env ?? {}).includes("secrets."));
@@ -526,6 +616,37 @@ test("the Lambda handler zip is built apart from the release credentials", () =>
   assert.ok(pack.needs.includes("lambda-handler-zip"));
 });
 
+test("only pack builds the whole workspace before release", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.deepEqual(scripts["build:lambda-handler"].split(" && "), [
+    "bun run build:core",
+    "bun run --cwd packages/producer build:hf-early-stub",
+    "bun run build:hyperframes-runtime:modular",
+  ]);
+
+  const zip = parse(
+    readFileSync(new URL("../.github/workflows/lambda-handler-zip.yml", import.meta.url), "utf8"),
+  );
+  const handlers = [
+    config.jobs["lambda-handler-zip"],
+    zip.jobs["handler-zip"],
+    lambdaImage.jobs["handler-zip"],
+  ];
+  const commands = (job) =>
+    job.steps
+      .flatMap((step) => (step.run ?? "").split("\n"))
+      .filter((line) => line.startsWith("bun "));
+  const install = "bun install --frozen-lockfile";
+  for (const handler of handlers) {
+    assert.deepEqual(commands(handler), [
+      install,
+      "bun run build:lambda-handler",
+      "bun run --cwd packages/aws-lambda build:zip",
+    ]);
+  }
+  assert.deepEqual(commands(pack).slice(0, 2), [install, "bun run build"]);
+});
+
 test("the Lambda handler zip is pinned before packing and attached before npm publish", () => {
   const indexIn = (job, name) => {
     const at = job.steps.findIndex((step) => step.name === name);
@@ -543,6 +664,54 @@ test("the Lambda handler zip is pinned before packing and attached before npm pu
   assert.doesNotMatch(attach.run, /--clobber/);
 });
 
+/** The steps a job runs, with each local composite action's own steps in place of its `uses`. */
+function stepsWithLocalActions(steps) {
+  return steps.flatMap((step) => {
+    if (!step.uses?.startsWith("./")) return [step];
+    const action = parse(
+      readFileSync(new URL(`../${step.uses.slice(2)}/action.yml`, import.meta.url), "utf8"),
+    );
+    return stepsWithLocalActions(action.runs?.steps ?? []);
+  });
+}
+
+test("no release job restores an Actions cache, which any run on main can write", () => {
+  for (const [name, job] of Object.entries(config.jobs)) {
+    const cached = stepsWithLocalActions(job.steps ?? []).filter((step) =>
+      /^actions\/cache(\/restore)?@/.test(step.uses ?? ""),
+    );
+    assert.deepEqual(cached, [], `${name} restores an Actions cache`);
+  }
+});
+
+test("pack always builds its own bundle, and publish takes only that bundle", () => {
+  assert.equal(pack.outputs.bundle_id, "${{ steps.bundle.outputs.artifact-id }}");
+  for (const step of pack.steps) {
+    assert.ok(
+      !/previous_bundle/.test(JSON.stringify(step)),
+      `pack step reuses a bundle: ${step.name ?? step.uses}`,
+    );
+    if (step.uses?.startsWith("actions/download-artifact@"))
+      assert.notEqual(
+        step.with?.name,
+        "release-bundle",
+        "pack downloads a release-bundle it did not build",
+      );
+  }
+  const upload = pack.steps.find((step) => step.id === "bundle");
+  assert.equal(upload.with.name, "release-bundle");
+  // A release-bundle that another job uploaded first makes this upload fail, so the release stops.
+  assert.equal(upload.with.overwrite, false);
+  assert.equal(upload.if, undefined);
+  const download = publish.steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/download-artifact@") &&
+      /release-bundle/.test(step.with?.path ?? ""),
+  );
+  assert.equal(download.with["artifact-ids"], "${{ needs.pack.outputs.bundle_id }}");
+  assert.equal(download.with.name, undefined);
+});
+
 test("packing pins only the freshly built zip and never downloads release assets", () => {
   const step = pack.steps.find((s) => s.name === "Pin Lambda handler zip");
   assert.match(step.run, /ACTUAL_SHA256.*sha256sum/);
@@ -558,6 +727,16 @@ const stepOf = (job, name) => {
 };
 
 function runStep(step, { cwd, env = {}, path = process.env.PATH }) {
+  if (step.name === "Publish packages" && env.DIST_TAG === "latest") {
+    const preflight = stepOf(publish, "Check npm latest before creating a release");
+    assert.ok(publish.steps.indexOf(preflight) < publish.steps.indexOf(createReleaseTag));
+    assert.equal(preflight.if, "steps.version.outputs.dist_tag == 'latest'");
+    assert.equal(preflight.env.VERSION, "${{ steps.version.outputs.version }}");
+    assert.equal(preflight["working-directory"], "${{ runner.temp }}");
+    env = { ...env, RUNNER_TEMP: cwd };
+    const result = runStep(preflight, { cwd, env, path });
+    if (result.status !== 0) return result;
+  }
   return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
     cwd,
     encoding: "utf8",
@@ -577,22 +756,25 @@ function packTarball(dir, file, manifest) {
   }
 }
 
-test("the workflow publishes exactly the public workspace packages", () => {
-  const root = new URL("../packages/", import.meta.url);
-  const publishable = execFileSync("git", ["ls-files", "packages/*/package.json"], {
+/** The public workspace packages' manifests, the CLI under the name it publishes as. */
+const publicManifests = () =>
+  execFileSync("git", ["ls-files", "packages/*/package.json"], {
     cwd: new URL("..", import.meta.url),
     encoding: "utf8",
   })
     .trim()
     .split("\n")
-    .map((path) => JSON.parse(readFileSync(new URL(path.replace(/^packages\//, ""), root), "utf8")))
+    .map((path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8")))
     .filter((pkg) => pkg.private !== true)
-    .map((pkg) => (pkg.name === "@hyperframes/cli" ? "hyperframes" : pkg.name));
+    .map((pkg) => (pkg.name === "@hyperframes/cli" ? { ...pkg, name: "hyperframes" } : pkg));
+
+test("the workflow publishes exactly the public workspace packages", () => {
+  const publishable = publicManifests().map((pkg) => pkg.name);
   assert.deepEqual(config.env.NPM_PACKAGES.split(/\s+/).sort(), publishable.sort());
 });
 
 test("release-commit code runs only in a job without secrets", () => {
-  assert.deepEqual(pack.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(pack.permissions, { contents: "read" });
   assert.equal(pack.environment, undefined);
   const packCheckout = pack.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(packCheckout.with["persist-credentials"], false);
@@ -805,13 +987,15 @@ test("publishing skips only identical uploads and fails on a version it did not 
       writeFileSync(log, "");
       writeFileSync(
         join(bin, "npm"),
-        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = view ]; then [ -n "$VIEW_RESULT" ] || exit 1; echo "$VIEW_RESULT"; fi\n`,
+        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = publish ]; then basename "$2" .tgz >> "${temp}/sent"; fi\nif [ "$1" = view ]; then if [ -n "$VIEW_RESULT" ]; then echo "$VIEW_RESULT"; elif grep -qxF "$(echo "\${2%@*}" | sed 's|^@hyperframes/||')" "${temp}/sent" 2>/dev/null; then echo "$INTEGRITY"; else exit 1; fi; fi\n`,
       );
       chmodSync(join(bin, "npm"), 0o755);
       packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      // The same bytes under each name, so one integrity answers for both.
+      copyFileSync(join(temp, "core.tgz"), join(temp, "hyperframes.tgz"));
       writeFileSync(
         join(temp, "publish-order.tsv"),
-        `@hyperframes/core\t${join(temp, "core.tgz")}\nhyperframes\t${join(temp, "core.tgz")}\n`,
+        `@hyperframes/core\t${join(temp, "core.tgz")}\nhyperframes\t${join(temp, "hyperframes.tgz")}\n`,
       );
       const integrity = `sha512-${createHash("sha512")
         .update(readFileSync(join(temp, "core.tgz")))
@@ -825,6 +1009,7 @@ test("publishing skips only identical uploads and fails on a version it did not 
           RUN_ATTEMPT: String(attempt),
           NODE_AUTH_TOKEN: "test-token",
           VIEW_RESULT: viewResult === "same" ? integrity : viewResult,
+          INTEGRITY: integrity,
         },
       });
       return { ...result, calls: readFileSync(log, "utf8") };
@@ -840,7 +1025,7 @@ test("publishing skips only identical uploads and fails on a version it did not 
   for (const line of publishes) {
     assert.match(
       line,
-      /core\.tgz --access public --tag alpha --registry https:\/\/registry\.npmjs\.org\/ --ignore-scripts$/,
+      /(core|hyperframes)\.tgz --access public --tag alpha --registry https:\/\/registry\.npmjs\.org\/ --ignore-scripts$/,
     );
   }
 
@@ -913,7 +1098,13 @@ echo "$INTEGRITY" > "${seen}"
   const second = run({ failures: 1 });
   assert.equal(second.status, 0, second.stdout + second.stderr);
   assert.equal(second.publishes, 2);
-  assert.deepEqual(second.calls, ["npm view", "npm publish", "npm view", "npm publish"]);
+  assert.deepEqual(second.calls, [
+    "npm view",
+    "npm publish",
+    "npm view",
+    "npm publish",
+    "npm view",
+  ]);
 
   const third = run({ failures: 2 });
   assert.equal(third.status, 0, third.stdout);
@@ -938,6 +1129,431 @@ echo "$INTEGRITY" > "${seen}"
   assert.match(others.stdout, /this run did not publish it/);
 });
 
+test("an upload npm accepted but never kept is sent once more, and one it holds is left to show up", () => {
+  const step = stepOf(publish, "Publish packages");
+  // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
+  // SERVES_AFTER-th view after that; a publish over a kept version is refused as npm does, as staged when STAGED is 1.
+  const run = ({
+    keepsPublish,
+    servesAfter,
+    staged = false,
+    stable = false,
+    waitSeconds = "5",
+  }) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      const kept = join(temp, "kept");
+      writeFileSync(log, "");
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh
+if [ "$3" = dist-tags.latest ]; then
+  if grep -q "^npm publish" "${log}"; then echo 1.2.4; else echo 1.2.2; fi
+  exit 0
+fi
+echo "npm $1 $2" >> "${log}"
+if [ "$1" = publish ]; then
+  [ -f "${kept}" ] && [ "$STAGED" = 1 ] && { echo "npm error 409 Conflict - Cannot publish over previously staged version" >&2; exit 1; }
+  [ -f "${kept}" ] && { echo "npm error You cannot publish over the previously published versions" >&2; exit 1; }
+  [ "$(grep -c "^npm publish" "${log}")" = "$KEEPS_PUBLISH" ] && : > "${kept}"
+  exit 0
+fi
+[ -f "${kept}" ] || exit 1
+[ "$(sed -n '/^npm publish/,$p' "${log}" | grep -c "^npm view")" -ge "$SERVES_AFTER" ] || exit 1
+echo "$INTEGRITY"
+`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", {
+        name: "@hyperframes/core",
+        version: stable ? "1.2.3" : "1.2.3-alpha.1",
+      });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: stable ? "1.2.3" : "1.2.3-alpha.1",
+          DIST_TAG: stable ? "latest" : "alpha",
+          NODE_AUTH_TOKEN: "",
+          PUBLISH_POLL_SECONDS: "0",
+          PUBLISH_RESEND_SECONDS: "0",
+          PUBLISH_VISIBLE_SECONDS: waitSeconds,
+          KEEPS_PUBLISH: String(keepsPublish),
+          SERVES_AFTER: String(servesAfter),
+          STAGED: staged ? "1" : "0",
+          INTEGRITY: integrity,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      return { ...result, publishes: calls.filter((c) => c.startsWith("npm publish")).length };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  const newer = run({ keepsPublish: 2, servesAfter: 1, stable: true });
+  assert.equal(newer.status, 1);
+  assert.equal(newer.publishes, 1);
+  assert.match(newer.stdout, /Refusing to move/);
+  // fails without the fix: the dropped upload was waited on for the whole window and the release failed.
+  const dropped = run({ keepsPublish: 2, servesAfter: 1 });
+  assert.equal(dropped.status, 0, dropped.stdout + dropped.stderr);
+  assert.equal(dropped.publishes, 2);
+  assert.match(
+    dropped.stdout,
+    /npm had not kept @hyperframes\/core@1\.2\.3-alpha\.1, so it was sent again/,
+  );
+
+  const slow = run({ keepsPublish: 1, servesAfter: 4 });
+  assert.equal(slow.status, 0, slow.stdout + slow.stderr);
+  assert.equal(slow.publishes, 2);
+  assert.match(
+    slow.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+
+  // fails without the fix: npm answers "previously staged" while it still checks an upload, and the step failed the
+  // release on it (hyperframes@0.10.43 went public minutes later).
+  const checking = run({ keepsPublish: 1, servesAfter: 4, staged: true });
+  assert.equal(checking.status, 0, checking.stdout + checking.stderr);
+  assert.equal(checking.publishes, 2);
+  assert.match(
+    checking.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+  assert.doesNotMatch(checking.stdout, /::error::/);
+
+  const neverServed = run({ keepsPublish: 1, servesAfter: 1e9, staged: true, waitSeconds: "1" });
+  assert.equal(neverServed.status, 1, neverServed.stdout);
+  assert.equal(neverServed.publishes, 2);
+  assert.match(
+    neverServed.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+  assert.match(neverServed.stdout, /does not serve it after 1 s/);
+  assert.match(
+    neverServed.stdout,
+    /npm answered 'previously staged' for @hyperframes\/core@1\.2\.3-alpha\.1/,
+  );
+
+  // A package npm holds without a staged answer gets no staged hint at its deadline.
+  const heldPublished = run({ keepsPublish: 1, servesAfter: 1e9, waitSeconds: "1" });
+  assert.equal(heldPublished.status, 1, heldPublished.stdout);
+  assert.doesNotMatch(heldPublished.stdout, /previously staged/);
+});
+
+test("a release is published only once npm serves every package it sent", () => {
+  const step = stepOf(publish, "Publish packages");
+  // The fake npm accepts each publish but serves the version only from the `servesAfter`th view after it.
+  const run = ({ servesAfter, waitSeconds = "60" }) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-visible-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      writeFileSync(log, "");
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh
+echo "npm $1 $2" >> "${log}"
+[ "$1" = view ] || exit 0
+grep -q "^npm publish" "${log}" || exit 1
+seen=$(sed -n '/^npm publish/,$p' "${log}" | grep -c "^npm view $2")
+[ "$seen" -ge "$SERVES_AFTER" ] || exit 1
+echo "$INTEGRITY"
+`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: "1.2.3-alpha.1",
+          DIST_TAG: "alpha",
+          NODE_AUTH_TOKEN: "",
+          PUBLISH_POLL_SECONDS: "0",
+          PUBLISH_VISIBLE_SECONDS: waitSeconds,
+          SERVES_AFTER: String(servesAfter),
+          INTEGRITY: integrity,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      return { ...result, calls };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  const late = run({ servesAfter: 3 });
+  assert.equal(late.status, 0, late.stdout + late.stderr);
+  assert.equal(late.calls.filter((c) => c.startsWith("npm publish")).length, 1);
+  assert.equal(late.calls.filter((c) => c.startsWith("npm view")).length, 4, late.calls.join("\n"));
+  assert.match(late.stdout, /@hyperframes\/core@1\.2\.3-alpha\.1 is on npm/);
+
+  // fails without the fix: a publish npm accepted counted as done, so a version npm never served passed the release.
+  const never = run({ servesAfter: 99, waitSeconds: "0" });
+  assert.equal(never.status, 1, never.stdout);
+  assert.match(
+    never.stdout,
+    /::error::@hyperframes\/core@1\.2\.3-alpha\.1 was sent to npm, but npm does not serve it/,
+  );
+});
+
+const deps = (...names) => Object.fromEntries(names.map((name) => [name, "1.2.3-alpha.1"]));
+
+// Runs "Publish packages" on one fixture tarball per package, in the order given, each manifest taking its
+// dependency fields from `packages`. The fake npm logs "start x" and "end x" around each upload of x.tgz, fails
+// every upload of the packages it is told to fail, and holds an upload (up to 0.9 s) until enough others started.
+function runPublishWaves(packages, env = {}) {
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-waves-"));
+  try {
+    const bin = join(temp, "bin");
+    mkdirSync(bin);
+    const log = join(temp, "npm.log");
+    writeFileSync(log, "");
+    writeFileSync(
+      join(bin, "npm"),
+      `#!/bin/sh
+if [ "$1" = view ]; then
+  if [ "$3" = dist-tags.latest ]; then
+    name=$2
+    while [ "$#" -gt 1 ] && [ "$1" != --cache ]; do shift; done
+    [ "$1" = --cache ] && [ -d "$2" ] && mkdir "$2/seen" || exit 1
+    echo read >> "${log}.reads"
+    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code \${READ_ERROR:-E503}" >&2; exit 1; }
+    [ "$LATEST" != never ] || { echo "npm error code E404" >&2; exit 1; }
+    if [ "$name" = "@hyperframes/first" ]; then echo 0.10.8; exit 0; fi
+    [ "$name" = "@hyperframes/core" ] && [ -n "$LATEST" ] || exit 1
+    if [ -s "${log}" ] && [ -n "$LATEST_AFTER" ]; then
+      echo "$LATEST_AFTER"
+    else
+      echo "$LATEST"
+    fi
+    exit 0
+  fi
+  served="${log}.served.$(echo "$2" | sed 's|^@hyperframes/||; s|@[^@]*$||')"
+  [ -f "$served" ] && cat "$served"
+  exit $?
+fi
+[ "$1" = publish ] || exit 1
+name=$(basename "$2" .tgz)
+echo "start $name" >> "${log}"
+case " $FAIL " in *" $name "*) echo "end $name" >> "${log}"; exit 1 ;; esac
+n=0
+while [ "$(grep -c '^start' "${log}")" -lt "\${OVERLAP:-0}" ] && [ $n -lt 18 ]; do sleep 0.05; n=$((n + 1)); done
+echo "sha512-$(openssl dgst -sha512 -binary "$2" | base64 -w0)" > "${log}.served.$name"
+echo "end $name" >> "${log}"
+`,
+    );
+    chmodSync(join(bin, "npm"), 0o755);
+    const order = Object.entries(packages).map(([name, fields]) => {
+      const file = `${name.replace(/^@hyperframes\//, "")}.tgz`;
+      packTarball(temp, file, { name, version: env.VERSION ?? "1.2.3-alpha.1", ...fields });
+      return `${name}\t${join(temp, file)}\n`;
+    });
+    writeFileSync(join(temp, "publish-order.tsv"), order.join(""));
+    const result = runStep(stepOf(publish, "Publish packages"), {
+      cwd: temp,
+      path: `${bin}:${process.env.PATH}`,
+      env: {
+        VERSION: "1.2.3-alpha.1",
+        DIST_TAG: "alpha",
+        NODE_AUTH_TOKEN: "",
+        NPM_READ_RETRY_SECONDS: "0",
+        PUBLISH_RETRY_SECONDS: "0",
+        ...env,
+      },
+    });
+    const events = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    const at = (event) => {
+      assert.ok(events.includes(event), `no "${event}" in ${events.join(", ")}`);
+      return event.startsWith("end") ? events.lastIndexOf(event) : events.indexOf(event);
+    };
+    const waves = [...result.stdout.matchAll(/^Uploading together: (.*)$/gm)].map((m) => m[1]);
+    return { ...result, events, at, waves };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+test("a delayed stable publish cannot move latest back, even by one patch", () => {
+  const publishStable = (LATEST) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", LATEST });
+  const mixed = runPublishWaves(
+    { "@hyperframes/first": {}, "@hyperframes/core": {} },
+    { VERSION: "0.10.9", DIST_TAG: "latest", LATEST: "0.10.10" },
+  );
+  assert.equal(mixed.status, 1);
+  assert.deepEqual(mixed.events, []);
+  for (const latest of ["0.10.10", "0.11.0", "1.0.0", "unknown", ""]) {
+    const run = publishStable(latest);
+    assert.notEqual(run.status, 0, latest);
+    assert.deepEqual(run.events, [], latest);
+  }
+  for (const latest of ["0.9.99", "0.10.9"]) {
+    const run = publishStable(latest);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(run.events, ["start core", "end core"]);
+  }
+});
+
+test("a stable publish reads latest three times before it gives up, and lets a new package through", () => {
+  const publish = (env) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", ...env });
+  const lostTwice = publish({ LATEST: "0.10.8", READS_LOST: "2" });
+  assert.equal(lostTwice.status, 0, lostTwice.stdout + lostTwice.stderr);
+  assert.deepEqual(lostTwice.events, ["start core", "end core"]);
+  const down = publish({ LATEST: "0.10.8", READS_LOST: "99" });
+  assert.equal(down.status, 1);
+  assert.deepEqual(down.events, []);
+  assert.match(down.stdout, /E503[^]*Cannot verify @hyperframes\/core@latest/);
+  const strayMissing = publish({ LATEST: "0.10.10", READS_LOST: "2", READ_ERROR: "E404" });
+  assert.equal(strayMissing.status, 1);
+  assert.deepEqual(strayMissing.events, []);
+  assert.match(strayMissing.stdout, /Refusing to move @hyperframes\/core@latest from 0\.10\.10/);
+  const added = publish({ LATEST: "never" });
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  assert.deepEqual(added.events, ["start core", "end core"]);
+});
+
+test("a newer latest stops the retry and the next dependency wave", () => {
+  const run = runPublishWaves(
+    { "@hyperframes/core": {}, "@hyperframes/first": { dependencies: deps("@hyperframes/core") } },
+    {
+      VERSION: "0.10.9",
+      DIST_TAG: "latest",
+      LATEST: "0.10.8",
+      LATEST_AFTER: "0.10.10",
+      FAIL: "core",
+    },
+  );
+  assert.notEqual(run.status, 0);
+  assert.deepEqual(run.events, ["start core", "end core"]);
+  assert.match(run.stdout, /Refusing to move @hyperframes\/core@latest/);
+});
+
+test("a package uploads only after the packages it depends on, and the rest upload together", () => {
+  // fails without the fix: packages uploaded one at a time in list order, which can put a dependent first.
+  const run = runPublishWaves(
+    {
+      "@hyperframes/c": { dependencies: deps("@hyperframes/a") },
+      "@hyperframes/a": {},
+      "@hyperframes/b": {},
+    },
+    { OVERLAP: "2" },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const order = run.events.join(", ");
+  assert.ok(run.at("end a") < run.at("start c"), order);
+  assert.ok(run.at("start b") < run.at("end a") && run.at("start a") < run.at("end b"), order);
+});
+
+test("the real packages upload after their dependencies, with mutual dependents in one wave", () => {
+  const manifests = new Map(publicManifests().map((pkg) => [pkg.name, pkg]));
+  const internal = (name) => {
+    const pkg = manifests.get(name);
+    return Object.keys({
+      ...pkg.dependencies,
+      ...pkg.optionalDependencies,
+      ...pkg.peerDependencies,
+    }).filter((dep) => dep.startsWith("@hyperframes/") || dep === "hyperframes");
+  };
+  const reaches = (from, to, seen = new Set()) =>
+    internal(from).some(
+      (dep) => dep === to || (!seen.has(dep) && seen.add(dep) && reaches(dep, to, seen)),
+    );
+  const names = config.env.NPM_PACKAGES.split(/\s+/);
+  const run = runPublishWaves(
+    Object.fromEntries(
+      names.map((name) => {
+        const { dependencies, optionalDependencies, peerDependencies } = manifests.get(name);
+        return [name, { dependencies, optionalDependencies, peerDependencies }];
+      }),
+    ),
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const short = (name) => name.replace(/^@hyperframes\//, "");
+  const waveOf = (name) => run.waves.findIndex((wave) => wave.split(" ").includes(name));
+  for (const name of names) {
+    assert.equal(run.events.filter((e) => e === `start ${short(name)}`).length, 1, name);
+    for (const dep of internal(name)) {
+      const after = run.at(`end ${short(dep)}`) < run.at(`start ${short(name)}`);
+      if (reaches(dep, name)) assert.equal(waveOf(dep), waveOf(name), `${name} and ${dep}`);
+      else assert.ok(after, `${name} uploaded before its dependency ${dep}`);
+    }
+  }
+});
+
+test("packages that depend on each other upload together, and an unknown dependency stops every upload", () => {
+  // fails without the fix: packages uploaded one at a time, and a dependency outside the release went unnoticed.
+  const cycle = runPublishWaves(
+    {
+      "@hyperframes/z": { peerDependencies: deps("@hyperframes/x") },
+      "@hyperframes/x": { dependencies: deps("@hyperframes/y") },
+      "@hyperframes/y": { optionalDependencies: deps("@hyperframes/x") },
+    },
+    { OVERLAP: "2" },
+  );
+  assert.equal(cycle.status, 0, cycle.stdout + cycle.stderr);
+  const order = cycle.events.join(", ");
+  assert.ok(
+    cycle.at("start y") < cycle.at("end x") && cycle.at("start x") < cycle.at("end y"),
+    order,
+  );
+  assert.ok(Math.max(cycle.at("end x"), cycle.at("end y")) < cycle.at("start z"), order);
+
+  const unknown = runPublishWaves({
+    "@hyperframes/a": {},
+    "@hyperframes/b": { peerDependencies: deps("@hyperframes/ghost") },
+  });
+  assert.equal(unknown.status, 1);
+  assert.match(
+    unknown.stdout,
+    /depend on @hyperframes\/ghost, which this release does not publish/,
+  );
+  assert.deepEqual(unknown.events, []);
+});
+
+test("a package that fails every try lets the others publish, holds its dependents until its last try, and fails the step", () => {
+  // fails without the fix: its dependent uploaded first.
+  const run = runPublishWaves(
+    {
+      "@hyperframes/c": { dependencies: deps("@hyperframes/a") },
+      "@hyperframes/a": {},
+      "@hyperframes/b": {},
+    },
+    { FAIL: "a" },
+  );
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.equal(run.events.filter((e) => e === "start a").length, 3);
+  assert.ok(run.at("end a") < run.at("start c"), run.events.join(", "));
+  assert.match(run.stdout, /❌ @hyperframes\/a@1\.2\.3-alpha\.1 failed to publish/);
+  assert.match(run.stdout, /✅ @hyperframes\/b@1\.2\.3-alpha\.1 is on npm/);
+  assert.match(run.stdout, /✅ @hyperframes\/c@1\.2\.3-alpha\.1 is on npm/);
+  // Each package's lines print together, not interleaved with its wave's.
+  const lines = run.stdout.split("\n");
+  const own = lines.flatMap((line, i) => (line.includes("@hyperframes/a@") ? [i] : []));
+  assert.equal(own.at(-1) - own[0], own.length - 1, run.stdout);
+});
+
 test("every publish runs in npm-publish, the environment npm trusted publishing names", () => {
   assert.equal(publish.environment, "npm-publish");
   const jobsWithEnvironment = Object.entries(config.jobs).filter(([, job]) => job.environment);
@@ -954,6 +1570,162 @@ const pin = readFileSync(
 const digestCheck = (steps) =>
   steps.findIndex((step) => step.name === "Check the tarball against its committed digest");
 
+test("only an identical FFmpeg build from a successful main release is reused", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const lookup = stepOf(job, "Find a verified FFmpeg build");
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-"));
+  try {
+    const output = join(temp, "outputs");
+    const name =
+      "hf-media-linux-aarch64-" +
+      ["image", "hf-media-linux-aarch64.sha256"]
+        .map((file) => git(process.cwd(), "rev-parse", "HEAD:packages/aws-lambda/" + file))
+        .join("-");
+    const artifact = { id: 17, name, expired: false, workflow_run: { id: 23 } };
+    const run = {
+      id: 23,
+      event: "push",
+      path: ".github/workflows/publish.yml",
+      head_branch: "main",
+      conclusion: "success",
+      head_repository: { full_name: "owner/repo" },
+    };
+    writeFileSync(
+      join(temp, "gh"),
+      `#!/bin/bash
+case "$2" in
+  "repos/owner/repo/actions/artifacts?name=$EXPECTED") echo "$LIST" ;;
+  repos/owner/repo/actions/runs/23) echo "$RUN" ;;
+  repos/owner/repo/actions/runs/24) echo "$RUN" | jq '.id=24' ;;
+  repos/owner/repo/actions/runs/25) echo "$RUN" | jq '.id=25 | .conclusion="failure"' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const find = (artifacts, producer = run) => {
+      writeFileSync(output, "");
+      const result = runStep(lookup, {
+        cwd: process.cwd(),
+        path: temp + ":" + process.env.PATH,
+        env: {
+          GITHUB_REPOSITORY: "owner/repo",
+          GITHUB_OUTPUT: output,
+          RUNNER_TEMP: temp,
+          GITHUB_RUN_ID: "24",
+          EXPECTED: name,
+          LIST: JSON.stringify({ artifacts }),
+          RUN: JSON.stringify(producer),
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return readFileSync(output, "utf8");
+    };
+    assert.equal(find([artifact]), "name=" + name + "\nartifact=17\nrun=23\n");
+    assert.equal(
+      find([{ ...artifact, id: 18, workflow_run: { id: 25 } }, artifact]),
+      find([artifact]),
+    );
+    for (const artifacts of [
+      [],
+      [{ ...artifact, expired: true }],
+      [{ ...artifact, name: name + "old" }],
+      [{ ...artifact, workflow_run: { id: 24 } }],
+    ]) {
+      assert.equal(find(artifacts), "name=" + name + "\n");
+    }
+    for (const change of [
+      { event: "pull_request" },
+      { head_branch: "next" },
+      { path: "other.yml" },
+      { conclusion: "failure" },
+      { head_repository: { full_name: "other/repo" } },
+    ]) {
+      assert.equal(find([artifact], { ...run, ...change }), "name=" + name + "\n");
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the restored FFmpeg archive is checked before extracting and testing it on ARM", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const restore = stepOf(job, "Restore FFmpeg by artifact ID");
+  const build = stepOf(job, "Build FFmpeg on a miss");
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+  assert.equal(restore.with["artifact-ids"], "${{ steps.media.outputs.artifact }}");
+  assert.equal(restore.with["run-id"], "${{ steps.media.outputs.run }}");
+  assert.equal(restore.if, "steps.media.outputs.artifact != ''");
+  assert.equal(check.if, restore.if);
+  assert.equal(build.if, "steps.media.outputs.artifact == ''");
+  assert.match(build.run, /--target artifact/);
+  assert.ok(job.steps.indexOf(restore) < digestCheck(job.steps));
+  assert.ok(job.steps.indexOf(build) < digestCheck(job.steps));
+  assert.ok(digestCheck(job.steps) < job.steps.indexOf(check));
+  assert.ok(job.steps.indexOf(check) < job.steps.indexOf(upload));
+  assert.equal(job.outputs.name, "${{ steps.media.outputs.name }}");
+  assert.equal(upload.with.name, job.outputs.name);
+  const image = config.jobs["lambda-video-image"];
+  assert.ok(
+    image.steps.some((s) => s.with?.name === "${{ needs.lambda-arm64-ffmpeg.outputs.name }}"),
+  );
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-pin-"));
+  try {
+    const out = join(temp, "out");
+    mkdirSync(out);
+    mkdirSync(join(temp, "packages/aws-lambda"), { recursive: true });
+    writeFileSync(join(temp, "packages/aws-lambda/hf-media-linux-aarch64.sha256"), pin);
+    writeFileSync(join(out, "hf-media-linux-aarch64.tar.gz"), "wrong bytes");
+    const bad = runStep(job.steps[digestCheck(job.steps)], { cwd: out });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stdout, /FAILED/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a failed ARM codec check fails the restore", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const image = parse(
+    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+  );
+  assert.equal(check.run, "bash packages/aws-lambda/image/recheck-ffmpeg.sh");
+  assert.ok(image.jobs.ffmpeg.steps.some((step) => step.run === check.run));
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-check-"));
+  try {
+    mkdirSync(join(temp, "out"));
+    mkdirSync(join(temp, "hf-media"));
+    writeFileSync(join(temp, "hf-media/marker"), "verified");
+    execFileSync("tar", ["-czf", "out/hf-media-linux-aarch64.tar.gz", "hf-media"], { cwd: temp });
+    const folder = "packages/aws-lambda/image";
+    mkdirSync(join(temp, folder), { recursive: true });
+    copyFileSync(join(folder, "recheck-ffmpeg.sh"), join(temp, folder, "recheck-ffmpeg.sh"));
+    writeFileSync(
+      join(temp, "docker"),
+      `#!/bin/bash
+set -eu
+[[ " $* " == *" --platform linux/arm64 "* && " $* " == *" --no-cache "* ]]
+[[ " $* " == *" --target check "* ]]
+for option in "$@"; do
+  if [[ "$option" == build=* ]]; then
+    test -f "\${option#build=}/opt/hf-media/marker"
+    exit 42
+  fi
+done
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const result = runStep(check, { cwd: temp, path: temp + ":" + process.env.PATH });
+    assert.equal(result.status, 42, result.stderr);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("the Lambda ffmpeg ships only when it matches its committed digest", () => {
   assert.match(pin, /^[0-9a-f]{64} {2}hf-media-linux-aarch64\.tar\.gz\n$/);
   const steps = config.jobs["lambda-arm64-ffmpeg"].steps;
@@ -969,15 +1741,12 @@ test("the Lambda ffmpeg ships only when it matches its committed digest", () => 
     /sha256sum --strict -c \.\.\/packages\/aws-lambda\/hf-media-linux-aarch64\.sha256$/,
   );
 
-  const image = parse(
-    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
-  );
   assert.ok(
-    digestCheck(image.jobs.ffmpeg.steps) > 0,
+    digestCheck(lambdaImage.jobs.ffmpeg.steps) > 0,
     "a pull request that changes the build must update the digest",
   );
   assert.ok(
-    image.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
+    lambdaImage.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
   );
 });
 
@@ -1042,7 +1811,6 @@ function runFindPrevious(step, artifacts) {
 }
 
 for (const [job, name, artifact] of [
-  ["pack", "Find previous release bundle", "release-bundle"],
   ["publish", "Find previous release receipt", "lambda-release-receipt"],
 ]) {
   test(`"${name}" hands the download step a bare artifact id, or nothing on a first attempt`, () => {
@@ -1135,6 +1903,59 @@ test("npm publishes only what the check read: name, version and every file", () 
     renamed.stdout,
     /would publish core\.tgz as @hyperframes\/other@1\.2\.3-alpha\.1, not @hyperframes\/core@1\.2\.3-alpha\.1/,
   );
+});
+
+// fails without the fix: a rerun after a partial publish dry-ran a version npm already held, which npm refuses.
+test("a rerun checks only the tarballs npm does not hold yet, and fails on one npm holds otherwise", () => {
+  const step = stepOf(publish, "Check what npm will publish");
+  const run = (viewResult) => {
+    const temp = mkdtempSync(join(tmpdir(), "hyperframes-npm-rerun-"));
+    try {
+      const bin = join(temp, "bin");
+      mkdirSync(bin);
+      const log = join(temp, "npm.log");
+      writeFileSync(log, "");
+      // npm refuses to dry-run a version it already holds.
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/bin/sh\necho "npm $*" >> "${log}"\nif [ "$1" = view ]; then [ -n "$VIEW_RESULT" ] || exit 1; echo "$VIEW_RESULT"; exit 0; fi\necho "npm error code E403" >&2\nexit 1\n`,
+      );
+      chmodSync(join(bin, "npm"), 0o755);
+      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3" });
+      writeFileSync(
+        join(temp, "publish-order.tsv"),
+        `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
+      );
+      const integrity = `sha512-${createHash("sha512")
+        .update(readFileSync(join(temp, "core.tgz")))
+        .digest("base64")}`;
+      const result = runStep(step, {
+        cwd: temp,
+        path: `${bin}:${process.env.PATH}`,
+        env: {
+          VERSION: "1.2.3",
+          DIST_TAG: "latest",
+          VIEW_RESULT: viewResult === "same" ? integrity : viewResult,
+        },
+      });
+      return { ...result, calls: readFileSync(log, "utf8") };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  };
+
+  const identical = run("same");
+  assert.equal(identical.status, 0, identical.stdout + identical.stderr);
+  assert.doesNotMatch(identical.calls, /npm publish/);
+
+  const other = run("sha512-other");
+  assert.equal(other.status, 1);
+  assert.match(other.stdout, /this run did not publish it/);
+  assert.doesNotMatch(other.calls, /npm publish/);
+
+  const fresh = run("");
+  assert.equal(fresh.status, 1);
+  assert.match(fresh.calls, /npm publish .*core\.tgz --dry-run/);
 });
 
 const stepIndex = (job, name) => {

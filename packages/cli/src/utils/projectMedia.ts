@@ -5,6 +5,8 @@ import {
   type AudioElement,
   type VideoElement,
 } from "@hyperframes/engine";
+import { resolve } from "node:path";
+import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { loadProducer } from "./producer.js";
 
 /** The render's own media list for a project: what it extracts, probes and mixes. */
@@ -17,9 +19,12 @@ export interface ProjectMedia {
   html: string;
 }
 
-export async function collectProjectMedia(projectDir: string): Promise<ProjectMedia> {
+export async function collectProjectMedia(
+  projectDir: string,
+  entryFile?: string,
+): Promise<ProjectMedia> {
   const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-  const html = await bundleToSingleHtml(projectDir);
+  const html = await bundleToSingleHtml(projectDir, { entryFile });
   const producer = (await loadProducer()) as {
     collectRenderMedia?: (source: string) => Omit<ProjectMedia, "html">;
   };
@@ -54,10 +59,11 @@ const PROBE: HeardProbe = {
 
 /** Every clip the render mixes, read as the render reads them (scenes inlined, on the film's clock), each ended where
  * its media runs out if sooner, and left out if it starts past that; a ramped rate or a loop keeps its end. */
-export async function heardClips(
-  projectDir: string,
-  probe: HeardProbe = PROBE,
-): Promise<HeardClip[]> {
+export function heardClips(projectDir: string, probe: HeardProbe = PROBE): Promise<HeardClip[]> {
+  return fromEmptyFolder(() => heardClipsIn(resolve(projectDir), probe));
+}
+
+async function heardClipsIn(projectDir: string, probe: HeardProbe): Promise<HeardClip[]> {
   const { audios } = await collectProjectMedia(projectDir);
   const lengths = new Map<string, Promise<number | null>>();
   const length = (src: string): Promise<number | null> => {

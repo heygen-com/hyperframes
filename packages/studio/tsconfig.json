@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "paths": {
+      "@hyperframes/player/load-limit": ["../player/src/load-limit.ts"],
       "@hyperframes/player": ["../player/src/hyperframes-player.ts"]
     },
     "jsx": "react-jsx",

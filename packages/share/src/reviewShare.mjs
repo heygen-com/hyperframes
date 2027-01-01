@@ -3,7 +3,7 @@
 // copies skip .hyperframes, so a duplicate gets its own link, as the backend wants of a fork.
 import { withProjectShareLock } from "./projectLock.mjs";
 import { firstReviewAudience } from "./reviewAudience.mjs";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { mkdirInside } from "./storage.mjs";
 import {
@@ -16,7 +16,7 @@ import {
   SharingStateError,
   writeJsonAtomic,
 } from "./storage.mjs";
-import { channelSite, normalize, signinSites } from "./host.mjs";
+import { channelSite, journalKey, normalize, signinSites } from "./host.mjs";
 import { ReviewFailed } from "./reviewClient.mjs";
 import { rename } from "./storage.mjs";
 
@@ -31,7 +31,7 @@ import { rename } from "./storage.mjs";
 /** Persist studioProjectId/spaceId before sending so a lost reply retries the same project and space; projectId after.
  * opened marks the first completed share; site/ownerEmail bind the record to its backend/account.
  * @typedef {{ studioProjectId: string, spaceId: string|null, projectId: string|null, opened: boolean,
- * site: string, ownerEmail: string|null, removed?: boolean, registration?:
+ * site: string, ownerEmail: string|null, folderProof?: string, removed?: boolean, registration?:
  * import("./types/reviewWire.js").RegisterProjectRequest | undefined }} ReviewRecord */
 
 /** The sign-in site this run's review calls go to, the channel's own until then.
@@ -103,7 +103,7 @@ function savedRegistration(value, studioProjectId, file) {
 }
 
 /** @param {string} projectPath @param {string} [at] @returns {Promise<ReviewRecord | null>} */
-async function readRecord(projectPath, at = site()) {
+async function rawRecord(projectPath, at = site()) {
   const file = recordPath(projectPath, at);
   const record = await readJsonRecord(file);
   if (!record) return null;
@@ -116,10 +116,74 @@ async function readRecord(projectPath, at = site()) {
     opened: record.opened === true,
     removed: record.removed === true,
     registration: savedRegistration(record.registration, record.studioProjectId, file),
+    ...(typeof record.folderProof === "string" && { folderProof: record.folderProof }),
     site: madeOn,
     ownerEmail: displayOwnerEmail(record.ownerEmail),
   };
 }
+
+/** @typedef {{ sign: (dir: string, record: ReviewRecord) => Promise<string>,
+ * verified: (dir: string, record: ReviewRecord) => Promise<boolean> }} FolderPolicy */
+/** @type {FolderPolicy | null} */
+let folderPolicy = null;
+/** @param {FolderPolicy | null} policy */
+export const setReviewFolderPolicy = (policy) => {
+  folderPolicy = policy;
+};
+
+/** @param {string} dir @param {ReviewRecord} record */
+const needsReconnect = async (dir, record) =>
+  Boolean(
+    folderPolicy &&
+    record.opened &&
+    !record.removed &&
+    record.folderProof !== (await folderPolicy.sign(dir, record)) &&
+    !(await folderPolicy.verified(dir, record)),
+  );
+
+/** @param {string} dir @param {string} [at] */
+async function readRecord(dir, at = site()) {
+  const record = await rawRecord(dir, at);
+  if (record && (await needsReconnect(dir, record)))
+    throw new ReviewFailed(409, "review_folder_unconfirmed");
+  return record;
+}
+
+/** @param {string} dir @param {ReviewRecord} record */
+const sealedFor = async (dir, record) =>
+  folderPolicy ? { ...record, folderProof: await folderPolicy.sign(dir, record) } : record;
+
+/** The record as it is now, refused if it or the policy changed while the person chose.
+ * @param {string} dir @param {FolderPolicy} policy @param {string} proof */
+async function unchangedSince(dir, policy, proof) {
+  const current = await rawRecord(dir);
+  if (
+    !current?.opened ||
+    current.removed ||
+    folderPolicy !== policy ||
+    (await policy.sign(dir, current)) !== proof
+  )
+    throw new ReviewFailed(409, "review_project_changed");
+  return current;
+}
+
+/** Called only when a person opens Share. A closed dialog leaves the folder untouched.
+ * @param {string} dir @param {(id: string) => Promise<"connect" | "separate" | "cancel">} ask */
+export const reconnectReviewFolder = (dir, ask) =>
+  oneAtATime(dir, async () => {
+    const policy = folderPolicy;
+    const record = await rawRecord(dir);
+    if (!policy || !record?.projectId || !(await needsReconnect(dir, record))) return;
+    const proof = await policy.sign(dir, record);
+    const choice = await ask(record.projectId);
+    if (choice === "cancel") throw new ReviewFailed(409, "review_folder_unconfirmed");
+    const current = await unchangedSince(dir, policy, proof);
+    const file = recordPath(dir);
+    if (choice === "separate")
+      await rename(file, file.replace(/\.json$/, `.previous-${randomUUID()}.json`));
+    else await writeJsonAtomic(file, { ...current, folderProof: proof });
+    announceRebound(dir);
+  });
 
 /** Production, or Dev for any other site. @param {string} at */
 const backendName = (at) => (at === channelSite() ? "Production" : "Dev");
@@ -287,7 +351,8 @@ async function sharedId(projectPath, _client) {
 /** The server's id for a project this app finished sharing, else null; the comment feed reads it.
  * @param {string} projectPath @returns {Promise<string | null>} */
 export async function reviewProjectId(projectPath) {
-  const record = await readRecord(projectPath);
+  const record = await rawRecord(projectPath);
+  if (record && (await needsReconnect(projectPath, record))) return null;
   return !record?.removed && record?.opened && record.projectId ? record.projectId : null;
 }
 
@@ -306,10 +371,36 @@ export const reviewRecord = (projectPath) => readRecord(projectPath);
 export const reviewSwitchPath = (projectPath) =>
   recordPath(projectPath).replace(/\.json$/, ".switch.json");
 
-/** @param {string} dir @returns {Promise<import("./reviewSwitch.mjs").Switch | null>} */
+/** The host's key over the project's folder and the journal's own text.
+ * @param {Uint8Array} key @param {string} dir @param {object} change */
+const sealOf = (key, dir, change) =>
+  createHmac("sha256", key)
+    .update(`${normalize(dir)}\0${JSON.stringify(change)}`)
+    .digest();
+
+/** A journal as the kernel writes it: sealed when the host gave a key, so another party's journal can't pass for it.
+ * @template {object} T @param {string} dir @param {T} change */
+export function sealedSwitch(dir, change) {
+  const key = journalKey();
+  return key ? { ...change, seal: sealOf(key, dir, change).toString("hex") } : change;
+}
+
+/** With a host key, the journal without its seal when the seal is that key's over this folder, else null.
+ * @param {string} dir @param {Record<string, unknown>} read */
+function unsealed(dir, read) {
+  const key = journalKey();
+  if (!key) return read;
+  const { seal, ...change } = read;
+  if (typeof seal !== "string" || !/^[0-9a-f]{64}$/.test(seal)) return null;
+  return timingSafeEqual(Buffer.from(seal, "hex"), sealOf(key, dir, change)) ? change : null;
+}
+
+/** The change of space waiting in the project; one the host's key did not seal is none.
+ * @param {string} dir @returns {Promise<import("./reviewSwitch.mjs").Switch | null>} */
 export async function readReviewSwitch(dir) {
   const file = reviewSwitchPath(dir);
-  const change = await readJsonRecord(file);
+  const read = await readJsonRecord(file);
+  const change = read && unsealed(dir, read);
   if (!change) return null;
   if (
     !isSavedId(change.from) ||
@@ -344,7 +435,10 @@ export async function rebindRecord(projectPath, projectId, spaceId) {
   const record = await readRecord(projectPath);
   if (!record) throw new ReviewFailed(404, "not_shared");
   if (record.removed) throw new ReviewFailed(410, "review_project_removed");
-  await writeJsonAtomic(recordPath(projectPath), { ...record, projectId, spaceId, opened: true });
+  await writeJsonAtomic(
+    recordPath(projectPath),
+    await sealedFor(projectPath, { ...record, projectId, spaceId, opened: true }),
+  );
   announceRebound(projectPath);
 }
 
@@ -406,16 +500,17 @@ async function takenDownFirst(client, record) {
   return share && takenDown(share) ? shown(client, share) : null;
 }
 
-/** The project's record for a share press, written before any request. v1 passes no space: a new link goes to the
- * signed-in workspace. A recorded space is kept until the server registered or refused it, so a retry after a lost
- * reply never leaves a second project behind. A registered project keeps its space, whichever is signed in.
- * @param {ReviewClient} client @param {string} projectPath @param {string | null} spaceId */
-async function recordToShare(client, projectPath, spaceId) {
-  const record = await readRecord(projectPath);
-  if (record?.removed) throw new ReviewFailed(410, "review_project_removed");
+/** Keep the recorded workspace until registration succeeds or is refused. A lost reply may hide a new project.
+ * @param {ReviewClient} client @param {string} projectPath
+ * @param {string | null} spaceId @param {ReviewRecord | null} record */
+async function recordToShare(client, projectPath, spaceId, record) {
   if (record?.projectId) return record;
   const space = await registrationSpace(client, spaceId, record);
-  if (record && space === record.spaceId) return record;
+  if (record) {
+    if (space === record.spaceId) return record;
+    if (record.registration && record.spaceId !== null)
+      throw new ReviewFailed(409, "review_project_changed");
+  }
   const fresh = {
     studioProjectId: record?.studioProjectId ?? randomUUID(),
     spaceId: space,
@@ -448,7 +543,11 @@ async function registerOnce(client, projectPath, record, title) {
     project = await client.register(body, record.spaceId);
   } catch (error) {
     if (!(error instanceof ReviewFailed) || error.reason !== "space_forbidden") throw error;
-    await writeJsonAtomic(recordPath(projectPath), { ...record, spaceId: null });
+    await writeJsonAtomic(recordPath(projectPath), {
+      ...record,
+      spaceId: null,
+      registration: undefined,
+    });
     throw await spaceRefusal(client, record.spaceId, error);
   }
   if (project.created || (record.registration && (await unused(client, project))))
@@ -496,10 +595,10 @@ async function spaceRefusal(client, refused, error) {
 /** Share's press: the first registers the project into the space given (none: the signed-in one) and opens its link
  * to that space; a later one reads the link, turning it back on when it was off. A registered project keeps its space.
  * A host can prepare review content after registration is saved and before the link or its audience changes.
- * `confirmed` is the review the person was shown, null for a new one; a record that names another is refused unchanged.
+ * `expectedUnopenedId` pins the record during render. Only `confirmed` records consent. Null means a new review.
  * @param {{ projectPath: string, title: string, client: ReviewClient, spaceId?: string | null, audience?:
  * import("./types/share.js").AccessMode | undefined, beforeOpen?: (projectId: string) => Promise<void>,
- * confirmed?: string | null }} request */
+ * expectedUnopenedId?: string | null, confirmed?: string | null }} request */
 export const shareForReview = ({
   projectPath,
   title,
@@ -507,10 +606,13 @@ export const shareForReview = ({
   spaceId = null,
   audience,
   beforeOpen,
+  expectedUnopenedId,
   confirmed,
 }) =>
   oneAtATime(projectPath, async () => {
-    const read = assertConfirmed(await recordToShare(client, projectPath, spaceId), confirmed);
+    const prior = await readRecord(projectPath);
+    assertShareTarget(prior, expectedUnopenedId, confirmed);
+    const read = await recordToShare(client, projectPath, spaceId, prior);
     const id = read.projectId ?? (await registerOnce(client, projectPath, read, title));
     const record = read.projectId
       ? read
@@ -526,11 +628,15 @@ export const shareForReview = ({
     );
   });
 
-/** @param {ReviewRecord} record @param {string | null | undefined} confirmed */
-function assertConfirmed(record, confirmed) {
-  if (confirmed !== undefined && record.projectId !== confirmed)
+/** @param {ReviewRecord | null} record
+ * @param {string | null | undefined} expectedUnopenedId @param {string | null | undefined} confirmed */
+function assertShareTarget(record, expectedUnopenedId, confirmed) {
+  if (record?.removed) throw new ReviewFailed(410, "review_project_removed");
+  const id = record?.projectId ?? null;
+  if (expectedUnopenedId !== undefined && record?.opened)
     throw new ReviewFailed(409, "review_project_changed");
-  return record;
+  if ([expectedUnopenedId, confirmed].some((expected) => expected !== undefined && id !== expected))
+    throw new ReviewFailed(409, "review_project_changed");
 }
 
 /** Turns a link that was off back on, and opens a first share to the workspace.
@@ -547,7 +653,10 @@ async function openLink(client, projectPath, record, id, share, audience) {
   // the review is private or already has this audience (assertUnfinished).
   if (!record.opened) {
     share = await applyFirstAudience(client, id, share, audience);
-    await writeJsonAtomic(recordPath(projectPath), { ...record, projectId: id, opened: true });
+    await writeJsonAtomic(
+      recordPath(projectPath),
+      await sealedFor(projectPath, { ...record, projectId: id, opened: true }),
+    );
   }
   return share;
 }
@@ -595,6 +704,7 @@ export const turnOffReviewLink = ({ projectPath, client }) =>
 
 /** A refusal's sentence by its reason alone. */
 const SENTENCES = {
+  review_folder_unconfirmed: "Open Share to connect this folder to its review.",
   review_project_limit_reached:
     "This workspace has used its five review projects. Remove a review project or upgrade HyperFrames to create more.",
   review_subscription_required: "Restricted sharing requires a HyperFrames subscription.",

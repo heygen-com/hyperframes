@@ -1,13 +1,13 @@
 import type { RuntimeDeterministicAdapter } from "../types";
 import { swallow } from "../diagnostics";
-import { isHtmlElement } from "../domRealm";
+import { isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 import { holdAnimationAt } from "./_holdAnimationAt";
 
 export function createCssAdapter(params?: {
   resolveStartSeconds?: (element: Element) => number;
 }): RuntimeDeterministicAdapter {
   let entries: Array<{
-    el: HTMLElement;
+    el: HTMLElement | SVGGraphicsElement;
     baseDelay: string;
     basePlayState: string;
     cycleSeconds: number;
@@ -16,7 +16,7 @@ export function createCssAdapter(params?: {
   }> = [];
 
   const safeGetAnimations = (
-    source: Document | HTMLElement,
+    source: Document | Element,
     read = () => source.getAnimations(),
   ): Animation[] => {
     if (typeof source.getAnimations !== "function") return [];
@@ -48,7 +48,7 @@ export function createCssAdapter(params?: {
     ...known.filter((animation) => !scanned.includes(animation) && animation.playState !== "idle"),
   ];
 
-  const resolveEntryStartSeconds = (el: HTMLElement): number => {
+  const resolveEntryStartSeconds = (el: Element): number => {
     const clip = el.closest("[data-start]") ?? el;
     return params?.resolveStartSeconds
       ? params.resolveStartSeconds(clip)
@@ -152,7 +152,7 @@ export function createCssAdapter(params?: {
       entries = [];
       const all = document.querySelectorAll("*");
       for (const rawEl of all) {
-        if (!isHtmlElement(rawEl)) continue;
+        if (!isHtmlElement(rawEl) && !isSvgGraphicsElement(rawEl)) continue;
         const style = window.getComputedStyle(rawEl);
         if (!style.animationName || style.animationName === "none") continue;
         entries.push({

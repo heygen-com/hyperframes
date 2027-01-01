@@ -1,4 +1,4 @@
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { topLevelElements, trackKindOf } from "@hyperframes/parsers";
 import { toDomNode } from "../timeline/domStructure.js";
 import {
@@ -6,6 +6,7 @@ import {
   snapshotStartResolver,
   type SnapshotRange,
 } from "./snapshotSampling.js";
+import { wordArg } from "../utils/shellArg.js";
 
 /** A beat's frame lands this long after its start, once the entrance has settled. */
 const REVIEW_SETTLE_SEC = 0.3;
@@ -116,7 +117,7 @@ export function resolveReviewTimeline(
       : [];
     if (inner && innerScenes.length >= 2 && seamTimes(innerScenes, interval).length > 0) {
       notes.push(
-        `${id} holds several timed clips; run --review --composition ${inner} to review its cuts.`,
+        `${id} holds several timed clips; run --review --composition ${wordArg(inner, "<its id>")} to review its cuts.`,
       );
     }
   });
@@ -277,6 +278,15 @@ const BEAT_SHEET_PAGE = 16;
 
 /** The beat sheet, one strip per seam, and the beat frames again at phone width. */
 export async function writeReviewSheets(
+  dir: string,
+  frames: ReviewFrame[],
+  written: (frame: ReviewFrame) => string | null,
+): Promise<ReviewSheets> {
+  const { writeSheetSet } = await import("../capture/sheetSet.js");
+  return writeSheetSet(dir, (stage) => renderReviewSheets(stage, frames, written));
+}
+
+async function renderReviewSheets(
   dir: string,
   frames: ReviewFrame[],
   written: (frame: ReviewFrame) => string | null,

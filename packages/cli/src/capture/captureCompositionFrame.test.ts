@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   AUDIT_SEEK_OPTIONS,
   DENSE_GEOMETRY_SEEK_OPTIONS,
@@ -564,20 +564,24 @@ describe("installPageFunctionGuard", () => {
 });
 
 describe("SCREENSHOT_SEEK_OPTIONS", () => {
-  it("waits for image decodes before a screenshot, not for a fixed sleep", async () => {
+  it("waits up to 3 s for image decodes before a screenshot and schedules no fixed sleep", async () => {
     vi.useFakeTimers();
-    const { page, evaluate } = fakeSeekPage();
-    let done = false;
-    void seekCompositionTimeline(page, 2, SCREENSHOT_SEEK_OPTIONS).then(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(0);
+    // Restored here, before afterEach swaps real timers back in.
+    const sleeps = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const { page, evaluate } = fakeSeekPage();
+      let done = false;
+      void seekCompositionTimeline(page, 2, SCREENSHOT_SEEK_OPTIONS).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
 
-    expect(done).toBe(true);
-    expect(evaluate).toHaveBeenLastCalledWith(
-      expect.any(Function),
-      SCREENSHOT_SEEK_OPTIONS.waitForImagesMs,
-    );
+      expect(done).toBe(true);
+      expect(sleeps).not.toHaveBeenCalled();
+      expect(evaluate).toHaveBeenLastCalledWith(expect.any(Function), 3_000);
+    } finally {
+      sleeps.mockRestore();
+    }
   });
 });
 
@@ -606,15 +610,41 @@ describe("DENSE_GEOMETRY_SEEK_OPTIONS", () => {
     ]);
   });
 
-  it("is genuinely geometry-only — no post-seek settle waits at the 600-sample cap", () => {
-    // Dense pass must not inherit AUDIT's post-seek waits — geometry is valid synchronously after setTime, and waits multiply by sample count.
-    expect(DENSE_GEOMETRY_SEEK_OPTIONS.animationFrameSettle).toBe("none");
-    expect(DENSE_GEOMETRY_SEEK_OPTIONS.waitForFontsMs).toBe(0);
-    expect(DENSE_GEOMETRY_SEEK_OPTIONS.settleMs).toBe(0);
-    // AUDIT (the base grid) keeps the frame and font waits; only a screenshot seek adds the paint sleep.
-    expect(AUDIT_SEEK_OPTIONS.animationFrameSettle).toBe("double");
-    expect("settleMs" in AUDIT_SEEK_OPTIONS).toBe(false);
-    expect(SCREENSHOT_SEEK_OPTIONS.waitForImagesMs).toBeGreaterThan(0);
-    expect("settleMs" in SCREENSHOT_SEEK_OPTIONS).toBe(false);
+  // Geometry is valid synchronously after setTime, and every wait here multiplies by up to 600 samples.
+  it("runs only the seek and its barrier: no frame, font or timed wait", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { page, evaluate } = fakeSeekPage();
+    let done = false;
+    void seekCompositionTimeline(page, 3, DENSE_GEOMETRY_SEEK_OPTIONS).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(done).toBe(true);
+    expect(evaluate.mock.calls.slice(1).map(([, value]) => value)).toEqual([
+      { videoFrames: false, timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS },
+    ]);
+  });
+
+  it("leaves the audit seek its two-frame font wait and no timed wait", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { page, evaluate } = fakeSeekPage();
+    let done = false;
+    void seekCompositionTimeline(page, 3, AUDIT_SEEK_OPTIONS).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(done).toBe(true);
+    expect(evaluate.mock.calls.slice(1).map(([, value]) => value)).toEqual([
+      { videoFrames: true, timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS },
+      { ms: 500, frames: 2 },
+    ]);
   });
 });

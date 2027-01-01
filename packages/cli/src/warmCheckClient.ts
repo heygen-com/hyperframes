@@ -1,4 +1,5 @@
 import "./utils/hideChildConsoles.js";
+import "./utils/envProxyFetch.js";
 import "./utils/windowsExeSearch.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -6,6 +7,7 @@ import { dirname, join } from "node:path";
 import { connect, type Socket } from "node:net";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
+import { readToolContext } from "./utils/toolContext.js";
 import {
   Frame,
   HANDSHAKE_TIMEOUT_MS,
@@ -14,6 +16,7 @@ import {
   frameReader,
   keyed,
   sameProof,
+  WARM_COMMANDS,
   warmCheckEndpoint,
   warmServerArgs,
   type WarmRequest,
@@ -29,7 +32,14 @@ export function warmCheckEligible(
   stdoutTTY = process.stdout.isTTY,
   stderrTTY = process.stderr.isTTY,
 ): boolean {
-  return argv[2] === "check" && !stdoutTTY && !stderrTTY && !env.CI && !argv.includes("--help");
+  return (
+    WARM_COMMANDS.includes(argv[2] ?? "") &&
+    !stdoutTTY &&
+    !stderrTTY &&
+    !env.CI &&
+    env.HYPERFRAMES_NO_WARM_CHECK !== "1" &&
+    !argv.includes("--help")
+  );
 }
 
 export function warmCheckOutcome(
@@ -69,7 +79,9 @@ function parsedProof(type: Frame, body: Buffer): ServerProof | undefined {
   }
 }
 
-export async function runWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): Promise<boolean> {
+export async function runWarmCheck(
+  endpoint = warmCheckEndpoint(launchEnv, process.argv[2]),
+): Promise<boolean> {
   if (!endpoint) return false;
   const socket = await connected(endpoint.address);
   if (!socket) return false;
@@ -104,6 +116,7 @@ export async function runWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): Pro
           script: process.argv[1] ?? "",
           cwd: process.cwd(),
           envDigest: envDigest(endpoint.token, launchEnv),
+          eventsPath: readToolContext(launchEnv.HF_TOOL_CONTEXT ?? "").events?.path,
           proof: keyed(endpoint.token, "client", String(server.nonce)),
         };
         socket.write(encodeFrame(Frame.Request, JSON.stringify(request)));
@@ -134,9 +147,9 @@ export async function runWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): Pro
   }
 }
 
-export function startNextWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): void {
+export function startNextWarmCheck(endpoint = warmCheckEndpoint(launchEnv, process.argv[2])): void {
   if (!endpoint) return;
-  const args = warmServerArgs(process.argv.slice(3), launchEnv);
+  const args = warmServerArgs(process.argv[2] ?? "", process.argv.slice(3), launchEnv);
   spawn(process.execPath, [join(distDir, "warmCheck.js"), ...args], {
     cwd: process.cwd(),
     env: launchEnv,

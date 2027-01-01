@@ -10,14 +10,20 @@ import {
   type RegistryItem,
   type RegistryManifestEntry,
 } from "@hyperframes/core";
-import { fetchItemManifest, fetchRegistryManifest, DEFAULT_REGISTRY_URL } from "./remote.js";
+import {
+  InvalidRegistryEntry,
+  fetchItemManifest,
+  fetchRegistryManifest,
+  readRegistryManifest,
+  DEFAULT_REGISTRY_URL,
+  type ManifestOptions,
+} from "./remote.js";
 import { runWithConcurrencyLimit } from "../utils/concurrency.js";
 import { closestNames } from "../utils/didYouMean.js";
 
-export interface ResolveOptions {
+export interface ResolveOptions extends ManifestOptions {
   baseUrl?: string;
-  /** Bypass the 24h manifest cache and fetch fresh data from the registry. */
-  skipCache?: boolean;
+  types?: readonly ItemType[];
   /**
    * Called once with a summary when items fail to load inside `loadAllItems`.
    * Defaults to writing a diagnostic line to stderr. Pass a quieter
@@ -39,7 +45,9 @@ export async function listRegistryItems(
   options: ResolveOptions = {},
 ): Promise<RegistryManifestEntry[]> {
   const baseUrl = options.baseUrl ?? DEFAULT_REGISTRY_URL;
-  const manifest = await fetchRegistryManifest(baseUrl, { skipCache: options.skipCache });
+  const manifest = options.requireFresh
+    ? await readRegistryManifest(baseUrl, options)
+    : await fetchRegistryManifest(baseUrl, options);
   if (!manifest) return [];
   if (!filter?.type) return manifest.items;
   return manifest.items.filter((item) => item.type === filter.type);
@@ -65,10 +73,12 @@ export async function loadAllItems(
   const loaded = await runWithConcurrencyLimit(entries, ITEM_FETCH_CONCURRENCY, async (e) => {
     try {
       return await fetchItemManifest(e.name, e.type, baseUrl, {
-        skipCache: options.skipCache,
+        ...options,
         cacheOnly: timedOut,
       });
     } catch (err) {
+      // Browsing can show a partial list. Installs need a definitive answer for each item.
+      if (options.requireFresh && !(err instanceof InvalidRegistryEntry)) throw err;
       if (err instanceof Error && err.name === "TimeoutError") timedOut = true;
       skipped.push(`"${e.name}"`);
       firstReason ||= String(err);
@@ -123,10 +133,12 @@ export async function resolveItem(
 export function unreachableRegistryMessage(name: string, baseUrl?: string): string {
   const where =
     baseUrl && !baseUrl.startsWith(DEFAULT_REGISTRY_URL)
-      ? ` Contacted ${baseUrl}, set by this project's hyperframes.json, not the public registry.`
+      ? ` The registry is ${baseUrl}, set by this project's hyperframes.json, not the public one.`
       : "";
   return `Item "${name}" not found — registry unreachable or empty.${where}`;
 }
+
+export class RegistryItemNotFoundError extends Error {}
 
 /**
  * Resolve an item and all of its transitive `registryDependencies` in
@@ -147,16 +159,26 @@ export async function resolveItemWithDependencies(
   name: string,
   options: ResolveOptions = {},
 ): Promise<RegistryItem[]> {
-  const entries = await listRegistryItems(undefined, options);
+  const manifest = await readRegistryManifest(
+    options.baseUrl ?? DEFAULT_REGISTRY_URL,
+    options,
+  ).catch((error: unknown) => {
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(`${unreachableRegistryMessage(name, options.baseUrl)} ${why}`, {
+      cause: error,
+    });
+  });
+  const entries = manifest.items;
   const entry = entries.find((e) => e.name === name);
   if (!entry) {
-    const available = entries.map((e) => e.name).join(", ");
-    const close = closestNames(
-      name,
-      entries.map((e) => e.name),
+    const wanted = options.types;
+    const candidates = (wanted ? entries.filter((e) => wanted.includes(e.type)) : entries).map(
+      (e) => e.name,
     );
-    throw new Error(
-      available.length > 0
+    const available = candidates.join(", ");
+    const close = closestNames(name, candidates);
+    throw new RegistryItemNotFoundError(
+      entries.length > 0
         ? `Item "${name}" not found in registry.${close.length > 0 ? ` Closest: ${close.join(", ")}.` : ""} Available: ${available}`
         : unreachableRegistryMessage(name, options.baseUrl),
     );
@@ -186,9 +208,12 @@ export async function resolveItemWithDependencies(
       );
     }
 
-    const pending = fetchItemManifest(registryEntry.name, registryEntry.type, options.baseUrl, {
-      skipCache: options.skipCache,
-    });
+    const pending = fetchItemManifest(
+      registryEntry.name,
+      registryEntry.type,
+      options.baseUrl,
+      options,
+    );
     itemCache.set(itemName, pending);
     return pending;
   };
@@ -217,8 +242,8 @@ export async function resolveItemWithDependencies(
 
 /**
  * Resolve all items matching a tag. Loads each item's full manifest to check
- * tags (the top-level registry.json only has name+type, not tags). Items that
- * fail to load are silently skipped.
+ * tags (the top-level registry.json only has name+type, not tags). A missing
+ * or malformed entry can be skipped, but an interrupted install must stop.
  */
 export async function resolveItemsByTag(
   tag: string,

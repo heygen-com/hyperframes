@@ -55,6 +55,7 @@ export interface TimelineElement {
   playbackStartAttr?: "media-start" | "playback-start";
   playbackRate?: number;
   sourceDuration?: number;
+  loop?: boolean;
   volume?: number;
   /** A video with sound to mix (`data-has-audio`, or unmuted without it); `muted` silences it. */
   hasAudio?: boolean;
@@ -177,6 +178,7 @@ export type TimelineElementPatch = Partial<
     | "zIndex"
     | "hasExplicitZIndex"
     | "playbackStart"
+    | "automation"
     | "hidden"
     | "audioGroup"
     | "audioGroupLabel"

@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { MAX_MESSAGE_LIST } from "@hyperframes/core/runtime/protocol";
 import { ParentMediaManager, type ProxyEntry } from "./parent-media";
 
 // A fake media element whose paused state is driven by play()/pause() stubs.
@@ -33,6 +34,8 @@ function makeManager(overrides: Partial<{ isPaused: boolean; owner: "runtime" | 
   });
   return mgr;
 }
+
+afterEach(() => document.body.replaceChildren());
 
 describe("ParentMediaManager audio-src proxy lifecycle", () => {
   it("replaces the audio-src proxy instead of stacking a second one", () => {
@@ -127,6 +130,19 @@ describe("ParentMediaManager audio-src proxy lifecycle", () => {
     source.remove();
   });
 
+  // fails without the fix: a looping copy was aimed past its source's end, so it sat silent after one pass.
+  it("aims a looping copy back into its source once the playhead passes the source's end", () => {
+    const mgr = makeManager({ owner: "parent" });
+    const el = makeFakeAudio(true);
+    el.loop = true;
+    Object.defineProperty(el, "duration", { value: 4 });
+    mgr.entries.push({ el, start: 2, duration: 18, mediaStart: 0 });
+
+    mgr.scrubAll(11);
+
+    expect(el.currentTime).toBeCloseTo(mediaElementTime(1), 9);
+  });
+
   it("scrubAll plays in-window proxies at the playhead and pauses out-of-window ones", () => {
     const mgr = makeManager({ owner: "parent" });
     const inWin = makeFakeAudio(true); // currently paused — scrub should start it
@@ -186,6 +202,20 @@ describe("ParentMediaManager priming", () => {
     return calls;
   }
 
+  it("plays its copy of a sealed film's video in the page, which iOS else opens full screen", () => {
+    const made = vi.spyOn(document, "createElement");
+    const clip = { kind: "video", src: "https://films.test/a/clip.mp4", start: 0, duration: 8 };
+    makeManager().setupFromList(
+      [{ ...clip, mediaStart: 0, loop: false, attrs: {} }],
+      "https://films.test/a/",
+    );
+    const copies = made.mock.results.map(({ value }) => value as HTMLVideoElement);
+    made.mockRestore();
+    expect(copies.map((el) => [el.src, el.hasAttribute("playsinline")])).toEqual([
+      [clip.src, true],
+    ]);
+  });
+
   it("plays then pauses every idle copy so iOS lets it start after the tap", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
     expect(primed()).toEqual(["play", "pause"]);
@@ -197,8 +227,6 @@ describe("ParentMediaManager priming", () => {
 });
 
 describe("ParentMediaManager across documents", () => {
-  afterEach(() => document.body.replaceChildren());
-
   it("drops the previous document's proxies on reset and keeps the audio-src one", () => {
     const mgr = makeManager();
     mgr.setupFromUrl("https://example.test/narration.mp3");
@@ -238,7 +266,6 @@ describe("ParentMediaManager across documents", () => {
 });
 
 describe("ParentMediaManager following its clips", () => {
-  afterEach(() => document.body.replaceChildren());
   const flushObserver = () => new Promise((resolveFlush) => setTimeout(resolveFlush, 0));
 
   function adoptedClip(mgr: ParentMediaManager, src: string): HTMLVideoElement {
@@ -252,6 +279,43 @@ describe("ParentMediaManager following its clips", () => {
   }
 
   const copy = "https://example.test/clip.mov?hf-proxy=h264";
+
+  it("drops and restores a parent copy as a clip joins and leaves a hidden group", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = '<hf-audio-group id="vo" data-hidden></hf-audio-group>';
+    const clip = adoptedClip(mgr, copy);
+    const proxy = mgr.entries[0]!.el;
+
+    clip.setAttribute("data-audio-group", "vo");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+
+    clip.removeAttribute("data-audio-group");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([copy]);
+  });
+
+  it("stops and restores a copied track when its group outside the composition is hidden and shown", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = `
+      <hf-audio-group id="vo"></hf-audio-group>
+      <div data-composition-id="root">
+        <audio src="voice.m4a" data-audio-group="vo" data-start="0" preload="auto"></audio>
+      </div>`;
+    const group = document.getElementById("vo")!;
+    mgr.setupFromIframe(document);
+    const proxy = mgr.entries[0]!.el;
+    group.setAttribute("data-hidden", "true");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+    group.removeAttribute("data-hidden");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([
+      new URL("voice.m4a", document.baseURI).href,
+    ]);
+  });
 
   it("drops a clip's proxy when the runtime stops preloading the clip, and adopts it again when due", async () => {
     const mgr = makeManager();
@@ -376,8 +440,6 @@ describe("ParentMediaManager clip window", () => {
 });
 
 describe("ParentMediaManager takes cut from one joined file", () => {
-  afterEach(() => document.body.replaceChildren());
-
   const FILE = "https://example.test/joined.mp4";
   // [data-start, data-duration, data-media-start] of each take: the picture cuts hard, the audio window
   // starts a little before the cut and ends a little after it.
@@ -766,6 +828,34 @@ describe("ParentMediaManager for a sealed film, from its runtime's list", () => 
       film,
     );
     expect(mgr.entries).toHaveLength(0);
+  });
+
+  // fails without the fix: the list was walked to whatever length the film declared.
+  it("copies nothing from a list too long to walk", () => {
+    const { mgr } = makeSealedManager();
+    mgr.setupFromList(Array(MAX_MESSAGE_LIST + 1).fill(clip("https://films.test/f/a.m4a")), film);
+    expect(mgr.entries).toHaveLength(0);
+    mgr.setupFromList(new Array(2 ** 32 - 1), film);
+    expect(mgr.entries).toHaveLength(0);
+  });
+
+  // fails without the fix: a refused clip list read as none, with nothing logged.
+  it("logs a clip list it refuses for a missing entry", () => {
+    vi.useFakeTimers({ now: Date.now() + 3_600_000 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { mgr } = makeSealedManager();
+    const media: unknown[] = [clip("https://films.test/f/a.m4a")];
+    media[2] = clip("https://films.test/f/b.m4a");
+    try {
+      mgr.setupFromList(media, film);
+      expect(mgr.entries).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        "[hyperframes-player] ignored the film's media list: a missing entry among 3",
+      );
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("gives each clip on one file its own copy, and follows the list as it changes", () => {

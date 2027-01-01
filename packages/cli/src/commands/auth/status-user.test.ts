@@ -1,6 +1,8 @@
 import { mkdir } from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { oauthIdentity } from "../../auth/config.js";
 import { writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { persistFreshOAuth } from "../../auth/oauth.js";
@@ -96,6 +98,43 @@ describe("auth status — persisted user block surface", () => {
     expect(stdout.join("\n")).toContain("env (HEYGEN_ACCESS_TOKEN)");
     expect(stdout.join("\n")).not.toContain("fixture-host-secret");
     expect(stdout.join("\n")).not.toContain("stored@example.com");
+  });
+
+  it("reports the HyperFrames balance it read and a login that holds a refresh token as refreshable", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      String(url).includes("/v1/payment/hyperframes/subscription")
+        ? new Response(
+            JSON.stringify({
+              data: {
+                subscription: { plan_name: "pro", status: "active" },
+                usage: { remaining_units: 1234 },
+              },
+            }),
+          )
+        : new Response("{}"),
+    );
+    const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+    await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+    expect(await runStatus(true)).toBe(0);
+    expect(lastJson()).toMatchObject({
+      hyperframes: { plan: "pro", credits: 1234 },
+      hyperframes_balance: 1234,
+      refreshable: true,
+    });
+  });
+
+  it("lines every value of the human rows up in one column", async () => {
+    probeState.user = {
+      email: "live@example.com",
+      billing_type: "wallet",
+      wallet: { remaining_balance: 5 },
+    };
+    await writeStore({ api_key: "hg_x" });
+    expect(await runStatus(false)).toBe(0);
+    const plain = stdout.map((line) => stripVTControlCharacters(line));
+    const starts = plain.map((line) => line.search(/(?<=: +)\S/));
+    expect(plain.length).toBeGreaterThan(2);
+    expect(new Set(starts).size).toBe(1);
   });
 
   async function configureBillingCredential(mode: string): Promise<void> {
@@ -234,6 +273,30 @@ describe("auth status — persisted user block surface", () => {
     expect(text).toContain("cached");
   });
 
+  it("forgets the signed-out account when checking a retained API key offline", async () => {
+    await writeStore({
+      api_key: "hg_keep",
+      oauth: { ...oauthIdentity(), access_token: "previous" },
+      user: { username: "previous-user", email: "previous@example.com" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 200 })),
+    );
+    const logout = (await import("./logout.js")).default;
+    await (logout.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, "keep-api-key": true },
+    });
+    probeState.offline = true;
+    expect(await runStatus(true)).toBe(1);
+    expect(lastJson()).toMatchObject({ type: "api_key", persisted_user: null });
+    stdout.length = 0;
+    expect(await runStatus(false)).toBe(1);
+    const text = stripVTControlCharacters(stdout.join("\n"));
+    expect(text).toMatch(/^\s*API check failed:/m);
+    expect(text).not.toMatch(/^\s*Account:/m);
+  });
+
   it("reports an unreachable API as such, with the host and a next step, instead of a bare fetch failure", async () => {
     await writeStore({ api_key: "hg_x", user: { email: "cached@example.com" } });
     probeState.offline = true;
@@ -271,8 +334,8 @@ describe("auth status — persisted user block surface", () => {
       expect(await runStatus(false)).toBe(0);
       const text = stdout.join("\n");
       for (const row of [
-        `Account: ${SHOWN}@example.com`,
-        `Billing: type ${SHOWN}`,
+        `${SHOWN}@example.com`,
+        `type ${SHOWN}`,
         `5 cur ${SHOWN}`,
         `plan ${SHOWN}`,
         `3 (resets ${SHOWN}`,

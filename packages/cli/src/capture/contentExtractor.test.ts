@@ -128,7 +128,10 @@ describe("captionImagesWithGemini — OpenRouter provider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     expect(capturedUrl).toBe("https://openrouter.ai/api/v1/chat/completions");
-    expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer or-test-key");
+    const headers = new Headers(capturedInit?.headers);
+    expect(headers.get("authorization")).toBe("Bearer or-test-key");
+    expect(headers.get("http-referer")).toBe("https://hyperframes.heygen.com");
+    expect(headers.get("x-title")).toBe("HyperFrames");
     const body = JSON.parse(typeof capturedInit?.body === "string" ? capturedInit.body : "{}");
     expect(body.model).toBe("google/gemini-3.1-flash-lite");
     const image = body.messages[0].content.find((p: { type: string }) => p.type === "image_url");
@@ -455,6 +458,38 @@ describe("captionImagesWithGemini — Gemini provider", () => {
     await yieldReceivedProviderKeys(() => {});
     return { dir, captions: await captionImagesWithGemini(dir, () => {}, []) };
   }
+
+  /** Captions a project with only a Gemini API key set, and returns the model it asked for. */
+  async function geminiCaptionModel(modelOverride: string | undefined): Promise<unknown> {
+    const dir = makeProjectWithImages();
+    dirs.push(dir);
+    for (const key of [
+      "OPENROUTER_API_KEY",
+      "GOOGLE_API_KEY",
+      "HYPERFRAMES_VERTEX_PROJECT_ID",
+      "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+    ])
+      vi.stubEnv(key, undefined);
+    vi.stubEnv("GEMINI_API_KEY", "own-gemini-key");
+    vi.stubEnv("HYPERFRAMES_GEMINI_MODEL", modelOverride);
+    let model: unknown;
+    generateContentMock.mockImplementation(async (request: { model: string }) => {
+      model = request.model;
+      return { text: "A caption." };
+    });
+
+    expect(await captionImagesWithGemini(dir, () => {}, [])).toEqual({ "hero.png": "A caption." });
+    return model;
+  }
+
+  it("defaults to the stable flash-lite model, not the retired preview id", async () => {
+    // gemini-3.1-flash-lite-preview is past its listed shutdown date (#9162).
+    expect(await geminiCaptionModel(undefined)).toBe("gemini-3.1-flash-lite");
+  });
+
+  it("uses HYPERFRAMES_GEMINI_MODEL when it is set", async () => {
+    expect(await geminiCaptionModel("gemini-3.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+  });
 
   it("captions with the shell's Gemini key, never a received project's OpenRouter key", async () => {
     const fetchMock = vi.fn();
@@ -798,7 +833,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
 
     expect(generateContentMock).toHaveBeenCalledTimes(1);
     expect(thinkingConfig).toEqual({ thinkingBudget: 0 });
-    // The API's flash-lite preview id is not resolvable on Vertex, so the default differs.
+    // Vertex publishes a different model set than the Gemini API, so the default differs.
     expect(model).toBe("gemini-2.5-flash");
   });
 

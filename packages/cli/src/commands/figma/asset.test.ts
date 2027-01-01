@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -19,7 +20,25 @@ import {
   runAssetImportMany,
   type AssetImportDeps,
 } from "./asset.js";
-import { FigmaClientError, readManifest, type FigmaClient } from "@hyperframes/core/figma";
+import { allocateId } from "../../media-use/lib/manifest.mjs";
+import {
+  FigmaClientError,
+  appendRecord,
+  freezeBytes,
+  readManifest,
+  updateRecord,
+  type FigmaClient,
+} from "@hyperframes/core/figma";
+
+vi.mock(import("@hyperframes/core/figma"), async (original) => {
+  const figma = await original();
+  return {
+    ...figma,
+    freezeBytes: vi.fn(figma.freezeBytes),
+    appendRecord: vi.fn(figma.appendRecord),
+    updateRecord: vi.fn(figma.updateRecord),
+  };
+});
 
 const dirs: string[] = [];
 function scratch(): string {
@@ -88,6 +107,106 @@ describe("runAssetImport", () => {
     expect(Array.from(frozen)).toEqual(Array.from(PNG_BYTES));
     const manifest = readFileSync(join(dir, ".media", "manifest.jsonl"), "utf8");
     expect(manifest).toContain('"fileKey":"FILEKEY"');
+  });
+
+  it("keeps an unlisted project image and records only the new file", async () => {
+    const dir = scratch();
+    const images = join(dir, ".media", "images");
+    mkdirSync(images, { recursive: true });
+    writeFileSync(join(images, "image_001.png"), "original");
+    const importPng = () => runAssetImport("FILEKEY:1-2", { format: "png", scale: 1 }, deps(dir));
+    const { record, snippet } = await importPng();
+
+    expect(readFileSync(join(images, "image_001.png"), "utf8")).toBe("original");
+    expect(record.id).toBe("image_002");
+    expect(record.path).toBe(".media/images/image_002.png");
+    expect(snippet.html).toContain(record.path);
+    expect(readFileSync(join(dir, record.path))).toEqual(Buffer.from(PNG_BYTES));
+    expect(await importPng()).toMatchObject({ record, reused: true });
+    expect(readManifest(dir)).toEqual([record]);
+    expect(readdirSync(images).sort()).toEqual(["image_001.png", "image_002.png"]);
+  });
+
+  it("keeps a file that arrives after allocation and retries without downloading again", async () => {
+    const dir = scratch();
+    const download = vi.fn(async () => PNG_BYTES);
+    const real =
+      await vi.importActual<typeof import("@hyperframes/core/figma")>("@hyperframes/core/figma");
+    vi.mocked(freezeBytes).mockImplementationOnce((bytes, path) => {
+      writeFileSync(path, "another writer", { flag: "wx" });
+      return real.freezeBytes(bytes, path);
+    });
+    const { record } = await runAssetImport(
+      "FILEKEY:1-2",
+      { format: "png" },
+      deps(dir, { download }),
+    );
+    const images = join(dir, ".media", "images");
+    expect(readFileSync(join(images, "image_001.png"), "utf8")).toBe("another writer");
+    expect(readFileSync(join(images, "image_002.png"))).toEqual(Buffer.from(PNG_BYTES));
+    expect(record.path).toBe(".media/images/image_002.png");
+    expect(readManifest(dir)).toEqual([record]);
+    expect(readdirSync(images).sort()).toEqual(["image_001.png", "image_002.png"]);
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects other formats, pending reservations and ids in a mixed manifest", async () => {
+    const dir = scratch();
+    const images = join(dir, ".media", "images");
+    mkdirSync(images, { recursive: true });
+    writeFileSync(
+      join(dir, ".media", "manifest.jsonl"),
+      'null\n{"type":"image","id":4}\n{"id":"image_003"}\n',
+    );
+    const importNode = (node: string) => runAssetImport(node, { format: "png" }, deps(dir));
+    expect((await importNode("FILEKEY:1-2")).record.id).toBe("image_004");
+    writeFileSync(join(images, "image_005.jpg"), "photo");
+    expect((await importNode("FILEKEY:2-3")).record.id).toBe("image_006");
+    writeFileSync(join(images, "image_007.png.hfabc123.tmp"), "");
+    expect((await importNode("FILEKEY:3-4")).record.id).toBe("image_008");
+  });
+
+  it("holds the shared inventory lock for an import and a metadata change", async () => {
+    const dir = scratch();
+    const lock = join(dir, ".media", ".lock");
+    const seen: boolean[] = [];
+    const real =
+      await vi.importActual<typeof import("@hyperframes/core/figma")>("@hyperframes/core/figma");
+    vi.mocked(appendRecord).mockImplementationOnce((project, row) => {
+      seen.push(existsSync(lock));
+      real.appendRecord(project, row);
+    });
+    vi.mocked(updateRecord).mockImplementationOnce((project, row) => {
+      seen.push(existsSync(lock));
+      real.updateRecord(project, row);
+    });
+    await runAssetImport("FILEKEY:1-2", { format: "png" }, deps(dir));
+    await runAssetImport("FILEKEY:1-2", { format: "png", description: "updated" }, deps(dir));
+    expect(seen).toEqual([true, true]);
+    expect(existsSync(lock)).toBe(false);
+    expect(readManifest(dir)).toMatchObject([{ description: "updated" }]);
+  });
+
+  it("reuses an unchanged description without taking the write lock", async () => {
+    const dir = scratch();
+    const opts = { format: "png", description: "poster" } as const;
+    const first = await runAssetImport("FILEKEY:1-2", opts, deps(dir));
+    mkdirSync(join(dir, ".media", ".lock"));
+    const again = await runAssetImport("FILEKEY:1-2", opts, deps(dir));
+    expect(again.reused).toBe(true);
+    expect(again.record.id).toBe(first.record.id);
+  });
+
+  it("keeps image ids distinct across formats at the shared nine-digit limit", async () => {
+    const dir = scratch();
+    const images = join(dir, ".media", "images");
+    mkdirSync(images, { recursive: true });
+    writeFileSync(join(images, "image_001.jpg"), "first");
+    writeFileSync(join(images, "image_999999999.jpg"), "last");
+    const { record } = await runAssetImport("FILEKEY:1-2", { format: "png" }, deps(dir));
+    const next = allocateId(dir, "image", ".svg");
+    expect(next.id).not.toBe(record.id);
+    expect(record.id).toBe("image_002");
   });
 
   it("sanitizes svg output before freezing", async () => {
@@ -353,6 +472,19 @@ describe("runAssetImport with links in the project", () => {
     writeFileSync(file, "keep me\n");
     return file;
   }
+
+  posixOnly("leaves a dangling image link in place", async () => {
+    const dir = scratch();
+    const images = join(dir, ".media", "images");
+    mkdirSync(images, { recursive: true });
+    const link = join(images, "image_001.png");
+    const outside = scratch();
+    symlinkSync(join(outside, "missing.png"), link);
+    const { record } = await runAssetImport("FILEKEY:1-2", { format: "png" }, deps(dir));
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(record.id).toBe("image_002");
+  });
 
   posixOnly("replaces a linked index.md instead of writing through it", async () => {
     const dir = scratch();

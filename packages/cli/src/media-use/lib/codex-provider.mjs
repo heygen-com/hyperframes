@@ -73,8 +73,8 @@ export function imageGenFlag(feats) {
 // Fail-fast host check (mirrors illo): don't burn a minutes-long exec when Codex
 // isn't usable. Returns { flag } when ready, else { reason }. The flag ships
 // default-disabled, so we check the ROW is present (the capability signal) — the
-// exec enables it per-render with --enable.
-function codexUnavailableReason() {
+// exec enables it per-render with --enable. `media-use doctor` reports the same answer.
+export function codexUnavailableReason() {
   try {
     const which = process.platform === "win32" ? "where" : "which";
     execFileSync(which, ["codex"], { stdio: ["ignore", "ignore", "ignore"], timeout: 5000 });

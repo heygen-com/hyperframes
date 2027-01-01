@@ -1,20 +1,24 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 
 import {
   blocking,
   isFork,
   attachCommand,
+  captureSources,
+  checkSource,
   downloadAsset,
   duplicateCaptureProblems,
   LimitExceeded,
   evaluate,
   hasMedia,
   parseNumstat,
+  rendersSame,
   parseSections,
 } from "./check-pr-captures.mjs";
 
@@ -36,7 +40,7 @@ test("a missing After heading fails and names it", () => {
     files: [studio("packages/player/src/a.ts")],
   });
   assert.equal(ok, false);
-  assert.deepEqual(problems, ['the body has no "After" heading']);
+  assert.deepEqual(problems, ['no "After" heading']);
 });
 
 test("a heading with no media fails and names the section", () => {
@@ -90,6 +94,86 @@ test("No visible change fails on a .tsx file even when tiny, and names the file"
   const body = "## No visible change\nx";
   const { problems } = evaluate({ body, files: [studio("packages/studio/src/Button.tsx")] });
   assert.match(problems[0], /touches .*Button\.tsx/);
+});
+
+const component = ({
+  props = "props: P",
+  body = '<div className="t">{props.label}</div>',
+  head = "",
+} = {}) =>
+  `${head}import { memo } from "react";\ninterface P { label?: string }\n` +
+  `export const T = memo(function T(${props}) {\n  return ${body};\n});\n`;
+
+// fails without the fix: a .tsx diff that only dropped a props default was refused, and honest captures of it are
+// byte-identical, which the duplicate check refuses too.
+test("a .tsx change to types, a component's props default or unused imports renders the same", () => {
+  assert.equal(rendersSame(component({ props: "props: P = {}" }), component()), true);
+  assert.equal(
+    rendersSame(
+      component(),
+      component().replace("label?: string", "label?: string; size?: number"),
+    ),
+    true,
+  );
+  assert.equal(
+    rendersSame(component(), component({ head: 'import type { X } from "./x";\n' })),
+    true,
+  );
+});
+
+test("a .tsx change to a className, a style, JSX, logic or a used import does not render the same", () => {
+  const changes = [
+    component({ body: '<div className="u">{props.label}</div>' }),
+    component({ body: '<div className="t" style={{ opacity: 0.5 }}>{props.label}</div>' }),
+    component({ body: '<div className="t"><b>{props.label}</b></div>' }),
+    component().replace("  return ", "  if (props.label) return null;\n  return "),
+    component().replace('from "react"', 'from "./reactShim"'),
+  ];
+  for (const after of changes) assert.equal(rendersSame(component(), after), false, after);
+});
+
+test("No visible change passes for a .tsx file that renders the same, and fails for one that does not", () => {
+  const body = "## No visible change\nx";
+  const same = [{ ...studio("packages/studio/src/Timeline.tsx"), rendersSame: true }];
+  assert.equal(evaluate({ body, files: same }).ok, true);
+  const changed = [{ ...studio("packages/studio/src/Button.tsx"), rendersSame: false }];
+  assert.match(evaluate({ body, files: changed }).problems[0], /touches .*Button\.tsx/);
+});
+
+test("the gate compares a .tsx file at the merge base and the head: a props default needs no capture", () => {
+  const dir = mkdtempSync(join(tmpdir(), "captures-tsx-"));
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  const file = join(dir, "packages/studio/src/Timeline.tsx");
+  const commit = (message) =>
+    git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "-am", message);
+  git("init", "-q", "-b", "main");
+  mkdirSync(join(dir, "packages/studio/src"), { recursive: true });
+  writeFileSync(file, component({ props: "props: P = {}" }));
+  git("add", ".");
+  commit("base");
+  git("switch", "-q", "-c", "change");
+  writeFileSync(file, component());
+  commit("drop the default");
+  const copy = join(dir, "check.mjs");
+  copyFileSync(new URL("./check-pr-captures.mjs", import.meta.url), copy);
+  // The gate's copy sits outside the repo; CI finds typescript the same way.
+  const modules = new URL("../node_modules", import.meta.url).pathname;
+  const run = () =>
+    spawnSync("node", [copy, "--base", "main", "--head", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_PATH: modules,
+        PR_BODY: "## No visible change\nx",
+        PR_COMMENTS_FILE: "",
+      },
+    });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(file, component({ body: '<div className="u">{props.label}</div>' }));
+  commit("restyle");
+  assert.equal(run().status, 1);
 });
 
 test("numstat keeps only watched paths and marks none of these text files binary", () => {
@@ -731,4 +815,138 @@ test("the CLI passes on notices alone", () => {
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /not compared/);
+});
+
+const NO_VISIBLE = "## No visible change\nOnly a helper moved.\n";
+function commentsFile(pages) {
+  const path = join(mkdtempSync(join(tmpdir(), "captures-comments-")), "comments.json");
+  writeFileSync(path, JSON.stringify(pages));
+  return path;
+}
+const comment = (login, body, id = 1) => ({
+  user: { login },
+  body,
+  html_url: `https://github.com/a/r/pull/1#issuecomment-${id}`,
+});
+const withComments = (pages, author = "author") => ({
+  HEAD_REPO: "a/r",
+  BASE_REPO: "a/r",
+  PR_AUTHOR: author,
+  PR_COMMENTS_FILE: commentsFile(pages),
+});
+
+test("the section in a comment by the PR's author passes, read across pages", () => {
+  const pages = [[comment("someone", "thanks", 1)], [comment("author", NO_VISIBLE, 2)]];
+  const result = runCli(withComments(pages), "Moves a helper.");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /issuecomment-2/);
+});
+
+test("the same section in anyone else's comment fails", () => {
+  const result = runCli(withComments([[comment("reviewer", NO_VISIBLE)]]), "Moves a helper.");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /nobody else's comment counts/);
+});
+
+test("the body alone still passes with an empty comment list", () => {
+  const result = runCli(withComments([[]]), NO_VISIBLE);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /the PR description/);
+});
+
+test("a comment counts on its own: Before in the body and After in a comment is no section", async () => {
+  const sources = captureSources(
+    `## Before\n[a](${OLD})\n`,
+    [comment("author", `## After\n[b](${NEW})\n`)],
+    "author",
+  );
+  const files = [studio("packages/studio/src/a.tsx")];
+  for (const { text } of sources)
+    assert.equal((await checkSource(text, files, fromMap, {})).ok, false);
+});
+
+test("an author comment with good captures passes over a body whose captures are duplicates", async () => {
+  const sources = captureSources(
+    bodyWith(`[a](${OLD})`, `[b](${sameBytes})`),
+    [comment("author", bodyWith(`[a](${OLD})`, `[b](${NEW})`))],
+    "author",
+  );
+  const files = [studio("packages/studio/src/a.tsx")];
+  const verdicts = [];
+  for (const { text } of sources) verdicts.push((await checkSource(text, files, fromMap, {})).ok);
+  assert.deepEqual(verdicts, [false, true]);
+});
+
+test("no author means no comment counts", () => {
+  assert.deepEqual(
+    captureSources("b", [comment("x", NO_VISIBLE)], undefined).map((source) => source.label),
+    ["the PR description"],
+  );
+});
+
+test("an unreadable comments file fails closed", () => {
+  const result = runCli(
+    { PR_COMMENTS_FILE: join(tmpdir(), "no-such-dir-xyz", "c.json") },
+    NO_VISIBLE,
+  );
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /cannot read the PR comments/);
+});
+
+test("a comment event never runs the PR's code and re-checks only for the PR's own author", () => {
+  const { jobs, on } = parse(
+    readFileSync(new URL("../.github/workflows/pr-captures.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(on.issue_comment.types, ["created", "edited", "deleted"]);
+  assert.match(jobs.captures.if, /github\.event_name != 'issue_comment'/);
+  assert.match(jobs.recheck.if, /github\.event\.issue\.pull_request/);
+  assert.match(
+    jobs.recheck.if,
+    /github\.event\.comment\.user\.login == github\.event\.issue\.user\.login/,
+  );
+  assert.ok(
+    jobs.recheck.steps.every((step) => !step.uses),
+    "recheck checks nothing out",
+  );
+  assert.deepEqual(jobs.recheck.permissions, { actions: "write", "pull-requests": "read" });
+});
+
+const capturesWorkflow = () =>
+  parse(readFileSync(new URL("../.github/workflows/pr-captures.yml", import.meta.url), "utf8"));
+
+test("a comment run whose job is skipped joins no shared group, so it cannot cancel the author's re-check", () => {
+  const { concurrency, jobs } = capturesWorkflow();
+  assert.match(concurrency.group, /github\.event_name == 'issue_comment' && github\.run_id/);
+  assert.doesNotMatch(concurrency.group, /format\('comment-\{0\}', github\.event\.issue\.number\)/);
+  assert.equal(
+    jobs.recheck.concurrency.group,
+    "pr-captures-recheck-${{ github.event.issue.number }}",
+  );
+  assert.equal(jobs.recheck.concurrency["cancel-in-progress"], true);
+});
+
+// Shapes as the runs API reports them; a fork PR's run waiting for approval is completed + action_required.
+const RUNS = {
+  awaitingApproval: { id: 1, status: "completed", conclusion: "action_required" },
+  running: { id: 2, status: "in_progress", conclusion: null },
+  queued: { id: 3, status: "queued", conclusion: null },
+  skipped: { id: 4, status: "completed", conclusion: "skipped" },
+  success: { id: 5, status: "completed", conclusion: "success" },
+  failure: { id: 6, status: "completed", conclusion: "failure" },
+  cancelled: { id: 7, status: "completed", conclusion: "cancelled" },
+};
+
+test("the re-check re-runs only a finished run that ran, never one waiting for approval", () => {
+  const step = capturesWorkflow().jobs.recheck.steps.find((s) => s.run?.includes("gh run rerun"));
+  assert.ok(step.env?.RERUNNABLE, "the re-run goes through the RERUNNABLE filter");
+  assert.match(step.run, /--jq "\$RERUNNABLE"\)/);
+  const picked = Object.entries(RUNS).flatMap(([name, run]) => {
+    const out = spawnSync("jq", ["-r", step.env.RERUNNABLE], {
+      input: JSON.stringify(run),
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return out.stdout.trim() ? [name] : [];
+  });
+  assert.deepEqual(picked, ["success", "failure", "cancelled"]);
 });

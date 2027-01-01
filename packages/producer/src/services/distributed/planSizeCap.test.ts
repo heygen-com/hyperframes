@@ -15,17 +15,20 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  measurePlanDirBytes,
-  PLAN_DIR_SIZE_LIMIT_BYTES,
-  PLAN_TOO_LARGE,
-  PlanTooLargeError,
-  plan,
-} from "./plan.js";
+import { measurePlanDirBytes, PLAN_TOO_LARGE, PlanTooLargeError, plan } from "./plan.js";
 import { getPlanV2ExecutionPlanHash, planV2, readPlanV2Manifest } from "./planV2.js";
+import { spanPlanConfig } from "./renderSpan.js";
 import { measurePlanSizeBreakdown } from "./planSize.js";
 import { DISTRIBUTED_DURATION_OUT_OF_RANGE } from "../render/planValidation.js";
 
@@ -149,12 +152,6 @@ describe("measurePlanSizeBreakdown path boundaries", () => {
   });
 });
 
-describe("PLAN_DIR_SIZE_LIMIT_BYTES constant", () => {
-  it("is the documented 2 GB ceiling", () => {
-    expect(PLAN_DIR_SIZE_LIMIT_BYTES).toBe(2 * 1024 * 1024 * 1024);
-  });
-});
-
 describe("PlanTooLargeError", () => {
   it("carries the typed PLAN_TOO_LARGE code", () => {
     const err = new PlanTooLargeError(3 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
@@ -169,67 +166,50 @@ describe("PlanTooLargeError", () => {
   });
 });
 
-describe("plan() PLAN_TOO_LARGE throw path", () => {
-  // Generous timeout — the actual plan() pass on a tiny fixture is ~250ms,
-  // but cold cache + font snapshot read can spike on slower CI hosts.
+describe("plan() with a 1024-byte transport cap", () => {
   const TIMEOUT_MS = 30_000;
+  const config = {
+    fps: 30,
+    width: 320,
+    height: 240,
+    format: "mp4",
+    planDirSizeLimitBytes: 1024,
+  } as const;
+  let projectDir: string;
+  let refusal: unknown;
+
+  beforeAll(async () => {
+    projectDir = mkdtempSync(join(runRoot, "project-"));
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    try {
+      await plan(projectDir, config, mkdtempSync(join(runRoot, "plandir-too-large-")));
+    } catch (error) {
+      refusal = error;
+    }
+  }, TIMEOUT_MS);
+
+  it("throws PlanTooLargeError when planDir exceeds the configured ceiling", () => {
+    expect(refusal).toBeInstanceOf(PlanTooLargeError);
+    const error = refusal as PlanTooLargeError;
+    expect(error.code).toBe(PLAN_TOO_LARGE);
+    expect(error.sizeBytes).toBeGreaterThan(1024);
+    expect(error.limitBytes).toBe(1024);
+    expect(error.breakdown?.totalBytes).toBe(error.sizeBytes);
+    expect(error.observedAt).toBe("post-freeze");
+    expect(error.message).toContain("Breakdown:");
+  });
 
   it(
-    "throws PlanTooLargeError when planDir exceeds the configured ceiling",
+    "lets a span render plan past the cap that stops a distributed plan",
     async () => {
-      const projectDir = mkdtempSync(join(runRoot, "project-"));
-      writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
-      const planDir = mkdtempSync(join(runRoot, "plandir-too-large-"));
+      expect(refusal).toBeInstanceOf(PlanTooLargeError);
 
-      // 1024-byte ceiling — even an empty planDir's meta/{composition,
-      // encoder,chunks}.json + compiled/index.html easily exceeds this.
-      let caught: unknown;
-      try {
-        await plan(
-          projectDir,
-          {
-            fps: 30,
-            width: 320,
-            height: 240,
-            format: "mp4",
-            planDirSizeLimitBytes: 1024,
-          },
-          planDir,
-        );
-      } catch (err) {
-        caught = err;
-      }
-
-      expect(caught).toBeInstanceOf(PlanTooLargeError);
-      const error = caught as PlanTooLargeError;
-      expect(error.code).toBe(PLAN_TOO_LARGE);
-      expect(error.sizeBytes).toBeGreaterThan(1024);
-      expect(error.limitBytes).toBe(1024);
-      expect(error.breakdown?.totalBytes).toBe(error.sizeBytes);
-      expect(error.observedAt).toBe("post-freeze");
-      expect(error.message).toContain("Breakdown:");
-    },
-    TIMEOUT_MS,
-  );
-});
-
-describe("plan() under size cap", () => {
-  const TIMEOUT_MS = 30_000;
-
-  it(
-    "succeeds when the default ceiling is well above the produced planDir size",
-    async () => {
-      // No `planDirSizeLimitBytes` override → uses 2 GB default. The fixture
-      // produces a planDir well under that, so plan() must complete.
-      const projectDir = mkdtempSync(join(runRoot, "project-ok-"));
-      writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
-      const planDir = mkdtempSync(join(runRoot, "plandir-ok-"));
-      const result = await plan(
+      const planned = await plan(
         projectDir,
-        { fps: 30, width: 320, height: 240, format: "mp4" },
-        planDir,
+        spanPlanConfig(config),
+        mkdtempSync(join(runRoot, "plandir-span-")),
       );
-      expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(planned.totalFrames).toBe(30);
     },
     TIMEOUT_MS,
   );
@@ -237,25 +217,8 @@ describe("plan() under size cap", () => {
   it(
     "lets planV2 complete the same render that trips the v1 transport cap",
     async () => {
-      const projectDir = mkdtempSync(join(runRoot, "project-v1-v2-pressure-"));
-      writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
-      const config = {
-        fps: 30 as const,
-        width: 320,
-        height: 240,
-        format: "mp4" as const,
-        planDirSizeLimitBytes: 1024,
-      };
-
-      const v1PlanDir = mkdtempSync(join(runRoot, "plandir-v1-pressure-"));
-      let v1Error: unknown;
-      try {
-        await plan(projectDir, config, v1PlanDir);
-      } catch (error) {
-        v1Error = error;
-      }
-      expect(v1Error).toBeInstanceOf(PlanTooLargeError);
-      expect((v1Error as PlanTooLargeError).code).toBe(PLAN_TOO_LARGE);
+      expect(refusal).toBeInstanceOf(PlanTooLargeError);
+      expect((refusal as PlanTooLargeError).code).toBe(PLAN_TOO_LARGE);
 
       const v2PlanDir = join(runRoot, "plandir-v2-pressure");
       const v2 = await planV2(projectDir, config, v2PlanDir);
@@ -265,6 +228,39 @@ describe("plan() under size cap", () => {
       expect(getPlanV2ExecutionPlanHash(v2)).toBe(manifest.sourcePlanV1Hash);
       expect(Object.hasOwn(v2, "executionPlanHash")).toBe(false);
       expect(manifest.artifacts.length).toBeGreaterThan(0);
+    },
+    TIMEOUT_MS,
+  );
+});
+
+describe("plan() under size cap", () => {
+  const TIMEOUT_MS = 30_000;
+  const GIB = 1024 * 1024 * 1024;
+
+  // A sparse file takes its length on stat but no disk, so the 2 GiB default is checked without writing 2 GiB.
+  const planWithSparseFile = async (name: string, bytes: number) => {
+    const projectDir = mkdtempSync(join(runRoot, `project-${name}-`));
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = mkdtempSync(join(runRoot, `plandir-${name}-`));
+    writeFileSync(join(planDir, "sparse.bin"), "");
+    truncateSync(join(planDir, "sparse.bin"), bytes);
+    return plan(projectDir, { fps: 30, width: 320, height: 240, format: "mp4" }, planDir);
+  };
+
+  it(
+    "holds a plan to 2 GiB by default: one byte over fails, 1.5 GiB passes",
+    async () => {
+      let caught: unknown;
+      try {
+        await planWithSparseFile("over-default", 2 * GIB + 1);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PlanTooLargeError);
+      expect((caught as PlanTooLargeError).limitBytes).toBe(2 * GIB);
+
+      const result = await planWithSparseFile("under-default", 1.5 * GIB);
+      expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
     },
     TIMEOUT_MS,
   );

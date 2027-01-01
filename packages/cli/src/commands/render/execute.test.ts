@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,45 @@ describe("renderOptionsFromPlan", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
+  it("reserves Film (2) before rendering the first row in Docker", async () => {
+    const rows = join(projectDir, "rows.json");
+    writeFileSync(
+      rows,
+      JSON.stringify([{ title: "Film" }, { title: "Film (2)" }, { title: "Film (4)" }]),
+    );
+    const plan = createRenderPlan({
+      dir: projectDir,
+      docker: true,
+      quiet: true,
+      batch: rows,
+      output: join(projectDir, "renders", "{title}.mp4"),
+    });
+    const renderDocker = vi.fn(async (_dir: string, _path: string, _options: RenderOptions) => ({
+      renderTimeMs: 1,
+    }));
+    await executeRenderPlan(plan, {
+      renderDocker,
+      renderLocal: vi.fn(),
+      checkResolution: async () => undefined,
+    });
+    expect(renderDocker.mock.calls[0]?.[2].reservedOutputIndexes).toEqual([2, 4]);
+  });
+
+  it.each(["variables", "variables-file"])("protects a JSON path passed to --%s", async (flag) => {
+    const output = join(projectDir, "result.gif");
+    const source = join(projectDir, "vars.json");
+    writeFileSync(output, "{}");
+    symlinkSync(output, source);
+    const plan = createRenderPlan({ dir: projectDir, output, format: "gif", [flag]: source });
+    vi.spyOn(manager, "sweepKilledInstalls").mockResolvedValue();
+    const browser = vi
+      .spyOn(manager, "ensureBrowser")
+      .mockRejectedValue(new Error("unexpected browser"));
+    await expect(executeRenderPlan(plan, {} as never)).rejects.toThrow(/input/);
+    expect(browser).not.toHaveBeenCalled();
+    expect(readFileSync(output, "utf8")).toBe("{}");
+  });
+
   it.each([undefined, "off"] as const)(
     "preserves page motion blur %s for single and batch renders",
     (value) => {
@@ -56,6 +95,26 @@ describe("renderOptionsFromPlan", () => {
     expect(on.keepSegments).toBe(true);
     expect(on.browserPath).toBe("/usr/bin/chrome");
     expect(on.variables).toEqual({ title: "x" });
+  });
+
+  it("carries --strict-variables from the plan into single and batch render options", () => {
+    const off = renderOptionsFromPlan(createRenderPlan({ dir: projectDir }), undefined, undefined);
+    expect(off.strictVariables).toBe(false);
+    expect(
+      batchRowRenderOptions(createRenderPlan({ dir: projectDir }), undefined).strictVariables,
+    ).toBe(false);
+    const on = renderOptionsFromPlan(
+      createRenderPlan({ dir: projectDir, "strict-variables": true }),
+      undefined,
+      { title: "x" },
+    );
+    expect(on.strictVariables).toBe(true);
+    expect(
+      batchRowRenderOptions(
+        createRenderPlan({ dir: projectDir, "strict-variables": true }),
+        undefined,
+      ).strictVariables,
+    ).toBe(true);
   });
 
   it("carries --refuse-outside-files from the plan into the render options", () => {
@@ -93,6 +152,7 @@ describe("a render on a nearly full disk", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     rmSync(projectDir, { recursive: true, force: true });
   });
 
@@ -120,6 +180,78 @@ describe("a render on a nearly full disk", () => {
       expect(said.includes("Low disk space")).toBe(!downloads);
     },
   );
+
+  it.each([{ cached: true }, { cached: false }])(
+    "names the extracted-frame cache on the full volume: cached $cached",
+    async ({ cached }) => {
+      const cacheDir = join(projectDir, "extract-cache");
+      if (cached) {
+        mkdirSync(join(cacheDir, "hfcache-v8-entry"), { recursive: true });
+        writeFileSync(join(cacheDir, "hfcache-v8-entry", "frame_00001.jpg"), Buffer.alloc(3 << 20));
+      }
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", cacheDir);
+      vi.spyOn(manager, "sweepKilledInstalls").mockResolvedValue();
+      vi.spyOn(system, "getFreeDiskMb").mockReturnValue(400);
+      const plan = createRenderPlan({ dir: projectDir, quiet: true });
+
+      await expect(executeRenderPlan(plan, {} as never)).rejects.toThrow("Command failed");
+
+      const said = vi.mocked(console.error).mock.calls.flat().join("\n");
+      expect(said).toContain("Low disk space");
+      expect(said.includes(`The extracted-frame cache holds 3.0 MB at ${cacheDir}`)).toBe(cached);
+      expect(said.includes("npx hyperframes clean")).toBe(cached);
+    },
+  );
+});
+
+describe("a batch render of a project that is not the person's own", () => {
+  it("leaves outside files out of every row until --include-outside-files lists the project", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-render-batch-unlisted-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(root, "config"));
+    const projectDir = join(root, "scene");
+    mkdirSync(projectDir);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "photo.png"), "x");
+    writeFileSync(
+      join(projectDir, "index.html"),
+      '<main data-composition-id="main"><img src="../outside/photo.png"></main>',
+    );
+    const rowsPath = join(root, "rows.json");
+    writeFileSync(rowsPath, "[{}, {}]");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const renderLocal = vi.fn(async (_dir: string, _out: string, _options: RenderOptions) => ({
+      renderTimeMs: 1,
+    }));
+    const batch = (extra: Record<string, unknown>) =>
+      executeRenderPlan(
+        createRenderPlan({
+          dir: projectDir,
+          quiet: true,
+          batch: rowsPath,
+          output: join(root, "renders", "{index}.mp4"),
+          ...extra,
+        }),
+        { renderDocker: vi.fn(), renderLocal, checkResolution: async () => undefined },
+      );
+    try {
+      await batch({});
+      await batch({ "include-outside-files": true });
+      await batch({});
+      expect(renderLocal.mock.calls.map(([, , options]) => options.refuseOutsideFiles)).toEqual([
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a Docker batch render of a received project", () => {

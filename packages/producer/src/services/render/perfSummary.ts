@@ -5,9 +5,10 @@
 
 import { arch, platform, totalmem } from "node:os";
 import { fpsToNumber, type HfVfxCapture } from "@hyperframes/core";
-import { hostCpuCount } from "@hyperframes/engine";
+import { CaptureFailure, hostCpuCount, retainCapturePerf } from "@hyperframes/engine";
 import type {
   CapturePerfSummary,
+  WorkerResult,
   StaticVerificationOutcome,
   SubTimelineWaitOutcome,
   WorkerSizing,
@@ -51,7 +52,48 @@ export function pushWorkerDedupPerfs(
   sink: CapturePerfSummary[],
 ): void {
   for (const r of results) {
-    if (r.perf) sink.push(r.perf);
+    if (r.perf) retainCapturePerf(sink, r.perf);
+  }
+}
+
+type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode" | "launchCaptureMode">;
+
+/** One capture attempt's modes: of every session that initialised, and of the frames the attempt kept. */
+export class ObservedCaptureModes {
+  readonly sessions = new Set<string>();
+  readonly frames = new Set<string>();
+  readonly launches = new Set<string>();
+
+  session(mode: string | undefined): void {
+    if (mode) this.sessions.add(mode);
+  }
+
+  frame(mode: string | undefined, launchMode?: string): void {
+    if (!mode) return;
+    this.frames.add(mode);
+    this.sessions.add(mode);
+    if (launchMode) this.launches.add(launchMode);
+  }
+
+  /** The attempt's output was discarded; the next attempt starts with no modes. */
+  reset(): void {
+    this.sessions.clear();
+    this.frames.clear();
+    this.launches.clear();
+  }
+
+  /** Adds a worker pool's modes, from its results or from the failure it threw. */
+  addPool(source: ReadonlyArray<WorkerModes> | unknown): void {
+    if (Array.isArray(source)) {
+      for (const result of source as ReadonlyArray<WorkerModes>) {
+        this.session(result.captureMode);
+        this.frame(result.frameCaptureMode, result.launchCaptureMode);
+      }
+    } else if (source instanceof CaptureFailure) {
+      for (const mode of source.sessionModes) this.session(mode);
+      for (const mode of source.frameModes) this.frame(mode);
+      for (const mode of source.launchModes) this.launches.add(mode);
+    }
   }
 }
 
@@ -64,13 +106,45 @@ export function capturedBeyondViewport(
   return used.length > 0 ? used.includes(true) : fallback;
 }
 
-/** The capture facts with beyond-viewport capture as the sessions used it, on every capture path. */
-export function withCapturedBeyondViewport(
+/** Sessions of one output launched in different modes: one BeginFrame check failed and that session fell back alone. */
+export class MixedCaptureModesError extends Error {
+  constructor(
+    readonly modes: readonly string[],
+    message = `capture sessions reported inconsistent modes: ${modes.join(",")}`,
+  ) {
+    super(message);
+    this.name = "MixedCaptureModesError";
+  }
+}
+
+/** The capture mode `recorded` names (else the sessions' perf): screenshot if any fell back to it, else `fallback`. */
+export function observedCaptureMode(
+  perfs: ReadonlyArray<CapturePerfSummary>,
+  fallback: RenderCaptureObservability["captureMode"],
+  recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
+): RenderCaptureObservability["captureMode"] {
+  const named = [...recorded].flatMap((mode) => (mode === "drawelement" ? [...launches] : [mode]));
+  const modes = named.length > 0 ? named : perfs.map((perf) => perf.captureMode);
+  if (modes.includes("screenshot")) return "screenshot";
+  return modes.includes("beginframe") ? "beginframe" : fallback;
+}
+
+/** The capture facts as the workers' sessions ran them, on every capture path. */
+export function withObservedCapture(
   capture: RenderCaptureObservability,
   perfs: ReadonlyArray<CapturePerfSummary>,
+  recorded: Iterable<string> = [],
+  launches: Iterable<string> = [],
 ): RenderCaptureObservability {
-  const used = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
-  return used === undefined ? capture : { ...capture, captureBeyondViewport: used };
+  const captureBeyondViewport = capturedBeyondViewport(perfs, capture.captureBeyondViewport);
+  const captureMode = observedCaptureMode(perfs, capture.captureMode, recorded, launches);
+  if (
+    captureBeyondViewport === capture.captureBeyondViewport &&
+    captureMode === capture.captureMode
+  )
+    return capture;
+  return { ...capture, captureBeyondViewport, captureMode };
 }
 
 /** Adds each worker's page-error console lines to `sink`, once per distinct line. */
@@ -114,7 +188,23 @@ export function roundDb(value: number | undefined): number | undefined {
 
 /** Orchestrator-supplied render-level drawElement outcome (one shape, used by
  * both the aggregate function and buildRenderPerfSummary's input). */
-export interface DrawElementPerfInput {
+export interface DrawElementPerfInput extends Pick<
+  RenderCaptureObservability,
+  | "compositionElementCount"
+  | "compositionElementCountSource"
+  | "compositionElementTags"
+  | "arollVideoCount"
+  | "heygenVideoCount"
+  | "adaptersUsed"
+  | "audioCount"
+  | "imageCount"
+  | "subCompositionCount"
+  | "audioGroupCount"
+  | "colorGradingCount"
+  | "hasLut"
+  | "rootBodyMismatch"
+  | "rootBodyDeltaPxBucket"
+> {
   compileGate?: string;
   clampReason?: string;
   /** Engine init-time gate the pre-capture probe hit; its session may be closed before capture. */
@@ -122,28 +212,6 @@ export interface DrawElementPerfInput {
   workerInversion?: "inverted" | "reverted";
   /** Auto-resolved worker count before the inversion pinned it to 1 (set only when the inversion fired). */
   preInversionWorkers?: number;
-  /** Rough compiled-composition element count — gate variable for the short-comp inversion band. */
-  compositionElementCount?: number;
-  /** Provenance of the element count: "live" (probe DOM, trusted to gate) | "static" (source scan, not). */
-  compositionElementCountSource?: "live" | "static";
-  /** Per-tag breakdown of the same static scan behind compositionElementCount; only set when the source above is "static". */
-  compositionElementTags?: Readonly<Record<string, number>>;
-  /** `<video data-aroll="true">` count from the same static scan; only set when compositionElementCountSource is "static". */
-  arollVideoCount?: number;
-  /** `<video data-media-source="heygen">` count from the same static scan; only set when compositionElementCountSource is "static". */
-  heygenVideoCount?: number;
-  /** Runtime adapters exercised (live+static union); always set (possibly empty). */
-  adaptersUsed?: readonly string[];
-  /** Audio/image/sub-comp/color-grading counts, same static scan; only set when the source above is "static". */
-  audioCount?: number;
-  imageCount?: number;
-  subCompositionCount?: number;
-  audioGroupCount?: number;
-  colorGradingCount?: number;
-  hasLut?: boolean;
-  /** Authored root data-width/height vs. the scaffold's html/body CSS size; absent when either is undetectable. */
-  rootBodyMismatch?: boolean;
-  rootBodyDeltaPxBucket?: "0" | "1-10" | "11-50" | "51+";
   /** `data-vfx-chain` host count from the same static scan. Only set when the source above is "static". */
   vfxHostCount?: number;
   /** Strongest enabled node's capture across every host (`chainCapture`, max: backdrop > self > none). Undefined when vfxHostCount is 0. */
@@ -177,9 +245,12 @@ export interface DrawElementPerfInput {
 function aggregateDrawElement(
   perfs: CapturePerfSummary[],
   de: DrawElementPerfInput,
+  captured: ReadonlySet<string>,
 ): RenderPerfSummary["drawElement"] {
-  if (perfs.length === 0) return undefined;
-  const modes = [...new Set(perfs.map((p) => p.captureMode).filter(Boolean))].sort();
+  if (perfs.length === 0 && captured.size === 0) return undefined;
+  const modes = [...(captured.size > 0 ? captured : new Set(perfs.map((p) => p.captureMode)))]
+    .filter(Boolean)
+    .sort();
   const gateReasons = [
     ...new Set(
       [de.probeGateReason, ...perfs.map((p) => p.deGateReason)].filter((r): r is string => !!r),
@@ -395,8 +466,11 @@ export function buildRenderPerfSummary(input: {
   /** Per-session/per-worker static-dedup perf; aggregated into `staticDedup`. */
   dedupPerfs: CapturePerfSummary[];
   drawElement?: DrawElementPerfInput;
+  /** Modes of the frames the output kept, resumed segments' signed modes included; they name the drawElement mode. */
+  capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
+  encoder: RenderPerfSummary["encoder"] | undefined;
 }): RenderPerfSummary {
   return {
     renderId: input.job.id,
@@ -407,6 +481,7 @@ export function buildRenderPerfSummary(input: {
     // back can read `job.config.fps`.
     fps: fpsToNumber(input.job.config.fps),
     quality: input.job.config.quality,
+    encoder: input.encoder,
     workers: input.workerCount,
     workerSizing: input.workerSizing,
     chunkedEncode: input.enableChunkedEncode,
@@ -422,6 +497,9 @@ export function buildRenderPerfSummary(input: {
     captureCalibration: input.captureCalibration
       ? {
           sampledFrames: input.captureCalibration.samples.map((sample) => sample.frameIndex),
+          sampleMs: input.captureCalibration.samples.map((sample) =>
+            Math.round(sample.captureTimeMs),
+          ),
           p95Ms: input.captureCalibration.estimate.p95Ms,
           multiplier: input.captureCalibration.estimate.multiplier,
           reasons: input.captureCalibration.estimate.reasons,
@@ -466,6 +544,7 @@ export function buildRenderPerfSummary(input: {
     drawElement: aggregateDrawElement(
       input.dedupPerfs,
       input.drawElement ?? { selfVerifyFallback: false },
+      input.capturedModes ?? new Set(),
     ),
     host: {
       platform: platform(),

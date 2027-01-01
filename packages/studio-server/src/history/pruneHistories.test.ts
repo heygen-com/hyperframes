@@ -6,6 +6,7 @@ import {
   lstatSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -14,11 +15,12 @@ import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { ID_PATH, readId } from "./historyId.js";
-import { takeHistoryOwnership } from "./ownerLock.js";
+import { ID_PATH, isMountPointHere, mountPointOffThread, readId } from "./historyId.js";
+import { readPlainFile, takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
 import {
   KEEP_GONE_PROJECT_HISTORY_MS,
+  LOW_DISK_FREE_BYTES,
   listProjectHistories,
   pruneGoneProjectHistories,
   pruneGoneProjectHistoriesDaily,
@@ -26,7 +28,18 @@ import {
 
 vi.mock("./ownerLock.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ownerLock.js")>();
-  return { ...actual, takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership) };
+  return {
+    ...actual,
+    readPlainFile: vi.fn(actual.readPlainFile),
+    takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership),
+  };
+});
+vi.mock("./pruneHistories.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pruneHistories.js")>();
+  return {
+    ...actual,
+    pruneGoneProjectHistoriesDaily: vi.fn(actual.pruneGoneProjectHistoriesDaily),
+  };
 });
 
 function tempDir(prefix: string): string {
@@ -44,7 +57,8 @@ async function projectWithHistory(
   {
     at = Date.now(),
     projectDir = tempDir("hf-prune-project-"),
-    pruneGoneProjectsBudgetMs = undefined as number | undefined,
+    // The open's own background prune starts no history unless asked, so it cannot race the test's prune.
+    pruneGoneProjectsBudgetMs = 0,
   } = {},
 ) {
   mkdirSync(projectDir, { recursive: true });
@@ -55,8 +69,6 @@ async function projectWithHistory(
     now: () => at,
     pruneGoneProjectsBudgetMs,
   });
-  // Lets the open's own daily prune scan first, so it cannot race the test's.
-  await new Promise((settle) => setImmediate(settle));
   return { projectDir, history, id: readId(projectDir)! };
 }
 
@@ -117,6 +129,37 @@ describe("pruneGoneProjectHistories", () => {
     ]);
   });
 
+  // fails without the fix: gone projects waited the full 14 days even when free disk dropped below 5 GB.
+  it("releases a gone project's history immediately when free disk is under 5 GB, while still keeping unmounted drives", async () => {
+    const historyRoot = tempDir("hf-prune-lowdisk-root-");
+    const gone = await projectWithHistory(historyRoot);
+    const unmounted = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    await unmounted.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    rmSync(unmounted.projectDir, { recursive: true, force: true });
+    editRecord(historyRoot, unmounted.id, (rec) => ({
+      ...rec,
+      mount: join(tempDir("hf-prune-unmounted-"), "drive"),
+    }));
+    const elsewhere = { tempDir: historyRoot };
+
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES,
+      }),
+    ).toEqual([]);
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES - 1,
+      }),
+    ).toEqual([gone.id]);
+    expect(existsSync(join(historyRoot, gone.id))).toBe(false);
+    expect(existsSync(join(historyRoot, unmounted.id))).toBe(true);
+  });
+
   it("keeps a moved project's history when it was reopened inside the 14 days, even if it was last edited long ago", async () => {
     const historyRoot = tempDir("hf-prune-root-");
     const gone = await projectWithHistory(historyRoot);
@@ -136,7 +179,11 @@ describe("pruneGoneProjectHistories", () => {
   it("prunes when a history opens a day after the last full prune", async () => {
     const historyRoot = tempDir("hf-prune-root-");
     const start = Date.now();
-    const gone = await projectWithHistory(historyRoot, { at: start });
+    const gone = await projectWithHistory(historyRoot, {
+      at: start,
+      pruneGoneProjectsBudgetMs: Infinity,
+    });
+    await vi.waitFor(() => expect(existsSync(join(historyRoot, ".last-prune"))).toBe(true));
     await gone.history.close();
     rmSync(gone.projectDir, { recursive: true, force: true });
 
@@ -146,7 +193,10 @@ describe("pruneGoneProjectHistories", () => {
     });
     expect(existsSync(join(historyRoot, gone.id))).toBe(true);
     await cli.history.close();
-    const next = await projectWithHistory(historyRoot, { at: start + DAY_MS });
+    const next = await projectWithHistory(historyRoot, {
+      at: start + DAY_MS,
+      pruneGoneProjectsBudgetMs: Infinity,
+    });
     await vi.waitFor(() => expect(existsSync(join(historyRoot, gone.id))).toBe(false));
     await next.history.close();
   });
@@ -222,8 +272,14 @@ describe("pruneGoneProjectHistories", () => {
     });
     const mountPoint = await projectWithHistory(historyRoot);
     await Promise.all([onDrive, deleted, mountPoint].map(({ history }) => history.close()));
-    for (const { id } of [onDrive, mountPoint])
-      editRecord(historyRoot, id, (record) => ({ ...record, dev: Number(record.dev) + 1 }));
+    editRecord(historyRoot, onDrive.id, (record) => ({
+      ...record,
+      mount: dirname(onDrive.projectDir),
+    }));
+    editRecord(historyRoot, mountPoint.id, (record) => ({
+      ...record,
+      mount: mountPoint.projectDir,
+    }));
     rmSync(dirname(onDrive.projectDir), { recursive: true, force: true });
     // What an unmounted drive leaves at its mount point: the folder, without the project in it.
     rmSync(join(mountPoint.projectDir, ".hyperframes"), { recursive: true, force: true });
@@ -235,6 +291,186 @@ describe("pruneGoneProjectHistories", () => {
     ]);
   });
 
+  it("prunes a gone project's history even when the recorded device number changed, as after a reboot", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const gone = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    const otherDev = statSync(historyRoot).dev + 1;
+    editRecord(historyRoot, gone.id, (record) => ({ ...record, dev: otherDev }));
+    rmSync(gone.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: later })).toEqual([gone.id]);
+  });
+
+  it("keeps a legacy dev-only record whose device changed, and migrates a live project to mount on open", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const currentDev = statSync(historyRoot).dev;
+    const legacyMismatch = await projectWithHistory(historyRoot);
+    const legacySameBoot = await projectWithHistory(historyRoot);
+    const legacyLive = await projectWithHistory(historyRoot);
+    await Promise.all(
+      [legacyMismatch, legacySameBoot, legacyLive].map(({ history }) => history.close()),
+    );
+    editRecord(historyRoot, legacyMismatch.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev + 1,
+    }));
+    editRecord(historyRoot, legacySameBoot.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev,
+    }));
+    editRecord(historyRoot, legacyLive.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev + 1,
+    }));
+    rmSync(legacyMismatch.projectDir, { recursive: true, force: true });
+    rmSync(legacySameBoot.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: historyRoot, now: later }),
+    ).toEqual([legacySameBoot.id]);
+    expect(existsSync(join(historyRoot, legacyMismatch.id))).toBe(true);
+
+    const reopened = await projectWithHistory(historyRoot, { projectDir: legacyLive.projectDir });
+    expect(reopened.id).toBe(legacyLive.id);
+    await reopened.history.close();
+    const migrated = JSON.parse(
+      readFileSync(join(historyRoot, legacyLive.id, "project.json"), "utf-8"),
+    );
+    expect(typeof migrated.mount).toBe("string");
+    expect(migrated.dev).toBeUndefined();
+    rmSync(legacyLive.projectDir, { recursive: true, force: true });
+    expect(
+      await prunedIds(historyRoot, {
+        tempDir: historyRoot,
+        homeDir: historyRoot,
+        now: pastKeepWindow(),
+      }),
+    ).toEqual([legacyLive.id]);
+  });
+
+  it("prunes a legacy dev-only home project whose folder is gone even when dev changed after a reboot", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = tempDir("hf-prune-home-");
+    const currentDev = statSync(home).dev;
+    const rebootedHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "project"),
+    });
+    const emptyMountInHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "external-mount"),
+    });
+    const unmountedUnderHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "mnt-ext", "project"),
+    });
+    const outsideHome = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-drive-"), "project"),
+    });
+    await Promise.all(
+      [rebootedHome, emptyMountInHome, unmountedUnderHome, outsideHome].map(({ history }) =>
+        history.close(),
+      ),
+    );
+    for (const { id } of [rebootedHome, emptyMountInHome, unmountedUnderHome, outsideHome]) {
+      editRecord(historyRoot, id, ({ mount: _mount, ...record }) => ({
+        ...record,
+        dev: currentDev + 1,
+      }));
+    }
+    rmSync(rebootedHome.projectDir, { recursive: true, force: true });
+    rmSync(join(emptyMountInHome.projectDir, ".hyperframes"), { recursive: true, force: true });
+    rmSync(unmountedUnderHome.projectDir, { recursive: true, force: true });
+    rmSync(dirname(outsideHome.projectDir), { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
+    ).toEqual([rebootedHome.id]);
+    expect(existsSync(join(historyRoot, emptyMountInHome.id))).toBe(true);
+    expect(existsSync(join(historyRoot, unmountedUnderHome.id))).toBe(true);
+    expect(existsSync(join(historyRoot, outsideHome.id))).toBe(true);
+  });
+
+  it("keeps a legacy dev-only home project when home itself is empty or is the filesystem root", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = tempDir("hf-prune-empty-home-");
+    const entry = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "project"),
+    });
+    await entry.history.close();
+    editRecord(historyRoot, entry.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: statSync(home).dev + 1,
+    }));
+    rmSync(entry.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
+    ).toEqual([]);
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: "/", now: later }),
+    ).toEqual([]);
+  });
+
+  it("prunes a legacy dev-only temp project whose folder is gone even when dev changed", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const scratch = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-scratch-"), "project"),
+    });
+    await scratch.history.close();
+    editRecord(historyRoot, scratch.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: statSync(historyRoot).dev + 1,
+    }));
+    rmSync(dirname(scratch.projectDir), { recursive: true, force: true });
+
+    expect(await prunedIds(historyRoot, { homeDir: historyRoot })).toEqual([scratch.id]);
+  });
+
+  it("identifies mount points and tells a rebooted volume apart from an unmounted external disk", async () => {
+    const statFrom = (devs: Record<string, number>) => async (path: string) =>
+      path in devs ? { dev: devs[path]! } : undefined;
+    const identity = async (path: string) => path;
+
+    const boot1 = statFrom({
+      "/": 10,
+      "/Users": 11,
+      "/Users/alice": 11,
+      "/Users/alice/proj": 11,
+      "/Volumes": 11,
+      "/Volumes/Ext": 12,
+      "/Volumes/Ext/proj": 12,
+      "/tmp": 10,
+      "/tmp/proj": 10,
+    });
+    expect(await mountPointOffThread("/Users/alice/proj", undefined, boot1, identity)).toBe(
+      "/Users",
+    );
+    expect(await mountPointOffThread("/Volumes/Ext/proj", undefined, boot1, identity)).toBe(
+      "/Volumes/Ext",
+    );
+    expect(await mountPointOffThread("/tmp/proj", undefined, boot1, identity)).toBe("/");
+
+    // After reboot every st_dev shifts; mounted volumes still differ from their parent.
+    const boot2 = statFrom({
+      "/": 20,
+      "/Users": 21,
+      "/Volumes": 21,
+      "/Volumes/Ext": 22,
+    });
+    expect(await isMountPointHere("/", boot2)).toBe(true);
+    expect(await isMountPointHere("/Users", boot2)).toBe(true);
+    expect(await isMountPointHere("/Volumes/Ext", boot2)).toBe(true);
+
+    // Unmounted external disk: either the mount folder is gone or left empty on its parent volume.
+    const unmountedGone = statFrom({ "/": 20, "/Volumes": 21 });
+    const unmountedEmpty = statFrom({ "/": 20, "/Volumes": 21, "/Volumes/Ext": 21 });
+    expect(await isMountPointHere("/Volumes/Ext", unmountedGone)).toBe(false);
+    expect(await isMountPointHere("/Volumes/Ext", unmountedEmpty)).toBe(false);
+  });
+
   it("prunes a history recorded without its disk only when its folder is there without the project", async () => {
     const historyRoot = tempDir("hf-prune-root-");
     const emptied = await projectWithHistory(historyRoot);
@@ -244,7 +480,8 @@ describe("pruneGoneProjectHistories", () => {
     });
     const all = [emptied, folderGone, parentGone];
     await Promise.all(all.map(({ history }) => history.close()));
-    for (const { id } of all) editRecord(historyRoot, id, ({ dev: _dev, ...record }) => record);
+    for (const { id } of all)
+      editRecord(historyRoot, id, ({ dev: _dev, mount: _mount, ...record }) => record);
     rmSync(join(emptied.projectDir, ".hyperframes"), { recursive: true, force: true });
     // An unmounted disk leaves its mount point, so a missing folder under it may just be unplugged.
     rmSync(folderGone.projectDir, { recursive: true, force: true });
@@ -262,7 +499,7 @@ describe("pruneGoneProjectHistories", () => {
       projectDir: join(tempDir("hf-prune-scratch-"), "project"),
     });
     await scratch.history.close();
-    editRecord(historyRoot, scratch.id, ({ dev: _dev, ...record }) => record);
+    editRecord(historyRoot, scratch.id, ({ dev: _dev, mount: _mount, ...record }) => record);
     rmSync(dirname(scratch.projectDir), { recursive: true, force: true });
 
     expect(await prunedIds(historyRoot)).toEqual([scratch.id]);
@@ -363,5 +600,74 @@ describe.skipIf(process.platform === "win32")("pruneGoneProjectHistoriesDaily wi
     }
     expect(elapsed).toBeLessThan(2_000);
     await vi.waitFor(() => expect(lstatSync(stamp).isFile()).toBe(true));
+  });
+});
+
+describe("a history's close and its daily prune", () => {
+  async function goneHistory(historyRoot: string) {
+    const gone = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    return join(historyRoot, gone.id);
+  }
+
+  it("close waits for the end of the prune its open started", async () => {
+    let letGo = () => {};
+    const end = vi.fn(() => new Promise<void>((resolve) => (letGo = resolve)));
+    vi.mocked(pruneGoneProjectHistoriesDaily).mockReturnValueOnce(end);
+    const { history } = await projectWithHistory(tempDir("hf-prune-root-"));
+    let closed = false;
+    const closing = history.close().then(() => (closed = true));
+    // fails without the fix: close never ended the prune, which went on writing in the history root.
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(closed).toBe(false);
+    letGo();
+    await closing;
+  });
+
+  it("an ended prune finishes the history in hand, starts no other and stamps no day", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const homes = [await goneHistory(historyRoot), await goneHistory(historyRoot)];
+    const { takeHistoryOwnership: take } =
+      await vi.importActual<typeof import("./ownerLock.js")>("./ownerLock.js");
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const asked: string[] = [];
+    vi.mocked(takeHistoryOwnership).mockImplementation((home, ...rest) => {
+      asked.push(home);
+      return asked.length === 1 ? held.then(() => take(home, ...rest)) : take(home, ...rest);
+    });
+    onTestFinished(() => void vi.mocked(takeHistoryOwnership).mockImplementation(take));
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow(), {
+      budgetMs: Infinity,
+    });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    const ended = end();
+    letGo();
+    await ended;
+    const [inHand, other] = homes[0] === asked[0] ? homes : [homes[1]!, homes[0]!];
+    expect([existsSync(inHand!), existsSync(other!)]).toEqual([false, true]);
+    expect(existsSync(join(historyRoot, ".last-prune"))).toBe(false);
+    expect(pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow())).not.toBe(end);
+  });
+
+  it("a prune ended before it starts ends at once and never runs", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = await goneHistory(historyRoot);
+    vi.mocked(readPlainFile).mockClear();
+    vi.useFakeTimers({ toFake: ["setImmediate"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    // fails without the fix: the end waited for a start that frozen timers never let happen.
+    await end();
+    const next = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    expect(next).not.toBe(end);
+    await next();
+    vi.runAllTimers();
+    vi.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+    // fails without the fix: a start after its end still read the day stamp and pruned.
+    expect(readPlainFile).not.toHaveBeenCalled();
+    expect(existsSync(home)).toBe(true);
   });
 });

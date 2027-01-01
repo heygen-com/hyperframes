@@ -5,22 +5,26 @@
  * providing a CLI-specific adapter for single-project, in-process rendering.
  */
 
-import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/core/preview-proof";
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
+import {
+  PREVIEW_NONCE_HEADER,
+  previewProof,
+  previewToken,
+  STUDIO_KEY_HEADER,
+  STUDIO_TICKET_PATH,
+} from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { realpath, terminalLines, terminalText } from "@hyperframes/core";
-import { stackOrMessage } from "../utils/errorMessage.js";
+import { realpath, terminalFailure, terminalText } from "@hyperframes/core";
 import {
   createReadStream,
   existsSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
   unlinkSync,
 } from "node:fs";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve, join, basename, relative, sep } from "node:path";
@@ -47,6 +51,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
+import { createLaunchTickets, newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -54,9 +59,14 @@ import {
   previewAllowedHostsFromEnv,
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
+import { mountHistoryRelease } from "./historyReleaseRoute.js";
+import { mountHistoryUndo } from "./historyUndoRoute.js";
+import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOff, outsideAssetsDecisionOff } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
+import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
@@ -79,15 +89,14 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   createPreviewDocumentStore,
   thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
+  thumbnailLoadLimitMs,
   grantCaptureLoads,
   type ResolvedProject,
   type RenderJobState,
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
   openProjectHistory,
-  HistoryBusyError,
-  HistoryClosedError,
-  historyCache,
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
@@ -438,6 +447,9 @@ export interface StudioServerOptions {
   /** Where project histories are kept; defaults to ~/.cache/hyperframes/history. */
   historyRoot?: string;
   origin?: () => string | undefined;
+  /** This user's Studio key. When set, every route but public code and frame-token paths needs it, a link code
+   * minted from it, or the key this server makes for its own Studio page; `hyperframes preview` sets it. */
+  studioKey?: string;
 }
 
 export interface StudioServer {
@@ -468,12 +480,7 @@ export async function loadPreviewServerBuildSignature(): Promise<string> {
   ]);
 }
 
-// Rewrite the viewport meta + inline width/height in every written .html to the
-// host composition's dimensions, so an installed fragment matches the host
-// canvas. Applies to ALL written files — including any .html a dependency ships,
-// not just the requested block's — which is intentional. No-op when the host
-// index.html is absent or carries no dimensions.
-function rewriteWrittenToHostViewport(projectDir: string, written: string[]): void {
+function hostViewportTransform(projectDir: string): ((html: string) => string) | undefined {
   const indexPath = join(projectDir, "index.html");
   if (!existsSync(indexPath)) return;
   const indexHtml = readFileSync(indexPath, "utf-8");
@@ -481,9 +488,7 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
   const hostH = indexHtml.match(/data-height="(\d+)"/)?.[1];
   if (!hostW || !hostH) return;
 
-  for (const absPath of written) {
-    if (!absPath.endsWith(".html")) continue;
-    let content = readFileSync(absPath, "utf-8");
+  return (content) => {
     content = content.replace(
       /(<meta\s+name="viewport"\s+content="width=)\d+(,\s*height=)\d+/i,
       `$1${hostW}$2${hostH}`,
@@ -497,8 +502,8 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
         return match;
       },
     );
-    replaceFileAtomically(absPath, content, statSync(absPath).mode);
-  }
+    return content;
+  };
 }
 
 function previewDocumentStore(projectDir: string): PreviewApiAdapter["previewDocuments"] {
@@ -528,7 +533,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const project: ResolvedProject = { id: projectId, dir: projectDir, title: projectId };
   let cachedProjectSignature: string | null = null;
+  let cachedOutsideAssets: { allowed: boolean; inputs: Map<string, string> } | null = null;
+  let refreshingOutsideAssets: Promise<boolean> | null = null;
   watcher.addListener((changedPath) => {
+    cachedOutsideAssets = null;
     if (changedPath === "." || affectsProjectSignature(projectDir, join(projectDir, changedPath))) {
       cachedProjectSignature = null;
     }
@@ -539,37 +547,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return cachedProjectSignature;
   };
 
-  // Opened on first use, so a server that never serves Studio's history never writes one. A failed open stays off
-  // for this run; one another process was holding is tried again on the next request, which no write waits for.
-  let ownerWaitMs: number | undefined;
-  const historyUrl = () => {
-    const origin = options.origin?.();
-    return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
-  };
-  const histories = historyCache(() =>
-    openProjectHistory({
-      projectDir,
-      historyRoot: options.historyRoot ?? DEFAULT_HISTORY_ROOT,
-      ownerWaitMs,
-      ownerUrl: historyUrl(),
-    })
-      .then((history) => {
-        ownerWaitMs = undefined;
-        return history;
-      })
-      .catch((error: unknown) => {
-        console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-        if (error instanceof HistoryBusyError) ownerWaitMs = 0;
-        if (error instanceof HistoryBusyError || error instanceof HistoryClosedError)
-          histories.forget(projectDir);
-        return null;
-      }),
-  );
-  const projectHistory = () => histories.get(projectDir);
-  const hostAppOwnsHistory = insideHostApp();
-  watcher.addListener((changedPath) => {
-    void histories.peek(projectDir)?.then((opened) => opened?.noteChange(changedPath));
+  const history = createPreviewHistory({
+    openHistory: openProjectHistory,
+    projectDir,
+    historyRoot:
+      options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
+    ownerUrl: () => {
+      const origin = options.origin?.();
+      return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
+    },
   });
+  const hostAppOwnsHistory = insideHostApp();
+  if (!hostAppOwnsHistory) watcher.addListener(history.noteChange);
 
   const inFlightRenders = new Map<AbortController, Promise<void>>();
   // Set synchronously by shutdown() before any await, so a render or
@@ -583,9 +572,26 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewWarnings.add(line);
     console.warn(`[studio] ${line}`);
   };
+  const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
+    if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
+    const kept = cachedOutsideAssets;
+    if (kept && (await inputsUnchanged(kept.inputs)) && cachedOutsideAssets === kept)
+      return kept.allowed;
+    refreshingOutsideAssets ??= outsideAssetsDecisionOff(projectDir, warnPreviewOnce)
+      .then((decision) => {
+        cachedOutsideAssets = decision;
+        return decision.allowed;
+      })
+      .finally(() => {
+        refreshingOutsideAssets = null;
+      });
+    return refreshingOutsideAssets;
+  };
 
   const adapter: PreviewApiAdapter = {
-    history: () => (hostAppOwnsHistory ? null : projectHistory()),
+    history: () => (hostAppOwnsHistory ? null : history.get()),
+    beginWrite: history.beginWrite,
+    historyState: () => (hostAppOwnsHistory ? null : history.state()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
     // otherwise honor the project's hyperframes.json media.autoProxy so every
@@ -599,6 +605,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewDocuments: previewDocumentStore(projectDir),
 
     resolveProject: (id: string) => (id === projectId ? project : null),
+
+    outsideAssetsAllowed: previewOutsideAssetsAllowed,
 
     async bundle(dir, options): Promise<string | null> {
       try {
@@ -616,7 +624,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       } catch (err) {
         const { isCompositionTooLargeError } = await import("@hyperframes/core/compiler");
         if (isCompositionTooLargeError(err)) throw err;
-        console.error("[studio] Bundle failed:", terminalLines(stackOrMessage(err)));
+        console.error("[studio] Bundle failed:", terminalFailure(err));
         return null;
       }
     },
@@ -635,7 +643,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const preparedDirs = [gifOutputDir, gifDownloadDir, heifOutputDir];
       if (!preparedDirs.every((dir) => isLinkFreeWithinProject(project.dir, dir)))
         return injectDeterministicFontFaces(html);
-      const allowOutsideFiles = outsideAssetsAllowed(project.dir, undefined, warnPreviewOnce);
+      const allowOutsideFiles = await previewOutsideAssetsAllowed(project.dir);
       const { html: htmlWithJpegs } = await prepareHeifImageInputs(html, {
         projectDir: project.dir,
         downloadDir: gifDownloadDir,
@@ -714,15 +722,17 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const startTime = Date.now();
       const cpu = startRenderCpuSampler(opts.telemetryOptOut !== true);
       const run = (async () => {
+        const existingOutput = existsSync(opts.outputPath);
         let renderJob: RenderJob | undefined;
         const removeCancelledOutput = () => {
           // User-initiated cancel: not a failure. Remove any output so the
           // cancelled job doesn't resurrect in the render history.
           state.status = "cancelled";
+          if (existingOutput && state.outputPath === opts.outputPath) return;
           for (const suffix of ["", ".meta.json"]) {
             const fp = suffix
-              ? opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
-              : opts.outputPath;
+              ? state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
+              : state.outputPath;
             try {
               if (existsSync(fp)) unlinkSync(fp);
             } catch {
@@ -737,10 +747,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             process.env.PRODUCER_HEADLESS_SHELL_PATH = browser.executablePath;
           }
 
-          const allowOutsideProjectAssets = outsideAssetsAllowed(
+          const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(
             opts.project.dir,
             opts.composition,
-            (line) => console.warn(`[studio] ${line}`),
           );
           const manifestContent = readStudioManualEditManifestContent(opts.project.dir);
           const manualEditsRenderScript = createStudioManualEditsRenderBodyScript(manifestContent);
@@ -755,6 +764,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             ...(manualEditsRenderScript ? { renderBodyScripts: [manualEditsRenderScript] } : {}),
             ...(opts.composition ? { entryFile: opts.composition } : {}),
             ...(opts.variables ? { variables: opts.variables } : {}),
+            ...(opts.range ? { range: opts.range } : {}),
             ...encoderJobOptions(opts),
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),
@@ -783,6 +793,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
               onProgress,
               abortController.signal,
             );
+            state.outputPath = job.outputPath ?? opts.outputPath;
           } finally {
             releaseSlot();
           }
@@ -795,7 +806,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           if (job.audioLoweredDb !== undefined) state.audioLoweredDb = job.audioLoweredDb;
           state.status = "complete";
           state.progress = 100;
-          const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+          const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
           writeFileSync(
             metaPath,
             JSON.stringify({
@@ -820,16 +831,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           state.error = err instanceof Error ? err.message : String(err);
           // fallow-ignore-next-line code-duplication
           refreshTelemetryPosture();
-          emitStudioRenderError(
-            opts,
-            Date.now() - startTime,
-            state.stage,
-            err,
-            renderJob,
-            cpu.stop(),
-          );
+          emitStudioRenderError(opts, Date.now() - startTime, err, renderJob, cpu.stop());
           try {
-            const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+            const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
             writeFileSync(metaPath, JSON.stringify({ status: "failed" }));
           } catch {
             /* ignore */
@@ -887,7 +891,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           async (page) => {
             await page.setViewport(viewport);
             await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-            await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+            await page.goto(opts.previewUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: thumbnailLoadLimitMs(),
+            });
             await assertWebGpuAdapterAvailable(
               page,
               requiresWebGpu,
@@ -936,7 +943,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (!opts.signal.aborted) {
           console.warn(
             "[Studio] Thumbnail generation failed:",
-            terminalText(err instanceof Error ? err.message : String(err)),
+            terminalText(thumbnailFailureWithoutValues(err, opts.previewUrl)),
           );
         }
         return null;
@@ -946,8 +953,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     async listRegistryCatalog() {
       const { listRegistryItems, loadAllItems } = await import("../registry/resolver.js");
       const { loadProjectConfig } = await import("../utils/projectConfig.js");
+      const { fromReceivedRegistry } = await import("../commands/add.js");
       // The same registry `add` installs from, so the panel lists what can be installed.
-      const registry = { baseUrl: loadProjectConfig(projectDir).registry };
+      const baseUrl = loadProjectConfig(projectDir).registry;
+      const registry = { baseUrl, publicOnly: fromReceivedRegistry(projectDir, baseUrl) };
       const entries = await listRegistryItems(undefined, registry);
       const blockAndComponentEntries = entries.filter(
         (e) => e.type === "hyperframes:block" || e.type === "hyperframes:component",
@@ -957,21 +966,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
     async installRegistryBlock(opts) {
       const { addToProject, primaryInstalledTarget } = await import("../commands/add.js");
-      const { recordRewrittenInstall } = await import("../registry/installer.js");
       const { registryTargetPath } = await import("../registry/publication.js");
       const { result, item } = await addToProject({
         name: opts.blockName,
         projectDir: opts.project.dir,
         skipClipboard: true,
         source: "studio",
+        transformHtml: hostViewportTransform(opts.project.dir),
       });
       for (const warning of result.warnings) {
         process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);
       }
       const written = result.written;
-
-      rewriteWrittenToHostViewport(opts.project.dir, written);
-      recordRewrittenInstall(opts.project.dir, written);
 
       // The item's own file first, as add recorded it, since Studio mounts the first .html it gets.
       const root = realpath(opts.project.dir);
@@ -990,6 +996,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // ── Build the Hono app ─────────────────────────────────────────────────
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
   const allowedHosts = previewAllowedHostsFromEnv();
 
@@ -1012,6 +1019,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       403,
     );
   });
+
+  const studioKeys = options.studioKey
+    ? { user: options.studioKey, session: newStudioSessionKey() }
+    : null;
+  if (studioKeys) {
+    const tickets = createLaunchTickets();
+    app.use(requireStudioKey(studioKeys, tickets));
+    app.post(STUDIO_TICKET_PATH, (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ticket: tickets.issue() });
+    });
+  }
 
   // Config probe endpoint — used by port detection to identify existing
   // HyperFrames instances and reuse them instead of spawning duplicates.
@@ -1041,6 +1060,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     };
     return serve();
   });
+
+  mountHistoryRelease(app, history.release);
+  mountHistoryUndo(app, history.undoNamed);
 
   // CLI-specific routes (before shared API)
   app.get("/api/runtime.js", (c) => {
@@ -1145,7 +1167,11 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (shouldWatchProjectFile(changedPath)) listener(changedPath);
       };
       watcher.addListener(wrappedListener);
-      if (!stream.aborted) await new Promise<void>((tabClosed) => stream.onAbort(tabClosed));
+      const tabClosed = history.tabOpened(() => {
+        stream.writeSSE({ event: "history-away", data: "" }).catch(() => {});
+      });
+      if (!stream.aborted) await new Promise<void>((aborted) => stream.onAbort(aborted));
+      tabClosed();
       watcher.removeListener(wrappedListener);
     });
   });
@@ -1209,10 +1235,16 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Mount the shared studio API at /api.
   // Use fetch() forwarding (not .route()) so the sub-app sees paths without
   // the /api prefix — the shared module's path extraction uses c.req.path.
-  const api = createStudioApi(adapter, { allowedHosts, sandboxThumbnailCaptures: true });
+  const api = createStudioApi(adapter, {
+    allowedHosts,
+    sandboxThumbnailCaptures: true,
+    sandboxDirectOpens: true,
+    refuseOtherSitesPlainFileLoads: true,
+  });
+  api.onError(answerFailedRoute);
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
-    url.pathname = url.pathname.slice(4); // Strip "/api" prefix
+    url.pathname = url.pathname.replace(/^\/[^/]*/, ""); // Strip the "/api" segment however it is spelled
     const forwardReq = new Request(url.toString(), {
       method: c.req.method,
       headers: c.req.raw.headers,
@@ -1261,6 +1293,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Studio routes by hash, so only its entry paths get the shell, and only its own pages may frame it.
   const serveStudioShell = (c: Context) => {
     for (const [name, value] of Object.entries(SAME_ORIGIN_FRAMING_HEADERS)) c.header(name, value);
+    c.header("Referrer-Policy", "strict-origin");
     const indexPath = resolve(studioDir, "index.html");
     const indexContent = readBundleFile(indexPath);
     if (indexContent === null) {
@@ -1334,9 +1367,12 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     // (`HYPERFRAMES_PREVIEW_HOST=0.0.0.0`) needs it to stay in agreement with
     // the CLI. See buildStudioHeadScriptsForHost.
     const headScript = buildStudioHeadScriptsForHost(buildRuntimeEnvScript(), c.req.header("host"));
+    const keyMeta = studioKeys
+      ? `<meta name="${STUDIO_KEY_HEADER}" content="${studioKeys.session}">`
+      : "";
     html = html.replace(
       "<head>",
-      `<head><meta name="hyperframes-local-share" content="1">${headScript}`,
+      `<head><meta name="hyperframes-local-share" content="1">${keyMeta}${headScript}`,
     );
     // The shell names the current hashed bundle, so it always revalidates.
     // `no-cache` not `no-store`: same refetch without an ETag, but `no-store`
@@ -1350,7 +1386,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const shutdown = async (): Promise<void> => {
     shuttingDown = true;
     // Commits any open edit window; bounded with the renders below, so a history still opening cannot hold exit.
-    const closeHistory = histories.closeAll().catch(() => {});
+    const closeHistory = history.close().catch(() => {});
     const renders = [...inFlightRenders];
     for (const [abortController] of renders) abortController.abort();
     const { killTrackedProcesses, closeBrowserPool } = await import("@hyperframes/engine");

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { isHtmlElement } from "@hyperframes/core/runtime/dom-realm";
 import { readRuntimeKeyframes } from "../../hooks/gsapRuntimeKeyframes";
 import { readGsapPositionFromIframe } from "../../hooks/gsapPositionDetection";
+import { useGsapSnapshotVersion } from "../../hooks/gsapFrameSnapshot";
 import { elementHome, transformWDivisor } from "@hyperframes/core/runtime/editing-port";
 import { isElementVisibleForOverlay } from "./domEditOverlayGeometry";
 import {
@@ -9,9 +10,13 @@ import {
   type MotionPathGeometry,
   type MotionPathHome,
 } from "./motionPathGeometry";
-import { subscribeOverlayFrame } from "./overlayFrameLoop";
+import { requestOverlayFrames, subscribeOverlayFrame } from "./overlayFrameLoop";
 import { usePlayerStore } from "../../player/store/playerStore";
-import { previewFrameOpaque, previewRequest } from "../../player/lib/previewChannel";
+import {
+  onPreviewGestureHeld,
+  previewFrameOpaque,
+  previewRequest,
+} from "../../player/lib/previewChannel";
 
 type Rect = { left: number; top: number; width: number; height: number };
 
@@ -25,6 +30,9 @@ function rectsClose(a: Rect, b: Rect): boolean {
 }
 
 const sealedPlugins = new WeakMap<HTMLIFrameElement, boolean>();
+
+const sealedReadPending = (iframe: HTMLIFrameElement | null) =>
+  !!iframe && previewFrameOpaque(iframe);
 
 export function hasMotionPathPlugin(iframe: HTMLIFrameElement | null): boolean {
   if (iframe && previewFrameOpaque(iframe)) return sealedPlugins.get(iframe) ?? false;
@@ -62,7 +70,13 @@ export async function sealedMotionPathHome(
   iframe: HTMLIFrameElement,
   selector: string,
 ): Promise<(SealedHome & { plugin: boolean }) | null> {
-  const reply = await previewRequest(iframe, "motion-path-home", { selector });
+  const reply = await previewRequest(
+    iframe,
+    "motion-path-home",
+    { selector },
+    undefined,
+    "behind-drafts",
+  );
   if (!reply || typeof reply.plugin !== "boolean" || typeof reply.visible !== "boolean")
     return null;
   sealedPlugins.set(iframe, reply.plugin);
@@ -84,6 +98,7 @@ export function useMotionPathData(
 } {
   const [rect, setRect] = useState<Rect | null>(null);
   const [geometry, setGeometry] = useState<MotionPathGeometry | null>(null);
+  const snapshotVersion = useGsapSnapshotVersion();
   const resolvedForRef = useRef<string | null>(null);
   const geometryResolved = resolvedForRef.current === selector;
   const [visibleInPreview, setVisibleInPreview] = useState(true);
@@ -139,11 +154,16 @@ export function useMotionPathData(
       setHome((prev) => (prev && sameHome(prev, h) ? prev : h));
       setPScale((p) => (Math.abs(p - ps) < 0.001 ? p : ps));
     };
-    // One request at a time; a tick while it is out skips, the next one after it asks again.
+    // One request at a time; pause while a preview gesture is held so reads stay off the drag port.
     let asking = false;
     let stopped = false;
+    let gestureHeld = false;
+    const unhear = onPreviewGestureHeld((held) => {
+      gestureHeld = held;
+      if (!held) requestOverlayFrames();
+    });
     const askSealed = (frame: HTMLIFrameElement) => {
-      if (asking) return;
+      if (asking || gestureHeld) return;
       asking = true;
       void sealedMotionPathHome(frame, selector).then((reply) => {
         asking = false;
@@ -153,6 +173,7 @@ export function useMotionPathData(
     const stop = subscribeOverlayFrame(tick);
     return () => {
       stopped = true;
+      unhear();
       stop();
     };
   }, [selector, iframeRef, drawn]);
@@ -180,19 +201,18 @@ export function useMotionPathData(
       // Position-only: never let a co-located size/scale tween shadow the path.
       const read = readRuntimeKeyframes(iframeRef.current, selector, undefined, ["x", "y"]);
       const base = read ? readGsapPositionFromIframe(iframeRef.current, selector) : null;
+      if (read && !base && sealedReadPending(iframeRef.current)) {
+        if (resolvedForRef.current !== selector) setGeometry(null);
+        return;
+      }
       const next = buildMotionPathGeometry(read, base ?? undefined);
-      setGeometry((prev) =>
-        prev?.kind === next?.kind &&
-        JSON.stringify([prev?.nodes, prev?.start]) === JSON.stringify([next?.nodes, next?.start])
-          ? prev
-          : next,
-      );
+      setGeometry((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       resolvedForRef.current = selector;
     };
     recompute();
     const id = window.setInterval(recompute, 250);
     return () => window.clearInterval(id);
-  }, [selector, iframeRef]);
+  }, [selector, iframeRef, snapshotVersion]);
 
   return { rect, geometry, geometryResolved, visibleInPreview, home, pScale };
 }

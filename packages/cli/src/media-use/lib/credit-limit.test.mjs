@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { heygenTtsGenerate } from "./voice-provider.mjs";
-import { creditLimit, creditsSpent } from "./credit-limit.mjs";
+import { creditLimit, creditsSpent, strictestLimit } from "./credit-limit.mjs";
 
 function project(files) {
   const dir = mkdtempSync(join(tmpdir(), "hf-limit-"));
@@ -17,7 +16,17 @@ function project(files) {
 test("no limit file means no limit; a malformed one is an error, not no limit", () => {
   assert.equal(creditLimit(project({})), undefined);
   assert.equal(creditLimit(project({ "credit-limit.json": '{"credits": 500}' })), 500);
-  assert.throws(() => creditLimit(project({ "credit-limit.json": '{"credits": "lots"}' })));
+  for (const credits of ["lots", [50], true, null]) {
+    assert.throws(() => creditLimit(project({ "credit-limit.json": JSON.stringify({ credits }) })));
+  }
+});
+
+test("an empty limit file stops a job even when its output folder has a limit", () => {
+  const dir = project({ "credit-limit.json": "" });
+  const folder = join(dir, "output");
+  mkdirSync(join(folder, ".hyperframes"), { recursive: true });
+  writeFileSync(join(folder, ".hyperframes", "credit-limit.json"), '{"credits": 50}');
+  assert.throws(() => strictestLimit(dir, folder), /credit-limit\.json/);
 });
 
 test("spent is the last credits each job key logged", () => {
@@ -47,9 +56,4 @@ test("a logged amount that is negative or not finite holds nothing", () => {
   const spent = creditsSpent(project({ "heygen-jobs.jsonl": rows.join("\n") }));
   assert.equal(spent.total, 20);
   assert.deepEqual([...spent.keys.keys()], ["c"]);
-});
-
-test("resolve's HeyGen voice is refused under a limit before the heygen CLI runs", async () => {
-  const dir = project({ "credit-limit.json": '{"credits": 10}' });
-  await assert.rejects(heygenTtsGenerate("hello", { projectDir: dir }), /credit limit of 10/);
 });

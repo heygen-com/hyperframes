@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileContentVersion, hashOfVersion, recordFileWriteReceipt } from "../helpers/fileVersion";
-import { SETTLE_MS } from "./blobStore";
+import { SETTLE_MS, blobPath } from "./blobStore";
 import { START, type HistoryWho } from "./historyLog";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory";
 
@@ -51,7 +51,7 @@ async function project(options = {}) {
   cleanup.push(() => history.close());
   const write = (content: string) => writeFileSync(join(projectDir, "index.html"), content);
   const read = () => readFileSync(join(projectDir, "index.html"), "utf-8");
-  return { projectDir, history, write, read, index: join(projectDir, "index.html") };
+  return { projectDir, historyRoot, history, write, read, index: join(projectDir, "index.html") };
 }
 
 describe("a file an outside save has emptied but not yet written", () => {
@@ -213,5 +213,29 @@ describe("a file still being written when the history first opens", () => {
       "The project's starting copy is still being saved",
     );
     expect(readFileSync(join(projectDir, "media.txt"), "utf-8")).toBe("recorded");
+  });
+});
+
+describe("bytes a save replaced that history has not read back yet", () => {
+  // fails without the fix: the 200 replaced bytes counted against the budget, so the edit's own entry was dropped.
+  it("stay kept, and never push an edit out of a history within its budget", async () => {
+    const { projectDir, historyRoot, history, write } = await project({ budgetBytes: 64 });
+    const replaced = "x".repeat(200);
+    // Nothing is on disk there, so no sweep reads it and its note stays.
+    recordFileWriteReceipt(join(projectDir, "away.html"), {
+      path: "away.html",
+      version: fileContentVersion("saved"),
+      writeToken: "studio",
+      overwrote: replaced,
+    });
+    write("<h1>Edited</h1>");
+    await history.claim(you, "Edit", ["index.html"]);
+    expect(history.list().map((entry) => entry.label)).toEqual(["Edit"]);
+    expect(history.peek(START)!["index.html"]).toBe(
+      hashOfVersion(fileContentVersion("<h1>Hello</h1>")),
+    );
+    const blobs = join(historyRoot, history.projectId, "blobs");
+    const kept = blobPath(blobs, hashOfVersion(fileContentVersion(replaced))!);
+    expect(readFileSync(kept, "utf-8")).toBe(replaced);
   });
 });

@@ -204,6 +204,11 @@ async function main() {
     cpSync(motionSampleScript, join(DIST, "commands", "motion-sample.browser.js"));
   }
 
+  const blankSpanScript = join(CLI_ROOT, "src", "commands", "blank-span.browser.js");
+  if (existsSync(blankSpanScript)) {
+    cpSync(blankSpanScript, join(DIST, "commands", "blank-span.browser.js"));
+  }
+
   // Player bundles for the standalone browser player used by `present` and
   // `play`. resolvePlayerPath/resolveSlideshowPath look for these alongside the
   // built CLI (dist/<name>.global.js), so they must ship in the package — the
@@ -228,9 +233,6 @@ async function main() {
   // The bundled inspector reads its page runtime from beside its own chunk.
   const inspectorRuntime = join(REPO_ROOT, "packages", "inspector", "dist", "inspection.js");
   cpSync(inspectorRuntime, join(DIST, "inspection.js"));
-
-  // Windows process reads run this file with -File (utils/windowsProcesses.ts), found beside the bundled chunks.
-  cpSync(join(CLI_ROOT, "src", "utils", "processes.ps1"), join(DIST, "processes.ps1"));
 
   copyGsapVendorFiles();
 

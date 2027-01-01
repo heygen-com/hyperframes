@@ -11,7 +11,7 @@
  * where `siteId` is derived from a SHA-256 over the project files.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -21,7 +21,7 @@ import {
   buildAudioSidecar,
   buildProbeFacts,
   hashProjectDir,
-  isPrivateSitePath,
+  siteSelectsFile,
   listSiteFilesForUpload,
   wantsAudioSidecar,
   wantsProbeFacts,
@@ -100,6 +100,7 @@ export async function ensureSiteStored(
   site: SiteHandle,
   s3: S3Client,
   projectDir?: string,
+  includeOutsideFiles = false,
 ): Promise<SiteHandle> {
   if (!isSiteManifestUri(site.projectS3Uri)) return site;
   const { bucket } = parseS3Uri(site.projectS3Uri);
@@ -119,11 +120,10 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        const localPath = projectDir && join(projectDir, path);
-        const reupload =
-          localPath && !isPrivateSitePath(path) && (await hasContent(localPath, sha256));
-        if (!reupload) return void missing.push(path);
-        await putContentStoreFile(s3, localPath, bucket, sha256);
+        const outside = includeOutsideFiles === true ? "include" : "exclude";
+        if (!projectDir || !(await restorable(projectDir, path, sha256, outside)))
+          return void missing.push(path);
+        await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);
       }
     });
     if (missing.length > 0) {
@@ -141,8 +141,14 @@ export async function ensureSiteStored(
   }
 }
 
-async function hasContent(localPath: string, sha256: string): Promise<boolean> {
-  return existsSync(localPath) && (await sha256File(localPath)) === sha256;
+async function restorable(
+  projectDir: string,
+  path: string,
+  sha256: string,
+  outside: "include" | "exclude",
+): Promise<boolean> {
+  if (!siteSelectsFile(projectDir, path, outside)) return false;
+  return (await sha256File(join(projectDir, path))) === sha256;
 }
 
 async function tarballSite(site: SiteHandle, s3: S3Client, bucket: string): Promise<SiteHandle> {
@@ -168,15 +174,18 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
   const projectS3Uri = siteManifestUri(opts.bucketName, siteId);
 
   const stored: SiteFile[] = [];
-  let uploaded = false;
   await mapConcurrent(files, 8, async (path) => {
     const localPath = join(opts.projectDir, path);
     const sha256 = await sha256File(localPath);
     stored.push({ path, sha256, sizeBytes: statSync(localPath).size });
+  });
+  stored.sort((a, b) => (a.path < b.path ? -1 : 1));
+  let uploaded = false;
+  await mapConcurrent(uniqueBySha256(stored), 8, async ({ path, sha256 }) => {
+    const localPath = join(opts.projectDir, path);
     const outcome = await putContentStoreFile(s3, localPath, opts.bucketName, sha256);
     uploaded ||= outcome === "uploaded";
   });
-  stored.sort((a, b) => (a.path < b.path ? -1 : 1));
   await storeProbeFacts(s3, opts, stored);
   await storeAudioSidecars(s3, opts, stored);
 
@@ -206,6 +215,15 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
   };
 }
 
+function uniqueBySha256(files: readonly SiteFile[]): SiteFile[] {
+  const seen = new Set<string>();
+  return files.filter((file) => {
+    if (seen.has(file.sha256)) return false;
+    seen.add(file.sha256);
+    return true;
+  });
+}
+
 /**
  * Each large video's audio, stored on its own so a render reads kilobytes instead of the whole video.
  * Optional: a machine that cannot make them leaves the site exactly as it was, and renders read the video.
@@ -215,7 +233,9 @@ async function storeAudioSidecars(
   opts: DeploySiteOptions,
   files: readonly SiteFile[],
 ): Promise<void> {
-  const videos = files.filter((file) => wantsAudioSidecar(file.path, file.sizeBytes));
+  const videos = uniqueBySha256(
+    files.filter((file) => wantsAudioSidecar(file.path, file.sizeBytes)),
+  );
   if (videos.length === 0) return;
   const workdir = mkdtempSync(join(tmpdir(), "hf-audio-sidecar-"));
   let unavailable = false;
@@ -249,7 +269,7 @@ async function storeProbeFacts(
   opts: DeploySiteOptions,
   files: readonly SiteFile[],
 ): Promise<void> {
-  const videos = files.filter((file) => wantsProbeFacts(file.path));
+  const videos = uniqueBySha256(files.filter((file) => wantsProbeFacts(file.path)));
   if (videos.length === 0) return;
   const workdir = mkdtempSync(join(tmpdir(), "hf-probe-facts-"));
   let unavailable = false;

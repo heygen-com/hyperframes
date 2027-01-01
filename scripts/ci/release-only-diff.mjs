@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Says whether a pull request changes only a release's own files: manifest versions, release notes, the changelog.
-//   node scripts/ci/release-only-diff.mjs [--base <ref>] [--verify]; writes release_only= to $GITHUB_OUTPUT
+//   node scripts/ci/release-only-diff.mjs [--base <ref>] [--verify [--queue]]; writes release_only= to $GITHUB_OUTPUT
 // --verify also exits 1 on mixed versions, missing notes, an unreviewed TODO or a missing changelog entry.
+// --queue leaves out commits merged after the cut: publish lists them (scripts/release-notes-bundle.ts).
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -9,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { releaseVersionOf, skipsChangelog } from "../changelog-skip.mjs";
 
 const MANIFESTS = new Set(["package.json", "plugin.json", "gemini-extension.json"]);
-const RELEASE_NOTES = /^releases\/v\d+\.\d+\.\d+[^/]*\.md$/;
+export const RELEASE_NOTES = /^releases\/v\d+\.\d+\.\d+[^/]*\.md$/;
 const CHANGELOG = "docs/changelog.mdx";
 const UNREVIEWED = ["<!-- TODO: write a 1-2 sentence release summary here. -->", "<!-- Style bar:"];
 
@@ -119,7 +120,12 @@ function changelogProblems(version, changelog) {
 }
 
 /** Problems with a release that is otherwise only versions and notes; empty when it is consistent. */
-export function verifyRelease({ versions, previous = new Set() }, after, commits = []) {
+export function verifyRelease(
+  { versions, previous = new Set() },
+  after,
+  commits = [],
+  { queue = false, publishedFrom = undefined } = {},
+) {
   const distinct = new Set(versions.values());
   if (distinct.size !== 1)
     return [`manifests move to different versions: ${[...distinct].join(", ") || "none changed"}`];
@@ -128,8 +134,8 @@ export function verifyRelease({ versions, previous = new Set() }, after, commits
   const [version] = distinct;
   const [from] = previous;
   return [
-    ...breakingBumpProblems(from, version, commits),
-    ...notesProblems(version, after(`releases/v${version}.md`), commits),
+    ...breakingBumpProblems(publishedFrom ?? from, version, commits),
+    ...notesProblems(version, after(`releases/v${version}.md`), queue ? [] : commits),
     ...changelogProblems(version, after(CHANGELOG)),
   ];
 }
@@ -143,13 +149,56 @@ const show = (ref) => (path) => {
   }
 };
 
-/** The commits between the last release commit and `base`, newest first; empty when `base` holds no earlier release. */
-function commitsSinceLastRelease(base) {
-  const last = git("log", "--format=%H%x09%s", base)
-    .split("\n")
-    .find((line) => releaseVersionOf(line.split("\t").slice(1).join("\t")) !== null)
-    ?.split("\t")[0];
-  if (!last) return [];
+/** Use the public package's history, not just latest: backfills run after newer releases ship. */
+export function publishedVersions() {
+  const versions = JSON.parse(
+    execFileSync(
+      "npm",
+      [
+        "view",
+        "hyperframes",
+        "versions",
+        "--json",
+        "--registry=https://registry.npmjs.org",
+        "--prefer-online",
+        "--fetch-retries=1",
+        "--fetch-timeout=15000",
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+  if (!Array.isArray(versions)) throw new Error("Invalid npm version history for hyperframes");
+  const stable = new Set(
+    versions.filter((version) => typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)),
+  );
+  if (!stable.size) throw new Error("No published stable versions of hyperframes on npm");
+  return stable;
+}
+
+/** A release can be merged and tagged before publish fails. Only count versions on npm.
+ * Prefer the release subject so a missing or stale local tag doesn't hide a squash merge. */
+export function lastPublishedRelease(base, published = publishedVersions()) {
+  const log = git(
+    "log",
+    "--first-parent",
+    "--decorate=full",
+    "--decorate-refs=refs/tags/v*",
+    "--format=%H%x09%D%x09%s",
+    base,
+  );
+  for (const line of log.trimEnd().split("\n")) {
+    const [ref = "", tags = "", ...subject] = line.split("\t");
+    const version = releaseVersionOf(subject.join("\t"));
+    if (version && published.has(version)) return { ref, version };
+    for (const [, tag] of tags.matchAll(/(?:^|, )tag: refs\/tags\/v(\d+\.\d+\.\d+)(?=, |$)/g)) {
+      if (published.has(tag)) return { ref, version: tag };
+    }
+  }
+  throw new Error("No published stable release found in " + base + ". Fetch full release history.");
+}
+
+export function commitsSinceLastRelease(base, release = lastPublishedRelease(base)) {
+  const last = release.ref;
   return git("log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", `${last}..${base}`)
     .split("\x1e")
     .filter((record) => record.trim())
@@ -180,7 +229,11 @@ function main(argv) {
     );
     return 1;
   }
-  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base));
+  const release = lastPublishedRelease(base);
+  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base, release), {
+    publishedFrom: release.version,
+    queue: argv.includes("--queue"),
+  });
   for (const problem of problems) console.error(`::error::${problem}`);
   return problems.length ? 1 : 0;
 }

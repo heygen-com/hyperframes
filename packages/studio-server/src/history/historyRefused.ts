@@ -3,6 +3,7 @@ export const REFUSAL_REASONS = [
   "in_the_way",
   "starting_copy_saving",
   "removes_every_file",
+  "changed_meanwhile",
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
@@ -14,6 +15,15 @@ export class HistoryRefusedError extends Error {
   ) {
     super(message);
     this.name = "HistoryRefusedError";
+  }
+}
+
+export const stoppedWriting = (at: string) =>
+  `${at} changed while history was writing to it, so it stopped.`;
+
+export class ChangedMeanwhileError extends HistoryRefusedError {
+  constructor(readonly path: string) {
+    super("changed_meanwhile", stoppedWriting(path));
   }
 }
 

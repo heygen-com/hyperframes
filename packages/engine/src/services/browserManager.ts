@@ -6,9 +6,10 @@
  * launch args, pooled browser acquisition/release.
  */
 
-import { explainChromeLaunchFailure } from "./chromeStartup.js";
+import { explainChromeLaunchFailure, keepChromeLaunch } from "./chromeStartup.js";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   inAgentSandbox,
   machServiceDenied,
@@ -19,6 +20,7 @@ import {
 import { scanHtmlOpeningTags } from "@hyperframes/parsers/html-attribute-spans";
 import type { Browser, LaunchOptions, Page, PuppeteerNode } from "puppeteer-core";
 import { openPage } from "./openPage.js";
+import { logRenderTrace } from "../utils/renderTrace.js";
 import { execFileSync } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import { join } from "path";
@@ -47,7 +49,7 @@ import {
   chromeSandboxEnabled,
   launchWithChromeSandboxFallback,
 } from "@hyperframes/core/chrome-sandbox";
-import { describeWslGpuAccess, detectWsl, type WslHostFacts } from "./wslHost.js";
+import { describeWslGpuAccess, type WslHostFacts } from "./wslHost.js";
 import {
   BrowserLeasePool,
   type BrowserLaunchFingerprint,
@@ -80,6 +82,7 @@ interface WebGlProbeInfo {
   hasWebGL: boolean;
   vendor: string;
   renderer: string;
+  driver?: string;
 }
 
 export const SOFTWARE_WEBGL_RENDERER_TOKENS: readonly string[] = [
@@ -92,7 +95,7 @@ export const SOFTWARE_WEBGL_RENDERER_TOKENS: readonly string[] = [
   "software rasterizer",
 ];
 
-function isSoftwareWebGlRenderer(rendererInfo: string): boolean {
+export function isSoftwareWebGlRenderer(rendererInfo: string): boolean {
   const renderer = rendererInfo.trim().toLowerCase();
   return SOFTWARE_WEBGL_RENDERER_TOKENS.some((token) => renderer.includes(token));
 }
@@ -118,6 +121,32 @@ interface GpuProbeOptions {
 }
 
 const GPU_PROBE_TIMEOUT_MS = 15_000;
+
+function withGpuProbeTimeout<T>(probe: Promise<T>, signal?: AbortSignal): Promise<T> {
+  return rejectAfter(
+    probe,
+    GPU_PROBE_TIMEOUT_MS,
+    `GPU probe page did not answer within ${GPU_PROBE_TIMEOUT_MS}ms`,
+    signal,
+  );
+}
+
+/** Open a blank page for capture only if that page can use hardware WebGL. The caller owns Chrome. */
+export async function openHardwareWebGlPage(
+  browser: Browser,
+  signal?: AbortSignal,
+): Promise<Page | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const { page, info } = await withGpuProbeTimeout(readWebGlInfo(browser), signal);
+    signal?.throwIfAborted();
+    return resolveWebGlProbeMode(info) === "hardware" ? page : undefined;
+  } catch (error) {
+    signal?.throwIfAborted();
+    warnBrowserGpuProbeFailed(formatProbeFailure(error));
+    return undefined;
+  }
+}
 
 async function probeHardwareWebGlInfo(
   ppt: PuppeteerNode,
@@ -146,10 +175,13 @@ async function probeHardwareWebGlInfo(
         ? options.probeLifecycle.launch(ppt, launchOptions)
         : ppt.launch(launchOptions);
     });
-    return await rejectAfter(
-      readWebGlInfo(probeBrowser),
-      GPU_PROBE_TIMEOUT_MS,
-      `GPU probe page did not answer within ${GPU_PROBE_TIMEOUT_MS}ms`,
+    absorbBrowserPipeErrors(probeBrowser);
+    const browser = probeBrowser;
+    return await withGpuProbeTimeout(
+      readWebGlInfo(browser).then(async ({ info }) => ({
+        ...info,
+        driver: await readGpuDriver(browser),
+      })),
     );
   } finally {
     if (probeBrowser) {
@@ -159,9 +191,9 @@ async function probeHardwareWebGlInfo(
   }
 }
 
-async function readWebGlInfo(browser: Browser): Promise<WebGlProbeInfo> {
+async function readWebGlInfo(browser: Browser): Promise<{ page: Page; info: WebGlProbeInfo }> {
   const page = await openPage(browser);
-  return await page.evaluate(() => {
+  const info = await page.evaluate(() => {
     const unavailable = { hasWebGL: false, vendor: "", renderer: "" };
     const c = document.createElement("canvas");
     let gl = c.getContext("webgl") as WebGLRenderingContext | null;
@@ -187,6 +219,19 @@ async function readWebGlInfo(browser: Browser): Promise<WebGlProbeInfo> {
       renderer: renderer == null ? "" : String(renderer),
     };
   });
+  return { page, info };
+}
+
+async function readGpuDriver(browser: Browser): Promise<string> {
+  try {
+    const cdp = await browser.target().createCDPSession();
+    const { gpu } = await cdp.send("SystemInfo.getInfo");
+    const device = gpu.devices[0];
+    return device ? `${device.driverVendor} ${device.driverVersion}`.trim() : "";
+  } catch {
+    // expected: a Chrome build without SystemInfo; the GPU's name still identifies it
+    return "";
+  }
 }
 
 export type AcquiredBrowser = BrowserLease;
@@ -368,12 +413,19 @@ async function rejectAfter<T>(
   operation: Promise<T>,
   timeoutMs: number,
   error: string | Error,
+  signal?: AbortSignal,
 ): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
   try {
     return await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
+        if (signal) {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+        }
         timeout = setTimeout(
           () => reject(typeof error === "string" ? new Error(error) : error),
           timeoutMs,
@@ -382,6 +434,7 @@ async function rejectAfter<T>(
     ]);
   } finally {
     if (timeout) clearTimeout(timeout);
+    if (abort) signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -523,6 +576,15 @@ async function probeBeginFrameSupport(
   return result;
 }
 
+const verifiedBeginFrameLaunchKeys = new Set<string>();
+
+function beginFrameProbeCacheKey(
+  fingerprint: Readonly<BrowserLaunchFingerprint>,
+  browserVersion: string,
+): string {
+  return JSON.stringify([fingerprint.executablePath ?? "", browserVersion, ...fingerprint.args]);
+}
+
 /** Test-only export for the renderer-readiness + PNG capability contract. */
 export const _probeBeginFrameSupportForTests = probeBeginFrameSupport;
 /** Test-only export for the forced browser-cleanup fallback. */
@@ -546,8 +608,9 @@ interface GpuProbeOutcome {
   aborted?: true;
   /** Under WSL, what we checked on its GPU path (see describeWslGpuAccess). */
   wslAccess?: string[];
-  /** Under WSL, Chrome reached the GPU only without WSLg's WAYLAND_DISPLAY. */
+  /** On Linux (WSLg or a native Wayland session), Chrome reached the GPU only without WAYLAND_DISPLAY. */
   withoutWaylandDisplay?: boolean;
+  gpu?: string;
 }
 
 /**
@@ -588,10 +651,14 @@ function getHardwareGpuProbeArgs(platform: NodeJS.Platform, sandbox: boolean): s
   ];
 }
 
-function resolveWebGlProbeMode(info: WebGlProbeInfo): "software" | "hardware" {
-  if (!info.hasWebGL) return "software";
-  if (!info.vendor.trim() && !info.renderer.trim()) return "software";
-  return isSoftwareWebGlRenderer(info.renderer) ? "software" : "hardware";
+function resolveWebGlProbeMode(info: WebGlProbeInfo, label = ""): "software" | "hardware" {
+  const hardware =
+    info.hasWebGL &&
+    (info.vendor.trim() || info.renderer.trim()) &&
+    !isSoftwareWebGlRenderer(info.renderer);
+  const resolved = hardware ? "hardware" : "software";
+  logResolvedBrowserGpuMode(resolved, label + describeWebGlProbe(info));
+  return resolved;
 }
 
 function describeWebGlProbe(info: WebGlProbeInfo): string {
@@ -607,17 +674,20 @@ async function probeAutoBrowserGpuMode(options: GpuProbeOptions): Promise<GpuPro
   const ppt = await getPuppeteerOrNull();
 
   if (ppt === null) {
-    logResolvedBrowserGpuMode("software", "puppeteer unavailable");
+    warnBrowserGpuProbeFailed("puppeteer unavailable");
     return { mode: "software", cause: "probe-error" };
   }
 
   const probed = await probeWebGlMode(ppt, options);
   if (probed.mode === "hardware") return probed;
-  // Chrome 150+ uses WSLg Wayland EGL, which lacks offscreen configs: https://issues.chromium.org/issues/567222741
-  if (detectWsl(options.wslHost) && process.env.WAYLAND_DISPLAY !== undefined) {
+  // Chrome 150+ uses Wayland EGL here, which lacks offscreen configs: https://issues.chromium.org/issues/567222741
+  if (
+    (options.platform ?? process.platform) === "linux" &&
+    process.env.WAYLAND_DISPLAY !== undefined
+  ) {
     const env = envWithoutWaylandDisplay();
     const retried = await probeWebGlMode(ppt, options, env, "without WAYLAND_DISPLAY: ");
-    if (retried.mode === "hardware") return { mode: "hardware", withoutWaylandDisplay: true };
+    if (retried.mode === "hardware") return { ...retried, withoutWaylandDisplay: true };
   }
   return { ...probed, ...wslAccess(options) };
 }
@@ -639,11 +709,12 @@ async function probeWebGlMode(
       probeLifecycle: options.probeLifecycle,
       env,
     });
-    const resolved = resolveWebGlProbeMode(info);
-    logResolvedBrowserGpuMode(resolved, label + describeWebGlProbe(info));
-    return resolved === "hardware" ? { mode: "hardware" } : { mode: "software", cause: "no-gpu" };
+    const resolved = resolveWebGlProbeMode(info, label);
+    return resolved === "hardware"
+      ? { mode: "hardware", gpu: [info.renderer, info.driver].filter(Boolean).join(" | ") }
+      : { mode: "software", cause: "no-gpu" };
   } catch (err) {
-    logResolvedBrowserGpuMode("software", label + formatProbeFailure(err));
+    warnBrowserGpuProbeFailed(label + formatProbeFailure(err));
     const aborted = err instanceof Error && err.name === "AbortError";
     return { mode: "software", cause: "probe-error", ...(aborted && { aborted }) };
   }
@@ -670,6 +741,11 @@ function launchEnv(fingerprint: Readonly<BrowserLaunchFingerprint>): NodeJS.Proc
   );
   if (swiftShader) for (const name of VULKAN_VARS_THAT_OVERRIDE_SWIFTSHADER) delete env[name];
   return env;
+}
+
+export async function probedHardwareGpu(): Promise<string | undefined> {
+  const outcome = await _autoBrowserGpuModeCache;
+  return outcome?.mode === "hardware" ? outcome.gpu || undefined : undefined;
 }
 
 /** True when a `resolvedMode` render must launch without WAYLAND_DISPLAY to reach the GPU. */
@@ -821,20 +897,26 @@ function buildUnverifiedHardwareGpuWarning(
 }
 
 /**
- * Single observability surface for the GPU probe outcome. Logged exactly
- * once per process (the probe runs once); without this line, a regression
- * to "always software even with a GPU present" would be invisible in
- * production. Goes to stderr to stay out of stdout pipelines. Says "probe"
- * rather than "auto" because explicit `browserGpuMode=hardware` runs the
- * same probe to verify itself.
+ * The GPU probe outcome, once per process, as a trace line under HF_DEBUG_RENDER=1, so a
+ * regression to "always software even with a GPU present" shows when debugging. A probe that
+ * could not run warns on every run instead: the render drops to software unasked. Stderr keeps
+ * it out of stdout pipelines. Says "probe" rather than "auto" because explicit
+ * `browserGpuMode=hardware` runs the same probe to verify itself.
  */
 function logResolvedBrowserGpuMode(resolved: "hardware" | "software", reason: string): void {
-  console.error(`[hyperframes] browserGpuMode probe → ${resolved} (${reason})`);
+  logRenderTrace(`[hyperframes] browserGpuMode probe → ${resolved} (${reason})`);
+}
+
+function warnBrowserGpuProbeFailed(reason: string): void {
+  console.error(`[hyperframes] browserGpuMode probe → software (${reason})`);
 }
 
 type BrowserLaunchConfig = Partial<
-  Pick<EngineConfig, "browserTimeout" | "protocolTimeout" | "chromePath" | "forceScreenshot">
-> & { withoutWaylandDisplay?: boolean; pageServerUrl?: string };
+  Pick<
+    EngineConfig,
+    "browserTimeout" | "protocolTimeout" | "chromePath" | "forceScreenshot" | "windowsBeginFrame"
+  >
+> & { withoutWaylandDisplay?: boolean; pageServerUrl?: string; signal?: AbortSignal };
 
 function createBrowserLaunchFingerprint(
   chromeArgs: string[],
@@ -844,6 +926,7 @@ function createBrowserLaunchFingerprint(
     browserTimeout: DEFAULT_CONFIG.browserTimeout,
     protocolTimeout: DEFAULT_CONFIG.protocolTimeout,
     forceScreenshot: DEFAULT_CONFIG.forceScreenshot,
+    windowsBeginFrame: DEFAULT_CONFIG.windowsBeginFrame,
     ...config,
   };
   const headlessShell = launchableBrowserPath(launchConfig);
@@ -855,13 +938,16 @@ function createBrowserLaunchFingerprint(
   const beginFrameControlEnabled = chromeArgs.includes("--enable-begin-frame-control");
   const requestedCaptureMode: CaptureMode =
     headlessShell &&
-    process.platform === "linux" &&
+    beginFrameRunsOn(process.platform, launchConfig.windowsBeginFrame) &&
     !launchConfig.forceScreenshot &&
     beginFrameControlEnabled
       ? "beginframe"
       : "screenshot";
   return {
-    args: chromeArgs,
+    args:
+      requestedCaptureMode === "beginframe" && !chromeArgs.includes(WHOLE_TILE_RASTER_FLAG)
+        ? [...chromeArgs, WHOLE_TILE_RASTER_FLAG]
+        : chromeArgs,
     executablePath: headlessShell,
     withoutWaylandDisplay: launchConfig.withoutWaylandDisplay === true,
     browserTimeoutMs: launchConfig.browserTimeout,
@@ -885,7 +971,11 @@ export async function acquireBrowser(
   config?: BrowserLaunchConfig & Partial<Pick<EngineConfig, "enableBrowserPool">>,
 ): Promise<AcquiredBrowser> {
   const enablePool = config?.enableBrowserPool ?? DEFAULT_CONFIG.enableBrowserPool;
-  return browserLeasePool.acquire(createBrowserLaunchFingerprint(chromeArgs, config), enablePool);
+  return browserLeasePool.acquire(
+    createBrowserLaunchFingerprint(chromeArgs, config),
+    enablePool,
+    config?.signal,
+  );
 }
 
 /** An agent's macOS seatbelt allows one launch shape only: Chrome in one process over a pipe. */
@@ -922,8 +1012,15 @@ async function publicOnlyNetwork(pageServerHost: string | undefined) {
 // fallow-ignore-next-line complexity
 async function launchBrowser(
   fingerprint: Readonly<BrowserLaunchFingerprint>,
+  signal?: AbortSignal,
 ): Promise<{ browser: Browser; captureMode: CaptureMode }> {
+  const throwIfAborted = () => {
+    if (!signal?.aborted) return;
+    throw signal.reason instanceof Error ? signal.reason : new Error("Browser launch aborted");
+  };
+  throwIfAborted();
   const ppt = await getPuppeteerCore();
+  throwIfAborted();
   const env = launchEnv(fingerprint);
   let captureMode = fingerprint.requestedCaptureMode;
   let browser: Browser | undefined;
@@ -932,8 +1029,10 @@ async function launchBrowser(
     : undefined;
   const browserArgs = network ? [...fingerprint.args, ...network.args] : fingerprint.args;
   const launch = (args: readonly string[]) => {
+    throwIfAborted();
     let attempted = args;
     return launchWithChromeSandboxFallback(args, (launchArgs) => {
+      throwIfAborted();
       attempted = launchArgs;
       return launchInsideSandbox(ppt, {
         ...ownedLaunchOptions(),
@@ -945,18 +1044,28 @@ async function launchBrowser(
         env,
         timeout: fingerprint.browserTimeoutMs,
         protocolTimeout: fingerprint.protocolTimeoutMs,
+        signal,
       });
-    }).catch(async (error: unknown) => {
-      const remediation =
-        process.platform === "darwin" &&
-        sandboxDeniedRemediation(error instanceof Error ? error.message : "");
-      if (remediation) throw new Error(remediation, { cause: error });
-      const defaults = await ppt.defaultArgs({
-        headless: true,
-        args: withHyperframesBrowserMarker(attempted),
+    })
+      .then((launched) => {
+        absorbBrowserPipeErrors(launched);
+        keepChromeLaunch(launched, env);
+        return launched;
+      })
+      .catch(async (error: unknown) => {
+        throwIfAborted();
+        const remediation =
+          process.platform === "darwin" &&
+          sandboxDeniedRemediation(error instanceof Error ? error.message : "");
+        if (remediation) throw new Error(remediation, { cause: error });
+        const defaults = await ppt.defaultArgs({
+          headless: true,
+          args: withHyperframesBrowserMarker(attempted),
+        });
+        throw await explainChromeLaunchFailure(error, fingerprint.executablePath, defaults, {
+          env,
+        });
       });
-      throw await explainChromeLaunchFailure(error, fingerprint.executablePath, defaults, { env });
-    });
   };
   const probe = (target: Browser, timeoutMs?: number) =>
     probeBeginFrameSupport(target, timeoutMs).catch((error) => ({
@@ -965,10 +1074,25 @@ async function launchBrowser(
       durationMs: 0,
       timedOut: false,
     }));
+  const launchScreenshot = (why: string) => {
+    console.warn(`[BrowserManager] ${why}; falling back to screenshot mode.`);
+    captureMode = "screenshot";
+    return launch(stripBeginFrameFlags(browserArgs));
+  };
+  // A Chrome that refuses BeginFrame flags at launch gets the same screenshot fallback as one failing the probe.
+  const launchBeginFrame = () =>
+    launch(browserArgs).catch((error: unknown) => {
+      throwIfAborted();
+      const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      return launchScreenshot(`BeginFrame launch failed: ${reason}`);
+    });
   try {
-    browser = await launch(browserArgs);
+    throwIfAborted();
+    browser = await (captureMode === "beginframe" ? launchBeginFrame() : launch(browserArgs));
+    throwIfAborted();
 
     const browserVersion = await browser.version().catch(() => "unknown");
+    throwIfAborted();
     const gpuFlags = fingerprint.args.filter(
       (a) => a.startsWith("--use-gl=") || a.startsWith("--use-angle="),
     );
@@ -978,28 +1102,39 @@ async function launchBrowser(
       );
 
     if (captureMode === "beginframe") {
-      let result = await probe(browser);
-      if (!result.supported && result.timedOut) {
-        console.warn(
-          `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
-            `${result.detail}; retrying once with a longer budget.`,
-        );
-        await closeBrowserAfterFailedProbe(browser);
-        browser = await launch(browserArgs);
-        result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
-      }
-      if (!result.supported) {
-        await closeBrowserAfterFailedProbe(browser);
-        browser = undefined;
-        console.warn(
-          `[BrowserManager] HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ` +
-            `${result.detail}; falling back to screenshot mode.`,
-        );
-        captureMode = "screenshot";
-        browser = await launch([...stripBeginFrameFlags(browserArgs), WHOLE_TILE_RASTER_FLAG]);
+      const probeKey = beginFrameProbeCacheKey(fingerprint, browserVersion);
+      if (!verifiedBeginFrameLaunchKeys.has(probeKey)) {
+        let result = await probe(browser);
+        throwIfAborted();
+        if (!result.supported && result.timedOut) {
+          console.warn(
+            `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
+              `${result.detail}; retrying once with a longer budget.`,
+          );
+          await closeBrowserAfterFailedProbe(browser);
+          browser = await launchBeginFrame();
+          if (captureMode === "beginframe") {
+            result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
+          }
+          throwIfAborted();
+        }
+        if (captureMode === "beginframe" && !result.supported) {
+          await closeBrowserAfterFailedProbe(browser);
+          browser = undefined;
+          browser = await launchScreenshot(
+            `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
+          );
+        } else if (
+          captureMode === "beginframe" &&
+          result.supported &&
+          !result.detail.startsWith("probe harness error ignored:")
+        ) {
+          verifiedBeginFrameLaunchKeys.add(probeKey);
+        }
       }
     }
 
+    throwIfAborted();
     if (network) browser.once("disconnected", () => void network.close());
     return { browser, captureMode };
   } catch (error) {
@@ -1009,17 +1144,34 @@ async function launchBrowser(
   }
 }
 
+const guardedBrowserPipes = new WeakSet<NodeJS.EventEmitter>();
+
+// Puppeteer's PipeTransport.close() drops its pipe error listener; absorb late EPIPE/ECONNRESET on dying browsers.
+export function absorbBrowserPipeErrors(browser: Browser): void {
+  const proc = (
+    browser as unknown as {
+      process?: () => {
+        stdio?: ReadonlyArray<NodeJS.EventEmitter | null | undefined>;
+      } | null;
+    }
+  ).process?.();
+  for (const stream of proc?.stdio ?? []) {
+    if (!stream || guardedBrowserPipes.has(stream)) continue;
+    guardedBrowserPipes.add(stream);
+    stream.on("error", () => {});
+  }
+}
+
 function forceCloseBrowserProcess(browser: Browser): void {
+  absorbBrowserPipeErrors(browser);
   const proc = (
     browser as unknown as {
       process?: () => {
         kill: (signal?: NodeJS.Signals) => boolean;
         killed?: boolean;
-        stdio?: ReadonlyArray<NodeJS.EventEmitter | null | undefined>;
       } | null;
     }
   ).process?.();
-  for (const stream of proc?.stdio ?? []) stream?.on("error", () => {});
   if (proc && !proc.killed) {
     try {
       proc.kill("SIGKILL");
@@ -1068,6 +1220,7 @@ export async function closeBrowserPool(): Promise<void> {
 /** Test-only: reset all pool state. */
 export function _resetBrowserPoolForTests(): void {
   browserLeasePool.reset();
+  verifiedBeginFrameLaunchKeys.clear();
 }
 
 /** Test-only: inject a mock PuppeteerNode so tests bypass the dynamic import. */
@@ -1128,7 +1281,10 @@ export interface BuildChromeArgsOptions {
   platform?: NodeJS.Platform;
   /** The composition declares `data-requires-webgpu`; forces the WebGPU flag even in "software" mode. */
   requiresWebGpu?: boolean;
+  injectsVideoFrames?: boolean;
   sandbox?: boolean;
+  deviceScaleFactor?: number;
+  largeRasterTiles?: boolean;
 }
 
 const CANVAS_DRAW_ELEMENT_FEATURE_FLAG = "--enable-features=CanvasDrawElement";
@@ -1153,6 +1309,27 @@ export function usesSoftwareWebGpu(
     !(config.disableGpu ?? DEFAULT_CONFIG.disableGpu) &&
     (config.browserGpuMode ?? DEFAULT_CONFIG.browserGpuMode) === "software"
   );
+}
+
+export const DISABLE_FRAME_RATE_LIMIT_FLAG = "--disable-frame-rate-limit";
+
+function frameRateLimitArgs(platform: NodeJS.Platform, injectsVideoFrames?: boolean): string[] {
+  return platform === "darwin" && injectsVideoFrames === false
+    ? [DISABLE_FRAME_RATE_LIMIT_FLAG]
+    : [];
+}
+
+const MIN_LARGE_RASTER_TILE_PX = 512;
+
+/** Chrome redoes a filter once per raster tile, so a quarter of the frame each draws zoomed glows far faster. */
+function largeRasterTileArgs(options: BuildChromeArgsOptions): string[] {
+  if (!options.largeRasterTiles) return [];
+  const half = (cssPx: number) =>
+    Math.max(MIN_LARGE_RASTER_TILE_PX, Math.ceil((cssPx * (options.deviceScaleFactor ?? 1)) / 2));
+  return [
+    `--default-tile-width=${half(options.width)}`,
+    `--default-tile-height=${half(options.height)}`,
+  ];
 }
 
 export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuConfig): string[] {
@@ -1237,13 +1414,15 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // (antialiased edges only — measured on HF#3049's frame 0: 96 opaque pixels
   // differ, by 1/255). Duplicated content in 68% of frames is the worse defect.
   //
-  // Remove this workaround once the pinned chrome-headless-shell includes
-  // https://issues.chromium.org/issues/535256667.
+  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
+  // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu", ...largeRasterTileArgs(options));
   }
 
-  // BeginFrame flags — only when using chrome-headless-shell on Linux
+  chromeArgs.push(WHOLE_TILE_RASTER_FLAG);
+
+  // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
   if (options.captureMode !== "screenshot") {
     chromeArgs.push(
       "--deterministic-mode",
@@ -1257,12 +1436,9 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
       "--enable-surface-synchronization",
     );
   } else {
-    chromeArgs.push(WHOLE_TILE_RASTER_FLAG);
+    chromeArgs.push(...frameRateLimitArgs(platform, options.injectsVideoFrames));
   }
 
-  if (gpuDisabled) {
-    chromeArgs.push("--disable-gpu");
-  }
   return chromeArgs;
 }
 
@@ -1370,7 +1546,12 @@ function getBrowserGpuArgs(
     case "darwin":
       return ["--use-gl=angle", "--use-angle=metal", "--enable-gpu-rasterization"];
     case "win32":
-      return ["--use-gl=angle", "--use-angle=d3d11", "--enable-gpu-rasterization"];
+      return [
+        "--use-gl=angle",
+        "--use-angle=d3d11",
+        "--enable-gpu-rasterization",
+        "--force_high_performance_gpu",
+      ];
     case "linux":
       // Chrome 131+ headless shell only accepts (gl=angle, angle=gl-egl);
       // the old --use-gl=egl causes the GPU process to exit silently.

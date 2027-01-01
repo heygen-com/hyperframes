@@ -1,22 +1,32 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NOT_MEDIA_PAYLOAD, NotMediaPayloadError } from "@hyperframes/engine";
+import { pathToFileURL } from "node:url";
+import { inspect } from "node:util";
+import {
+  NOT_MEDIA_PAYLOAD,
+  NotMediaPayloadError,
+  ownerFilesOf,
+  StreamingPlaylistError,
+} from "@hyperframes/engine";
 import {
   ASSET_MEDIA_TYPE_MISMATCH,
   AssetMediaTypeMismatchError,
   dropMediaOutsideProject,
+  mediaProfileMatchesElementType,
   preflightCompositionAssetMediaTypes,
 } from "./assetMediaType.js";
+import { defaultLogger } from "../logger.js";
 import { synthesizeMediaFixture } from "./mediaTypeTestFixtures.js";
 
 describe("preflightCompositionAssetMediaTypes", () => {
@@ -152,15 +162,9 @@ describe("preflightCompositionAssetMediaTypes", () => {
 
   it.each([
     { name: "image under video", input: { videoSrc: "extensionless-still" }, detected: "image" },
-    { name: "audio under video", input: { videoSrc: "extensionless-audio" }, detected: "audio" },
     { name: "video under image", input: { imageSrc: "extensionless-video" }, detected: "video" },
     { name: "audio under image", input: { imageSrc: "extensionless-audio" }, detected: "audio" },
     { name: "image under audio", input: { audioSrc: "extensionless-still" }, detected: "image" },
-    {
-      name: "silent video under audio",
-      input: { audioSrc: "extensionless-video" },
-      detected: "video",
-    },
   ])("fails deterministically for $name", async ({ input, detected }) => {
     let caught: unknown;
     try {
@@ -183,6 +187,101 @@ describe("preflightCompositionAssetMediaTypes", () => {
     expect((caught as Error).message).not.toContain("image-element");
   });
 
+  // fails without the fix: it failed as "audio under video", so an export with an audio-only .mov placed as a video
+  // failed though its preview played the sound.
+  it("takes a video with no picture out of the video list and keeps its sound", async () => {
+    const assets = composition({
+      videoSrc: "extensionless-audio",
+      audioSrc: "extensionless-audio",
+    });
+    await expect(
+      preflightCompositionAssetMediaTypes({ projectDir, compiledDir, composition: assets }),
+    ).resolves.toBeUndefined();
+    expect(assets.videos).toEqual([]);
+    expect(assets.audios.map((audio) => audio.id)).toEqual(["audio-element"]);
+  });
+
+  // fails without the fix: "video under audio" stopped the whole export, though the clip only has nothing to play.
+  it("takes a video with no sound out of the audio list and keeps its picture", async () => {
+    const assets = composition({
+      videoSrc: "extensionless-video",
+      audioSrc: "extensionless-video",
+    });
+    const warn = vi.fn();
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
+    });
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('"audio-element" plays nothing')]]);
+    expect(assets.audios).toEqual([]);
+    expect(assets.videos.map((video) => video.id)).toEqual(["video-element"]);
+  });
+
+  // Guards ordinary silent b-roll against a warning that names an element the page does not have.
+  it("drops an unmuted video's own silent track without a warning", async () => {
+    const assets = composition({ audioSrc: "extensionless-video" });
+    assets.audios = assets.audios.map((audio) => ({ ...audio, type: "video" as const }));
+    const warn = vi.fn();
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
+    });
+    expect([assets.audios, warn.mock.calls]).toEqual([[], []]);
+  });
+
+  // Guards a film against losing, unnoticed, a sound that ffmpeg cannot decode.
+  it("refuses a video whose sound track cannot be decoded, and takes one with no track", () => {
+    const silent = { hasVideoStream: true, hasAudioStream: false, visualKind: "moving" } as const;
+    expect(mediaProfileMatchesElementType("audio", silent)).toBe(true);
+    expect(mediaProfileMatchesElementType("audio", { ...silent, hasUndecodableAudio: true })).toBe(
+      false,
+    );
+  });
+
+  // Guards a scene's sound against another scene's silent clip under the same id.
+  it("keeps a sound whose id a silent clip also has", async () => {
+    const assets = composition({ audioSrc: "extensionless-audio" });
+    assets.audios = [...assets.audios, ...composition({ audioSrc: "extensionless-video" }).audios];
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn: vi.fn() } },
+    });
+    expect(assets.audios.map((audio) => audio.src)).toEqual(["extensionless-audio"]);
+  });
+
+  // fails without the fix: the error said how many files were wrong and never which.
+  it("names the wrong file to whoever asks, and to nobody who logs the error", async () => {
+    const error = await run({ imageSrc: "extensionless-audio" }).catch((e: unknown) => e);
+    expect((error as AssetMediaTypeMismatchError).publicMetadata).toEqual({
+      mismatchedMediaTypes: [{ expected: "image", detected: "audio" }],
+    });
+    expect((error as AssetMediaTypeMismatchError).files).toEqual([
+      { path: "extensionless-audio", expected: "image", detected: "audio" },
+    ]);
+    const written = [JSON.stringify(error), inspect(error, { showHidden: true }), String(error)];
+    expect(written.join()).not.toContain("extensionless-audio");
+  });
+
+  // fails without the fix: a file that is only at its URL was skipped, so neither rule reached it.
+  it("holds a file that is only at its URL to the same rules", async () => {
+    const at = (name: string, source: string) =>
+      new Map([[join(projectDir, name), pathToFileURL(source).href]]);
+    const sound = composition({ videoSrc: "far.mp4", audioSrc: "far.mp4" });
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: sound },
+      urlByAbsentLocalPath: at("far.mp4", audioPath),
+    });
+    expect([sound.videos.length, sound.audios.length]).toEqual([0, 1]);
+    const wrong = preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: composition({ imageSrc: "far.mp4" }) },
+      urlByAbsentLocalPath: at("far.mp4", videoPath),
+    });
+    await expect(wrong).rejects.toMatchObject({
+      code: ASSET_MEDIA_TYPE_MISMATCH,
+      files: [{ path: "far.mp4", expected: "image", detected: "video" }],
+    });
+  });
+
   it("catches the zero-video image-probe shape before extraction", async () => {
     const mismatched = composition({ imageSrc: "extensionless-audio" });
     expect(mismatched.videos).toHaveLength(0);
@@ -199,6 +298,17 @@ describe("preflightCompositionAssetMediaTypes", () => {
     writeFileSync(join(projectDir, "corrupt-media"), "not a media container");
     await expect(run({ videoSrc: "missing-media" })).resolves.toBeUndefined();
     await expect(run({ imageSrc: "corrupt-media" })).resolves.toBeUndefined();
+  });
+
+  // fails without the fix: the probe error was ignored, so the <video> went on to frame extraction.
+  it("refuses a PNG cut short under a video element, and leaves it to the image element otherwise", async () => {
+    const png = readFileSync(stillPath);
+    writeFileSync(join(projectDir, "cut-short.png"), png.subarray(0, png.length - 12));
+    await expect(run({ videoSrc: "cut-short.png" })).rejects.toMatchObject({
+      code: ASSET_MEDIA_TYPE_MISMATCH,
+      mismatches: [expect.objectContaining({ expected: "video", detected: "image" })],
+    });
+    await expect(run({ imageSrc: "cut-short.png" })).resolves.toBeUndefined();
   });
 
   // STUDIO-5433. This preflight sees every local media src regardless of its
@@ -234,6 +344,8 @@ describe("preflightCompositionAssetMediaTypes", () => {
       const message = (caught as Error).message;
       expect(message).not.toContain("streamed-preview.html");
       expect(message).not.toContain(fixtureDir);
+      expect(ownerFilesOf(caught)).toEqual(["streamed-preview.html"]);
+      expect(inspect(caught)).not.toContain("streamed-preview.html");
     });
 
     it("reports the document verdict ahead of the type mismatch the same file also produces", async () => {
@@ -263,6 +375,38 @@ describe("preflightCompositionAssetMediaTypes", () => {
       },
     );
 
+    it("refuses a streaming playlist under a video, and leaves one under audio to the mixer", async () => {
+      writeFileSync(
+        join(projectDir, "stream.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/a.m3u8?sig=x\n",
+      );
+      const refused = await run({ videoSrc: "stream.m3u8" }).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(StreamingPlaylistError);
+      expect(ownerFilesOf(refused)).toEqual(["stream.m3u8"]);
+      expect((refused as Error).message).not.toMatch(/stream\.m3u8|example/);
+      await expect(run({ audioSrc: "stream.m3u8" })).resolves.toBeUndefined();
+    });
+
+    it.each([
+      ["an option line", "ffconcat version 1.0\nfile clip.mp4\noption safe 0\n"],
+      ["an entry that is not there", "ffconcat version 1.0\nfile gone.mp4\n"],
+      [
+        "a line hidden behind a lone carriage return",
+        "ffconcat version 1.0\nfile a.mp4\rfile b.mp4\n",
+      ],
+    ])("refuses a project playlist with %s", async (_name, list) => {
+      writeFileSync(join(projectDir, "a.mp4"), "media");
+      writeFileSync(join(projectDir, "b.mp4"), "media");
+      writeFileSync(join(projectDir, "list.ffconcat"), list);
+      await expect(run({ videoSrc: "list.ffconcat" })).rejects.toBeInstanceOf(NotMediaPayloadError);
+    });
+
+    it("keeps a project playlist naming media beside it", async () => {
+      writeFileSync(join(projectDir, "a.mp4"), "media");
+      writeFileSync(join(projectDir, "list.ffconcat"), "ffconcat version 1.0\nfile a.mp4\n");
+      await expect(run({ videoSrc: "list.ffconcat" })).resolves.toBeUndefined();
+    });
+
     it.each(["data:x/../streamed-preview.html", "BLOB:a/../streamed-preview.html"])(
       "sniffs a project file named behind a URL scheme: %s",
       async (videoSrc) => {
@@ -288,7 +432,7 @@ describe("preflightCompositionAssetMediaTypes", () => {
   it("re-probes a path after its media contents are replaced", async () => {
     const mutablePath = join(projectDir, "mutable-media");
     const signal = new AbortController().signal;
-    copyFileSync(audioPath, mutablePath);
+    copyFileSync(stillPath, mutablePath);
     await expect(run({ videoSrc: "mutable-media" }, signal)).rejects.toMatchObject({
       code: ASSET_MEDIA_TYPE_MISMATCH,
       retryable: false,
@@ -341,6 +485,25 @@ describe("dropMediaOutsideProject", () => {
     },
   );
 
+  it("drops a private project file named by a path spelled outside the project", () => {
+    for (const rel of [".git/clip.mp4", "media/clip.mp4"]) {
+      mkdirSync(dirname(join(projectDir, rel)), { recursive: true });
+      writeFileSync(join(projectDir, rel), "x");
+    }
+    const alias = join(root, "alias");
+    rmSync(alias, { force: true });
+    symlinkSync(projectDir, alias);
+    const srcs: Record<string, string> = {
+      link: join(alias, ".git", "clip.mp4"),
+      local: join(alias, "media", "clip.mp4"),
+    };
+    // Another letter case names the same folder only where the volume folds case.
+    const upper = join(root, "PROJECT");
+    if (existsSync(upper)) srcs.letterCase = join(upper, ".git", "clip.mp4");
+    expect(keptVideos(srcs, true)).toEqual(["local"]);
+    expect(keptVideos(srcs)).toEqual([]);
+  });
+
   it("drops a URL scheme followed by parent folders, in any letter case", () => {
     const schemes = ["data:", "DATA:", "blob:", "Blob:", "about:", "https:", "HTTP:"];
     const srcs = Object.fromEntries(
@@ -358,5 +521,11 @@ describe("dropMediaOutsideProject", () => {
       local: "clip.mp4",
     };
     expect(keptVideos(srcs)).toEqual(Object.keys(srcs));
+  });
+
+  it("keeps long inline media when outside files are allowed, without walking its text as folders", () => {
+    // A regression test: each `/` in the base64 text was walked as a folder, and thousands of them overflowed the stack.
+    const srcs = { long: `data:video/mp4;base64,${"A/".repeat(20_000)}`, local: "clip.mp4" };
+    expect(keptVideos(srcs, true)).toEqual(Object.keys(srcs));
   });
 });
