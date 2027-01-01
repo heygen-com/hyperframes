@@ -24,7 +24,7 @@ import {
   plainPercentKey,
 } from "./gsapSerialize.js";
 import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
-import { isFunctionNode, isTimelineRooted } from "./gsapInline.js";
+import { bodyStatements, isFunctionNode, isTimelineRooted } from "./gsapInline.js";
 
 // acorn nodes are structurally untyped here.
 type Node = any;
@@ -270,13 +270,10 @@ function isPureTweenChain(expr: Node, timelineVar: string): boolean {
   return node?.type === "Identifier";
 }
 
-const blockStatements = (block: Node): Node[] =>
-  block?.type === "BlockStatement" ? block.body : block ? [block] : [];
-
 /** Statements a `forEach` callback runs, or null when the call is not a `forEach` with a function. */
 function forEachBody(call: Node): Node[] | null {
   const callback = call.callee?.property?.name === "forEach" ? call.arguments[0] : null;
-  return callback?.body ? blockStatements(callback.body) : null;
+  return callback?.body ? bodyStatements(callback.body) : null;
 }
 
 /** Statements a helper call or a `forEach` callback runs, or null when the call is neither. */
@@ -289,7 +286,7 @@ function calledBody(call: Node, helpers: Map<string, Node[]>): Node[] | null {
 /** Statements of the helper a call statement invokes, or of the loop it is, else null. */
 function bodyOf(stmt: Node, helpers: Map<string, Node[]>): Node[] | null {
   if (stmt.type === "ExpressionStatement") return calledBody(stmt.expression, helpers);
-  return stmt.body ? blockStatements(stmt.body) : null;
+  return stmt.body?.type ? bodyStatements(stmt.body) : null;
 }
 
 interface UnrollScope {
@@ -317,12 +314,12 @@ function onlyAddsTweens(stmts: Node[], ctx: UnrollScope, seen: Set<Node[]> = new
 /** `[name, body]` for each function a top-level statement declares. */
 function declaredFunctions(stmt: Node): Array<[string, Node[]]> {
   if (stmt.type === "FunctionDeclaration") {
-    return stmt.id?.name ? [[stmt.id.name, blockStatements(stmt.body)]] : [];
+    return stmt.id?.name ? [[stmt.id.name, bodyStatements(stmt.body)]] : [];
   }
   if (stmt.type !== "VariableDeclaration") return [];
   return stmt.declarations
     .filter((d: Node) => d.id?.name && isFunctionNode(d.init))
-    .map((d: Node): [string, Node[]] => [d.id.name, blockStatements(d.init.body)]);
+    .map((d: Node): [string, Node[]] => [d.id.name, bodyStatements(d.init.body)]);
 }
 
 /** Function declarations and function-valued consts by name, with their body statements. */
