@@ -50,6 +50,16 @@ describe("assertKnownFlags", () => {
 
   it("accepts --no-<boolean> negation", () => {
     expect(ok(["--no-docker"])).not.toThrow();
+    expect(ok(["--no-json"])).not.toThrow();
+  });
+
+  // Negating a string arg sets it to false in citty, which reads as unset:
+  // a silent wrong result instead of a usage error.
+  it("rejects --no-<string> negation as an unknown flag", () => {
+    expect(ok(["--no-output"])).toThrow(/Unknown flag: --no-output/);
+    expect(ok(["--no-workers"])).toThrow(/Unknown flag: --no-workers/);
+    expect(ok(["--no-output=x"])).toThrow(/Unknown flag: --no-output/);
+    expect(ok(["--no-help"])).toThrow(/Unknown flag: --no-help/);
   });
 
   it("accepts global flags and stops at --", () => {

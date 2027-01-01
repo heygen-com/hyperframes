@@ -14,6 +14,7 @@ export {
   createProjectSignature,
   createProjectSignatureAsync,
   affectsProjectSignature,
+  listProjectFilesAsync,
   STUDIO_SIGNATURE_MANIFEST_PATHS,
 } from "./helpers/projectSignature.js";
 export { compositionsAffectedBy } from "./helpers/compositionInputs.js";

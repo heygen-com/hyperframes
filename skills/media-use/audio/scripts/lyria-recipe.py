@@ -175,8 +175,8 @@ async def generate_bgm(args: argparse.Namespace) -> dict:
 
         try:
             await asyncio.wait_for(collect(), timeout=timeout)
-        except TimeoutError:
-            print(f"Timeout after {timeout:.0f}s, collected {len(buf)} bytes", file=sys.stderr)
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise RuntimeError(f"Timeout after {timeout:.0f}s, collected {len(buf)} bytes") from exc
 
     audio = bytes(buf[:target_bytes])
     write_wav(out_path, audio)

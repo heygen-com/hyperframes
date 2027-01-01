@@ -21,6 +21,21 @@ describe("sync origin on the SDK", () => {
     expect(comp.syncOffset("hf-talk", 24)).toBe(-12);
   });
 
+  it("syncs audio to the end of the intro referenced by its video", async () => {
+    const comp = await openComposition(
+      DRIFTED.replace(
+        "<video",
+        '<div id="intro" data-start="0" data-duration="2"></div><video',
+      ).replace('data-start="2"', 'data-start="intro"'),
+    );
+    expect(comp.syncOffset("hf-talk-audio", 24)).toBe(12);
+    comp.moveIntoSync("hf-talk-audio");
+    expect(attr(comp.serialize(), "hf-talk-audio", "data-start")).toBe("2");
+    comp.undo();
+    comp.slipIntoSync("hf-talk-audio");
+    expect(attr(comp.serialize(), "hf-talk-audio", "data-media-start")).toBe("0.5");
+  });
+
   it("moveIntoSync moves that clip alone, and undo restores it", async () => {
     const comp = await openComposition(DRIFTED);
     comp.moveIntoSync("hf-talk-audio");

@@ -127,6 +127,25 @@ describe("overlay geometry over the editing port", () => {
     expect(JSON.parse(JSON.stringify(elements))).toEqual(elements);
   });
 
+  it("answers where an element sits before any transform", async () => {
+    document.body.innerHTML = `<p id="a"></p>`;
+    const a = document.querySelector("#a")!;
+    box(a, [350, 340, 240, 160]);
+    Object.defineProperty(a, "offsetLeft", { value: 300 });
+    Object.defineProperty(a, "offsetTop", { value: 320 });
+    const { elements } = await geometry({ handles: [await handleOf(a)] });
+    expect(elements[0]).toMatchObject({ offset: { left: 300, top: 320 } });
+  });
+
+  it("reports no offset for an svg element, which has none", async () => {
+    document.body.innerHTML = `<svg id="a"></svg>`;
+    const { elements } = await geometry({
+      handles: [await handleOf(document.querySelector("#a")!)],
+    });
+    expect(elements[0]).not.toBeNull();
+    expect(elements[0]).not.toHaveProperty("offset");
+  });
+
   it("answers null for a removed element and leaves out a clip-path too long to send", async () => {
     document.body.innerHTML = `<p id="a"></p><p id="b"></p>`;
     const a = document.querySelector<HTMLElement>("#a")!;

@@ -62,6 +62,8 @@ function buildVarsParts(anim: GsapAnimation): string[] {
   if (anim.method !== "set" && anim.duration !== undefined) {
     parts.push(`duration: ${valueToCode(anim.duration)}`);
   }
+  const delay = anim.inspectionTiming?.delay;
+  if (delay) parts.push(`delay: ${valueToCode(delay)}`);
   if (anim.ease) parts.push(`ease: ${valueToCode(anim.ease)}`);
   for (const [k, v] of Object.entries(anim.extras ?? {})) {
     parts.push(`${safeKey(k)}: ${valueToCode(v as number | string)}`);
@@ -340,6 +342,7 @@ function dropStatementsUnsafeToUnroll(
     const unknownTiming = anims.some(
       (a) =>
         a.durationUnresolved ||
+        a.inspectionTiming?.delay === null ||
         a.resolvedStart === undefined ||
         a.hasUnresolvedSelector ||
         a.hasUnresolvedKeyframes ||

@@ -91,8 +91,9 @@ function localSiteName(entry: string): string {
   const name = stem.toLowerCase() === "index" ? basename(dirname(entry)) : stem;
   return (
     name
+      .normalize("NFC")
       .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")
       .replace(/^-+|-+$/g, "") || "local"
   );
 }

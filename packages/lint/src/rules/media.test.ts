@@ -791,6 +791,48 @@ describe("media rules", () => {
     expect(imperativeFindings.some((f) => f.snippet === "vid.play(")).toBe(true);
   });
 
+  it("does not flag scripts that only compare currentTime or muted", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="clip" src="clip.mp4" muted playsinline></video>
+  </div>
+  <script>
+    const clip = document.getElementById("clip");
+    const atStart = clip.currentTime === 0 || clip.currentTime == 0;
+    const silent = clip.muted === true;
+    const direct = document.getElementById("clip").currentTime === 0;
+    const directMuted = document.getElementById("clip").muted == true;
+    const queried = document.querySelector("#clip").currentTime === 0;
+    const queriedMuted = document.querySelector("#clip").muted === true;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "imperative_media_control");
+    expect(findings.map((f) => f.snippet)).toEqual([]);
+  });
+
+  it("flags an assignment that follows a comparison on a selected element", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <video id="clip" src="clip.mp4" muted playsinline></video>
+  </div>
+  <script>
+    if (document.querySelector("#clip").currentTime === 0) {
+      document.querySelector("#clip").currentTime = 2;
+      document.querySelector("#clip").muted = false;
+    }
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "imperative_media_control");
+    expect(findings.map((f) => f.snippet)).toEqual([
+      'document.querySelector("#clip").currentTime =',
+      'document.querySelector("#clip").muted =',
+    ]);
+  });
+
   it("does not flag play() on non-media elements", async () => {
     const html = `
 <html><body>
