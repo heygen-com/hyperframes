@@ -572,19 +572,34 @@ const SEEN_PER_PATH = 4096;
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
   sightings = 0;
+  /** `sightings` as the read now being noted began: a save heard since then is newer than what it read. */
+  readFrom = Infinity;
   private readonly newest = new Map<string, string>();
+  private heldWhenIdle = new Map<string, string>();
+  private isNoNews(path: string, hash: string): boolean {
+    const hashes = this.get(path);
+    const newest = this.newest.get(path) ?? "";
+    if (!hashes?.has(hash)) return false;
+    return newest === hash || (hashes.get(newest)?.at ?? 0) > this.readFrom;
+  }
   note(path: string, hash: string): void {
+    if (this.isNoNews(path, hash)) return;
     const hashes = this.get(path) ?? new Map();
-    if (this.newest.get(path) === hash && hashes.has(hash)) return;
-    const cameBack = hashes.delete(hash);
+    const held = this.newest.get(path) === hash ? undefined : this.heldWhenIdle.get(path);
+    const cameBack = hashes.delete(hash) || held === hash;
     hashes.set(hash, { at: ++this.sightings, cameBack });
     const oldest = hashes.keys().next().value;
     if (hashes.size > SEEN_PER_PATH && oldest !== undefined) hashes.delete(oldest);
     this.set(path, hashes);
     this.newest.set(path, hash);
   }
+  override clear(): void {
+    super.clear();
+    this.heldWhenIdle = new Map(this.newest);
+  }
   sawOnceAt(path: string, hash: string | undefined): number | undefined {
     const sighting = hash ? this.get(path)?.get(hash) : undefined;
+    if (hash && !sighting && this.heldWhenIdle.get(path) === hash) return 0;
     return sighting && !sighting.cameBack && !this.mayHaveForgotten(path) ? sighting.at : undefined;
   }
   sawAt(path: string, hash: string | undefined): string | undefined {
@@ -1734,11 +1749,14 @@ class Engine {
     }
     const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
+    const readFrom = this.seen.sightings;
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read, settled } = copied;
+    this.seen.readFrom = readFrom;
     this.trackRead(path, hash, stat, read, settled);
+    this.seen.readFrom = Infinity;
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
     else this.predatesWindow.delete(path);

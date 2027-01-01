@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { fileContentVersion } from "../helpers/fileVersion";
+import {
+  createWriteToken,
+  fileContentVersion,
+  recordFileWriteReceipt,
+} from "../helpers/fileVersion";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
 const disk = vi.hoisted(() => ({ full: new Set<string>(), refusals: 0 }));
@@ -24,6 +28,27 @@ vi.mock("./historyLog", async (importOriginal) => {
       refuseWhenFull(args[0]);
       return real.writeLog(...args);
     }) satisfies typeof real.writeLog,
+  };
+});
+
+const stored = vi.hoisted(() => ({ page: undefined as (() => void) | undefined }));
+vi.mock("./blobStore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./blobStore")>();
+  return {
+    ...real,
+    openBlobStore: (async (...args) => {
+      const blobs = await real.openBlobStore(...args);
+      const put = blobs.put.bind(blobs);
+      blobs.put = async (...file) => {
+        const hash = await put(...file);
+        if (!file[0].endsWith("b.html")) return hash;
+        const then = stored.page;
+        stored.page = undefined;
+        then?.();
+        return hash;
+      };
+      return blobs;
+    }) satisfies typeof real.openBlobStore,
   };
 });
 
@@ -66,6 +91,17 @@ async function firstSaveClaimed(agentWrote: Record<string, string> = {}, options
   write("b.html", "B1");
   await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A0") });
   return { ...opened, turn };
+}
+
+/** A save through the server, which tells the history at once what it replaced. */
+function serverSave({ projectDir, write }: Opened, path: string, was: string, text: string) {
+  write(path, text);
+  recordFileWriteReceipt(join(projectDir, path), {
+    path,
+    version: fileContentVersion(text),
+    writeToken: createWriteToken(),
+    overwrote: was,
+  });
 }
 
 const reopened = async ({ history, projectDir, historyRoot }: Opened) => {
@@ -401,4 +437,74 @@ it("takes nothing when a claim still held already has the save", async () => {
   await turn.close();
   const texts = (await textsOf(history, "b.html")).map(([, change]) => change);
   expect(texts.sort()).toEqual(["B0 > B2", "B2 > B agent"]);
+});
+
+it("takes a late save when a sweep had read the file just before that save", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, write } = opened;
+  const turn = await history.beginWindow(agent, "Turn");
+  write("b.html", "B agent");
+  stored.page = () => serverSave(opened, "b.html", "B agent", "B1");
+  await history.claim(you, "sweep", []);
+  await fileTheRest(opened, "A0", "A1");
+  await late(history, "b.html", "B agent");
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual([
+    ["Agent", "B0 > B agent"],
+    ["You", "B agent > B1"],
+  ]);
+});
+
+it("leaves the first of two server saves in the turn's step", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history } = opened;
+  const turn = await history.beginWindow(agent, "Turn");
+  serverSave(opened, "b.html", "B0", "B1");
+  await fileTheRest(opened, "A0", "A1");
+  serverSave(opened, "b.html", "B1", "B2");
+  await late(history, "b.html", "B0");
+  await late(history, "b.html", "B1");
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual([
+    ["Agent", "B0 > B1"],
+    ["You", "B1 > B2"],
+  ]);
+});
+
+/** A turn in a project whose files nobody touched for a while: the history reads none of them again. */
+async function turnAfterQuiet() {
+  let clock = Date.now();
+  const opened = await project(START, { quietMs: 60_000, now: () => clock });
+  const { history } = opened;
+  await history.claim(you, "sweep", []);
+  clock += 3_000;
+  await history.claim(you, "sweep", []);
+  await (await history.beginWindow(agent, "Earlier turn")).close();
+  return { ...opened, turn: await history.beginWindow(agent, "Turn") };
+}
+
+it.each(["through the server", "by another program"])(
+  "takes a late save made %s over the text the file held since before the turn",
+  async (how) => {
+    const opened = await turnAfterQuiet();
+    const { history, turn, write } = opened;
+    if (how === "through the server") serverSave(opened, "b.html", "B0", "B1");
+    else write("b.html", "B1");
+    await fileTheRest(opened, "A0", "A1");
+    await late(history, "b.html", "B0");
+    await turn.close();
+    expect(await textsOf(history, "b.html")).toEqual([["You", "B0 > B1"]]);
+  },
+);
+
+it("takes nothing when the text from before the turn came back after the save", async () => {
+  const opened = await turnAfterQuiet();
+  const { history, turn, write } = opened;
+  for (const [i, text] of ["B1", "B0", "B agent"].entries()) {
+    write("b.html", text);
+    await fileTheRest(opened, `A${i}`, `A${i + 1}`);
+  }
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await turn.close();
+  expect((await textsOf(history, "b.html")).map(([who]) => who)).not.toContain("You");
 });
