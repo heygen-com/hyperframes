@@ -112,6 +112,14 @@ describe("FlatStyleSection — Fill", () => {
     act(() => root.unmount());
   });
 
+  it("names the Code tab for a gradient over an image, and does not load the image", () => {
+    const overlay = 'linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,.5)), url("hero.jpg")';
+    const { host, root } = renderSection({ "background-image": overlay });
+    expect(host.textContent).toContain("Edit this gradient in the Code tab.");
+    expect(host.querySelector('[style*="hero.jpg"]')).toBeNull();
+    act(() => root.unmount());
+  });
+
   it("shows an image whose name says gradient as an image, not as a gradient to edit", () => {
     const { host, root } = renderSection({
       "background-image": 'url("http://localhost/projects/gradient-demo/gradient-bg.png")',

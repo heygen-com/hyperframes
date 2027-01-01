@@ -243,13 +243,16 @@ const gradientToBorderEdge = (backgroundImage: string) => ({
 });
 
 function ReadOnlyGradient({ value }: { value: string }) {
-  if (cssValueCanLoad(value)) return null;
   return (
     <div className={`${FIELD} p-3`}>
-      <div
-        className="h-11 rounded-lg border border-neutral-700"
-        style={gradientToBorderEdge(value)}
-      />
+      {cssValueCanLoad(value) ? (
+        <p className="text-[11px] text-neutral-400">Edit this gradient in the Code tab.</p>
+      ) : (
+        <div
+          className="h-11 rounded-lg border border-neutral-700"
+          style={gradientToBorderEdge(value)}
+        />
+      )}
     </div>
   );
 }
