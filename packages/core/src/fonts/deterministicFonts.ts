@@ -2716,13 +2716,14 @@ export async function injectDeterministicFontFaces(
     fetchOptions,
     () => (declaredFamilies ??= collectDeclaredFontFamilies(html)),
     extractGoogleFontsText(html),
-  ).finally(() =>
+  ).finally(async () => {
     fetchOptions.log.info(
       `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open", diag.refusalSummary())}`,
-    ),
-  );
-  const written = Promise.all(fetchOptions.cacheWrites);
-  await Promise.race([written, wait(FONT_CACHE_WAIT_MS, undefined, { ref: false })]);
+    );
+    if (options.abortSignal?.aborted) return;
+    const written = Promise.all(fetchOptions.cacheWrites);
+    await Promise.race([written, wait(FONT_CACHE_WAIT_MS, undefined, { ref: false })]);
+  });
   // An optional family that no source serves, or that stayed unavailable, is tolerated.
   const required = unresolved.filter(
     (family) => !pendingFamilies.get(family.toLowerCase())?.optional,

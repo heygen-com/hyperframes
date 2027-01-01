@@ -1,25 +1,25 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { woff2Fixture } from "./woff2.test-helpers.js";
 
 const disk = vi.hoisted(() => ({
-  rename: async (): Promise<void> => {},
+  rename: async (_from: string, _to: string): Promise<void> => {},
   renamesThatBlock: [] as string[],
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const renameSync = (from: string, to: string) => {
+  const renameSync = (_from: string, to: string) => {
     disk.renamesThatBlock.push(to);
-    actual.renameSync(from, to);
+    throw Object.assign(new Error("EACCES"), { code: "EACCES" });
   };
   return { ...actual, renameSync };
 });
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
-  rename: () => disk.rename(),
+  rename: (from: string, to: string) => disk.rename(from, to),
 }));
 
 const WOFF2 = woff2Fixture();
@@ -53,4 +53,32 @@ it.each([
   });
   expect(page).toContain(Buffer.from(WOFF2).toString("base64"));
   expect(disk.renamesThatBlock).toEqual([]);
+});
+
+it("has saved the fonts that arrived when a strict page fails for another one", async () => {
+  const { rename } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  disk.rename = async (from, to) => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await rename(from, to);
+  };
+  const { injectDeterministicFontFaces } = await import("./deterministicFonts.js");
+  const missing = CSS.replace("400", "700").replace("latin", "missing");
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("missing")) return new Response("", { status: 503 });
+    return new Response(url === FILE ? WOFF2 : CSS + missing, { status: 200 });
+  };
+  const page = injectDeterministicFontFaces(PAGE, {
+    fetchImpl,
+    allowSystemFontCapture: false,
+    failClosedFontFetch: true,
+    fontFetchRetryPolicy: { maxAttempts: 1 },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  await expect(page).rejects.toThrow();
+  const saved = readdirSync(process.env.HYPERFRAMES_FONT_CACHE_DIR!, { recursive: true }).map(
+    String,
+  );
+  expect(saved.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  expect(saved.filter((name) => name.endsWith(".woff2"))).toHaveLength(1);
 });
