@@ -332,9 +332,9 @@ function supportedParams(fn: Node): SupportedParam[] | null {
   return params;
 }
 
-/** Identifier/default params + block body (shape we can inline). Timeline content checked separately. */
+/** Identifier/default params (shape we can inline). Timeline content checked separately. */
 function isShapeEligible(fn: Node): boolean {
-  return isFunctionNode(fn) && fn.body?.type === "BlockStatement" && supportedParams(fn) !== null;
+  return isFunctionNode(fn) && supportedParams(fn) !== null;
 }
 
 /** True if the subtree calls any function named in `names`. */
@@ -368,7 +368,7 @@ function helperFromStatement(stmt: Node): [string, Node] | null {
   return null;
 }
 
-/** Top-level functions whose shape we can inline (Identifier params + block body). */
+/** Top-level functions whose shape we can inline (Identifier params). */
 function gatherHelperCandidates(program: Node): Map<string, Node> {
   const candidates = new Map<string, Node>();
   for (const stmt of program.body ?? []) {
@@ -446,8 +446,9 @@ function resolveHelperBindings(
 }
 
 function statementHelperCall(node: Node, names: ReadonlySet<string>): Node | undefined {
-  if (node.type !== "ExpressionStatement") return undefined;
-  const expression = node.expression;
+  let expression: Node;
+  if (node.type === "ExpressionStatement") expression = node.expression;
+  else if (node.type === "ArrowFunctionExpression") expression = node.body;
   if (expression?.type !== "CallExpression" || expression.callee?.type !== "Identifier") {
     return undefined;
   }
@@ -501,9 +502,12 @@ function isHelperDecl(stmt: Node, helpers: Map<string, Node>): boolean {
   return false;
 }
 
-function bodyStatements(node: Node): Node[] {
-  if (node?.type === "BlockStatement") return node.body ?? [];
-  return node ? [{ type: "ExpressionStatement", expression: node }] : [];
+export function bodyStatements(node: Node): Node[] {
+  if (!node) return [];
+  if (node.type === "BlockStatement") return node.body;
+  return node.type.endsWith("Statement")
+    ? [node]
+    : [{ type: "ExpressionStatement", expression: node }];
 }
 
 /** Tag this body's direct timeline tweens with provenance + a monotonic expansion-order stamp. */
@@ -598,7 +602,7 @@ function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
     callSite: ++ctx.site.n,
     sourceRange: rangeOf(call),
   };
-  const body = expandBody(fn.body.body, bindings, prov, ctx);
+  const body = expandBody(bodyStatements(fn.body), bindings, prov, ctx);
   return readsArguments(fn) ? [...body, erased(call.arguments)] : body;
 }
 

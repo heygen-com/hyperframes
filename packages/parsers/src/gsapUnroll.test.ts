@@ -349,6 +349,12 @@ for (let i = 0; i < 2; i++) { gsap.set("#x", { opacity: 0 }); tl.to("#x", { opac
     expect(unrollComputedTimeline(script)).toBe(script);
   });
 
+  it("leaves a loop as authored when its body holds a block of its own", () => {
+    const script = `const tl = gsap.timeline();
+for (let i = 0; i < 2; i++) { { tl.to("#x", { x: 1, duration: 1 }, i); } }`;
+    expect(unrollComputedTimeline(script)).toBe(script);
+  });
+
   it.each([
     ["a tl.call callback", "tl.call(() => window.hit++, [], at);"],
     ["a label", 'tl.addLabel("mark", at);'],
@@ -370,5 +376,43 @@ for (let i = 0; i < 2; i++) { tl.to("#x", { x: 100, id: "fade-" + i, duration: 0
       '__raw:"fade-0"',
       '__raw:"fade-1"',
     ]);
+  });
+
+  describe("treats a body without braces like the same body with braces", () => {
+    const tween = "tl.to(sel, { x: 100, duration: 1 }, at)";
+    const add = `const add = (sel, at) => { ${tween}; };`;
+
+    it.each([
+      [
+        "an arrow helper",
+        `${add} add("#a", 0); add("#b", 1);`,
+        `const add = (sel, at) => ${tween}; add("#a", 0); add("#b", 1);`,
+      ],
+      [
+        "a loop that calls a helper",
+        `${add} for (let i = 0; i < 2; i++) { add("#a", i); }`,
+        `${add} for (let i = 0; i < 2; i++) add("#a", i);`,
+      ],
+      [
+        "a forEach callback that calls a helper",
+        `${add} ["#a", "#b"].forEach((s, i) => { add(s, i); });`,
+        `${add} ["#a", "#b"].forEach((s, i) => add(s, i));`,
+      ],
+      [
+        "a loop inside a loop",
+        `for (let i = 0; i < 2; i++) { for (let at = i; at < 3; at++) { const sel = "#a"; ${tween}; } }`,
+        `for (let i = 0; i < 2; i++) for (let at = i; at < 3; at++) { const sel = "#a"; ${tween}; }`,
+      ],
+    ])("%s", (_case, braced, braceless) => {
+      const script = (body: string) =>
+        `const tl = gsap.timeline();\n${body}\ntl.to("#end", { y: 50, duration: 1 });`;
+      const animations = sig(parseGsapScriptAcorn(script(braced)).animations);
+      expect(animations).toContain("|to|1|");
+      expect(sig(parseGsapScriptAcorn(script(braceless)).animations)).toBe(animations);
+
+      const unrolled = unrollComputedTimeline(script(braceless));
+      expect(unrolled).not.toMatch(/for|=>/);
+      expect(sig(parseGsapScriptAcorn(unrolled).animations)).toBe(animations);
+    });
   });
 });
