@@ -298,6 +298,7 @@ function generateJs(model: CaptionModel): string {
     const lastSeg = groupSegments[groupSegments.length - 1];
     const groupStart = firstSeg.start;
     const groupEnd = lastSeg.end;
+    const fadeDuration = Math.min(0.2, Math.max(0, groupEnd - groupStart) / 2);
 
     const groupVar = className.replace(/[^a-zA-Z0-9_]/g, "_");
 
@@ -349,9 +350,9 @@ function generateJs(model: CaptionModel): string {
       wordLines.join("\n"),
       positionLines,
       `// Entrance: fade in at group start`,
-      `tl.to(${groupVarName}, { opacity: 1, duration: 0.2, ease: 'power2.out' }, ${groupStart});`,
+      `tl.to(${groupVarName}, { opacity: 1, duration: ${fadeDuration}, ease: 'power2.out' }, ${groupStart});`,
       `// Exit: fade out at group end`,
-      `tl.to(${groupVarName}, { opacity: 0, duration: 0.2, ease: 'power2.in' }, ${groupEnd} - 0.2);`,
+      `tl.to(${groupVarName}, { opacity: 0, duration: ${fadeDuration}, ease: 'power2.in' }, ${groupEnd} - ${fadeDuration});`,
     ].join("\n");
 
     groupBlocks.push(block);
