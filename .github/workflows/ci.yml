@@ -2101,9 +2101,11 @@ jobs:
           cd /tmp/hf-starters
           hyperframes init blank --non-interactive --skip-skills
           hyperframes init video --non-interactive --skip-skills --skip-transcribe --video /tmp/hf-cli-input.mp4
+          flags=()
           for project in blank video; do
+            [ "$project" = video ] && flags=(--video)
             hyperframes preview "$project" --background --no-open --json > "$project.json" || { cat "$project.json"; exit 1; }
-            node "$GITHUB_WORKSPACE/scripts/ci/play-preview.mjs" "$(jq -er .result.studioUrl "$project.json")"
+            node "$GITHUB_WORKSPACE/scripts/ci/play-preview.mjs" "$(jq -er .result.studioUrl "$project.json")" "${flags[@]}"
             hyperframes preview "$project" --stop
           done
 

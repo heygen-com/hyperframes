@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// play-preview.mjs <studio url>: opens a running preview in the machine's Chrome and plays it. Fails when Studio
-// shows its error card, a page throws, a project file or video does not load, or the playhead does not move.
+// play-preview.mjs <studio url> [--video]: opens a running preview in the machine's Chrome and plays it. Fails when
+// Studio shows its error card, a page throws, a project file or video does not load, or the playhead does not move.
+// --video also fails it when no video in the film shows a picture.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const url = process.argv[2];
-if (!url) throw new Error("usage: play-preview.mjs <studio url>");
+if (!url) throw new Error("usage: play-preview.mjs <studio url> [--video]");
 
 const requireFromCli = createRequire(
   join(import.meta.dirname, "..", "..", "packages", "cli", "package.json"),
@@ -62,6 +63,16 @@ try {
         .map((video) => video.currentSrc || `#${video.id} (no source)`),
     );
     errors.push(...blank.map((src) => `no picture from ${src.replace(/^https?:\/\/[^/]+/, "")}`));
+  }
+  if (process.argv.includes("--video")) {
+    const hasPicture = () =>
+      [...document.querySelectorAll("video")].some(
+        (video) => video.readyState >= 2 && video.videoWidth > 0,
+      );
+    // Only the film's own frames: Studio's page plays videos too, in its card for the desktop app.
+    const films = page.frames().filter((frame) => frame.url().includes("/preview"));
+    const waits = films.map((frame) => frame.waitForFunction(hasPicture, { timeout: 10_000 }));
+    await Promise.any(waits).catch(() => errors.push("no video in the film showed a picture"));
   }
 } catch (error) {
   errors.unshift(error.message);
