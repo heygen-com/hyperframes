@@ -1689,6 +1689,7 @@ class HyperframesPlayer extends HTMLElement {
       const time = timeline.time();
       if (Number.isFinite(time)) this._currentTime = Math.max(0, Math.min(time, this._duration));
       if (typeof timeline.paused === "function") this._paused = timeline.paused();
+      if (this.hasAttribute("playback-rate")) timeline.timeScale?.(this.playbackRate);
     } catch {
       // A custom timeline can be readable for duration before it can report playback.
     }
