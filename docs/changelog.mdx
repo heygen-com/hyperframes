@@ -25,6 +25,7 @@ Exported videos match the preview in more cases, grouping and gradients in Studi
 - `--resume` no longer reuses segments made by an older HyperFrames version, and no longer drops good ones when your own project's version changes. ([9eb349c5dd](https://github.com/heygen-com/hyperframes/commit/9eb349c5dd8cef9ca1b258c1d82e25969b048c52), [#11294](https://github.com/heygen-com/hyperframes/pull/11294))
 - In split renders, a cut-short sound track is refused, and long ones no longer load into memory whole. ([8ec134b9fb](https://github.com/heygen-com/hyperframes/commit/8ec134b9fba82dba1aebdf79ddca9294982967b8), [#11275](https://github.com/heygen-com/hyperframes/pull/11275))
 - Quoted CSS image paths with brackets or the other kind of quote, such as `url("photo (1).png")`, work in sub-compositions. ([871057d253](https://github.com/heygen-com/hyperframes/commit/871057d253e35c28b66082717dfb49ccb37e9592), [#7481](https://github.com/heygen-com/hyperframes/pull/7481))
+- Saving a downloaded Google font no longer freezes the program, and a font that cannot be saved is still used. ([24cd5ce3b4](https://github.com/heygen-com/hyperframes/commit/24cd5ce3b4a0ee048e7b8c3d5ac8170efda2270b), [#11387](https://github.com/heygen-com/hyperframes/pull/11387))
 
 ## Studio
 
@@ -39,6 +40,7 @@ Exported videos match the preview in more cases, grouping and gradients in Studi
 - Fonts named in Korean or Japanese load, search and import under their own name. ([8fcb635c2a](https://github.com/heygen-com/hyperframes/commit/8fcb635c2a567bec37d24447e23024c9dd6a9f7e), [#10908](https://github.com/heygen-com/hyperframes/pull/10908))
 - Renaming an asset, naming a group and sending feedback no longer react to keys meant for a Chinese, Japanese or Korean input method. ([f3f553996f](https://github.com/heygen-com/hyperframes/commit/f3f553996f837dbd024308e0a6bc4c4d289f09e7), [#11315](https://github.com/heygen-com/hyperframes/pull/11315))
 - Ids such as `music_2` and `upbeat_music` count as music. ([d72c31a20f](https://github.com/heygen-com/hyperframes/commit/d72c31a20f66fc18d303d598aef45b52656356eb), [#11138](https://github.com/heygen-com/hyperframes/pull/11138))
+- Adding a keyframe works on animations whose step lengths don't add up to a round number. ([03e9f24445](https://github.com/heygen-com/hyperframes/commit/03e9f244456be6ad9209686ba5cadf7a7e66f466), [#11095](https://github.com/heygen-com/hyperframes/pull/11095))
 
 ## Command line
 
@@ -95,6 +97,10 @@ Exported videos match the preview in more cases, grouping and gradients in Studi
 - CI plays both starter projects in Chrome and fails when one does not play. ([c0bbaa3378](https://github.com/heygen-com/hyperframes/commit/c0bbaa3378f49d4e98899d44aa98d01d72a2ba69), [#11376](https://github.com/heygen-com/hyperframes/pull/11376))
 - A check fails when an installable skill is over 5 MB. ([867d8934b7](https://github.com/heygen-com/hyperframes/commit/867d8934b75c9e68930372dff6af028aa9ebd692), [#11328](https://github.com/heygen-com/hyperframes/pull/11328))
 - The SDK's browser tests find the Chrome installed on the system. ([fc432fcf74](https://github.com/heygen-com/hyperframes/commit/fc432fcf74e412c4b86f7f32dd6f01c092f63a88), [#11333](https://github.com/heygen-com/hyperframes/pull/11333))
+
+## Docs
+
+- The `snapshot` reference gives the real defaults of `--timeout` and `--proxy`. ([85b2e4269a](https://github.com/heygen-com/hyperframes/commit/85b2e4269a6dc3c41bacd02e751e3bc44a3e7250), [#11096](https://github.com/heygen-com/hyperframes/pull/11096))
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.85...v0.10.86).
 </Update>
