@@ -519,12 +519,10 @@ it("takes nothing when the text came back just before the history read the file"
   await turn.close();
 });
 
-it.each([0, 4100])("takes nothing when the text came back, %i saves later", async (saves) => {
+it("takes nothing when the text from before the turn came back after the save", async () => {
   const opened = await turnAfterQuiet();
   const { history, turn, write } = opened;
   for (const [i, text] of ["B1", "B0", "B agent"].entries()) {
-    for (let n = 0; i === 2 && n < saves; n++)
-      serverSave(opened, "b.html", n ? `V${n - 1}` : "B0", `V${n}`);
     write("b.html", text);
     await fileTheRest(opened, `A${i}`, `A${i + 1}`);
   }

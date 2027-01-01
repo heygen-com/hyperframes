@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { takeFiled, takePendingAndFiled, type LateClaim } from "./filedChanges";
 import type { HistoryEntry, HistoryFileChange, HistoryLog } from "./historyLog";
+import { SeenVersions } from "./projectHistory";
 
 const path = "a.html";
 const change = (before: string, after: string): HistoryFileChange => ({ path, before, after });
@@ -131,4 +132,14 @@ describe("takePendingAndFiled", () => {
     expect(takePendingAndFiled(log, claim)).toEqual([]);
     expect([left(), window.changes.size]).toEqual([before, 1]);
   });
+});
+
+it("does not vouch for a text from before the turn once older sightings may be dropped", () => {
+  const seen = new SeenVersions();
+  seen.note("b.html", "B0");
+  seen.clear();
+  expect(seen.sawOnceAt("b.html", "B0")).toBe(0);
+  for (const hash of ["B1", "B0"]) seen.note("b.html", hash);
+  for (let n = 0; n < 4096; n++) seen.note("b.html", `V${n}`);
+  expect(seen.sawOnceAt("b.html", "B0")).toBeUndefined();
 });

@@ -571,7 +571,7 @@ function chainBackFrom(
 const SEEN_PER_PATH = 4096;
 
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
-class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
+export class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
   sightings = 0;
   /** `sightings` at the read now being noted: a save heard since then is newer than what it read. */
   readFrom = Infinity;
