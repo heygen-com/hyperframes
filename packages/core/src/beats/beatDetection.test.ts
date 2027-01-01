@@ -195,8 +195,9 @@ describe("analyzeMusicFromSignal", () => {
       0,
     );
     expect(mostFftsBetweenPauses).toBeLessThanOrEqual(2);
-    // Resampling runs before the first FFT; scoring and level mixing after the last.
-    expect(fftsAtPause.filter((n) => n === 0).length).toBeGreaterThan(1000);
+    // Each chroma hop resamples its own tenth of a second; scoring and level mixing run after the last FFT.
+    const chromaHops = 2 * 10 * 265;
+    expect(fftsAtPause.length).toBeGreaterThan(counter.ffts + chromaHops);
     expect(fftsAtPause.filter((n) => n === counter.ffts).length).toBeGreaterThan(1000);
   }, 120_000);
 
