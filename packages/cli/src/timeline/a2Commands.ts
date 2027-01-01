@@ -30,7 +30,7 @@ import {
   positional,
   publicReceipt,
   refuse,
-  rowAt,
+  compositionEndOnClockOf,
   type MutationContext,
   type MutationVerb,
   isFileChanged,
@@ -124,12 +124,28 @@ function preparePlanEdit(
       fix: `remove ${unused}; ${edit.verb} takes ${fields.join(", ")}`,
     };
   }
+  const values = Object.fromEntries(
+    Object.entries(edit).map(([key, value]) => [
+      key,
+      typeof value === "number" ? String(value) : value,
+    ]),
+  );
+  const unreadable = Object.keys(values).find(
+    (key) => key !== "overwrite" && typeof values[key] !== "string",
+  );
+  if (unreadable) {
+    return {
+      ok: false,
+      reason: `${unreadable} is not text or a number`,
+      fix: `pass ${unreadable} as text or a number, or leave it out`,
+    };
+  }
   const resolved = resolveRef(timeline, edit.ref);
   if (!resolved.ok) return resolved;
   const before = sourceByFile.get(resolved.row.file);
   return before === undefined
     ? { ok: false, reason: `${resolved.row.file} was not found`, fix: "choose an existing clip" }
-    : { ok: true, edit, row: resolved.row, before, resolved };
+    : { ok: true, edit: values, row: resolved.row, before, resolved };
 }
 
 function planEditContext(
@@ -138,6 +154,7 @@ function planEditContext(
   project: ReturnType<typeof resolveProject>,
 ): MutationContext {
   const { edit: planEdit, row, before, resolved } = prepared;
+  const duration = compositionEndOnClockOf(timeline, row);
   return {
     ref: planEdit.ref as string,
     row,
@@ -146,14 +163,14 @@ function planEditContext(
     parseTime: (expression) =>
       parseTimeExpression(expression, {
         row,
-        duration: timeline.duration,
+        duration,
         fps: fpsFor(project.indexPath),
         resolveAnchor: (anchorRef) => {
           const anchor = resolveRef(timeline, anchorRef);
           return anchor.ok ? anchor.row : undefined;
         },
       }),
-    duration: row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
+    duration,
   };
 }
 

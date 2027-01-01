@@ -267,9 +267,15 @@ export function spawnP(
   });
 }
 
+function saveSpeech(path, bytes, checkOutputs) {
+  checkOutputs?.();
+  mkdirSync(dirname(path), { recursive: true });
+  replaceFile(path, bytes, checkOutputs);
+}
+
 // mp3/whatever bytes → wav 44.1k mono at destWav (ffmpeg detects true format). ffmpeg writes in a
 // private temp folder and the result replaces destWav, so a link at destWav is replaced, not followed.
-function transcodeToWav(bytes, destWav) {
+function transcodeToWav(bytes, destWav, checkOutputs) {
   const td = mkdtempSync(join(tmpdir(), "hf-tts-"));
   try {
     const tmp = join(td, "a.mp3");
@@ -294,8 +300,7 @@ function transcodeToWav(bytes, destWav) {
       { stdio: "ignore" },
     );
     if (ff.status !== 0 || !existsSync(wav)) return false;
-    mkdirSync(dirname(destWav), { recursive: true });
-    replaceFile(destWav, readFileSync(wav));
+    saveSpeech(destWav, readFileSync(wav), checkOutputs);
     return true;
   } finally {
     removeTempDir(td);
@@ -398,7 +403,10 @@ export function synthResult(r, wavAbs, label) {
 // Every failure path returns an `error` string so the caller can surface WHY a
 // line was dropped instead of the bare "TTS failed" that hid the real cause
 // (e.g. an HTTP 402 plan_upgrade_required thrown by heygenJSON was swallowed).
-export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, deps = {}) {
+export async function synthesizeHeygen(
+  { text, voiceId, lang, speed, wavAbs, checkOutputs },
+  deps = {},
+) {
   const requestJSON = deps.heygenJSON ?? heygenJSON;
   const authHeaders = deps.heygenAuthHeaders ?? heygenAuthHeaders;
   const fetchImpl = deps.fetch;
@@ -424,7 +432,7 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
     // .wav output → transcode to 44.1k mono; .mp3 → raw bytes (no ffmpeg). The
     // engine always asks for .wav; the standalone heygen-tts CLI may ask for .mp3.
     if (wavAbs.endsWith(".wav")) {
-      if (!transcode(bytes, wavAbs)) {
+      if (!transcode(bytes, wavAbs, checkOutputs)) {
         return {
           ok: false,
           words: null,
@@ -432,8 +440,7 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
         };
       }
     } else {
-      mkdirSync(dirname(wavAbs), { recursive: true });
-      replaceFile(wavAbs, bytes);
+      saveSpeech(wavAbs, bytes, checkOutputs);
     }
     const words = Array.isArray(inner.word_timestamps)
       ? inner.word_timestamps

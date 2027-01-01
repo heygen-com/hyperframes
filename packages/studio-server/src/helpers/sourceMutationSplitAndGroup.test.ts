@@ -3,6 +3,7 @@ import postcss from "postcss";
 import { describe, expect, it } from "vitest";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import {
+  patchElementInHtml,
   removeElementFromHtml,
   removeElementsFromHtml,
   splitElementInHtml,
@@ -466,6 +467,17 @@ describe("wrapElementsInHtml / unwrapElementsFromHtml", () => {
     expect(requireElement(document, "#badge").getAttribute("style")).toContain(
       "--hf-studio-offset: 12px",
     );
+  });
+
+  it("leaves members where a moved group shows them", () => {
+    const wrapped = wrapElementsInHtml(FIXTURE, TARGETS, "Group 1", BBOX, REBASES).html;
+    const target = { selector: '[data-hf-group="Group 1"]' };
+    const moved = patchElementInHtml(wrapped, target, [
+      { type: "inline-style", property: "translate", value: "160.1px -30px" },
+    ]).html;
+    const { document } = parseHTML(unwrapElementsFromHtml(moved, target).html);
+    expect(leftTop(requireElement(document, "#title"))).toEqual({ left: 420.1, top: 70 });
+    expect(leftTop(requireElement(document, "#badge"))).toEqual({ left: 560.1, top: 20 });
   });
 
   it("stamps each child's resolved track on ungroup so it can't drift to a new row when it moves back out of the wrapper", () => {

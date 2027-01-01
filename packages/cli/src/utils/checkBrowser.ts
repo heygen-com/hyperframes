@@ -644,10 +644,14 @@ export async function runBrowserCheck(
       return { merged, broken };
     };
     let finished: ReturnType<typeof finishPage> | undefined;
-    const replay = replaySampler(page, server.url, held, launchSettleStart);
+    const replay = replaySampler(page, server.url, held, driver.framesDiffer, launchSettleStart);
     driver.restoredFrame = async (time) => {
       await (finished ??= finishPage(true));
-      return replay(time);
+      return replay.restoredFrame(time);
+    };
+    driver.stillFrame = async (times, mustChangeAt) => {
+      await (finished ??= finishPage(true));
+      return replay.stillFrame(times, mustChangeAt);
     };
     const result = await runGrid(
       driver,
@@ -1385,6 +1389,7 @@ async function readSceneStartsAlone(
 ): Promise<PageSceneStarts | undefined> {
   let browser: Browser | undefined;
   try {
+    deadline?.enter("sceneStarts", "opening the film again");
     const session = await openSettledCompositionPage(html, url, {
       ...options,
       signal: deadline?.signal,
@@ -1402,12 +1407,14 @@ async function readSceneStartsAlone(
     await waitForPreferredSeekTarget(page);
     await page.evaluate(markSceneStartsReadyInPage);
     for (const time of starts) {
+      deadline?.enter("sceneStarts", `scene at ${Number(time.toFixed(4))}s`);
       await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
       await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
     }
     return await readPageSceneStarts(page);
   } finally {
     if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+    deadline?.enter("analysis");
   }
 }
 
@@ -1468,12 +1475,12 @@ export function createPageDriver(
   projectDir?: string,
   buildsSettled = true,
   held: HeldVideos = NO_HELD_VIDEOS,
-  restoredFrame?: CheckAuditDriver["restoredFrame"],
+  replay?: Pick<CheckAuditDriver, "restoredFrame" | "stillFrame">,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
   let missingFrame = false;
-  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "framesDiffer">;
+  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "stillFrame" | "framesDiffer">;
   const sampling = failWhenPageDies<PageOperations>(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
@@ -1582,7 +1589,7 @@ export function createPageDriver(
   });
   return {
     ...sampling,
-    restoredFrame,
+    ...replay,
     framesDiffer: async (first, second) => framesDiffer(first, second),
   };
 }

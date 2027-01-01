@@ -27,6 +27,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2029,6 +2030,73 @@ describe("downloadBrowser — too little disk for the browser", () => {
       mkdirSync(join(staging, "partial"), { recursive: true });
       await sweepKilledInstalls();
       expect(existsSync(staging)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { lock: ".chrome.install.lock", staysWhenOld: false },
+    { lock: ".chrome.install.reclaim.lock", staysWhenOld: true },
+  ])(
+    "leaves the folder of a running install alone, without waiting for it ($lock)",
+    async ({ lock, staysWhenOld }) => {
+      const home = useRealCacheHome();
+      const root = join(home, ".cache", "hyperframes");
+      const staging = join(root, ".chrome-staging-running");
+      try {
+        const { sweepKilledInstalls } = await import("./manager.js");
+        mkdirSync(staging, { recursive: true });
+        mkdirSync(join(root, lock));
+        await sweepKilledInstalls();
+        expect(existsSync(staging)).toBe(true);
+
+        const longAgo = new Date(Date.now() - 10 * 60_000);
+        utimesSync(join(root, lock), longAgo, longAgo);
+        await sweepKilledInstalls();
+        expect(existsSync(staging)).toBe(staysWhenOld);
+        expect(existsSync(join(root, lock))).toBe(staysWhenOld);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "deletes nothing from a cache folder that another account can change",
+    async () => {
+      const home = useRealCacheHome();
+      const root = join(home, ".cache", "hyperframes");
+      const staging = join(root, ".chrome-staging-killed");
+      try {
+        const { sweepKilledInstalls } = await import("./manager.js");
+        mkdirSync(staging, { recursive: true });
+        chmodSync(join(home, ".cache"), 0o777);
+        await expect(sweepKilledInstalls()).rejects.toThrow("can be changed by another user");
+        expect(existsSync(staging)).toBe(true);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("does not wait for an install that starts just as the cleanup begins", async () => {
+    const home = useRealCacheHome();
+    const root = join(home, ".cache", "hyperframes");
+    const lock = join(root, ".chrome.install.lock");
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const mkdir = (path: string, options?: Parameters<typeof actual.mkdirSync>[1]) => {
+        if (path === lock) actual.mkdirSync(lock);
+        return actual.mkdirSync(path, options);
+      };
+      return { ...actual, mkdirSync: mkdir };
+    });
+    try {
+      const { sweepKilledInstalls } = await import("./manager.js");
+      mkdirSync(join(root, ".chrome-staging-running"), { recursive: true });
+      await sweepKilledInstalls();
+      expect(readdirSync(root).sort()).toEqual([".chrome-staging-running", ".chrome.install.lock"]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

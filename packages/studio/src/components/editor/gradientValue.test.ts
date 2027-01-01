@@ -55,6 +55,44 @@ describe("parseGradient", () => {
   });
 });
 
+describe("parseGradient on a gradient the panel's controls cannot hold", () => {
+  it.each([
+    "linear-gradient(90deg, #fff 1px, rgba(0, 0, 0, 0) 1px)",
+    "repeating-linear-gradient(0deg, #000 0px, #000 2px, #fff 2px, #fff 4px)",
+    "radial-gradient(#fff, #000), linear-gradient(#000, #004)",
+    "radial-gradient(600px 300px at 50% 0%, #f00, #00f 70%)",
+    "radial-gradient(circle at 960px 540px, #f00, #00f)",
+    "conic-gradient(#f00 0deg, #00f 90deg)",
+    "conic-gradient(from 0deg in oklch, #f00, #00f)",
+    "linear-gradient(90deg, #f00 -20%, #00f 120%)",
+    "linear-gradient(90deg, #f00, 30%, #00f)",
+    "linear-gradient(90deg, #f00 10% 40%, #00f)",
+  ])("is null, so an edit cannot rewrite it: %s", (value) => {
+    expect(parseGradient(value)).toBeNull();
+  });
+
+  it("places the stops a page leaves out where CSS does", () => {
+    const { stops } = parseGradient("linear-gradient(#f00, #0f0, #00f 20%, #000)")!;
+    expect(stops.map((stop) => stop.position)).toEqual([0, 10, 20, 100]);
+  });
+
+  it("keeps the hard stops a page writes as 0, and places what follows them where CSS does", () => {
+    const { stops } = parseGradient("linear-gradient(#f00 40%, #0f0 0px, #00f, #000 100%)")!;
+    expect(stops.map((stop) => stop.position)).toEqual([40, 0, 70, 100]);
+  });
+
+  it("reads a named centre", () => {
+    expect(parseGradient("radial-gradient(circle at top left, #f00, #00f)")).toMatchObject({
+      centerX: 0,
+      centerY: 0,
+    });
+    expect(parseGradient("conic-gradient(from 0deg at right, #f00, #00f)")).toMatchObject({
+      centerX: 100,
+      centerY: 50,
+    });
+  });
+});
+
 describe("parseGradient on a value that is not one gradient of colours", () => {
   const notOneGradient = [
     "linear-gradient(90deg, #ff0000 0%, #0000ff 100%), url(https://probe.invalid/a)",
@@ -64,7 +102,7 @@ describe("parseGradient on a value that is not one gradient of colours", () => {
     "radial-gradient(circle closest-side at 50% 50%, #ff0000 0%, \\75 rl(https://probe.invalid/e) 100%)",
   ];
 
-  it.each(notOneGradient)("is null, so Studio draws its own default: %s", (value) => {
+  it.each(notOneGradient)("is null, so Studio never draws it: %s", (value) => {
     expect(parseGradient(value)).toBeNull();
   });
 

@@ -46,13 +46,16 @@ function knownFlags(args: ArgsDef | undefined): Set<string> {
   return known;
 }
 
-// The unknown flag a single token introduces, or null when it's fine
-// (positional, flag value, `--`, or all-known). `--no-foo` -> `foo`,
-// `--flag=value` -> `flag`; a combined short group (`-ab`) checks each char.
-// `--flag`, `--flag=value`, `--no-flag` -> the bare flag name.
-function longFlagName(tok: string): string {
-  const name = tok.slice(2).split("=")[0] ?? "";
-  return name.startsWith("no-") ? name.slice(3) : name;
+// Spellings that may take citty's `--no-<flag>` negation: boolean args only.
+// Negating a string/enum arg makes citty set it to `false`, which downstream
+// reads as "unset" — a silent wrong result, so it is an unknown flag instead.
+function negatableFlags(args: ArgsDef | undefined): Set<string> {
+  const negatable = new Set<string>();
+  for (const [name, def] of Object.entries(args ?? {})) {
+    if (def?.type !== "boolean") continue;
+    for (const s of spellingsOf(name, def)) negatable.add(s);
+  }
+  return negatable;
 }
 
 // A negative number (`-18`, `-0.5`) is a value: no flag is spelled with digits.
@@ -65,11 +68,13 @@ function canNameFlag(tok: string): boolean {
   return tok.startsWith("-") && tok !== "-" && !isNegativeNumber(tok);
 }
 
-function unknownFlagIn(tok: string, known: Set<string>): string | null {
+function unknownFlagIn(tok: string, known: Set<string>, negatable: Set<string>): string | null {
   if (!canNameFlag(tok)) return null; // positional or flag value
   if (tok.startsWith("--")) {
-    const name = longFlagName(tok);
-    return name && !known.has(name) ? `--${name}` : null;
+    const name = tok.slice(2).split("=")[0] ?? "";
+    if (!name || known.has(name)) return null;
+    if (name.startsWith("no-") && negatable.has(name.slice(3))) return null;
+    return `--${name}`;
   }
   for (const ch of tok.slice(1).split("=")[0] ?? "") {
     if (!known.has(ch)) return `-${ch}`; // combined shorts: check each char
@@ -122,9 +127,10 @@ export function assertKnownFlags(cmd: CommandDef<ArgsDef>, rawArgs: string[], pa
   const rawDef = cmd.args;
   const args = rawDef && typeof rawDef === "object" ? (rawDef as ArgsDef) : undefined;
   const known = knownFlags(args);
+  const negatable = negatableFlags(args);
   for (const tok of rawArgs) {
     if (tok === "--") break;
-    const bad = unknownFlagIn(tok, known);
+    const bad = unknownFlagIn(tok, known, negatable);
     if (bad) throw unknownFlagError(bad, visibleLongFlags(args), path);
   }
 }
@@ -188,9 +194,13 @@ export interface SwallowGuardResult {
 }
 
 // End of argv and a bare `-` (stdin) are never a swallow; `--` or a known flag spelling is.
-function looksLikeSwallowedFlag(next: string | undefined, known: Set<string>): boolean {
+function looksLikeSwallowedFlag(
+  next: string | undefined,
+  known: Set<string>,
+  negatable: Set<string>,
+): boolean {
   if (next === undefined || next === "-" || isNegativeNumber(next)) return false;
-  return next === "--" || (next.startsWith("-") && unknownFlagIn(next, known) === null);
+  return next === "--" || (next.startsWith("-") && unknownFlagIn(next, known, negatable) === null);
 }
 
 // The arg `tok` spells when citty would swallow `next` as its value, else undefined.
@@ -199,10 +209,11 @@ function swallowingArgName(
   next: string | undefined,
   owners: Map<string, string>,
   known: Set<string>,
+  negatable: Set<string>,
 ): string | undefined {
   const spelling = ownableFlagSpelling(tok);
   const ownerArgName = spelling ? owners.get(spelling) : undefined;
-  return ownerArgName && looksLikeSwallowedFlag(next, known) ? ownerArgName : undefined;
+  return ownerArgName && looksLikeSwallowedFlag(next, known, negatable) ? ownerArgName : undefined;
 }
 
 // A rewrite flag directly followed by `--no-x` is bare too (check's `--frame-check --no-browser-gpu`).
@@ -230,6 +241,7 @@ export function guardSwallowedFlagValues(
   const rawDef = cmd?.args;
   const argsDef = rawDef && typeof rawDef === "object" ? (rawDef as ArgsDef) : undefined;
   const known = knownFlags(argsDef);
+  const negatable = negatableFlags(argsDef);
   const owners = stringValueFlagOwners(argsDef, SWALLOW_IGNORE_FLAGS[path]);
   const rewriteFlags = SWALLOW_REWRITE_FLAGS[path];
 
@@ -238,7 +250,7 @@ export function guardSwallowedFlagValues(
     if (tok === "--") break;
     // citty drops every `--no-x` before parsing, so the token after them is what gets swallowed.
     const next = rawArgs.slice(i + 1).find((t) => !t.startsWith("--no-"));
-    const ownerArgName = swallowingArgName(tok, next, owners, known);
+    const ownerArgName = swallowingArgName(tok, next, owners, known, negatable);
     const rewrite = rewriteArgName(tok, rawArgs[i + 1], owners, rewriteFlags) ?? ownerArgName;
     if (!rewrite) continue;
     if (!rewriteFlags?.has(rewrite)) throwSwallowedFlagError(rewrite, next as string);

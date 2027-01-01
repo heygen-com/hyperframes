@@ -194,7 +194,7 @@ describe("findSyncPartner", () => {
   it("finds the opposite kind sharing the origin, preferring the most shared timeline", () => {
     document.body.innerHTML = `<div data-composition-id="m">
       <video id="v" data-sync-origin="lk-1" data-start="0" data-duration="4"></video>
-      <video id="v2" data-sync-origin="lk-1" data-start="4" data-duration="4"></video>
+      <video id="v2" data-sync-origin="lk-1" data-start="v" data-duration="4"></video>
       <audio id="a" data-sync-origin="lk-1" data-start="4.2" data-duration="4"></audio>
       <audio id="x" data-sync-origin="lk-9" data-start="4" data-duration="4"></audio></div>`;
     const byId = (id: string) => document.getElementById(id);

@@ -287,37 +287,37 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.getElementById\(\s*["']([^"']+)["']\s*\)\.currentTime\s*=/g,
+          /\b(?:document|window\.document)\.getElementById\(\s*["']([^"']+)["']\s*\)\.currentTime\s*=(?!=)/g,
         kind: "currentTime",
         targetIndex: 1,
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.getElementById\(\s*["']([^"']+)["']\s*\)\.muted\s*=/g,
+          /\b(?:document|window\.document)\.getElementById\(\s*["']([^"']+)["']\s*\)\.muted\s*=(?!=)/g,
         kind: "muted assignment",
         targetIndex: 1,
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.querySelector\(\s*(["'])([\s\S]*?)\1\s*\)\s*(?:\?\.|\.)\s*play\s*(?:\?\.\s*)?\(/g,
+          /\b(?:document|window\.document)\.querySelector\(\s*(["'])((?:(?!\1)[\s\S])*)\1\s*\)\s*(?:\?\.|\.)\s*play\s*(?:\?\.\s*)?\(/g,
         kind: "play()",
         targetIndex: 2,
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.querySelector\(\s*(["'])([\s\S]*?)\1\s*\)\s*(?:\?\.|\.)\s*pause\s*(?:\?\.\s*)?\(/g,
+          /\b(?:document|window\.document)\.querySelector\(\s*(["'])((?:(?!\1)[\s\S])*)\1\s*\)\s*(?:\?\.|\.)\s*pause\s*(?:\?\.\s*)?\(/g,
         kind: "pause()",
         targetIndex: 2,
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.querySelector\(\s*(["'])([\s\S]*?)\1\s*\)\.currentTime\s*=/g,
+          /\b(?:document|window\.document)\.querySelector\(\s*(["'])((?:(?!\1)[\s\S])*)\1\s*\)\.currentTime\s*=(?!=)/g,
         kind: "currentTime",
         targetIndex: 2,
       },
       {
         pattern:
-          /\b(?:document|window\.document)\.querySelector\(\s*(["'])([\s\S]*?)\1\s*\)\.muted\s*=/g,
+          /\b(?:document|window\.document)\.querySelector\(\s*(["'])((?:(?!\1)[\s\S])*)\1\s*\)\.muted\s*=(?!=)/g,
         kind: "muted assignment",
         targetIndex: 2,
       },
@@ -364,9 +364,12 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
           ),
           kind: "pause()",
         },
-        { pattern: new RegExp(`\\b${escapedVar}\\.currentTime\\s*=`, "g"), kind: "currentTime" },
         {
-          pattern: new RegExp(`\\b${escapedVar}\\.muted\\s*=`, "g"),
+          pattern: new RegExp(`\\b${escapedVar}\\.currentTime\\s*=(?!=)`, "g"),
+          kind: "currentTime",
+        },
+        {
+          pattern: new RegExp(`\\b${escapedVar}\\.muted\\s*=(?!=)`, "g"),
           kind: "muted assignment",
         },
       ];

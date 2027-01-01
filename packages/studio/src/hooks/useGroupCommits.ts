@@ -9,6 +9,8 @@ import {
   readHfId,
   type DomEditSelection,
 } from "../components/editor/domEditing";
+import { previewStandIn } from "../components/editor/previewDrafts";
+import { previewGeometry, queryPreviewElements } from "../player/lib/previewElements";
 import { studioWriteHeaders } from "../utils/studioFileVersion";
 import {
   findMatchingTimelineElementId,
@@ -55,6 +57,44 @@ function resolveAuthoredTrack(
   return resolveElementTrack(match);
 }
 
+interface LayoutBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Each member's layout box, asked of the frame when Studio only holds stand-ins. */
+async function readMemberLayouts(members: DomEditSelection[]): Promise<LayoutBox[]> {
+  const standIns = members.flatMap((m) => previewStandIn(m.element) ?? []);
+  if (!standIns[0]) {
+    return members.map(({ element }) => ({
+      left: element.offsetLeft,
+      top: element.offsetTop,
+      width: element.offsetWidth,
+      height: element.offsetHeight,
+    }));
+  }
+  const reply = await previewGeometry(
+    standIns[0].iframe,
+    standIns.map((standIn) => standIn.handle),
+  );
+  const layouts = (reply?.elements ?? []).flatMap((read) =>
+    read?.offset ? [{ ...read.offset, ...read.layout }] : [],
+  );
+  if (layouts.length !== members.length)
+    throw new Error("Can't group: the preview didn't report where the elements are");
+  return layouts;
+}
+
+/** How many groups the previewed page has, or 0 when the frame does not answer. */
+async function countGroups(element: HTMLElement): Promise<number> {
+  const standIn = previewStandIn(element);
+  if (!standIn) return element.ownerDocument.querySelectorAll("[data-hf-group]").length;
+  const reply = await queryPreviewElements(standIn.iframe, "[data-hf-group]");
+  return reply?.matches.length ?? 0;
+}
+
 // Wrapper sits at the members' bounding box top-left; each member is rebased so
 // its absolute position is unchanged. offsetLeft/Top are layout coordinates in
 // composition space (transforms excluded), exactly the space the rebase formula
@@ -62,16 +102,20 @@ function resolveAuthoredTrack(
 // transform deltas and stay correct without adjustment.
 export function computeGroupGeometry(
   members: DomEditSelection[],
+  layouts: LayoutBox[],
   timelineElements: TimelineElement[],
 ): GroupGeometry {
-  const boxes = members.map((m) => ({
-    target: buildDomEditPatchTarget(m),
-    left: m.element.offsetLeft,
-    top: m.element.offsetTop,
-    right: m.element.offsetLeft + m.element.offsetWidth,
-    bottom: m.element.offsetTop + m.element.offsetHeight,
-    track: resolveAuthoredTrack(m, timelineElements),
-  }));
+  const boxes = layouts.map(({ left, top, width, height }, index) => {
+    const member = members[index]!;
+    return {
+      target: buildDomEditPatchTarget(member),
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      track: resolveAuthoredTrack(member, timelineElements),
+    };
+  });
   const left = Math.min(...boxes.map((b) => b.left));
   const top = Math.min(...boxes.map((b) => b.top));
   const width = Math.max(...boxes.map((b) => b.right)) - left;
@@ -187,11 +231,17 @@ export function useGroupCommits(params: UseGroupCommitsParams) {
             return null;
           }
 
-          const doc = members[0].element.ownerDocument;
-          const groupId = `Group ${doc.querySelectorAll("[data-hf-group]").length + 1}`;
-          const { bbox, targets, rebases } = computeGroupGeometry(members, timelineElements);
-
           try {
+            const [layouts, groupCount] = await Promise.all([
+              readMemberLayouts(members),
+              countGroups(members[0].element),
+            ]);
+            const groupId = `Group ${groupCount + 1}`;
+            const { bbox, targets, rebases } = computeGroupGeometry(
+              members,
+              layouts,
+              timelineElements,
+            );
             const data = await commitStructuralMutation(
               pid,
               targetPath,

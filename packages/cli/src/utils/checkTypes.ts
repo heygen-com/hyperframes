@@ -329,6 +329,7 @@ export interface CheckAuditDriver {
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
   restoredFrame?(time: number): Promise<string | undefined>;
+  stillFrame?(times: number[], mustChangeAt: number[]): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
   readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;

@@ -2057,7 +2057,12 @@ export async function runAuditGrid(
       ],
     );
   }
-  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
+  craft.findings = await verifyHolds(
+    analysing,
+    craft.findings,
+    sweepFindings.length > 0,
+    grid.duration,
+  );
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,

@@ -209,7 +209,7 @@ export const StudioFeedbackCard = memo(function StudioFeedbackCard() {
       aria-label="Send feedback to the HyperFrames team"
       className={`motion-reduce:animate-none ${exiting ? "hf-toast-exit" : "hf-toast-enter"}`}
       onKeyDown={(e) => {
-        if (e.key === "Escape") close("escape");
+        if (e.key === "Escape" && !isImeComposing(e)) close("escape");
       }}
     >
       <div

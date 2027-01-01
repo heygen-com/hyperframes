@@ -558,7 +558,10 @@
           return Math.min(max, Math.max(min, n));
         }
         var contact = text(vars.contact, "Rachel", 16);
-        document.getElementById("cht-avatar").textContent = contact.charAt(0).toUpperCase();
+        var initial = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+          .segment(contact)
+          .containing(0).segment;
+        document.getElementById("cht-avatar").textContent = initial.toUpperCase();
         var namePill = document.getElementById("cht-name");
         namePill.innerHTML = "";
         namePill.appendChild(document.createTextNode(contact));

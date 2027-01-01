@@ -796,6 +796,23 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(finding).toBeUndefined();
     });
 
+    it.each([
+      ["a doctype", "<!-- Q3 recap -->\n<!-- fonts: Inter -->\n<!DOCTYPE html>\n<html>"],
+      ["<html>", "<!-- Q3 recap --><html>"],
+    ])("does not flag a document with comments before %s", async (_, opening) => {
+      const html = `${opening}<body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="5"></div>
+</body></html>`;
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.map((f) => f.code)).not.toContain("root_composition_missing_html_wrapper");
+    });
+
+    it("flags a bare composition that follows a commented-out doctype", async () => {
+      const html = `<!-- <!DOCTYPE html> --><div data-composition-id="main" data-width="1920" data-height="1080"></div>`;
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.map((f) => f.code)).toContain("root_composition_missing_html_wrapper");
+    });
+
     it("does not flag sub-compositions", async () => {
       const html = `<div data-composition-id="sub" data-width="1920" data-height="1080">
   <script>
@@ -851,6 +868,14 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       );
       expect(finding).toBeDefined();
       expect(finding?.severity).toBe("error");
+    });
+
+    it("flags a root template that starts with a comment", async () => {
+      const html = `<!-- Q3 recap -->
+<template><div data-composition-id="main" data-width="1920" data-height="1080"></div></template>`;
+      const codes = (await lintHyperframeHtml(html)).findings.map((f) => f.code);
+      expect(codes).toContain("standalone_composition_wrapped_in_template");
+      expect(codes).not.toContain("root_composition_missing_html_wrapper");
     });
 
     it("does not flag sub-compositions in template", async () => {
@@ -2140,6 +2165,28 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       </body></html>`;
       const result = await lintHyperframeHtml(html);
       expect(find(result.findings)).toBeUndefined();
+    });
+
+    it.each([
+      [
+        "a variable",
+        `const tl = gsap.timeline({ paused: true }); window.__timelines = { main: tl };`,
+      ],
+      ["an inline timeline", `window.__timelines = { "main": gsap.timeline({ paused: true }) };`],
+    ])("does not error when the registry is an object literal holding %s", async (_name, js) => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080"></div>
+        <script>${js}</script>
+      </body></html>`;
+      expect(find((await lintHyperframeHtml(html)).findings)).toBeUndefined();
+    });
+
+    it("errors when the registry object literal is empty", async () => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080"></div>
+        <script>const tl = gsap.timeline({ paused: true }); window.__timelines = {};</script>
+      </body></html>`;
+      expect(find((await lintHyperframeHtml(html)).findings)).toBeDefined();
     });
 
     it("does not error when a GSAP timeline is registered with a computed bracket key", async () => {

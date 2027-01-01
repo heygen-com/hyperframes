@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import type { Browser } from "puppeteer-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { closeManagedBrowser } from "./launch.js";
 
 /** A browser whose close never finishes and whose process never reports 'exit', like a loaded Windows host. */
@@ -77,5 +77,63 @@ describe("closing a killed browser", () => {
       child.emit("exit", 0, null);
       await expect(closing).resolves.toBeUndefined();
     });
+  });
+});
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function controlledBrowser(onClose: () => Promise<void>): Browser {
+  return { close: onClose } as unknown as Browser;
+}
+
+describe("answering before closing a captured browser", () => {
+  it("waits for the close without the flag", async () => {
+    vi.resetModules();
+    const { closeCapturedBrowser } = await import("./launch.js");
+    const started = deferred();
+    const released = deferred();
+    const browser = controlledBrowser(() => {
+      started.resolve();
+      return released.promise;
+    });
+    let finished = false;
+    const closing = closeCapturedBrowser(browser).then(() => {
+      finished = true;
+    });
+    await started.promise;
+    expect(finished).toBe(false);
+    released.resolve();
+    await closing;
+    expect(finished).toBe(true);
+  });
+
+  it("returns before the close with the flag, while closing every browser still waits for it", async () => {
+    vi.resetModules();
+    const launch = await import("./launch.js");
+    launch.answerBeforeClosingBrowsers();
+    const started = deferred();
+    const released = deferred();
+    const browser = controlledBrowser(() => {
+      started.resolve();
+      return released.promise;
+    });
+    const captured = launch.closeCapturedBrowser(browser);
+    await started.promise;
+    await captured;
+    let allDone = false;
+    const all = launch.closeManagedBrowsers().then(() => {
+      allDone = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(allDone).toBe(false);
+    released.resolve();
+    await all;
+    expect(allDone).toBe(true);
   });
 });
