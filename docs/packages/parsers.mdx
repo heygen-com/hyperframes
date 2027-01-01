@@ -134,6 +134,13 @@ level cannot see that variable, so rewriting the call would save a script that
 throws. A value's own parameters (`stagger: (i) => i * 0.1`) and top-level
 variables don't count, so those calls still unroll.
 
+If you use the legacy `gsap-parser-recast` writer, check `skippedSelectors`
+after calling `splitAnimationsInScript`. Moving a value such as `x: getX()`
+into a new tween can put the call outside the block that defines `getX`.
+When the writer cannot safely copy the expression, it returns the original
+script and lists the selector with `(expression at split)`. A tween that starts
+after the cut can still change targets in place.
+
 High-level serialize / validate / keyframe-conversion helpers are on the main entry:
 
 ```typescript
