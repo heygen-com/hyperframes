@@ -27,8 +27,11 @@ import { rewriteCssAssetUrls } from "./rewriteSubCompPaths";
 type Scan = (source: string) => Iterable<ScanMatch<Array<string | undefined>>>;
 
 const SCANS: Array<[Scan, RegExp]> = [
-  [cssUrlMatches, /\burl\(\s*(["']?)([^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g],
-  [rawCssUrlMatches, /\burl\(\s*(["']?)([^)"']+)\1\s*\)/g],
+  [
+    cssUrlMatches,
+    /\burl\(\s*(["']?)((?<=")[^"\s](?:[^"]*[^"\s])?|(?<=')[^'\s](?:[^']*[^'\s])?|(?<!["'])[^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g,
+  ],
+  [rawCssUrlMatches, /\burl\(\s*(["']?)((?<=")[^"]+|(?<=')[^']+|(?<!["'])[^)"']+)\1\s*\)/g],
   [
     cssImportMatches,
     /@import\s+(?:url\(\s*(["']?)([^)"']+)\1\s*\)|(["'])([^"']+)\3)\s*([^;]*);\s*/g,
