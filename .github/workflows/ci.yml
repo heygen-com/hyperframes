@@ -183,6 +183,10 @@ jobs:
               - "scripts/lint-skills.ts"
               - "scripts/check-skill-mirror.mjs"
               - "scripts/check-skill-list.mjs"
+              - "scripts/check-skill-install-size.mjs"
+              # A skill file anywhere makes the skills CLI install the folder around it.
+              - "**/[Ss][Kk][Ii][Ll][Ll].[Mm][Dd]"
+              - ".claude-plugin/**"
               - "CLAUDE.md"
               - "README.md"
               - "package.json"
@@ -1098,6 +1102,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Verify skills-manifest.json matches skills/
         run: bun packages/cli/scripts/gen-skills-manifest.ts --check
+      - name: Verify installing every skill stays small
+        run: node scripts/check-skill-install-size.mjs
 
   # Repo-native project skills live under .claude/skills/ (Claude Code) and
   # .agents/skills/ (Codex CLI). Runs the skill validator against all three
