@@ -27,6 +27,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -146,7 +147,7 @@ function installFsMocks({
   mockedPaths = paths;
   const mtimes = new Map([...existing].map((p) => [p, initialMtimeMs]));
   const contents = new Map<string, string>();
-  const directories = new Set([CACHE_ROOT, HF_CACHE]);
+  const directories = new Set([CACHE_ROOT, HF_CACHE, HF_LOCK]);
   for (const path of paths) {
     for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent))
       directories.add(parent);
@@ -190,6 +191,13 @@ function installFsMocks({
           contents.delete(existingPath);
         }
       }
+    },
+    rmdirSync: (p: string) => {
+      const code = !paths.has(p)
+        ? "ENOENT"
+        : [...paths].some((path) => path.startsWith(p + sep)) && "ENOTEMPTY";
+      if (code) throw Object.assign(new Error(code), { code });
+      paths.delete(p);
     },
     renameSync: (from: string, to: string) => {
       const moved = [...paths].filter((p) => p === from || p.startsWith(from + sep));
@@ -1009,7 +1017,7 @@ describe("findBrowser — cache resolution", () => {
     expect(paths.has(HF_LOCK)).toBe(false);
   });
 
-  it("withInstallLock recovers when a crashed reclaimer leaves both lock directories", async () => {
+  it("withInstallLock does not wait for the takeover lock a crashed older version left", async () => {
     vi.useFakeTimers();
     const paths = installFsMocks({
       existing: new Set([CACHE_ROOT, HF_LOCK, HF_RECLAIM_LOCK]),
@@ -1023,7 +1031,6 @@ describe("findBrowser — cache resolution", () => {
       "done",
     );
     expect(paths.has(HF_LOCK)).toBe(false);
-    expect(paths.has(HF_RECLAIM_LOCK)).toBe(false);
   });
 
   it("withInstallLock does not reclaim another waiter's fresh lock after this waiter timed out", async () => {
@@ -1043,7 +1050,6 @@ describe("findBrowser — cache resolution", () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual(["first", "second"]);
     expect(paths.has(HF_LOCK)).toBe(false);
-    expect(paths.has(HF_RECLAIM_LOCK)).toBe(false);
   });
 
   it("withInstallLock does not let a second caller run concurrently with a slow-but-alive holder", async () => {
@@ -2035,32 +2041,26 @@ describe("downloadBrowser — too little disk for the browser", () => {
     }
   });
 
-  it.each([
-    { lock: ".chrome.install.lock", staysWhenOld: false },
-    { lock: ".chrome.install.reclaim.lock", staysWhenOld: true },
-  ])(
-    "leaves the folder of a running install alone, without waiting for it ($lock)",
-    async ({ lock, staysWhenOld }) => {
-      const home = useRealCacheHome();
-      const root = join(home, ".cache", "hyperframes");
-      const staging = join(root, ".chrome-staging-running");
-      try {
-        const { sweepKilledInstalls } = await import("./manager.js");
-        mkdirSync(staging, { recursive: true });
-        mkdirSync(join(root, lock));
-        await sweepKilledInstalls();
-        expect(existsSync(staging)).toBe(true);
+  it("leaves the folder of a running install alone, without waiting for it", async () => {
+    const home = useRealCacheHome();
+    const root = join(home, ".cache", "hyperframes");
+    const staging = join(root, ".chrome-staging-running");
+    const lock = join(root, ".chrome.install.lock");
+    try {
+      const { sweepKilledInstalls } = await import("./manager.js");
+      mkdirSync(staging, { recursive: true });
+      mkdirSync(lock);
+      await sweepKilledInstalls();
+      expect(existsSync(staging)).toBe(true);
 
-        const longAgo = new Date(Date.now() - 10 * 60_000);
-        utimesSync(join(root, lock), longAgo, longAgo);
-        await sweepKilledInstalls();
-        expect(existsSync(staging)).toBe(staysWhenOld);
-        expect(existsSync(join(root, lock))).toBe(staysWhenOld);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-  );
+      const longAgo = new Date(Date.now() - 10 * 60_000);
+      utimesSync(lock, longAgo, longAgo);
+      await sweepKilledInstalls();
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it.skipIf(process.platform === "win32")(
     "deletes nothing from a cache folder that another account can change",
@@ -2099,6 +2099,143 @@ describe("downloadBrowser — too little disk for the browser", () => {
       expect(readdirSync(root).sort()).toEqual([".chrome-staging-running", ".chrome.install.lock"]);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  /** Runs `meanwhile` once, just before this process first does `call` to something in the install lock. */
+  function justBefore(call: "writeFileSync" | "rmSync", lock: string, meanwhile: () => void) {
+    let isDone = false;
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const wrapped = (path: string, ...rest: unknown[]) => {
+        if (!isDone && path.startsWith(lock)) {
+          isDone = true;
+          meanwhile();
+        }
+        return Reflect.apply(actual[call], actual, [path, ...rest]);
+      };
+      return { ...actual, [call]: wrapped };
+    });
+  }
+
+  function useRealLock() {
+    const home = useRealCacheHome();
+    const root = join(home, ".cache", "hyperframes");
+    const lock = join(root, ".chrome.install.lock");
+    mkdirSync(root, { recursive: true });
+    const anotherInstalls = () => {
+      rmSync(lock, { recursive: true, force: true });
+      mkdirSync(lock);
+      writeFileSync(join(lock, "owner"), "another install");
+      mkdirSync(join(root, ".chrome-staging-running"));
+    };
+    const expectItStillInstalls = () => {
+      expect(readdirSync(lock)).toEqual(["owner"]);
+      expect(readFileSync(join(lock, "owner"), "utf8")).toBe("another install");
+      expect(existsSync(join(root, ".chrome-staging-running"))).toBe(true);
+    };
+    const end = () => rmSync(home, { recursive: true, force: true });
+    return { root, lock, anotherInstalls, expectItStillInstalls, end };
+  }
+
+  it("leaves a lock that another install took over before this process wrote its name in it", async () => {
+    const { root, lock, anotherInstalls, expectItStillInstalls, end } = useRealLock();
+    justBefore("writeFileSync", lock, anotherInstalls);
+    try {
+      const { sweepKilledInstalls } = await import("./manager.js");
+      mkdirSync(join(root, ".chrome-staging-killed"));
+      await sweepKilledInstalls();
+      expectItStillInstalls();
+    } finally {
+      end();
+    }
+  });
+
+  it("leaves a lock made after this process found the one before it abandoned", async () => {
+    const { root, lock, anotherInstalls, expectItStillInstalls, end } = useRealLock();
+    justBefore("rmSync", lock, anotherInstalls);
+    try {
+      const { sweepKilledInstalls } = await import("./manager.js");
+      mkdirSync(join(root, ".chrome-staging-killed"));
+      mkdirSync(lock);
+      writeFileSync(join(lock, "killed install"), "");
+      const longAgo = new Date(Date.now() - 10 * 60_000);
+      utimesSync(lock, longAgo, longAgo);
+      await sweepKilledInstalls();
+      expectItStillInstalls();
+    } finally {
+      end();
+    }
+  });
+
+  it("leaves a lock that another install took over just before this one let go of its own", async () => {
+    const { lock, anotherInstalls, expectItStillInstalls, end } = useRealLock();
+    justBefore("rmSync", lock, anotherInstalls);
+    try {
+      const { withInstallLock } = await import("./manager.js");
+      await withInstallLock(async () => {});
+      expectItStillInstalls();
+    } finally {
+      end();
+    }
+  });
+
+  it("keeps its own lock fresh while it installs, and no other install's", async () => {
+    const { lock, anotherInstalls, end } = useRealLock();
+    const longAgo = new Date(Date.now() - 10 * 60_000);
+    const ageAfterAWhile = async () => {
+      utimesSync(lock, longAgo, longAgo);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return Date.now() - statSync(lock).mtimeMs;
+    };
+    try {
+      const { withInstallLock } = await import("./manager.js");
+      await withInstallLock(
+        async () => {
+          expect(await ageAfterAWhile()).toBeLessThan(60_000);
+          anotherInstalls();
+          expect(await ageAfterAWhile()).toBeGreaterThan(60_000);
+        },
+        { ...TEST_LOCK_TIMINGS, heartbeatMs: 5 },
+      );
+    } finally {
+      end();
+    }
+  });
+
+  it("finds a browser in a cache folder it cannot write to when it never took the lock", async () => {
+    const { end } = useRealLock();
+    const found = { executablePath: "/chrome", source: "env" };
+    vi.doMock("../utils/cancellableProcess.js", async (importOriginal) => ({
+      ...(await importOriginal<object>()),
+      runRenderSetupWorker: async () => found,
+    }));
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const refuse = () => {
+        throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+      };
+      return { ...actual, rmdirSync: refuse, rmSync: refuse };
+    });
+    try {
+      const { ensureBrowser } = await import("./manager.js");
+      expect(await ensureBrowser({ signal: new AbortController().signal })).toEqual(found);
+    } finally {
+      vi.doUnmock("../utils/cancellableProcess.js");
+      end();
+    }
+  });
+
+  it("installs only with its lock in place when another install removes the folder first", async () => {
+    const { root, lock, end } = useRealLock();
+    justBefore("writeFileSync", lock, () => rmSync(lock, { recursive: true }));
+    try {
+      const { withInstallLock } = await import("./manager.js");
+      const held = await withInstallLock(async () => readdirSync(lock).length, TEST_LOCK_TIMINGS);
+      expect(held).toBe(1);
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      end();
     }
   });
 
