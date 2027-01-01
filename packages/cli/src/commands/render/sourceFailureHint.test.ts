@@ -30,6 +30,24 @@ describe("sourceFailureHint", () => {
     expect(hint).not.toContain("--docker");
   });
 
+  it("says an audio file is missing, but not when a track failed for another reason", () => {
+    const blocked = (...reasons: string[]) =>
+      Object.assign(new Error("Render blocked by 1 correctness warning"), {
+        warnings: [
+          {
+            code: "audio_processing_failed",
+            details: { audioFailures: reasons.map((reason) => ({ stage: "source", reason })) },
+          },
+        ],
+      });
+    const hint = sourceFailureHint(blocked("source_not_found"));
+    expect(hint).toContain("<audio>");
+    expect(hint).toContain("`src`");
+    expect(hint).not.toContain("--docker");
+    expect(sourceFailureHint(blocked("source_not_found", "ffmpeg_failed"))).toBeNull();
+    expect(sourceFailureHint(blocked())).toBeNull();
+  });
+
   it("names a missing file and a missing URL apart", () => {
     expect(
       sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["source_missing"])),
