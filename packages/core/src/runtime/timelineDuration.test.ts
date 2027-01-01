@@ -10,7 +10,7 @@ describe("readTimelineDurationSeconds", () => {
       totalDuration: () => 8,
       timeScale: () => -2,
     };
-    const children = Array.from({ length: 200_000 }, () => running);
+    const children = Array.from({ length: 500_000 }, () => running);
     children.push(held);
     const timeline = { duration: () => 4, getChildren: () => children };
 
