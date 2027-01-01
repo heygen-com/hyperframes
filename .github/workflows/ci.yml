@@ -1957,87 +1957,6 @@ jobs:
           fi
           echo "::warning::${message}"
 
-  smoke-global-install:
-    name: "Smoke: global install"
-    needs: [changes, build]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-v2-${{ runner.os }}-
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
-        env:
-          HF_SKIP_DTS: "1"
-
-      # Pack the CLI as a tarball (simulates what `npm publish` produces)
-      - name: Pack CLI tarball
-        run: cd packages/cli && npm pack
-
-      # Install globally using --prefix to avoid sudo
-      - name: Install globally via npm
-        run: npm install -g --prefix /tmp/hf-smoke ./packages/cli/hyperframes-cli-*.tgz
-
-      # Scaffold a blank project
-      - name: Init blank project
-        run: |
-          export PATH="/tmp/hf-smoke/bin:$PATH"
-          mkdir /tmp/hf-project && cd /tmp/hf-project
-          hyperframes init test-project --example blank
-
-      # Start preview, probe the runtime endpoint, assert no esbuild errors
-      - name: Smoke-test preview server
-        run: |
-          export PATH="/tmp/hf-smoke/bin:$PATH"
-          cd /tmp/hf-project/test-project
-
-          # Start the preview server in the background; capture stderr
-          CI=true hyperframes preview --port 3099 2>/tmp/hf-stderr.log &
-          SERVER_PID=$!
-
-          # Wait for the server to be ready (up to 15 s)
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:3099/__hyperframes_config >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
-          done
-
-          # Probe the runtime JS endpoint
-          BODY=$(curl -sf http://localhost:3099/api/runtime.js | head -c 200 || true)
-          if [ -z "$BODY" ]; then
-            echo "FAIL: /api/runtime.js returned empty response"
-            kill $SERVER_PID 2>/dev/null || true
-            cat /tmp/hf-stderr.log
-            exit 1
-          fi
-
-          kill $SERVER_PID 2>/dev/null || true
-          wait $SERVER_PID 2>/dev/null || true
-
-          # Assert stderr does not contain esbuild / runtime load errors
-          if grep -qE '✘ \[ERROR\]|Failed to load runtime' /tmp/hf-stderr.log; then
-            echo "FAIL: preview emitted runtime errors:"
-            cat /tmp/hf-stderr.log
-            exit 1
-          fi
-
-          echo "PASS: global install smoke test succeeded"
-
   cli-smoke-required:
     name: "CLI smoke (required)"
     needs: changes
@@ -2177,6 +2096,24 @@ jobs:
             --output /tmp/hf-cli-outside/renders/outside.mp4
 
           test -s /tmp/hf-cli-outside/renders/outside.mp4
+
+      # A served runtime does not prove the starter page runs: open both starters as a person would.
+      - name: Play each starter project in Chrome
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/hf-cli-global/bin:$PATH"
+          rm -rf /tmp/hf-starters
+          mkdir /tmp/hf-starters
+          cd /tmp/hf-starters
+          hyperframes init blank --non-interactive --skip-skills
+          hyperframes init video --non-interactive --skip-skills --skip-transcribe --video /tmp/hf-cli-input.mp4
+          flags=()
+          for project in blank video; do
+            [ "$project" = video ] && flags=(--video)
+            hyperframes preview "$project" --background --no-open --json > "$project.json" || { cat "$project.json"; exit 1; }
+            node "$GITHUB_WORKSPACE/scripts/ci/play-preview.mjs" "$(jq -er .result.studioUrl "$project.json")" "${flags[@]}"
+            hyperframes preview "$project" --stop
+          done
 
   filesize:
     name: File size check
