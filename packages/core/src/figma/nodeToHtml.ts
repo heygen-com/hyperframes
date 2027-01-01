@@ -259,15 +259,27 @@ function geometryCss(node: FigmaNodeDocument, parentBox: Box, isRoot: boolean): 
   return styles;
 }
 
+/** Figma leaves cornerRadius out when the corners differ; the list runs clockwise from the top left, as in CSS. */
+function mixedCornerRadii(node: FigmaNodeDocument): string | null {
+  const radii = node.rectangleCornerRadii;
+  if (!Array.isArray(radii) || radii.length !== 4) return null;
+  if (!radii.every((r) => typeof r === "number" && r >= 0) || !radii.some((r) => r > 0))
+    return null;
+  return radii.map((r) => `${round(r)}px`).join(" ");
+}
+
 /** Corner-radius + clip describe the node's OWN shape — meaningless once
  * that shape has already been baked into a rasterized image (see
  * decorationCss). Opacity stays separate: it's compositing, still correct
  * to apply on top of a raster/vector export. */
 function cornerAndClipCss(node: FigmaNodeDocument, styles: string[]): void {
+  const mixedRadii = mixedCornerRadii(node);
   if (node.type === "ELLIPSE") {
     styles.push("border-radius: 50%");
   } else if (typeof node.cornerRadius === "number" && node.cornerRadius > 0) {
     styles.push(`border-radius: ${round(node.cornerRadius)}px`);
+  } else if (mixedRadii !== null) {
+    styles.push(`border-radius: ${mixedRadii}`);
   }
   if (node.clipsContent === true) styles.push("overflow: hidden");
 }
