@@ -58,3 +58,25 @@ for (const [kind, plant] of [
     },
   );
 }
+
+const numpy = python && spawnSync(python, ["-c", "import numpy"]).status === 0;
+// One loud second at 180 s, read back through the real analysis; only ffmpeg's decode is stubbed.
+const LOUD_FROM = `import json, runpy, sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+script = runpy.run_path(sys.argv[1] + "/extract-audio-data.py")
+rate = script["SAMPLE_RATE"]
+samples = np.zeros(rate * 181, dtype=np.float32)
+samples[rate * 180:] = 0.5
+extract = script["extract"]
+extract.__globals__["decode_audio"] = lambda path: samples
+frames = extract("in.mp3", int(sys.argv[2]), 1)["frames"]
+print(json.dumps([len(frames), next(f["time"] for f in frames if f["rms"] > 0)]))`;
+
+for (const fps of [24, 25, 30, 48, 60]) {
+  test(`extract-audio-data keeps ${fps} fps frames on the sound`, { skip: !numpy }, () => {
+    const result = spawnSync(python, ["-c", LOUD_FROM, scripts, String(fps)], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [181 * fps, 180]);
+  });
+}

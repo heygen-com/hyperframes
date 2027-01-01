@@ -127,7 +127,6 @@ def extract(path: str, fps: int, n_bands: int) -> dict:
     print(f"Decoding audio from {path}...", file=sys.stderr)
     samples = decode_audio(path)
     duration = len(samples) / SAMPLE_RATE
-    frame_step = SAMPLE_RATE // fps
     total_frames = int(duration * fps)
 
     print(f"Duration: {duration:.1f}s, {total_frames} frames at {fps}fps", file=sys.stderr)
@@ -147,14 +146,14 @@ def extract(path: str, fps: int, n_bands: int) -> dict:
 
     for f in range(total_frames):
         # RMS from the frame's audio slice
-        rms_start = f * frame_step
-        rms_end = rms_start + frame_step
+        rms_start = f * SAMPLE_RATE // fps
+        rms_end = (f + 1) * SAMPLE_RATE // fps
         frame_slice = samples[rms_start:min(rms_end, len(samples))]
         if len(frame_slice) > 0:
             rms_values[f] = np.sqrt(np.mean(frame_slice ** 2))
 
         # FFT from a centered 4096-sample window
-        center = rms_start + frame_step // 2
+        center = (rms_start + rms_end) // 2
         win_start = center - half_fft
         win_end = center + half_fft
 
