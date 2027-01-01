@@ -1192,6 +1192,18 @@ describe("detectRenderModeHints", () => {
     expect(host?.textContent?.trim()).toBe("Actual");
   });
 
+  it("renders a live scene beside sibling scene templates", async () => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-live-scene-", [{ id: "credits", src }], {
+      "scenes.html": `<!doctype html><html><body><div data-composition-id="credits"><p>Credits</p></div>
+        <template id="intro-template"><div data-composition-id="intro">Intro</div></template>
+        <template id="outro-template"><div data-composition-id="outro">Outro</div></template></body></html>`,
+    });
+    const result = await compileForRender(projectDir, join(projectDir, "index.html"), projectDir);
+    const host = parseHTML(result.html).document.querySelector('[data-composition-id="credits"]');
+    expect(host?.textContent?.trim()).toBe("Credits");
+  });
+
   it("retains a differently named scene following a sibling in a template", async () => {
     const src = "compositions/scenes.html";
     const projectDir = makeSubCompProject("hf-alias-scene-", [{ id: "captions-comp", src }], {

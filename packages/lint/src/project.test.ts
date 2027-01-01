@@ -283,6 +283,20 @@ describe("missing_or_empty_sub_composition", () => {
     );
   });
 
+  it("accepts a live scene beside sibling scene templates", async () => {
+    const project = makeProject(htmlWithSubComp("compositions/scenes.html"), {
+      "scenes.html": `<!doctype html><html><body>
+        <div data-composition-id="scene-title"><p>Title</p></div>
+        <template id="intro-template"><div data-composition-id="intro">Intro</div></template>
+        <template id="outro-template"><div data-composition-id="outro">Outro</div></template>
+      </body></html>`,
+    });
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "missing_or_empty_sub_composition"),
+    ).toEqual([]);
+  });
+
   it.each([
     'data-composition-id="credits"',
     'data-composition-id=" credits "',
@@ -1039,6 +1053,27 @@ ${body}
     expect(
       results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
     ).toHaveLength(count);
+  });
+
+  it("checks only the live scene mounted beside sibling scene templates", async () => {
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<div data-composition-id="credits" data-composition-src="compositions/scenes.html"></div>
+        <i id="b2"></i><i id="b3"></i><script>document.getElementById("b2");document.getElementById("b3")</script></div>`,
+      ),
+      {
+        "scenes.html": `<!doctype html><html><body><div data-composition-id="credits"><b id="b2"></b></div>
+          <template id="intro-template"><div data-composition-id="intro"><b id="b3"></b></div></template>
+          <template id="outro-template"><div data-composition-id="outro"></div></template></body></html>`,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings
+        .filter((f) => f.code === "duplicate_script_id")
+        .map((f) => f.elementId),
+    ).toEqual(["b2"]);
   });
 
   it("reads a root-relative import from the project even when a sibling shares its name", async () => {

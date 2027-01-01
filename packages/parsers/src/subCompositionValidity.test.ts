@@ -80,6 +80,78 @@ describe("selectMountedTemplate", () => {
       for (const root of roots) expect(result.ambiguity).toContain(root);
     }
   });
+
+  const live = '<div data-composition-id="credits"><p>Credits</p></div>';
+  const scene = (id: string) =>
+    `<template id="${id}-template"><div data-composition-id="${id}">${id}</div></template>`;
+  const select = (body: string) =>
+    selectMountedTemplate(
+      parse(`<!doctype html><html><head></head><body>${body}</body></html>`).querySelectorAll(
+        "template",
+      ),
+      "credits",
+    );
+
+  const siblings = scene("intro") + scene("outro");
+
+  it.each([
+    ["before sibling scenes", live + siblings],
+    ["after sibling scenes", siblings + live],
+    ["beside two helpers", `${live}<template><i>a</i></template><template><i>b</i></template>`],
+  ])("mounts the body for a live scene %s", (_, body) => {
+    expect(select(body)).toEqual({ template: undefined });
+  });
+
+  it.each([
+    ["the only scene", live + scene("intro"), "intro-template"],
+    ["the only helper", `${live}<template id="row"><i>x</i></template>`, "row"],
+    [
+      "a template named for the host",
+      `${live}<template id="credits-template"><h1>Credits</h1></template>${siblings}`,
+      "credits-template",
+    ],
+    ["the only scene beside repeated live scenes", live + live + scene("intro"), "intro-template"],
+  ])("prefers %s over a live scene", (_, body, id) => {
+    expect(select(body).template?.id).toBe(id);
+  });
+
+  it.each([
+    "",
+    "<!-- slot -->",
+    "Loading",
+    "<br>",
+    "<style>p { color: red }</style>",
+    "<script>window.a = 1;</script>",
+    "<template><i>card</i></template>",
+  ])("does not take a slot holding %j for a live scene", (content) => {
+    const slot = `<div data-composition-id="credits">${content}</div>`;
+    expect(select(slot + siblings).ambiguity).toContain("no scene matches credits");
+  });
+
+  it("does not take a mount of another file for a live scene", () => {
+    const mount =
+      '<div data-composition-id="credits" data-composition-src="x.html"><p>Loading</p></div>';
+    expect(select(mount + siblings).ambiguity).toContain("no scene matches credits");
+  });
+
+  it("refuses repeated live scenes", () => {
+    expect(select(live + live + siblings).ambiguity).toContain("2 scenes are rooted at credits");
+  });
+
+  it.each(["html", "body"])("does not take an id on %s for a live scene", (tag) => {
+    const page = parse(
+      `<html><body>${live}${siblings}</body></html>`
+        .replace("credits", "main")
+        .replace(`<${tag}>`, `<${tag} data-composition-id="credits">`),
+    );
+    const result = selectMountedTemplate(page.querySelectorAll("template"), "credits");
+    expect(result.ambiguity).toContain("no scene matches credits");
+  });
+
+  it("does not take a root inside a template for a live scene", () => {
+    const nested = `<template><div data-composition-id="intro">${live}</div></template>`;
+    expect(select(nested + scene("outro")).ambiguity).toContain("no scene matches credits");
+  });
 });
 
 describe("checkSubCompositionUsability", () => {

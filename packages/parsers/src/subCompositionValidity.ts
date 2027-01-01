@@ -47,6 +47,7 @@ import {
   type HoldsCompositionRootOptions,
   type SceneTemplateLike,
 } from "./compositionGraph.js";
+import { NON_RENDERED_TAGS } from "./timelineLanes.js";
 
 export {
   readAuthoredCompositionId,
@@ -139,6 +140,38 @@ function sceneConflict(hostId: string, matchingRoots: number, namedTemplates: nu
   return `no scene matches ${hostId}`;
 }
 
+function isDocument(node: Node | undefined): node is Document {
+  return node?.nodeType === 9;
+}
+
+function holdsSceneContent(root: Element): boolean {
+  return (
+    !isExternalMountHost(root) &&
+    Array.from(root.children).some(
+      ({ localName }) => localName !== "br" && !NON_RENDERED_TAGS.has(localName),
+    )
+  );
+}
+
+function countLiveScenes(document: Node | undefined, id: string): number {
+  if (!isDocument(document)) return 0;
+  const roots = Array.from(
+    document.querySelectorAll(`${ROOT_SELECTOR}:not(html):not(body)`),
+  ).filter((root) => root.getAttribute("data-composition-id")?.trim() === id);
+  return roots.some(holdsSceneContent) ? roots.length : 0;
+}
+
+function fallbackTemplate<T>(
+  candidates: { template: T }[],
+  scenes: { template: T }[],
+  named?: { template: T; roots: string[] },
+): T | undefined {
+  if (named && !named.roots.length) return named.template;
+  // A single scene can have a different id at each mount.
+  if (scenes.length === 1) return scenes[0]!.template;
+  return candidates.length === 1 && !scenes.length ? candidates[0]!.template : undefined;
+}
+
 export function selectMountedTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
   hostId?: string | null,
@@ -159,14 +192,13 @@ export function selectMountedTemplate<T extends SceneTemplateLike>(
 
   const matches = scenes.filter((scene) => scene.id === hostId);
   if (matches.length === 1) return { template: matches[0]!.template };
+  const live = countLiveScenes(candidates[0]?.template.getRootNode?.(), hostId);
   if (!matches.length && named.length <= 1) {
-    if (named[0] && !named[0].roots.length) return { template: named[0].template };
-    // A single scene can have a different id at each mount.
-    if (scenes.length === 1) return { template: scenes[0]!.template };
-    if (candidates.length === 1 && !scenes.length) return { template: candidates[0]!.template };
+    const template = fallbackTemplate(candidates, scenes, named[0]);
+    if (template || live === 1) return { template };
   }
 
-  const reason = sceneConflict(hostId, matches.length, named.length);
+  const reason = sceneConflict(hostId, matches.length || live, named.length);
   return { ambiguity: `${reason}. Candidates: ${describeCandidates(candidates)}` };
 }
 

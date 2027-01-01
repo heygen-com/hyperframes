@@ -114,6 +114,30 @@ describe("loadCompositions external hosts", () => {
     expect(host.textContent).toBe("Credits");
   });
 
+  it.each(["before", "after"])(
+    "mounts only the live scene when sibling templates come %s it",
+    async (position) => {
+      const host = appendExternalHost("scenes.html", "credits");
+      const live =
+        '<style>b { color: blue }</style><div data-composition-id="credits"><b>Credits</b></div>';
+      const siblings = ["intro", "outro"]
+        .map(
+          (id) =>
+            `<template id="${id}-template"><style>b { color: red }</style><div data-composition-id="${id}">${id}</div></template>`,
+        )
+        .join("");
+      const body = position === "before" ? siblings + live : live + siblings;
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(`<!doctype html><html><head></head><body>${body}</body></html>`),
+      );
+      const { injectedStyles } = await loadFixture();
+      expect(host.textContent).toBe("Credits");
+      expect(injectedStyles.map((style) => style.textContent)).toEqual([
+        expect.stringContaining("blue"),
+      ]);
+    },
+  );
+
   it("mounts just the requested SVG scene beside an HTML scene", async () => {
     const host = appendExternalHost("scenes.html", "credits");
     const html =
