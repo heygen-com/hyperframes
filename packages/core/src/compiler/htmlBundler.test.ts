@@ -1338,6 +1338,30 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain('__timelines["logo-reveal"]');
   });
 
+  it("keeps an inline template's styles and scripts that sit beside its root", async () => {
+    const style = `<style>.logo { color: gold; }</style>`;
+    const script = `<script>window.logoScriptRan = true;</script>`;
+    const bundle = (template: string) =>
+      bundleToSingleHtml(
+        makeTempProject({
+          "index.html": `<!doctype html><html><body>
+  <div data-composition-id="main"><div data-composition-id="logo"></div></div>
+  <template id="logo-template">${template}</template></body></html>`,
+        }),
+      );
+
+    const inside = await bundle(
+      `<div data-composition-id="logo"><b class="logo">Logo</b>${style}${script}</div>`,
+    );
+    const beside = await bundle(
+      `${style}<div data-composition-id="logo"><b class="logo">Logo</b></div>${script}`,
+    );
+
+    expect(inside).toContain("color: gold");
+    expect(inside).toContain("window.logoScriptRan = true");
+    expect(beside).toBe(inside);
+  });
+
   it("does not inline template when host already has content", async () => {
     const dir = makeTempProject({
       "index.html": `<!doctype html>
