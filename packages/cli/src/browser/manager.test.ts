@@ -2071,7 +2071,7 @@ describe("downloadBrowser — too little disk for the browser", () => {
       try {
         const { sweepKilledInstalls } = await import("./manager.js");
         mkdirSync(staging, { recursive: true });
-        chmodSync(root, 0o777);
+        chmodSync(join(home, ".cache"), 0o777);
         await expect(sweepKilledInstalls()).rejects.toThrow("can be changed by another user");
         expect(existsSync(staging)).toBe(true);
       } finally {
