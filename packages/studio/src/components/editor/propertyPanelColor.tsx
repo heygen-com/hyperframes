@@ -16,6 +16,10 @@ import { useInspectorGestureTransaction } from "./useInspectorGestureTransaction
 
 const COLOR_PICKER_SIZE = { width: 292, height: 386 };
 
+function visibleAlpha(alpha: number): number {
+  return alpha === 0 ? 1 : alpha;
+}
+
 /* ------------------------------------------------------------------ */
 /*  ColorSlider                                                        */
 /* ------------------------------------------------------------------ */
@@ -192,9 +196,8 @@ export function ColorField({
   }, []);
   const resolveColorGestureValue = useCallback((nextValue: string) => {
     const source = nextValue.startsWith("#") ? "hex" : "picker";
-    // Only a COMPLETE hex resolves, so a half-typed one neither previews nor
-    // commits. 3 and 6 digits count as complete (the field edits RGB only): gating on
-    // 6 alone silently dropped #F00 and friends, which the old onBlur committed.
+    // Only a COMPLETE hex resolves (3 or 6 digits, the field edits RGB only), so a
+    // half-typed one neither previews nor commits.
     if (source === "hex" && !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(nextValue)) return null;
     const nextColor = parseCssColor(nextValue);
     if (!nextColor) return null;
@@ -202,7 +205,7 @@ export function ColorField({
       source,
       value: formatCssColor({
         ...nextColor,
-        alpha: source === "hex" ? draftColorRef.current.alpha : nextColor.alpha,
+        alpha: source === "hex" ? visibleAlpha(draftColorRef.current.alpha) : nextColor.alpha,
       }),
     } as const;
   }, []);
@@ -304,7 +307,9 @@ export function ColorField({
       saturation: nextHsv.saturation ?? hsv.saturation,
       value: nextHsv.value ?? hsv.value,
     });
-    previewColor({ ...rgb, alpha: draftColorRef.current.alpha });
+    const { alpha } = draftColorRef.current;
+    const picksShade = nextHsv.hue === undefined;
+    previewColor({ ...rgb, alpha: picksShade ? visibleAlpha(alpha) : alpha });
   };
 
   const updateSaturationValue = (clientX: number, clientY: number, target: HTMLDivElement) => {

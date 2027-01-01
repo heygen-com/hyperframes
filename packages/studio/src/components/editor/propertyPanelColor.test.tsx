@@ -100,6 +100,68 @@ describe("ColorField flat trigger", () => {
   });
 });
 
+describe("ColorField on a transparent layer", () => {
+  function fire(target: HTMLElement, type: string, clientX: number, clientY: number): void {
+    act(() => {
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, clientX, clientY, buttons: 1, pointerId: 1 }),
+      );
+    });
+  }
+
+  function openTarget(value: string, selector: string) {
+    const onCommit = vi.fn();
+    const hex = openHexInput(renderColorField({ value, onCommit }));
+    const target = document.querySelector<HTMLElement>(selector);
+    if (!target) throw new Error(`${selector} was not rendered`);
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    target.setPointerCapture = () => {};
+    return { onCommit, hex, target };
+  }
+
+  it.each(["transparent", "rgba(0, 0, 0, 0)"])("saves a visible picked fill over %s", (value) => {
+    const { onCommit, target } = openTarget(value, ".cursor-crosshair");
+
+    fire(target, "pointerdown", 50, 50);
+    fire(target, "pointermove", 100, 0);
+    fire(target, "pointerup", 100, 0);
+
+    expect(onCommit.mock.calls).toEqual([["rgb(255, 0, 0)"]]);
+  });
+
+  it.each([
+    ["#FFCC00", "rgb(255, 204, 0)"],
+    ["#000000", "rgb(0, 0, 0)"],
+  ])("saves a visible fill for the typed hex %s", (typed, saved) => {
+    const { onCommit, hex } = openTarget("rgba(0, 0, 0, 0)", ".cursor-crosshair");
+
+    act(() => changeInput(hex, "#"));
+    act(() => changeInput(hex, typed));
+    act(() => hex.blur());
+    act(clickOutside);
+
+    expect(onCommit.mock.calls).toEqual([[saved]]);
+  });
+
+  it("keeps a chosen partial alpha", () => {
+    const { onCommit, target } = openTarget("rgba(0, 0, 0, 0.5)", ".cursor-crosshair");
+
+    fire(target, "pointerdown", 100, 0);
+    fire(target, "pointerup", 100, 0);
+
+    expect(onCommit.mock.calls).toEqual([["rgba(255, 0, 0, 0.5)"]]);
+  });
+
+  it("stays transparent when only the hue moves", () => {
+    const { onCommit, target } = openTarget("rgba(255, 0, 0, 0)", '[aria-label="Hue"]');
+
+    fire(target, "pointerdown", 50, 5);
+    fire(target, "pointerup", 50, 5);
+
+    expect(onCommit.mock.calls).toEqual([["rgba(0, 255, 255, 0)"]]);
+  });
+});
+
 describe("ColorField hex editing", () => {
   it("allows #333333 to be backspaced to #3 without snapping", () => {
     const input = openHexInput(renderColorField());
