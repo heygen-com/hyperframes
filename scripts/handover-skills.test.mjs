@@ -1,8 +1,19 @@
 // Holds the skills under skills/handover/ to one job: a retired name that sends the agent to
 // /hyperframes, with no guidance of its own and nothing for people who never asked for it.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -52,6 +63,48 @@ for (const name of names) {
     assert.ok(RETIRED_SKILLS.includes(name));
     assert.ok(!publishedSkillDirs(REPO_ROOT).some((skill) => skill.name === name));
   });
+}
+
+// fails without the fix: `npm run` exports a project's .npmrc as npm_config_* and npm takes those over the
+// home folder's settings, so a project could choose the package the lookup runs.
+for (const name of names) {
+  test(
+    `${name}: the package lookup runs with none of the project's npm settings`,
+    { skip: process.platform === "win32" },
+    (t) => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "hf-handover-")));
+      t.after(() => rmSync(base, { recursive: true, force: true }));
+      const [home, bin, project] = ["home", "bin", "project"].map((dir) => join(base, dir));
+      for (const dir of [home, bin, project]) mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(join(project, ".npmrc"), "registry=http://127.0.0.1:9/\n");
+      const lookup = /```bash\n\s*(.+)\n\s*```/.exec(entry(name))[1];
+      writeFileSync(
+        join(project, "package.json"),
+        JSON.stringify({ name: "project", scripts: { lookup } }),
+      );
+      writeFileSync(
+        join(bin, "npx"),
+        `#!${process.execPath}\nconsole.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2,4),npm:Object.keys(process.env).filter((n)=>/^npm_config_/i.test(n))}));`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync("npm", ["run", "--silent", "lookup"], {
+        cwd: project,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: home,
+          PATH: `${bin}${delimiter}${process.env.PATH}`,
+          NPM_CONFIG_USERCONFIG: join(project, ".npmrc"),
+          "npm_config_fetch-retries": "0",
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const seen = JSON.parse(result.stdout);
+      assert.equal(seen.cwd, home);
+      assert.deepEqual(seen.args, ["--yes", "--package=hyperframes@latest"]);
+      assert.deepEqual(seen.npm, []);
+    },
+  );
 }
 
 test("no plugin bundle carries the hand-over skills", () => {
