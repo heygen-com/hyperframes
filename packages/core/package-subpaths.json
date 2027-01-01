@@ -266,6 +266,12 @@
       "types": "./dist/gsapCdn.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./capitalize-words": {
+      "source": "./src/utils/capitalizeWords.ts",
+      "runtime": "./dist/utils/capitalizeWords.js",
+      "types": "./dist/utils/capitalizeWords.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./parse-url": {
       "source": "./src/utils/parseUrl.ts",
       "runtime": "./dist/utils/parseUrl.js",
