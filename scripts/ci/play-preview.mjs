@@ -55,10 +55,13 @@ try {
     "The playhead did not move after Play",
   );
   for (const frame of page.frames()) {
+    // A clip that starts later has loaded nothing yet: only an error, or a loaded file with no picture, counts.
     const blank = await frame.$$eval("video", (videos) =>
-      videos.filter((video) => video.videoWidth === 0).map((video) => video.currentSrc),
+      videos
+        .filter((video) => video.error || (video.readyState >= 1 && video.videoWidth === 0))
+        .map((video) => video.currentSrc || `#${video.id} (no source)`),
     );
-    errors.push(...blank.map((src) => `no picture from ${new URL(src).pathname}`));
+    errors.push(...blank.map((src) => `no picture from ${src.replace(/^https?:\/\/[^/]+/, "")}`));
   }
 } catch (error) {
   errors.unshift(error.message);
