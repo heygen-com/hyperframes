@@ -14,6 +14,7 @@ const row: TimelineRow = {
   end: 6,
   absStart: 4,
   absEnd: 6,
+  mainTimelineOrigin: 0,
   file: "index.html",
   index: 0,
   nested: false,

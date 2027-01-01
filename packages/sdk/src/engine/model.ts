@@ -672,3 +672,7 @@ export function getSiblingIndex(el: Element): number {
   if (!parent) return 0;
   return Array.from(parent.children).indexOf(el);
 }
+
+export function getChildNodeIndex(el: Element): number {
+  return el.parentNode ? Array.from(el.parentNode.childNodes).indexOf(el) : 0;
+}

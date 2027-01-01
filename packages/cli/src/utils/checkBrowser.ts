@@ -1385,6 +1385,7 @@ async function readSceneStartsAlone(
 ): Promise<PageSceneStarts | undefined> {
   let browser: Browser | undefined;
   try {
+    deadline?.enter("sceneStarts", "opening the film again");
     const session = await openSettledCompositionPage(html, url, {
       ...options,
       signal: deadline?.signal,
@@ -1402,12 +1403,14 @@ async function readSceneStartsAlone(
     await waitForPreferredSeekTarget(page);
     await page.evaluate(markSceneStartsReadyInPage);
     for (const time of starts) {
+      deadline?.enter("sceneStarts", `scene at ${Number(time.toFixed(4))}s`);
       await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
       await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
     }
     return await readPageSceneStarts(page);
   } finally {
     if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+    deadline?.enter("analysis");
   }
 }
 

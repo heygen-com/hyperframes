@@ -34,6 +34,15 @@ const ITEMS = [
   },
 ];
 
+const AVATARS = [
+  { path: "components/chat-thread/chat-thread.html", variable: "contact", avatar: "#cht-avatar" },
+  {
+    path: "blocks/message-thread-reveal/message-thread-reveal.html",
+    variable: "contactName",
+    avatar: "#mtr-hdr-avatar",
+  },
+];
+
 /** The item with GSAP inlined and its <template> unwrapped. */
 function itemHtml(path: string): string {
   const html = readFileSync(
@@ -56,14 +65,14 @@ describe.runIf(executablePath)(
       await browser?.close();
     });
 
-    async function spanTexts(item: (typeof ITEMS)[number]): Promise<string[]> {
+    async function textsOf(item: (typeof ITEMS)[number], value: string): Promise<string[]> {
       const page = await browser.newPage();
       try {
         await page.evaluate(
           (variables) => {
             Object.assign(window, { __hyperframes: { getVariables: () => variables } });
           },
-          { [item.variable]: TEXT },
+          { [item.variable]: value },
         );
         await page.setContent(itemHtml(item.path));
         return await page.$$eval(item.spans, (spans) =>
@@ -114,6 +123,55 @@ describe.runIf(executablePath)(
       }
     }
 
+    /** Every state the typed message of ai-chat-reveal passes through. */
+    async function typedStates(userMessage: string): Promise<string[]> {
+      const page = await browser.newPage();
+      try {
+        await page.evaluate((message) => {
+          Object.assign(window, {
+            __hyperframes: { getVariables: () => ({ userMessage: message }) },
+          });
+        }, userMessage);
+        await page.setContent(itemHtml("blocks/ai-chat-reveal/ai-chat-reveal.html"));
+        return await page.evaluate(() => {
+          interface Tween {
+            startTime(): number;
+            targets(): unknown[];
+            vars: { textContent?: string };
+          }
+          const timelines = (window as unknown as { __timelines: Record<string, unknown> })
+            .__timelines;
+          const tl = Object.values(timelines)[0] as {
+            getChildren(nested: boolean, tweens: boolean, timelines: boolean): Tween[];
+          };
+          return tl
+            .getChildren(true, true, false)
+            .filter((tween) =>
+              tween.targets().some((el) => el instanceof Element && el.id === "acr-ctext"),
+            )
+            .filter((tween) => Number.isFinite(tween.startTime()))
+            .sort((a, b) => a.startTime() - b.startTime())
+            .flatMap((tween) => tween.vars.textContent || []);
+        });
+      } finally {
+        await page.close();
+      }
+    }
+
+    it("ai-chat-reveal types a message grapheme by grapheme", async () => {
+      expect(await typedStates("a👨‍👩‍👧🇰🇷b")).toEqual(["a👨‍👩‍👧", "a👨‍👩‍👧🇰🇷", "a👨‍👩‍👧🇰🇷b"]);
+      expect(await typedStates("👍")).toEqual(["👍"]);
+      expect(await typedStates("Hello")).toEqual(["He", "Hel", "Hell", "Hello"]);
+    });
+
+    for (const { path, variable, avatar } of AVATARS) {
+      it(`${path} shows the first grapheme of the contact's name`, async () => {
+        const initial = (name: string) => textsOf({ path, variable, spans: avatar }, name);
+        expect(await initial("👩‍🍳 Mom")).toEqual(["👩‍🍳"]);
+        expect(await initial("rachel")).toEqual(["R"]);
+      });
+    }
+
     for (const path of ITEMS.slice(0, 2).map((item) => item.path)) {
       it(`${path} times the predictive row by grapheme`, async () => {
         const ascii = await predictiveSwaps(path, "Hey x what's the best tool for ai avatars");
@@ -125,7 +183,7 @@ describe.runIf(executablePath)(
 
     for (const item of ITEMS) {
       it(`${item.path} keeps every grapheme in one span`, async () => {
-        const texts = await spanTexts(item);
+        const texts = await textsOf(item, TEXT);
         expect(texts.join("")).toBe(TEXT);
         for (const cluster of CLUSTERS) expect(texts).toContain(cluster);
         expect(texts.filter((text) => /\p{Cs}/u.test(text))).toEqual([]);

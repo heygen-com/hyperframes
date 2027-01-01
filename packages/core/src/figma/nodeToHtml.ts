@@ -126,13 +126,25 @@ function hasImageFill(node: FigmaNodeDocument): boolean {
   );
 }
 
-function dropShadowCss(effect: Record<string, unknown>): string | null {
+// Figma ignores the spread on any other layer (`spread` in its REST API's BaseShadowEffect).
+function drawsShadowSpread(node: FigmaNodeDocument): boolean {
+  if (node.type === "RECTANGLE" || node.type === "ELLIPSE") return true;
+  return (
+    ["FRAME", "COMPONENT", "INSTANCE"].includes(node.type) &&
+    node.clipsContent === true &&
+    visibleFills(node).some((fill) => paintOpacity(fill) > 0)
+  );
+}
+
+function dropShadowCss(effect: Record<string, unknown>, withSpread: boolean): string | null {
   if (!isRecord(effect.offset)) return null;
   const color = figmaColorToCss(effect.color);
   const { x, y } = effect.offset;
   if (color === null || typeof x !== "number" || typeof y !== "number") return null;
   const radius = typeof effect.radius === "number" ? effect.radius : 0;
-  return `${round(x)}px ${round(y)}px ${round(radius)}px ${color}`;
+  const spread = withSpread && typeof effect.spread === "number" ? round(effect.spread) : 0;
+  const lengths = `${round(x)}px ${round(y)}px ${round(radius)}px`;
+  return spread === 0 ? `${lengths} ${color}` : `${lengths} ${spread}px ${color}`;
 }
 
 function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
@@ -142,7 +154,7 @@ function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
   for (const effect of effects) {
     if (!isRecord(effect) || effect.visible === false) continue;
     if (effect.type === "DROP_SHADOW") {
-      const shadow = dropShadowCss(effect);
+      const shadow = dropShadowCss(effect, drawsShadowSpread(node));
       if (shadow !== null) shadows.push(shadow);
     } else if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number") {
       styles.push(`filter: blur(${round(effect.radius)}px)`);
@@ -259,15 +271,27 @@ function geometryCss(node: FigmaNodeDocument, parentBox: Box, isRoot: boolean): 
   return styles;
 }
 
+/** Figma leaves cornerRadius out when the corners differ; the list runs clockwise from the top left, as in CSS. */
+function mixedCornerRadii(node: FigmaNodeDocument): string | null {
+  const radii = node.rectangleCornerRadii;
+  if (!Array.isArray(radii) || radii.length !== 4) return null;
+  if (!radii.every((r) => typeof r === "number" && r >= 0) || !radii.some((r) => r > 0))
+    return null;
+  return radii.map((r) => `${round(r)}px`).join(" ");
+}
+
 /** Corner-radius + clip describe the node's OWN shape — meaningless once
  * that shape has already been baked into a rasterized image (see
  * decorationCss). Opacity stays separate: it's compositing, still correct
  * to apply on top of a raster/vector export. */
 function cornerAndClipCss(node: FigmaNodeDocument, styles: string[]): void {
+  const mixedRadii = mixedCornerRadii(node);
   if (node.type === "ELLIPSE") {
     styles.push("border-radius: 50%");
   } else if (typeof node.cornerRadius === "number" && node.cornerRadius > 0) {
     styles.push(`border-radius: ${round(node.cornerRadius)}px`);
+  } else if (mixedRadii !== null) {
+    styles.push(`border-radius: ${mixedRadii}`);
   }
   if (node.clipsContent === true) styles.push("overflow: hidden");
 }

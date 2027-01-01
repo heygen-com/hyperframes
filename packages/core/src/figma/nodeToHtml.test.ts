@@ -52,6 +52,30 @@ describe("nodeToHtml", () => {
     expect(out.html).toContain("background-color: #0066FF");
   });
 
+  it("keeps corners that have their own radius", () => {
+    const corners = (over: Partial<FigmaNodeDocument>) =>
+      nodeToHtml(
+        frame([
+          {
+            id: "1:2",
+            name: "Card Header",
+            type: "RECTANGLE",
+            absoluteBoundingBox: BOX(140, 260, 120, 40),
+            fills: [SOLID_BLUE],
+            ...over,
+          },
+        ]),
+        { resolved: [], unresolved: [] },
+      ).html;
+    expect(corners({ rectangleCornerRadii: [24, 16, 0, 4.5] })).toContain(
+      "border-radius: 24px 16px 0px 4.5px",
+    );
+    expect(corners({ cornerRadius: 8, rectangleCornerRadii: [8, 8, 8, 8] })).toContain(
+      'border-radius: 8px"',
+    );
+    expect(corners({ rectangleCornerRadii: [0, 0, 0, 0] })).not.toContain("border-radius");
+  });
+
   it("positions nested children relative to their PARENT, not the root", () => {
     const out = nodeToHtml(
       frame([
@@ -443,6 +467,23 @@ describe("nodeToHtml paint opacity and shadows", () => {
       "box-shadow: 0px 1px 2px rgba(0, 0, 0, 0.25), 0px 8px 24px rgba(0, 0, 0, 0.25)",
     );
     expect(html.match(/box-shadow/g)).toHaveLength(1);
+  });
+
+  const card = { type: "FRAME", fills: [SOLID_BLUE], clipsContent: true };
+  it.each<[string, Partial<FigmaNodeDocument>, string]>([
+    ["a rectangle", {}, "box-shadow: 0px 10px 15px -3px rgba"],
+    ["a filled frame that clips", card, "box-shadow: 0px 10px 15px -3px rgba"],
+    [
+      "no frame that shows overflow",
+      { ...card, clipsContent: false },
+      "box-shadow: 0px 10px 15px rgba",
+    ],
+    ["no frame without a fill", { ...card, fills: [] }, "box-shadow: 0px 10px 15px rgba"],
+    ["no text", { type: "TEXT", characters: "Hi" }, "text-shadow: 0px 10px 15px rgba"],
+  ])("draws a shadow's spread on %s, as figma does", (_layer, over, expected) => {
+    const node = shape({ effects: [{ ...shadow(10, 15), spread: -3 }], ...over });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain(expected);
   });
 
   it("puts a text layer's shadow on its letters", () => {

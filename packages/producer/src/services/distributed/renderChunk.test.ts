@@ -18,6 +18,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { checkRenderOutput } from "@hyperframes/core/projects";
+import { formatExportFrameName } from "../../utils/paths.js";
 import { effectiveChunkFrames } from "./chunkWeights.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1259,8 +1261,12 @@ describe("renderChunk() — frameRange", () => {
       fromParts,
     );
     expect(result.framesEncoded).toBe(9);
-    const names = readdirSync(fromWhole).sort();
-    expect(readdirSync(fromParts).sort()).toEqual(names);
+    const names = Array.from({ length: 9 }, (_, i) => formatExportFrameName(i, "png"));
+    const files = [".hyperframes-export.json", ...names];
+    for (const dir of [fromWhole, fromParts]) {
+      expect(readdirSync(dir).sort()).toEqual(files);
+      expect(checkRenderOutput(dir, "png-sequence", []).sort()).toEqual(files);
+    }
     for (const name of names) {
       expect(readFileSync(join(fromParts, name)).equals(readFileSync(join(fromWhole, name)))).toBe(
         true,

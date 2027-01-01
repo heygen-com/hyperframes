@@ -41,6 +41,7 @@ import {
   runFfmpeg,
   appendSoftwareEncoderThreadsArg,
 } from "@hyperframes/engine";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { fpsToFfmpegArg } from "@hyperframes/core";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
@@ -170,6 +171,8 @@ export async function assemble(
     };
   }
 
+  const inputs = audioPath ? [...chunkPaths, audioPath] : chunkPaths;
+  checkRenderOutput(outputPath, "file", inputs);
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
     await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
@@ -218,6 +221,7 @@ export async function assemble(
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
     await writeJoined(ctx, videoSources, audioPath, finalPath);
+    checkRenderOutput(outputPath, "file", inputs);
     await publishUnlessCancelled(finalPath, outputPath, { signal: ctx.signal });
     log.info("[assemble] stage timings", {
       ...stageMs,
@@ -658,6 +662,7 @@ async function mergePngFrameDirs(
     undefined,
     undefined,
     log,
+    () => (audioPath === null ? chunkPaths : [...chunkPaths, audioPath]),
   );
   const staging = transaction.stagingPath;
   try {

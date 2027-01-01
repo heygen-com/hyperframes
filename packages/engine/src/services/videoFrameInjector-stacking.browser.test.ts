@@ -120,3 +120,32 @@ describe.skipIf(!hasBrowser)("queryElementStacking in Chrome", () => {
     }
   });
 });
+
+it.skipIf(!hasBrowser)(
+  "keeps the frame on the video's box when the page styles every img",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <style>
+          img { max-width: 100%; max-height: 50px; min-width: 700px; margin: 24px; padding: 9px; }
+          #crop { position: relative; width: 300px; height: 360px; overflow: hidden; }
+          video { position: absolute; left: -170px; width: 640px; height: 360px; padding: 14px 14px 40px; }
+        </style>
+        <div id="crop"><video id="clip" data-start="0"></video></div>`);
+      await injectVideoFramesBatch(page, [{ videoId: "clip", dataUri: pixel }]);
+      const [video, frame] = await page.evaluate(() =>
+        ["video", "img.__render_frame__"].map((selector) => {
+          const element = document.querySelector(selector)!;
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height, padding: getComputedStyle(element).padding };
+        }),
+      );
+      expect(frame).toEqual(video);
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);

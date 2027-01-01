@@ -820,6 +820,27 @@ test("the install command keeps only variable-id keys with primitive values", ()
   assert.equal(varsArgument(null), "");
 });
 
+test("a page with a recorded clip and no preview address shows its clip, install command and code", async () => {
+  const html = await renderDetail(["code", "install", "docs"], true, {
+    previewSrc: undefined,
+    video: "https://example.com/x.mp4",
+    poster: "https://example.com/x.png",
+  });
+  assert.match(html, /<video[^>]*src="https:\/\/example\.com\/x\.mp4"/);
+  assert.ok(html.includes("Recorded preview"));
+  assert.ok(html.includes("MARK-install") && html.includes("MARK-code"));
+  assert.ok(!html.includes("<iframe"), "no player is mounted without an address");
+});
+
+test("a page that needs a browser flag and has no preview address shows the flag notice", async () => {
+  const html = await renderDetail(["install"], false, {
+    previewSrc: undefined,
+    needsFlag: "some-flag",
+  });
+  assert.match(html, /chrome:\/\/flags\/#(<!-- -->)?some-flag/);
+  assert.ok(html.includes("MARK-install"));
+});
+
 test("the tabs are Preview, Code, Snippet, Docs with Preview selected", async () => {
   const html = await renderDetail(["install"]);
   const tabs = [

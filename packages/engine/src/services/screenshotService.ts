@@ -1078,6 +1078,13 @@ async function injectResolvedVideoFramesBatch(
         img.style.height = `${videoBox.height}px`;
         // `videoBox` is a border-box even when the video is content-box.
         img.style.boxSizing = "border-box";
+        // Page rules for `img`, such as `max-width: 100%`, must not resize or move the frame.
+        img.style.minWidth = "0";
+        img.style.minHeight = "0";
+        img.style.maxWidth = "none";
+        img.style.maxHeight = "none";
+        img.style.margin = "0";
+        img.style.padding = computedStyle.padding;
         img.style.objectFit = computedStyle.objectFit;
         img.style.objectPosition = computedStyle.objectPosition;
         img.style.zIndex = computedStyle.zIndex;

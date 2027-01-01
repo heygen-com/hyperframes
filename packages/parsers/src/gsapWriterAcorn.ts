@@ -382,6 +382,43 @@ function findInsertionPoint(parsed: ParsedGsapAcornForWrite): number | null {
   return tlDecl?.end ?? (parsed.ast.end as number);
 }
 
+/** Adds a statement that runs exactly once: a last tween in a loop, helper or branch moves it to the block's end. */
+function insertTimelineStatement(
+  ms: MagicString,
+  script: string,
+  parsed: ParsedGsapAcornForWrite,
+  code: string,
+): boolean {
+  const insertionPoint = findInsertionPoint(parsed);
+  if (insertionPoint === null) return false;
+  const lastTween = parsed.located.at(-1)?.call;
+  const block = lastTween && blockNamingTimeline(lastTween, parsed.timelineVar, script);
+  if (block && !block.body.includes(findEnclosingExpressionStatement(lastTween.ancestors)))
+    appendAtBlockEnd(ms, script, block, [code], lastTween.node.end);
+  else ms.appendLeft(insertionPoint, `\n${code}`);
+  return true;
+}
+
+/** The nearest block around a tween that declares or assigns its timeline: two scenes can each have their own `tl`. */
+function blockNamingTimeline(
+  tween: TweenCallInfo,
+  timelineVar: string,
+  script: string,
+): { body: Node[]; end: number } | undefined {
+  const names = (node: Node) => node && script.slice(node.start, node.end) === timelineVar;
+  return [...tween.ancestors]
+    .reverse()
+    .find(
+      ({ body }) =>
+        Array.isArray(body) &&
+        body.some(
+          ({ declarations, expression }: Node) =>
+            declarations?.some((declarator: Node) => names(declarator.id)) ||
+            names(expression?.left),
+        ),
+    );
+}
+
 /**
  * Line-start offset of the timeline declaration — where a global `gsap.set`
  * must be inserted. A base set emitted AFTER the tween calls gets wiped on the
@@ -762,19 +799,28 @@ function indentAt(script: string, at: number): string {
   return /^[ \t]*/.exec(script.slice(script.lastIndexOf("\n", at - 1) + 1))![0];
 }
 
-/** At the end of the timeline's own block, before its return, so nothing that follows in its scope is pushed back. */
+/** At the end of the timeline's own block, before it can return, so nothing that follows in its scope is pushed back. */
 function appendAtBlockEnd(
   ms: MagicString,
   script: string,
   block: { body: Node[]; end: number },
   lines: string[],
+  after: number = block.body.at(-1)?.start ?? 0,
 ): void {
   if (lines.length === 0) return;
   const last = block.body.at(-1);
+  const exit = block.body.find((statement) => statement.start >= after && canReturn(statement));
   const indent = last ? indentAt(script, last.start) : "";
   const code = lines.map((line) => `${indent}${line}`).join("\n");
-  if (last?.type === "ReturnStatement") ms.appendLeft(last.start, `${code.trimStart()}\n${indent}`);
+  if (exit) ms.appendLeft(exit.start, `${code.trimStart()}\n${indent}`);
   else ms.appendLeft(last?.end ?? block.end, `\n${code}`);
+}
+
+function canReturn(statement: Node): boolean {
+  let found = false;
+  const ownStatements = { ...acornWalk.base, Function() {} };
+  acornWalk.simple(statement, { ReturnStatement: () => void (found = true) }, ownStatements);
+  return found;
 }
 
 /** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
@@ -918,9 +964,7 @@ export function addAnimationToScript(
   if (globalSetPoint !== null) {
     ms.appendLeft(globalSetPoint, statementCode + "\n");
   } else {
-    const insertionPoint = findInsertionPoint(parsed);
-    if (insertionPoint === null) return { script, id: "" };
-    ms.appendLeft(insertionPoint, "\n" + statementCode);
+    if (!insertTimelineStatement(ms, script, parsed, statementCode)) return { script, id: "" };
   }
 
   const result = ms.toString();
@@ -2286,8 +2330,6 @@ export function addAnimationWithKeyframesToScript(
 ): { script: string; id: string } {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, id: "" };
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return { script, id: "" };
 
   const sorted = [...keyframes].sort((a, b) => a.percentage - b.percentage);
   const kfObjCode = buildKeyframeObjectCode(sorted, easeEach);
@@ -2296,7 +2338,7 @@ export function addAnimationWithKeyframesToScript(
   const stmtCode = `${parsed.timelineVar}.to(${scriptJson(targetSelector)}, { ${varParts.join(", ")} }, ${valueToCode(position)});`;
 
   const ms = new MagicString(script);
-  ms.appendLeft(insertionPoint, "\n" + stmtCode);
+  if (!insertTimelineStatement(ms, script, parsed, stmtCode)) return { script, id: "" };
 
   const result = ms.toString();
   const reParsed = parseGsapScriptAcornForWrite(result);
@@ -2519,12 +2561,9 @@ export function addLabelToScript(script: string, name: string, position: number)
     return ms.toString();
   }
 
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return script;
-
   const ms = new MagicString(script);
   const labelCode = `${parsed.timelineVar}.addLabel(${scriptJson(name)}, ${valueToCode(position)});`;
-  ms.appendLeft(insertionPoint, "\n" + labelCode);
+  if (!insertTimelineStatement(ms, script, parsed, labelCode)) return script;
   return ms.toString();
 }
 
