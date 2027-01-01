@@ -296,3 +296,109 @@ it("takes nothing of a file whose newer saves still wait for room on the disk", 
   expect(changes[0]![0]).toBe("B0");
   for (const [i, [before]] of changes.slice(1).entries()) expect(before).toBe(changes[i]![1]);
 });
+
+/** Your save of a.html, claimed on time, files whatever else is pending as the open turn's. */
+async function fileTheRest({ history, write }: Opened, before: string, after: string) {
+  write("a.html", after);
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", before) });
+}
+
+it.each(["has room", "is full"])(
+  "drops the part from disk when the save taken out of it came to nothing and the disk %s",
+  async (state) => {
+    const opened = await firstSaveClaimed();
+    const { history, turn, write } = opened;
+    const held = { coalesceKey: "typing", idleMs: 60_000 };
+    await late(history, "b.html", "B0", held);
+    write("b.html", "B0");
+    await late(history, "b.html", "B1", held);
+    disk.refusals = state === "is full" ? 1 : 0;
+    await history.claim(you, "sweep", []).catch(() => {});
+    await turn.close();
+    expect(await textsOf(history, "b.html")).toEqual([]);
+    expect(await textsOf(await reopened(opened), "b.html")).toEqual([]);
+  },
+);
+
+it("takes nothing when the overwritten text came back after the save", async () => {
+  const opened = await firstSaveClaimed();
+  const { history, turn, write } = opened;
+  write("b.html", "B0");
+  await fileTheRest(opened, "A1", "A2");
+  write("b.html", "B agent");
+  await fileTheRest(opened, "A2", "A3");
+  const before = await textsOf(history, "b.html");
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual(before);
+});
+
+it("finds the save in an older part when the text that part began with came back", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, turn, write } = {
+    ...opened,
+    turn: await opened.history.beginWindow(agent, "T"),
+  };
+  write("b.html", "B agent");
+  await history.claim(you, "sweep", []);
+  write("b.html", "B1");
+  await fileTheRest(opened, "A0", "A1");
+  write("b.html", "B0");
+  await fileTheRest(opened, "A1", "A2");
+  await late(history, "b.html", "B agent");
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual([
+    ["Agent", "B0 > B agent"],
+    ["You", "B agent > B0"],
+  ]);
+});
+
+it("takes nothing when another open turn wrote the file after the save", async () => {
+  const opened = await firstSaveClaimed();
+  const { history, turn, write } = opened;
+  const other = await history.beginWindow({ kind: "agent", name: "Other" }, "Other turn");
+  write("b.html", "B other");
+  await fileTheRest(opened, "A1", "A2");
+  const before = await textsOf(history, "b.html");
+  expect(before.length).toBe(2);
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await other.close();
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual(before);
+});
+
+it("takes nothing when the overwritten text was there before the turn began", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, write } = opened;
+  const earlier = await history.beginWindow({ kind: "agent", name: "Other" }, "Earlier turn");
+  for (const text of ["B draft", "B0"]) {
+    write("b.html", text);
+    await history.claim(you, "sweep", []);
+  }
+  const turn = await history.beginWindow(agent, "Turn");
+  write("b.html", "B agent");
+  await fileTheRest(opened, "A0", "A1");
+  await late(history, "b.html", "B draft");
+  await turn.close();
+  await earlier.close();
+  expect(await textsOf(history, "b.html")).toEqual([["Agent", "B0 > B agent"]]);
+});
+
+it("takes nothing when a claim still held already has the save", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, write } = opened;
+  const held = { coalesceKey: "typing", idleMs: 60_000 };
+  const turn = await history.beginWindow(agent, "Turn");
+  for (const text of ["B1", "B2"]) {
+    write("b.html", text);
+    await history.claim(you, "sweep", []);
+  }
+  await late(history, "b.html", "B0", held);
+  write("b.html", "B agent");
+  write("a.html", "A1");
+  await late(history, "a.html", "A0", held);
+  await late(history, "b.html", "B1", held);
+  await turn.close();
+  const texts = (await textsOf(history, "b.html")).map(([, change]) => change);
+  expect(texts.sort()).toEqual(["B0 > B2", "B2 > B agent"]);
+});

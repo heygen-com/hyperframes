@@ -64,6 +64,7 @@ import {
   takeFiled,
   takePendingAndFiled,
   type LateClaim,
+  type TurnWindow,
 } from "./filedChanges.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
@@ -252,7 +253,8 @@ interface Group {
   lastFileTime?: number;
   idleTimer?: NodeJS.Timeout;
   entry?: HistoryEntry | null;
-  parts?: Set<string>;
+  parts?: TurnWindow["parts"];
+  seenFrom?: number;
   refiles?: boolean;
   wentAheadOf?: Set<string>;
   /** Stats of files left unread as the window began: one that still stands was never written by it. */
@@ -568,14 +570,22 @@ function chainBackFrom(
 const SEEN_PER_PATH = 4096;
 
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
-class SeenVersions extends Map<string, Set<string>> {
+class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
+  sightings = 0;
+  private readonly newest = new Map<string, string>();
   note(path: string, hash: string): void {
-    const hashes = this.get(path) ?? new Set<string>();
-    hashes.delete(hash);
-    hashes.add(hash);
-    const oldest = hashes.values().next().value;
+    const hashes = this.get(path) ?? new Map();
+    if (this.newest.get(path) === hash && hashes.has(hash)) return;
+    const cameBack = hashes.delete(hash);
+    hashes.set(hash, { at: ++this.sightings, cameBack });
+    const oldest = hashes.keys().next().value;
     if (hashes.size > SEEN_PER_PATH && oldest !== undefined) hashes.delete(oldest);
     this.set(path, hashes);
+    this.newest.set(path, hash);
+  }
+  sawOnceAt(path: string, hash: string | undefined): number | undefined {
+    const sighting = hash ? this.get(path)?.get(hash) : undefined;
+    return sighting && !sighting.cameBack && !this.mayHaveForgotten(path) ? sighting.at : undefined;
   }
   sawAt(path: string, hash: string | undefined): string | undefined {
     return hash && this.get(path)?.has(hash) ? hash : undefined;
@@ -624,6 +634,9 @@ class Engine {
   owed: HistoryEntry[] = [];
   refused: { error: unknown } | null = null;
   refiled = new WeakSet<HistoryEntry>();
+  /** A taken change that came to nothing leaves no entry to write, but the log on disk still has its old one. */
+  owesLog = false;
+  readonly filedAt = new Map<string, number>();
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
@@ -1860,12 +1873,15 @@ class Engine {
     return [...new Set(paths.map((path) => this.logPath(path)))]
       .filter((path) => this.studioWouldWrite(path) && !owed.has(path))
       .map((path) => {
-        const cut = this.seen.sawAt(path, named.get(path));
+        const told = named.get(path);
+        const cutSeenAt = this.seen.sawOnceAt(path, told);
+        const cut = cutSeenAt === undefined ? undefined : told;
         return {
           path,
           cut,
+          cutSeenAt: cutSeenAt ?? 0,
+          filedAt: this.filedAt.get(path) ?? 0,
           hasCutBytes: cut !== undefined && this.blobs.has(cut),
-          seenOldestFirst: [...(this.seen.get(path) ?? [])],
           onDisk: this.tracked.get(path)?.hash ?? null,
           ownWrites: this.overwritten.get(path),
           windows,
@@ -2090,10 +2106,12 @@ class Engine {
     const part = { ...this.newGroup(window.who, window.label), startedAt: window.startedAt };
     if (window.wentAheadOf) part.wentAheadOf = new Set(window.wentAheadOf);
     if (window.leftAt) part.leftAt = window.leftAt;
+    const since = new Map<string, number>();
     for (const path of paths) {
       part.changes.set(path, window.changes.get(path)!);
+      since.set(path, Math.max(window.seenFrom ?? 0, this.filedAt.get(path) ?? 0));
     }
-    (window.parts ??= new Set()).add(part.id);
+    (window.parts ??= new Map()).set(part.id, since);
     for (const path of paths) window.changes.delete(path);
     window.entry = await this.commit(part);
   }
@@ -2393,7 +2411,14 @@ class Engine {
   async commit(group: Group, extra: Partial<HistoryEntry> = {}): Promise<HistoryEntry | null> {
     await this.forgetUntouched(group);
     this.holdUnseen(group);
-    if (!group.changes.size && !this.keepsEmpty(extra)) return null;
+    if (!group.changes.size && !this.keepsEmpty(extra)) {
+      if (group.refiles) {
+        this.owesLog = true;
+        await this.fileOwed();
+      }
+      return null;
+    }
+    for (const path of group.changes.keys()) this.filedAt.set(path, this.seen.sightings);
     await this.endStepBefore([...group.changes.values()], group, group.who.kind);
     const pending = this.pendingEntry(group);
     const endedAt = Math.max(
@@ -2411,11 +2436,8 @@ class Engine {
   async fileOwed(): Promise<void> {
     for (let entry = this.owed[0]; entry; entry = this.owed[0]) {
       this.log.entries.push(entry);
-      try {
-        this.persistLog(this.refiled.has(entry) ? undefined : { type: "entry", entry });
-      } catch (error) {
+      if (!this.persistOwed(this.refiled.has(entry) ? undefined : { type: "entry", entry })) {
         this.log.entries.pop();
-        this.refused ??= { error };
         return;
       }
       this.owed.shift();
@@ -2425,6 +2447,17 @@ class Engine {
         this.overwrittenBy(change, undefined, walked);
         this.forgetOverwritten(change.path, walked);
       }
+    }
+    if (this.owesLog) this.owesLog = !this.persistOwed();
+  }
+
+  persistOwed(record?: LogRecord): boolean {
+    try {
+      this.persistLog(record);
+      return true;
+    } catch (error) {
+      this.refused ??= { error };
+      return false;
     }
   }
 
@@ -2635,7 +2668,7 @@ class Engine {
           if (!takesWrite(open, { at }) || sameWho(open.who, who)) await this.endWindow(open);
       }
       this.throwRefused(); // its caller could never close it
-      const window = { ...this.newGroup(who, label), idleMs };
+      const window = { ...this.newGroup(who, label), idleMs, seenFrom: this.seen.sightings };
       await this.rememberPendingImports();
       this.windows.push(window);
       this.touch(window, { at: this.now() });
@@ -2839,7 +2872,7 @@ class Engine {
     const at = this.now();
     const openTurns = this.windows
       .filter((open) => open.idleMs !== undefined && takesWrite(open, { at }))
-      .map((open) => ({ filedEntryIds: open.parts ?? new Set<string>() }));
+      .map((open) => ({ filedEntryIds: new Set(open.parts?.keys()) }));
     const refusal = namedUndoRefusal(this.log.entries, id, openTurns);
     if (refusal) return { ok: false, reason: refusal };
     try {

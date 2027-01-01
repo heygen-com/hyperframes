@@ -5,17 +5,20 @@ import {
   type HistoryLog,
 } from "./historyLog.js";
 
-interface TurnWindow {
+export interface TurnWindow {
   changes: Map<string, HistoryFileChange>;
-  parts?: Set<string>;
+  parts?: Map<string, Map<string, number>>;
+  seenFrom?: number;
   entry?: HistoryEntry | null;
 }
 
 export interface LateClaim {
   path: string;
+  /** The version the claimer overwrote, if the path held it at one known time only. */
   cut: string | undefined;
+  cutSeenAt: number;
+  filedAt: number;
   hasCutBytes: boolean;
-  seenOldestFirst: readonly string[];
   onDisk: string | null;
   /** The server's own writes there, which an ordinary claim already cuts right. */
   ownWrites: ReadonlyMap<string, string> | undefined;
@@ -26,6 +29,7 @@ interface FiledPart {
   window: TurnWindow;
   entry: HistoryEntry;
   change: HistoryFileChange;
+  since: number;
   kept?: HistoryFileChange | null;
 }
 
@@ -52,54 +56,51 @@ export function keepTargetsOfItsFiles(entry: HistoryEntry): HistoryEntry {
   return entry;
 }
 
-const wasSeenBefore = (
-  { seenOldestFirst }: LateClaim,
-  version: string | null,
-  other: string | null,
-) => seenOldestFirst.indexOf(version ?? "") < seenOldestFirst.indexOf(other ?? "");
-
 export function takePendingAndFiled(log: HistoryLog, claim: LateClaim): HistoryFileChange[] {
   const { path, cut, ownWrites } = claim;
   const window = claim.windows.find((open) => open.changes.has(path));
   const pending = window?.changes.get(path);
-  if (!pending || cut === undefined || !wasSeenBefore(claim, cut, pending.before)) return [];
-  if (ownWrites?.has(pending.after ?? "")) return [];
-  const { parts, reachesCut } = filedParts(log, claim, pending.before);
-  if (!reachesCut) return [];
-  const taken = takeParts(log, claim, parts, pending.after);
-  if (taken.length) window?.changes.delete(path);
+  if (!window || !pending || cut === pending.before) return [];
+  const beganAfter = Math.max(window.seenFrom ?? 0, claim.filedAt);
+  if (claim.cutSeenAt > beganAfter || ownWrites?.has(pending.after ?? "")) return [];
+  const taken = takeParts(
+    log,
+    claim,
+    filedParts(log, claim, pending.before, window),
+    pending.after,
+  );
+  if (taken.length) window.changes.delete(path);
   return taken;
 }
 
 export function takeFiled(log: HistoryLog, claim: LateClaim): HistoryFileChange[] {
-  const { parts, reachesCut, isBroken } = filedParts(log, claim, claim.onDisk);
-  if (!claim.cut || isBroken) return [];
-  // Reached in no part: the newest began with a version seen again after the cut, so the cut lies in that one.
-  return takeParts(log, claim, reachesCut ? parts : parts.slice(0, 1), claim.onDisk);
+  return takeParts(log, claim, filedParts(log, claim, claim.onDisk), claim.onDisk);
 }
 
-/** The unbroken run of changes to the path, newest first, that an open window filed up to `after`. */
-function filedParts(log: HistoryLog, claim: LateClaim, after: string | null) {
+/** The unbroken run of changes to the path, newest first, that one open window filed from the cut up to `after`. */
+function filedParts(
+  log: HistoryLog,
+  claim: LateClaim,
+  after: string | null,
+  window?: TurnWindow,
+): FiledPart[] {
   const parts: FiledPart[] = [];
-  let reachesCut = false;
-  let isBroken = false;
   for (const entry of [...log.entries].reverse()) {
-    if (reachesCut || isBroken) break;
     if (!stepPaths(entry).includes(claim.path)) continue;
     const part = partOf(entry, claim);
-    isBroken = part?.change.after !== after;
-    if (!part || isBroken) break;
+    if (part?.change.after !== after || part.window !== (window ??= part.window)) return [];
     parts.push(part);
     after = part.change.before;
-    reachesCut = claim.cut === after || wasSeenBefore(claim, after, claim.cut ?? null);
+    if (claim.cut === after || claim.cutSeenAt > part.since) return parts;
   }
-  return { parts, reachesCut, isBroken };
+  return [];
 }
 
 function partOf(entry: HistoryEntry, { path, windows }: LateClaim): FiledPart | undefined {
   const window = windows.find((open) => open.parts?.has(entry.id));
   const change = entry.files.find((file) => file.path === path);
-  return window && change && { window, entry, change };
+  const since = window?.parts?.get(entry.id)?.get(path) ?? 0;
+  return window && change && { window, entry, change, since };
 }
 
 function takeParts(
