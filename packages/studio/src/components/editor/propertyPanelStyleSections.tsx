@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Eye, Layers, Palette, Settings, Square, Zap } from "../../icons/SystemIcons";
-import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
+import { buildDefaultGradientModel, hasGradient, serializeGradient } from "./gradientValue";
 import { isTextEditableSelection, type DomEditSelection } from "./domEditing";
 import { commitStyleUpdates } from "./propertyPanelStyleCommit";
 import {
@@ -115,14 +115,14 @@ export function StyleSections({
   if (element.tagName === "img") {
     fillMode = "Image";
   } else if (backgroundImage && backgroundImage !== "none") {
-    fillMode = backgroundImage.includes("gradient") ? "Gradient" : "Image";
+    fillMode = hasGradient(backgroundImage) ? "Gradient" : "Image";
   }
   const [preferredFillMode, setPreferredFillMode] = useState(fillMode);
   const imageUrl = extractBackgroundImageUrl(backgroundImage);
   // Remember the last authored gradient so an exploratory Solid↔Gradient
   // toggle restores it instead of destroying it with the default gradient.
   const lastGradientRef = useRef<string | null>(
-    backgroundImage.includes("gradient") ? backgroundImage : null,
+    hasGradient(backgroundImage) ? backgroundImage : null,
   );
 
   // The remembered gradient is per-element: reset on selection change so
@@ -134,7 +134,7 @@ export function StyleSections({
 
   useEffect(() => {
     setPreferredFillMode(fillMode);
-    if (backgroundImage.includes("gradient")) {
+    if (hasGradient(backgroundImage)) {
       lastGradientRef.current = backgroundImage;
     }
   }, [fillMode, element.id, element.selector, backgroundImage]);
@@ -142,13 +142,13 @@ export function StyleSections({
   const handleFillModeChange = (nextMode: string) => {
     setPreferredFillMode(nextMode);
     if (nextMode === "Solid") {
-      if (backgroundImage.includes("gradient")) {
+      if (hasGradient(backgroundImage)) {
         lastGradientRef.current = backgroundImage;
       }
       onSetStyle("background-image", "none");
       return;
     }
-    if (nextMode === "Gradient" && !backgroundImage.includes("gradient")) {
+    if (nextMode === "Gradient" && !hasGradient(backgroundImage)) {
       onSetStyle(
         "background-image",
         lastGradientRef.current ??

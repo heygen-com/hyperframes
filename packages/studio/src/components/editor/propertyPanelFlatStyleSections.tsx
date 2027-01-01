@@ -1,7 +1,7 @@
 // fallow-ignore-file code-duplication
 import { useEffect, useState } from "react";
 import { isTextEditableSelection, type DomEditSelection } from "./domEditing";
-import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
+import { buildDefaultGradientModel, hasGradient, serializeGradient } from "./gradientValue";
 import { BorderRadiusEditor } from "./BorderRadiusEditor";
 import { STROKE_STYLE_OPTIONS } from "./propertyPanelFlatStyleHelpers";
 import { commitStyleUpdates } from "./propertyPanelStyleCommit";
@@ -64,7 +64,7 @@ function FlatFillFields({
   if (element.tagName === "img") {
     fillMode = "Image";
   } else if (backgroundImage && backgroundImage !== "none") {
-    fillMode = backgroundImage.includes("gradient") ? "Gradient" : "Image";
+    fillMode = hasGradient(backgroundImage) ? "Gradient" : "Image";
   }
   const [preferredFillMode, setPreferredFillMode] = useState(fillMode);
   const imageUrl = extractBackgroundImageUrl(backgroundImage);
@@ -79,7 +79,7 @@ function FlatFillFields({
       onSetStyle("background-image", "none");
       return;
     }
-    if (nextMode === "Gradient" && !backgroundImage.includes("gradient")) {
+    if (nextMode === "Gradient" && !hasGradient(backgroundImage)) {
       onSetStyle(
         "background-image",
         serializeGradient(buildDefaultGradientModel(styles["background-color"])),

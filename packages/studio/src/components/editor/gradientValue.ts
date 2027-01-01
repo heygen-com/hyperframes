@@ -1,6 +1,7 @@
 import { roundToCenti } from "../../utils/rounding";
 import { parseCssColor, type ParsedColor } from "./colorValue";
 import { cssValueCanLoad, parensCloseInOrder } from "../../utils/cssLoads";
+import { splitTopLevelWhitespace } from "./manualEditsStyleHelpers";
 
 export type GradientKind = "linear" | "radial" | "conic";
 
@@ -89,14 +90,11 @@ function splitCssWhitespace(value: string): string[] {
   return tokens;
 }
 
-function hasCssWord(value: string, word: string): boolean {
-  return splitCssWhitespace(value.toLowerCase()).includes(word);
-}
-
-function parsePercentToken(value: string | undefined, fallback: number): number {
-  if (!value?.endsWith("%")) return fallback;
+function parsePercentToken(value: string | undefined): number | null {
+  if (/^0(px|deg)?$/.test(value ?? "")) return 0;
+  if (!value?.endsWith("%")) return null;
   const parsed = parseCssNumber(value.slice(0, -1));
-  return parsed == null ? fallback : clamp(parsed, 0, 100);
+  return parsed != null && parsed >= 0 && parsed <= 100 ? parsed : null;
 }
 
 function parseAngleToken(value: string | undefined): number | null {
@@ -105,49 +103,42 @@ function parseAngleToken(value: string | undefined): number | null {
   return parseCssNumber(trimmed.slice(0, -3));
 }
 
-function trailingPercentStart(value: string): number | null {
-  if (!value.endsWith("%")) return null;
-  const withoutUnit = value.slice(0, -1).trimEnd();
-  let start = withoutUnit.length;
-
-  while (start > 0 && (isDigit(withoutUnit[start - 1]) || withoutUnit[start - 1] === ".")) {
-    start -= 1;
-  }
-
-  if (start > 0 && withoutUnit[start - 1] === "-") {
-    start -= 1;
-  }
-
-  const token = withoutUnit.slice(start);
-  if (!isSimpleNumber(token)) return null;
-  if (start === 0 || !isWhitespace(withoutUnit[start - 1])) return null;
-  return start;
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
 const round = roundToCenti;
 
-function parsePercent(value: string | undefined, fallback: number): number {
-  const parsed = parseCssNumber(value);
-  return parsed == null ? fallback : clamp(parsed, 0, 100);
+type ParsedStop = { color: string; position: number | null };
+
+function parseColorStop(raw: string): ParsedStop | null {
+  const [color = "", percent, ...rest] = splitTopLevelWhitespace(raw);
+  if (!/^[#a-z]/i.test(color) || rest.length > 0) return null;
+  if (percent === undefined) return { color, position: null };
+  const position = parsePercentToken(percent);
+  return position == null ? null : { color, position };
 }
 
-function parseColorStop(raw: string): { color: string; position: number | null } {
-  const trimmed = raw.trim();
-  const percentStart = trailingPercentStart(trimmed);
-  if (percentStart == null) return { color: trimmed, position: null };
-
-  const withoutUnit = trimmed.slice(0, -1).trimEnd();
-  return {
-    color: withoutUnit.slice(0, percentStart).trim(),
-    position: parsePercent(withoutUnit.slice(percentStart), 0),
-  };
+function parseStops(parts: string[]): GradientStop[] | null {
+  const stops = parts.map(parseColorStop).filter((stop) => stop !== null);
+  return stops.length === parts.length ? normalizeStops(stops) : null;
 }
 
-function normalizeStops(stops: Array<{ color: string; position: number | null }>): GradientStop[] {
+function placeStopsAsCssDoes(stops: ParsedStop[]): number[] {
+  const placed: number[] = [];
+  const last = stops.length - 1;
+  stops.forEach(({ position }, index) => {
+    if (position != null || index === 0) return placed.push(position ?? 0);
+    const previous = Math.max(...placed);
+    const nextIndex = stops.findIndex((stop, i) => i >= index && stop.position != null);
+    const end = nextIndex === -1 ? last : nextIndex;
+    const next = Math.max(previous, stops[end]!.position ?? 100);
+    placed.push(previous + (next - previous) / (end - index + 1));
+  });
+  return placed;
+}
+
+function normalizeStops(stops: ParsedStop[]): GradientStop[] {
   if (stops.length === 0) {
     return [
       { color: "rgba(60, 230, 172, 0.18)", position: 0 },
@@ -162,15 +153,36 @@ function normalizeStops(stops: Array<{ color: string; position: number | null }>
     ];
   }
 
-  const result = stops.map((stop, index) => ({
-    color: stop.color,
-    position: stop.position ?? (index / (stops.length - 1)) * 100,
-  }));
+  const placed = placeStopsAsCssDoes(stops);
+  return stops.map((stop, index) => ({ color: stop.color, position: round(placed[index]!) }));
+}
 
-  return result.map((stop) => ({
-    color: stop.color,
-    position: round(clamp(stop.position, 0, 100)),
-  }));
+const CENTER_X: Record<string, number> = { left: 0, center: 50, right: 100 };
+const CENTER_Y: Record<string, number> = { top: 0, center: 50, bottom: 100 };
+
+function parseCenter(tokens: string[]): { centerX: number; centerY: number } | null {
+  if (tokens.length > 2) return null;
+  const [first = "center", second = "center"] = tokens;
+  const verticalFirst = /^(top|bottom)$/.test(first) || /^(left|right)$/.test(second);
+  const [x, y] = verticalFirst ? [second, first] : [first, second];
+  const centerX = CENTER_X[x] ?? parsePercentToken(x);
+  const centerY = CENTER_Y[y] ?? parsePercentToken(y);
+  return centerX == null || centerY == null ? null : { centerX, centerY };
+}
+
+interface CentredParts {
+  beforeAt: string[];
+  center: { centerX: number; centerY: number };
+  stops: GradientStop[];
+}
+
+function readCentredParts(parts: string[], config: RegExp): CentredParts | null {
+  const hasConfig = config.test(parts[0] ?? "");
+  const tokens = hasConfig ? splitCssWhitespace(parts[0]!.toLowerCase()) : [];
+  const at = tokens.includes("at") ? tokens.indexOf("at") : tokens.length;
+  const center = parseCenter(tokens.slice(at + 1));
+  const stops = parseStops(hasConfig ? parts.slice(1) : parts);
+  return center && stops && { beforeAt: tokens.slice(0, at), center, stops };
 }
 
 function splitGradientArgs(value: string): string[] {
@@ -214,13 +226,14 @@ function directionToAngle(value: string): number | null {
   return normalized in map ? map[normalized] : null;
 }
 
-function parseLinearArgs(parts: string[]): GradientModel {
+function parseLinearArgs(parts: string[]): GradientModel | null {
   const first = parts[0] ?? "";
   const angleFromDirection = directionToAngle(first);
   const parsedAngle = parseAngleToken(first);
   const firstIsAngle = parsedAngle != null;
   const angle = parsedAngle ?? angleFromDirection ?? 180;
-  const stopParts = firstIsAngle || angleFromDirection != null ? parts.slice(1) : parts;
+  const stops = parseStops(firstIsAngle || angleFromDirection != null ? parts.slice(1) : parts);
+  if (!stops) return null;
 
   return {
     kind: "linear",
@@ -230,61 +243,48 @@ function parseLinearArgs(parts: string[]): GradientModel {
     centerY: 50,
     shape: "ellipse",
     radialSize: "farthest-corner",
-    stops: normalizeStops(stopParts.map(parseColorStop)),
+    stops,
   };
 }
 
-function parseRadialArgs(parts: string[]): GradientModel {
-  const first = parts[0] ?? "";
-  const firstLower = first.toLowerCase();
-  const hasConfig =
-    hasCssWord(firstLower, "at") ||
-    hasCssWord(firstLower, "circle") ||
-    hasCssWord(firstLower, "ellipse") ||
-    firstLower.includes("closest-") ||
-    firstLower.includes("farthest-");
-  const config = hasConfig ? first : "";
-  const stopParts = hasConfig ? parts.slice(1) : parts;
-  const configLower = config.toLowerCase();
-  const configTokens = splitCssWhitespace(configLower);
-  const atIndex = configTokens.indexOf("at");
+const RADIAL_CONFIG = /(^|\s)(at|circle|ellipse)(\s|$)|(closest|farthest)-/i;
 
-  const shape = hasCssWord(configLower, "circle") ? "circle" : "ellipse";
-  const radialSize =
-    RADIAL_SIZE_KEYWORDS.find((keyword) => configTokens.includes(keyword)) ?? "farthest-corner";
+function parseRadialArgs(parts: string[]): GradientModel | null {
+  const read = readCentredParts(parts, RADIAL_CONFIG);
+  if (!read) return null;
+  const { beforeAt, center, stops } = read;
+  const shape = beforeAt.includes("circle") ? "circle" : "ellipse";
+  const namedSize = RADIAL_SIZE_KEYWORDS.find((keyword) => beforeAt.includes(keyword));
+  if (beforeAt.some((token) => token !== shape && token !== namedSize)) return null;
 
   return {
     kind: "radial",
     repeating: false,
     angle: 180,
-    centerX: parsePercentToken(configTokens[atIndex + 1], 50),
-    centerY: parsePercentToken(configTokens[atIndex + 2], 50),
+    ...center,
     shape,
-    radialSize,
-    stops: normalizeStops(stopParts.map(parseColorStop)),
+    radialSize: namedSize ?? "farthest-corner",
+    stops,
   };
 }
 
-function parseConicArgs(parts: string[]): GradientModel {
-  const first = parts[0] ?? "";
-  const firstLower = first.toLowerCase();
-  const hasConfig = hasCssWord(firstLower, "from") || hasCssWord(firstLower, "at");
-  const config = hasConfig ? first : "";
-  const stopParts = hasConfig ? parts.slice(1) : parts;
-  const configTokens = splitCssWhitespace(config.toLowerCase());
-  const fromIndex = configTokens.indexOf("from");
-  const atIndex = configTokens.indexOf("at");
-  const angle = parseAngleToken(configTokens[fromIndex + 1]);
+const CONIC_CONFIG = /(^|\s)(from|at)(\s|$)/i;
+
+function parseConicArgs(parts: string[]): GradientModel | null {
+  const read = readCentredParts(parts, CONIC_CONFIG);
+  if (!read) return null;
+  const { beforeAt, center, stops } = read;
+  const angle = beforeAt.length === 0 ? 0 : parseAngleToken(beforeAt[1]);
+  if (angle == null || beforeAt.length > 2) return null;
 
   return {
     kind: "conic",
     repeating: false,
-    angle: angle ?? 0,
-    centerX: parsePercentToken(configTokens[atIndex + 1], 50),
-    centerY: parsePercentToken(configTokens[atIndex + 2], 50),
+    angle,
+    ...center,
     shape: "ellipse",
     radialSize: "farthest-corner",
-    stops: normalizeStops(stopParts.map(parseColorStop)),
+    stops,
   };
 }
 
@@ -309,6 +309,8 @@ export function buildDefaultGradientModel(fallbackColor?: string): GradientModel
     ]),
   };
 }
+
+export const hasGradient = (value: string): boolean => /-gradient\(/i.test(value);
 
 export function parseGradient(value: string | undefined): GradientModel | null {
   if (!value || value === "none") return null;
@@ -340,7 +342,7 @@ export function parseGradient(value: string | undefined): GradientModel | null {
         ? parseRadialArgs(parts)
         : parseConicArgs(parts);
 
-  return { ...parsed, repeating };
+  return parsed && { ...parsed, repeating };
 }
 
 function formatStop(stop: GradientStop): string {
