@@ -409,6 +409,44 @@ describe("drop counts — why a referenced asset is not in the capture", () => {
     });
   });
 
+  it("saves pictures named after analytics, pixels and beacons, and no 1x1 tracking pixel", async () => {
+    await withTempDir(async (dir) => {
+      const png = (size: number) =>
+        sharp({
+          create: {
+            width: size,
+            height: size,
+            channels: 3,
+            background: "white",
+            noise: { type: "gaussian", mean: 128, sigma: 40 },
+          },
+        })
+          .png()
+          .toBuffer();
+      const [picture, tracker] = await Promise.all([png(100), png(1)]);
+      mockRequest(
+        async (url) =>
+          new Response(new Uint8Array(url.endsWith("/pixel.png") ? tracker : picture), {
+            status: 200,
+          }),
+      );
+      const names = ["analytics-dashboard.png", "pixel-art.png", "beacon-hill.png"];
+      const { assets, drops } = await downloadAssets(
+        tokensWithNoSvgs(),
+        dir,
+        [...names, "pixel.png"].map((name) => ({
+          type: "Image" as const,
+          url: `https://cdn.example/${name}`,
+          contexts: ["img[src]"],
+        })),
+      );
+      expect(assets.map((asset) => asset.url)).toEqual(
+        names.map((name) => `https://cdn.example/${name}`),
+      );
+      expect(drops["size-floor"]).toBe(1);
+    });
+  });
+
   it("counts every catalogued image the budget never let it reach", async () => {
     await withTempDir(async (dir) => {
       const fetchMock = vi.fn();

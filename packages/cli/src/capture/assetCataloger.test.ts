@@ -77,6 +77,25 @@ describe("catalogAssets", () => {
     });
   });
 
+  it("tells a tracker from a picture by its host, not by words in the file name", async () => {
+    const pictures = [
+      "https://example.com/screens/analytics.png",
+      "https://example.com/order-tracking.png",
+      "https://example.com/phones/pixel.jpg",
+    ];
+    const trackers = [
+      "https://www.google-analytics.com/collect?v=1",
+      "https://pixel.wp.com/g.gif?v=ext",
+      "https://beacon.krxd.net/pixel.gif",
+      "https://tracking.example.net/open.gif",
+    ];
+    const assets = await catalog(
+      [...pictures, ...trackers].map((src) => `<img src="${src}">`).join(""),
+    );
+
+    expect(assets.map((asset) => asset.url)).toEqual(pictures);
+  });
+
   it("retains picture sources without cataloging an image that has no source", async () => {
     const assets = await catalog(`
       <picture><source srcset="portrait.webp 1x"><img alt="Portrait"></picture>
