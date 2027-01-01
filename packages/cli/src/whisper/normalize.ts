@@ -260,7 +260,7 @@ function parseSrt(content: string): Word[] {
     .replace(/\r\n?/g, "\n")
     .trim()
     .split(
-      /\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+[,.]\d+[ \t]*-->[ \t]*\d+:\d+:\d+[,.]\d+(?:[ \t\n]|$))/,
+      /\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+(?:[,.]\d+)?(?:[ \t\n]|$))/,
     );
   const words: Word[] = [];
 
@@ -302,7 +302,7 @@ function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
   function isTimingLine(line: string): boolean {
     const match =
-      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t].*)?$/.exec(
+      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d(?:\.\d{3})?)[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d(?:\.\d{3})?)(?:[ \t].*)?$/.exec(
         line,
       );
     if (!match || line.indexOf("-->") !== line.lastIndexOf("-->")) return false;
