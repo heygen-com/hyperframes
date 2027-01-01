@@ -205,6 +205,20 @@ it("gives a picture that waits for a frame one more frame", async () => {
   expect(send.mock.calls.map(([, { budget }]) => budget)).toEqual([17]);
 });
 
+it("ends its frame before the next step, also when the picture arrives first", async () => {
+  const clock = new EventEmitter();
+  let arrive!: (png: string) => void;
+  const send = vi.fn(async () => {
+    arrive("png");
+    setTimeout(() => clock.emit("Emulation.virtualTimeBudgetExpired"), 20);
+  });
+  const session = Object.assign(clock, { send }) as unknown as CDPSession;
+  const screenshot = () => new Promise<string>((resolve) => (arrive = resolve));
+  const page = { screenshot } as unknown as Page;
+  expect(await takePicture(page, session, new AbortController().signal)).toBe("png");
+  expect(clock.listenerCount("Emulation.virtualTimeBudgetExpired")).toBe(0);
+});
+
 it("leaves the clock alone when the picture arrives by itself", async () => {
   const { page, session, send } = stoppedClock(async () => "png");
   expect(await takePicture(page, session, new AbortController().signal)).toBe("png");

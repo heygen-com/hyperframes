@@ -68,7 +68,7 @@ export async function takePicture(page: Page, session: CDPSession, signal: Abort
     () => true,
   );
   while (!(await Promise.race([settled, delay(100, false, { signal })])))
-    await Promise.race([settled, advance(session, FRAME_A_MOVED_VIDEO_STILL_NEEDS_MS)]);
+    await advance(session, FRAME_A_MOVED_VIDEO_STILL_NEEDS_MS);
   return picture;
 }
 

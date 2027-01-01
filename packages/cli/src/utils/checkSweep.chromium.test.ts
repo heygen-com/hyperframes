@@ -305,12 +305,14 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
         await page.setViewport({ width: 160, height: 90 });
         const driver = replayDriver(page, server.url);
         const walk = vi.spyOn(driver, "stillFrame");
+        const restore = vi.spyOn(driver, "restoredFrame");
         const candidate = deadStretch(1, 6);
         const findings = await verifyHolds(driver, [candidate], false, 8);
         expect(findings.filter(({ code }) => code === "dead_stretch")).toEqual(
           still ? [candidate] : [],
         );
         expect(Boolean(await walk.mock.results[0]?.value)).toBe(onePage);
+        expect(await restore.mock.results[0]?.value).toBeDefined();
       } finally {
         await server.close();
         await page.close();
