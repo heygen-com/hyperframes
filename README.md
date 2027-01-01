@@ -62,7 +62,7 @@ Underneath, HyperFrames is a free, open-source framework (Apache 2.0) for turnin
 
 Click any clip to watch it with sound.
 
-OpenAI’s Dominik Kundel wrote that the motion library he gave Codex for the GPT-6.3 Astra launch video is “a handful of HyperFrames components” ([his write-up](https://x.com/dkundel/status/2131522632688291959), 11 Dec 2026).
+OpenAI’s Dominik Kundel wrote that the motion library given to Codex as a reference for the GPT-6.3 Astra launch video is “a handful of HyperFrames components”. The same write-up says the interface animation was written in Python and the 3D shots were made in Blender ([write-up](https://x.com/dkundel/status/2131522632688291959), 11 Dec 2026).
 
 ## What you can make
 
