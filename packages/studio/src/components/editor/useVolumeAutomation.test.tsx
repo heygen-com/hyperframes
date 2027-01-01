@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { MAX_AUTOMATION_POINTS } from "@hyperframes/core/audio-automation";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
@@ -34,11 +35,6 @@ const volumeLane = (v: number) =>
 
 const writtenAutomation = (onSetAttributeQuiet: ReturnType<typeof vi.fn>) =>
   JSON.parse(String(onSetAttributeQuiet.mock.calls[0][1]));
-
-const writtenVolumePoints = (onSetAttributeQuiet: ReturnType<typeof vi.fn>) =>
-  writtenAutomation(onSetAttributeQuiet).lanes.find(
-    (l: { target: string }) => l.target === "volume",
-  ).points;
 
 describe("useVolumeAutomation", () => {
   it("reports an unautomated track", () => {
@@ -103,70 +99,6 @@ describe("useVolumeAutomation", () => {
     expect(onSetAttributeQuiet).toHaveBeenCalledWith("data-automation", null);
   });
 
-  it("writes a keyframe at the playhead instead of the flat attribute", () => {
-    // The slider used to be disabled while automated; this is what replaces
-    // that: a commit lands in the envelope, not on `data-volume`.
-    const { binding, onSetAttributeQuiet } = bind(
-      { volume: "0.4", automation: volumeLane(0.2), start: "0", duration: "10" },
-      5,
-    );
-    act(() => binding.onCommitVolumeAt(0.7));
-    expect(writtenVolumePoints(onSetAttributeQuiet)).toEqual([
-      { t: 0, v: 0.2 },
-      { t: 5, v: 0.7 },
-    ]);
-  });
-
-  it("clamps the playhead to the clip's own span, not the composition's", () => {
-    // A playhead past the clip's end must still land the keyframe at the
-    // clip's own last instant, not off the end of its automation lane.
-    const { binding, onSetAttributeQuiet } = bind(
-      { volume: "0.4", automation: volumeLane(0.2), start: "10", duration: "4" },
-      50,
-    );
-    act(() => binding.onCommitVolumeAt(0.9));
-    expect(writtenVolumePoints(onSetAttributeQuiet)).toEqual([
-      { t: 0, v: 0.2 },
-      { t: 4, v: 0.9 },
-    ]);
-  });
-
-  it("moves the existing point instead of stacking a new one when committing near it", () => {
-    const { binding, onSetAttributeQuiet } = bind(
-      { volume: "0.4", automation: volumeLane(0.2), start: "0", duration: "10" },
-      0,
-    );
-    act(() => binding.onCommitVolumeAt(0.9));
-    expect(writtenVolumePoints(onSetAttributeQuiet)).toEqual([{ t: 0, v: 0.9 }]);
-  });
-
-  it("reports the envelope's own value at the playhead, not the static attribute", () => {
-    const { binding } = bind(
-      { volume: "0.4", automation: volumeLane(0.2), start: "0", duration: "10" },
-      0,
-    );
-    expect(binding.automatedVolumeValue).toBe(0.2);
-  });
-
-  it("translates to clip-local time, not composition time, for a clip that starts mid-timeline", () => {
-    // start=10 keeps this inside the clip's own duration either way, so the
-    // duration clamp can't mask a missing `currentTime - elStart` subtraction
-    // the way start=0 cases elsewhere in this file do.
-    const { binding, onSetAttributeQuiet } = bind(
-      { volume: "0.4", automation: volumeLane(0.2), start: "10", duration: "20" },
-      15,
-    );
-    act(() => binding.onCommitVolumeAt(0.9));
-    expect(writtenVolumePoints(onSetAttributeQuiet)).toEqual([
-      { t: 0, v: 0.2 },
-      { t: 5, v: 0.9 },
-    ]);
-  });
-
-  it("reports no automated value when the track is not automated", () => {
-    expect(bind({ volume: "0.4" }).binding.automatedVolumeValue).toBeUndefined();
-  });
-
   it("reads an unreadable attribute as no automation", () => {
     expect(bind({ volume: "0.55", automation: "{not json" }).binding.volumeAutomated).toBe(false);
   });
@@ -213,6 +145,21 @@ describe("useVolumeAutomation speed lane", () => {
     const { binding } = bind({ automation: rateLane, start: "0", duration: "4" }, 2);
     expect(binding.rate.automated).toBe(true);
     expect(binding.rate.automatedValue).toBeCloseTo(2, 5);
+  });
+
+  it("skips the save for a full rate lane and still replaces a nearby point", () => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({ t: i, v: 1 }));
+    const automation = JSON.stringify({ version: 1, lanes: [{ target: "rate", points }] });
+    const attrs = { automation, start: "0", duration: "512" };
+    const gap = bind(attrs, 0.5);
+    gap.binding.rate.onCommitAt(3);
+    expect(gap.onSetAttributeQuiet).not.toHaveBeenCalled();
+    const near = bind(attrs, 1.01);
+    near.binding.rate.onCommitAt(3);
+    expect(writtenAutomation(near.onSetAttributeQuiet).lanes[0].points[1]).toEqual({
+      t: 1.01,
+      v: 3,
+    });
   });
 
   it("writes a keyframe on the rate lane and leaves the volume lane alone", () => {

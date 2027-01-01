@@ -1,8 +1,15 @@
 // fallow-ignore-file code-duplication
-import { readFileSync } from "node:fs";
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
+import {
+  checkRenderOutput,
+  checkRenderOutputs,
+  plannedOutputIndexes,
+  projectInputs,
+} from "@hyperframes/core/projects";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { CanvasResolution, OutputResolutionIssueKind } from "@hyperframes/core";
-import { PRORES_PROFILES } from "@hyperframes/engine";
+import { PRORES_PROFILES, directorySizeBytes, resolveExtractCacheDir } from "@hyperframes/engine";
 import { c } from "../../ui/colors.js";
 import { errorBox, formatBytes } from "../../ui/format.js";
 import { formatLintStartupMessage } from "../../utils/lintFormat.js";
@@ -14,7 +21,7 @@ import {
 } from "../../utils/lintProject.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import { makeOutputFolder } from "../../utils/outputFolder.js";
-import { failCommand, setCommandExitCode } from "../../utils/commandResult.js";
+import { CliRuntimeError, failCommand, setCommandExitCode } from "../../utils/commandResult.js";
 import {
   reportVariableIssues,
   resolveVariablesArg,
@@ -26,6 +33,7 @@ import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
+import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -48,8 +56,8 @@ export interface RenderExecutionDependencies {
 }
 
 // Exported only through render.ts so command tests can lock the user-facing guidance.
-export function renderLintContinuationHint(strictErrors: boolean): string {
-  return strictErrors
+export function renderLintContinuationHint(lintErrors: number): string {
+  return lintErrors === 0
     ? "  Continuing render despite lint warnings. Use --strict-all to block warnings."
     : "  Continuing render despite lint issues. Use --strict to block errors.";
 }
@@ -66,6 +74,35 @@ function renderLintShouldAbort(
   );
 }
 
+function checkVariableOutputs(
+  plan: RenderPlan,
+  variables: Record<string, unknown> | undefined,
+  preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined,
+) {
+  if (preparedBatch) {
+    const { rows, batchPath, manifestPath } = preparedBatch;
+    const sources = projectInputs(
+      plan.project.dir,
+      plan.entryFile,
+      rows.map((row) => row.variables),
+    );
+    sources.push(batchPath);
+    checkRenderOutput(manifestPath, "file", sources);
+    checkRenderOutputs(
+      rows.map((row) => row.outputPath),
+      plan.format,
+      sources,
+    );
+    return;
+  }
+  const jsonArg = plan.variablesArg ?? plan.variablesFileArg;
+  if (jsonArg === undefined) return;
+  const sources = projectInputs(plan.project.dir, plan.entryFile, [variables ?? {}]);
+  const file = jsonFlagFile(jsonArg);
+  if (file) sources.push(file);
+  checkRenderOutput(plan.outputPath, plan.format, sources);
+}
+
 /** Execute a validated plan. Output and process lifecycle stay outside parsing. */
 export async function executeRenderPlan(
   plan: RenderPlan,
@@ -74,7 +111,6 @@ export async function executeRenderPlan(
 ): Promise<void> {
   assertRenderActive(cancellation);
   applyRenderEnvironment(plan);
-  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
 
   let batchModule: typeof import("../batchRender.js") | undefined;
   let preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined;
@@ -97,6 +133,8 @@ export async function executeRenderPlan(
   const variables = plan.batchPath
     ? undefined
     : resolveVariablesArg(plan.variablesArg, plan.variablesFileArg);
+  checkVariableOutputs(plan, variables, preparedBatch);
+  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
   await runRenderLint(plan, lintProject, cancellation?.signal);
   assertRenderActive(cancellation);
   if (!plan.useDocker) await refuseLowDiskBeforeBrowserDownload(plan);
@@ -198,6 +236,7 @@ export function renderOptionsFromPlan(
     maxBitrate: plan.maxBitrate,
     bufferSize: plan.bufferSize,
     videoFrameFormat: plan.videoFrameFormat,
+    chromaSubsampling: plan.chromaSubsampling,
     pageMotionBlur: plan.pageMotionBlur,
     quiet: plan.effectiveQuiet,
     browserPath,
@@ -205,7 +244,10 @@ export function renderOptionsFromPlan(
     resumeSegments: plan.resumeSegments,
     keepSegments: plan.keepSegments,
     bestEffort: plan.bestEffort,
+    includeOutsideScripts: plan.includeOutsideScripts,
+    refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     variables,
+    strictVariables: plan.strictVariables,
     entryFile: plan.entryFile,
     outputResolution: plan.outputResolution,
     outputResolutionAspectAgnostic: plan.outputResolutionAspectAgnostic,
@@ -232,10 +274,34 @@ async function refuseLowDiskBeforeBrowserDownload(plan: RenderPlan): Promise<voi
   const { checkDisk } = await import("../../browser/preflight.js");
   await (await import("../../browser/manager.js")).sweepKilledInstalls();
   const paths = new Set([tmpdir(), renderOutputDirectory(plan)]);
-  const low = [...paths].map((path) => checkDisk(path)).filter((outcome) => !outcome.ok);
+  const low = [...paths]
+    .map((path) => ({ path, check: checkDisk(path) }))
+    .filter(({ check }) => !check.ok);
   if (low.length === 0) return;
-  for (const check of low) errorBox(check.title ?? "Low disk space", check.detail, check.hint);
+  for (const { path, check } of low) {
+    const hint = [check.hint, extractCacheHint(path)].filter(Boolean).join(" ");
+    errorBox(check.title ?? "Low disk space", check.detail, hint);
+  }
   failCommand();
+}
+
+function extractCacheHint(lowPath: string): string | undefined {
+  const { dir } = resolveExtractCacheDir();
+  if (!dir || !existsSync(dir) || !onSameVolume(dir, lowPath)) return undefined;
+  const bytes = directorySizeBytes(dir);
+  if (bytes === 0) return undefined;
+  return (
+    `The extracted-frame cache holds ${formatBytes(bytes)} at ${dir}; ` +
+    "`npx hyperframes clean` removes what no render used in the last hour."
+  );
+}
+
+function onSameVolume(a: string, b: string): boolean {
+  try {
+    return statSync(a).dev === statSync(b).dev;
+  } catch {
+    return false;
+  }
 }
 
 async function ensureRenderBrowser(plan: RenderPlan, signal?: AbortSignal): Promise<string> {
@@ -275,7 +341,7 @@ async function ensureRenderBrowser(plan: RenderPlan, signal?: AbortSignal): Prom
       normalizeErrorMessage(error),
       "Run: npx hyperframes browser ensure",
     );
-    failCommand();
+    failCommand(1, undefined, "chrome_not_found");
   }
 }
 
@@ -302,10 +368,10 @@ export async function runRenderLint(
   );
   presentRenderLintFindings(lintResult, plan.effectiveQuiet, plan.lintVerbose || willAbort);
   if (willAbort) {
-    presentRenderLintAbort(plan, lintResult, definitiveEntryMismatch);
-    failCommand();
+    const message = presentRenderLintAbort(lintResult, definitiveEntryMismatch);
+    throw new CliRuntimeError(message, { presented: true });
   }
-  presentRenderLintContinuation(plan);
+  presentRenderLintContinuation(plan, lintResult.totalErrors);
 }
 
 async function runRenderLintInOwnedProcess(
@@ -338,26 +404,22 @@ function presentRenderLintFindings(
 }
 
 function presentRenderLintAbort(
-  plan: RenderPlan,
   lintResult: ProjectLintResult,
   definitiveEntryMismatch: boolean,
-): void {
-  const mode = plan.strictAll ? "--strict-all" : "--strict";
+): string {
   const counts = `${lintResult.totalErrors} error(s), ${lintResult.totalWarnings} warning(s)`;
   const findings = lintResult.results.flatMap((entry) => entry.result.findings);
   const first = findings.find((finding) => finding.severity === "error") ?? findings[0];
-  errorBox(
-    definitiveEntryMismatch
-      ? "Aborting render because the default index.html entry is blank."
-      : `Aborting render due to lint issues in ${mode} mode: ${counts}`,
-    first ? `${first.code}: ${first.message}` : undefined,
-    "Run hyperframes lint for the full list.",
-  );
+  const message = definitiveEntryMismatch
+    ? "Cannot render: the default index.html entry is blank."
+    : `Cannot render: ${counts}. ${first ? `${first.code}: ${first.message}` : "Fix the project lint issues."} Run hyperframes lint for details.`;
+  errorBox(message);
+  return message;
 }
 
-function presentRenderLintContinuation(plan: RenderPlan): void {
+function presentRenderLintContinuation(plan: RenderPlan, lintErrors: number): void {
   if (plan.effectiveQuiet) return;
-  console.log(c.dim(renderLintContinuationHint(plan.strictErrors)));
+  console.log(c.dim(renderLintContinuationHint(lintErrors)));
   console.log("");
 }
 
@@ -413,6 +475,7 @@ export function batchRowRenderOptions(
     maxBitrate: plan.maxBitrate,
     bufferSize: plan.bufferSize,
     videoFrameFormat: plan.videoFrameFormat,
+    chromaSubsampling: plan.chromaSubsampling,
     pageMotionBlur: plan.pageMotionBlur,
     quiet: batchQuiet,
     browserPath,
@@ -427,12 +490,19 @@ export function batchRowRenderOptions(
     resumeSegments: plan.resumeSegments,
     keepSegments: plan.keepSegments,
     bestEffort: plan.bestEffort,
+    includeOutsideScripts: plan.includeOutsideScripts,
+    strictVariables: plan.strictVariables,
+    refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     exitAfterComplete: false,
     throwOnError: true,
     skipFeedback: true,
     desktopHint: false,
     manageDeParallelRouterBreaker: plan.batchConcurrency <= 1,
   };
+}
+
+function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
+  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
 }
 
 async function executeBatchRender(
@@ -445,6 +515,11 @@ async function executeBatchRender(
 ): Promise<void> {
   const batchQuiet = plan.quiet || plan.batchJson;
   const renderOptionsBase = batchRowRenderOptions(plan, browserPath);
+  renderOptionsBase.refuseOutsideFiles ??= !outsideAssetsAllowedOnceForEveryRow(plan);
+  const reserved = plannedOutputIndexes(
+    [...preparedBatch.rows.map((row) => row.outputPath), preparedBatch.manifestPath],
+    plan.format,
+  );
   const manifest = await batchModule.runBatchRender({
     prepared: preparedBatch,
     concurrency: plan.batchConcurrency,
@@ -453,7 +528,11 @@ async function executeBatchRender(
     json: plan.batchJson,
     renderOne: (row) => {
       assertRenderActive(cancellation);
-      const options: RenderOptions = { ...renderOptionsBase, variables: row.variables };
+      const options: RenderOptions = {
+        ...renderOptionsBase,
+        variables: row.variables,
+        reservedOutputIndexes: reserved(row.outputPath),
+      };
       if (plan.useDocker) options.pageSideCompositing = plan.pageSideCompositing;
       const execute = plan.useDocker ? dependencies.renderDocker : dependencies.renderLocal;
       return execute(plan.project.dir, row.outputPath, options, cancellation);

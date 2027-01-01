@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   createReadStream,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,24 +16,36 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { buildPublishFileMap, stagePublishFiles } from "../utils/publishProject.js";
 import {
+  CACHE_CHECK_TIMEOUT_MS,
   type GifPrep,
   OFFLOAD_MIN_BYTES,
   offloadHeavyMedia,
   type Reencoder,
+  scriptInputs,
   type UploadableFile,
 } from "./offload.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
+import { MEDIA_INPUT_ARGS } from "@hyperframes/studio-server/outside-file";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+  return {
+    ...actual,
+    createReadStream: vi.fn(actual.createReadStream),
+    fstatSync: vi.fn(actual.fstatSync),
+    readFileSync: vi.fn(actual.readFileSync),
+  };
 });
 
 const HEAVY = Buffer.alloc(OFFLOAD_MIN_BYTES, 1);
+// A zip budget only HEAVY stand-ins are over: the tiny files beside them stay in the zip.
+const ONE_MIB = 1024 * 1024;
 const dirs: string[] = [];
 
 beforeEach(() => {
   vi.mocked(createReadStream).mockClear();
+  vi.mocked(fstatSync).mockClear();
+  vi.mocked(readFileSync).mockClear();
 });
 
 afterEach(() => {
@@ -93,12 +107,26 @@ const staged = (name: string) =>
 
 const html = (body: string) => `<!doctype html><html><head></head><body>${body}</body></html>`;
 
+it("reads a project script through the file it checked", () => {
+  const dir = project({ "main.js": 'video.src = "take.mp4";', "take.mp4": "clip" });
+  const script = join(dir, "main.js");
+
+  expect(scriptInputs(dir, [script])).toEqual(new Set([join(dir, "take.mp4")]));
+  expect(readFileSync).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+  expect(fstatSync).toHaveBeenCalledWith(vi.mocked(readFileSync).mock.calls[0]![0]);
+
+  const folder = join(dir, "folder.js");
+  mkdirSync(folder);
+  expect(scriptInputs(dir, [folder, join(dir, "missing.js")])).toEqual(new Set());
+});
+
 describe("offloadHeavyMedia", () => {
   it("rewrites every reference in the staged copy and drops the file from the zip", async () => {
     const indexHtml = html(
       `<style>.bg { background: url("media/bg.png"); }</style>` +
         `<video src="media/clip.mp4" poster="media/bg.png"><source src="./media/clip.mp4" /></video>` +
         `<img srcset="media/bg.png 1x, media/small.png 2x" />` +
+        `<template><img SRCSET="media/a,b.png 1x, media/bg.png 2x"></template>` +
         `<div style="background-image: url(media/bg.png)"></div>` +
         `<audio src="/media/voice.mp3#t=2"></audio>` +
         `<div data-composition-src="compositions/scene.html"></div>`,
@@ -114,12 +142,14 @@ describe("offloadHeavyMedia", () => {
       "media/bg.png": HEAVY,
       "media/voice.mp3": HEAVY,
       "media/small.png": "tiny",
+      "media/a,b.png": "small",
     });
     const fileMap = buildPublishFileMap(dir);
     const upload = fakeUpload();
 
     const report = await offloadHeavyMedia(dir, fileMap, {
       apiBaseUrl: "https://api.example",
+      zipBudgetBytes: ONE_MIB,
       upload,
       cachePath: cachePath(),
     });
@@ -130,11 +160,13 @@ describe("offloadHeavyMedia", () => {
       ["media/clip.mp4", "upload"],
       ["media/voice.mp3", "upload"],
     ]);
-    expect(report.map((item) => item.asset_id)).toEqual(["asset_1", "asset_2", "asset_3"]);
+    // Uploads run together, so which file got which asset number is a race; each got its own.
+    expect(report.map((item) => item.asset_id).sort()).toEqual(["asset_1", "asset_2", "asset_3"]);
     const index = fileMap.get("index.html")!.toString();
     expect(index).toContain(`url("${url("media/bg.png")}")`);
     expect(index).toContain(`src="${url("media/clip.mp4")}" poster="${url("media/bg.png")}"`);
     expect(index).toContain(`<source src="${url("media/clip.mp4")}"`);
+    expect(index).toContain(`SRCSET="media/a,b.png 1x, ${url("media/bg.png")} 2x"`);
     expect(index).toContain(`srcset="${url("media/bg.png")} 1x, media/small.png 2x"`);
     expect(index).toContain(`url(${url("media/bg.png")})`);
     expect(index).toContain(`<audio src="${url("media/voice.mp3")}#t=2"`);
@@ -145,6 +177,7 @@ describe("offloadHeavyMedia", () => {
     expect([...fileMap.keys()].sort()).toEqual([
       "compositions/scene.html",
       "index.html",
+      "media/a,b.png",
       "media/small.png",
       "styles/main.css",
     ]);
@@ -179,7 +212,223 @@ describe("offloadHeavyMedia", () => {
     expect(second.get("index.html")!.toString()).toContain("https://assets.example/1/clip.mp4");
   });
 
-  it("leaves heavy files nothing references out of the archive, but keeps one a variable names", async () => {
+  it.skipIf(process.platform === "win32")(
+    "never reuses a cached asset from a cache folder another account can write",
+    async () => {
+      const dir = project({
+        "index.html": html(`<video src="clip.mp4"></video>`),
+        "clip.mp4": HEAVY,
+      });
+      const planted = cachePath();
+      const opts = {
+        apiBaseUrl: "https://api.example",
+        fetchImpl: fakeHead(200, HEAVY.byteLength),
+      };
+      await offloadHeavyMedia(dir, buildPublishFileMap(dir), {
+        ...opts,
+        upload: fakeUpload(),
+        cachePath: planted,
+      });
+      const shared = mkdtempSync(join(tmpdir(), "hf-offload-shared-"));
+      dirs.push(shared);
+      writeFileSync(join(shared, "cloud-assets.json"), readFileSync(planted));
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", shared);
+      try {
+        chmodSync(shared, 0o700);
+        const ownUpload = fakeUpload();
+        await offloadHeavyMedia(dir, buildPublishFileMap(dir), { ...opts, upload: ownUpload });
+        expect(ownUpload).not.toHaveBeenCalled();
+
+        chmodSync(shared, 0o777);
+        const upload = fakeUpload();
+        await offloadHeavyMedia(dir, buildPublishFileMap(dir), { ...opts, upload });
+        expect(upload).toHaveBeenCalledOnce();
+      } finally {
+        chmodSync(shared, 0o700);
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("with no zip budget, uploads every media file a page uses whatever its size, and keeps unmatched media in the zip", async () => {
+    // A film cut from many short clips: each clip is far under the old 5 MB floor, together over the upload limit.
+    const small = (name: string) => honest(name).subarray(0, 64 * 1024);
+    const clips = Array.from({ length: 6 }, (_, i) => `assets/clip-${i}.mp4`);
+    const dir = project({
+      "index.html": html(
+        clips.map((clip) => `<video src="${clip}"></video>`).join("") +
+          `<img src="assets/still.png" /><audio src="assets/bed.mp3"></audio>`,
+      ),
+      ...Object.fromEntries(clips.map((clip) => [clip, small(clip)])),
+      "assets/still.png": small("still.png"),
+      "assets/bed.mp3": small("bed.mp3"),
+      "assets/unused-take.mp4": small("unused-take.mp4"),
+      "assets/notes.txt": "notes",
+    });
+    const fileMap = stagePublishFiles(dir, OFFLOAD_MIN_BYTES);
+
+    const report = await offloadHeavyMedia(dir, fileMap, {
+      apiBaseUrl: "https://api.example",
+      upload: fakeUpload(),
+      cachePath: cachePath(),
+    });
+
+    expect(report.map((item) => item.path).sort()).toEqual(
+      [...clips, "assets/still.png", "assets/bed.mp3"].sort(),
+    );
+    expect([...fileMap.keys()].sort()).toEqual([
+      "assets/notes.txt",
+      "assets/unused-take.mp4",
+      "index.html",
+    ]);
+  });
+
+  it("uploads up to eight files at once", async () => {
+    const clips = Array.from(
+      { length: 12 },
+      (_, i) => `assets/clip-${String(i).padStart(2, "0")}.mp4`,
+    );
+    const dir = project({
+      "index.html": html(clips.map((clip) => `<video src="${clip}"></video>`).join("")),
+      // Each clip's bytes differ by its index, so none is another's cached copy.
+      ...Object.fromEntries(
+        clips.map((clip, i) => [
+          clip,
+          Buffer.concat([honest(clip).subarray(0, 4096), Buffer.from([i])]),
+        ]),
+      ),
+    });
+    let inFlight = 0;
+    let peak = 0;
+    let started = 0;
+    let parked: (() => void)[] = [];
+    // Uploads wait until eight are in flight or every file has started, so reaching eight never depends on timing.
+    const upload = vi.fn(async (file: UploadableFile) => {
+      inFlight += 1;
+      started += 1;
+      peak = Math.max(peak, inFlight);
+      const turn = new Promise<void>((resolve) => parked.push(resolve));
+      if (inFlight === 8 || started === clips.length) {
+        const release = parked;
+        parked = [];
+        // Held a moment first: an upload past the eighth would start now and raise the peak.
+        setTimeout(() => release.forEach((go) => go()), 50);
+      }
+      await turn;
+      inFlight -= 1;
+      return { asset_id: file.filename, url: `https://assets.example/${file.filename}` };
+    });
+
+    const report = await offloadHeavyMedia(dir, stagePublishFiles(dir, OFFLOAD_MIN_BYTES), {
+      apiBaseUrl: "https://api.example",
+      upload,
+      cachePath: cachePath(),
+    });
+
+    expect(peak).toBe(8);
+    expect(upload).toHaveBeenCalledTimes(12);
+    expect(report.map((item) => item.path)).toEqual(clips);
+  });
+
+  it("uploads two files with the same bytes once when both start together", async () => {
+    const same = honest("a.mp4").subarray(0, 4096);
+    const dir = project({
+      "index.html": html(`<video src="a.mp4"></video><video src="b.mp4"></video>`),
+      "a.mp4": same,
+      "b.mp4": same,
+    });
+    const upload = fakeUpload();
+
+    const report = await offloadHeavyMedia(dir, stagePublishFiles(dir, OFFLOAD_MIN_BYTES), {
+      apiBaseUrl: "https://api.example",
+      upload,
+      cachePath: cachePath(),
+    });
+
+    expect(upload).toHaveBeenCalledOnce();
+    expect(report.map((item) => item.url)).toEqual([report[0]!.url, report[0]!.url]);
+  });
+
+  describe("with a zip budget", () => {
+    // Clips of 1, 2, 3 and 4 KiB a page plays, a 3 KiB take no page plays, and the page itself.
+    const sized = (name: string, kib: number) => honest(name).subarray(0, kib * 1024);
+    const files = () => ({
+      "index.html": html(
+        [1, 2, 3, 4].map((kib) => `<video src="assets/clip-${kib}.mp4"></video>`).join(""),
+      ),
+      ...Object.fromEntries(
+        [1, 2, 3, 4].map((kib) => [`assets/clip-${kib}.mp4`, sized("a.mp4", kib)]),
+      ),
+      "assets/unused-take.mp4": sized("a.mp4", 3),
+    });
+    const offload = async (zipBudgetBytes: number) => {
+      const dir = project(files());
+      const fileMap = stagePublishFiles(dir, OFFLOAD_MIN_BYTES);
+      const upload = fakeUpload();
+      const report = await offloadHeavyMedia(dir, fileMap, {
+        apiBaseUrl: "https://api.example",
+        upload,
+        cachePath: cachePath(),
+        zipBudgetBytes,
+      });
+      return {
+        uploaded: report.map((item) => item.path),
+        zipped: [...fileMap.keys()].sort(),
+        upload,
+      };
+    };
+
+    it("uploads nothing and keeps every file when the zip fits", async () => {
+      const { upload, zipped } = await offload(14 * 1024);
+      expect(upload).not.toHaveBeenCalled();
+      expect(zipped).toEqual(
+        ["assets/unused-take.mp4", "index.html"]
+          .concat([1, 2, 3, 4].map((kib) => `assets/clip-${kib}.mp4`))
+          .sort(),
+      );
+    });
+
+    it("moves a known reference instead of dropping an unmatched file", async () => {
+      const { uploaded, zipped } = await offload(11 * 1024);
+      expect(uploaded).toEqual(["assets/clip-4.mp4"]);
+      expect(zipped).toContain("assets/unused-take.mp4");
+    });
+
+    it("keeps frames a script loads by a built path when the zip fits", async () => {
+      const dir = project({
+        "index.html": html(
+          `<script>for (let i = 1; i <= 3; i++) new Image().src = "frames/frame_" + i + ".png";</script>`,
+        ),
+        ...Object.fromEntries([1, 2, 3].map((i) => [`frames/frame_${i}.png`, sized("f.png", 1)])),
+      });
+      const fileMap = stagePublishFiles(dir, OFFLOAD_MIN_BYTES);
+      await offloadHeavyMedia(dir, fileMap, {
+        apiBaseUrl: "https://api.example",
+        upload: fakeUpload(),
+        cachePath: cachePath(),
+        zipBudgetBytes: 190 * 1024 * 1024,
+      });
+      expect([...fileMap.keys()].sort()).toEqual([
+        "frames/frame_1.png",
+        "frames/frame_2.png",
+        "frames/frame_3.png",
+        "index.html",
+      ]);
+    });
+
+    it("uploads the largest files first, only until the rest fits", async () => {
+      const { uploaded, zipped } = await offload(8 * 1024);
+      expect(uploaded).toEqual(["assets/clip-3.mp4", "assets/clip-4.mp4"]);
+      expect(zipped).toEqual([
+        "assets/clip-1.mp4",
+        "assets/clip-2.mp4",
+        "assets/unused-take.mp4",
+        "index.html",
+      ]);
+    });
+  });
+
+  it("keeps unmatched files alongside the rewritten page", async () => {
     const dir = project({
       "index.html": html(`<video src="clip.mp4"></video>`),
       "clip.mp4": HEAVY,
@@ -193,10 +442,10 @@ describe("offloadHeavyMedia", () => {
       apiBaseUrl: "https://api.example",
       upload: fakeUpload(),
       cachePath: cachePath(),
-      variablesText: JSON.stringify({ photo: "assets/plate.png" }),
     });
 
     expect([...fileMap.keys()].sort()).toEqual([
+      "assets/guide.mov",
       "assets/plate.png",
       "assets/small.txt",
       "index.html",
@@ -305,6 +554,43 @@ describe("offloadHeavyMedia", () => {
     expect(report[0]).toMatchObject({ action: "upload", url: "https://assets.example/2/clip.mp4" });
   });
 
+  it("uploads again when the cached asset URL never answers", async () => {
+    const dir = project({
+      "index.html": html(`<video src="clip.mp4"></video>`),
+      "clip.mp4": HEAVY,
+    });
+    const opts = {
+      apiBaseUrl: "https://api.example",
+      upload: fakeUpload(),
+      cachePath: cachePath(),
+    };
+    await offloadHeavyMedia(dir, buildPublishFileMap(dir), opts);
+    const silentHead = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)),
+        ),
+    ) as unknown as typeof fetch;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = offloadHeavyMedia(dir, buildPublishFileMap(dir), {
+        ...opts,
+        fetchImpl: silentHead,
+      });
+      while (vi.mocked(silentHead).mock.calls.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await vi.advanceTimersByTimeAsync(CACHE_CHECK_TIMEOUT_MS);
+      const report = await pending;
+
+      expect(report[0]).toMatchObject({ action: "upload" });
+      expect(opts.upload).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("re-encodes media the asset API refuses and uploads the accepted format", async () => {
     const dir = project({
       "index.html": html(`<video src="take.mkv"></video>`),
@@ -328,7 +614,7 @@ describe("offloadHeavyMedia", () => {
       cachePath: cachePath(),
     });
 
-    expect(reencoder.run).toHaveBeenCalledWith(staged("take.mkv"), "video", undefined);
+    expect(reencoder.run).toHaveBeenCalledWith(staged("take.mkv"), "video", undefined, undefined);
     expect(upload.mock.calls[0]![0]).toMatchObject({
       filename: "take.mp4",
       contentType: "video/mp4",
@@ -372,6 +658,70 @@ describe("offloadHeavyMedia", () => {
     });
   });
 
+  it.each([
+    ["an HLS playlist", "#EXTM3U\n#EXT-X-TARGETDURATION:10\n"],
+    ["a DASH manifest", '<?xml version="1.0"?><MPD>'],
+    ["a concat script", "ffconcat version 1.0\nfile clip.mp4\n"],
+  ])("leaves %s named as media in the zip without probing it", async (_name, text) => {
+    const playlist = Buffer.concat([Buffer.from(text), Buffer.alloc(OFFLOAD_MIN_BYTES, 0x20)]);
+    const dir = project({
+      "index.html": html(`<video src="clip.mp4"></video>`),
+      "clip.mp4": playlist,
+    });
+    const reencoder: Reencoder = { hasVideo: vi.fn(), choose: vi.fn(), run: vi.fn() };
+    const fileMap = buildPublishFileMap(dir);
+
+    const report = await offloadHeavyMedia(dir, fileMap, {
+      apiBaseUrl: "https://api.example",
+      upload: fakeUpload(),
+      reencoder,
+      cachePath: cachePath(),
+    });
+
+    expect(report).toEqual([]);
+    expect(reencoder.hasVideo).not.toHaveBeenCalled();
+    expect(reencoder.choose).not.toHaveBeenCalled();
+    expect(fileMap.has("clip.mp4")).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "opens media in ffprobe and ffmpeg only through the self-contained media demuxers",
+    async () => {
+      const bin = mkdtempSync(join(tmpdir(), "hf-offload-bin-"));
+      dirs.push(bin);
+      const log = join(bin, "calls.log");
+      const fake = join(bin, "ff");
+      writeFileSync(
+        fake,
+        [
+          "#!/bin/sh",
+          `printf '%s\\n' "$*" >> '${log}'`,
+          "for last; do :; done",
+          'case " $* " in *" -y "*) printf data > "$last" ;; *) printf "{}" ;; esac',
+        ].join("\n"),
+      );
+      chmodSync(fake, 0o755);
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", fake);
+      vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", fake);
+      try {
+        const dir = project({
+          "index.html": html(`<video src="clip.mkv"></video>`),
+          "clip.mkv": HEAVY,
+        });
+        await offloadHeavyMedia(dir, buildPublishFileMap(dir), {
+          apiBaseUrl: "https://api.example",
+          upload: fakeUpload(),
+          cachePath: cachePath(),
+        }).catch(() => undefined);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      expect(calls.some((call) => call.includes(" -y "))).toBe(true);
+      for (const call of calls) expect(call).toContain(MEDIA_INPUT_ARGS.join(" "));
+    },
+  );
+
   it("treats an audio-only MP4 named .mp4 as audio, whatever brand its ftyp box has", async () => {
     const audioOnly = Buffer.concat([
       HEADERS[".mp4"]!,
@@ -414,6 +764,23 @@ describe("offloadHeavyMedia", () => {
     expect(bytesMatchExtension(".jpg", HEADERS[".png"]!)).toBe(false);
   });
 
+  it.each(["mp4", "mp3"])("uploads a %s at the 2 GiB limit without converting it", async (ext) => {
+    const name = "long." + ext;
+    const dir = project({
+      "index.html": html(
+        `<${ext === "mp4" ? "video" : "audio"} src="${name}"></${ext === "mp4" ? "video" : "audio"}>`,
+      ),
+      [name]: HEAVY,
+    });
+    truncateSync(join(dir, name), 2 ** 31);
+    const report = await offloadHeavyMedia(dir, stagePublishFiles(dir, OFFLOAD_MIN_BYTES), {
+      apiBaseUrl: "https://api.example",
+      cachePath: cachePath(),
+      reencoder: { choose: async () => null, run: vi.fn() },
+    });
+    expect(report).toMatchObject([{ path: name, action: "upload" }]);
+  });
+
   it("fails naming the file when a re-encode is still over the asset cap", async () => {
     const dir = project({
       "index.html": html(`<video src="long.mkv"></video>`),
@@ -422,7 +789,7 @@ describe("offloadHeavyMedia", () => {
     const reencoder: Reencoder = {
       choose: async () => "video",
       run: async () => ({
-        bytes: { byteLength: 201 * 1024 * 1024 } as Uint8Array,
+        bytes: { byteLength: 2049 * 1024 * 1024 } as Uint8Array,
         filename: "long.mp4",
         contentType: "video/mp4",
       }),
@@ -436,7 +803,9 @@ describe("offloadHeavyMedia", () => {
         reencoder,
         cachePath: cachePath(),
       }),
-    ).rejects.toThrow(/^long\.mkv is 201(\.0)? MB after re-encoding/);
+    ).rejects.toThrow(
+      /^long\.mkv is 2049\.0 MB after re-encoding .*, over the 2048\.0 MB a HeyGen/,
+    );
     expect(upload).not.toHaveBeenCalled();
   });
 
@@ -501,6 +870,63 @@ describe("offloadHeavyMedia", () => {
     expect(fileMap.has("still.avif")).toBe(false);
     expect(fileMap.has("moving.avif")).toBe(true);
     expect(fileMap.get("index.html")!.toString()).toContain(`<img src="moving.avif">`);
+  });
+
+  it("prepares only staged GIFs, never one staging left out", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-offload-test-"));
+    dirs.push(root);
+    const frame = [0x21, 0xf9, 4, 0, 5, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 1, 0];
+    const animated = Buffer.from([
+      ...Buffer.from("GIF89a"),
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      ...frame,
+      ...frame,
+      0x3b,
+    ]);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "clip.gif"), animated);
+    const dir = join(root, "p");
+    mkdirSync(join(dir, "media"), { recursive: true });
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(join(dir, "media", "loop.gif"), Buffer.concat([animated, HEAVY]));
+    writeFileSync(
+      join(dir, "index.html"),
+      html(`<img src="media/loop.gif" /><img src="../outside/clip.gif" />`),
+    );
+    writeFileSync(
+      join(dir, ".hyperframes", "received-files.json"),
+      JSON.stringify({ files: ["index.html"] }),
+    );
+    const { prepareAnimatedGifInputs } = await import("@hyperframes/producer");
+    const transcoded: string[] = [];
+    const gifPrep: GifPrep = (input, options) =>
+      prepareAnimatedGifInputs(input, {
+        ...options,
+        cacheDir: options.outputDir,
+        transcode: async (request) => {
+          transcoded.push(
+            readFileSync(request.inputPath).length === animated.length ? "outside" : "staged",
+          );
+          writeFileSync(request.outputPath, honest(".webm"));
+        },
+      });
+    const fileMap = stagePublishFiles(dir, Infinity);
+
+    await offloadHeavyMedia(dir, fileMap, {
+      apiBaseUrl: "https://api.example",
+      gifPrep,
+      reencoder: { choose: async () => null, run: vi.fn() },
+      cachePath: cachePath(),
+    });
+
+    expect(transcoded).toEqual(["staged"]);
+    expect(fileMap.get("index.html")!.toString()).toContain(`src="../outside/clip.gif"`);
   });
 
   it("offloads the video the renderer's GIF prep makes from an entry GIF, and drops the GIF", async () => {
@@ -580,7 +1006,7 @@ describe("offloadHeavyMedia", () => {
 
     expect(prepared?.equals(nested)).toBe(true);
     expect(fileMap.has("compositions/logo.gif")).toBe(false);
-    expect(fileMap.has("logo.gif")).toBe(false);
+    expect(fileMap.has("logo.gif")).toBe(true);
   });
 
   it("hashes and encodes media over 4 GiB from disk, never reading it whole", async () => {
@@ -600,7 +1026,7 @@ describe("offloadHeavyMedia", () => {
       cachePath: cachePath(),
     });
 
-    expect(run).toHaveBeenCalledWith(join(dir, "take.mov"), "video", undefined);
+    expect(run).toHaveBeenCalledWith(join(dir, "take.mov"), "video", undefined, undefined);
     expect(item).toMatchObject({ path: "take.mov", action: "reencode", size_bytes: 2 ** 32 + 1 });
     expect(fileMap.has("take.mov")).toBe(false);
   }, 60_000);
@@ -618,12 +1044,15 @@ describe("offloadHeavyMedia", () => {
       cachePath: cachePath(),
     });
 
-    expect(upload).toHaveBeenCalledWith({
-      path: join(dir, "clip.mp4"),
-      size: HEAVY.byteLength,
-      filename: "clip.mp4",
-      contentType: "video/mp4",
-    });
+    expect(upload).toHaveBeenCalledWith(
+      {
+        path: join(dir, "clip.mp4"),
+        size: HEAVY.byteLength,
+        filename: "clip.mp4",
+        contentType: "video/mp4",
+      },
+      { relativePath: "clip.mp4" },
+    );
   });
 
   it("stops without caching when media staged on disk changes during its encode", async () => {
@@ -694,10 +1123,15 @@ describe("offloadHeavyMedia", () => {
       cachePath: cachePath(),
     });
 
-    expect(run).toHaveBeenCalledWith(staged("long.mkv"), "video", [
-      { start: 9.5, end: 12.5 },
-      { start: 100, end: 105 },
-    ]);
+    expect(run).toHaveBeenCalledWith(
+      staged("long.mkv"),
+      "video",
+      [
+        { start: 9.5, end: 12.5 },
+        { start: 100, end: 105 },
+      ],
+      undefined,
+    );
     expect(report[0]).toMatchObject({ path: "long.mkv", trimmed_to_seconds: 8 });
     const index = fileMap.get("index.html")!.toString();
     expect(index).toMatch(/id="a"[^>]*data-media-start="0.5"/);
@@ -823,12 +1257,12 @@ describe("offloadHeavyMedia", () => {
         reencoder: { choose: async () => "video", trimGrid: async () => 30, run },
         cachePath: cachePath(),
       });
-      expect(run).toHaveBeenCalledWith(staged("long.mkv"), "video", undefined);
+      expect(run).toHaveBeenCalledWith(staged("long.mkv"), "video", undefined, undefined);
       expect(fileMap.get("index.html")!.toString()).toContain(`data-media-start="10"`);
     }
   });
 
-  it("keeps a heavy file only a --variables value names, and drops the one nothing names", async () => {
+  it("keeps the alternative clips for a variable video source", async () => {
     const dir = project({
       "index.html": html(`<video data-var-src="clip" src="media/a.mp4"></video>`),
       "media/a.mp4": HEAVY,
@@ -842,13 +1276,30 @@ describe("offloadHeavyMedia", () => {
       apiBaseUrl: "https://api.example",
       upload,
       cachePath: cachePath(),
-      variablesText: JSON.stringify({ clip: "media/b.mp4" }),
     });
 
     expect(report.map((item) => item.path)).toEqual(["media/a.mp4"]);
     expect(upload).toHaveBeenCalledTimes(1);
     expect(fileMap.has("media/b.mp4")).toBe(true);
-    expect(fileMap.has("media/c.mp4")).toBe(false);
+    expect(fileMap.has("media/c.mp4")).toBe(true);
+  });
+
+  it("keeps a clip whose name a script assembles even above the offload target", async () => {
+    const dir = project({
+      "index.html": html(
+        `<script>const id = ["pat","tern"].join(""); new Audio("assets/" + id + ".mp4");</script>`,
+      ),
+      "assets/pattern.mp4": HEAVY,
+    });
+    truncateSync(join(dir, "assets/pattern.mp4"), 206 * ONE_MIB);
+    const files = stagePublishFiles(dir, OFFLOAD_MIN_BYTES);
+    const report = await offloadHeavyMedia(dir, files, {
+      apiBaseUrl: "https://api.example",
+      cachePath: cachePath(),
+      zipBudgetBytes: 190 * ONE_MIB,
+    });
+    expect(report).toEqual([]);
+    expect(files.has("assets/pattern.mp4")).toBe(true);
   });
 
   it("keeps a heavy file a script builds from split strings in the zip", async () => {
@@ -899,8 +1350,8 @@ describe("offloadHeavyMedia", () => {
       "index.html": html(`<div data-composition-src="compositions/a.html"></div>`),
       "compositions/a.html":
         `<template id="a"><div data-composition-id="a">` +
-        `<video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video>` +
-        `</div></template>`,
+        `<template><video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video></template>` +
+        `<p>tail</p></div></template>`,
       "media/clip.mp4": HEAVY,
     });
     const fileMap = buildPublishFileMap(dir);
@@ -913,6 +1364,7 @@ describe("offloadHeavyMedia", () => {
 
     const composition = String(fileMap.get("compositions/a.html"));
     expect(composition.startsWith(`<template id="a">`)).toBe(true);
+    expect(composition).toContain(`</video></template><p>tail</p></div></template>`);
     expect(composition).toContain(`src="${item?.url}"`);
     expect(fileMap.has("media/clip.mp4")).toBe(false);
   });
@@ -969,6 +1421,7 @@ describe("offloadHeavyMedia", () => {
 
     await offloadHeavyMedia(dir, fileMap, {
       apiBaseUrl: "https://api.example",
+      zipBudgetBytes: ONE_MIB,
       upload: fakeUpload(),
       cachePath: cachePath(),
     });
@@ -1015,7 +1468,12 @@ describe("offloadHeavyMedia", () => {
         preparedGifs: [{ sourceSrc: "media/loop.gif", outputPath }],
       };
     });
-    const opts = { apiBaseUrl: "https://api.example", upload: fakeUpload(), gifPrep };
+    const opts = {
+      apiBaseUrl: "https://api.example",
+      upload: fakeUpload(),
+      gifPrep,
+      zipBudgetBytes: ONE_MIB,
+    };
 
     const dir = project(files);
     await offloadHeavyMedia(dir, stagePublishFiles(dir, OFFLOAD_MIN_BYTES), {
@@ -1067,6 +1525,7 @@ describe("offloadHeavyMedia", () => {
 
     const report = await offloadHeavyMedia(dir, fileMap, {
       apiBaseUrl: "https://api.example",
+      zipBudgetBytes: ONE_MIB,
       upload,
       gifPrep,
       cachePath: cachePath(),

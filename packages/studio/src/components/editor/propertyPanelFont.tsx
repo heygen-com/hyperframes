@@ -21,6 +21,7 @@ import {
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
 import { runWhenInputIdle } from "./overlayFrameLoop";
 import { studioApiFetch } from "../../utils/studioApiFetch";
+import { isImeComposing } from "../../utils/imeComposition";
 
 /* ------------------------------------------------------------------ */
 /*  Font helper functions                                              */
@@ -77,14 +78,18 @@ function collectDocumentFontFamilies(): string[] {
 }
 
 function fontSearchKey(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return value
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
 function fontMatchesQuery(family: string, query: string): boolean {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) return true;
   if (family.toLowerCase().includes(normalizedQuery)) return true;
-  return fontSearchKey(family).includes(fontSearchKey(normalizedQuery));
+  const key = fontSearchKey(normalizedQuery);
+  return key !== "" && fontSearchKey(family).includes(key);
 }
 
 function loadGoogleFontStylesheet(family: string): void {
@@ -111,7 +116,7 @@ function loadGoogleFontStylesheet(family: string): void {
 
 function loadImportedFontStylesheet(asset: ImportedFontAsset): void {
   if (typeof document === "undefined") return;
-  const id = `studio-imported-font-${asset.family.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const id = `studio-imported-font-${encodeURIComponent(asset.family.toLowerCase())}`;
   if (document.getElementById(id)) return;
   const style = document.createElement("style");
   style.id = id;
@@ -422,6 +427,7 @@ export function FontFamilyField({
             setActiveIndex(-1);
           }}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Escape") {
               e.preventDefault();
               setOpen(false);

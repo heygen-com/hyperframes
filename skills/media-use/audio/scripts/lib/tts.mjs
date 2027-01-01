@@ -1,5 +1,7 @@
+import "../../../scripts/lib/windows-exe-search.mjs";
 import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
 import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
+import { replaceFile } from "../../../scripts/lib/manifest.mjs";
 // tts.mjs — multi-provider TTS for the media audio engine. The provider chain,
 // auto-detected from env, is the one documented in ../SKILL.md:
 //
@@ -18,11 +20,18 @@ import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { heygenAuthHeaders, heygenCredential, heygenJSON, heygenMessage } from "./heygen.mjs";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import {
+  heygenAuthHeaders,
+  heygenCredential,
+  heygenJSON,
+  heygenMessage,
+  noteProjectElevenLabsKey,
+} from "./heygen.mjs";
 import { pythonInvocation } from "./python.mjs";
 import { synthesizeGemini } from "./gemini-tts.mjs";
 import { geminiConfigured } from "./gemini-auth.mjs";
+import { parseWords } from "./recording.mjs";
 
 // ── provider detection ────────────────────────────────────────────────────────
 export function heygenAvailable() {
@@ -50,9 +59,13 @@ export function pickProvider(userProvider) {
     if (userProvider === "heygen" && !heygenAvailable()) heygenAuthHeaders();
     if (userProvider === "elevenlabs" && !process.env.ELEVENLABS_API_KEY)
       throw new Error("provider=elevenlabs but $ELEVENLABS_API_KEY is not set");
+    if (userProvider === "elevenlabs") noteProjectElevenLabsKey();
     return userProvider;
   }
-  return heygenAvailable() ? "heygen" : elevenlabsAvailable() ? "elevenlabs" : "kokoro";
+  if (heygenAvailable()) return "heygen";
+  if (!elevenlabsAvailable()) return "kokoro";
+  noteProjectElevenLabsKey();
+  return "elevenlabs";
 }
 
 // ── voice resolution ──────────────────────────────────────────────────────────
@@ -146,6 +159,21 @@ export function resolveNpxCliPath(
   return pathExists(besideNode) ? besideNode : null;
 }
 
+export const MISSING_CLI_MESSAGE =
+  "No HyperFrames CLI was handed to this helper, and it does not look one up in the project. " +
+  "Run the helper through the plugin launcher (`plugin-cli.mjs --script <helper> ...`), or set " +
+  "HYPERFRAMES_CLI_ENTRY to the absolute path of your installed CLI's bin/hyperframes.mjs.";
+
+// The HyperFrames CLI or plugin launcher that starts this code hands over its own entry file, so
+// `npx hyperframes` runs that same CLI with the same Node. Without one it fails rather than
+// letting npx resolve `hyperframes` from the project.
+function launchingCliCommand(cmd, args, env = process.env) {
+  if (cmd !== "npx" || args[0] !== "hyperframes") return null;
+  const entry = env.HYPERFRAMES_CLI_ENTRY;
+  if (!entry || !isAbsolute(entry)) throw new Error(MISSING_CLI_MESSAGE);
+  return { cmd: process.execPath, args: [entry, ...args.slice(1).map((arg) => String(arg))] };
+}
+
 export function resolveSpawnCommand(
   cmd,
   args,
@@ -154,6 +182,8 @@ export function resolveSpawnCommand(
   env = process.env,
   pathExists = existsSync,
 ) {
+  const cli = launchingCliCommand(cmd, args, env);
+  if (cli) return { ...cli, opts: { stdio: "ignore", windowsHide: true, ...opts } };
   if (cmd !== "npx" || platform !== "win32") {
     return { cmd, args, opts: { stdio: "ignore", ...opts } };
   }
@@ -176,9 +206,11 @@ export function resolveSpawnCommand(
 // (its ESM exports are non-configurable, so mock.method can't patch it).
 // One-shot so a whole batch of TTS lines doesn't repeat the same diagnostic.
 let _warnedNpxResolution = false;
-/** Test-only: reset the one-shot npx-resolution warning latch. */
+let _warnedMissingCli = false;
+/** Test-only: reset the one-shot npx-resolution warning latches. */
 export function _resetNpxResolutionWarnForTests() {
   _warnedNpxResolution = false;
+  _warnedMissingCli = false;
 }
 
 export function spawnP(
@@ -190,7 +222,16 @@ export function spawnP(
   env = process.env,
   pathExists = existsSync,
 ) {
-  const resolved = resolveSpawnCommand(cmd, args, opts, platform, env, pathExists);
+  let resolved;
+  try {
+    resolved = resolveSpawnCommand(cmd, args, opts, platform, env, pathExists);
+  } catch (error) {
+    if (!_warnedMissingCli) {
+      _warnedMissingCli = true;
+      console.error(`[media-use] ${error.message}`);
+    }
+    return Promise.resolve({ status: -1, error: error.message });
+  }
   if (!resolved) {
     // resolveSpawnCommand only returns null for the npx-on-win32 case where
     // neither npm's configured CLI nor the beside-node fallback exists. Without
@@ -215,19 +256,31 @@ export function spawnP(
   });
 }
 
-// mp3/whatever bytes → wav 44.1k mono at destWav (ffmpeg detects true format).
-function transcodeToWav(bytes, destWav) {
+function saveSpeech(path, bytes, checkOutputs) {
+  checkOutputs?.();
+  mkdirSync(dirname(path), { recursive: true });
+  replaceFile(path, bytes, checkOutputs);
+}
+
+// mp3/whatever bytes → wav 44.1k mono at destWav (ffmpeg detects true format). ffmpeg writes in a
+// private temp folder and the result replaces destWav, so a link at destWav is replaced, not followed.
+function transcodeToWav(bytes, destWav, checkOutputs) {
   const td = mkdtempSync(join(tmpdir(), "hf-tts-"));
-  const tmp = join(td, "a.mp3");
-  writeFileSync(tmp, bytes);
-  mkdirSync(dirname(destWav), { recursive: true });
-  const ff = spawnSync(
-    "ffmpeg",
-    ["-y", "-loglevel", "error", "-i", tmp, "-ar", "44100", "-ac", "1", destWav],
-    { stdio: "ignore" },
-  );
-  rmSync(td, { recursive: true, force: true });
-  return ff.status === 0 && existsSync(destWav);
+  try {
+    const tmp = join(td, "a.mp3");
+    const wav = join(td, "a.wav");
+    writeFileSync(tmp, bytes);
+    const ff = spawnSync(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-i", tmp, "-ar", "44100", "-ac", "1", wav],
+      { stdio: "ignore" },
+    );
+    if (ff.status !== 0 || !existsSync(wav)) return false;
+    saveSpeech(destWav, readFileSync(wav), checkOutputs);
+    return true;
+  } finally {
+    removeTempDir(td);
+  }
 }
 
 const ELEVENLABS_PY = `
@@ -263,32 +316,52 @@ export async function synthesizeOne({
   if (provider === "gemini")
     return synthesizeGemini({ text, voiceId, model, style, speed, wavAbs });
   if (provider === "elevenlabs") {
-    // The Python helper writes straight to wavAbs; unlike heygen (transcodeToWav)
-    // and kokoro (the `hyperframes tts` CLI), it does NOT create the parent dir,
-    // so on a fresh project (no assets/voice/ yet) the save fails and the line is
-    // silently dropped as "TTS failed - omitted". Create it first, like the other
-    // providers do. Guarded so a mkdir failure (EACCES/EROFS) returns
-    // { ok:false } like the rest of this branch rather than throwing (the
-    // function's contract is "never throws; failures return { ok:false }").
+    // The output folder is made before the request, so a folder that cannot be made
+    // (EACCES/EROFS) drops the line before it spends a generation. Guarded so that
+    // failure returns { ok:false } rather than throwing (the function's contract is
+    // "never throws; failures return { ok:false }").
     try {
       mkdirSync(dirname(wavAbs), { recursive: true });
     } catch {
       return { ok: false, words: null };
     }
-    return withTmpText(text, async (textPath) => {
-      const { cmd, args } = pythonInvocation(["-c", ELEVENLABS_PY, textPath, voiceId, wavAbs]);
-      const r = await spawnP(cmd, args, {});
-      return synthResult(r, wavAbs, "elevenlabs (python)");
+    return withStagedWav(text, wavAbs, "elevenlabs (python)", (textPath, staged) => {
+      const { cmd, args } = pythonInvocation(["-c", ELEVENLABS_PY, textPath, voiceId, staged]);
+      return spawnP(cmd, args, {});
     });
   }
-  // kokoro — via the published CLI; --output is relative to the project dir.
-  const wavRel = relTo(hyperframesDir, wavAbs);
-  return withTmpText(text, async (textPath) => {
-    const args = ["hyperframes", "tts", textPath, "--voice", voiceId, "--output", wavRel];
+  // kokoro — via the published CLI, run in the project dir.
+  return withStagedWav(text, wavAbs, "kokoro (npx hyperframes tts)", (textPath, staged) => {
+    const args = [
+      "hyperframes",
+      "tts",
+      "--text-file",
+      textPath,
+      "--voice",
+      voiceId,
+      "--output",
+      staged,
+    ];
     if (lang !== "en") args.push("--lang", lang);
     if (speed !== 1) args.push("--speed", String(speed));
-    const r = await spawnP("npx", args, { cwd: hyperframesDir });
-    return synthResult(r, wavAbs, "kokoro (npx hyperframes tts)");
+    return spawnP("npx", args, { cwd: hyperframesDir });
+  });
+}
+
+// The subprocess writes into the private text folder; its wav then replaces wavAbs, so a link
+// at wavAbs is replaced, not followed.
+function withStagedWav(text, wavAbs, label, run) {
+  return withTmpText(text, async (textPath) => {
+    const staged = join(dirname(textPath), basename(wavAbs));
+    const result = synthResult(await run(textPath, staged), staged, label);
+    if (!result.ok) return result;
+    try {
+      mkdirSync(dirname(wavAbs), { recursive: true });
+      replaceFile(wavAbs, readFileSync(staged));
+    } catch (error) {
+      return { ok: false, words: null, error: `${label}: ${error.message}` };
+    }
+    return result;
   });
 }
 
@@ -297,7 +370,8 @@ export async function synthesizeOne({
 export function synthResult(r, wavAbs, label) {
   if (r.status === 0 && existsSync(wavAbs)) return { ok: true, words: null };
   const why =
-    r.status !== 0 ? `${label} exited with status ${r.status}` : `${label} produced no wav file`;
+    r.error ??
+    (r.status !== 0 ? `${label} exited with status ${r.status}` : `${label} produced no wav file`);
   return { ok: false, words: null, error: why };
 }
 
@@ -305,10 +379,13 @@ export function synthResult(r, wavAbs, label) {
 // Every failure path returns an `error` string so the caller can surface WHY a
 // line was dropped instead of the bare "TTS failed" that hid the real cause
 // (e.g. an HTTP 402 plan_upgrade_required thrown by heygenJSON was swallowed).
-export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, deps = {}) {
+export async function synthesizeHeygen(
+  { text, voiceId, lang, speed, wavAbs, checkOutputs },
+  deps = {},
+) {
   const requestJSON = deps.heygenJSON ?? heygenJSON;
   const authHeaders = deps.heygenAuthHeaders ?? heygenAuthHeaders;
-  const fetchImpl = deps.fetch ?? fetch;
+  const fetchImpl = deps.fetch;
   const transcode = deps.transcodeToWav ?? transcodeToWav;
   try {
     refuseUnderLimit(deps.projectDir ?? process.cwd(), "a HeyGen voice", "voice");
@@ -331,7 +408,7 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
     // .wav output → transcode to 44.1k mono; .mp3 → raw bytes (no ffmpeg). The
     // engine always asks for .wav; the standalone heygen-tts CLI may ask for .mp3.
     if (wavAbs.endsWith(".wav")) {
-      if (!transcode(bytes, wavAbs)) {
+      if (!transcode(bytes, wavAbs, checkOutputs)) {
         return {
           ok: false,
           words: null,
@@ -339,12 +416,14 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
         };
       }
     } else {
-      mkdirSync(dirname(wavAbs), { recursive: true });
-      writeFileSync(wavAbs, bytes);
+      saveSpeech(wavAbs, bytes, checkOutputs);
     }
     const words = Array.isArray(inner.word_timestamps)
       ? inner.word_timestamps
-          .filter((w) => w && typeof w.word === "string" && isFinite(w.start) && isFinite(w.end))
+          .filter(
+            (w) =>
+              w && typeof w.word === "string" && Number.isFinite(w.start) && Number.isFinite(w.end),
+          )
           .filter((w) => !/^<.*>$/.test(w.word.trim())) // drop <start>/<end> sentinels
           .map((w) => ({ text: w.word, start: w.start, end: w.end }))
       : [];
@@ -354,27 +433,24 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
   }
 }
 
-// ElevenLabs/Kokoro have no word timings — run Whisper over the wav. Returns the
-// flat [{id,text,start,end}] word array, or null. Each call uses a throwaway
-// --dir so parallel scenes don't collide on transcript.json.
+// A successful transcript can be empty. Reserve null for a failed command or
+// unusable output so the engine can name the affected line without dropping its audio.
 export async function transcribeWav({ wavRel, lang = "en", hyperframesDir }) {
   const model = lang === "en" ? "small.en" : "small";
-  const td = mkdtempSync(join(tmpdir(), "hf-trans-"));
-  const args = ["hyperframes", "transcribe", wavRel, "--model", model, "--dir", td];
-  if (lang !== "en") args.push("--language", lang);
-  const r = await spawnP("npx", args, { cwd: hyperframesDir });
-  let words = null;
-  if (r.status === 0) {
-    const src = join(td, "transcript.json");
-    if (existsSync(src)) {
-      try {
-        const arr = JSON.parse(readFileSync(src, "utf8"));
-        if (Array.isArray(arr) && arr.length) words = arr;
-      } catch {}
-    }
+  let td;
+  try {
+    td = mkdtempSync(join(tmpdir(), "hf-trans-"));
+    const args = ["hyperframes", "transcribe", wavRel, "--model", model, "--dir", td];
+    if (lang !== "en") args.push("--language", lang);
+    const r = await spawnP("npx", args, { cwd: hyperframesDir });
+    if (r.status !== 0) return null;
+    const words = JSON.parse(readFileSync(join(td, "transcript.json"), "utf8"));
+    return Array.isArray(words) && words.length === 0 ? [] : parseWords(words);
+  } catch {
+    return null;
+  } finally {
+    if (td) removeTempDir(td);
   }
-  rmSync(td, { recursive: true, force: true });
-  return words;
 }
 
 // ── tiny local utils ──────────────────────────────────────────────────────────
@@ -385,12 +461,15 @@ async function withTmpText(text, run) {
     writeFileSync(p, text);
     return await run(p);
   } finally {
-    // Cleanup must preserve the synthesis result or the original write/spawn error.
-    try {
-      rmSync(td, { recursive: true, force: true });
-    } catch {}
+    removeTempDir(td);
   }
 }
-function relTo(base, abs) {
-  return abs.startsWith(base + "/") ? abs.slice(base.length + 1) : abs;
+
+// Cleanup must preserve the voice or transcript result and any original error.
+function removeTempDir(td) {
+  try {
+    rmSync(td, { recursive: true, force: true });
+  } catch {
+    console.error("⚠ Could not remove temporary voice files.");
+  }
 }

@@ -16,6 +16,7 @@ import { setupAnimationCapture, startCdpAnimationCapture } from "./animationCata
 import type { DiscoveredLottie } from "./mediaCapture.js";
 import { detectLibraries } from "./contentExtractor.js";
 import { loadEnvFile, generateProjectScaffold } from "./scaffolding.js";
+import { yieldReceivedProviderKeys } from "../utils/dotEnv.js";
 import { captureProtocolTimeoutMs } from "./captureTimeout.js";
 import { CAPTURE_PHASE_SCHEMA, DEFAULT_MAX_SCREENSHOTS } from "./types.js";
 import type {
@@ -31,6 +32,7 @@ import type { CaptureWatchdog } from "./captureWatchdog.js";
 import type { PartialCaptureState } from "./partialCapture.js";
 import { runNavigationChecks } from "./navigationPhase.js";
 import { watchWebglStall } from "./webglStallWatch.js";
+import { trackStylesheets } from "./htmlExtractor.js";
 import { runCoreExtraction } from "./coreExtractionPhase.js";
 import { runPostExtraction } from "./postExtractionPhase.js";
 
@@ -113,6 +115,7 @@ export async function captureWebsiteAttempt(
 
   // Load .env file from repo root if it exists (for GEMINI_API_KEY, etc.)
   loadEnvFile(outputDir);
+  await yieldReceivedProviderKeys((line) => console.error(line));
 
   // Create output directories
   ensureCaptureDirSync(outputDir, join(outputDir, "extracted"));
@@ -208,6 +211,8 @@ export async function captureWebsiteAttempt(
       };
     `);
 
+    const loadedStylesheets = trackStylesheets(page1);
+
     // Intercept network responses to detect Lottie JSON files
     const discoveredLotties: DiscoveredLottie[] = [];
     const lottieDiscovery = new LottieDiscovery();
@@ -263,6 +268,7 @@ export async function captureWebsiteAttempt(
       discoveredLotties,
       lottieDiscovery,
       discoveredVideoUrls,
+      loadedStylesheets,
       animationCatalog,
       capturedShaders,
       catalogedAssets,

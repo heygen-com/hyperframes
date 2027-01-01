@@ -2,14 +2,18 @@ const MAX_TELEMETRY_STRING_LENGTH = 240;
 
 function truncateTelemetryString(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
-  return `${value.slice(0, maxLength - 1)}…`;
+  let end = maxLength - 1;
+  if (end > 0 && /[\uD800-\uDBFF]/.test(value[end - 1] ?? "")) end -= 1;
+  return `${value.slice(0, end)}…`;
 }
 
-/** Strips http(s) URL queries, and any signing parameter left without its URL (e.g. after a cut). */
+/** Strips URL queries and stray signing parameters. Each pattern can start once per run, which keeps it linear. */
 export function redactUrlQueryStrings(value: string): string {
   return value
-    .replace(/\b(https?:\/\/[^\s?]+)\?[^\s]*/g, "$1?…")
-    .replace(/((?:X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
+    .replace(/\b(https?:\/\/[^\s?]+)(\?\S*)?/g, (url, beforeQuery: string, query?: string) =>
+      query === undefined ? url : `${beforeQuery}?…`,
+    )
+    .replace(/((?:(?<![\w-])X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
 }
 
 /**
@@ -107,6 +111,29 @@ const BARE_RELATIVE_PATH = new RegExp(
   "g",
 );
 
+// One or two plain letters ("a", "to") sit inside ordinary words; in any other script they do not.
+const TOO_SHORT_TO_REDACT = /^[\x20-\x7e]{0,2}$/;
+
+/** Lower case, one letter at a time so every letter keeps its position (`İ` alone would grow, so it stays). */
+function foldCase(value: string): string {
+  return value.replace(/\p{Lu}/gu, (letter) => {
+    const lower = letter.toLowerCase();
+    return lower.length === letter.length ? lower : letter;
+  });
+}
+
+function replaceIgnoringCase(value: string, literal: string, replacement: string): string {
+  const folded = foldCase(value);
+  const needle = foldCase(literal);
+  const kept: string[] = [];
+  let from = 0;
+  for (let at = folded.indexOf(needle); at !== -1; at = folded.indexOf(needle, from)) {
+    kept.push(value.slice(from, at));
+    from = at + needle.length;
+  }
+  return [...kept, value.slice(from)].join(replacement);
+}
+
 /**
  * Redact literal strings — the exact paths a caller KNOWS it passed — before
  * any shape-based rule runs.
@@ -121,15 +148,19 @@ export function redactKnownPaths(value: string, paths: readonly string[]): strin
   // converts a reported failure into an unhandled rejection — which is exactly
   // what happened when a caller passed a non-Error rejection's `.message`.
   if (typeof value !== "string") return "";
-  let out = value;
+  const literals = new Set<string>();
   for (const path of paths) {
-    if (typeof path !== "string" || path.length === 0) continue;
-    // Longest first: replacing the basename before the full path would leave
-    // the directory prefix stranded.
-    const basename = path.split(/[\\/]/).pop() ?? "";
-    for (const literal of [path, basename].filter((v) => v.length > 2)) {
-      out = out.split(literal).join("[path]");
-    }
+    if (typeof path !== "string") continue;
+    literals.add(path);
+    literals.add(path.split(/[\\/]/).pop() ?? "");
+  }
+  // Longest first across every path given: a short one replaced early strands the rest of a longer one.
+  const longestFirst = [...literals]
+    .filter((literal) => !TOO_SHORT_TO_REDACT.test(literal))
+    .sort((a, b) => b.length - a.length);
+  let out = value;
+  for (const literal of longestFirst) {
+    out = replaceIgnoringCase(out, literal, "[path]");
   }
   return out;
 }
@@ -150,9 +181,29 @@ function redactFilePaths(value: string): string {
   );
 }
 
+// The path patterns cost up to the square of a run's length. Before any of them runs, input is cut at whitespace so
+// no path is split, and a long run keeps only its two ends: its start still names a path, its end what follows.
+const MAX_REDACTED_INPUT = 16 * 1024;
+const RUN_KEPT = 256;
+const LONG_RUN = new RegExp(String.raw`(?<![^\s/\\'"])[^\s/\\'"]{${RUN_KEPT + 1},}`, "g");
+
+function cutAtWhitespace(value: string): string {
+  if (value.length <= MAX_REDACTED_INPUT) return value;
+  let end = MAX_REDACTED_INPUT;
+  while (end >= 0 && !/\s/.test(value.charAt(end))) end--;
+  return `${value.slice(0, end + 1)}…`;
+}
+
+export const withoutStalledPageCounts = (message: string): string =>
+  message.replace(/ ?Page at the stall: .*/g, "");
+
 export function redactTelemetryString(
   value: string,
   maxLength = MAX_TELEMETRY_STRING_LENGTH,
 ): string {
-  return truncateTelemetryString(redactFilePaths(redactUrlQueryStrings(value)), maxLength);
+  const shortRuns = redactUrlQueryStrings(cutAtWhitespace(value)).replace(
+    LONG_RUN,
+    (run) => `${run.slice(0, RUN_KEPT / 2)}…${run.slice(-RUN_KEPT / 2)}`,
+  );
+  return truncateTelemetryString(redactFilePaths(shortRuns), maxLength);
 }

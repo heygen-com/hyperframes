@@ -165,13 +165,21 @@ describe("usePreviewInteraction", () => {
     cleanup();
   });
 
-  it("preserves group drill-in on double-click", async () => {
+  it.each([
+    ["a wrapper Studio can script", false],
+    ["an opaque frame's tag-only stand-in", true],
+  ])("preserves group drill-in on double-click on %s", async (_, opaque) => {
     const group = document.createElement("div");
-    group.setAttribute("data-hf-group", "hero");
+    if (!opaque) group.setAttribute("data-hf-group", "hero");
     const child = document.createElement("span");
     child.id = "headline";
     group.append(child);
     const groupSelection = makeSelection("Hero Group", group);
+    if (opaque)
+      Object.assign(groupSelection, {
+        handle: "0123456789abcdef:1",
+        dataAttributes: { "hf-group": "hero" },
+      });
     const childSelection = makeSelection("Headline", child);
     const applyDomSelection = vi.fn();
     const setActiveGroupElement = vi.fn();
@@ -230,6 +238,46 @@ describe("usePreviewInteraction", () => {
   // with nothing able to reconcile the two.
   it("requests a real resume when a click resolves to nothing (dead-zone / deselect)", async () => {
     usePlayerStore.setState({ isPlaying: true, playbackRequest: null });
+    const playerPause = vi.fn();
+    const applyDomSelection = vi.fn();
+    const resolveDomSelectionFromPreviewPoint = vi.fn(async () => null);
+    const { canvas, cleanup } = renderHarness({
+      previewIframe: createPreviewIframe(playerPause),
+      resolveDomSelectionFromPreviewPoint,
+      applyDomSelection,
+    });
+
+    await dispatchMouseDown(canvas, {});
+
+    expect(applyDomSelection).toHaveBeenCalledWith(null, { revealPanel: false });
+    expect(playerPause).toHaveBeenCalled();
+    expect(usePlayerStore.getState().playbackRequest).toMatchObject({ playing: true });
+    // Only the player's own play() may raise this, once the runtime is running.
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    cleanup();
+  });
+
+  it("a click that selects something takes back a Play that waits for the preview to load", async () => {
+    usePlayerStore.setState({ isPlaying: false, playWhenReady: true, playbackRequest: null });
+    const { canvas, cleanup } = renderHarness({
+      previewIframe: createPreviewIframe(vi.fn()),
+      resolveDomSelectionFromPreviewPoint: vi.fn(async () =>
+        makeSelection("Card", document.createElement("div")),
+      ),
+      applyDomSelection: vi.fn(),
+    });
+
+    await dispatchMouseDown(canvas, {});
+
+    expect(usePlayerStore.getState()).toMatchObject({
+      playWhenReady: false,
+      playbackRequest: null,
+    });
+    cleanup();
+  });
+
+  it("a click on nothing keeps a Play that waits for the preview to load", async () => {
+    usePlayerStore.setState({ isPlaying: false, playWhenReady: true, playbackRequest: null });
     const playerPause = vi.fn();
     const applyDomSelection = vi.fn();
     const resolveDomSelectionFromPreviewPoint = vi.fn(async () => null);

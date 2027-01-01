@@ -16,6 +16,7 @@ import { parseOutputResolutionFlag } from "../utils/parseOutputResolution.js";
 import type { Example } from "./_examples.js";
 import type { VideoArch } from "./lambda/videoImage.js";
 import { c } from "../ui/colors.js";
+import { printFailureLine } from "../utils/jsonError.js";
 import { deliveryFlagArgs, parseDeliveryFlags } from "../utils/deliveryFlags.js";
 import { defaultCloudFps } from "../utils/compositionFps.js";
 import { isMissingPackageError, missingPackageMessage } from "../utils/missingPackage.js";
@@ -80,8 +81,27 @@ ${c.bold("FIRST RUN:")}
 ${c.bold("REQUIREMENTS:")}
   • AWS CLI configured (env vars, ~/.aws/credentials, or SSO)
   • AWS SAM CLI installed (https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
-  • bun on PATH (used to build the handler ZIP)
+  • @hyperframes/aws-lambda installed for sites, render, render-batch and progress
+    (npm install -g @hyperframes/aws-lambda)
+  • bun on PATH only when deploying from a HyperFrames source checkout, which builds the
+    handler ZIP; an installed CLI deploys the prebuilt one
 `;
+
+/** The Lambda SDK for `subcommand`, loaded once its own checks passed, so a usage error never waits on it. It is a
+ * workspace devDependency (the published CLI stays small), so a missing one gets an install hint. */
+async function requireLambdaSdk(subcommand: string): Promise<void> {
+  try {
+    await import("@hyperframes/aws-lambda/sdk");
+  } catch (err) {
+    if (isMissingPackageError(err, "@hyperframes/aws-lambda")) {
+      console.error(
+        missingPackageMessage("@hyperframes/aws-lambda", `hyperframes lambda ${subcommand}`),
+      );
+      failCommand();
+    }
+    throw err;
+  }
+}
 
 export default defineCommand({
   meta: { name: "lambda", description: "Deploy and drive renders on AWS Lambda" },
@@ -89,7 +109,7 @@ export default defineCommand({
     subcommand: {
       type: "positional",
       required: false,
-      description: "deploy | sites | render | progress | destroy | policies",
+      description: "deploy | sites | render | render-batch | progress | destroy | policies",
     },
     target: {
       type: "positional",
@@ -136,14 +156,21 @@ export default defineCommand({
 
     // sites / render
     "site-id": { type: "string", description: "Explicit site id (overrides content hash)" },
+    "include-outside-files": {
+      type: "boolean",
+      description:
+        "Upload the files a link brings in from outside the project folder. Otherwise they are left out and named.",
+      default: false,
+    },
     width: {
       type: "string",
       description:
-        "Output width in pixels: the composition's width, or a whole-number multiple of it (3840 on a 1920x1080 composition renders at scale 2)",
+        "Required for render and render-batch. Output width in pixels: the composition's width, or a preset width of the same aspect (2560 on a 1920x1080 composition renders at scale 4/3)",
     },
     height: {
       type: "string",
-      description: "Output height in pixels, at the same multiple as --width",
+      description:
+        "Required for render and render-batch. Output height in pixels, at the same scale as --width",
     },
     "output-resolution": {
       type: "string",
@@ -201,17 +228,17 @@ export default defineCommand({
     batch: {
       type: "string",
       description:
-        'Path to a JSONL batch file for `render-batch`. Each line: {"outputKey":"...","variables":{...}}',
+        'Required for render-batch. Path to a JSONL batch file. Each line: {"outputKey":"...","variables":{...}}',
     },
     "max-concurrent": {
       type: "string",
       description:
-        "Max in-flight Step Functions executions for `render-batch` (default: 50). Distinct from --max-parallel-chunks (which caps chunks per render).",
+        "Max concurrent render launch requests for `render-batch` (default: 50). Distinct from --max-parallel-chunks (which caps chunks per render).",
     },
     "dry-run": {
       type: "boolean",
       description:
-        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`.",
+        "For `render-batch`: parse the batch file and print the manifest without invoking AWS. Every entry's status becomes `would-invoke`. Still needs @hyperframes/aws-lambda installed.",
       default: false,
     },
     wait: { type: "boolean", description: "Block until the render finishes" },
@@ -247,28 +274,9 @@ export default defineCommand({
     const regionFlag = args.region as string | undefined;
     if (regionFlag) process.env.AWS_REGION = regionFlag;
 
-    // The lambda subverbs dynamic-import `@hyperframes/aws-lambda` at call
-    // time. We keep aws-lambda as a workspace devDependency (not a runtime
-    // dep) so the published CLI install stays small for users who don't
-    // deploy to Lambda. These subverbs need it and get a friendly hint when it
-    // is missing; `deploy` reports that itself and `destroy` needs only SAM.
-    const verbsNeedingSDK = new Set(["sites", "render", "render-batch", "progress"]);
-    if (verbsNeedingSDK.has(subcommand)) {
-      try {
-        await import("@hyperframes/aws-lambda/sdk");
-      } catch (err) {
-        if (isMissingPackageError(err, "@hyperframes/aws-lambda")) {
-          console.error(
-            missingPackageMessage("@hyperframes/aws-lambda", `hyperframes lambda ${subcommand}`),
-          );
-          failCommand();
-        }
-        throw err;
-      }
-    }
-
     switch (subcommand) {
       case "deploy": {
+        const lambdaMemoryMb = parsePositiveInt(args.memory, "--memory");
         const { runDeploy } = await import("./lambda/deploy.js");
         const { parseReservedConcurrency } = await import("./lambda/sam.js");
         await runDeploy({
@@ -277,7 +285,7 @@ export default defineCommand({
           awsProfile: args.profile as string | undefined,
           reservedConcurrency: parseReservedConcurrency(args.concurrency),
           chromeSource: parseChromeSource(args["chrome-source"]),
-          lambdaMemoryMb: parsePositiveInt(args.memory, "--memory"),
+          lambdaMemoryMb,
           videoArch: parseVideoArch(args["video-arch"]),
           skipBuild: Boolean(args["skip-build"]),
           warm: args.warm !== false,
@@ -286,8 +294,9 @@ export default defineCommand({
       }
       case "sites": {
         if (args.target !== "create") {
-          console.error(
-            `[lambda sites] unknown verb "${String(args.target)}". Only "create" is supported.`,
+          printFailureLine(
+            (show) =>
+              `[lambda sites] unknown verb "${show(String(args.target))}". Only "create" is supported.`,
           );
           failUsage();
         }
@@ -298,11 +307,13 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("sites");
         const { runSitesCreate } = await import("./lambda/sites.js");
         await runSitesCreate({
           projectDir,
           stackName,
           siteId: args["site-id"] as string | undefined,
+          includeOutsideFiles: args["include-outside-files"] === true,
           json: Boolean(args.json),
         });
         return;
@@ -321,19 +332,29 @@ export default defineCommand({
           console.error("[lambda render] --width and --height are required.");
           failUsage();
         }
-        const fpsRaw = parseIntFlag(args.fps) ?? defaultCloudFps(projectDir);
+        const fpsRaw = parseIntFlag(args.fps, "--fps") ?? defaultCloudFps(projectDir);
         if (!isDistributedFps(fpsRaw)) {
           console.error(
             `[lambda render] --fps must be one of ${DISTRIBUTED_FPS.join(", ")}; got ${fpsRaw}.`,
           );
           failUsage();
         }
-        const { runRender } = await import("./lambda/render.js");
+        const chunkSize = parsePositiveInt(args["chunk-size"], "--chunk-size");
+        const maxParallelChunks = parsePositiveInt(
+          args["max-parallel-chunks"],
+          "--max-parallel-chunks",
+        );
+        const targetChunkFrames = parsePositiveInt(
+          args["target-chunk-frames"],
+          "--target-chunk-frames",
+        );
+        const waitIntervalMs = parsePositiveInt(args["wait-interval-ms"], "--wait-interval-ms");
         const renderResolution = parseOutputResolution(args["output-resolution"]);
-        await runRender({
+        const renderOptions = {
           projectDir,
           stackName,
           siteId: args["site-id"] as string | undefined,
+          includeOutsideFiles: args["include-outside-files"] === true,
           fps: fpsRaw,
           width,
           height,
@@ -343,9 +364,9 @@ export default defineCommand({
           codec: parseCodec(args.codec),
           quality: parseQuality(args.quality),
           ...parseDeliveryFlags(args),
-          chunkSize: parsePositiveInt(args["chunk-size"], "--chunk-size"),
-          maxParallelChunks: parsePositiveInt(args["max-parallel-chunks"], "--max-parallel-chunks"),
-          targetChunkFrames: parsePositiveInt(args["target-chunk-frames"], "--target-chunk-frames"),
+          chunkSize,
+          maxParallelChunks,
+          targetChunkFrames,
           executionName: args["execution-name"] as string | undefined,
           outputKey: args["output-key"] as string | undefined,
           variables: args.variables as string | undefined,
@@ -353,8 +374,11 @@ export default defineCommand({
           strictVariables: Boolean(args["strict-variables"]),
           json: Boolean(args.json),
           wait: Boolean(args.wait),
-          waitIntervalMs: parsePositiveInt(args["wait-interval-ms"], "--wait-interval-ms") ?? 5000,
-        });
+          waitIntervalMs: waitIntervalMs ?? 5000,
+        };
+        await requireLambdaSdk("render");
+        const { runRender } = await import("./lambda/render.js");
+        await runRender(renderOptions);
         return;
       }
       case "render-batch": {
@@ -378,20 +402,30 @@ export default defineCommand({
           console.error("[lambda render-batch] --width and --height are required.");
           failUsage();
         }
-        const fpsRaw = parseIntFlag(args.fps) ?? defaultCloudFps(projectDir);
+        const fpsRaw = parseIntFlag(args.fps, "--fps") ?? defaultCloudFps(projectDir);
         if (!isDistributedFps(fpsRaw)) {
           console.error(
             `[lambda render-batch] --fps must be one of ${DISTRIBUTED_FPS.join(", ")}; got ${fpsRaw}.`,
           );
           failUsage();
         }
-        const { runRenderBatch } = await import("./lambda/render-batch.js");
+        const chunkSize = parsePositiveInt(args["chunk-size"], "--chunk-size");
+        const maxParallelChunks = parsePositiveInt(
+          args["max-parallel-chunks"],
+          "--max-parallel-chunks",
+        );
+        const targetChunkFrames = parsePositiveInt(
+          args["target-chunk-frames"],
+          "--target-chunk-frames",
+        );
+        const maxConcurrent = parsePositiveInt(args["max-concurrent"], "--max-concurrent");
         const batchResolution = parseOutputResolution(args["output-resolution"]);
-        await runRenderBatch({
+        const renderBatchOptions = {
           projectDir,
           stackName,
           batch,
           siteId: args["site-id"] as string | undefined,
+          includeOutsideFiles: args["include-outside-files"] === true,
           fps: fpsRaw,
           width,
           height,
@@ -401,14 +435,17 @@ export default defineCommand({
           codec: parseCodec(args.codec),
           quality: parseQuality(args.quality),
           ...parseDeliveryFlags(args),
-          chunkSize: parsePositiveInt(args["chunk-size"], "--chunk-size"),
-          maxParallelChunks: parsePositiveInt(args["max-parallel-chunks"], "--max-parallel-chunks"),
-          targetChunkFrames: parsePositiveInt(args["target-chunk-frames"], "--target-chunk-frames"),
-          maxConcurrent: parsePositiveInt(args["max-concurrent"], "--max-concurrent"),
+          chunkSize,
+          maxParallelChunks,
+          targetChunkFrames,
+          maxConcurrent,
           strictVariables: Boolean(args["strict-variables"]),
           dryRun: Boolean(args["dry-run"]),
           json: Boolean(args.json),
-        });
+        };
+        await requireLambdaSdk("render-batch");
+        const { runRenderBatch } = await import("./lambda/render-batch.js");
+        await runRenderBatch(renderBatchOptions);
         return;
       }
       case "progress": {
@@ -419,6 +456,7 @@ export default defineCommand({
           );
           failUsage();
         }
+        await requireLambdaSdk("progress");
         const { runProgress } = await import("./lambda/progress.js");
         await runProgress({ target, stackName, json: Boolean(args.json) });
         return;
@@ -445,16 +483,29 @@ export default defineCommand({
         return;
       }
       default:
-        console.error(`${c.error("Unknown subcommand:")} ${subcommand}\n${HELP}`);
+        printFailureLine(
+          (show) => `${c.error("Unknown subcommand:")} ${show(subcommand)}\n${HELP}`,
+        );
         failUsage();
     }
   },
 });
 
-function parseIntFlag(raw: unknown): number | undefined {
+function parseIntFlag(raw: unknown, flagName: string): number | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
-  const n = Number.parseInt(String(raw), 10);
-  return Number.isFinite(n) ? n : undefined;
+  const token = String(raw);
+  if (!/^-?\d+$/.test(token)) {
+    throw new CliUsageError(
+      `[lambda] ${flagName} must be a whole integer token; got ${JSON.stringify(token)}`,
+    );
+  }
+  const n = Number.parseInt(token, 10);
+  if (!Number.isSafeInteger(n)) {
+    throw new CliUsageError(
+      `[lambda] ${flagName} must be a safe integer; got ${JSON.stringify(token)}`,
+    );
+  }
+  return n;
 }
 
 /**
@@ -463,9 +514,9 @@ function parseIntFlag(raw: unknown): number | undefined {
  * the SDK and producing opaque AWS validation errors mid-render.
  */
 function parsePositiveInt(raw: unknown, flagName: string): number | undefined {
-  const n = parseIntFlag(raw);
+  const n = parseIntFlag(raw, flagName);
   if (n === undefined) return undefined;
-  if (!Number.isInteger(n) || n < 1) {
+  if (n < 1) {
     throw new CliUsageError(`[lambda] ${flagName} must be a positive integer; got ${n}`);
   }
   return n;

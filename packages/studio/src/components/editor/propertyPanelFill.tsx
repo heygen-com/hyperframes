@@ -4,11 +4,13 @@ import { Plus, X } from "../../icons/SystemIcons";
 import {
   buildDefaultGradientModel,
   insertGradientStop,
+  hasGradient,
   parseGradient,
   serializeGradient,
   type GradientModel,
 } from "./gradientValue";
 import { ReverseGradientIcon } from "../icons/ReverseGradientIcon";
+import { cssValueCanLoad } from "../../utils/cssLoads";
 import { IMAGE_EXT } from "../../utils/mediaTypes";
 import type { DomEditSelection } from "./domEditing";
 import { FIELD, LABEL, RESPONSIVE_GRID } from "./propertyPanelHelpers";
@@ -101,7 +103,7 @@ export function ImageFillField({
   const track = useTrackDesignInput();
   const sourceFile = element.sourceFile;
   const isImage = element.tagName === "img";
-  const imageUrl = isImage ? (element.element.getAttribute("src") ?? "") : value;
+  const imageUrl = isImage ? (selectionSrc(element) ?? "") : value;
   const commitImage = (next: string, projectAsset = false) => {
     if (isImage) {
       if (next)
@@ -248,7 +250,21 @@ export function GradientField({
 }) {
   const track = useTrackDesignInput();
   const previewRef = useRef<HTMLDivElement | null>(null);
-  const parsed = parseGradient(value) ?? buildDefaultGradientModel(fallbackColor);
+  const editable = parseGradient(value);
+  if (!editable && hasGradient(value)) {
+    return (
+      <div className={`${FIELD} space-y-3 p-3`}>
+        {!cssValueCanLoad(value) && (
+          <div
+            className="h-11 rounded-lg border border-neutral-700"
+            style={{ backgroundImage: value }}
+          />
+        )}
+        <p className="text-[11px] text-neutral-400">Edit this gradient in the Code tab.</p>
+      </div>
+    );
+  }
+  const parsed = editable ?? buildDefaultGradientModel(fallbackColor);
 
   const commit = (next: GradientModel) => onCommit(serializeGradient(next));
   const patch = (partial: Partial<GradientModel>) => commit({ ...parsed, ...partial });
@@ -509,4 +525,8 @@ export function GradientField({
       </div>
     </div>
   );
+}
+
+function selectionSrc(selection: DomEditSelection): string | null {
+  return selection.src === undefined ? selection.element.getAttribute("src") : selection.src;
 }

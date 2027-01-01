@@ -1,6 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { replaceFileAtomically } from "../atomicFile";
 import { readJsonlValues } from "./jsonl";
+import { appendWithoutFollowing, ownProjectDir } from "./projectFiles";
 import type { FigmaManifestRecord } from "./types";
 
 const MANIFEST_FILE = "manifest.jsonl";
@@ -21,6 +23,14 @@ export function manifestPath(projectDir: string): string {
 
 export function typeDirPath(projectDir: string, type: FigmaManifestRecord["type"]): string {
   return join(mediaDir(projectDir), TYPE_DIRS[type]);
+}
+
+export function ownMediaDir(projectDir: string): string {
+  return ownProjectDir(projectDir, mediaDir(projectDir));
+}
+
+export function ownTypeDir(projectDir: string, type: FigmaManifestRecord["type"]): string {
+  return ownProjectDir(projectDir, typeDirPath(projectDir, type));
 }
 
 /**
@@ -59,8 +69,8 @@ export function readManifest(projectDir: string): FigmaManifestRecord[] {
 }
 
 export function appendRecord(projectDir: string, record: FigmaManifestRecord): void {
-  mkdirSync(typeDirPath(projectDir, record.type), { recursive: true });
-  appendFileSync(manifestPath(projectDir), JSON.stringify(record) + "\n");
+  ownTypeDir(projectDir, record.type);
+  appendWithoutFollowing(manifestPath(projectDir), JSON.stringify(record) + "\n");
 }
 
 export function findByFigmaNode(
@@ -102,36 +112,34 @@ export function updateRecord(projectDir: string, record: FigmaManifestRecord): v
     }
     return line;
   });
-  writeFileSync(p, out.join("\n"));
+  ownMediaDir(projectDir);
+  replaceFileAtomically(p, out.join("\n"));
 }
 
 export function nextId(projectDir: string, type: FigmaManifestRecord["type"]): string {
-  const re = new RegExp(`^${type}_(\\d+)$`);
+  // media-use only recognizes ids with up to nine digits, including temporary reservations.
+  const re = new RegExp(`^${type}_(\\d{1,9})$`, "i");
+  const taken = new Set<number>();
   let max = 0;
-  // Scan EVERY writer's rows (media-use included), not just figma-owned ones —
-  // ids and file paths are shared across the inventory, so a figma id minted
-  // from a figma-only view would collide with media-use's image_NNN files.
-  const p = manifestPath(projectDir);
-  if (!existsSync(p)) return `${type}_001`;
-  for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("id" in parsed) ||
-      typeof parsed.id !== "string"
-    )
-      continue;
-    const m = parsed.id.match(re);
-    const n = m?.[1];
-    if (n !== undefined) max = Math.max(max, Number.parseInt(n, 10));
+  function include(id: string): void {
+    const digits = re.exec(id)?.[1];
+    if (digits === undefined) return;
+    const n = Number(digits);
+    taken.add(n);
+    max = Math.max(max, n);
   }
-  return `${type}_${String(max + 1).padStart(3, "0")}`;
+
+  // The inventory is shared with other writers, including rows without Figma provenance.
+  for (const row of readJsonlValues(manifestPath(projectDir))) {
+    if (row && typeof row === "object" && "id" in row && typeof row.id === "string")
+      include(row.id);
+  }
+  // Unlisted files and pending image_NNN.ext.hfXXXXXX.tmp reservations also own the id.
+  if (existsSync(typeDirPath(projectDir, type))) {
+    for (const name of readdirSync(ownTypeDir(projectDir, type)))
+      include(name.split(".", 1)[0] ?? "");
+  }
+  let next = max === 999_999_999 ? 1 : max + 1;
+  while (taken.has(next)) next++;
+  return `${type}_${String(next).padStart(3, "0")}`;
 }

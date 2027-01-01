@@ -5,7 +5,7 @@
  * - Geometry is exact for free: absolute positioning at figma bounds inside
  *   a fixed-size root — no responsive reflow, no drift.
  * - CSS where CSS is faithful: solid/linear-gradient fills, corner radius,
- *   opacity, drop shadow, blur, text styles.
+ *   solid strokes, opacity, drop shadow, blur, text styles.
  * - Everything CSS can't match faithfully (vectors, boolean ops, exotic
  *   paint, IMAGE fills) routes to the rasterize list — the caller exports
  *   those nodes as images (Phase 1) and fills in the placeholder src. A
@@ -83,13 +83,19 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function firstVisibleFill(node: FigmaNodeDocument): Record<string, unknown> | null {
-  const fills = node.fills;
-  if (!Array.isArray(fills)) return null;
-  for (const fill of fills) {
-    if (isRecord(fill) && fill.visible !== false) return fill;
-  }
-  return null;
+function visibleEntries(list: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (entry): entry is Record<string, unknown> => isRecord(entry) && entry.visible !== false,
+  );
+}
+
+function visibleFills(node: FigmaNodeDocument): Record<string, unknown>[] {
+  return visibleEntries(node.fills);
+}
+
+function paintOpacity(fill: Record<string, unknown>): number {
+  return typeof fill.opacity === "number" ? fill.opacity : 1;
 }
 
 function gradientCss(fill: Record<string, unknown>): string | null {
@@ -98,7 +104,7 @@ function gradientCss(fill: Record<string, unknown>): string | null {
   const parts: string[] = [];
   for (const stop of stops) {
     if (!isRecord(stop) || typeof stop.position !== "number") return null;
-    const color = figmaColorToCss(stop.color);
+    const color = figmaColorToCss(stop.color, paintOpacity(fill));
     if (color === null) return null;
     parts.push(`${color} ${round(stop.position * 100)}%`);
   }
@@ -109,47 +115,142 @@ function gradientCss(fill: Record<string, unknown>): string | null {
 }
 
 function fillCss(node: FigmaNodeDocument): string | null {
-  const fill = firstVisibleFill(node);
-  if (fill === null) return null;
-  if (fill.type === "SOLID") return figmaColorToCss(fill.color);
+  const [fill] = visibleFills(node);
+  if (!fill) return null;
+  if (fill.type === "SOLID") return figmaColorToCss(fill.color, paintOpacity(fill));
   if (fill.type === "GRADIENT_LINEAR") return gradientCss(fill);
   return null;
 }
 
-/** IMAGE fills (photos, icons pasted as bitmaps) have no CSS equivalent —
- * route to rasterize like vectors, regardless of node.type (a plain
- * RECTANGLE/FRAME carries the fill just as often as a dedicated image node). */
+// Export image-led stacks intact on any node. Behind a CSS fill, only a
+// nontransparent photo needs the layer to be exported as an image.
 function hasImageFill(node: FigmaNodeDocument): boolean {
-  return firstVisibleFill(node)?.type === "IMAGE";
+  return visibleFills(node).some(
+    (fill, index) => fill.type === "IMAGE" && (index === 0 || paintOpacity(fill) > 0),
+  );
 }
 
-function dropShadowCss(effect: Record<string, unknown>): string | null {
+// Figma ignores the spread on any other layer (`spread` in its REST API's BaseShadowEffect).
+function drawsShadowSpread(node: FigmaNodeDocument): boolean {
+  if (node.type === "RECTANGLE" || node.type === "ELLIPSE") return true;
+  return (
+    ["FRAME", "COMPONENT", "INSTANCE"].includes(node.type) &&
+    node.clipsContent === true &&
+    visibleFills(node).some((fill) => paintOpacity(fill) > 0)
+  );
+}
+
+function dropShadowCss(effect: Record<string, unknown>, withSpread: boolean): string | null {
   if (!isRecord(effect.offset)) return null;
   const color = figmaColorToCss(effect.color);
   const { x, y } = effect.offset;
   if (color === null || typeof x !== "number" || typeof y !== "number") return null;
   const radius = typeof effect.radius === "number" ? effect.radius : 0;
-  return `box-shadow: ${round(x)}px ${round(y)}px ${round(radius)}px ${color}`;
+  const spread = withSpread && typeof effect.spread === "number" ? round(effect.spread) : 0;
+  const lengths = `${round(x)}px ${round(y)}px ${round(radius)}px`;
+  return spread === 0 ? `${lengths} ${color}` : `${lengths} ${spread}px ${color}`;
 }
 
-function effectCss(effect: unknown): string | null {
-  if (!isRecord(effect) || effect.visible === false) return null;
-  if (effect.type === "DROP_SHADOW") return dropShadowCss(effect);
-  if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number")
-    return `filter: blur(${round(effect.radius)}px)`;
-  return null;
+const SIDES = ["top", "right", "bottom", "left"] as const;
+
+/** Per-side weights when the design sets them apart, else null. */
+function sideWeights(node: FigmaNodeDocument): number[] | null {
+  const weights = node.individualStrokeWeights;
+  if (!isRecord(weights)) return null;
+  return SIDES.map((side) => {
+    const weight = weights[side];
+    return typeof weight === "number" ? weight : 0;
+  });
 }
 
-function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
-  const effects = node.effects;
-  if (!Array.isArray(effects)) return;
-  for (const effect of effects) {
-    const css = effectCss(effect);
-    if (css !== null) styles.push(css);
+/** How much of the stroke lies inside the box. */
+function strokeInsideShare(node: FigmaNodeDocument): number {
+  if (node.strokeAlign === "OUTSIDE") return 0;
+  return node.strokeAlign === "CENTER" ? 0.5 : 1;
+}
+
+/** One shadow per stroked side; the part inside the box is inset. */
+function sideStrokeShadows(weights: number[], insideShare: number, color: string): string[] {
+  const directions = [
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+    [1, 0],
+  ];
+  return weights.flatMap((weight, side) => {
+    const [dx = 0, dy = 0] = directions[side] ?? [];
+    const inside = weight * insideShare;
+    const outside = weight - inside;
+    const shadow = (size: number) => `${round(dx * size)}px ${round(dy * size)}px 0px ${color}`;
+    return [
+      ...(inside > 0 ? [`inset ${shadow(inside)}`] : []),
+      ...(outside > 0 ? [shadow(-outside)] : []),
+    ];
+  });
+}
+
+/**
+ * A stroke never moves layout in figma, but a CSS border would: children are
+ * positioned from the inner edge of their parent's border. An outline follows
+ * the corner radius and moves nothing. It has no per-side widths, so those
+ * become shadows, returned for the node's one box-shadow declaration.
+ */
+function strokeCss(node: FigmaNodeDocument, ctx: RenderContext, styles: string[]): string[] {
+  if (node.type === "TEXT") return [];
+  const color = strokeValue(node, ctx);
+  if (color === null) return [];
+  const insideShare = strokeInsideShare(node);
+  const sides = sideWeights(node);
+  if (sides !== null) return sideStrokeShadows(sides, insideShare, color);
+  const weight = typeof node.strokeWeight === "number" ? node.strokeWeight : 0;
+  if (weight <= 0) return [];
+  const dashed = Array.isArray(node.strokeDashes) && node.strokeDashes.length > 0;
+  styles.push(`outline: ${round(weight)}px ${dashed ? "dashed" : "solid"} ${color}`);
+  if (insideShare > 0) styles.push(`outline-offset: ${round(-weight * insideShare)}px`);
+  return [];
+}
+
+function effectsCss(node: FigmaNodeDocument, styles: string[], strokeShadows: string[]): void {
+  const shadows = [...strokeShadows];
+  for (const effect of visibleEntries(node.effects)) {
+    if (effect.type === "DROP_SHADOW") {
+      const shadow = dropShadowCss(effect, drawsShadowSpread(node));
+      if (shadow !== null) shadows.push(shadow);
+    } else if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number") {
+      styles.push(`filter: blur(${round(effect.radius)}px)`);
+    }
   }
+  // One declaration for all of them: a second box-shadow would replace the first.
+  if (shadows.length > 0)
+    styles.push(`${node.type === "TEXT" ? "text" : "box"}-shadow: ${shadows.join(", ")}`);
+}
+
+/** Chrome draws U+2028, figma's Shift+Enter break, as nothing. */
+function textOf(node: FigmaNodeDocument): string {
+  return typeof node.characters === "string" ? node.characters.replaceAll("\u2028", "\n") : "";
+}
+
+const TEXT_ALIGN = new Map<unknown, string>([
+  ["LEFT", "left"],
+  ["CENTER", "center"],
+  ["RIGHT", "right"],
+  ["JUSTIFIED", "justify"],
+]);
+
+const TEXT_BLOCK_ALIGN = new Map<unknown, string>([
+  ["CENTER", "center"],
+  ["BOTTOM", "end"],
+]);
+
+function textAlignmentCss(style: Record<string, unknown>, styles: string[]): void {
+  const inline = TEXT_ALIGN.get(style.textAlignHorizontal);
+  if (inline !== undefined) styles.push(`text-align: ${inline}`);
+  const block = TEXT_BLOCK_ALIGN.get(style.textAlignVertical);
+  if (block !== undefined) styles.push(`align-content: ${block}`);
 }
 
 function textCss(node: FigmaNodeDocument, styles: string[]): void {
+  styles.push("white-space: pre-wrap");
   const s = node.style;
   if (!isRecord(s)) return;
   // fontFamily is the one content-controlled string that reaches CSS — strip
@@ -162,6 +263,7 @@ function textCss(node: FigmaNodeDocument, styles: string[]): void {
   if (typeof s.lineHeightPx === "number") styles.push(`line-height: ${round(s.lineHeightPx)}px`);
   if (typeof s.letterSpacing === "number" && s.letterSpacing !== 0)
     styles.push(`letter-spacing: ${round(s.letterSpacing)}px`);
+  textAlignmentCss(s, styles);
   if (isVerticallyTrimmed(node, s.lineHeightPx)) {
     styles.push("text-box-trim: trim-both", "text-box-edge: cap alphabetic");
   }
@@ -178,7 +280,7 @@ function isVerticallyTrimmed(node: FigmaNodeDocument, lineHeightPx: unknown): bo
   if (typeof lineHeightPx !== "number") return false;
   const box = boxOf(node);
   if (box === null || box.height >= lineHeightPx - 1) return false;
-  return typeof node.characters === "string" && !node.characters.includes("\n");
+  return typeof node.characters === "string" && !textOf(node).includes("\n");
 }
 
 interface RenderContext {
@@ -202,18 +304,55 @@ function uniqueSlug(ctx: RenderContext, name: string): string {
   return slug;
 }
 
+type PaintProperty = "fills" | "strokes";
+
+function drawnPaint(
+  node: FigmaNodeDocument,
+  property: PaintProperty,
+): Record<string, unknown> | undefined {
+  return visibleEntries(node[property])[0];
+}
+
+/** The paint's variable holds only the colour, so a var() would drop the opacity of a translucent paint. */
+function bakesBoundPaint(node: FigmaNodeDocument, property: PaintProperty): boolean {
+  const paint = drawnPaint(node, property);
+  return !!paint && paintOpacity(paint) < 1;
+}
+
+function boundOr(
+  node: FigmaNodeDocument,
+  property: PaintProperty,
+  literal: string,
+  ctx: RenderContext,
+): string {
+  const resolved = ctx.bindings.resolved.find(
+    (r) => r.nodeId === node.id && r.property === property,
+  );
+  if (resolved && !bakesBoundPaint(node, property))
+    return `var(${cssVarName(resolved.compositionVariableId)}, ${literal})`;
+  return literal;
+}
+
 function backgroundValue(node: FigmaNodeDocument, ctx: RenderContext): string | null {
   const literal = fillCss(node);
-  if (literal === null) return null;
-  const resolved = ctx.bindings.resolved.find(
-    (r) => r.nodeId === node.id && r.property === "fills",
-  );
-  if (resolved) return `var(${cssVarName(resolved.compositionVariableId)}, ${literal})`;
-  return literal;
+  return literal === null ? null : boundOr(node, "fills", literal, ctx);
+}
+
+function strokeValue(node: FigmaNodeDocument, ctx: RenderContext): string | null {
+  const stroke = drawnPaint(node, "strokes");
+  if (stroke?.type !== "SOLID") return null;
+  const literal = figmaColorToCss(stroke.color, paintOpacity(stroke));
+  return literal === null ? null : boundOr(node, "strokes", literal, ctx);
 }
 
 function unresolvedAttr(node: FigmaNodeDocument, ctx: RenderContext): string {
   const props = ctx.bindings.unresolved.filter((u) => u.nodeId === node.id).map((u) => u.property);
+  for (const property of ["fills", "strokes"] as const) {
+    const bound = ctx.bindings.resolved.some(
+      (r) => r.nodeId === node.id && r.property === property,
+    );
+    if (bound && bakesBoundPaint(node, property)) props.push(property);
+  }
   if (props.length === 0) return "";
   return ` data-figma-unresolved="${escapeHtml(props.join(" "))}"`;
 }
@@ -244,15 +383,27 @@ function geometryCss(node: FigmaNodeDocument, parentBox: Box, isRoot: boolean): 
   return styles;
 }
 
+/** Figma leaves cornerRadius out when the corners differ; the list runs clockwise from the top left, as in CSS. */
+function mixedCornerRadii(node: FigmaNodeDocument): string | null {
+  const radii = node.rectangleCornerRadii;
+  if (!Array.isArray(radii) || radii.length !== 4) return null;
+  if (!radii.every((r) => typeof r === "number" && r >= 0) || !radii.some((r) => r > 0))
+    return null;
+  return radii.map((r) => `${round(r)}px`).join(" ");
+}
+
 /** Corner-radius + clip describe the node's OWN shape — meaningless once
  * that shape has already been baked into a rasterized image (see
  * decorationCss). Opacity stays separate: it's compositing, still correct
  * to apply on top of a raster/vector export. */
 function cornerAndClipCss(node: FigmaNodeDocument, styles: string[]): void {
+  const mixedRadii = mixedCornerRadii(node);
   if (node.type === "ELLIPSE") {
     styles.push("border-radius: 50%");
   } else if (typeof node.cornerRadius === "number" && node.cornerRadius > 0) {
     styles.push(`border-radius: ${round(node.cornerRadius)}px`);
+  } else if (mixedRadii !== null) {
+    styles.push(`border-radius: ${mixedRadii}`);
   }
   if (node.clipsContent === true) styles.push("overflow: hidden");
 }
@@ -264,6 +415,7 @@ function opacityCss(node: FigmaNodeDocument, styles: string[]): void {
 
 function decorationCss(node: FigmaNodeDocument, ctx: RenderContext, rasterized: boolean): string[] {
   const styles: string[] = [];
+  let strokeShadows: string[] = [];
   // A rasterized node's fill/shape is already baked into the exported image
   // — background-color/border-radius on top of it would double-paint (a
   // flat color block behind or around the real art). Opacity and effects
@@ -283,9 +435,10 @@ function decorationCss(node: FigmaNodeDocument, ctx: RenderContext, rasterized: 
       styles.push(bg.includes("gradient(") ? `background: ${bg}` : `background-color: ${bg}`);
     }
     cornerAndClipCss(node, styles);
+    strokeShadows = strokeCss(node, ctx, styles);
   }
   opacityCss(node, styles);
-  effectsCss(node, styles);
+  effectsCss(node, styles, strokeShadows);
   return styles;
 }
 
@@ -331,8 +484,7 @@ function renderNodeHtml(
   }
 
   if (node.type === "TEXT") {
-    const text = typeof node.characters === "string" ? escapeHtml(node.characters) : "";
-    return `<div ${idAttrs} style="${style}">${text}</div>`;
+    return `<div ${idAttrs} style="${style}">${escapeHtml(textOf(node))}</div>`;
   }
 
   return `<div ${idAttrs} style="${style}">${renderChildren(node, ctx, depth, boxOf(node) ?? parentBox)}</div>`;

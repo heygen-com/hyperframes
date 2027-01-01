@@ -1,9 +1,19 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, test } from "node:test";
+import fs, { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDirectMediaUrl, freezeUrl, freezeLocalFile } from "./freeze.mjs";
+import { mediaTransport } from "./media-fetch.mjs";
+// These tests stub globalThis.fetch; media downloads reach the same stub.
+const transportFetch = mediaTransport.fetch;
+beforeEach(() => {
+  mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);
+});
+afterEach(() => {
+  mediaTransport.fetch = transportFetch;
+});
 
 const HOSTILE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script>' +
@@ -52,6 +62,32 @@ test("rejects local / private hosts (SSRF guard, m11)", () => {
   assert.equal(isDirectMediaUrl("https://172.40.0.1/a.mp4"), true, "172.40 is public");
   assert.equal(isDirectMediaUrl("https://11.example.com/a.mp4"), true);
 });
+
+for (const replaced of [false, true]) {
+  test(`a failed standalone download ${replaced ? "keeps a replacement" : "removes its partial file"}`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "media-use-freeze-"));
+    const dest = join(dir, "download.cube");
+    const write = fs.writeFileSync;
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    t.mock.method(mediaTransport, "fetch", async () => new Response("preset"));
+    t.mock.method(fs, "writeFileSync", (file, bytes, options) => {
+      write(file, bytes.subarray(0, 2), options);
+      if (replaced) {
+        fs.renameSync(dest, join(dir, "moved.cube"));
+        write(dest, "another preset", { flag: "wx" });
+      }
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(freezeUrl("https://example.com/look.cube", dest), /disk full/);
+    if (replaced) assert.equal(readFileSync(dest, "utf8"), "another preset");
+    else assert.equal(fs.existsSync(dest), false);
+  });
+}
 
 test("freezeUrl strips <script>, on* handlers and javascript: hrefs from a fetched SVG", async (t) => {
   t.mock.method(

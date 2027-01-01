@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, describe, expect, it, mock, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,16 +8,21 @@ import {
   parseVideoElements,
   parseImageElements,
 } from "../../../../../engine/src/services/videoFrameExtractor.js";
+import { pageText } from "../../../../../engine/src/utils/withoutFileNames.js";
 import { resolveReferencedStart } from "../../../../../engine/src/services/referenceResolver.js";
 import { collectRenderMedia } from "../../renderMediaCollector.js";
 
 const workDir = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 afterAll(() => rmSync(workDir, { recursive: true, force: true }));
 import { createHash } from "node:crypto";
+import { parseHTML } from "linkedom";
 import {
   hasAutoStartVideos,
+  hasRuntimeMediaChanges,
   hasScriptedAudioVolumeAutomation,
   hasVariableBoundMedia,
+  probeHoldFitsCapture,
+  probeVideoHold,
   reportedLengthSource,
 } from "./probeStage.js";
 
@@ -33,7 +38,13 @@ let mediaPreflightSignal: AbortSignal | undefined;
 let mediaPreflightComposition: unknown;
 let afterMediaPreflight: (() => void) | null = null;
 let fileServerCloseCallCount = 0;
+let compositionDuration = 5;
+let consoleLines: string[] = [];
 let browserMediaResults: unknown[] = [];
+let browserMediaError: Error | null = null;
+let pageEvaluateHandler: ((fn: unknown, ...args: unknown[]) => Promise<unknown>) | null = null;
+// Media sizes the mocked FFmpeg probe reports, by resolved path; any other path fails to probe.
+const mediaSizes = new Map<string, { width: number; height: number }>();
 
 type MockSession = {
   id: number;
@@ -68,6 +79,10 @@ const beginFrameProbeCalls: Array<{
   frameTimeTicks: number;
   intervalMs: number;
 }> = [];
+type OnWalked = (done: number, total: number) => void;
+let shadowed: string[] = [];
+let sampledVideo: string | undefined;
+let walkVolumes: (onWalked: OnWalked) => void = () => {};
 const createdSessions: MockSession[] = [];
 const closedSessions: MockSession[] = [];
 const durationProbeSessions: MockSession[] = [];
@@ -82,6 +97,9 @@ function resetRetryMocks() {
   closeCaptureSessionCallCount = 0;
   probeBeginFrameAlive = true;
   beginFrameProbeCalls.length = 0;
+  sampledVideo = undefined;
+  shadowed = [];
+  walkVolumes = () => {};
   createdSessions.length = 0;
   closedSessions.length = 0;
   durationProbeSessions.length = 0;
@@ -92,6 +110,10 @@ function resetRetryMocks() {
   afterMediaPreflight = null;
   fileServerCloseCallCount = 0;
   browserMediaResults = [];
+  compositionDuration = 5;
+  consoleLines = [];
+  pageEvaluateHandler = null;
+  mediaSizes.clear();
 }
 
 mock.module("../../assetMediaType.js", () => ({
@@ -113,6 +135,12 @@ mock.module("@hyperframes/engine", () => ({
   parseImageElements,
   resolveReferencedStart,
   videoAudioId,
+  resolveProjectRelativeSrc: (src: string, projectDir: string) => `${projectDir}/${src}`,
+  extractMediaMetadata: async (path: string) => {
+    const size = mediaSizes.get(path);
+    if (!size) throw new Error(`ffprobe failed: ${path}`);
+    return size;
+  },
   createCaptureSession: async (
     _url: string,
     _dir: string,
@@ -130,16 +158,19 @@ mock.module("@hyperframes/engine", () => ({
     const session: MockSession = {
       id: sessionId,
       isInitialized: false,
-      browserConsoleBuffer: [],
+      browserConsoleBuffer: [...consoleLines],
       page: {
         sessionId,
-        evaluate: async () => ({
-          timelineKeys: [],
-          hfDuration: 5,
-          gsapLoaded: false,
-          totalDurationMs: 5000,
-          __hf: {},
-        }),
+        evaluate: async (fn?: unknown, ...args: unknown[]) => {
+          if (pageEvaluateHandler) return pageEvaluateHandler(fn, ...args);
+          return {
+            timelineKeys: [],
+            hfDuration: 5,
+            gsapLoaded: false,
+            totalDurationMs: 5000,
+            __hf: {},
+          };
+        },
       },
       launchCaptureMode: (cfg as { forceScreenshot?: boolean }).forceScreenshot
         ? "screenshot"
@@ -157,9 +188,10 @@ mock.module("@hyperframes/engine", () => ({
     }
     session.isInitialized = true;
   },
+  pageText,
   getCompositionDuration: async (session: MockSession) => {
     durationProbeSessions.push(session);
-    return 5;
+    return compositionDuration;
   },
   getCompositionLengthSource: async () => ({
     from: "media",
@@ -182,6 +214,8 @@ mock.module("@hyperframes/engine", () => ({
   },
   // Mirror of the real engine classifier. Canonical tests + pattern list
   // live in frameCapture-transientErrors.test.ts — update both if patterns change.
+  isMemoryExhaustionError: (error: unknown) =>
+    /^out of memory\.?$/i.test(error instanceof Error ? error.message.trim() : ""),
   isTransientBrowserError: (error: unknown) => {
     const msg = error instanceof Error ? error.message : String(error);
     if (/Composition has zero duration[\s\S]*Runtime ready: false/.test(msg)) return true;
@@ -205,14 +239,35 @@ mock.module("../../fileServer.js", () => ({
 }));
 
 mock.module("../../htmlCompiler.js", () => ({
-  discoverMediaFromBrowser: async () => browserMediaResults,
-  discoverAudioVolumeAutomationFromTimeline: async () => [],
+  discoverMediaFromBrowser: async () => {
+    if (browserMediaError) throw browserMediaError;
+    return browserMediaResults;
+  },
+  discoverAudioVolumeAutomationFromTimeline: async (
+    _page: unknown,
+    targets: { id: string }[],
+    _duration: unknown,
+    _fps: unknown,
+    onWalked: OnWalked,
+    mutedIds: string[],
+  ) => {
+    shadowed = mutedIds;
+    walkVolumes(onWalked);
+    return sampledVideo
+      ? targets
+          .filter((t) => t.id === sampledVideo)
+          .map(({ id }) => ({ id, keyframes: [{ time: 1, volume: 0 }] }))
+      : [];
+  },
   discoverVideoVisibilityFromTimeline: async () => [],
   recompileWithResolutions: async (c: unknown) => c,
   resolveCompositionDurations: async () => [],
 }));
 
+const notedStaticDedupActivity: object[] = [];
 mock.module("../shared.js", () => ({
+  noteCaptureActivity: (job: object) => notedStaticDedupActivity.push(job),
+  reportFilmWalkProgress: () => {},
   BROWSER_MEDIA_EPSILON: 0.0001,
   projectBrowserEndToCompositionTimeline: (
     existingStart: number,
@@ -264,7 +319,7 @@ function makeProbeInput(overrides: {
   };
 
   return {
-    projectDir: "/tmp/hf-probe-test-project",
+    projectDir: workDir,
     workDir: workDir,
     job: {
       id: "probe-test",
@@ -350,6 +405,24 @@ describe("hasScriptedAudioVolumeAutomation", () => {
   });
 });
 
+describe("a film with no length", () => {
+  // fails without the fix: the page's lines went into the error with their addresses.
+  it.each([
+    [true, "http://localhost:1/js/scene.js:12:5"],
+    [false, "http://localhost:1/….js:12:5"],
+  ])("with file names in errors %s, its error shows %s", async (fileNamesInErrors, shown) => {
+    resetRetryMocks();
+    compositionDuration = 0;
+    consoleLines = ["[Browser:PAGEERROR] no scene at http://localhost:1/js/scene.js:12:5"];
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const cfg = { ...input.cfg, fileNamesInErrors };
+    await expect(runProbeStage({ ...input, cfg })).rejects.toThrow(
+      `Browser: [Browser:PAGEERROR] no scene at ${shown}`,
+    );
+  });
+});
+
 describe("hasAutoStartVideos", () => {
   it("detects a real auto-start video element", () => {
     expect(hasAutoStartVideos(`<video src="a.mp4" data-hf-auto-start="">`)).toBe(true);
@@ -400,7 +473,314 @@ describe("hasVariableBoundMedia", () => {
 
     expect(hasVariableBoundMedia(`${declared}${video}</body></html>`, undefined)).toBe(true);
   });
+
+  it("requires a browser probe when an inlined sub-composition declared the default", () => {
+    // Inlining drops a full-document sub-composition's <html data-composition-variables> and the
+    // inner root's data-composition-id; the compiled table, keyed by the host, keeps the merged value.
+    const mount =
+      `<div data-composition-id="card" data-composition-file="compositions/card.html">` +
+      `<div data-hf-inner-root="true"><video id="v" src="placeholder.mp4" data-var-src="src"></video></div>` +
+      `</div>`;
+    const html = `<html><body>${mount}</body></html>`;
+
+    expect(hasVariableBoundMedia(html, undefined, { card: { src: "clip.mp4" } })).toBe(true);
+    expect(hasVariableBoundMedia(html, undefined, { card: { other: "clip.mp4" } })).toBe(false);
+    expect(hasVariableBoundMedia(html, undefined, {})).toBe(false);
+  });
+
+  it("matches a repeated mount through the host's runtime composition id", () => {
+    const mount =
+      `<div data-composition-id="card__hf2" data-hf-original-composition-id="card">` +
+      `<div data-hf-inner-root="true"><video id="v" src="placeholder.mp4" data-var-src="src"></video></div>` +
+      `</div>`;
+
+    expect(
+      hasVariableBoundMedia(`<html><body>${mount}</body></html>`, undefined, {
+        card__hf1: { src: "a.mp4" },
+        card__hf2: { src: "b.mp4" },
+      }),
+    ).toBe(true);
+  });
+
+  it("lets the nearest scope's table entry answer alone, like the runtime", () => {
+    const nested =
+      `<div data-composition-id="outer"><div data-composition-id="inner">` +
+      `<video id="v" src="placeholder.mp4" data-var-src="src"></video></div></div>`;
+    const html = `<html><body>${nested}</body></html>`;
+
+    expect(
+      hasVariableBoundMedia(html, undefined, { outer: { src: "a.mp4" }, inner: { title: "x" } }),
+    ).toBe(false);
+    expect(hasVariableBoundMedia(html, undefined, { outer: { src: "a.mp4" } })).toBe(false);
+    expect(hasVariableBoundMedia(html, undefined, { inner: { src: "b.mp4" } })).toBe(true);
+  });
 });
+
+describe("hasVariableBoundMedia — page size", () => {
+  it("parses a large variables attribute once, not once per bound element", () => {
+    const values = JSON.stringify(
+      Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`k${i}`, "v"])),
+    );
+    const images = `<img src="a.png" data-var-src="missing">`.repeat(2_000);
+    const html = `<html><body><div data-variable-values='${values}'>${images}</div></body></html>`;
+    const parse = spyOn(JSON, "parse");
+    try {
+      expect(hasVariableBoundMedia(html, undefined)).toBe(false);
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("takes the conservative answer when the ancestor walks run past their budget", () => {
+    const depth = 600;
+    const images = `<img src="a.png" data-var-src="missing">`.repeat(2_000);
+    const html = `<html><body>${"<div>".repeat(depth)}${images}${"</div>".repeat(depth)}</body></html>`;
+
+    expect(hasVariableBoundMedia(html, undefined)).toBe(true);
+  });
+});
+
+describe("hasRuntimeMediaChanges", () => {
+  const page = (body: string, script: string) =>
+    `<html><body>${body}<script>${script}</script></body></html>`;
+
+  it("finds a source write aimed at a video by id or by selector", () => {
+    const video = `<div class="scene"><video id="clip" src="a.mp4"></video></div>`;
+    expect(
+      hasRuntimeMediaChanges(page(video, `document.getElementById("clip").src = "b.mp4";`)),
+    ).toBe(true);
+    expect(
+      hasRuntimeMediaChanges(page(video, `document.querySelector(".scene video").src = "b.mp4";`)),
+    ).toBe(true);
+    expect(
+      hasRuntimeMediaChanges(
+        page(
+          `<video><source id="s" src="a.mp4"></video>`,
+          `document.getElementById("s").src = "b";`,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  // fails without the fix: a write through a loop variable named no element, so the render kept the authored clip
+  // while preview and snapshot showed the script's.
+  it("probes a page with media when a source write's target can't be traced", () => {
+    const video = `<video data-clip src="red.mp4"></video>`;
+    const loop = `document.querySelectorAll("[data-clip]").forEach((el) => { el.src = "blue.mp4"; });`;
+    expect(hasRuntimeMediaChanges(page(video, loop))).toBe(true);
+    const listed = `for (const el of document.getElementsByTagName("video")) el.setAttribute("src", "b.mp4");`;
+    expect(hasRuntimeMediaChanges(page(video, listed))).toBe(true);
+    expect(hasRuntimeMediaChanges(page(`<img data-clip src="a.png">`, loop))).toBe(false);
+    const images = `const still = new Image(); still.src = "a.png";
+      const icon = document.createElement("img"); icon.setAttribute("src", "b.png");`;
+    expect(hasRuntimeMediaChanges(page(video, images))).toBe(false);
+  });
+
+  it("ignores source writes aimed at other elements", () => {
+    const body = `<img id="poster" class="still" src="a.png"><video id="clip" src="a.mp4"></video>`;
+    const script = `document.getElementById("poster").src = "b.png";
+      document.querySelector(".still").setAttribute("src", "c.png");`;
+    expect(hasRuntimeMediaChanges(page(body, script))).toBe(false);
+    const malformed = `document.querySelector("[[bad").src = "d.png";`;
+    expect(hasRuntimeMediaChanges(page(body, malformed))).toBe(true);
+    expect(
+      hasRuntimeMediaChanges(page(`<img id="clip">`, `document.getElementById("clip").src = "b";`)),
+    ).toBe(false);
+  });
+
+  it("answers id writes from one index, with no document lookup per write", () => {
+    const count = 2_000;
+    const divs = Array.from({ length: count }, (_, i) => `<div id="d${i}"></div>`);
+    const writes = Array.from(
+      { length: count },
+      (_, i) => `document.getElementById("n${i}").src = "x";`,
+    );
+    const html = page(`${divs.join("")}<video id="clip" src="a.mp4"></video>`, writes.join("\n"));
+    const lookups = documentLookupSpies();
+    try {
+      expect(hasRuntimeMediaChanges(html)).toBe(false);
+      expect(lookups.getElementById.mock.calls.length).toBe(0);
+      expect(lookups.querySelectorAll.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      lookups.restore();
+    }
+  });
+
+  it("finds a source write on a page written without the html, head or body tags", () => {
+    const html =
+      `<!doctype html><head><script>document.getElementById("clip").src = "b.mp4";</script></head>` +
+      `<body><video id="clip" src="a.mp4"></video></body>`;
+    expect(hasRuntimeMediaChanges(html)).toBe(true);
+  });
+
+  it("lets the browser probe decide when there are too many selectors to check", () => {
+    const videos = `<video src="a.mp4"></video>`.repeat(50);
+    const writes = Array.from(
+      { length: 8_000 },
+      (_, i) => `document.querySelector(".q${i}").src = "x";`,
+    );
+    expect(hasRuntimeMediaChanges(page(videos, writes.join("\n")))).toBe(true);
+  });
+
+  it("lets the browser probe decide a long selector against many media elements", () => {
+    const videos = `<video src="a.mp4"></video>`.repeat(100);
+    const selector = `${".nope > ".repeat(2_000)}video`;
+    const script = `document.querySelector(${JSON.stringify(selector)}).src = "x";`;
+    expect(hasRuntimeMediaChanges(page(videos, script))).toBe(true);
+    expect(hasRuntimeMediaChanges(page(`<video></video>`, script))).toBe(false);
+  });
+
+  it("lets the browser probe decide a selector with a sibling combinator", () => {
+    const script = `document.querySelector(".nope ~ .none").src = "x";`;
+    expect(hasRuntimeMediaChanges(page(`<video src="a.mp4"></video>`, script))).toBe(true);
+  });
+
+  it("still checks tag, class, attribute and child selectors without the browser", () => {
+    const body = `<div class="scene" data-x="a,b"><p><video src="a.mp4"></video></p></div>`;
+    const write = (selector: string) =>
+      page(body, `document.querySelector(${JSON.stringify(selector)}).src = "x";`);
+    const matches = elementMatchesSpy();
+    try {
+      expect(hasRuntimeMediaChanges(write(".scene > p > video"))).toBe(true);
+      expect(hasRuntimeMediaChanges(write('[data-x="a,b"] video'))).toBe(true);
+      expect(hasRuntimeMediaChanges(write(".other video, div > video"))).toBe(false);
+      expect(matches.mock.calls.length).toBe(3);
+    } finally {
+      matches.mockRestore();
+    }
+  });
+
+  it("leaves page-walking selectors on a deep page to the browser without matching them", () => {
+    const depth = 5_000;
+    const body = `${"<div class='d'>".repeat(depth)}<video src="a.mp4"></video>${"</div>".repeat(depth)}`;
+    const selectors = [
+      ".d:has(.none) video",
+      "div:not(.none) video",
+      ":nth-child(1) video",
+      "p:contains(x)",
+      ".d .d .d video",
+      "div video audio",
+    ];
+    const matches = elementMatchesSpy();
+    try {
+      for (const selector of selectors) {
+        const writes = Array.from(
+          { length: 500 },
+          (_, i) => `document.querySelector(${JSON.stringify(`${selector}.n${i}`)}).src = "x";`,
+        );
+        expect(hasRuntimeMediaChanges(page(body, writes.join("\n")))).toBe(true);
+      }
+      expect(matches).not.toHaveBeenCalled();
+    } finally {
+      matches.mockRestore();
+    }
+  });
+
+  it("charges each check for the media's ancestors and their attributes", () => {
+    const wide = `<div data-x="${"x".repeat(400_000)}">`;
+    const writes = Array.from(
+      { length: 2_000 },
+      (_, i) => `document.querySelector(".q${i} video").src = "x";`,
+    );
+    const deep = `${"<div>".repeat(20_000)}<video src="a.mp4"></video>${"</div>".repeat(20_000)}`;
+    const matches = elementMatchesSpy();
+    try {
+      expect(hasRuntimeMediaChanges(page(`${wide}<video></video></div>`, writes.join("\n")))).toBe(
+        true,
+      );
+      expect(hasRuntimeMediaChanges(page(deep, writes.join("\n")))).toBe(true);
+      expect(matches).not.toHaveBeenCalled();
+    } finally {
+      matches.mockRestore();
+    }
+  });
+
+  it("charges a long selector's whole text against every media element", () => {
+    const videos = `<div data-x="a"><video src="a.mp4"></video></div>`.repeat(100);
+    const longValue = `[data-x="${"y".repeat(20_000)}"] video`;
+    const longGap = `div${" ".repeat(20_000)}video`;
+    const matches = elementMatchesSpy();
+    try {
+      for (const selector of [longValue, longGap]) {
+        const script = `document.querySelector(${JSON.stringify(selector)}).src = "x";`;
+        expect(hasRuntimeMediaChanges(page(videos, script))).toBe(true);
+      }
+      expect(matches).not.toHaveBeenCalled();
+    } finally {
+      matches.mockRestore();
+    }
+  });
+
+  it("charges each simple test in a compound for the attribute text it reads", () => {
+    const video = `<video data-x="${"v".repeat(1_000)}" src="a.mp4"></video>`;
+    const selector = `video${"[data-x]".repeat(2_000)}`;
+    const script = `document.querySelector(${JSON.stringify(selector)}).src = "x";`;
+    const matches = elementMatchesSpy();
+    try {
+      expect(hasRuntimeMediaChanges(page(video, script))).toBe(true);
+      expect(matches).not.toHaveBeenCalled();
+    } finally {
+      matches.mockRestore();
+    }
+  });
+
+  it("reads no attribute text when every write targets an id", () => {
+    let proto = Object.getPrototypeOf(parseHTML("<p></p>").document.querySelector("p"));
+    while (proto && !Object.getOwnPropertyDescriptor(proto, "attributes")) {
+      proto = Object.getPrototypeOf(proto);
+    }
+    const original = Object.getOwnPropertyDescriptor(proto, "attributes")!;
+    let reads = 0;
+    Object.defineProperty(proto, "attributes", {
+      ...original,
+      get(this: Element) {
+        reads += 1;
+        return original.get!.call(this);
+      },
+    });
+    try {
+      const body = `<div data-x="a"><video id="clip" src="a.mp4"></video></div>`;
+      expect(hasRuntimeMediaChanges(page(body, `document.getElementById("x").src = "b";`))).toBe(
+        false,
+      );
+      expect(reads).toBe(0);
+    } finally {
+      Object.defineProperty(proto, "attributes", original);
+    }
+  });
+});
+
+/** Spies on linkedom's `Element.matches`, wherever on the prototype chain it lives. */
+function elementMatchesSpy() {
+  let proto = Object.getPrototypeOf(parseHTML("<p></p>").document.querySelector("p"));
+  while (proto && !Object.hasOwn(proto, "matches")) proto = Object.getPrototypeOf(proto);
+  return spyOn(proto as Element, "matches");
+}
+
+/** Spies on the linkedom document's own lookups, wherever on its prototype chain they live. */
+function documentLookupSpies() {
+  const owner = (name: string): object => {
+    for (
+      let proto = Object.getPrototypeOf(parseHTML("<html></html>").document);
+      proto;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      if (Object.hasOwn(proto, name)) return proto;
+    }
+    throw new Error(`no ${name} on the document`);
+  };
+  const getElementById = spyOn(owner("getElementById") as Document, "getElementById");
+  const querySelectorAll = spyOn(owner("querySelectorAll") as Document, "querySelectorAll");
+  return {
+    getElementById,
+    querySelectorAll,
+    restore() {
+      getElementById.mockRestore();
+      querySelectorAll.mockRestore();
+    },
+  };
+}
 
 describe("runProbeStage — forceScreenshot threading", () => {
   it("runs media-type preflight after the browser-reconciliation phase", async () => {
@@ -446,6 +826,77 @@ describe("runProbeStage — forceScreenshot threading", () => {
     expect(input.composition.images[0]?.start).toBe(4);
     expect(input.composition.images[0]?.end).toBe(6);
     expect(mediaPreflightComposition).toBe(input.composition);
+  });
+
+  it.each([
+    'clip.setAttribute("muted", "")',
+    "clip.muted = true",
+    "Object.assign(clip, { muted: true })",
+    'clip["muted"] = true',
+    'clip.toggleAttribute("muted", true)',
+  ])("takes the compiled video track out of a timed film after %s", async (script) => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = `<video id="clip" src="clip.mp4" data-start="0" data-duration="5" data-has-audio="true"></video>
+      <audio id="clip-audio" src="bed.wav" data-start="0" data-duration="5"></audio>
+      <script>const clip = document.getElementById("clip"); ${script};</script>`;
+    const media = collectRenderMedia(input.compiled.html);
+    Object.assign(input.composition, media, { duration: 5 });
+    expect(input.composition.audios).toHaveLength(2);
+    browserMediaResults = [
+      { ...media.videos[0], tagName: "video", duration: 5, muted: true },
+      { id: "alwaysSilent", tagName: "video", muted: true },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    await runProbeStage(input);
+    expect(input.composition.audios.map((track) => track.src)).toEqual(["bed.wav"]);
+    expect(input.composition.videos[0]?.hasAudio).toBe(false);
+    expect(shadowed).toEqual(["clip"]);
+  });
+
+  it("keeps the video's fade off a separate audio with the same track name", async () => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = `<video id="clip" src="clip.mp4" data-start="0" data-duration="5" data-has-audio="true"></video>
+      <audio id="clip-audio" src="bed.wav" data-start="0" data-duration="5"></audio>
+      <script>clip.volume=0</script>`;
+    Object.assign(input.composition, collectRenderMedia(input.compiled.html), { duration: 5 });
+    sampledVideo = "clip";
+    const { runProbeStage } = await import("./probeStage.js");
+    await runProbeStage(input);
+    expect(input.composition.audios.map((track) => [track.src, track.volumeKeyframes])).toEqual([
+      ["bed.wav", undefined],
+      ["clip.mp4", [{ time: 1, volume: 0 }]],
+    ]);
+  });
+
+  it.each([0, 0.25, 1])("keeps volume %s on an inserted video after extraction", async (volume) => {
+    resetRetryMocks();
+    const input = makeProbeInput({});
+    input.compiled.html = '<script>document.createElement("video")</script>';
+    input.composition.duration = 5;
+    browserMediaResults = [
+      {
+        id: "clip",
+        src: "clip.mp4",
+        tagName: "video",
+        hasAudio: true,
+        start: 0,
+        end: 5,
+        mediaStart: 0,
+        duration: 5,
+        loop: false,
+        muted: false,
+        volume,
+      },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    const { appendAutoDetectedVideoAudio } = await import("./extractVideosStage.js");
+    await runProbeStage(input);
+    appendAutoDetectedVideoAudio(input.composition, [
+      { videoId: "clip", metadata: { hasAudio: true } },
+    ]);
+    expect(input.composition.audios.map((track) => track.volume)).toEqual([volume]);
   });
 
   it("preserves browser-discovered loops on audio and audible video tracks", async () => {
@@ -723,6 +1174,39 @@ describe("runProbeStage — forceScreenshot threading", () => {
     },
   );
 
+  it("closes its browser and file server when cancelled half way through a walk over the film", async () => {
+    resetRetryMocks();
+    let cancelled = false;
+    let walked = 0;
+    walkVolumes = (onWalked) => {
+      for (; walked < 10; walked++) {
+        cancelled = walked === 5;
+        onWalked(walked, 10);
+      }
+    };
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    input.composition.audios.push({
+      id: "music",
+      src: "music.m4a",
+      start: 0,
+      end: 5,
+      mediaStart: 0,
+      layer: 0,
+      type: "audio",
+    });
+    input.assertNotAborted = () => {
+      if (cancelled) throw new Error("render_cancelled");
+    };
+
+    await expect(runProbeStage(input)).rejects.toThrow("render_cancelled");
+
+    expect(walked).toBe(5);
+    expect(createdSessions.length).toBe(1);
+    expect(closedSessions).toEqual(createdSessions);
+    expect(fileServerCloseCallCount).toBe(1);
+  });
+
   it("does not add back clips the collector dropped", async () => {
     resetRetryMocks();
     const common = { start: 1, end: 4, duration: 3, mediaStart: 0, volume: 1, muted: false };
@@ -822,6 +1306,97 @@ describe("runProbeStage — forceScreenshot threading", () => {
 
     expect(input.composition.videos[0]?.src).toBe("runtime-still.asset");
     expect(mediaPreflightComposition).toBe(input.composition);
+  });
+
+  it.each(["take one.mp4", "café.mp4", "take%20one.mp4", "caf%C3%A9.mp4"])(
+    "mixes the sound of a clip whose src is written %s once, however the browser spells it",
+    async (name) => {
+      resetRetryMocks();
+      const timing = { start: 0, end: 5, duration: 5, mediaStart: 0, loop: false, volume: 1 };
+      browserMediaResults = [
+        {
+          id: "clip",
+          tagName: "video",
+          src: new URL(name, "http://127.0.0.1:0/").href,
+          hasAudio: true,
+          muted: false,
+          ...timing,
+        },
+      ];
+      const { runProbeStage } = await import("./probeStage.js");
+      const { appendAutoDetectedVideoAudio } = await import("./extractVideosStage.js");
+      const input = makeProbeInput({});
+      input.composition.duration = 5;
+      input.composition.videos.push({
+        id: "clip",
+        src: name,
+        start: 0,
+        end: 5,
+        mediaStart: 0,
+        loop: false,
+        hasAudio: true,
+      });
+      input.composition.audios.push({
+        id: videoAudioId("clip"),
+        src: name,
+        start: 0,
+        end: 5,
+        mediaStart: 0,
+        layer: 0,
+        type: "video",
+      });
+
+      await runProbeStage({ ...input, measuresShownBoxes: true });
+      appendAutoDetectedVideoAudio(input.composition, [
+        { videoId: "clip", metadata: { hasAudio: true } },
+      ]);
+
+      expect(input.composition.videos[0]?.src).toBe(name);
+      expect(input.composition.audios.map((audio) => audio.id)).toEqual([videoAudioId("clip")]);
+    },
+  );
+
+  it("mixes a video once at its authored gain when a source child selects another file", async () => {
+    resetRetryMocks();
+    const timing = { start: 0, mediaStart: 0, loop: false };
+    browserMediaResults = [
+      {
+        ...timing,
+        id: "clip",
+        tagName: "video",
+        src: "selected.mp4",
+        end: 5,
+        duration: 5,
+        durationInferred: true,
+        hasAudio: true,
+        muted: false,
+        volume: 0.4,
+      },
+    ];
+    const { runProbeStage } = await import("./probeStage.js");
+    const { appendAutoDetectedVideoAudio } = await import("./extractVideosStage.js");
+    const input = makeProbeInput({});
+    input.composition.duration = 5;
+    const placeholder = { ...timing, src: "placeholder.mp4", end: 3 };
+    input.composition.videos.push({ ...placeholder, id: "clip", hasAudio: true });
+    input.composition.audios.push({
+      ...placeholder,
+      id: videoAudioId("clip"),
+      layer: 0,
+      type: "video",
+      volume: 0.4,
+    });
+    input.compiled.html = `<video id="clip" data-hf-inferred-duration data-volume="0.4">
+      <source src="placeholder.mp4" data-var-src="take">
+    </video>`;
+    input.job.config.variables = { take: "selected.mp4" };
+
+    await runProbeStage(input);
+    appendAutoDetectedVideoAudio(input.composition, [
+      { videoId: "clip", metadata: { hasAudio: true } },
+    ]);
+
+    expect(input.composition.audios).toMatchObject([{ src: "selected.mp4", end: 5, volume: 0.4 }]);
   });
 
   it("uses selected intrinsic duration only when the variable-bound duration was inferred", async () => {
@@ -1113,6 +1688,21 @@ describe("runProbeStage — forceScreenshot threading", () => {
     expect(capturedCfgs).toHaveLength(0);
   });
 
+  it("opens a page for a video larger than the canvas, and none for a film without one", async () => {
+    resetRetryMocks();
+    const { runProbeStage } = await import("./probeStage.js");
+    for (const measuresShownBoxes of [false, true]) {
+      capturedCfgs.length = 0;
+      const input = makeProbeInput({});
+      input.composition.duration = 5;
+      input.compiled.html = `<video id="clip" src="clip.mp4" data-start="0" data-duration="5"></video>`;
+      await runProbeStage({ ...input, measuresShownBoxes });
+      expect(capturedCfgs.length > 0, `measuresShownBoxes ${measuresShownBoxes}`).toBe(
+        measuresShownBoxes,
+      );
+    }
+  });
+
   it("probes when a source child of existing media is mutated", async () => {
     resetRetryMocks();
     capturedCfgs.length = 0;
@@ -1208,6 +1798,32 @@ describe("runProbeStage — forceScreenshot threading", () => {
     expect(input.cfg.forceScreenshot).toBe(false);
   });
 
+  it("defers the probe's still-frame check and gives its session the render's memo and page hash", async () => {
+    capturedOptions.length = 0;
+    const { runProbeStage } = await import("./probeStage.js");
+    const staticDedupMemo = {};
+    await runProbeStage({ ...makeProbeInput({}), staticDedupMemo });
+    const options = capturedOptions[0] as {
+      deferStaticDedup?: boolean;
+      staticDedupMemo?: object;
+      compositionHash?: string;
+    };
+    expect(options.deferStaticDedup).toBe(true);
+    expect(options.staticDedupMemo).toBe(staticDedupMemo);
+    expect(options.compositionHash).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("reports the deferred check's screenshots to the render's stall watcher when its session is reused", async () => {
+    capturedOptions.length = 0;
+    notedStaticDedupActivity.length = 0;
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    await runProbeStage(input);
+    const options = capturedOptions[0] as { onStaticDedupActivity?: () => void };
+    options.onStaticDedupActivity?.();
+    expect(notedStaticDedupActivity).toEqual([input.job]);
+  });
+
   it("passes forceScreenshot:false through unchanged when neither cfg nor stage input forces it", async () => {
     capturedCfgs.length = 0;
 
@@ -1225,6 +1841,7 @@ describe("runProbeStage — forceScreenshot threading", () => {
 
 describe("runProbeStage — render variable threading", () => {
   it("passes render variables to the duration-discovery capture session", async () => {
+    resetRetryMocks();
     capturedOptions.length = 0;
     const { runProbeStage } = await import("./probeStage.js");
     const input = makeProbeInput({ stageForceScreenshot: false });
@@ -1234,6 +1851,67 @@ describe("runProbeStage — render variable threading", () => {
 
     expect(capturedOptions[0]).toMatchObject({
       variables: { short: true, sceneCount: 2 },
+    });
+  });
+});
+
+describe("probeVideoHold", () => {
+  it("holds each readable local video with its size, leaving runtime-set and remote sources live", async () => {
+    resetRetryMocks();
+    mediaSizes.set("/p/4k.mp4", { width: 3840, height: 2160 });
+    const html = `<body>
+      <video id="local" src="4k.mp4"></video>
+      <video id="bound" src="4k.mp4" data-var-src="clip"></video>
+      <video id="sourced"><source src="4k.mp4" data-var-src="clip"></video>
+      <video id="remote" src="https://cdn.example/4k.mp4"></video>
+      <video id="unreadable" src="missing.mp4"></video>
+    </body>`;
+    const videos = ["local", "bound", "sourced", "remote", "unreadable"].map((id) => ({
+      id,
+      src:
+        id === "remote"
+          ? "https://cdn.example/4k.mp4"
+          : id === "unreadable"
+            ? "missing.mp4"
+            : "4k.mp4",
+    }));
+
+    expect(await probeVideoHold(videos, html, "/p", "/p/compiled")).toEqual({
+      skipReadinessVideoIds: ["local"],
+      videoMetadataHints: [{ id: "local", width: 3840, height: 2160 }],
+    });
+  });
+});
+
+describe("probeHoldFitsCapture", () => {
+  it("lets capture reuse the probe page only when capture holds every video the probe held", () => {
+    expect(probeHoldFitsCapture(["a", "b"], ["a", "b", "c"])).toBe(true);
+    expect(probeHoldFitsCapture(["a", "b"], ["a"])).toBe(false);
+    expect(probeHoldFitsCapture(undefined, [])).toBe(true);
+  });
+});
+
+describe("runProbeStage — video hold", () => {
+  // fails without the fix: the probe page loaded every clip live, so 40 clips of one 4K file froze Chrome.
+  it("opens the probe page with the composition's local videos held at their FFmpeg size", async () => {
+    resetRetryMocks();
+    capturedOptions.length = 0;
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({ stageForceScreenshot: false });
+    mediaSizes.set(`${input.projectDir}/4k.mp4`, { width: 3840, height: 2160 });
+    input.composition.videos = [
+      { id: "c0", src: "4k.mp4", start: 0, end: 2, mediaStart: 0, hasAudio: false },
+      { id: "c1", src: "4k.mp4", start: 2, end: 4, mediaStart: 30, hasAudio: false },
+    ] as never[];
+
+    await runProbeStage(input);
+
+    expect(capturedOptions[0]).toMatchObject({
+      skipReadinessVideoIds: ["c0", "c1"],
+      videoMetadataHints: [
+        { id: "c0", width: 3840, height: 2160 },
+        { id: "c1", width: 3840, height: 2160 },
+      ],
     });
   });
 });
@@ -1382,6 +2060,31 @@ describe("runProbeStage — transient browser error retry (#1687)", () => {
     expect(closeCaptureSessionCallCount).toBe(input.expectedAttempts);
   }
 
+  it("gives a second attempt and a reopened probe the render's record of a passed setup", async () => {
+    const onSetupPassed = () => {};
+    const { runProbeStage } = await import("./probeStage.js");
+    const opened = async (arrange: () => void) => {
+      resetRetryMocks();
+      capturedOptions.length = 0;
+      arrange();
+      await runProbeStage({ ...makeProbeInput({}), onSetupPassed });
+      return capturedOptions.map(
+        (options) => (options as { onSetupPassed?: unknown }).onSetupPassed,
+      );
+    };
+    expect(
+      await opened(() => {
+        initializeSessionError = new Error("Target closed");
+        initializeSessionFailUntilAttempt = 1;
+      }),
+    ).toEqual([onSetupPassed, onSetupPassed]);
+    expect(
+      await opened(() => {
+        probeBeginFrameAlive = false;
+      }),
+    ).toEqual([onSetupPassed, onSetupPassed]);
+  });
+
   it("uses the replacement session after a BeginFrame liveness fallback", async () => {
     resetRetryMocks();
     capturedCfgs.length = 0;
@@ -1482,5 +2185,206 @@ describe("reportedLengthSource", () => {
     expect(JSON.stringify(reported)).not.toMatch(/customer|secret|Full Source/);
     expect(reportedLengthSource({ from: "timeline" })).toEqual({ from: "timeline" });
     expect(reportedLengthSource(null)).toBeNull();
+  });
+});
+
+describe("runProbeStage — a page call that never answers", () => {
+  it("says which probe step stopped, keeping the browser's own words", async () => {
+    resetRetryMocks();
+    browserMediaError = new Error(
+      "Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.",
+    );
+    const { runProbeStage } = await import("./probeStage.js");
+    try {
+      await expect(runProbeStage(makeProbeInput({}))).rejects.toThrow(
+        "Preparing the render stopped while listing the film's videos, audio and images: Runtime.callFunctionOn timed out.",
+      );
+    } finally {
+      browserMediaError = null;
+    }
+  });
+
+  it("leaves the words of a font or picture that never loaded as they are", async () => {
+    resetRetryMocks();
+    const { PageNotReadyError } = await import("@hyperframes/engine");
+    browserMediaError = new PageNotReadyError("font", "Never Font");
+    const { runProbeStage } = await import("./probeStage.js");
+    try {
+      await expect(runProbeStage(makeProbeInput({}))).rejects.toThrow(
+        /^The font Never Font didn't load, so the export stopped\.$/,
+      );
+    } finally {
+      browserMediaError = null;
+    }
+  });
+
+  it("leaves a bare out-of-memory message as it is, so it is still read as memory exhaustion", async () => {
+    resetRetryMocks();
+    browserMediaError = new Error("Out of memory");
+    const { runProbeStage } = await import("./probeStage.js");
+    try {
+      await expect(runProbeStage(makeProbeInput({}))).rejects.toThrow(/^Out of memory$/);
+    } finally {
+      browserMediaError = null;
+    }
+  });
+});
+
+describe("runProbeStage — runtime blob and inline data audio", () => {
+  const SAMPLE_WAV_BYTES = Buffer.from("RIFF$\x00\x00\x00WAVEfmt ", "binary");
+
+  // fails without the fix: a helper function that assigns URL.createObjectURL(...) to an audio element
+  // escaped static selector resolution, so static-duration compositions skipped the browser probe.
+  it("probes when a script calls createObjectURL on a page with media elements", () => {
+    const withAudio = `<html><body><audio id="ambience" data-start="0" data-duration="5"></audio><script>
+      function attach(el, blob) { el.src = URL.createObjectURL(blob); }
+      attach(document.getElementById("ambience"), new Blob([]));
+    </script></body></html>`;
+    const withoutMedia = `<html><body><canvas id="c"></canvas><script>URL.createObjectURL(new Blob([]));</script></body></html>`;
+    expect(hasRuntimeMediaChanges(withAudio)).toBe(true);
+    expect(hasRuntimeMediaChanges(withoutMedia)).toBe(false);
+  });
+
+  // fails without the fix: browser-discovered blob: audio stayed as a blob: URL in composition.audios,
+  // which audioMixer cannot open on disk ("Source not found for audio element ... src=\"blob:...\"").
+  it("materializes same-origin blob audio from the probe page into compiledDir and deduplicates shared blobs", async () => {
+    resetRetryMocks();
+    const { existsSync, readFileSync } = await import("node:fs");
+    const stageDir = mkdtempSync(join(tmpdir(), "hf-probe-blob-"));
+    const blobUrl = "blob:http://127.0.0.1:0/11111111-2222-3333-4444-555555555555";
+    let fetchCalls = 0;
+    pageEvaluateHandler = async (_fn, url) => {
+      fetchCalls += 1;
+      expect(url).toBe(blobUrl);
+      return { ok: true, base64: SAMPLE_WAV_BYTES.toString("base64"), mimeType: "audio/wav" };
+    };
+    browserMediaResults = [
+      {
+        id: "audio-morning-ambience",
+        tagName: "audio",
+        src: blobUrl,
+        start: 0,
+        end: 5,
+        duration: 5,
+        durationInferred: false,
+        mediaStart: 0,
+        playbackRate: 1,
+        loop: false,
+        hasAudio: true,
+        volume: 1,
+        muted: false,
+      },
+      {
+        id: "audio-morning-ambience-copy",
+        tagName: "audio",
+        src: blobUrl,
+        start: 2,
+        end: 5,
+        duration: 3,
+        durationInferred: false,
+        mediaStart: 0,
+        playbackRate: 1,
+        loop: false,
+        hasAudio: true,
+        volume: 1,
+        muted: false,
+      },
+    ];
+    try {
+      const { runProbeStage } = await import("./probeStage.js");
+      const input = makeProbeInput({});
+      input.projectDir = stageDir;
+      input.workDir = stageDir;
+      await runProbeStage(input);
+
+      expect(fetchCalls).toBe(1);
+      expect(input.composition.audios).toHaveLength(2);
+      const [first, second] = input.composition.audios as Array<{ src: string }>;
+      expect(first!.src).toMatch(/^__hf_runtime_audio\/[0-9a-f]{16}\.wav$/);
+      expect(second!.src).toBe(first!.src);
+      const onDisk = join(stageDir, "compiled", first!.src);
+      expect(existsSync(onDisk)).toBe(true);
+      expect(readFileSync(onDisk).equals(SAMPLE_WAV_BYTES)).toBe(true);
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps wrapped base64 audio when the browser reports escaped newlines", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav;base64,Uk\nlG\nRg==";
+    const browserSrc = "data:audio/wav;base64,Uk%0AlG%0ARg==";
+    input.compiled.html = `<audio id="wrapped" data-start="0" data-duration="1" src="${src}"></audio>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe(src);
+    browserMediaResults = [
+      { ...audios[0], tagName: "audio", src: browserSrc, duration: 1, muted: false },
+    ];
+
+    const composition = { ...input.composition, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF");
+  });
+
+  it("uses the browser's audio bytes when a script replaces a fragment with an escaped hash", async () => {
+    resetRetryMocks();
+    const { readFileSync } = await import("node:fs");
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({});
+    const src = "data:audio/wav,RIFF%23samples";
+    input.compiled.html = `<audio id="pulse" data-start="0" data-duration="1" src="data:audio/wav,RIFF#samples"></audio>
+      <script>document.getElementById("pulse").src = "${src}"</script>`;
+    const audios = parseAudioElements(input.compiled.html);
+    expect(audios[0]?.src).toBe("data:audio/wav,RIFF#samples");
+    browserMediaResults = [{ ...audios[0], tagName: "audio", src, duration: 1, muted: false }];
+
+    const composition = { ...input.composition, duration: 5, audios };
+    await runProbeStage({ ...input, composition });
+
+    const file = join(input.workDir, "compiled", composition.audios[0]!.src);
+    expect(readFileSync(file, "ascii")).toBe("RIFF#samples");
+  });
+
+  // fails without the fix: static data:audio/... URIs stayed raw in composition.audios and failed audioMixer.
+  it("materializes inline data: audio even when no browser probe runs", async () => {
+    resetRetryMocks();
+    const { existsSync, readFileSync } = await import("node:fs");
+    const stageDir = mkdtempSync(join(tmpdir(), "hf-probe-data-audio-"));
+    try {
+      const { runProbeStage } = await import("./probeStage.js");
+      const input = makeProbeInput({});
+      input.projectDir = stageDir;
+      input.workDir = stageDir;
+      input.composition.duration = 5;
+      input.compiled.html = "<div>static</div>";
+      input.composition.audios = [
+        {
+          id: "sfx-click",
+          src: `data:audio/wav;base64,${SAMPLE_WAV_BYTES.toString("base64")}`,
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          loop: false,
+          layer: 0,
+          volume: 1,
+          type: "audio",
+        },
+      ] as never[];
+
+      await runProbeStage(input);
+
+      const [clip] = input.composition.audios as Array<{ src: string }>;
+      expect(clip!.src).toMatch(/^__hf_runtime_audio\/[0-9a-f]{16}\.wav$/);
+      const onDisk = join(stageDir, "compiled", clip!.src);
+      expect(existsSync(onDisk)).toBe(true);
+      expect(readFileSync(onDisk).equals(SAMPLE_WAV_BYTES)).toBe(true);
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
   });
 });

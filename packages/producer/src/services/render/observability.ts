@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
-import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  createStallClock,
+  type StallPageCounts,
+  type StallStop,
+} from "@hyperframes/engine";
+import { failureAfterStall } from "./captureStageError.js";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
+import type { MissingFrame } from "./missingFrame.js";
 
 export type RenderObservationStatus = "start" | "end" | "error" | "checkpoint";
 export type RenderObservationValue = string | number | boolean | null;
@@ -38,7 +45,17 @@ export interface BrowserDiagnosticSummary {
  */
 export type CapturePath = "streaming" | "disk" | "segmented" | "hdr_layered";
 
-export interface RenderCaptureObservability {
+interface StaticCompositionCounts {
+  /** Element/attribute counts from the same static scan; only set when the source above is "static". */
+  audioCount?: number;
+  imageCount?: number;
+  subCompositionCount?: number;
+  audioGroupCount?: number;
+  colorGradingCount?: number;
+  hasLut?: boolean;
+}
+
+export interface RenderCaptureObservability extends StaticCompositionCounts {
   forceScreenshot: boolean;
   captureMode: "screenshot" | "beginframe";
   captureBeyondViewport?: boolean;
@@ -128,13 +145,6 @@ export interface RenderCaptureObservability {
   heygenVideoCount?: number;
   /** Runtime adapters exercised (see `KNOWN_RUNTIME_ADAPTERS`), a live+static union, always set. */
   adaptersUsed?: readonly string[];
-  /** Element/attribute counts from the same static scan; only set when the source above is "static". */
-  audioCount?: number;
-  imageCount?: number;
-  subCompositionCount?: number;
-  audioGroupCount?: number;
-  colorGradingCount?: number;
-  hasLut?: boolean;
   /** Authored root data-width/height vs. the scaffold's html/body CSS size; absent when either is undetectable. */
   rootBodyMismatch?: boolean;
   rootBodyDeltaPxBucket?: "0" | "1-10" | "11-50" | "51+";
@@ -191,6 +201,9 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  missingFrame?: MissingFrame;
+  missingFrameEncoder?: string;
+  screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**
    * Chrome process memory from the engine's per-session sampler (Phase −1 of
@@ -224,6 +237,7 @@ export interface RenderExtractionObservability {
   vfrPreflightCount?: number;
   cacheHits?: number;
   cacheMisses?: number;
+  cachePublishFailures?: number;
   /** Per-source transient download/metadata/FFmpeg retries performed during extraction. */
   transientRetries?: number;
   /**
@@ -284,8 +298,9 @@ export interface RenderObservabilitySummary {
 }
 
 const MAX_EVENTS = 160;
-/** Allow-list of non-sensitive string fields accepted into structured render trace data. */
+/** String fields accepted into render trace data: fixed words, ids or hashes, never free text or a file's name. */
 const ALLOWED_STRING_DATA_KEYS = new Set([
+  "largeRasterTiles",
   "browserGpuMode",
   "captureMode",
   "captureOperation",
@@ -618,16 +633,43 @@ export interface StageStallRule {
   tailMs?: number;
   detail?: () => string | undefined;
   attemptOpened?: () => void;
+  /** Bounded work that is not progress but not a stall either: a change keeps the current window open. */
+  activity?: () => number;
+}
+
+const listed = (counts: Record<string, number>) =>
+  Object.entries(counts)
+    .map(([kind, n]) => `${kind}=${n}`)
+    .join(" ") || "none";
+
+function highest(a: Record<string, number> = {}, b: Record<string, number> = {}) {
+  const kept = { ...b };
+  for (const [key, n] of Object.entries(a)) kept[key] = Math.max(n, kept[key] ?? 0);
+  return kept;
+}
+
+function describePage(counts: StallPageCounts): string {
+  const { shapes, dashedShapes, mostDashes, filters, canvases, videos, elements } = counts;
+  return (
+    `Page at the stall: ${shapes} SVG shapes, ${dashedShapes} dashed (most dashes on one: ${mostDashes}), ` +
+    `${filters} CSS filters, ${canvases} canvases, ${videos} videos, ${elements} elements. ` +
+    (counts.waits ? `Seek still waits for: ${listed(counts.waits)}. ` : "") +
+    `Files with no answer yet: ${listed(counts.openRequests)}.`
+  );
 }
 
 /**
  * Classified like the per-call protocol timeout it replaces, so the capture retry ladder retries it.
  * Not retryable on the wire: the producer already spent its retries on it.
  */
-export class RenderStageStalledError extends CaptureFailure {
+export class RenderStageStalledError extends CaptureFailure implements StallStop {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
+  readonly stallMs: number;
+  /** What the stuck page held, once a worker has read it. */
+  pageCounts?: StallPageCounts;
+  private readonly unnoted: string;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -635,6 +677,23 @@ export class RenderStageStalledError extends CaptureFailure {
       message: `[Render] ${phase} stalled: no progress for ${silentMs}ms (stuck at ${progress}).${detail ? ` ${detail}` : ""}`,
     });
     this.name = "RenderStageStalledError";
+    this.stallMs = silentMs;
+    this.unnoted = this.message;
+  }
+
+  /** Several workers can be stuck on the same scene: the highest of each number is kept. */
+  notePage(counts: StallPageCounts): void {
+    const { waits, openRequests, ...page } = counts;
+    const before = this.pageCounts;
+    const kept: StallPageCounts = {
+      ...page,
+      waits: waits || before?.waits ? highest(waits, before?.waits) : undefined,
+      openRequests: highest(openRequests, before?.openRequests),
+    };
+    for (const key of Object.keys(page) as (keyof typeof page)[])
+      kept[key] = Math.max(kept[key], before?.[key] ?? 0);
+    this.pageCounts = kept;
+    this.message = `${this.unnoted} ${describePage(kept)}`;
   }
 }
 
@@ -648,44 +707,70 @@ const STALL_POLL_MS = 5_000;
 function watchStall(phase: string, rule: StageStallRule) {
   const detail = rule.detail ?? (() => undefined);
   let last = rule.progress();
+  let lastActivity = rule.activity?.();
   let budgetMs = rule.firstProgressMs;
   const silence = createStallClock();
   const pollMs = Math.min(STALL_POLL_MS, rule.noProgressMs, rule.firstProgressMs);
   let attempt: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inTail = false;
+  let failedWith: unknown;
+  let stall: RenderStageStalledError | undefined;
+  // Kept past a retry that lands nothing: its own call can time out first, or its page not answer.
+  let lastStall: { error: RenderStageStalledError; progress: number } | undefined;
+  const stuckPage = () =>
+    lastStall?.progress === rule.progress() ? lastStall.error.pageCounts : undefined;
+  const activityMoved = (): boolean => {
+    const activity = rule.activity?.();
+    if (activity === lastActivity) return false;
+    lastActivity = activity;
+    return true;
+  };
   const restartWindow = (ms: number) => {
     last = rule.progress();
     budgetMs = ms;
     silence.reset();
   };
   const tripped = new Promise<never>((_, reject) => {
+    const trip = (current: number) => {
+      const error = new RenderStageStalledError(phase, budgetMs, current, detail());
+      const page = stuckPage();
+      if (page) error.notePage(page);
+      if (attempt && !stall) {
+        stall = error;
+        lastStall = { error, progress: current };
+        if (!attempt.signal.aborted) attempt.abort(error);
+        return restartWindow(rule.noProgressMs);
+      }
+      clearInterval(timer);
+      failedWith = stall ?? error;
+      reject(error);
+    };
     timer = setInterval(() => {
       const current = rule.progress();
       if (rule.complete?.() && !inTail) {
         inTail = true;
         return restartWindow(rule.tailMs ?? rule.noProgressMs);
       }
-      if (current !== last) return restartWindow(rule.noProgressMs);
-      if (silence.idle(pollMs) < budgetMs) return;
-      const error = new RenderStageStalledError(phase, budgetMs, current, detail());
-      if (attempt && !attempt.signal.aborted) {
-        attempt.abort(error);
+      if (current !== last) {
+        stall = undefined;
         return restartWindow(rule.noProgressMs);
       }
-      clearInterval(timer);
-      reject(error);
+      if (activityMoved()) return silence.reset();
+      if (silence.idle(pollMs) >= budgetMs) trip(current);
     }, pollMs);
   });
   const openAttempt: OpenStallAttempt = (parent) => {
+    if (failedWith !== undefined) return AbortSignal.abort(failedWith);
     attempt = new AbortController();
+    stall = undefined;
     inTail = false;
     rule.attemptOpened?.();
     restartWindow(rule.firstProgressMs);
     return parent ? AbortSignal.any([parent, attempt.signal]) : attempt.signal;
   };
-  const stalledBy = (): unknown => (attempt?.signal.aborted ? attempt.signal.reason : undefined);
-  return { tripped, openAttempt, stalledBy, stop: () => clearInterval(timer) };
+  const stalledBy = (): unknown => stall;
+  return { tripped, openAttempt, stalledBy, stuckPage, stop: () => clearInterval(timer) };
 }
 
 const openUnwatchedAttempt: OpenStallAttempt = (parent) => parent ?? new AbortController().signal;
@@ -729,7 +814,12 @@ export async function observeRenderStage<T>(
     recorder.stageEnd(phase, startedAt, data);
     return result;
   } catch (caught) {
-    const error = stall?.stalledBy() ?? caught;
+    const error = failureAfterStall(caught, stall?.stalledBy());
+    const page = stall?.stuckPage();
+    const timedOut =
+      !(error instanceof RenderStageStalledError) &&
+      classifyCaptureFailure(error).kind === "protocol_timeout";
+    if (page && timedOut && error instanceof Error) error.message += ` ${describePage(page)}`;
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;

@@ -34,6 +34,7 @@ import {
 } from "@hyperframes/parsers/composition";
 import { isHtmlElement } from "./domRealm";
 import { unproxiedSrc } from "./proxySrc";
+import { keepPreparedGifs } from "./runtimeGif";
 
 // data-var-src only rebinds media `src` on media elements. A user-controlled
 // variable value assigned to a src is an XSS surface on tags whose src executes
@@ -50,22 +51,41 @@ function resolveUrl(value: unknown): string | null {
   return null;
 }
 
-/**
- * Strip characters that could smuggle additional declarations or markup out of
- * a var() substitution site. A scalar value folded into `background: var(--x)`
- * or `background-image: url(var(--x))` must not be able to close the declaration
- * and inject a new one (`red; background: url(//evil?data=…)`) — none of these
- * characters is legal in a scalar variable value (string, number, color, font
- * family), so removing them is lossless for real inputs and neutralizes the
- * declaration/URL-exfiltration channel.
- *
- * Exported because the static compiler bakes the same scalars into a stylesheet
- * at build time and has to reach the same result: a value that the runtime
- * strips but a compile-time emit passes through would make the rendered MP4
- * differ from the preview, which is the more dangerous of the two directions.
- */
+// Preserve balanced CSS functions such as rgb() and calc(var(--size) + 1px).
+function hasUnbalancedBrackets(value: string): boolean {
+  const expected: string[] = [];
+  for (const char of value) {
+    if (char === "(") expected.push(")");
+    else if (char === "[") expected.push("]");
+    else if ((char === ")" || char === "]") && expected.pop() !== char) return true;
+  }
+  return expected.length !== 0;
+}
+
+/** Keep a scalar in one CSS declaration, both in the bundled stylesheet and on the live root. */
 export function sanitizeCssValue(value: string): string {
-  return value.replace(/[;{}<>\r\n]/g, "");
+  const text = value.replace(/[;{}<>]/g, "");
+  // Brackets inside complete strings and comments are inert. Once an unquoted URL
+  // starts, a later quote or /* cannot start a string or comment.
+  const parts = text.split(
+    /((?<![\w\u0080-\uFFFF-])url\((?![ \t\r\n\f]*['"])[^)]*\)|\/\*[\s\S]*?\*\/|"(?:[^"\\\n\r\f]|\\[^\n\r\f])*"|'(?:[^'\\\n\r\f]|\\[^\n\r\f])*')/gi,
+  );
+  const isLiteral = (part: string, index: number) => index % 2 === 1 && !/^url\(/i.test(part);
+  const code = parts.filter((part, index) => !isLiteral(part, index)).join("");
+  // An opening parenthesis in a bare URL ends valid URL syntax, even if a later
+  // parenthesis outside that token would balance the whole value.
+  const unbalanced =
+    hasUnbalancedBrackets(code) ||
+    parts.some((part, index) => index % 2 === 1 && /^url\(/i.test(part) && part.includes("(", 4));
+  const special = unbalanced ? /[\\'"!\n\r\f()[\]]|\/(?=\*)/g : /[\\'"!\n\r\f]|\/(?=\*)/g;
+  // A hex escape also survives a trailing backslash in computed custom properties.
+  return parts
+    .map((part, index) =>
+      !unbalanced && isLiteral(part, index)
+        ? part
+        : part.replace(special, (char) => "\\" + char.charCodeAt(0).toString(16) + " "),
+    )
+    .join("");
 }
 
 /** CSS custom-property value for a variable, or null when not CSS-applicable. */
@@ -145,7 +165,17 @@ function applyCssCustomProperties(roots: Iterable<Element>, cache: ScopeValuesCa
   }
 }
 
-function variableSrcFor(el: Element, cache: ScopeValuesCache, warn = true): string | null {
+/** The src `values` bind to `el` through its `data-var-src`, or null when nothing safe is bound. */
+export function boundMediaSrc(
+  el: Element,
+  values: Record<string, unknown>,
+  warn = true,
+): string | null {
+  const id = mediaVariableId(el, warn);
+  return id ? mediaVariableUrl(id, values[id], warn) : null;
+}
+
+export function mediaVariableId(el: Element, warn = true): string | null {
   const id = el.getAttribute("data-var-src")?.trim();
   if (!id) return null;
   // Only media elements may take a variable-driven src (see VAR_SRC_TAGS) — a
@@ -157,13 +187,21 @@ function variableSrcFor(el: Element, cache: ScopeValuesCache, warn = true): stri
       );
     return null;
   }
-  const url = resolveUrl(valuesForElement(el, cache)[id]);
+  return id;
+}
+
+export function mediaVariableUrl(id: string, value: unknown, warn = true): string | null {
+  const url = resolveUrl(value);
   if (url === null) return null;
   if (!isSafeMediaUrl(url)) {
     if (warn) console.warn(`[hyperframes] Ignoring data-var-src="${id}": unsafe URL protocol.`);
     return null;
   }
   return url;
+}
+
+function variableSrcFor(el: Element, cache: ScopeValuesCache, warn = true): string | null {
+  return boundMediaSrc(el, valuesForElement(el, cache), warn);
 }
 
 /** The src an element loads, preview proxy aside: its bound variable's value, else its attribute. */
@@ -187,6 +225,7 @@ export function applyVariableBindings(doc: Document, within?: Element): void {
     const url = variableSrcFor(el, cache);
     if (url !== null && unproxiedSrc(el) !== url) el.setAttribute("src", url);
   }
+  keepPreparedGifs(doc);
   bindText(all("[data-var-text]"), cache);
 }
 

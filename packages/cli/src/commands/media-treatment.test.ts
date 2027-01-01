@@ -1,7 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "citty";
+import * as lint from "@hyperframes/lint";
+import * as writes from "../utils/cliWrites.js";
 import { parseHTML } from "linkedom";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -207,6 +218,18 @@ describe("applyMediaTreatmentToHtml", () => {
     expect(capabilities.animatable.find(({ path }) => path === "effects.blur")?.name).toBe(
       "--hf-color-grading-blur",
     );
+  });
+
+  it("keeps the composition root of a page written without <html> and <body>", () => {
+    const page = `<!doctype html>\n<meta charset="utf-8">\n<div data-composition-id="main" data-width="1920" data-height="1080"><video src="hero.mp4"></video></div>`;
+    const { html, changed } = applyMediaTreatmentToHtml(page, {
+      selector: "video",
+      grading: { preset: "warm-daylight" },
+    });
+    expect(changed).toBe(true);
+    const body = parseHTML(html).document.body;
+    expect(body.firstElementChild?.getAttribute("data-composition-id")).toBe("main");
+    expect(html.match(/<body/g)).toHaveLength(1);
   });
 
   it("normalizes and persists a grading payload on real media", () => {
@@ -665,6 +688,59 @@ describe("applyMediaTreatmentToHtml", () => {
     ).toThrow(/effects.*dithering/i);
   });
 
+  it("refuses an unknown preset and lists the valid ones", () => {
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "warm-sunset" } }),
+    ).toThrow(/Unknown color-grading preset "warm-sunset"\. Valid presets: .*warm-daylight/);
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: "warm-sunset" }),
+    ).toThrow(CliUsageError);
+    expect(
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "$look" } }).changed,
+    ).toBe(true);
+  });
+
+  it("prints a guide with the presets instead of an error when called bare", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-bare-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runCommand(mediaTreatmentCommand, { rawArgs: ["--project", project] });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("--selector");
+      expect(printed).toContain("Presets: neutral, warm-daylight");
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("shows the before and would-be attribute on a text --dry-run", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-dry-text-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    writeFileSync(join(project, "index.html"), VIDEO);
+    try {
+      await runCommand(mediaTreatmentCommand, {
+        rawArgs: [
+          "--project",
+          project,
+          "--selector",
+          "#hero",
+          "--grading",
+          '{"preset":"warm-daylight"}',
+          "--dry-run",
+        ],
+      });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("before: (none)");
+      expect(printed).toMatch(/would be: .*warm-daylight/);
+      expect(printed).toContain("Nothing written");
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(VIDEO);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it("previews the exact grading attribute and lint verdict without --apply or writes", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-media-dry-run-"));
     const file = join(project, "index.html");
@@ -691,6 +767,28 @@ describe("applyMediaTreatmentToHtml", () => {
       expect(preview.value).toBe(written);
       expect(preview.value).toBe(applied.value);
       expect(preview.lint).toEqual(applied.lint);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: the selector is repeated as it was typed.
+  it("shows control characters in the selector of a preview as text", async () => {
+    const esc = String.fromCharCode(27);
+    const project = mkdtempSync(join(tmpdir(), "hf-media-odd-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    writeFileSync(join(project, "index.html"), VIDEO);
+    const selector = `#hero:not([title="od${esc}[2Jd\x07"])`;
+    const grading = '{"preset":"warm-daylight","intensity":0.8}';
+    try {
+      await runCommand(mediaTreatmentCommand, {
+        rawArgs: ["--project", project, "--selector", selector, "--grading", grading, "--dry-run"],
+      });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain('#hero:not([title="od\\x1b[2Jd\\x07"])');
+      expect(printed).not.toContain(`${esc}[2J`);
+      expect(printed).not.toContain("\x07");
     } finally {
       log.mockRestore();
       rmSync(project, { recursive: true, force: true });
@@ -795,6 +893,232 @@ describe("applyMediaTreatmentToHtml", () => {
       rmSync(project, { recursive: true, force: true });
     }
   });
+
+  it("previews and grades a clip in a nested template scene without changing its parents", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-nested-scene-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const root = '<div data-composition-src="compositions/outer.html"></div>';
+    const outer = '<template><div data-composition-src="compositions/inner.html"></div></template>';
+    const inner = '<template><video id="hero" src="hero.mp4"></video></template>';
+    mkdirSync(join(project, "compositions"));
+    writeFileSync(join(project, "index.html"), root);
+    writeFileSync(join(project, "compositions/outer.html"), outer);
+    writeFileSync(join(project, "compositions/inner.html"), inner);
+    const args = [
+      "--project",
+      project,
+      "--selector",
+      "#hero",
+      "--grading",
+      '{"preset":"warm-daylight"}',
+      "--json",
+    ];
+    try {
+      await runCommand(mediaTreatmentCommand, { rawArgs: [...args, "--dry-run"] });
+      expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        ok: true,
+        file: "compositions/inner.html",
+        dryRun: true,
+        changed: true,
+      });
+      expect(readFileSync(join(project, "compositions/inner.html"), "utf8")).toBe(inner);
+
+      await runCommand(mediaTreatmentCommand, { rawArgs: [...args, "--apply"] });
+      expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        ok: true,
+        file: "compositions/inner.html",
+        changed: true,
+      });
+      expect(readFileSync(join(project, "compositions/inner.html"), "utf8")).toContain(
+        "data-color-grading=",
+      );
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(root);
+      expect(readFileSync(join(project, "compositions/outer.html"), "utf8")).toBe(outer);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("requires --file for a selector shared by the root and a nested template scene", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-nested-ambiguous-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const root =
+      '<video id="hero" src="root.mp4"></video><div data-composition-src="outer.html"></div>';
+    const outer = '<template><div data-composition-src="inner.html"></div></template>';
+    const inner = '<template><video id="hero" src="inner.mp4"></video></template>';
+    for (const [file, html] of Object.entries({
+      "index.html": root,
+      "outer.html": outer,
+      "inner.html": inner,
+    })) {
+      writeFileSync(join(project, file), html);
+    }
+    const args = [
+      "--project",
+      project,
+      "--selector",
+      "#hero",
+      "--grading",
+      '{"preset":"warm-daylight"}',
+      "--apply",
+      "--json",
+    ];
+    try {
+      await expect(runCommand(mediaTreatmentCommand, { rawArgs: args })).rejects.toThrow(
+        CliRuntimeError,
+      );
+      expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("index.html, inner.html; pass --file") },
+      });
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(root);
+      expect(readFileSync(join(project, "outer.html"), "utf8")).toBe(outer);
+      expect(readFileSync(join(project, "inner.html"), "utf8")).toBe(inner);
+
+      await runCommand(mediaTreatmentCommand, { rawArgs: [...args, "--file", "inner.html"] });
+      expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        ok: true,
+        file: "inner.html",
+      });
+      expect(readFileSync(join(project, "inner.html"), "utf8")).toContain("data-color-grading=");
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(root);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["stable", "redirected", "outside", "project moved"])(
+    "applies to the original in-project page only when the link stays put (%s)",
+    async (state) => {
+      const root = mkdtempSync(join(tmpdir(), "hf-treatment-link-"));
+      const dir = join(root, "film");
+      mkdirSync(dir);
+      const project = join(root, "current");
+      symlinkSync(dir, project, "dir");
+      const file = join(dir, "index.html");
+      const page = join(dir, "real.html");
+      const other = join(root, "other.html");
+      writeFileSync(page, VIDEO);
+      writeFileSync(other, VIDEO);
+      symlinkSync(state === "outside" ? other : "real.html", file);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const check = lint.lintHyperframeHtml;
+      const checking = vi
+        .spyOn(lint, "lintHyperframeHtml")
+        .mockImplementationOnce(async (...args) => {
+          const result = await check(...args);
+          if (state === "redirected") {
+            rmSync(file);
+            symlinkSync(other, file);
+          }
+          if (state === "project moved") {
+            const next = join(root, "next");
+            mkdirSync(next);
+            symlinkSync(page, join(next, "index.html"));
+            rmSync(project);
+            symlinkSync(next, project, "dir");
+          }
+          return result;
+        });
+      try {
+        const run = runCommand(mediaTreatmentCommand, {
+          rawArgs: [
+            "--project",
+            project,
+            "--selector",
+            "#hero",
+            "--grading",
+            '{"preset":"warm-daylight"}',
+            "--apply",
+            "--json",
+          ],
+        });
+        if (state === "stable") {
+          await run;
+          expect(readFileSync(page, "utf8")).toContain("data-color-grading=");
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+            file: "index.html",
+          });
+        } else {
+          await expect(run).rejects.toThrow();
+          expect(readFileSync(page, "utf8")).toBe(VIDEO);
+        }
+        expect(readlinkSync(file)).toBe(
+          state === "redirected" || state === "outside" ? other : "real.html",
+        );
+        expect(readFileSync(other, "utf8")).toBe(VIDEO);
+      } finally {
+        checking.mockRestore();
+        log.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["edit", "replacement", "deletion", "edit after history opens"])(
+    "leaves a concurrent %s alone while checking a treatment",
+    async (change) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-treatment-edit-"));
+      const file = join(dir, "index.html");
+      const edited = VIDEO.replace("hero.mp4", "editor.mp4");
+      writeFileSync(file, VIDEO);
+      const history = vi.spyOn(writes, "withCliWrites");
+      const late = change === "edit after history opens";
+      if (late)
+        history.mockImplementationOnce(async (_dir, _label, write) => {
+          writeFileSync(file, edited);
+          return write();
+        });
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const check = lint.lintHyperframeHtml;
+      const checking = vi
+        .spyOn(lint, "lintHyperframeHtml")
+        .mockImplementationOnce(async (...args) => {
+          const result = await check(...args);
+          if (change === "edit") writeFileSync(file, edited);
+          if (change === "deletion") rmSync(file);
+          if (change === "replacement") {
+            renameSync(file, join(dir, "old.html"));
+            writeFileSync(file, VIDEO);
+          }
+          return result;
+        });
+      try {
+        const args = [
+          "--project",
+          dir,
+          "--selector",
+          "#hero",
+          "--grading",
+          '{"preset":"warm-daylight"}',
+          "--apply",
+          "--json",
+        ];
+        await expect(runCommand(mediaTreatmentCommand, { rawArgs: args })).rejects.toThrow(
+          CliRuntimeError,
+        );
+        expect(checking).toHaveBeenCalled();
+        expect(history).toHaveBeenCalledTimes(late ? 1 : 0);
+        if (late)
+          expect(history.mock.calls[0]?.[3]).toMatchObject({
+            path: "index.html",
+            version: expect.any(String),
+          });
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({ ok: false });
+        if (change === "deletion") expect(() => readFileSync(file)).toThrow(/ENOENT/);
+        else expect(readFileSync(file, "utf8")).toBe(late || change === "edit" ? edited : VIDEO);
+      } finally {
+        history.mockRestore();
+        checking.mockRestore();
+        log.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("reports how many elements an --apply treated", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-media-all-"));

@@ -31,6 +31,12 @@
       "types": "./dist/services/systemMemory.d.ts",
       "environments": ["bun", "node"]
     },
+    "./worker-sizing": {
+      "source": "./src/services/workerSizing.ts",
+      "runtime": "./dist/services/workerSizing.js",
+      "types": "./dist/services/workerSizing.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./wsl-host": {
       "source": "./src/services/wslHost.ts",
       "runtime": "./dist/services/wslHost.js",
@@ -53,6 +59,12 @@
       "source": "./src/utils/networkPolicy.ts",
       "runtime": "./dist/utils/networkPolicy.js",
       "types": "./dist/utils/networkPolicy.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./public-network": {
+      "source": "./src/services/publicNetwork/index.ts",
+      "runtime": "./dist/services/publicNetwork/index.js",
+      "types": "./dist/services/publicNetwork/index.d.ts",
       "environments": ["bun", "node"]
     }
   }

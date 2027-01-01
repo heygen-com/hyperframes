@@ -396,6 +396,41 @@ describe("compileTimingAttrs", () => {
   });
 });
 
+// 5,000 clips: main rescanned the page once per clip, about a minute for this page.
+const CLIPS = 5_000;
+const manyClips = (attrs: string) =>
+  Array.from(
+    { length: CLIPS },
+    (_, i) => `<audio id="a${i}" src="a.mp3" data-start="1"${attrs}>`,
+  ).join("");
+const eachClip = (duration: number) =>
+  Array.from({ length: CLIPS }, (_, i) => ({ id: `a${i}`, duration }));
+
+describe("generated media ids", () => {
+  it.each(["video", "audio"])("keeps separate source lengths for each %s", (name) => {
+    const first = `<${name} id="hf-${name}-0" src="short"></${name}>`;
+    const second = `<${name} src="long" data-start="1"></${name}>`;
+    const { html, unresolved } = compileTimingAttrs(first + second);
+    const resolved = injectDurations(
+      html,
+      unresolved.map(({ id }, i) => ({
+        id,
+        duration: i === 0 ? 1 : 6,
+      })),
+    );
+    expect(extractResolvedMedia(resolved).map(({ duration }) => duration)).toEqual([1, 6]);
+    expect(unresolved.map(({ id }) => id)).toEqual([`hf-${name}-0`, `hf-${name}-1`]);
+  });
+
+  it("reserves later ids including encoded values on non-media elements", () => {
+    const source =
+      '<video id=""></video><div id="hf-video-&#48;"></div><video id="hf-video-1"></video>';
+    const { html, unresolved } = compileTimingAttrs(source);
+    expect(unresolved.map(({ id }) => id)).toEqual(["hf-video-2", "hf-video-1"]);
+    expect(compileTimingAttrs(html).html).toBe(html);
+  });
+});
+
 describe("injectDurations", () => {
   it("adds data-duration and data-end for resolved elements", () => {
     const html = '<video id="v1" src="a.mp4" data-start="2">';
@@ -412,6 +447,24 @@ describe("injectDurations", () => {
     expect(result).toContain('id="hf-video-0"');
     expect(result).toContain('data-duration="4"');
     expect(result).toContain('data-end="5"');
+  });
+
+  it("writes 5,000 clips' durations in one scan of the page", () => {
+    const started = performance.now();
+    const result = injectDurations(manyClips(""), eachClip(4));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.match(/data-duration="4" data-end="5"/g)).toHaveLength(CLIPS);
+  });
+
+  it("keeps the first duration when a clip is listed twice, and fills every tag with that id", () => {
+    const html = '<video id="v1" data-start="1"><audio id="v1" data-start="2">';
+    const result = injectDurations(html, [
+      { id: "v1", duration: 4 },
+      { id: "v1", duration: 9 },
+    ]);
+    expect(result).toBe(
+      '<video id="v1" data-start="1" data-duration="4" data-end="5"><audio id="v1" data-start="2" data-duration="4" data-end="6">',
+    );
   });
 
   it("does not overwrite existing data-duration", () => {
@@ -481,6 +534,14 @@ describe("clampDurations", () => {
 
     expect(result).toContain('data-duration="5"');
     expect(result).toContain('data-end="7"');
+  });
+
+  it("clamps 5,000 clips in one scan of the page, the last clamp for a clip winning", () => {
+    const clamps = [...eachClip(3), ...eachClip(2)];
+    const started = performance.now();
+    const result = clampDurations(manyClips(' data-duration="10" data-end="11"'), clamps);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.match(/data-duration="2" data-end="3"/g)).toHaveLength(CLIPS);
   });
 });
 

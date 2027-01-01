@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FlatStyleSection } from "./propertyPanelFlatStyleSections";
 import type { DomEditSelection } from "./domEditing";
 import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
+import { currentStudioEditIds, trackedStudioEdit } from "../../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,6 +97,23 @@ describe("FlatStyleSection — Fill", () => {
       (el) => el.textContent === "Gradient",
     );
     expect(gradientSegment?.className).toContain("text-panel-text-0");
+    act(() => root.unmount());
+  });
+
+  it("shows a layered gradient without controls that would replace it", () => {
+    const layered = "radial-gradient(circle, #ff3060, #20a0f0), linear-gradient(#20a0f0, #103060)";
+    const { host, root } = renderSection({ "background-image": layered });
+    expect(host.querySelector('[aria-label="Stop 1 position"]')).toBeNull();
+    expect(host.textContent).toContain("Edit this gradient in the Code tab.");
+    act(() => root.unmount());
+  });
+
+  it("shows an image whose name says gradient as an image, not as a gradient to edit", () => {
+    const { host, root } = renderSection({
+      "background-image": 'url("http://localhost/projects/gradient-demo/gradient-bg.png")',
+    });
+    expect(host.querySelector('[aria-label="Stop 1 position"]')).toBeNull();
+    expect(host.textContent).toContain("Project asset");
     act(() => root.unmount());
   });
 
@@ -200,6 +218,26 @@ describe("FlatStyleSection — Stroke and Radius", () => {
     });
     await commitFlatRowInput(host, "Stroke width", "3px");
     expect(onSetStyle).toHaveBeenCalledWith("border-style", "solid");
+    act(() => root.unmount());
+  });
+
+  it("writes a from-zero width and its default style as one edit, so both claim under one id", async () => {
+    const { host, root, onSetStyle } = renderSection({
+      "border-width": "0px",
+      "border-style": "none",
+      "border-color": "rgba(255,255,255,.12)",
+    });
+    const claims: Array<string[] | null> = [];
+    onSetStyle.mockImplementation(
+      trackedStudioEdit(async () => {
+        claims.push(currentStudioEditIds());
+        await Promise.resolve();
+      }),
+    );
+    await commitFlatRowInput(host, "Stroke width", "3px");
+    expect(onSetStyle).toHaveBeenCalledWith("border-style", "solid");
+    expect(claims).toHaveLength(2);
+    expect(claims[1]).toEqual(claims[0]);
     act(() => root.unmount());
   });
 

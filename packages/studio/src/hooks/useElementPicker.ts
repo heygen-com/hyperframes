@@ -1,28 +1,46 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { scanHtmlOpeningTags } from "@hyperframes/parsers";
 import { useMountEffect } from "./useMountEffect";
 import {
-  resolveSourceFile,
-  applyPatch,
   applyPatchByTarget,
-  findTagByTarget,
+  hasUniqueSourceId,
+  readTagSnippetByTarget,
   type PatchOperation,
 } from "../utils/sourcePatcher";
 import {
   acceptStudioRuntimeMessage,
   postRuntimeControlMessage,
 } from "../player/lib/runtimeProtocol";
-import { compositionPathOfPreviewUrl } from "../player/components/CompositionThumbnail";
-import { getLogicalOpacity, getSourceFileForElement } from "../components/editor/domEditingDom";
+import { frameOrigins } from "../player/lib/bridgePlayback";
+import { previewComputedStyles, previewFrameOpaque } from "../player/lib/previewChannel";
+import { escapeHtmlText } from "../components/editor/domEditingLayers";
+import {
+  previewedPath,
+  writePicked,
+  type PickedSource,
+  type PendingWrite,
+  recordPendingWrite,
+  settlePendingWrites,
+  withPendingWrites,
+  type PickedWrite,
+} from "./elementPickerWrites";
+import { PICKED_STYLE_PROPERTIES, readComputedStyles } from "./elementPickerStyles";
 import {
   createElementPickerHoverLabel,
   type ElementPickerHoverInfo,
   type ElementPickerHoverLabel,
 } from "./elementPickerHoverLabel";
 
+const pickedSource = Symbol("pickedSource");
+type PickedFile = { html: string | undefined };
+
 export interface PickedElement {
   id: string | null;
   tagName: string;
   selector: string;
+  sourceFile?: string | null;
+  sourceIndex?: number;
+  [pickedSource]?: { path: string; preview: string; file: PickedFile };
   label: string;
   boundingBox: { x: number; y: number; width: number; height: number };
   textContent: string | null;
@@ -127,6 +145,7 @@ function useActivePickerIframe(
 
 function useElementPickerSession(
   iframeRef: React.RefObject<HTMLIFrameElement | null>,
+  captureSource: (picked: PickedElement, iframe: HTMLIFrameElement) => void,
 ): UseElementPickerSessionReturn {
   const [isPickMode, setIsPickMode] = useState(false);
   const [pickedElement, setPickedElement] = useState<PickedElement | null>(null);
@@ -173,7 +192,21 @@ function useElementPickerSession(
     setPickedElement(null);
   }, []);
 
-  const windowsThatWerePrimary = useRef(new WeakSet<MessageEventSource>());
+  const originsOfWindowsThatWerePrimary = useRef(new WeakMap<MessageEventSource, string[]>());
+
+  const showPicked = (el: PickedElementInfo, iframe: HTMLIFrameElement) => {
+    const next = toPickedElement(el, iframe);
+    captureSource(next, iframe);
+    pickedElementRef.current = next;
+    setPickedElement(next);
+    if (!previewFrameOpaque(iframe)) return;
+    void previewComputedStyles(iframe, next.selector, PICKED_STYLE_PROPERTIES).then((styles) => {
+      if (!styles || pickedElementRef.current !== next) return;
+      const filled = { ...next, computedStyles: styles };
+      pickedElementRef.current = filled;
+      setPickedElement(filled);
+    });
+  };
 
   useEffect(() => {
     if (!isPickMode) return;
@@ -204,13 +237,14 @@ function useElementPickerSession(
       const activeIframe = getActiveIframe();
       if (!activeIframe) return;
       if (!e.source) return;
-      if (e.source === iframeRef.current?.contentWindow)
-        windowsThatWerePrimary.current.add(e.source);
-      else if (
-        e.source !== activeIframe.contentWindow &&
-        !windowsThatWerePrimary.current.has(e.source)
-      )
-        return;
+      const primary = iframeRef.current;
+      if (primary && e.source === primary.contentWindow)
+        originsOfWindowsThatWerePrimary.current.set(e.source, frameOrigins(primary));
+      const origins =
+        e.source === activeIframe.contentWindow
+          ? frameOrigins(activeIframe)
+          : originsOfWindowsThatWerePrimary.current.get(e.source);
+      if (!origins?.includes(e.origin)) return;
 
       if (data.type === "element-hovered") {
         if (e.source !== activeIframe.contentWindow || !isPickModeRef.current) return;
@@ -220,9 +254,7 @@ function useElementPickerSession(
       }
 
       if (data.type === "element-picked" && data.elementInfo) {
-        const next = toPickedElement(data.elementInfo, activeIframe);
-        pickedElementRef.current = next;
-        setPickedElement(next);
+        showPicked(data.elementInfo, activeIframe);
         pickStartSelectionRef.current = undefined;
         isPickModeRef.current = false;
         clearHover();
@@ -230,11 +262,7 @@ function useElementPickerSession(
       } else if (data.type === "element-pick-candidates") {
         // Multiple candidates at click point — pick the first one
         const el = data.candidates?.[data.selectedIndex ?? 0];
-        if (el) {
-          const next = toPickedElement(el, activeIframe);
-          pickedElementRef.current = next;
-          setPickedElement(next);
-        }
+        if (el) showPicked(el, activeIframe);
       }
 
       if (data.type === "pick-mode-cancelled") {
@@ -270,6 +298,35 @@ export function useElementPicker(
   iframeRef: React.RefObject<HTMLIFrameElement | null>,
   options?: PickerOptions,
 ): UseElementPickerReturn {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const pendingWritesRef = useRef(new Map<string, PendingWrite>());
+  const pickedFiles = useRef(new Map<string, PickedFile>());
+  settlePendingWrites(pendingWritesRef.current, options?.workspaceFiles);
+
+  const currentSource = useCallback(
+    (path: string) =>
+      pendingWritesRef.current.get(path)?.writes.at(-1) ??
+      optionsRef.current?.workspaceFiles?.[path],
+    [],
+  );
+  const captureSource = (picked: PickedElement, iframe: HTMLIFrameElement) => {
+    const files = optionsRef.current?.workspaceFiles;
+    if (
+      !files ||
+      (picked.sourceIndex === undefined && !picked.id && !picked.dataAttributes["data-hf-id"])
+    )
+      return;
+    const preview = previewedPath(iframe);
+    const path = workspacePath(files, picked.sourceFile || preview);
+    // Picks of the same file version share edits, even if a sealed preview replies after the next pick.
+    const html = currentSource(path);
+    const known = pickedFiles.current.get(path);
+    const file = known && known.html === html ? known : { html };
+    pickedFiles.current.set(path, file);
+    picked[pickedSource] = { path, preview, file };
+  };
+
   const {
     isPickMode,
     pickedElement,
@@ -280,114 +337,89 @@ export function useElementPicker(
     clearPick,
     setActiveIframe,
     activeIframeRef,
-  } = useElementPickerSession(iframeRef);
-
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
-  const pendingWritesRef = useRef(new Map<string, PendingWrite>());
-  settlePendingWrites(pendingWritesRef.current, options?.workspaceFiles);
+  } = useElementPickerSession(iframeRef, captureSource);
 
   const syncToSource = useCallback(
-    (picked: PickedElement, live: HTMLElement, iframe: HTMLIFrameElement, op: PatchOperation) => {
+    (picked: PickedElement, source: PickedSource, op: PatchOperation) => {
       const opts = optionsRef.current;
       if (!opts?.workspaceFiles || !opts.onSyncFiles) return;
-      // No id: the preview's hf-id names the element, in the file it was served from.
-      const hfId = live.getAttribute("data-hf-id");
       const pending = pendingWritesRef.current;
       const files = withPendingWrites(opts.workspaceFiles, pending);
-      const patch = picked.id
-        ? patchById(files, picked.id, picked.selector, op)
-        : hfId
-          ? patchByHfId(files, hfId, ownSourceFile(live, iframe), op)
-          : null;
+      const patch = patchPicked(files, picked, source, op);
       if (!patch || patch.after === patch.before) return;
       recordPendingWrite(pending, patch.path, opts.workspaceFiles[patch.path], patch.after);
+      advancePicks(pickedFiles.current, picked, patch, op);
       opts.onSyncFiles({ [patch.path]: patch.after });
     },
     [],
   );
 
-  const setStyle = useCallback(
-    (prop: string, value: string) => {
+  const writePickedElement = useCallback(
+    (write: PickedWrite, shown: (prev: PickedElement) => PickedElement, op: PatchOperation) => {
       const activeIframe = getActiveIframe();
-      if (!pickedElement?.selector || !activeIframe) return;
-      try {
-        const doc = activeIframe.contentDocument;
-        const el = doc?.querySelector(pickedElement.selector) as HTMLElement | null;
-        if (el) {
-          el.style.setProperty(prop, value);
-          setPickedElement((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  computedStyles: { ...prev.computedStyles, [prop]: value },
-                }
-              : null,
-          );
-          syncToSource(pickedElement, el, activeIframe, {
-            type: "inline-style",
-            property: prop,
-            value,
-          });
-        }
-      } catch {
-        /* cross-origin */
-      }
+      const picked = pickedElement;
+      if (!picked?.selector || !activeIframe) return;
+      const snapshot = picked[pickedSource];
+      const stale = () => {
+        if (!snapshot) return false;
+        if (previewedPath(activeIframe) !== snapshot.preview) return true;
+        const html = currentSource(snapshot.path);
+        if (html === snapshot.file.html) return false;
+        return (
+          picked.sourceIndex !== undefined ||
+          !html ||
+          !hasUniqueSourceId(html, picked.id, picked.dataAttributes["data-hf-id"])
+        );
+      };
+      if (stale()) return;
+      const saved = (source: PickedSource | null) => {
+        if (!source || stale()) return;
+        setPickedElement((prev) => (prev && samePick(prev, picked) ? shown(prev) : prev));
+        syncToSource(picked, source, op);
+      };
+      const source = writePicked(activeIframe, picked.selector, write);
+      if (source instanceof Promise) void source.then(saved);
+      else saved(source);
     },
-    [pickedElement, getActiveIframe, setPickedElement, syncToSource],
+    [pickedElement, getActiveIframe, setPickedElement, syncToSource, currentSource],
+  );
+
+  const setStyle = useCallback(
+    (prop: string, value: string) =>
+      writePickedElement(
+        { live: (el) => el.style.setProperty(prop, value), sealed: { styles: [[prop, value]] } },
+        (prev) => ({ ...prev, computedStyles: { ...prev.computedStyles, [prop]: value } }),
+        { type: "inline-style", property: prop, value },
+      ),
+    [writePickedElement],
   );
 
   const setDataAttr = useCallback(
-    (attr: string, value: string) => {
-      const activeIframe = getActiveIframe();
-      if (!pickedElement?.selector || !activeIframe) return;
-      try {
-        const doc = activeIframe.contentDocument;
-        const el = doc?.querySelector(pickedElement.selector);
-        if (el) {
-          el.setAttribute(`data-${attr}`, value);
-          setPickedElement((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  dataAttributes: { ...prev.dataAttributes, [attr]: value },
-                }
-              : null,
-          );
-          syncToSource(pickedElement, el as HTMLElement, activeIframe, {
-            type: "attribute",
-            property: attr,
-            value,
-          });
-        }
-      } catch {
-        /* cross-origin */
-      }
-    },
-    [pickedElement, getActiveIframe, setPickedElement, syncToSource],
+    (attr: string, value: string) =>
+      writePickedElement(
+        {
+          live: (el) => el.setAttribute(`data-${attr}`, value),
+          sealed: { attributes: [[`data-${attr}`, value]] },
+        },
+        (prev) => ({ ...prev, dataAttributes: { ...prev.dataAttributes, [attr]: value } }),
+        { type: "attribute", property: attr, value },
+      ),
+    [writePickedElement],
   );
 
   const setTextContent = useCallback(
-    (text: string) => {
-      const activeIframe = getActiveIframe();
-      if (!pickedElement?.selector || !activeIframe) return;
-      try {
-        const doc = activeIframe.contentDocument;
-        const el = doc?.querySelector(pickedElement.selector);
-        if (el) {
-          el.textContent = text;
-          setPickedElement((prev) => (prev ? { ...prev, textContent: text } : null));
-          syncToSource(pickedElement, el as HTMLElement, activeIframe, {
-            type: "text-content",
-            property: "textContent",
-            value: text,
-          });
-        }
-      } catch {
-        /* cross-origin */
-      }
-    },
-    [pickedElement, getActiveIframe, setPickedElement, syncToSource],
+    (text: string) =>
+      writePickedElement(
+        {
+          live: (el) => {
+            el.textContent = text;
+          },
+          sealed: { html: escapeHtmlText(text) },
+        },
+        (prev) => ({ ...prev, textContent: text }),
+        { type: "text-content", property: "textContent", value: escapeHtmlText(text) },
+      ),
+    [writePickedElement],
   );
 
   return {
@@ -404,6 +436,8 @@ export function useElementPicker(
     activeIframeRef,
   };
 }
+
+const samePick = (a: PickedElement, b: PickedElement) => a.selector === b.selector && a.id === b.id;
 
 function elementOwnsEscape(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -457,49 +491,6 @@ function toHoverInfo(value: unknown): ElementPickerHoverInfo | null {
 
 type PickedElementInfo = Partial<Omit<PickedElement, "computedStyles">>;
 
-// workspaceFiles lags this hook's own writes until the host rerenders.
-interface PendingWrite {
-  hostSource: string | undefined;
-  writes: string[];
-}
-
-function settlePendingWrites(
-  pending: Map<string, PendingWrite>,
-  files: Record<string, string> | undefined,
-): void {
-  for (const [path, write] of pending) {
-    const hostSource = files?.[path];
-    if (hostSource === write.hostSource) continue;
-    const caughtUpTo = hostSource === undefined ? -1 : write.writes.indexOf(hostSource);
-    if (caughtUpTo < 0 || caughtUpTo === write.writes.length - 1) {
-      pending.delete(path);
-    } else {
-      write.hostSource = hostSource;
-      write.writes = write.writes.slice(caughtUpTo + 1);
-    }
-  }
-}
-
-function withPendingWrites(
-  files: Record<string, string>,
-  pending: Map<string, PendingWrite>,
-): Record<string, string> {
-  const merged = { ...files };
-  for (const [path, write] of pending) merged[path] = write.writes.at(-1) ?? merged[path];
-  return merged;
-}
-
-function recordPendingWrite(
-  pending: Map<string, PendingWrite>,
-  path: string,
-  hostSource: string | undefined,
-  after: string,
-): void {
-  const write = pending.get(path) ?? { hostSource, writes: [] };
-  write.writes.push(after);
-  pending.set(path, write);
-}
-
 // A default per field of the runtime's element info.
 // fallow-ignore-next-line complexity
 function toPickedElement(el: PickedElementInfo, iframe: HTMLIFrameElement): PickedElement {
@@ -507,6 +498,10 @@ function toPickedElement(el: PickedElementInfo, iframe: HTMLIFrameElement): Pick
     id: el.id ?? null,
     tagName: el.tagName ?? "div",
     selector: el.selector ?? "",
+    sourceFile:
+      el.sourceFile ??
+      (el.dataAttributes?.["data-composition-file"] ? previewedPath(iframe) : undefined),
+    sourceIndex: el.sourceIndex,
     label: el.label ?? el.tagName ?? "Element",
     boundingBox: el.boundingBox ?? { x: 0, y: 0, width: 0, height: 0 },
     textContent: el.textContent ?? null,
@@ -516,85 +511,69 @@ function toPickedElement(el: PickedElementInfo, iframe: HTMLIFrameElement): Pick
   };
 }
 
+function workspacePath(files: Record<string, string>, path: string): string {
+  return files[path] !== undefined ? path : path.replace(/^\.\//, "");
+}
+
 interface SourcePatch {
   path: string;
   before: string;
   after: string;
 }
 
-function patchById(
-  files: Record<string, string>,
-  id: string,
-  selector: string,
+function advancePicks(
+  files: Map<string, PickedFile>,
+  picked: PickedElement,
+  { path, before, after }: SourcePatch,
   op: PatchOperation,
-): SourcePatch | null {
-  const path = resolveSourceFile(id, selector, files);
-  const before = path ? files[path] : undefined;
-  return path && before ? { path, before, after: applyPatch(before, id, op) } : null;
-}
-
-function ownSourceFile(live: HTMLElement, iframe: HTMLIFrameElement): string {
-  const previewed = compositionPathOfPreviewUrl(iframe.getAttribute("src") ?? "");
-  return getSourceFileForElement(live, previewed).sourceFile;
-}
-
-function patchByHfId(
-  files: Record<string, string>,
-  hfId: string,
-  ownFile: string,
-  op: PatchOperation,
-): SourcePatch | null {
-  const matches = Object.keys(files).filter((file) => findTagByTarget(files[file] ?? "", { hfId }));
-  const path = matches.includes(ownFile) ? ownFile : matches.length === 1 ? matches[0] : undefined;
-  const before = path ? files[path] : undefined;
-  return path && before ? { path, before, after: applyPatchByTarget(before, { hfId }, op) } : null;
-}
-
-/** Read a subset of computed styles from an element in the iframe */
-function readComputedStyles(iframe: HTMLIFrameElement, selector: string): Record<string, string> {
-  const styles: Record<string, string> = {};
-  try {
-    const doc = iframe.contentDocument;
-    const el = doc?.querySelector(selector);
-    if (!el) return styles;
-    const computed = iframe.contentWindow?.getComputedStyle(el);
-    if (!computed) return styles;
-
-    const props = [
-      "position",
-      "top",
-      "left",
-      "right",
-      "bottom",
-      "width",
-      "height",
-      "margin-top",
-      "margin-right",
-      "margin-bottom",
-      "margin-left",
-      "padding-top",
-      "padding-right",
-      "padding-bottom",
-      "padding-left",
-      "font-size",
-      "font-weight",
-      "font-family",
-      "color",
-      "background-color",
-      "background",
-      "opacity",
-      "border-radius",
-      "transform",
-      "z-index",
-    ];
-
-    for (const prop of props) {
-      const val =
-        prop === "opacity" ? getLogicalOpacity(el, computed) : computed.getPropertyValue(prop);
-      if (val) styles[prop] = val;
-    }
-  } catch {
-    /* cross-origin */
+) {
+  const file = files.get(path);
+  if (file?.html !== before) return;
+  if (op.type === "attribute" && op.property.toLowerCase() === "hf-id") {
+    files.delete(path);
+    return;
   }
-  return styles;
+  // Replacing a parent's contents can remove an earlier copy and shift the next pick's index.
+  if (
+    op.type !== "text-content" ||
+    scanHtmlOpeningTags(before).length === scanHtmlOpeningTags(after).length
+  ) {
+    file.html = after;
+    return;
+  }
+  const next = { html: after };
+  files.set(path, next);
+  const snapshot = picked[pickedSource];
+  if (snapshot?.path === path) snapshot.file = next;
+}
+
+function pickedTarget(picked: PickedElement, source: PickedSource) {
+  // Sealed element descriptions shorten long attributes. The pick has the full value.
+  const hfId = picked.dataAttributes["data-hf-id"] ?? source.hfId;
+  if (!picked.id && !hfId) return null;
+  return {
+    ...(picked.id ? { id: picked.id } : { hfId: hfId! }),
+    attributeIndex: picked.sourceIndex,
+    trackIndex: picked.dataAttributes["data-track-index"],
+  };
+}
+
+function patchPicked(
+  files: Record<string, string>,
+  picked: PickedElement,
+  source: PickedSource,
+  op: PatchOperation,
+): SourcePatch | null {
+  const target = pickedTarget(picked, source);
+  if (!target) return null;
+  const matches = (path: string) => readTagSnippetByTarget(files[path] ?? "", target) !== undefined;
+  let path = workspacePath(files, picked.sourceFile || source.ownFile);
+  if (!matches(path)) {
+    if (picked.sourceIndex !== undefined || picked[pickedSource]?.path === path) return null;
+    const candidates = Object.keys(files).filter(matches);
+    if (candidates.length !== 1) return null;
+    path = candidates[0]!;
+  }
+  const before = files[path]!;
+  return { path, before, after: applyPatchByTarget(before, target, op) };
 }

@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>macOS Tahoe Liquid Glass Desktop</h1>
   <p>3D MacBook with a macOS Tahoe-style desktop, glass menu bar, Finder window, dock, and cinematic device camera move.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-macos-tahoe-liquid-glass&amp;prompt=Make%20a%20video%20with%20the%20macOS%20Tahoe%20Liquid%20Glass%20Desktop%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -17,7 +21,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/macos-tahoe-liquid-glass.html"
   title="macOS Tahoe Liquid Glass Desktop"
   variables={[]}
-  meta={{"duration":15,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":1461}}
+  meta={{"duration":15,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":1468}}
   attribution={{"path":"registry/blocks/macos-tahoe-liquid-glass","tags":["html-in-canvas","3d","macos","tahoe","gltf"]}}
   video="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/macos-tahoe-liquid-glass.mp4"
   poster="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/macos-tahoe-liquid-glass.png"
@@ -453,6 +457,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-phone"
         layoutsubtree
+        content="drawable"
         aria-hidden="true"
         width="390"
         height="844"
@@ -467,6 +472,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         "
       >
         <div
+          drawable
           id="phone-html"
           style="
             width: 390px;
@@ -565,6 +571,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-laptop"
         layoutsubtree
+        content="drawable"
         aria-hidden="true"
         width="1440"
         height="900"
@@ -579,6 +586,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         "
       >
         <div
+          drawable
           id="laptop-html"
           style="
             width: 1440px;
@@ -851,8 +859,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
       var apiOk = (function () {
         var tc = document.createElement("canvas");
-        if (!("layoutSubtree" in tc)) return false;
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       })();
@@ -1273,7 +1280,6 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       turntable.add(phoneGrp);
       var lapGrp = new THREE.Group();
       turntable.add(lapGrp);
-      var ready = 0;
 
       var draco = new THREE.DRACOLoader();
       draco.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.6/");
@@ -1301,7 +1307,14 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
       }
 
-      loader.load("models/macbook.glb", function (gltf) {
+      window.__hf = window.__hf || {};
+      var builds = (window.__hf.buildReady = window.__hf.buildReady || {});
+      builds["macos-tahoe-liquid-glass: macbook.glb #" + Object.keys(builds).length] = loader
+        .loadAsync("models/macbook.glb")
+        .then(addDevice)
+        .then(onReady);
+
+      function addDevice(gltf) {
         var m = gltf.scene;
         var box = new THREE.Box3().setFromObject(m);
         var sz = box.getSize(new THREE.Vector3());
@@ -1320,12 +1333,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         });
 
         lapGrp.add(m);
-        ready++;
-        if (ready === 1) onReady();
-      });
+      }
 
       function onReady() {
-        waitForImages()
+        return waitForImages()
           .then(function () {
             return waitForPaint(capLapCvs);
           })

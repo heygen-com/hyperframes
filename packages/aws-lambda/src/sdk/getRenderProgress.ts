@@ -121,7 +121,15 @@ export async function getRenderProgress(opts: GetRenderProgressOptions): Promise
   const warnings: string[] = [];
   if (mapRun?.exited) addChunkResults(summary, mapRun.output, memoryMb, opts.videoArchitecture);
   else if (mapRun) {
-    await addRunningMapRun(sfn, mapRun.arn, summary, memoryMb).catch((err: unknown) => {
+    const checkStates = choiceAndPassPerChunk(warmCheckRecordVersion(history));
+    await addRunningMapRun(
+      sfn,
+      mapRun.arn,
+      summary,
+      memoryMb,
+      checkStates,
+      opts.videoArchitecture,
+    ).catch((err: unknown) => {
       if ((err as { name?: unknown } | null)?.name !== "AccessDeniedException") throw err;
       warnings.push(MAP_RUN_ACCESS_DENIED);
     });
@@ -196,6 +204,20 @@ function findChunkMapRun(events: HistoryEvent[]): ChunkMapRun | null {
   return run;
 }
 
+const FIRST_CHECKED_RECORD_VERSION = 2;
+const choiceAndPassPerChunk = (version: unknown) =>
+  typeof version === "number" && version >= FIRST_CHECKED_RECORD_VERSION ? 2 : 0;
+
+function warmCheckRecordVersion(events: HistoryEvent[]): unknown {
+  for (const ev of events) {
+    const payload = unwrapLambdaPayload(parseJson(ev.taskSucceededEventDetails?.output));
+    if ((payload as { Action?: unknown } | null)?.Action === "warm") {
+      return (payload as { ChunkRecordVersion?: unknown }).ChunkRecordVersion;
+    }
+  }
+  return undefined;
+}
+
 /** Exact chunk frames and cost from the chunk results the Map's output carries. */
 function addChunkResults(
   summary: HistorySummary,
@@ -206,7 +228,9 @@ function addChunkResults(
   const chunks = (parseJson(mapOutput) as { Chunks?: unknown } | null)?.Chunks;
   for (const chunk of Array.isArray(chunks) ? chunks : []) {
     summary.lambdasInvoked++;
-    summary.stateTransitions++;
+    summary.stateTransitions +=
+      1 +
+      choiceAndPassPerChunk((chunk as { ChunkRecordVersion?: unknown } | null)?.ChunkRecordVersion);
     summary.lambdaInvocations.push(billedInvocation(chunk, memoryMb, architecture));
     applyPayloadFrameCounts(chunk, "RenderChunk", (delta) => {
       summary.framesRendered += delta;
@@ -214,28 +238,32 @@ function addChunkResults(
   }
 }
 
-// Open Map Run: frames estimated from the succeeded share; chunk Lambda cost waits for the Map's exit.
+// Open Map Run: frames estimated from the succeeded share; only failed chunks add cost before the Map exits.
 async function addRunningMapRun(
   sfn: SFNClient,
   mapRunArn: string,
   summary: HistorySummary,
   memoryMb: number,
+  checkStatesPerChunk: number,
+  videoArchitecture: LambdaArchitecture | undefined,
 ): Promise<void> {
   const res = await sfn.send(new DescribeMapRunCommand({ mapRunArn }));
   const { total = 0, pending = 0, succeeded = 0, failed = 0 } = res.itemCounts ?? {};
   summary.lambdasInvoked += total - pending;
-  summary.stateTransitions += total - pending;
+  summary.stateTransitions += total - pending + succeeded * checkStatesPerChunk;
   if (summary.totalFrames !== null && total > 0) {
     summary.framesRendered += Math.floor((summary.totalFrames * succeeded) / total);
   }
-  if (failed > 0) summary.errors.push(...(await failedChunkErrors(sfn, mapRunArn, memoryMb)));
+  if (failed > 0) await addFailedChunks(sfn, mapRunArn, summary, memoryMb, videoArchitecture);
 }
 
-async function failedChunkErrors(
+async function addFailedChunks(
   sfn: SFNClient,
   mapRunArn: string,
+  summary: HistorySummary,
   memoryMb: number,
-): Promise<RenderError[]> {
+  videoArchitecture: LambdaArchitecture | undefined,
+): Promise<void> {
   const failed = await sfn.send(
     new ListExecutionsCommand({
       mapRunArn,
@@ -243,13 +271,14 @@ async function failedChunkErrors(
       maxResults: FAILED_CHUNK_HISTORIES_READ,
     }),
   );
-  const errors: RenderError[] = [];
   for (const child of failed.executions ?? []) {
     if (!child.executionArn) continue;
     const childHistory = await loadFullHistory(sfn, child.executionArn);
-    errors.push(...summarizeHistory(childHistory, memoryMb).errors);
+    const childSummary = summarizeHistory(childHistory, memoryMb, videoArchitecture);
+    summary.errors.push(...childSummary.errors);
+    summary.lambdaInvocations.push(...childSummary.lambdaInvocations);
+    summary.stateTransitions += Math.max(0, childSummary.stateTransitions - 1);
   }
-  return errors;
 }
 
 interface HistorySummary {
@@ -500,12 +529,15 @@ function billedInvocation(
   };
 }
 
-/** The video function runs the plan and the chunks; audio and assemble run on the render function. */
+/** The video function runs its worker check, the plan and the chunks; audio and assemble run on the render function. */
 function stateArchitecture(
   state: string | null,
   videoArchitecture: LambdaArchitecture | undefined,
 ): LambdaArchitecture | undefined {
-  return state === "Plan" || state === "PlanV2" || isRenderChunkState(state)
+  return state === "Plan" ||
+    state === "PlanV2" ||
+    state === "CheckVideoWorker" ||
+    isRenderChunkState(state)
     ? videoArchitecture
     : undefined;
 }

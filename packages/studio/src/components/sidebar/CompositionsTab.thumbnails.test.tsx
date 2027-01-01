@@ -8,7 +8,8 @@ import { TIMELINE_VIEWPORT_BUDGETS } from "../../player/lib/timelineViewportBudg
 import { CompositionThumbnail } from "../../player/components/CompositionThumbnail";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { renderPosterForNextOpen } from "../nle/PreviewPoster";
-import { mountCompositionsTab } from "./compositionsTabTestUtils";
+import { usePreviewVariablesStore } from "../../hooks/previewVariablesStore";
+import { FRAME_TOKEN, mountCompositionsTab, settleFrameToken } from "./compositionsTabTestUtils";
 
 class DecodingImage {
   onload: (() => void) | null = null;
@@ -46,7 +47,7 @@ class ViewportObserver {
 interface Render {
   url: URL;
   signal: AbortSignal;
-  answer: (status?: number) => void;
+  answer: (status?: number, body?: BodyInit) => void;
 }
 
 const real = {
@@ -74,9 +75,9 @@ beforeEach(() => {
           end();
           reject(new DOMException("Aborted", "AbortError"));
         });
-        const answer = (status = 200) => {
+        const answer = (status = 200, body: BodyInit = new Blob(["png"])) => {
           end();
-          resolve(new Response(new Blob(["png"]), { status }));
+          resolve(new Response(body, { status }));
         };
         renders.push({ url: new URL(String(input), window.location.origin), signal, answer });
       }),
@@ -127,6 +128,19 @@ describe("composition card thumbnails", () => {
 
     act(() => usePlayerStore.getState().setTimelineReady(false));
     expect(shown(host)).toBe("blob:frame-1");
+  });
+
+  it("draw the previewed values on the shown composition's card only", () => {
+    mountCompositionsTab({
+      compositions: ["index.html", "compositions/headline.html"],
+      previewedComposition: "index.html",
+    });
+    const asked = () =>
+      renders.splice(0).map(({ url }) => [url.pathname, url.searchParams.get("variables")]);
+    asked();
+    act(() => usePreviewVariablesStore.getState().setValues({ TITLE: "After" }));
+    expect(asked()).toEqual([["/api/projects/demo/thumbnail/index.html", '{"TITLE":"After"}']]);
+    act(() => usePreviewVariablesStore.getState().setValues(null));
   });
 
   it("wait until a card is near the viewport, so an offscreen card never renders ahead of a visible one", () => {
@@ -247,7 +261,7 @@ describe("composition card thumbnails", () => {
     expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:frame-2");
   });
 
-  it("tell a hover preview how large it shows, so its videos are not copied at source size", () => {
+  it("tell a hover preview how large it shows, so its videos are not copied at source size", async () => {
     vi.useFakeTimers();
     try {
       const host = mount();
@@ -258,6 +272,8 @@ describe("composition card thumbnails", () => {
         );
       });
       act(() => vi.advanceTimersByTime(300));
+      renders.at(-1)!.answer(200, JSON.stringify({ token: FRAME_TOKEN })); // the hover preview's frame-token request
+      await settleFrameToken();
       const frame = host.querySelector("iframe")!;
       const postMessage = vi.fn();
       Object.defineProperty(frame, "contentWindow", { value: { postMessage } });

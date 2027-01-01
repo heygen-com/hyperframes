@@ -17,6 +17,7 @@ export interface DockerRunArgsInput {
   outputDir: string;
   /** Filename within `outputDir` (joined to /output inside the container). */
   outputFilename: string;
+  reservedOutputIndexes?: readonly number[];
   hostStdoutIsTty?: boolean;
   /**
    * Docker `--platform` value (`linux/amd64` or `linux/arm64`). When omitted,
@@ -28,6 +29,8 @@ export interface DockerRunArgsInput {
    * byte-for-byte parity with amd64 renders.
    */
   platform?: string;
+  /** Environment read for the render-network settings forwarded into the container. Defaults to `process.env`. */
+  hostEnv?: Readonly<Record<string, string | undefined>>;
   options: DockerRenderOptions;
 }
 
@@ -56,10 +59,12 @@ export interface DockerRenderOptions {
   maxBitrate?: string;
   bufferSize?: string;
   videoFrameFormat?: "auto" | "jpg" | "png";
+  chromaSubsampling?: "420" | "444";
   pageMotionBlur?: "off";
   quiet: boolean;
   debug?: boolean;
   bestEffort?: boolean;
+  strictVariables?: boolean;
   variables?: Record<string, unknown>;
   entryFile?: string;
   /** Output resolution preset (e.g. "landscape-4k"). Forwarded as `--resolution`. */
@@ -78,6 +83,7 @@ export interface DockerRenderOptions {
   protocolTimeoutMs?: number;
   /** Player readiness timeout in milliseconds. */
   playerReadyTimeoutMs?: number;
+  refuseOutsideFiles?: boolean;
 }
 
 /**
@@ -105,6 +111,21 @@ export function resolveDockerPlatform(
   return arch === "arm64" ? "linux/arm64" : "linux/amd64";
 }
 
+/** Engine env settings passed through to the in-container engine as set on the host; an explicit CLI flag still wins. */
+const FORWARDED_ENGINE_ENV = [
+  "PRODUCER_RESTRICT_PAGE_NETWORK",
+  "PRODUCER_NON_PUBLIC_CIDRS",
+  "PRODUCER_VP9_DEADLINE",
+  "PRODUCER_VP9_CPU_USED",
+];
+
+function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
+  return FORWARDED_ENGINE_ENV.flatMap((name) => {
+    const value = env[name];
+    return value?.trim() ? ["-e", `${name}=${value}`] : [];
+  });
+}
+
 // Pure argv builder — the cognitive count tracks the number of optional CLI
 // flags it forwards, not branching depth. Each conditional spread is one
 // option = O(1) to read. Inherited from main (#1196 added platform handling);
@@ -117,6 +138,7 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     "run",
     "--rm",
     ...(input.hostStdoutIsTty ? ["-e", "HYPERFRAMES_STDOUT_IS_TTY=1"] : []),
+    ...forwardedEngineEnvArgs(input.hostEnv ?? process.env),
     "--platform",
     platform,
     "--shm-size=2g",
@@ -126,6 +148,11 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     `${projectDir}:/project:ro`,
     "-v",
     `${outputDir}:/output`,
+    "-e",
+    "HYPERFRAMES_DOCKER_OUTPUT_INDEX=1",
+    ...(input.reservedOutputIndexes?.length
+      ? ["-e", `HYPERFRAMES_DOCKER_RESERVED_INDEXES=${input.reservedOutputIndexes.join(",")}`]
+      : []),
     // Keep debug artifacts on the mounted host output path. The producer roots
     // `.debug` at dirname(PRODUCER_RENDERS_DIR), so `/output/renders` maps to
     // `/output/.debug/<job id>` instead of a disposable container path.
@@ -164,12 +191,14 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     ...(options.videoFrameFormat && options.videoFrameFormat !== "auto"
       ? ["--video-frame-format", options.videoFrameFormat]
       : []),
+    ...(options.chromaSubsampling === "444" ? ["--chroma-subsampling", "444"] : []),
     ...(options.pageMotionBlur !== undefined ? ["--page-motion-blur", options.pageMotionBlur] : []),
     ...(options.quiet ? ["--quiet"] : []),
     ...(options.debug ? ["--debug"] : []),
     // The in-container CLI is best-effort by default. Only forward the
     // explicit strict opt-in so Docker and local renders cannot drift.
     ...(options.bestEffort === false ? ["--no-best-effort"] : []),
+    ...(options.strictVariables ? ["--strict-variables"] : []),
     ...(options.gpu ? ["--gpu"] : []),
     ...(options.browserGpu ? [] : ["--no-browser-gpu"]),
     ...(options.hdrMode === "force-hdr" ? ["--hdr"] : []),
@@ -190,5 +219,6 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     ...(options.playerReadyTimeoutMs != null
       ? ["--player-ready-timeout", String(options.playerReadyTimeoutMs)]
       : []),
+    ...(options.refuseOutsideFiles ? ["--refuse-outside-files"] : []),
   ];
 }

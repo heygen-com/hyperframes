@@ -28,9 +28,11 @@
  *     `false` preserves the in-process renderer's symlink behavior.
  */
 
+import { constantLuminanceNotice } from "@hyperframes/core";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type CacheLease,
   type CaptureVideoMetadataHint,
   type EngineConfig,
   type ExtractionResult,
@@ -44,6 +46,7 @@ import {
   detectTransfer,
   extractAllVideoFrames,
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   gradingKeepsSdr,
   isVideoPastTimelineEnd,
   isHdrColorSpace,
@@ -51,27 +54,32 @@ import {
   resolveFinalFrameExtractionWindow,
   resolveVideoExtractionWindow,
   isHttpUrl,
+  assetRootsRefusal,
+  assertPublicHttpsUrl,
+  downloadToTemp,
+  resolveRestrictPageNetwork,
+  isUrlNotPermittedError,
+  writeUrlDownloadTelemetry,
   resolveProjectRelativeSrc,
   runVideoExtractionWithRetry,
   safeVideoExtractionSourceIdentity,
   videoAudioId,
+  type ShownBox,
 } from "@hyperframes/engine";
-import {
-  collectVideoMetadataHints,
-  collectVideoReadinessSkipIds,
-  type RenderJob,
-} from "../../renderOrchestrator.js";
+import { heldVideoCaptureOptions, type RenderJob } from "../../renderOrchestrator.js";
 import {
   materializeExtractedFramesForCompiledDir,
   reportExtractProgress,
+  reportStageFramesProgress,
   type CompositionMetadata,
 } from "../shared.js";
 import type { ProgressCallback } from "../../renderOrchestrator.js";
 import { REMOTE_MEDIA_SUBDIR } from "../../htmlCompiler.js";
 import { resolveRenderFpsConfig } from "../../fileServer.js";
-import type { ProducerLogger } from "../../../logger.js";
+import { logErrorStack, type ProducerLogger } from "../../../logger.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { rendersSdrOnly } from "../hdrMode.js";
+import { mediaAssetRoots } from "../../assetMediaType.js";
 import {
   compareExtractionFailureGroups,
   extractionFailureGroupIdentityKey,
@@ -97,9 +105,12 @@ export interface ExtractVideosStageInput {
    */
   materializeSymlinks?: boolean;
   deferRangeExtraction?: boolean;
+  shownBoxes?: ReadonlyMap<string, ShownBox>;
   skipFrameExtractionIds?: readonly string[];
   urlByAbsentLocalPath?: ReadonlyMap<string, string>;
+  audioDownloadDir?: string;
   onProgress?: ProgressCallback;
+  cacheLease?: CacheLease;
 }
 
 export interface ExtractVideosStageResult {
@@ -155,12 +166,26 @@ function buildExtractionFailureMetadata(
     const existing = grouped.get(key);
     if (existing) {
       existing.affectedElementCount += input.affectedElementCount;
+      if (
+        input.retryAfterSeconds !== undefined &&
+        input.retryAfterSeconds > (existing.retryAfterSeconds ?? -1)
+      ) {
+        existing.retryAfterSeconds = input.retryAfterSeconds;
+      }
     } else {
       grouped.set(key, { ...input });
     }
   }
 
   const allGroups = [...grouped.values()].sort(compareExtractionFailureGroups);
+  const groups = allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS);
+  // A capped report must still name the source that asked for the longest wait.
+  if (allGroups.length > groups.length) {
+    const longest = allGroups.reduce((a, b) =>
+      (b.retryAfterSeconds ?? -1) > (a.retryAfterSeconds ?? -1) ? b : a,
+    );
+    if (!groups.includes(longest)) groups[groups.length - 1] = longest;
+  }
   return {
     schemaVersion: 1,
     kindCounts: [...kindCounts]
@@ -169,7 +194,7 @@ function buildExtractionFailureMetadata(
         affectedElementCount,
       }))
       .sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)),
-    groups: allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS),
+    groups,
     omittedGroupCount: Math.max(0, allGroups.length - MAX_EXTRACTION_FAILURE_GROUPS),
   };
 }
@@ -245,6 +270,7 @@ export class VideoExtractionStageError extends Error {
     ),
     ffmpegReason?: string,
     sources: readonly string[] = [],
+    whatToDo?: string,
   ) {
     const total = failures.reduce((sum, failure) => sum + failure.count, 0);
     const breakdown = failures.map((failure) => `${failure.kind}=${failure.count}`).join(",");
@@ -254,7 +280,8 @@ export class VideoExtractionStageError extends Error {
       sources.length > MAX_NAMED_SOURCES ? ` and ${sources.length - MAX_NAMED_SOURCES} more` : "";
     const files = sources.length > 0 ? ` (${shown}${more})` : "";
     super(
-      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}`,
+      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}` +
+        (whatToDo ? `: ${whatToDo}` : ""),
     );
     this.name = "VideoExtractionStageError";
     this.publicMetadata = { extractionFailure };
@@ -381,6 +408,21 @@ function applyVideoExtractionFailurePolicy(
   return policy.failureMode === "enforce" ? error : null;
 }
 
+export function logShortenedVideoDurations(result: ExtractionResult, log?: ProducerLogger): void {
+  for (const entry of result.extracted) {
+    const probedSeconds = entry.probedVideoStreamDurationSeconds;
+    if (probedSeconds === undefined) continue;
+    log?.info("Video duration shortened to the frames delivered", {
+      videoId: entry.videoId,
+      framesDelivered: entry.totalFrames,
+      probedSeconds,
+      shortenedSeconds: entry.metadata.videoStreamDurationSeconds,
+      cacheHits: result.phaseBreakdown.cacheHits,
+      cacheMisses: result.phaseBreakdown.cacheMisses,
+    });
+  }
+}
+
 /**
  * Probe a media file's color space, returning null when it can't be read.
  *
@@ -393,18 +435,25 @@ function applyVideoExtractionFailurePolicy(
  * over one unreadable image. A probe that can't read a file must skip it, not
  * kill the render.
  */
-async function probeColorSpaceSafely(
+export async function probeColorSpaceSafely(
   path: string,
   log: ProducerLogger | undefined,
+  signal?: AbortSignal,
 ): Promise<VideoColorSpace | null> {
+  if (signal?.aborted) return null;
+  const fast = await probeImageColorSpaceFast(path);
+  if (fast.handled) return fast.colorSpace;
+  if (signal?.aborted) return null;
   try {
-    const meta = await extractMediaMetadata(path);
+    const meta = await extractMediaMetadata(path, { signal });
     return meta.colorSpace;
   } catch (error) {
+    if (signal?.aborted) return null;
     log?.warn("HDR color-space probe failed; treating source as SDR", {
       path,
       error: error instanceof Error ? error.message : String(error),
     });
+    logErrorStack(log, "HDR color-space probe failed", error);
     return null;
   }
 }
@@ -423,14 +472,22 @@ export async function runExtractVideosStage(
     assertNotAborted,
     materializeSymlinks,
     deferRangeExtraction,
+    shownBoxes,
     urlByAbsentLocalPath,
+    audioDownloadDir,
     skipFrameExtractionIds = [],
+    cacheLease,
   } = input;
 
   const stage2Start = Date.now();
+  const assetRoots = job.config.allowOutsideProjectAssets
+    ? undefined
+    : mediaAssetRoots(projectDir, compiledDir);
   const extractionPolicy = resolveVideoExtractionPolicy();
+  const fps = resolveRenderFpsConfig(job.config.fps).value;
+  // Before any colour is read: a clip the film never shows must not decide the film's colours.
   composition.videos = composition.videos.filter(
-    (video) => !isVideoPastTimelineEnd(video, composition.duration),
+    (video) => !isVideoPastTimelineEnd(video, composition.duration, fps),
   );
 
   let frameLookup: FrameLookupTable | null = null;
@@ -460,20 +517,26 @@ export async function runExtractVideosStage(
         // origin-root URL — pre-checking would hand back `/assets/%E5%9B%BE1.png`
         // undecoded and re-open PRINFRA-349 for root-relative srcs.
         const videoPath = resolveProjectRelativeSrc(v.src, projectDir, compiledDir);
-        if (!existsSync(videoPath)) return null;
+        if (!opensLocally(videoPath, assetRoots)) return null;
         try {
           // Retries are separately opt-in from the failure gate. With the
           // default zero budget this remains the exact legacy single probe.
           const attempted =
             extractionPolicy.maxTransientRetries === 0
-              ? { result: await extractMediaMetadata(videoPath), retries: 0 }
-              : await runVideoExtractionWithRetry(() => extractMediaMetadata(videoPath), {
-                  signal: abortSignal,
-                  maxTransientRetries: extractionPolicy.maxTransientRetries,
-                  onRetry: () => {
-                    hdrProbeTransientRetries += 1;
+              ? {
+                  result: await extractMediaMetadata(videoPath, { signal: abortSignal }),
+                  retries: 0,
+                }
+              : await runVideoExtractionWithRetry(
+                  () => extractMediaMetadata(videoPath, { signal: abortSignal }),
+                  {
+                    signal: abortSignal,
+                    maxTransientRetries: extractionPolicy.maxTransientRetries,
+                    onRetry: () => {
+                      hdrProbeTransientRetries += 1;
+                    },
                   },
-                });
+                );
           const meta = attempted.result;
           if (isHdrColorSpace(meta.colorSpace)) {
             nativeHdrVideoIds.add(v.id);
@@ -512,8 +575,8 @@ export async function runExtractVideosStage(
         // never enters nativeHdrImageIds and the composition silently renders
         // through the SDR fallback with wrong color (PRINFRA-349 symptom c).
         const imgPath = resolveProjectRelativeSrc(img.src, projectDir, compiledDir);
-        if (!existsSync(imgPath)) return null;
-        const colorSpace = await probeColorSpaceSafely(imgPath, log);
+        if (!opensLocally(imgPath, assetRoots)) return null;
+        const colorSpace = await probeColorSpaceSafely(imgPath, log, abortSignal);
         if (isHdrColorSpace(colorSpace)) {
           nativeHdrImageIds.add(img.id);
           imageTransfers.set(img.id, detectTransfer(colorSpace));
@@ -523,10 +586,20 @@ export async function runExtractVideosStage(
       }),
     );
     imageColorSpaces.push(...probed);
+    assertNotAborted();
   }
 
   if (skipFrameExtractionIds.length > 0) {
-    await appendVideoAudioFromProbe({ projectDir, compiledDir, composition, urlByAbsentLocalPath });
+    await appendVideoAudioFromProbe({
+      projectDir,
+      compiledDir,
+      composition,
+      urlByAbsentLocalPath,
+      downloadDir: audioDownloadDir,
+      allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
+      signal: abortSignal,
+      log,
+    });
     videoReadinessSkipIds = [...skipFrameExtractionIds];
   } else if (composition.videos.length > 0) {
     const totalVideos = composition.videos.length;
@@ -542,9 +615,7 @@ export async function runExtractVideosStage(
     extractionResult = await extractAllVideoFrames(
       composition.videos,
       projectDir,
-      // Preserve the configured rational through FFmpeg extraction. NTSC
-      // rates must remain `30000/1001`, not a rounded JavaScript decimal,
-      // because short boundary counts can differ by one frame.
+      // The configured rational, not a rounded decimal: at 30000/1001 a short count can differ by one frame.
       {
         fps: job.config.fps,
         outputDir: join(compiledDir, "__hyperframes_video_frames"),
@@ -554,8 +625,11 @@ export async function runExtractVideosStage(
         maxTransientRetries: extractionPolicy.maxTransientRetries,
         collectProbeFailures: extractionPolicy.failureMode === "enforce",
         deferRangeExtraction,
+        shownBoxes,
         contentKeyedDirs: [join(compiledDir, REMOTE_MEDIA_SUBDIR)],
         urlByAbsentLocalPath,
+        assetRoots,
+        cacheLease,
         onProgress: ({ planned = 0, done = 0 }) => {
           framesPlanned += planned;
           framesDone += done;
@@ -571,23 +645,24 @@ export async function runExtractVideosStage(
     assertNotAborted();
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
+    logShortenedVideoDurations(extractionResult, log);
+    warnOfGuessedColours(extractionResult, job);
 
-    materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
+    await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
+      assertNotAborted,
+      onProgress: ({ done, total }) => {
+        reportStageFramesProgress(job, done, total, input.onProgress);
+      },
     });
 
     if (extractionResult.extracted.length > 0) {
-      frameLookup = createFrameLookupTable(
-        composition.videos,
-        extractionResult.extracted,
-        resolveRenderFpsConfig(job.config.fps).value,
-      );
+      frameLookup = createFrameLookupTable(composition.videos, extractionResult.extracted, fps);
     }
-    videoReadinessSkipIds = collectVideoReadinessSkipIds(
+    ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
       extractionResult.extracted,
-    );
-    videoMetadataHints = collectVideoMetadataHints(extractionResult.extracted);
+    ));
 
     appendAutoDetectedVideoAudio(composition, extractionResult.extracted);
   }
@@ -607,6 +682,22 @@ export async function runExtractVideosStage(
     videoExtractMs,
     failureToEnforce,
   };
+}
+
+function warnOfGuessedColours(
+  { sourcesWithGuessedColours = [] }: ExtractionResult,
+  job: RenderJob,
+) {
+  for (const source of sourcesWithGuessedColours) {
+    const message = constantLuminanceNotice(source);
+    if (job.warnings.some((warning) => warning.message === message)) continue;
+    job.warnings.push({
+      code: "hdr_colour_label_guessed",
+      message,
+      details: { mediaType: "video", sources: [source] },
+      stage: "capture-readiness",
+    });
+  }
 }
 
 /**
@@ -632,10 +723,67 @@ export function appendAutoDetectedVideoAudio(
       playbackRate: video.playbackRate,
       loop: video.loop,
       layer: 0,
-      volume: 1.0,
+      volume: video.volume ?? 1,
       type: "video",
     });
     existingAudioSrcs.add(video.src);
+  }
+}
+
+function isPublicHttpsUrl(url: string): boolean {
+  try {
+    assertPublicHttpsUrl(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface VideoAudioProbeInput {
+  requireAudioSources?: boolean;
+  projectDir: string;
+  compiledDir: string;
+  composition: CompositionMetadata;
+  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
+  /** Where a composition URL is downloaded before probing on a render service: the mixer's work folder, so the mix reuses it. */
+  downloadDir?: string;
+  allowOutsideProjectAssets?: boolean;
+  signal?: AbortSignal;
+  log?: ProducerLogger;
+}
+
+function opensLocally(path: string, assetRoots: readonly string[] | undefined): boolean {
+  return existsSync(path) && (!assetRoots || assetRootsRefusal(path, assetRoots) === null);
+}
+
+function localProbeSource(src: string, input: VideoAudioProbeInput): string | null {
+  const path = resolveProjectRelativeSrc(src, input.projectDir, input.compiledDir);
+  const readFrom = input.urlByAbsentLocalPath?.get(path) ?? path;
+  const roots = input.allowOutsideProjectAssets
+    ? undefined
+    : mediaAssetRoots(input.projectDir, input.compiledDir);
+  return isHttpUrl(readFrom) || opensLocally(readFrom, roots) ? readFrom : null;
+}
+
+/** On a render service a composition URL is fetched under the download address rules and probed from that copy. */
+async function remoteProbeSource(
+  video: CompositionMetadata["videos"][number],
+  input: VideoAudioProbeInput,
+): Promise<string | null> {
+  if (!isPublicHttpsUrl(video.src)) return null;
+  if (!resolveRestrictPageNetwork()) return video.src;
+  if (!video.hasAudio || video.hidden) return null;
+  const downloadDir = input.downloadDir ?? join(input.compiledDir, REMOTE_MEDIA_SUBDIR);
+  try {
+    return await downloadToTemp(video.src, downloadDir, undefined, input.signal, undefined, {
+      onTelemetry: writeUrlDownloadTelemetry,
+    });
+  } catch (error) {
+    if (!isUrlNotPermittedError(error)) throw error;
+    input.log?.warn("Video sound skipped: its URL is outside the download address rules", {
+      videoId: video.id,
+    });
+    return null;
   }
 }
 
@@ -643,29 +791,28 @@ export function appendAutoDetectedVideoAudio(
  * The audio-only form of the extract stage: which videos carry sound takes a probe per source, not their frames.
  * Each video is moved to its extraction window first, as extraction does, so its sound lands where its picture does.
  */
-export async function appendVideoAudioFromProbe(input: {
-  projectDir: string;
-  compiledDir: string;
-  composition: CompositionMetadata;
-  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
-}): Promise<void> {
-  const { projectDir, compiledDir, composition, urlByAbsentLocalPath } = input;
+export async function appendVideoAudioFromProbe(input: VideoAudioProbeInput): Promise<void> {
+  const { composition } = input;
   const videos = composition.videos.filter(
     (video) => !isVideoPastTimelineEnd(video, composition.duration),
   );
   const probed = await Promise.all(
     videos.map(async (video) => {
-      const path = isHttpUrl(video.src)
-        ? video.src
-        : resolveProjectRelativeSrc(video.src, projectDir, compiledDir);
-      const readFrom = urlByAbsentLocalPath?.get(path) ?? path;
-      if (!isHttpUrl(readFrom) && !existsSync(readFrom)) return null;
-      const metadata = await extractMediaMetadata(readFrom);
+      const readFrom = isHttpUrl(video.src)
+        ? await remoteProbeSource(video, input)
+        : localProbeSource(video.src, input);
+      if (readFrom === null) {
+        if (input.requireAudioSources && video.hasAudio && !video.hidden)
+          throw new Error(`Cannot read audio from video ${video.id}`);
+        return null;
+      }
+      const metadata = await extractMediaMetadata(readFrom, { signal: input.signal });
       const window = await resolveFinalFrameExtractionWindow(
         readFrom,
         video,
         metadata,
         resolveVideoExtractionWindow(video, metadata, composition.duration),
+        input.signal,
       );
       if (window.durationSeconds <= 0) return null;
       rebaseVideoToWindow(video, window);

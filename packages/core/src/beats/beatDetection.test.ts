@@ -13,7 +13,12 @@ vi.mock("../fft", async (importOriginal) => {
 
 import { signalProvider, type AudioSignal } from "../audioAnalysis";
 import { STEADY_BEAT_CONFIDENCE, rhythm } from "../audioRhythm";
-import { analyzeMusicFromBuffer, analyzeMusicFromSignal } from "./beatDetection";
+import {
+  analyzeMusicFromBuffer,
+  analyzeMusicFromSignal,
+  analyzeMusicFromUrl,
+  computeRmsAt,
+} from "./beatDetection";
 
 const RATE = 22_050;
 
@@ -93,6 +98,16 @@ function recall(found: number[], truth: number[]): number {
   const heard = (t: number) => found.some((f) => Math.abs(f - t) <= 0.07);
   return truth.filter(heard).length / truth.length;
 }
+
+describe("computeRmsAt", () => {
+  it("measures 50 ms either side of the time, and nothing outside the audio", () => {
+    const samples = new Float32Array(RATE).fill(0.5);
+    expect(computeRmsAt(samples, RATE, 0.5)).toBe(0.5);
+    expect(computeRmsAt(samples, RATE, 0)).toBe(0.5);
+    expect(computeRmsAt(samples, RATE, -1)).toBe(0);
+    expect(computeRmsAt(samples, RATE, 2)).toBe(0);
+  });
+});
 
 describe("analyzeMusicFromSignal", () => {
   // Loud stabs every 2 beats once averaged a ~52 BPM energy-peak tempo with 96 into 74 BPM;
@@ -180,8 +195,9 @@ describe("analyzeMusicFromSignal", () => {
       0,
     );
     expect(mostFftsBetweenPauses).toBeLessThanOrEqual(2);
-    // Resampling runs before the first FFT; scoring and level mixing after the last.
-    expect(fftsAtPause.filter((n) => n === 0).length).toBeGreaterThan(1000);
+    // Each chroma hop resamples its own tenth of a second; scoring and level mixing run after the last FFT.
+    const chromaHops = 2 * 10 * 265;
+    expect(fftsAtPause.length).toBeGreaterThan(counter.ffts + chromaHops);
     expect(fftsAtPause.filter((n) => n === counter.ffts).length).toBeGreaterThan(1000);
   }, 120_000);
 
@@ -202,6 +218,14 @@ describe("analyzeMusicFromSignal", () => {
     expect(sliced.peak).toBe(whole.peak);
     expect(sliced.channelData).toEqual(whole.channelData);
   }, 60_000);
+
+  it("finds the same beats and strengths without keeping the levels", async () => {
+    const kept = await analyzeMusicFromSignal(stereoTrack(8));
+    const dropped = await analyzeMusicFromSignal(stereoTrack(8), { keepChannelData: false });
+    expect(kept.beatStrengths.length).toBeGreaterThan(10);
+    expect(kept.channelData).toHaveLength(8 * kept.sampleRate);
+    expect(dropped).toEqual({ ...kept, channelData: null });
+  });
 });
 
 describe("analyzeMusicFromBuffer", () => {
@@ -220,5 +244,25 @@ describe("analyzeMusicFromBuffer", () => {
     expect(nearBpm(analysis.bpm, 120)).toBe(true);
     expect(recall(analysis.beatTimes, beats.slice(1, -1))).toBeGreaterThan(0.95);
     expect(Math.min(...analysis.beatStrengths)).toBeGreaterThan(0.5);
+  });
+});
+
+describe("analyzeMusicFromUrl", () => {
+  it("never fetches an hour-long song, too long to decode in the page, and closes its context", async () => {
+    const close = vi.fn(async () => {});
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        close = close;
+        decodeAudioData = vi.fn();
+      },
+    );
+    vi.stubGlobal("mediaHeaderSeconds", () => 3600);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(analyzeMusicFromUrl("/song.mp3")).rejects.toMatchObject({ name: "AudioTooLong" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

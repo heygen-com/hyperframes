@@ -1,4 +1,5 @@
 import { promises as dns } from "node:dns";
+import { renameSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 
 const server = process.env.HF_TEST_DNS ?? "";
@@ -27,7 +28,7 @@ childProcess.execFile = (file: string, _args: string[], ...rest: unknown[]) => {
     file,
     [
       "-e",
-      system === "stall" ? "setInterval(() => {}, 1000)" : `process.stdout.write('["${system}"]')`,
+      system === "stall" ? "setTimeout(() => {}, 60_000)" : `process.stdout.write('["${system}"]')`,
     ],
     ...rest,
   );
@@ -42,8 +43,18 @@ if (exitAfterMs) {
     process.exit(0);
   }, exitAfterMs);
 }
-const { resolvePublicAddress } = await import("./publicNetwork.js");
+const { resolvePublicAddress } = await import("@hyperframes/engine/public-network");
 const outcome = await resolvePublicAddress("assets.capture-fixture.com").catch(
   (error: Error) => error.message,
 );
 process.stdout.write(`${outcome}\n`);
+const printedAt = performance.now();
+const ownClockTimesFile = process.env.HF_TEST_TIMES ?? "";
+process.on("exit", () => {
+  if (!ownClockTimesFile) return;
+  writeFileSync(
+    `${ownClockTimesFile}.part`,
+    JSON.stringify({ printedAt, exitedAt: performance.now() }),
+  );
+  renameSync(`${ownClockTimesFile}.part`, ownClockTimesFile);
+});

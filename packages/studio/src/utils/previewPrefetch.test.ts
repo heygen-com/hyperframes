@@ -6,7 +6,7 @@ describe("prefetchPreviewForHash", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("requests the opening project's preview once, not on every hash update", () => {
-    const fetchStub = vi.fn(() => Promise.resolve(new Response("")));
+    const fetchStub = vi.fn<typeof fetch>(() => Promise.resolve(new Response("")));
     vi.stubGlobal("fetch", fetchStub);
 
     prefetchPreviewForHash("#project/demo");

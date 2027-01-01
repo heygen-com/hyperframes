@@ -1,15 +1,21 @@
 // fallow-ignore-file complexity
 import { useCallback, useMemo } from "react";
+import { trackHistoryStep } from "../utils/pendingHistory";
 import { STUDIO_MOTION_PATH } from "../components/editor/studioMotion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import type { RestoreFiles } from "../utils/gsapUndoRestore";
 import { whileScriptWrites } from "../player/previewReloading";
+import { frameFactsChanged } from "../player/lib/frameFacts";
 import {
   beginStudioShownRestore,
   cancelNewestStudioWaitingPress,
   hasStudioPendingEdits,
   paintBackNewestStudioPendingEdit,
 } from "../utils/studioPendingEdits";
+import {
+  useHistoryRefusalNotice,
+  type HistoryRefusalNoticeOptions,
+} from "./useHistoryRefusalNotice";
 
 interface HistoryResult {
   ok: boolean;
@@ -17,9 +23,11 @@ interface HistoryResult {
   message?: string;
   label?: string;
   paths?: string[];
+  writer?: string | null;
   undoes?: string;
   /** Per-file restored/previous content, used to soft-apply the preview. */
   files?: RestoreFiles;
+  revision?: number;
 }
 interface HistoryFileCallbacks {
   readFile: (path: string) => Promise<string>;
@@ -37,12 +45,11 @@ export interface EditHistoryHandle {
   };
 }
 
-export interface UseEditHistoryActionsOptions {
+export interface UseEditHistoryActionsOptions extends HistoryRefusalNoticeOptions {
   editHistory: Pick<EditHistoryHandle, "undo" | "redo" | "predict" | "claims">;
   readOptionalProjectFile: (path: string) => Promise<string>;
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  showToast: (message: string, tone?: "error" | "info") => void;
   syncHistoryPreviewAfterApply: (restore: Pick<HistoryResult, "paths" | "files">) => Promise<void>;
   showHistoryRestoreNow?: (files: RestoreFiles) => (() => void) | null;
   waitForPendingDomEditSaves: () => Promise<void>;
@@ -55,11 +62,14 @@ export interface UseEditHistoryActionsOptions {
 
 /** Takes one step of the project's history: the single owner of undo/redo over project files. */
 export function useEditHistoryActions({
+  projectId,
   editHistory,
   readOptionalProjectFile,
   readProjectFile,
   writeProjectFile,
   showToast,
+  replaceToast,
+  dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   waitForPendingDomEditSaves,
@@ -67,6 +77,12 @@ export function useEditHistoryActions({
   activeCompPath,
   forceReloadSdkSession,
 }: UseEditHistoryActionsOptions) {
+  const notice = useHistoryRefusalNotice({
+    projectId,
+    showToast,
+    replaceToast,
+    dismissToastsSaying,
+  });
   const readHistoryFile = useCallback(
     (path: string): Promise<string> =>
       path === STUDIO_MOTION_PATH ? readOptionalProjectFile(path) : readProjectFile(path),
@@ -81,7 +97,9 @@ export function useEditHistoryActions({
   const apply = useCallback(
     async (direction: "undo" | "redo") => {
       const noun = direction === "undo" ? "Undo" : "Redo";
-      if (direction === "undo" && cancelNewestStudioWaitingPress()) return;
+      const stepId = notice.begin();
+      if (direction === "undo" && cancelNewestStudioWaitingPress())
+        return notice.settle(stepId, null);
       // An edit still saving is newer than any step this tab predicts, so it paints back first.
       const pendingEditShown = direction === "undo" ? paintBackNewestStudioPendingEdit() : null;
       const predicted = pendingEditShown ? null : (editHistory.predict?.(direction) ?? null);
@@ -97,7 +115,7 @@ export function useEditHistoryActions({
       try {
         await waitForPendingDomEditSaves();
         revertIsTheUndo = Boolean(pendingEditShown && !(await pendingEditShown.landed()));
-        if (revertIsTheUndo) return;
+        if (revertIsTheUndo) return notice.settle(stepId, null);
         result = await editHistory[direction]({
           readFile: readHistoryFile,
           serialize: serializeHistoryFiles,
@@ -115,22 +133,28 @@ export function useEditHistoryActions({
         shownLanded?.();
       }
       if (!result.ok && result.reason === "content-mismatch") {
-        showToast(
-          `Can't ${direction}: ${result.paths?.join(", ")} changed since that edit.`,
-          "info",
-        );
+        const paths = result.paths?.join(", ");
+        const why = result.writer
+          ? `${result.writer} changed ${paths}.`
+          : `${paths} changed since that edit.`;
+        notice.settle(stepId, { message: `Can't ${direction}: ${why}`, tone: "info" });
+        return;
+      }
+      if (!result.ok && result.reason === "held-elsewhere" && result.message) {
+        notice.settle(stepId, { message: result.message, tone: "error" });
         return;
       }
       if (!result.ok && result.reason === "failed") {
         showToast(`${noun} failed: ${result.message}`, "error");
         return;
       }
+      if (result.ok) notice.settle(stepId, null);
       if (result.ok && result.label) {
         const files =
           serverSteppedShown && predictedShown
             ? fromShown(result.files, predicted!.files)
             : result.files;
-        const restore = { paths: result.paths, files };
+        const restore = { paths: result.paths, files, revision: result.revision };
         onAfterUndoRedo?.(restore);
         if (activeCompPath && result.paths?.includes(activeCompPath)) {
           forceReloadSdkSession?.();
@@ -142,6 +166,7 @@ export function useEditHistoryActions({
     [
       editHistory,
       readHistoryFile,
+      notice,
       showToast,
       syncHistoryPreviewAfterApply,
       showHistoryRestoreNow,
@@ -153,9 +178,25 @@ export function useEditHistoryActions({
     ],
   );
 
-  const undo = useCallback(() => whileScriptWrites(() => apply("undo")), [apply]);
-  const redo = useCallback(() => whileScriptWrites(() => apply("redo")), [apply]);
-  return useMemo(() => ({ undo, redo }), [undo, redo]);
+  const step = useCallback(
+    (direction: "undo" | "redo") =>
+      trackHistoryStep(
+        writeProjectFile,
+        whileScriptWrites(async () => {
+          frameFactsChanged("history");
+          try {
+            return await apply(direction);
+          } finally {
+            frameFactsChanged("history");
+          }
+        }),
+      ),
+    [apply, writeProjectFile],
+  );
+  const undo = useCallback(() => step("undo"), [step]);
+  const redo = useCallback(() => step("redo"), [step]);
+  const stepped = useCallback(() => notice.settle(notice.begin(), null), [notice]);
+  return useMemo(() => ({ undo, redo, stepped }), [undo, redo, stepped]);
 }
 
 function fromShown(files: RestoreFiles | undefined, shown: RestoreFiles) {

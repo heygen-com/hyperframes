@@ -34,7 +34,7 @@ export interface LaneBinding {
   onAutomate: () => void;
   onRemoveAutomation: () => void;
   /** Write `v` as a keyframe at the playhead instead of the disabled fallback. */
-  onCommitAt: (v: number) => void;
+  onCommitAt: (v: number) => boolean;
   /** The envelope's own value at the playhead, so the slider tracks it live. */
   automatedValue: number | undefined;
 }
@@ -49,8 +49,6 @@ export interface VolumeAutomationBinding {
   volumeAutomated: boolean;
   onAutomateVolume: () => void;
   onRemoveVolumeAutomation: () => void;
-  onCommitVolumeAt: (v: number) => void;
-  automatedVolumeValue: number | undefined;
   /** Speed: the `rate` lane, plus the CapCut-style presets that seed it. */
   rate: RateBinding;
 }
@@ -105,7 +103,20 @@ export function useVolumeAutomation(
       // Seeded at the level the control already shows, so automating does not change it.
       onAutomate: () => writeLane((a) => withSeededLane(a, target, seed)),
       onRemoveAutomation: () => writeLane((a) => withoutLane(a, target)),
-      onCommitAt: (v: number) => writeLane((a) => withPointAt(a, target, clipTimeSec, v)),
+      onCommitAt: (v: number) => {
+        const edit: Edit = (a) => withPointAt(a, target, clipTimeSec, v);
+        const next = edit(automation);
+        if (next === automation) return false;
+        // A speed point must fit on every linked track or their rates diverge.
+        if (target === RATE_TARGET && linkedSpeed) {
+          for (const raw of linkedSpeed.partnerAutomation) {
+            const partner = readPanelAutomation(raw, undefined);
+            if (edit(partner) === partner) return false;
+          }
+        }
+        writeLane((a) => (a === automation ? next : edit(a)));
+        return true;
+      },
     };
   };
   // Unity: `data-volume` multiplies the lane, so seeding it there would play it twice.
@@ -118,10 +129,8 @@ export function useVolumeAutomation(
   );
   return {
     volumeAutomated: volume.automated,
-    automatedVolumeValue: volume.automatedValue,
     onAutomateVolume: volume.onAutomate,
     onRemoveVolumeAutomation: volume.onRemoveAutomation,
-    onCommitVolumeAt: volume.onCommitAt,
     rate: {
       ...rate,
       canApplyPreset: elDuration > 0,

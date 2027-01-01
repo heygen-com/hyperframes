@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ import type { FontAttemptDiag, FontDiagnostics } from "./fontDiagnostics.js";
 const FAMILY = "Bricolage Grotesque";
 const PAGE_TEXT = "quick brown fox";
 const PRIVATE_FAMILY = "PRIVATE_FONT_SENTINEL_7f3a";
-const WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3]);
+const WOFF2 = woff2Fixture();
 
 const block = (family = FAMILY, fmt = "woff2", n = 0): string =>
   `/* latin */\n@font-face {\n  font-family: '${family}';\n  font-style: normal;\n  font-weight: 200 800;\n  src: url(https://fonts.gstatic.com/s/b/v9/f${n}.woff2) format('${fmt}');\n  unicode-range: U+0000-00FF;\n}\n`;
@@ -81,7 +82,7 @@ const attempt = (o: Partial<FontAttemptDiag> = {}): FontAttemptDiag => ({
   cssStatus: 200,
   blocksTotal: 0,
   regexMatches: 0,
-  assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {} },
+  assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
   ...o,
 });
 const diagOf = (attempts: FontAttemptDiag[]): FontDiagnostics => ({
@@ -132,7 +133,7 @@ const ROWS: Array<{ name: string; css: Rule; woff?: Rule; expected: FontAttemptD
     expected: attempt({
       blocksTotal: 3,
       regexMatches: 3,
-      assets: { total: 3, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 3 } },
+      assets: { total: 3, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 3 }, errored: 0 },
     }),
   },
 ];
@@ -290,7 +291,7 @@ describe("authored stylesheet falling back to the default request", () => {
           attempt({
             blocksTotal: 1,
             regexMatches: 1,
-            assets: { total: 1, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 1 } },
+            assets: { total: 1, diskCacheHit: 0, fetchedOk: 0, nonOk: { "404": 1 }, errored: 0 },
           }),
         ],
       },
@@ -322,7 +323,7 @@ describe("authored stylesheet falling back to the default request", () => {
           authoredAttempt({
             blocksTotal: 1,
             regexMatches: 1,
-            assets: { total: 1, diskCacheHit: 0, fetchedOk: 1, nonOk: {} },
+            assets: { total: 1, diskCacheHit: 0, fetchedOk: 1, nonOk: {}, errored: 0 },
           }),
         ],
       },

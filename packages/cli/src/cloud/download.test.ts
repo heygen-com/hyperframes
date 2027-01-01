@@ -142,6 +142,32 @@ describe("cloud/download", () => {
     ).rejects.toThrow(/HTTP 404/);
   });
 
+  it("redacts presigned query parameters from download errors", async () => {
+    const dest = join(dir, "secret.bin");
+    const secret = "sample-sig-12345";
+    const token = "sample-token-67890";
+    const presigned = `https://example.invalid/renders/out.mp4?X-Amz-Signature=${secret}&X-Amz-Security-Token=${token}`;
+    await expect(
+      downloadToFile(presigned, dest, { fetchImpl: makeErrorFetch(403, "Forbidden") }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      return (
+        msg.includes("https://example.invalid/renders/out.mp4") &&
+        msg.includes("HTTP 403") &&
+        !msg.includes(secret) &&
+        !msg.includes(token)
+      );
+    });
+    const emptyBodyFetch: typeof fetch = (async () =>
+      new Response(null, { status: 200 })) as unknown as typeof fetch;
+    await expect(downloadToFile(presigned, dest, { fetchImpl: emptyBodyFetch })).rejects.toSatisfy(
+      (error: unknown) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        return msg.includes("empty response body") && !msg.includes(secret) && !msg.includes(token);
+      },
+    );
+  });
+
   it("rejects truncated downloads when bytes received < content-length", async () => {
     // Returns 10 bytes but declares content-length: 20.
     const dest = join(dir, "truncated.bin");
@@ -259,6 +285,27 @@ describe("cloud/download", () => {
         expect(readFileSync(target)).toEqual(Buffer.from([value]));
       }
       expect(readdirSync(dir).sort()).toEqual(["alias.mp4", "target.mp4"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "with replaceLink, replaces an output link instead of writing to its target",
+    async () => {
+      const target = join(dir, "target.mp4");
+      writeFileSync(target, "keep");
+      chmodSync(target, 0o755);
+      const alias = join(dir, "alias.mp4");
+      symlinkSync("target.mp4", alias);
+      await downloadToFile("https://example/x", alias, {
+        fetchImpl: makeBytesFetch(new Uint8Array([7])),
+        replaceLink: true,
+      });
+      const downloaded = readFileSync(alias);
+      const written = lstatSync(alias);
+      expect(readFileSync(target, "utf8")).toBe("keep");
+      expect(written.isFile()).toBe(true);
+      expect(written.mode & 0o111).toBe(0);
+      expect(downloaded).toEqual(Buffer.from([7]));
     },
   );
 

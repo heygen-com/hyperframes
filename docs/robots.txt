@@ -1,0 +1,5 @@
+User-agent: *
+Content-Signal: ai-train=yes, search=yes, ai-input=yes
+Disallow: /cdn-cgi/
+Sitemap: https://hyperframes.heygen.com/sitemap.xml
+Sitemap: https://hyperframes.heygen.com/home-sitemap.xml

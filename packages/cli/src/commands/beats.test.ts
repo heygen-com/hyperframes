@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { runCommand } from "citty";
 import beatsCommand from "./beats.js";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -111,7 +112,7 @@ describe.skipIf(!canDecode)("hyperframes beats", () => {
     const dir = project("html-arg", 120);
     const { exitCode, out } = await runBeats(join(dir, "index.html"));
     expect(exitCode).toBe(1);
-    expect(out).toContain(`hyperframes beats ${JSON.stringify(dir)}`);
+    expect(out).toContain(`hyperframes beats ${pathArg(dir)}`);
     expect(out).not.toContain("hyperframes audio");
   });
 
@@ -345,4 +346,35 @@ describe.skipIf(!canDecode)("beats source discovery", () => {
     );
     expectMusicFile("bed.wav");
   });
+});
+
+// fails without the fix: the track name from index.html reached the terminal with its control characters live.
+describe.skipIf(!canDecode || process.platform === "win32")("beats on an oddly named track", () => {
+  it("prints the track's control characters as visible escapes while it works", async () => {
+    const dir = project("odd-track", 120);
+    writeFileSync(join(dir, "be\u001b[2Jd.wav"), readFileSync(join(dir, "assets", "song.wav")));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main"><audio id="music" src="be%1B[2Jd.wav"></audio></div>`,
+    );
+    const { exitCode, out } = await runBeats(dir, false);
+    expect(exitCode).toBe(0);
+    expect(out).toContain("Analyzing be\\x1b[2Jd.wav…");
+    expect(out).toContain("beats/be\\x1b[2Jd.wav.json");
+    expect(out).not.toContain("be\u001b[2Jd");
+  });
+});
+
+// fails without the fix: the music src from index.html reached the terminal with its control characters live.
+it("prints a missing track's control characters as visible escapes", async () => {
+  const dir = join(root, "odd-src");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "index.html"),
+    `<div data-composition-id="main"><audio id="music" src="assets/so\u001b[2Jng.wav"></audio></div>`,
+  );
+  const { exitCode, out } = await runBeats(dir, false);
+  expect(exitCode).not.toBe(0);
+  expect(out).toContain("Audio file not found: assets/so\\x1b[2Jng.wav");
+  expect(out).not.toContain("so\u001b[2Jng");
 });

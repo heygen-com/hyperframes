@@ -67,6 +67,7 @@ The detail behind the contract in `SKILL.md`. Full references: `npx hyperframes 
 - Size the scene root with `inset: 0`, never hard-coded pixels; the canvas is `data-width` × `data-height`.
 - Keep ids unique across the assembled page (prefix them: `#intro-title`). A scene's timeline can't reach elements outside its file.
 - Use `fromTo`, not `from`, inside a scene: the host re-seeks the scene each time it shows, and `from` records its start state once, so it drifts on seek-back.
+- For an SVG line draw-on with `pathLength="100"`, hide the line in CSS (`stroke-dasharray: 100 120; stroke-dashoffset: 110`) and draw it with `tl.to(path, { strokeDashoffset: 0, autoRound: false })`. This avoids the cost of setting up thousands of `fromTo` tweens on the first seek.
 - Never `add()` a scene's timeline to the root's; the runtime drives each scene itself, and nesting seeks it twice.
 
 ## Attributes you'll use most
@@ -74,21 +75,31 @@ The detail behind the contract in `SKILL.md`. Full references: `npx hyperframes 
 | Attribute                                      | Meaning                                                                                             |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `data-start`, `data-duration`                  | Seconds, local to the file that declares the element                                                |
-| `data-track-index`                             | Studio lane only; paint order is CSS `z-index`                                                      |
+| `data-track-index`                             | Studio lane only (see Lanes); paint order is CSS `z-index`                                          |
 | `data-track-kind`                              | `graphics` or `captions` on scene hosts (video and audio come from the tag)                         |
 | `data-composition-src`, `data-variable-values` | Mount a scene file; per-mount variable values (a JSON object)                                       |
 | `data-media-start`                             | Offset into the source media (a trim)                                                               |
-| `data-playback-rate`                           | Constant speed, 0.1–10                                                                              |
+| `data-playback-rate`                           | Constant speed, 0.1–10; speech 0.85–1.15 (`motion.md`)                                              |
 | `data-has-audio="true"`                        | A `<video>` keeps its own sound; a timed `<video>` with neither this nor `muted` fails lint         |
 | `data-volume`, `data-fade-in`, `data-fade-out` | Gain (1 = 0 dB, up to 3.98 = +12 dB) and edge fades; envelopes use `data-automation` (`/media-use`) |
 | `data-link`, `data-sync-origin`                | A video and audio edited as one (see Linked clips)                                                  |
 | `data-hidden`                                  | Hidden in preview and render; reversible                                                            |
 | `data-no-timeline`                             | On the root of a still composition: no timeline to wait for                                         |
 
+## Lanes
+
+`data-track-index` never changes the render; it is how the edit reads in Studio. Clips that never overlap in time share a lane:
+
+- Scenes and full-frame sections, back to back: one lane.
+- Overlays, cards and captions over a scene: the next lane; another only where two of them overlap.
+- Every sound effect: one lane; a second only where two of them overlap. Music: its own lane. Voice: its own lane.
+- A new clip goes on the lowest lane of its kind where it overlaps nothing, never on a new lane of its own.
+
 ## Variables
 
-- Declare an array of `{id, type, label, default}`: the video's own on `index.html`'s `<html>`, a scene or block file's on that file's `<html>` (or root element), where they stay inside each mount. Types: `string` (`placeholder`, `maxLength`), `number` (`min`, `max`, `step`, `unit`), `color`, `boolean`, `enum` (`options: [{value, label}]`).
+- Declare an array of `{id, type, label, default}` in `data-composition-variables`: the video's own on `index.html`'s `<html>`, a scene or block file's on that file's `<html>` (or root element), where they stay inside each mount. Types: `string` (`placeholder`, `maxLength`), `number` (`min`, `max`, `step`, `unit`), `color`, `boolean`, `enum` (`options: [{value, label}]`), `font`, `image` (a video or audio link is a `string`).
 - Bind without script: `data-var-text="id"`, `data-var-src="id"` (keep a real fallback `src` on media with audio), `var(--id)` in CSS; for logic, `window.__hyperframes.getVariables()` once at init.
+- A bound id that is not declared silently keeps its fallback (`unknown_variable_binding`). Declare, then bind: `<html data-composition-variables='[{"id":"headline","type":"string","label":"Headline","default":"Hello"}]'>` … `<h1 data-var-text="headline">Hello</h1>`.
 - Values are an object keyed by id. A host's `data-variable-values` sets one mount; Studio's Variables panel and batch renders set only the root's variables, so to vary a block, change its host's values. Variables can't change the root's `data-duration`.
 
 ## Fonts
@@ -113,7 +124,7 @@ The detail behind the contract in `SKILL.md`. Full references: `npx hyperframes 
 
 Write what a Studio drop writes, so the clip behaves like one the person dropped:
 
-- `id`, `class="clip"`, `data-start` (the playhead or the requested time, never a silent 0) and `data-track-index`. Video with sound: `playsinline data-has-audio="true"`; silent footage: `muted playsinline`. Audio: `data-volume="1"`.
+- `id`, `class="clip"`, `data-start` (the playhead or the requested time, never a silent 0) and `data-track-index` (see Lanes). Video with sound: `playsinline data-has-audio="true"`; silent footage: `muted playsinline`. Audio: `data-volume="1"`.
 - Images and video fill the frame: `position: absolute; left: 0; top: 0`, width and height equal to the canvas, `object-fit: contain`.
 - `z-index` is the number of top-level clips already in that file plus one.
 - Raise the root's `data-duration` to cover the new clip's end, or it never plays.
@@ -123,8 +134,20 @@ Write what a Studio drop writes, so the clip behaves like one the person dropped
 Studio's Detach audio writes a muted `<video>` and an `<audio>` of the same file sharing `data-link` and `data-sync-origin`; Studio moves, trims, splits and deletes them as one.
 
 - Prefer one `<video data-has-audio="true">`; link only when the sound needs its own track, volume or effects.
-- Every member keeps the same `data-start`, `data-duration`, `data-media-start` and `data-playback-rate`; retime them all together.
+- Every member keeps the same `data-start`, `data-duration`, `data-media-start`, `data-playback-rate` and `rate` lane; retime them all together.
 - Unlink by removing `data-link` from every member. Leave `data-sync-origin` alone while they are still one source.
+
+## Retiming a clip
+
+Studio's timeline retimes a clip's tweens for you; a hand edit of `data-start` or `data-duration` does it in the same edit. Media playback and everything in a scene's file already follow `data-start`: don't shift them. The clip's tweens are those on it, on an untimed element inside it or on an untimed wrapper around only it, helper calls included. Split a tween shared with another clip.
+
+- Move (same length): shift the clip's tweens by the change in `data-start`, never below 0; leave a hiding `set` at 0. A timed clip inside this one, outside a scene's file, moves its own `data-start` and tweens too, and so do sounds timed to it.
+- Start trim (same end, shorter `data-duration`): move the entrance to the new start; leave tweens timed to the content. Add the trimmed seconds × `data-playback-rate` (a `rate` lane: next bullet) to `data-media-start` on media (and to `data-playback-start` if it has one), or to `data-playback-start` on a scene host, so the content is cut, not restarted.
+- Start trim with the clip's own `data-automation`, never its group's: subtract the trimmed seconds from every point's `t`, and replace the points now before 0 with one at `t: 0` at the lane's value there; if that cuts a segment with `curve` or `viaX`, add a few points along it first and use them in the sum below. `rate`, frequency, Q and delay-time lanes ease by ratio, not in a straight line: halfway from 1 to 4 is 2. Under a `rate` lane the in-point moves by the footage those seconds played, not by `data-playback-rate`: per segment, (v2 − v1) / ln(v2 / v1) × seconds, or v × seconds where the rate is flat.
+- New end, earlier or later: move the exit to finish just before it; nothing runs past it. A scene's own exit and clip lengths are in its file.
+- `"<"` follows the tween before it and `"+=0.5"` the timeline's end, as does no position at all. Where that moves a tween wrongly, this clip's or a later clip's, write the absolute time.
+- A clip timed from this one (`data-start="intro + 0.5"`) moves when this one's end does: shift its tweens by the same amount.
+- Raise the root's `data-duration` if the clip now ends past it.
 
 ## Layout audit opt-outs
 

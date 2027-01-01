@@ -1,6 +1,8 @@
+import { timeAtSourceTime } from "@hyperframes/core/speed-ramp";
 import { resolveTimelineMove, resolveTimelineResize } from "./timelineEditing";
 import {
   applyClipStartTrimDelta,
+  clipRateSpec,
   clipStartTrimDeltaBounds,
   resolveTimelineMinDuration,
 } from "./timelineGroupEditing";
@@ -14,7 +16,7 @@ import {
 } from "./timelineLayout";
 import { isMusicTrack, isAudioTimelineElement } from "../../utils/timelineInspector";
 import {
-  TIMELINE_SNAP_PX,
+  timelineSnapSeconds,
   snapMoveToTargets,
   snapTimelineTime,
   type TimelineSnapTarget,
@@ -242,7 +244,7 @@ export function computeDragPreview(
     !isMusicTrack(drag.element),
   );
   const snapped = snapMoveToTargets(
-    nextMove.start,
+    nextMove.pointerTime,
     drag.element.duration,
     targets,
     pps,
@@ -255,7 +257,8 @@ export function computeDragPreview(
   const target = snapTarget(snapped);
   const missed =
     target !== null && !guideIfSaved(drag.element, { start: snapped.start }, target, pps);
-  const snap = missed ? { start: nextMove.start, snapTime: null, snapType: null } : snapped;
+  const snap =
+    !target || missed ? { start: nextMove.start, snapTime: null, snapType: null } : snapped;
   // A group moves rigidly: the grabbed clip stops where any mover would cross its host's start.
   const group = resolveGroupDrag(drag, ctx);
   const dragKey = drag.element.key ?? drag.element.id;
@@ -280,6 +283,7 @@ export function computeDragPreview(
     pointerClientX: clientX - (floored - previewStart) * pps,
     pointerClientY: clientY,
     previewStart: placement.start,
+    aimStart: previewStart,
     previewTrack,
     // The lane the POINTER aims at (before the zone clamp): the commit reads it to
     // tell a deliberate vertical lane change from a horizontal drag.
@@ -347,12 +351,15 @@ export function computeResizePreview(
   const originScrollLeft = resize.originScrollLeft ?? scroll?.scrollLeft ?? 0;
   const effectiveClientX = clientX + ((scroll?.scrollLeft ?? originScrollLeft) - originScrollLeft);
 
+  const limitingSourceDuration = resize.element.loop ? undefined : resize.element.sourceDuration;
   const sourceRemaining =
-    resize.element.sourceDuration != null
+    limitingSourceDuration != null
       ? Math.max(
           0,
-          (resize.element.sourceDuration - (resize.element.playbackStart ?? 0)) /
-            Math.max(resize.element.playbackRate ?? 1, 0.1),
+          timeAtSourceTime(
+            clipRateSpec(resize.element),
+            limitingSourceDuration - (resize.element.playbackStart ?? 0),
+          ),
         )
       : Number.POSITIVE_INFINITY;
   const normalizedTag = resize.element.tag.toLowerCase();
@@ -368,25 +375,26 @@ export function computeResizePreview(
     ? heldPartnerVideoBounds(resize.element, ctx.elements, ctx.gestureKeys ?? new Set())
     : null;
   const minStart = Math.max(clampToHostStart(resize.element, 0), video?.start ?? 0);
-  const maxEnd = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
-  let nextResize = resolveTimelineResize(
-    {
-      start: resize.element.start,
-      duration: resize.element.duration,
-      originClientX: resize.originClientX,
-      pixelsPerSecond: pps,
-      minStart,
-      maxEnd,
-      playbackStart:
-        resize.edge === "start" && canSeedPlaybackStart
-          ? (resize.element.playbackStart ?? 0)
-          : resize.element.playbackStart,
-      playbackRate: resize.element.playbackRate,
-    },
+  const growthLimit = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
+  const currentEnd = resize.element.start + resize.element.duration;
+  const maxEnd = Math.max(currentEnd, growthLimit);
+  const clip = {
+    start: resize.element.start,
+    duration: resize.element.duration,
+    playbackStart:
+      resize.edge === "start" && canSeedPlaybackStart
+        ? (resize.element.playbackStart ?? 0)
+        : resize.element.playbackStart,
+    playbackRate: resize.element.playbackRate,
+    automation: resize.element.automation,
+  };
+  const { pointerTime, ...resolved } = resolveTimelineResize(
+    { ...clip, originClientX: resize.originClientX, pixelsPerSecond: pps, minStart, maxEnd },
     resize.edge,
     effectiveClientX,
   );
 
+  let nextResize = resolved;
   // Snap within the same limits resolveTimelineResize enforces. The music
   // track defines the beats, so it must not snap to them.
   const trimTargets = buildSnapTargets(
@@ -395,15 +403,23 @@ export function computeResizePreview(
   );
   const gridStep = ctx.gridStep ?? 0;
   let snap: TimelineSnapTarget | null = null;
-  const snapSecs = TIMELINE_SNAP_PX / Math.max(pps, 1);
+  const snapSecs = timelineSnapSeconds(pps);
   if (resize.edge === "end") {
     const edgeTime = nextResize.start + nextResize.duration;
-    const { time: snapped, target } = snapTimelineTime(edgeTime, trimTargets, snapSecs, gridStep);
+    const { time: snapped, target } = snapTimelineTime(
+      pointerTime,
+      trimTargets,
+      snapSecs,
+      gridStep,
+    );
     // Stay within [start+minDuration, maxEnd] so the snap can't create a
     // degenerate clip or run past the source/composition limit.
     const snappedDuration = Math.round((snapped - nextResize.start) * 1000) / 1000;
+    const atLimit =
+      effectiveClientX > resize.originClientX && edgeTime >= maxEnd - 1e-6 && snapped < edgeTime;
     if (
       target &&
+      !atLimit &&
       snapped <= maxEnd + 1e-6 &&
       snappedDuration >= resolveTimelineMinDuration() - 1e-6
     ) {
@@ -414,15 +430,19 @@ export function computeResizePreview(
     }
   } else {
     const { time: snapped, target } = snapTimelineTime(
-      nextResize.start,
+      pointerTime,
       trimTargets,
       snapSecs,
       gridStep,
     );
-    const clip = { ...nextResize, playbackRate: resize.element.playbackRate };
-    const delta = snapped - nextResize.start;
+    const delta = snapped - clip.start;
     const bounds = clipStartTrimDeltaBounds(clip, minStart, resolveTimelineMinDuration());
-    if (target && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
+    const startFloor = clip.start + bounds.minDelta;
+    const atLimit =
+      effectiveClientX < resize.originClientX &&
+      nextResize.start <= startFloor + 0.01 + 1e-6 &&
+      snapped > nextResize.start;
+    if (target && !atLimit && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
       const onTarget =
         snapped === nextResize.start ? nextResize : applyClipStartTrimDelta(clip, delta);
       snap = guideIfSaved(resize.element, onTarget, target, pps);

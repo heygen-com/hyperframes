@@ -1,9 +1,11 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +15,12 @@ import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
 import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_KEYS,
+  PROJECT_ENV_ORIGINS,
+} from "./dotEnv.js";
+import {
   AGENT_HANDOFF_FILE,
   agentSession,
   desktopHint,
@@ -21,6 +29,16 @@ import {
   openInDesktop,
   previewStopCommandFor,
 } from "./desktopApp.js";
+
+// Only the distro probe is faked, so each Linux case says which family it runs on.
+let linuxFamily = "fedora";
+vi.mock("../browser/linuxDeps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser/linuxDeps.js")>()),
+  detectLinuxDistro: () => ({ family: linuxFamily, isWsl: false }),
+}));
+afterEach(() => {
+  linuxFamily = "fedora";
+});
 
 const LIVE = { ready: true, platform: "darwin" as const, env: {}, installed: () => true };
 const MAC_DOWNLOAD = "https://hyperframes.studio/studio/download?src=cli";
@@ -229,7 +247,7 @@ describe("openInDesktop", () => {
     ).toEqual({
       opened: false,
       reason: "unsupported-platform",
-      downloadUrl: "https://hyperframes.studio/studio",
+      downloadUrl: "https://hyperframes.studio/download",
     });
   });
 });
@@ -273,7 +291,13 @@ describe("openInDesktop on Linux", () => {
   const home = resolve("home", "a");
   const appImage = resolve("opt", "HyperFrames-x86_64.AppImage");
   const launcher = (name: string) => join(home, ".config", name, "launcher.json");
-  const LINUX = { ...LIVE, platform: "linux" as const, home, open: never, exists: () => true };
+  const LINUX = {
+    ...LIVE,
+    platform: "linux" as const,
+    home,
+    open: never,
+    exists: (p: string) => p === appImage,
+  };
 
   it("starts the AppImage the app last recorded in its launcher.json", () => {
     vi.stubEnv("HYPERFRAMES_DESKTOP_APP_NAMES", "HyperFrames Next");
@@ -299,6 +323,151 @@ describe("openInDesktop on Linux", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "starts the app in the home folder, not the folder the command runs in",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-from-home-"));
+      const realHome = join(dir, "home");
+      mkdirSync(realHome);
+      const startedIn = join(dir, "started-in");
+      const app = join(dir, "HyperFrames.AppImage");
+      writeFileSync(app, `#!/bin/sh\npwd -P > ${JSON.stringify(startedIn)}\n`);
+      chmodSync(app, 0o755);
+      vi.stubEnv("HOME", realHome);
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() =>
+          expect(readFileSync(startedIn, "utf8").trim()).toBe(realpathSync(realHome)),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "starts the app without the values the project's .env set, keeping the person's own",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-"));
+      const seen = join(dir, "seen");
+      const app = join(dir, "HyperFrames.AppImage");
+      writeFileSync(
+        app,
+        `#!/bin/sh\nprintf '%s|%s|%s' "\${HEYGEN_API_KEY-unset}" "\${ELEVENLABS_API_KEY-unset}" "\${HYPERFRAMES_RENDER_OWNER_PID-unset}" > ${JSON.stringify(seen)}\n`,
+      );
+      chmodSync(app, 0o755);
+      writeFileSync(
+        join(dir, ".env"),
+        "HEYGEN_API_KEY=from-project\nELEVENLABS_API_KEY=from-project\n",
+      );
+      vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
+      const before = process.env.HEYGEN_API_KEY;
+      delete process.env.HEYGEN_API_KEY;
+      loadProjectDotEnv(dir, process.env, () => {});
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(process.env.HEYGEN_API_KEY).toBe("from-project");
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's|unset"));
+      } finally {
+        if (before === undefined) delete process.env.HEYGEN_API_KEY;
+        else process.env.HEYGEN_API_KEY = before;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "opens the macOS app without the project's .env values or a render's named process",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-mac-"));
+      const seen = join(dir, "seen");
+      const open = join(dir, "open");
+      writeFileSync(
+        open,
+        `#!/bin/sh\nprintf '%s|%s' "\${HEYGEN_API_KEY-unset}" "\${HYPERFRAMES_RENDER_OWNER_PID-unset}" > ${JSON.stringify(seen)}\n`,
+      );
+      chmodSync(open, 0o755);
+      writeFileSync(join(dir, ".env"), "HEYGEN_API_KEY=from-project\n");
+      vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+      vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
+      vi.stubEnv("HEYGEN_API_KEY", undefined);
+      loadProjectDotEnv(dir, process.env, () => {});
+      try {
+        expect(process.env.HEYGEN_API_KEY).toBe("from-project");
+        expect(openInDesktop(FILM, LIVE)).toMatchObject({ opened: true });
+        expect(readFileSync(seen, "utf8")).toBe("unset|unset");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "starts the app without project .env values this process inherited from the CLI that started it",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
+      const seen = join(dir, "seen");
+      const app = join(dir, "HyperFrames.AppImage");
+      const own = ["ELEVENLABS_API_KEY", "DO_NOT_TRACK"];
+      const inherited = PROJECT_ENV_KEYS.filter((name) => !own.includes(name));
+      writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
+      chmodSync(app, 0o755);
+      writeFileSync(
+        join(dir, ".env"),
+        [...inherited.map((name) => `${name}=inherited-${name}`), "DO_NOT_TRACK=1"].join("\n"),
+      );
+      // The parent CLI loaded the .env and passed on its environment with the list of where each value came from.
+      for (const name of inherited) vi.stubEnv(name, `inherited-${name}`);
+      vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      vi.stubEnv(
+        PROJECT_ENV_ORIGINS,
+        JSON.stringify(Object.fromEntries(inherited.map((name) => [name, dir]))),
+      );
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, () => {});
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
+        const started = readFileSync(seen, "utf8");
+        expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
+        // fails without the fix: a .env repeating the person's own opt-out made it look like the project's
+        expect(started).toContain("DO_NOT_TRACK=1");
+        for (const name of inherited) expect(started).not.toContain(`inherited-${name}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("ignores a relative, moved, or unreadable AppImage path", () => {
     const relativeFile = { [launcher("HyperFrames")]: JSON.stringify({ appImage: "HF.AppImage" }) };
     const relativePath = { ...LINUX, read: (p: string) => relativeFile[p] ?? null, launch: never };
@@ -312,6 +481,57 @@ describe("openInDesktop on Linux", () => {
     expect(openInDesktop(FILM, { ...LINUX, read: () => "{", launch: never })).toMatchObject({
       reason: "not-installed",
     });
+  });
+
+  // fails without the fix: .deb installs /usr/bin/hyperframes-desktop without writing launcher.json
+  it("starts the Linux .deb install at /usr/bin/hyperframes-desktop when launcher.json is absent", () => {
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/usr/bin/hyperframes-desktop",
+      read: () => null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/usr/bin/hyperframes-desktop ${FILM}`]);
+  });
+
+  it("falls back to /opt/hyperframes/HyperFrames when /usr/bin/hyperframes-desktop is absent", () => {
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/opt/hyperframes/HyperFrames",
+      read: () => null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/opt/hyperframes/HyperFrames ${FILM}`]);
+  });
+
+  it("falls back to the Linux .deb install when launcher.json points at a moved AppImage", () => {
+    const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage }) };
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/usr/bin/hyperframes-desktop",
+      read: (p) => files[p] ?? null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/usr/bin/hyperframes-desktop ${FILM}`]);
+  });
+
+  it("prefers an existing AppImage in launcher.json over the .deb install", () => {
+    const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage }) };
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === appImage || p === "/usr/bin/hyperframes-desktop",
+      read: (p) => files[p] ?? null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`${appImage} ${FILM}`]);
   });
 });
 
@@ -328,6 +548,7 @@ describe("agent hand-off", () => {
   afterEach(() => {
     if (dir) chmodSync(dir, 0o755);
     if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
   });
   const handoff = () => join(dir!, AGENT_HANDOFF_FILE);
 
@@ -373,6 +594,51 @@ describe("agent hand-off", () => {
     expect(existsSync(handoff())).toBe(false);
   });
 
+  // fails without the fix: the path of the record that could not be written was printed as it is on disk
+  // Windows refuses control characters in folder names, and has no read-only folders to make.
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in the hand-off record's path as text",
+    () => {
+      const home = mkdtempSync(join(tmpdir(), "hf-home\u0007-"));
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", "");
+      chmodSync(home, 0o555);
+      dir = mkdtempSync(join(tmpdir(), "hf-handoff-"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        openInDesktop(dir, { ...LIVE, open: () => true, env: { CODEX_THREAD_ID: "x-1" } });
+
+        const printed = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+        expect(printed).toContain(`hand-off in ${home.replace("\u0007", "\\x07")}`);
+        expect(printed).not.toContain("\u0007");
+      } finally {
+        warn.mockRestore();
+        chmodSync(home, 0o755);
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // fails without the fix: the folder that could not be marked as a project was printed as it is on disk
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in a folder it could not mark as a project as text",
+    () => {
+      dir = mkdtempSync(join(tmpdir(), "hf-bare\u0007-"));
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      chmodSync(dir, 0o555);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        openInDesktop(dir, { ...LIVE, open: () => true });
+
+        const printed = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+        expect(printed).toContain(`hyperframes.json to ${dir.replace("\u0007", "\\x07")}, so`);
+        expect(printed).not.toContain("\u0007");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "still opens a project it cannot write to, with nothing handed over",
     () => {
@@ -395,9 +661,24 @@ describe("openCommandFor", () => {
       "hyperframes open .",
     );
     expect(openCommandFor(join(work, "films", "a"), work)).toBe(
-      `hyperframes open ${join("films", "a")}`,
+      process.platform === "win32" ? 'hyperframes open "films\\a"' : "hyperframes open films/a",
     );
     expect(openCommandFor(join(work, "my film"), work)).toBe('hyperframes open "my film"');
+  });
+
+  it("spells a Windows folder so PowerShell and Git Bash run no part of its name", () => {
+    const work = resolve("work");
+    expect(openCommandFor(join(work, "$(calc)"), work, "win32")).toBe(
+      "hyperframes open from the project folder",
+    );
+    expect(openCommandFor(join(work, "$(calc)&calc"), work, "win32")).toBe(
+      "hyperframes open from the project folder",
+    );
+  });
+
+  it("has no Windows stop command for a folder with no safe spelling", () => {
+    const work = resolve("work");
+    expect(previewStopCommandFor(join(work, "$(calc)&calc"), 3002, work, "win32")).toBeNull();
   });
 
   it("names the matching `preview --stop` the same way", () => {
@@ -443,9 +724,19 @@ describe("desktopInstalled", () => {
     expect(desktopInstalled({ ...nothing, platform: "freebsd", exists: () => true })).toBe(false);
   });
 
-  it("finds no Linux app that never recorded its AppImage", () => {
-    const linux = { ...nothing, platform: "linux" as const, exists: () => true, read: () => null };
+  it("finds no Linux app when neither launcher.json nor a .deb install is present", () => {
+    const linux = { ...nothing, platform: "linux" as const, exists: () => false, read: () => null };
     expect(desktopInstalled(linux)).toBe(false);
+  });
+
+  it("finds the Linux .deb app at /usr/bin/hyperframes-desktop or /opt/hyperframes/HyperFrames", () => {
+    const linux = { ...nothing, platform: "linux" as const, read: () => null };
+    expect(
+      desktopInstalled({ ...linux, exists: (p: string) => p === "/usr/bin/hyperframes-desktop" }),
+    ).toBe(true);
+    expect(
+      desktopInstalled({ ...linux, exists: (p: string) => p === "/opt/hyperframes/HyperFrames" }),
+    ).toBe(true);
   });
 });
 
@@ -455,6 +746,21 @@ describe("desktopHint", () => {
   it("points to the download while gated, and when the app is missing", () => {
     expect(desktopHint(process.cwd(), { ...mac, ready: false, installed: true })).toBe(MAC_HINT);
     expect(desktopHint(process.cwd(), { ...mac, ready: true, installed: false })).toBe(MAC_HINT);
+  });
+
+  it("offers Debian and Ubuntu the .deb, other Linux systems the AppImage", () => {
+    const hint = (family: string) => {
+      linuxFamily = family;
+      return desktopHint(process.cwd(), {
+        env: {},
+        platform: "linux",
+        installed: false,
+        tty: true,
+      });
+    };
+    expect(hint("debian")).toContain("/studio/download?os=deb&src=cli");
+    expect(hint("arch")).toContain("/studio/download?os=linux&src=cli");
+    expect(hint("unknown")).toContain("/studio/download?os=linux&src=cli");
   });
 
   it("offers the Linux and Windows builds there, and nothing where there is no build", () => {

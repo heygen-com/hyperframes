@@ -1,10 +1,23 @@
-import { mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { outputConflict } from "@hyperframes/core/file-id";
+import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
 import { removeTreeBestEffort } from "@hyperframes/core/remove-tree";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { renameWithRetry } from "@hyperframes/core/rename-retry";
 
 type WriteOptions = Parameters<typeof writeFileSync>[2];
+
+// Asset names are discovered after navigation. Keep each capture's source with its own writes.
+export const localCaptureSource = new AsyncLocalStorage<string>();
+
+export function checkCaptureOutput(path: string, source: string): void {
+  if (outputConflict(path, [source], "file")) {
+    throw new Error("Capture would overwrite the local file. Choose another folder with --output.");
+  }
+}
 
 // Writes are staged in a private directory next to the target and renamed over
 // it, the same publication pattern as the producer's font cache (#3669).
@@ -23,7 +36,8 @@ function publishCaptureFileSync(
   try {
     const staged = join(stagingDir, basename(path));
     writeCaptureFileSync(staged, data, { ...options, flag: "wx" });
-    renameSync(staged, path);
+    renameWithRetry(staged, path);
+    rememberSavedFile(path);
   } finally {
     removeTreeBestEffort(stagingDir);
   }
@@ -39,9 +53,12 @@ export function writeCaptureFileSync(
 ): void {
   const normalized = typeof options === "string" ? { encoding: options } : options;
   if (normalized?.flag === undefined || normalized.flag === "w") {
+    const source = localCaptureSource.getStore();
+    if (source) checkCaptureOutput(path, source);
     return publishCaptureFileSync(path, data, normalized);
   }
   writeFileSync(path, data, { ...normalized, mode: 0o600 });
+  rememberSavedFile(path);
 }
 
 function hasCode(error: unknown, ...codes: string[]): boolean {

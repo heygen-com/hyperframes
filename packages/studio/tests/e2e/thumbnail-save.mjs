@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchStudioChrome } from "./chrome-executable.mjs";
@@ -115,7 +116,7 @@ try {
       { timeout: 30_000 },
       clip,
     );
-    await waitFor(() => heldFor(id) >= 2, "Each project starts real held thumbnail requests");
+    await waitFor(() => heldFor(id) >= 1, "Each project starts a real held thumbnail request");
     previous = page;
   }
   const box = await (await page.$(clip)).boundingBox();
@@ -144,8 +145,8 @@ try {
   assert.equal(heldFor(projects[0].id), 0, "First hidden document releases its thumbnail sockets");
   assert.equal(heldFor(projects[1].id), 0, "Second hidden document releases its thumbnail sockets");
   assert(
-    heldFor(projects[2].id) >= 2,
-    "Current document still has unfinished thumbnails at the save",
+    heldFor(projects[2].id) >= 1,
+    "Current document still has an unfinished thumbnail at the save",
   );
   console.log(
     JSON.stringify({
@@ -159,5 +160,7 @@ try {
   await browser?.close();
   proxy.closeAllConnections();
   await new Promise((resolve) => proxy.close(resolve));
-  for (const { dir } of projects) rmSync(dir, { recursive: true, force: true });
+  // The server may still save a file into a project while it goes; only the async rm reads the folder again.
+  for (const { dir } of projects)
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

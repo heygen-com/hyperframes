@@ -141,27 +141,59 @@ function replaceOpeningTags(
   return parts.join("");
 }
 
-function replaceIdTags(html: string, id: string, replace: (tag: string) => string): string {
+/** Applies each tag's durations, in the order given, in one scan of the page however many there are. */
+function applyDurationsById(
+  html: string,
+  resolutions: readonly ResolvedDuration[],
+  apply: (tag: string, duration: number) => string,
+): string {
+  const durationsById = new Map<string, number[]>();
+  for (const { id, duration } of resolutions) {
+    const durations = durationsById.get(id);
+    if (durations) durations.push(duration);
+    else durationsById.set(id, [duration]);
+  }
   const parts: string[] = [];
   let cursor = 0;
   for (const span of scanHtmlOpeningTags(html)) {
     if (!span.closed) continue;
-    const tag = html.slice(span.start, span.end);
     const attr = span.attributes.find((attr) => attr.name === "id");
-    if (attr?.kind !== "value" || decodeAuthoredAttribute(attr.value) !== id) continue;
-    parts.push(html.slice(cursor, span.start), replace(tag));
+    if (attr?.kind !== "value") continue;
+    const durations = durationsById.get(decodeAuthoredAttribute(attr.value));
+    if (!durations) continue;
+    parts.push(
+      html.slice(cursor, span.start),
+      durations.reduce(apply, html.slice(span.start, span.end)),
+    );
     cursor = span.end;
   }
   parts.push(html.slice(cursor));
   return parts.join("");
 }
 
-function withDefaultTimingAttrs(tag: string, tagName: string, generateId: () => number) {
+function mediaIdGenerator(html: string) {
+  const reserved = new Set<string>();
+  for (const span of scanHtmlOpeningTags(html)) {
+    if (!span.closed) continue;
+    const attr = span.attributes.find((attr) => attr.name === "id");
+    if (attr?.kind === "value") reserved.add(decodeAuthoredAttribute(attr.value));
+  }
+  const next = { video: 0, audio: 0 };
+  return (name: keyof typeof next) => {
+    let id: string;
+    do {
+      id = `hf-${name}-${next[name]++}`;
+    } while (reserved.has(id));
+    return id;
+  };
+}
+
+function withDefaultTimingAttrs(tag: string, generateId: () => string) {
   let result = tag;
   let id = getAttr(result, "id");
   if (!id) {
-    id = `hf-${tagName}-${generateId()}`;
-    result = injectAttr(result, "id", id);
+    id = generateId();
+    result = setAttr(result, "id", id);
   }
   let startStr = getAttr(result, "data-start");
   if (startStr === null) {
@@ -179,11 +211,10 @@ function withVideoAudioFlag(tag: string, isVideo: boolean): string {
 
 function compileTag(
   tag: string,
-  isVideo: boolean,
-  generateId: () => number,
+  tagName: "video" | "audio",
+  generateId: ReturnType<typeof mediaIdGenerator>,
 ): { tag: string; unresolved: UnresolvedElement | null } {
-  const tagName = isVideo ? "video" : "audio";
-  const defaults = withDefaultTimingAttrs(tag, tagName, generateId);
+  const defaults = withDefaultTimingAttrs(tag, () => generateId(tagName));
   let result = defaults.tag;
   let unresolved: UnresolvedElement | null = null;
   const { id, start } = defaults;
@@ -212,7 +243,7 @@ function compileTag(
     }
   }
 
-  result = withVideoAudioFlag(result, isVideo);
+  result = withVideoAudioFlag(result, tagName === "video");
 
   return { tag: result, unresolved };
 }
@@ -229,19 +260,18 @@ function compileTag(
  */
 export function compileTimingAttrs(html: string): CompilationResult {
   const unresolved: UnresolvedElement[] = [];
-  let nextVideoId = 0;
-  let nextAudioId = 0;
+  const generateId = mediaIdGenerator(html);
 
   // Process <video ...> tags
   html = replaceOpeningTags(html, ["video"], (match) => {
-    const { tag, unresolved: u } = compileTag(match, true, () => nextVideoId++);
+    const { tag, unresolved: u } = compileTag(match, "video", generateId);
     if (u) unresolved.push(u);
     return tag;
   });
 
   // Process <audio ...> tags
   html = replaceOpeningTags(html, ["audio"], (match) => {
-    const { tag, unresolved: u } = compileTag(match, false, () => nextAudioId++);
+    const { tag, unresolved: u } = compileTag(match, "audio", generateId);
     if (u) unresolved.push(u);
     return tag;
   });
@@ -278,29 +308,24 @@ export function compileTimingAttrs(html: string): CompilationResult {
  * GSAP timeline queries.
  */
 export function injectDurations(html: string, resolutions: ResolvedDuration[]): string {
-  for (const { id, duration } of resolutions) {
-    // Match the element's opening tag by id
-    html = replaceIdTags(html, id, (tag) => {
-      let result = tag;
+  return applyDurationsById(html, resolutions, (tag, duration) => {
+    let result = tag;
 
-      // Add data-duration if missing
-      if (parseStrictFiniteTimingNumber(getAttr(result, "data-duration")) == null) {
-        result = setAttr(result, "data-duration", String(duration));
+    // Add data-duration if missing
+    if (parseStrictFiniteTimingNumber(getAttr(result, "data-duration")) == null) {
+      result = setAttr(result, "data-duration", String(duration));
+    }
+
+    // Add data-end if missing. Skip relative id-refs.
+    if (!hasAttr(result, "data-end")) {
+      const start = parseNumeric(getAttr(result, "data-start"));
+      if (start != null) {
+        result = injectAttr(result, "data-end", String(start + duration));
       }
+    }
 
-      // Add data-end if missing. Skip relative id-refs.
-      if (!hasAttr(result, "data-end")) {
-        const start = parseNumeric(getAttr(result, "data-start"));
-        if (start != null) {
-          result = injectAttr(result, "data-end", String(start + duration));
-        }
-      }
-
-      return result;
-    });
-  }
-
-  return html;
+    return result;
+  });
 }
 
 /**
@@ -343,19 +368,15 @@ export function extractResolvedMedia(html: string): ResolvedMediaElement[] {
  * and recomputes data-end accordingly.
  */
 export function clampDurations(html: string, clamps: ResolvedDuration[]): string {
-  for (const { id, duration } of clamps) {
-    html = replaceIdTags(html, id, (tag) => {
-      // Replace data-duration value
-      if (hasAttr(tag, "data-duration")) tag = setAttr(tag, "data-duration", String(duration));
+  return applyDurationsById(html, clamps, (tag, duration) => {
+    // Replace data-duration value
+    if (hasAttr(tag, "data-duration")) tag = setAttr(tag, "data-duration", String(duration));
 
-      const start = parseNumeric(getAttr(tag, "data-start"));
-      if (start != null && hasAttr(tag, "data-end")) {
-        tag = setAttr(tag, "data-end", String(start + duration));
-      }
+    const start = parseNumeric(getAttr(tag, "data-start"));
+    if (start != null && hasAttr(tag, "data-end")) {
+      tag = setAttr(tag, "data-end", String(start + duration));
+    }
 
-      return tag;
-    });
-  }
-
-  return html;
+    return tag;
+  });
 }

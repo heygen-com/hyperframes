@@ -1,3 +1,4 @@
+import type { StudioEditIds } from "./studioPendingEdits";
 import type { Composition, GsapTweenSpec } from "@hyperframes/sdk";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { PatchOperation } from "./sourcePatcher";
@@ -6,6 +7,7 @@ import { trackStudioEvent } from "./studioTelemetry";
 import { patchOpsToSdkEditOps } from "./sdkOpMapping";
 import { recordResolverParity, recordAnimationResolverParity } from "./sdkResolverShadow";
 import {
+  hasSeveralTimelines,
   isResolverDisagreement,
   sdkCutoverIneligibleReason,
   shouldDeclineTextCutoverForTarget,
@@ -149,6 +151,8 @@ export async function sdkTimingPersist(
     return declinedCutover("wrong_composition_file", "timing");
   try {
     const serializedBefore = sdkSession.serialize();
+    if (hasSeveralTimelines(serializedBefore))
+      return declinedCutover("several_timeline_scripts", "timing");
     const result = await persistSdkCandidateMutation(
       sdkSession,
       targetPath,
@@ -195,42 +199,43 @@ export async function sdkTimingBatchPersist(
       "timing",
       isResolverDisagreement(sdkSession, unresolved.hfId),
     );
+  const edited = { hfId: changes[0]?.hfId ?? null, opCount: changes.length };
   try {
     const serializedBefore = sdkSession.serialize();
+    if (hasSeveralTimelines(serializedBefore))
+      return declinedCutover("several_timeline_scripts", "timing");
     const result = await persistSdkCandidateMutation(
       sdkSession,
       targetPath,
       serializedBefore,
       deps,
       (session) => {
+        const untimedFrames = changes.filter((c) => session.getElement(c.hfId)?.start == null);
+        for (const { hfId } of untimedFrames) session.setTiming(hfId, { start: 0 });
         for (const change of changes) session.setTiming(change.hfId, change.timingUpdate);
       },
       options,
       serializedBefore,
     );
     if (result.status === "failed") {
-      return failedCutover(result.error, "timing", {
-        hfId: changes[0]?.hfId ?? null,
-        opCount: changes.length,
-      });
+      return failedCutover(result.error, "timing", edited);
     }
-    trackStudioEvent("sdk_cutover_success", {
-      hfId: changes[0]?.hfId ?? null,
-      opCount: changes.length,
-      family: "timing",
-    });
+    trackStudioEvent("sdk_cutover_success", { ...edited, family: "timing" });
     return result;
   } catch (error) {
-    return failedCutover(error, "timing", {
-      hfId: changes[0]?.hfId ?? null,
-      opCount: changes.length,
-    });
+    return failedCutover(error, "timing", edited);
   }
 }
 
 type SdkGsapTweenOp =
   | { kind: "add"; target: string; spec: GsapTweenSpec }
-  | { kind: "set"; animationId: string; properties: Partial<GsapTweenSpec> }
+  | {
+      kind: "set";
+      animationId: string;
+      properties:
+        | Partial<GsapTweenSpec>
+        | ((candidate: Composition) => Partial<GsapTweenSpec> | null);
+    }
   | { kind: "remove"; animationId: string };
 export function sdkGsapTweenPersist(
   targetPath: string,
@@ -239,11 +244,7 @@ export function sdkGsapTweenPersist(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<CutoverResult> {
-  // Resolver tripwire — runs BEFORE this function's own cutover gate (decoupled).
-  // add targets an element (element-resolution parity); set/remove target an
-  // animationId (animation-resolution parity). Done here, not via
-  // dispatchGsapOpAndPersist's resolverTarget, because the gate below returns
-  // before that call when cutover is off.
+  // Check resolution before the cutover gate, even when SDK writes are off.
   if (op.kind === "add") {
     const gsapSrc = deps.readProjectFile;
     void recordResolverParity(
@@ -262,21 +263,18 @@ export function sdkGsapTweenPersist(
       { targetPath, compositionPath: deps.compositionPath },
     );
   }
-  // Leading dark-launch gate so flag-off does no SDK touch (getElement) at all —
-  // matches the other three chokepoints' discipline.
   if (!sdkFamilyEnabled("gsap-animation"))
     return Promise.resolve(declinedCutover("feature_disabled", "gsap-animation"));
   if (op.kind === "add" && sdkSession && !sdkSession.getElement(op.target))
     return Promise.resolve(declinedCutover("target_not_found", "gsap-animation"));
-  // dispatchGsapOpAndPersist declines on before===after — that catches stale
-  // animationIds and unsupported shapes (e.g. from-prop on a plain tween), falling
-  // back to the server path. This subsumes explicit existence guards for set/remove.
+  // A missing or ambiguous tween leaves the candidate unchanged for the server fallback.
   return dispatchGsapOpAndPersist("gsap-animation", targetPath, sdkSession, deps, options, (s) => {
     s.batch(() => {
       if (op.kind === "add") {
         s.addGsapTween(op.target, op.spec);
       } else if (op.kind === "set") {
-        s.setGsapTween(op.animationId, op.properties);
+        const properties = typeof op.properties === "function" ? op.properties(s) : op.properties;
+        if (properties) s.setGsapTween(op.animationId, properties);
       } else {
         s.removeGsapTween(op.animationId);
       }
@@ -567,6 +565,7 @@ export async function sdkDeletePersist(
   targetPath: string,
   sdkSession: Composition | null | undefined,
   deps: CutoverDeps,
+  editIds?: StudioEditIds,
 ): Promise<CutoverResult> {
   // Resolver tripwire — runs BEFORE the cutover gate (decoupled).
   void recordResolverParity(
@@ -593,7 +592,7 @@ export async function sdkDeletePersist(
     originalContent,
     deps,
     (session) => session.removeElement(hfId),
-    { label: "Delete element" },
+    { label: "Delete element", ...(editIds && { editIds }) },
   );
   trackCutoverResult(result, "lifecycle", { hfId, opCount: 1 });
   return result;

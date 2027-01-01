@@ -4,12 +4,15 @@
  * T1 — parse→serialize round-trip (DOM/timing model only).
  * Scope: GSAP script fidelity is T6 territory; these tests cover element structure and timing.
  */
-import { describe, it, expect } from "vitest";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { assert, describe, it, expect } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
 import { parseHtml } from "./htmlParser.js";
-import { maxEndTime, serialize } from "./test-utils.js";
+import { outerCompositionRoots, resolveSubCompositionContent } from "./subCompositionValidity.js";
+import { maxEndTime, serialize } from "../tests/roundtrip.js";
+import { planCompositionAssembly } from "../../core/src/compiler/compositionAssembly.js";
 import { generateHyperframesHtml } from "@hyperframes/core/generators";
 
 describe("T1 — parse→serialize round-trip (DOM/timing)", () => {
@@ -87,35 +90,92 @@ describe("T1 — parse→serialize round-trip (DOM/timing)", () => {
 });
 
 describe("T1 — registry block round-trips (DOM/timing)", () => {
-  const BLOCKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../../registry/blocks");
+  const BLOCKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../registry/blocks");
 
-  const blockNames = existsSync(BLOCKS_DIR)
-    ? readdirSync(BLOCKS_DIR, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
-    : [];
+  const blockNames = readdirSync(BLOCKS_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+
+  // These scenes animate through their own scripts and have no timed HTML elements.
+  const scriptOnly = new Map([
+    ["code-snippet-apple-terminal-pro", "code-snippet-apple-terminal-pro"],
+    ["code-snippet-dark-2026", "vscode-dark-2026"],
+    ["code-snippet-dark-modern", "vscode-dark-modern"],
+  ]);
+  const thread = "thread-message-stack";
+
+  function resolveScene(html: string, compositionId: string) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    const { contentHtml, hasTemplate } = resolveSubCompositionContent(html, doc, compositionId);
+    const contentNode = parser.parseFromString(contentHtml, "text/html");
+    const { innerRoot, scriptSources } = planCompositionAssembly<Element>({
+      contentNode,
+      templateRoots: hasTemplate ? outerCompositionRoots(contentNode) : undefined,
+      head: doc.head,
+      hasTemplate,
+      compositionId,
+    });
+    assert(
+      innerRoot?.getAttribute("data-composition-id") === compositionId,
+      `Missing scene ${compositionId}`,
+    );
+    return { contentHtml, innerRoot, hasTemplate, scriptSources };
+  }
+
+  it("discovers at least 200 registry blocks", () => {
+    expect(blockNames.length).toBeGreaterThanOrEqual(200);
+    expect(blockNames).toEqual(expect.arrayContaining([...scriptOnly.keys(), thread]));
+  });
 
   for (const name of blockNames) {
+    const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
+    const compositionId = scriptOnly.get(name);
+    if (compositionId) {
+      it(`${name}: has its composition and an inline timeline`, () => {
+        const html = readFileSync(blockFile, "utf8");
+        const scene = resolveScene(html, compositionId);
+        expect(scene.innerRoot.hasAttribute("data-start")).toBe(false);
+        expect(scene.innerRoot.querySelector("[data-start]")).toBeNull();
+
+        // A full document runs head scripts. A template only runs its own scripts.
+        const script = parseHtml(scene.hasTemplate ? scene.contentHtml : html).gsapScript ?? "";
+        expect(script).toContain("gsap.timeline");
+        const inline = scene.scriptSources.filter(
+          (el) =>
+            !el.hasAttribute("src") &&
+            el.getAttribute("type")?.trim().toLowerCase() !== "importmap",
+        );
+        expect(inline.some((el) => el.textContent?.trim() === script)).toBe(true);
+        const timelines = parseGsapTimelinesAcorn(script);
+        expect(timelines.some((timeline) => timeline.animations.length > 0)).toBe(true);
+      });
+      continue;
+    }
+
     it(`${name}: round-trip preserves element count`, () => {
-      const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
-      expect(existsSync(blockFile)).toBe(true);
-      const html = readFileSync(blockFile, "utf8");
+      let html = readFileSync(blockFile, "utf8");
+      // The compiler mounts the thread's timed root and driver from a template.
+      if (name === thread) {
+        const scene = resolveScene(html, thread);
+        expect(scene.hasTemplate).toBe(true);
+        html = scene.innerRoot.outerHTML;
+      }
       const parsed = parseHtml(html);
+      if (name === thread) expect(parsed.elements).toHaveLength(2);
+      else expect(parsed.elements.length).toBeGreaterThan(0);
       const reparsed = parseHtml(serialize(parsed));
       expect(reparsed.elements).toHaveLength(parsed.elements.length);
     });
   }
 
-  // GSAP smoke: verify the includeScripts path survives parse→generate on a block known
-  // to contain <script> tags. Verbatim script fidelity is T6 territory; this catches R1
-  // accidentally breaking the script-generation path entirely.
-  it("generates scripts when includeScripts is true (GSAP smoke)", () => {
+  it("generates scripts with an inline GSAP timeline when includeScripts is true", () => {
     const name = "liquid-glass-notification";
     const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
-    if (!existsSync(blockFile)) return;
     const html = readFileSync(blockFile, "utf8");
     expect(html).toMatch(/<script/);
     const parsed = parseHtml(html);
+    expect(parsed.elements.length).toBeGreaterThan(0);
     const out = generateHyperframesHtml(parsed.elements, maxEndTime(parsed.elements), {
       compositionId: "test-comp",
       resolution: parsed.resolution,
@@ -124,6 +184,6 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
       stageZoomKeyframes: parsed.stageZoomKeyframes,
       includeScripts: true,
     });
-    expect(out).toMatch(/<script/);
+    expect(parseHtml(out).gsapScript).toContain("gsap.timeline");
   });
 });

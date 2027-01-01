@@ -100,6 +100,7 @@ function conditionEnabled(condition, path, filters) {
     })
     .replace(/always\(\)/g, "true")
     .replace(/github.event_name == 'pull_request'/g, "true")
+    .replace(/github.event_name != 'merge_group'/g, "true")
     .replace(/\$\{\{|\}\}/g, "")
     .trim();
   if (!/^(?:true|false|\s|\|\||&&)+$/.test(resolved)) return false;
@@ -256,9 +257,17 @@ function runnerKind(command) {
   return undefined;
 }
 
+// Shuffling orders what vitest selected and never changes it; the seed may be the run id. Whole arguments only.
+const ORDER_ONLY = /^--sequence\.(?:shuffle|seed=(?:\d+|\$\{\{ github\.run_id \}\}))$/;
+const ARGUMENT = /(?:"[^"]*"|'[^']*'|\$\{\{.*?\}\}|\S)+/g;
+
 function runnerCommand(command) {
   const kind = runnerKind(command);
   if (!kind) return undefined;
+  // A backslash escapes a quote for the shell, which these quote rules can't follow.
+  if (command.includes("\\")) return undefined;
+  if (kind === "vitest")
+    command = command.replace(ARGUMENT, (arg) => (ORDER_ONLY.test(arg) ? "" : arg));
   const tokens = command.match(/"[^"]*"|'[^']*'|\S+/g).map((s) => s.replace(/^["']|["']$/g, ""));
   if (/[\n$`|;<>]/.test(command)) return undefined;
   return {

@@ -1,4 +1,5 @@
 import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.js";
+import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 // Onion-skin motion screenshot: seek the LIVE timeline at N equal-time steps and
 // project the REAL element at each step, so an agent can SELF-VERIFY motion (the
 // rendered result — every channel: position, rotation, scale, opacity, colour),
@@ -11,12 +12,16 @@ import { launchManagedBrowser, resolveManagedGpuMode } from "../browser/launch.j
 // exactly what it's editing. All geometry + SVG live in ./motionShotLayout.ts
 // (pure, tested); this file only drives the browser and SAMPLES.
 
-import { statSync, writeFileSync } from "node:fs";
+import { outputConflict } from "@hyperframes/core/file-id";
+import { projectInputs } from "@hyperframes/core/projects";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { dirname, resolve } from "node:path";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
+import { screenshotOnBlankPage } from "../utils/blankPageShot.js";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
 import { waitForRuntimeReady } from "../capture/captureCompositionFrame.js";
 import {
   assertWebGpuAdapterAvailable,
@@ -41,26 +46,38 @@ export interface ShotRequest {
   selector: string;
 }
 
-function pathsReferToSameFile(firstPath: string, secondPath: string): boolean {
-  const first = resolve(firstPath);
-  const second = resolve(secondPath);
-  if (first === second) return true;
-  try {
-    const firstStat = statSync(first, { bigint: true });
-    const secondStat = statSync(second, { bigint: true });
-    return firstStat.dev === secondStat.dev && firstStat.ino === secondStat.ino;
-  } catch {
-    return false;
+function checkShotName(outPath: string): void {
+  if (/\.html?[. ]*$/i.test(outPath)) {
+    throw new Error(
+      `--shot output must not overwrite the composition source or use an HTML filename: ${outPath}. Choose a separate .png path.`,
+    );
   }
 }
 
-export function ensureShotOutputDir(outPath: string, sourcePath?: string): void {
-  if (sourcePath && pathsReferToSameFile(outPath, sourcePath)) {
-    throw new Error(
-      `--shot output must not overwrite the composition source: ${sourcePath}. Choose a separate .png path.`,
-    );
-  }
+export function ensureShotOutputDir(
+  outPath: string,
+  sourcePath?: string,
+  projectDir?: string,
+): () => undefined {
+  const check = (): undefined => {
+    checkShotName(outPath);
+    if (!sourcePath) return;
+    const inputs = projectInputs(projectDir ?? dirname(sourcePath), resolve(sourcePath));
+    if (outputConflict(outPath, inputs, "file")) {
+      throw new Error(
+        `--shot output must not overwrite the composition source or its assets: ${outPath}. Choose a separate .png path.`,
+      );
+    }
+  };
+  check();
   makeOutputFolder(dirname(outPath));
+  return check;
+}
+
+export function saveShot(outPath: string, png: Uint8Array, beforeRename?: () => undefined): void {
+  checkShotName(outPath);
+  replaceFileAtomically(outPath, png, undefined, undefined, { beforeRename });
+  rememberSavedFile(outPath);
 }
 
 /** Returned by the in-browser selector resolver: which animated selectors a
@@ -74,6 +91,7 @@ interface ScopeResolution {
 }
 
 export interface ShotOptions {
+  checkOriginalInputs?: () => void;
   /** Project-relative HTML entry to render. Defaults to `index.html`. */
   entryFile?: string;
   /** Equal-time samples across the (windowed) timeline. Default 9. */
@@ -308,7 +326,10 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
     }
   };
   const w = window as unknown as {
-    __player?: { renderSeek?: (t: number) => void; seek?: (t: number) => void };
+    __player?: {
+      renderSeek?: (t: number, options?: { exact: boolean }) => void;
+      seek?: (t: number) => void;
+    };
     __hfReseekGpu?: (t: number) => void;
     __hfWaitForSeekCompletion?: () => Promise<void>;
     __hfThreeTime?: number;
@@ -325,39 +346,42 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
     >;
   };
   const timeMs = Math.max(0, tt * 1000);
-  let runtimeSeeked = false;
+  let playerSeeked = false;
+  let gpuSeeked = false;
   const pendingGpuWork: PromiseLike<unknown>[] = [];
 
   if (typeof w.__player?.renderSeek === "function") {
-    runtimeSeeked = tryCall(() => w.__player?.renderSeek?.(tt));
+    playerSeeked = tryCall(() => w.__player?.renderSeek?.(tt, { exact: true }));
   } else if (typeof w.__player?.seek === "function") {
-    runtimeSeeked = tryCall(() => w.__player?.seek?.(tt));
+    playerSeeked = tryCall(() => w.__player?.seek?.(tt));
   } else if (typeof w.__hfReseekGpu === "function") {
-    runtimeSeeked = tryCall(() => w.__hfReseekGpu?.(tt));
+    gpuSeeked = tryCall(() => w.__hfReseekGpu?.(tt));
   }
 
-  Object.values(w.__timelines ?? {}).forEach((tl) => {
+  if (!playerSeeked) {
+    Object.values(w.__timelines ?? {}).forEach((tl) => {
+      tryCall(() => {
+        tl.pause?.();
+        if (typeof tl.totalTime === "function") {
+          tl.totalTime(tt + 0.001, true);
+          tl.totalTime(tt, false);
+        } else {
+          tl.seek?.(tt);
+        }
+      });
+    });
+
     tryCall(() => {
-      tl.pause?.();
-      if (typeof tl.totalTime === "function") {
-        tl.totalTime(tt + 0.001, true);
-        tl.totalTime(tt, false);
-      } else {
-        tl.seek?.(tt);
+      if (typeof document.getAnimations === "function") {
+        for (const animation of document.getAnimations()) {
+          tryCall(() => {
+            animation.currentTime = timeMs;
+          });
+          tryCall(() => animation.pause());
+        }
       }
     });
-  });
-
-  tryCall(() => {
-    if (typeof document.getAnimations === "function") {
-      for (const animation of document.getAnimations()) {
-        tryCall(() => {
-          animation.currentTime = timeMs;
-        });
-        tryCall(() => animation.pause());
-      }
-    }
-  });
+  }
 
   for (const instance of w.__hfAnime ?? []) {
     tryCall(() => {
@@ -367,7 +391,7 @@ export async function seekAllAdaptersInBrowser(tt: number): Promise<void> {
   }
 
   w.__hfThreeTime = tt;
-  if (!runtimeSeeked) {
+  if (!playerSeeked && !gpuSeeked) {
     let acceptingGpuWork = true;
     try {
       window.dispatchEvent(
@@ -420,11 +444,17 @@ async function openCompositionPage(
   const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath);
   const requiresWebGpu = compositionRequiresWebGpu(html);
   const { gpuConfig, softwareWebGpu } = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
-  const browser = await launchManagedBrowser(puppeteer.default, {
-    headless: true,
-    executablePath,
-    args: buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
-  });
+  const browser = await launchWithPageNetwork(url, (network) =>
+    launchManagedBrowser(puppeteer.default, {
+      headless: true,
+      executablePath,
+      userDataDir: network.userDataDir,
+      args: [
+        ...buildChromeArgs({ ...size, captureMode: "screenshot", requiresWebGpu }, gpuConfig),
+        ...network.args,
+      ],
+    }),
+  );
   try {
     const page = await browser.newPage();
     await page.setViewport(size);
@@ -645,7 +675,7 @@ async function captureGhostOnionSkin(
   times: number[],
   size: FrameSize,
   camera: OrbitCamera,
-  outPath: string,
+  save: (png: Uint8Array) => string,
 ): Promise<string> {
   await applyOrbitCameraIfAngled(page, requests, camera);
   const hasCanvas = await page.evaluate(() => document.querySelectorAll("canvas").length > 0);
@@ -669,8 +699,7 @@ async function captureGhostOnionSkin(
   )) as string;
   const b64 = String(dataUrl).replace(/^data:image\/png;base64,/, "");
   if (!b64) throw new Error("ghost composite returned no data");
-  writeFileSync(outPath, Buffer.from(b64, "base64"));
-  return outPath;
+  return save(Buffer.from(b64, "base64"));
 }
 
 async function captureRenderedSvgStrip(
@@ -680,7 +709,7 @@ async function captureRenderedSvgStrip(
   size: FrameSize,
   camera: OrbitCamera,
   hasWindow: boolean,
-  outPath: string,
+  save: (png: Uint8Array) => string,
 ): Promise<string> {
   await applyOrbitCameraIfAngled(page, [{ selector }], camera);
   const frames: RenderedStripFrame[] = [];
@@ -723,12 +752,9 @@ async function captureRenderedSvgStrip(
     height: size.height,
     label: `${cameraLabel(camera)}  ·  filmstrip  ·  ${times.length} frames${windowStr}`,
   });
-  await page.evaluate((svg: string) => document.body.insertAdjacentHTML("beforeend", svg), markup);
-  await new Promise((resolveWait) => setTimeout(resolveWait, 60));
-  const output = await page.screenshot({ type: "png" });
+  const output = await screenshotOnBlankPage(page, (blank) => blank.setContent(markup));
   if (!output) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, output as Uint8Array);
-  return outPath;
+  return save(Buffer.from(output, "base64"));
 }
 
 // Default (marker) onion-skin: seek to each sample time, read every element's
@@ -742,7 +768,7 @@ async function captureMarkerOnionSkin(
   size: FrameSize,
   camera: OrbitCamera,
   frame: { layout: "path" | "strip"; fit: boolean; hasWindow: boolean },
-  outPath: string,
+  save: (png: Uint8Array) => string,
 ): Promise<string> {
   // Orbit camera as its own step (keeps the sampler simple), only when angled.
   await applyOrbitCameraIfAngled(page, requests, camera);
@@ -770,8 +796,7 @@ async function captureMarkerOnionSkin(
 
   const buf = await page.screenshot({ type: "png" });
   if (!buf) throw new Error("screenshot returned no data");
-  writeFileSync(outPath, buf as Uint8Array);
-  return outPath;
+  return save(buf as Uint8Array);
 }
 
 /** Render `projectDir`'s index headless, sample each element's motion as a 3D
@@ -782,7 +807,18 @@ export async function captureMotionPathShot(
   outPath: string,
   opts: ShotOptions = {},
 ): Promise<string> {
-  ensureShotOutputDir(outPath, resolve(projectDir, opts.entryFile ?? "index.html"));
+  const check = ensureShotOutputDir(
+    outPath,
+    resolve(projectDir, opts.entryFile ?? "index.html"),
+    projectDir,
+  );
+  const save = (png: Uint8Array) => {
+    saveShot(outPath, png, () => {
+      opts.checkOriginalInputs?.();
+      return check();
+    });
+    return outPath;
+  };
   let requests = requestsIn;
   const samples = Math.max(1, Math.min(60, opts.samples ?? 9));
   const layout = opts.layout ?? "path";
@@ -818,7 +854,7 @@ export async function captureMotionPathShot(
     );
 
     if (opts.ghost) {
-      return await captureGhostOnionSkin(page, requests, times, size, camera, outPath);
+      return await captureGhostOnionSkin(page, requests, times, size, camera, save);
     }
 
     const stripSelector = layout === "strip" ? requests[0]?.selector : undefined;
@@ -841,7 +877,7 @@ export async function captureMotionPathShot(
         size,
         camera,
         opts.from != null || opts.to != null,
-        outPath,
+        save,
       );
     }
 
@@ -852,7 +888,7 @@ export async function captureMotionPathShot(
       size,
       camera,
       { layout, fit, hasWindow: opts.from != null || opts.to != null },
-      outPath,
+      save,
     );
   } finally {
     await browserInstance?.close().catch(() => {});

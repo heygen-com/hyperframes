@@ -1,17 +1,20 @@
 import { runsWithoutInstallPrompt } from "../utils/appleStubs.js";
 import { setCommandExitCode, CliResultSignal } from "../utils/commandResult.js";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
 import { execFileSync, spawn } from "node:child_process";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { diag } from "../ui/diagnostics.js";
 import { buildNpxCommand } from "../utils/npxCommand.js";
+import { privateHomeFolder } from "../utils/homeCliCommand.js";
 import { VERSION } from "../version.js";
 import { NO_UPDATE_NOTICE, withMeta } from "../utils/updateCheck.js";
 import {
   checkSkills,
   FALLBACK_CORE_SKILLS,
   foreignSkillNames,
+  globalInstallRoot,
   hyperframesSkillNames,
   isCoreSkill,
   presentSkills,
@@ -21,24 +24,59 @@ import {
   type SkillDiff,
   type SkillsCheckResult,
 } from "../utils/skillsManifest.js";
-import { mirrorGlobalSkills } from "../utils/skillsMirror.js";
+import {
+  EXTRA_GLOBAL_SKILL_DIRS,
+  type MirrorResult,
+  mirrorGlobalSkills,
+  snapshotSkills,
+  skillInstallFolders,
+} from "../utils/skillsMirror.js";
 import { invalidateSkillsCache } from "../utils/skillsUpdateCheck.js";
 import { trackSkillsInstallSkipped } from "../telemetry/events.js";
 import type { Example } from "./_examples.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { projectCopyHint } from "../utils/projectCopyHint.js";
 
 export const examples: Example[] = [
-  ["Install all HyperFrames skills", "hyperframes skills"],
+  [
+    "Install every HyperFrames skill except community ones, which install by name",
+    "hyperframes skills",
+  ],
   ["Check whether installed skills are up to date", "hyperframes skills check"],
   ["Check, machine-readable (for agents / CI)", "hyperframes skills check --json"],
-  ["Update the core set + everything already installed", "hyperframes skills update"],
-  ["Also install one on-demand skill", "hyperframes skills update slideshow"],
+  [
+    "Refresh the core set (hyperframes, hyperframes-cli, hyperframes-registry, media-use) and every skill already installed",
+    "hyperframes skills update",
+  ],
+  [
+    "Also install on-demand skills (figma, slideshow, remotion-to-hyperframes)",
+    "hyperframes skills update figma slideshow",
+  ],
 ];
 
+// The install is global, so npm never reads the project's node_modules or .npmrc.
+// npm reads configuration and packages from the folder it starts in, so it only
+// starts in a home folder the effective user owns and no other account can write.
+function npxCwd(): string | undefined {
+  const home = privateHomeFolder("The skills install");
+  return "cwd" in home ? home.cwd : undefined;
+}
+
+function npxFolderProblem(): string {
+  const home = privateHomeFolder("The skills install");
+  return "reason" in home ? home.reason : "";
+}
+
+function hasPrivateNpxFolder(): boolean {
+  return npxCwd() !== undefined;
+}
+
 function hasNpx(): boolean {
+  const cwd = npxCwd();
+  if (!cwd) return false;
   const npx = buildNpxCommand(["--version"]);
   try {
-    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000 });
+    execFileSync(npx.command, npx.args, { stdio: "ignore", timeout: 5000, cwd });
     return true;
   } catch {
     return false;
@@ -60,7 +98,9 @@ function hasGit(): boolean {
   }
 }
 
-function spawnNpx(args: string[], opts: { cwd?: string } = {}): Promise<void> {
+function spawnNpx(args: string[]): Promise<void> {
+  const cwd = npxCwd();
+  if (!cwd) return Promise.reject(new Error(npxFolderProblem()));
   const npx = buildNpxCommand(args);
   return new Promise((resolve, reject) => {
     const child = spawn(npx.command, npx.args, {
@@ -74,7 +114,7 @@ function spawnNpx(args: string[], opts: { cwd?: string } = {}): Promise<void> {
       // path that bypasses the laggy skills.sh blob — see GLOBAL_INSTALL_ARGS_TAIL),
       // which is heavier than the blob fetch, so allow more headroom.
       timeout: 300_000,
-      cwd: opts.cwd,
+      cwd,
       env: {
         ...process.env,
         // GH #316 — the upstream `skills` CLI shells out to `git clone`. When
@@ -114,38 +154,28 @@ function spawnNpx(args: string[], opts: { cwd?: string } = {}): Promise<void> {
 // skills.sh registry blob, which lags GitHub main by hours, so a fresh install
 // would read as several skills "outdated" (verified: blob → ~9 outdated;
 // --full-depth → all current).
-const GLOBAL_INSTALL_ARGS_TAIL = [
+// Claude Code's store only when Claude Code is installed: an install never creates an agent's folder.
+const globalInstallArgsTail = () => [
   "--global",
   "--agent",
-  "claude-code",
+  ...(globalInstallRoot().agent === "claude-code" ? ["claude-code"] : []),
   "universal",
   "--copy",
   "--full-depth",
   "--yes",
 ];
 
-/** All skills, or an explicit list of skill names to install. */
-type SkillSelection = "*" | readonly string[];
-
-// The upstream CLI takes one `--skill` flag per name (`--skill a --skill b`),
-// with `'*'` meaning "all skills" — see vercel-labs/skills `add --skill`.
-function skillSelectionArgs(selection: SkillSelection): string[] {
-  const names = selection === "*" ? ["*"] : selection;
-  return names.flatMap((name) => ["--skill", name]);
-}
-
 // Pinned: a bare `npx skills` runs whatever upstream published last.
 const SKILLS_CLI = "skills@1.5.13";
 
-function runSkillsAdd(
-  source: string,
-  selection: SkillSelection,
-  opts: { cwd?: string } = {},
-): Promise<void> {
-  return spawnNpx(
-    [SKILLS_CLI, "add", source, ...skillSelectionArgs(selection), ...GLOBAL_INSTALL_ARGS_TAIL],
-    opts,
-  );
+function runSkillsAdd(source: string, selection: readonly string[]): Promise<void> {
+  return spawnNpx([
+    SKILLS_CLI,
+    "add",
+    source,
+    ...selection.flatMap((name) => ["--skill", name]),
+    ...globalInstallArgsTail(),
+  ]);
 }
 
 // Skill names are kebab-case directory names. Refuse anything that isn't one
@@ -160,35 +190,55 @@ const PLAIN_SKILL_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 // check read its manifest at (this CLI's release tag), so check and install agree.
 const SOURCES = [{ name: "HyperFrames", url: "https://github.com/heygen-com/hyperframes" }];
 
-// Fan HyperFrames' own skills out to every other installed agent. Scope by the
-// lock's source attribution (the same attribution the foreign check uses) — NOT by listing
-// ~/.claude/skills, which is shared with the user's other Claude skills (gstack,
-// personal, company). No-op when nothing is attributed or the global store is
-// absent, so it's safe to run unconditionally after any install. Best-effort: a
-// mirror failure must not fail the install.
-function mirrorToInstalledAgents(): void {
+// The lock proves ownership, not which names this install was allowed to change.
+async function mirrorToInstalledAgents(
+  selection: readonly string[],
+  previous: ReadonlyMap<string, string>,
+): Promise<void> {
   try {
-    const names = hyperframesSkillNames({ scope: "global" });
-    if (names.length === 0) return;
-    const { mirrored, skipped } = mirrorGlobalSkills({ skills: names });
-    const n = mirrored.length;
-    if (n > 0) {
-      // stderr (via diag): reachable from `skills update --json` (via installSkills)
-      // before the JSON envelope is written to stdout.
-      diag.notice(
-        c.dim(`Linked skills into ${n} other agent ${n === 1 ? "directory" : "directories"}.`),
+    const owned = new Set(hyperframesSkillNames({ scope: "global" }));
+    const skills = selection.filter((name) => owned.has(name));
+    if (skills.length === 0) return;
+    const result = await mirrorGlobalSkills({ skills, previous, cleanupSkills: [...owned] });
+    reportMirror(result);
+  } catch {
+    // best-effort
+  }
+}
+
+function reportMirror({ mirrored, skipped }: MirrorResult) {
+  for (const entry of skipped) {
+    if (entry.reason === "busy") {
+      diag.warn(
+        c.warn(`Another install is updating skills in ${entry.agent}. Its copies were left alone.`),
       );
     }
-    if (skipped.length > 0) {
-      const agents = [...new Set(skipped.map((entry) => entry.agent))].join(", ");
+    if (entry.reason === "local_copy") {
       diag.warn(
         c.warn(
-          `Skipped unsafe skill mirror target${skipped.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
+          `Kept the local copy of ${entry.skill} in ${entry.agent}. To use the installed version, back up this copy and copy the skill from the shared store.`,
         ),
       );
     }
-  } catch {
-    // best-effort
+  }
+  const unsafe = skipped.filter(
+    (entry) => entry.reason !== "local_copy" && entry.reason !== "busy",
+  );
+  const n = mirrored.length;
+  if (n > 0) {
+    // stderr (via diag): reachable from `skills update --json` (via installSkills)
+    // before the JSON envelope is written to stdout.
+    diag.notice(
+      c.dim(`Linked skills into ${n} other agent ${n === 1 ? "directory" : "directories"}.`),
+    );
+  }
+  if (unsafe.length > 0) {
+    const agents = [...new Set(unsafe.map((entry) => entry.agent))].join(", ");
+    diag.warn(
+      c.warn(
+        `Skipped unsafe skill mirror target${unsafe.length === 1 ? "" : "s"} for ${agents}; canonical skill stores were left unchanged.`,
+      ),
+    );
   }
 }
 
@@ -198,24 +248,40 @@ function mirrorToInstalledAgents(): void {
 // best-effort report (one calm line; init carries on and still scaffolds).
 const SKILLS_TOOLING: ReadonlyArray<{
   has: () => boolean;
-  error: string;
+  error: () => string;
   // Low-cardinality tag for the skip telemetry event (e.g. "git_missing").
   reason: string;
   report: () => void;
 }> = [
   {
+    has: hasPrivateNpxFolder,
+    error: () => `Cannot install AI coding skills: ${npxFolderProblem()}`,
+    reason: "home_folder_not_private",
+    report: () =>
+      clack.log.warn(c.warn(terminalText(`Skipping AI coding skills: ${npxFolderProblem()}`))),
+  },
+  {
     has: hasNpx,
-    error: "npx not found. Install Node.js and retry.",
+    error: () => `npx not found. Install Node.js and retry.${projectCopyHint("npx")}`,
     reason: "npx_missing",
-    report: () => clack.log.error(c.error("npx not found. Install Node.js and retry.")),
+    report: () =>
+      clack.log.error(
+        c.error(terminalText(`npx not found. Install Node.js and retry.${projectCopyHint("npx")}`)),
+      ),
   },
   {
     has: hasGit,
-    error: "git not found. Install git and retry to add AI coding skills.",
+    error: () =>
+      `git not found. Install git and retry to add AI coding skills.${projectCopyHint("git")}`,
     reason: "git_missing",
     // Skip cleanly rather than letting the upstream clone dump a noisy
     // multi-line `spawn git ENOENT` / "Installation failed" abort.
-    report: () => console.log(c.dim("Skipping AI coding skills: git not available.")),
+    report: () =>
+      console.log(
+        c.dim(
+          terminalText(`Skipping AI coding skills: git not available.${projectCopyHint("git")}`),
+        ),
+      ),
   },
 ];
 
@@ -223,7 +289,7 @@ const SKILLS_TOOLING: ReadonlyArray<{
 function skillsToolingReady(strict: boolean): boolean {
   for (const tool of SKILLS_TOOLING) {
     if (tool.has()) continue;
-    if (strict) throw new Error(tool.error);
+    if (strict) throw new Error(tool.error());
     tool.report();
     // Surface the rare best-effort skip (init on a box missing git/npx); the
     // event respects the telemetry opt-out inside trackEvent.
@@ -234,29 +300,51 @@ function skillsToolingReady(strict: boolean): boolean {
 }
 
 // Skill names can originate from a fetched manifest or agent argv, and each is
-// spread into a spawn as a `--skill` value — apply the same slug guard as
-// runSkillsRemove so a flag-like name can't smuggle into the command. Returns
-// null when nothing valid is left to install.
-function sanitizeSelection(selection: SkillSelection): SkillSelection | null {
-  if (selection === "*") return selection;
+// passed as a separate --skill argument. Reject flag-like values before spawning.
+function sanitizeSelection(selection: readonly string[]): readonly string[] | null {
   const rejected = selection.filter((n) => !PLAIN_SKILL_NAME.test(n));
   if (rejected.length) {
-    clack.log.warn(c.warn(`Skipping unexpected skill name(s): ${rejected.join(", ")}`));
+    clack.log.warn(
+      c.warn(terminalText(`Skipping unexpected skill name(s): ${rejected.join(", ")}`)),
+    );
   }
   const safe = selection.filter((n) => PLAIN_SKILL_NAME.test(n));
   return safe.length > 0 ? safe : null;
 }
 
+/** The skills an install would add, and every folder it would put them in. */
+export interface SkillInstallPlan {
+  skills: readonly string[];
+  folders: readonly string[];
+}
+
+/** Hears the plan before anything is written; false leaves skills alone. */
+export type ConfirmSkillInstall = (plan: SkillInstallPlan) => Promise<boolean>;
+
+function approvedToInstall(selection: readonly string[], confirm?: ConfirmSkillInstall) {
+  return confirm
+    ? confirm({ skills: selection, folders: skillInstallFolders() })
+    : Promise.resolve(true);
+}
+
 async function installSkills(
-  selection: SkillSelection,
-  opts: { cwd?: string; strict?: boolean; ref: string },
-): Promise<void> {
+  selection: readonly string[],
+  opts: { strict?: boolean; ref: string; confirm?: ConfirmSkillInstall },
+): Promise<"declined" | "done"> {
   const safeSelection = sanitizeSelection(selection);
-  if (safeSelection === null) return;
+  if (safeSelection === null || !skillsToolingReady(opts.strict ?? false)) return "done";
+  if (!(await approvedToInstall(safeSelection, opts.confirm))) return "declined";
 
-  if (!skillsToolingReady(opts.strict ?? false)) return;
+  const previous = snapshotSkills(globalInstallRoot().dir, safeSelection);
+  if (await addFromSources(safeSelection, opts))
+    await mirrorToInstalledAgents(safeSelection, previous);
+  return "done";
+}
 
-  const { ref } = opts;
+async function addFromSources(
+  selection: readonly string[],
+  { ref, strict }: { ref: string; strict?: boolean },
+): Promise<boolean> {
   // stderr (via diag): installSkills runs on the `skills update --json` path before
   // its JSON envelope is written to stdout — progress here must not corrupt it.
   for (const source of SOURCES) {
@@ -264,15 +352,15 @@ async function installSkills(
     diag.notice(c.bold(`Installing ${source.name} skills...`));
     diag.notice();
     try {
-      await runSkillsAdd(ref === "main" ? source.url : `${source.url}#${ref}`, safeSelection, opts);
+      await runSkillsAdd(ref === "main" ? source.url : `${source.url}#${ref}`, selection);
     } catch (err) {
-      if (opts.strict) throw err instanceof Error ? err : new Error(String(err));
+      if (strict) throw err instanceof Error ? err : new Error(String(err));
       // warn, not notice: this is a non-fatal skip after a caught install error.
       diag.warn(c.dim(`${source.name} skills skipped`));
+      return false;
     }
   }
-
-  mirrorToInstalledAgents();
+  return true;
 }
 
 // ── targeted install engine ───────────────────────────────────────────────────────────────────
@@ -296,6 +384,8 @@ export interface UpdateSkillsResult {
   presenceOnly: boolean;
   /** Requested names that are retired: nothing to install, their knowledge lives in the core set. */
   retired: string[];
+  /** The person said no to the install plan, so nothing was installed. */
+  declined?: boolean;
 }
 
 /**
@@ -308,7 +398,7 @@ export interface UpdateSkillsResult {
  *   - the core set (entry skill + shared skills — see skillsManifest),
  *   - with `refreshInstalled`, whatever is already installed (refreshed, so an
  *     update never *expands* a deliberate partial install),
- *   - with `all`, every skill the manifest publishes. The upstream `*` wildcard
+ *   - with `all`, every published skill but community ones. The upstream `*` wildcard
  *     is not used on any path: it also sweeps up the repo-internal skills under
  *     `.claude/skills` / `.agents/skills` (26 installed vs 20 published,
  *     observed 2026-09-04). Offline, where the published set is unknowable, the
@@ -326,7 +416,7 @@ export async function updateSkills(
     refreshInstalled?: boolean;
     /** Install only what is missing; never touch a skill that is already installed. */
     onlyMissing?: boolean;
-    /** Every skill the manifest publishes (bare `hyperframes skills`). */
+    /** Every published skill except community ones (bare `hyperframes skills`). */
     all?: boolean;
     strict?: boolean;
     cwd?: string;
@@ -335,6 +425,7 @@ export async function updateSkills(
      * update` passes the version it just upgraded to, so the skills match the CLI that runs next.
      */
     cliVersion?: string;
+    confirm?: ConfirmSkillInstall;
   } = {},
 ): Promise<UpdateSkillsResult> {
   const named = [...new Set(opts.requested ?? [])];
@@ -387,7 +478,12 @@ export async function updateSkills(
       );
     }
     return {
-      ...(await updateSkillsOffline(requested, { strict, cwd: opts.cwd, cliVersion })),
+      ...(await updateSkillsOffline(requested, {
+        strict,
+        cwd: opts.cwd,
+        cliVersion,
+        confirm: opts.confirm,
+      })),
       retired,
     };
   }
@@ -401,12 +497,12 @@ export async function updateSkills(
       `Unknown skill(s): ${unknown.join(", ")}. ` +
       `Available: ${[...manifestNames].sort().join(", ")}`;
     if (strict) throw new Error(message);
-    clack.log.warn(c.warn(message));
+    clack.log.warn(c.warn(terminalText(message)));
   }
 
   const targets = manifestSkills.filter(
     (s) =>
-      opts.all === true ||
+      (opts.all === true && s.community !== true) ||
       requested.includes(s.name) ||
       isCoreSkill(s.name) ||
       (opts.refreshInstalled === true && s.status !== "missing"),
@@ -423,10 +519,11 @@ export async function updateSkills(
     retired,
   };
 
-  if (toInstall.length > 0) {
-    await installSkills(result.installed, { cwd: opts.cwd, strict, ref: check.ref ?? "main" });
-    verifyInstalled(result.targets, { strict, cwd: opts.cwd });
-  }
+  const ref = check.ref ?? "main";
+  const done =
+    toInstall.length > 0
+      ? await installTargets(result, { strict, cwd: opts.cwd, ref, confirm: opts.confirm })
+      : result;
   // The install (or the fresh canonical check confirming everything current)
   // supersedes whatever the background nudge cached before it — drop the
   // cached verdict so the next command re-checks instead of nagging from the
@@ -434,6 +531,16 @@ export async function updateSkills(
   // (presence-only) path above: that run never learned anything about
   // freshness, so the cached verdict is the best information we still have.
   invalidateSkillsCache();
+  return done;
+}
+
+async function installTargets(
+  result: UpdateSkillsResult,
+  opts: { strict: boolean; cwd?: string; ref: string; confirm?: ConfirmSkillInstall },
+): Promise<UpdateSkillsResult> {
+  const ran = await installSkills(result.installed, opts);
+  if (ran === "declined") return { ...result, installed: [], declined: true };
+  verifyInstalled(result.targets, opts);
   return result;
 }
 
@@ -454,7 +561,7 @@ function verifyInstalled(names: readonly string[], opts: { strict: boolean; cwd?
   if (absent.length === 0) return;
   const message = `Skill(s) still missing after install: ${absent.join(", ")}`;
   if (opts.strict) throw new Error(message);
-  clack.log.warn(c.warn(message));
+  clack.log.warn(c.warn(terminalText(message)));
 }
 
 /**
@@ -480,7 +587,7 @@ function verifyInstalled(names: readonly string[], opts: { strict: boolean; cwd?
  */
 async function updateSkillsOffline(
   requested: readonly string[],
-  opts: { strict: boolean; cwd?: string; cliVersion: string },
+  opts: { strict: boolean; cwd?: string; cliVersion: string; confirm?: ConfirmSkillInstall },
 ): Promise<Omit<UpdateSkillsResult, "retired">> {
   if (requested.length === 0 && opts.strict) {
     throw new Error(
@@ -493,7 +600,7 @@ async function updateSkillsOffline(
   if (unknown.length > 0) {
     const message = `Skill(s) owned by another publisher: ${unknown.join(", ")}. Leaving them unchanged.`;
     if (opts.strict) throw new Error(message);
-    clack.log.warn(c.warn(message));
+    clack.log.warn(c.warn(terminalText(message)));
   }
   const targets = [...new Set([...requested, ...FALLBACK_CORE_SKILLS])].filter(
     (name) => !foreign.has(name),
@@ -505,16 +612,26 @@ async function updateSkillsOffline(
     c.dim(
       absent.length === 0
         ? "Skills freshness check unavailable (offline?) — installed skills found, continuing without a refresh."
-        : `Skills freshness check unavailable (offline?) — attempting a blind install of: ${absent.join(", ")}`,
+        : `Skills freshness check unavailable (offline?) — attempting a blind install of: ${terminalText(absent.join(", "))}`,
     ),
   );
 
   if (absent.length > 0) {
-    await installSkills(absent, {
-      cwd: opts.cwd,
+    const ran = await installSkills(absent, {
       strict: opts.strict,
       ref: cliReleaseTag(opts.cliVersion) ?? "main",
+      confirm: opts.confirm,
     });
+    if (ran === "declined") {
+      return {
+        targets,
+        installed: [],
+        current: [...present],
+        unknown,
+        presenceOnly: true,
+        declined: true,
+      };
+    }
     verifyInstalled(targets, opts);
   }
   return {
@@ -541,7 +658,7 @@ function printSkillSection(
   if (!items.length) return;
   console.log();
   console.log(`  ${color(title)}`);
-  for (const s of items) console.log(`    ${color(`${mark} ${s.name}`)}`);
+  for (const s of items) console.log(`    ${color(`${mark} ${terminalText(s.name)}`)}`);
 }
 
 function renderCheck(result: SkillsCheckResult): void {
@@ -557,7 +674,9 @@ function renderCheck(result: SkillsCheckResult): void {
     return;
   }
 
-  console.log(`  ${c.bold("Location")}  ${c.dim(result.location)} ${c.dim(`(${result.agent})`)}`);
+  console.log(
+    `  ${c.bold("Location")}  ${c.dim(terminalText(result.location))} ${c.dim(`(${terminalText(String(result.agent))})`)}`,
+  );
   console.log();
 
   const onDemandMissing = summary.missing - summary.coreMissing;
@@ -608,6 +727,7 @@ const checkCommand = defineCommand({
       dir: args.dir,
       source: args.source,
       cliVersion: VERSION,
+      extraGlobalDirs: EXTRA_GLOBAL_SKILL_DIRS,
     });
 
     if (args.json) console.log(JSON.stringify(withMeta(result, NO_UPDATE_NOTICE), null, 2));
@@ -690,7 +810,7 @@ function reportUpdate(
   if (result.installed.length > 0) {
     console.log(
       c.success(
-        `Installed/updated ${result.installed.length} skill(s): ${result.installed.join(", ")}`,
+        `Installed/updated ${result.installed.length} skill(s): ${terminalText(result.installed.join(", "))}`,
       ),
     );
   } else if (result.presenceOnly) {
@@ -703,7 +823,7 @@ function reportUpdate(
   // The named skills are the caller's actual question ("is my skill ready?")
   // — answer it explicitly, whatever the install had to do.
   const ready = requested.filter((name) => !result.retired.includes(name));
-  if (ready.length) console.log(c.success(`◇ Ready: ${ready.join(", ")}`));
+  if (ready.length) console.log(c.success(`◇ Ready: ${terminalText(ready.join(", "))}`));
 }
 
 /**
@@ -718,7 +838,7 @@ function reportUpdateFailure(message: string, json: boolean): void {
     );
     return;
   }
-  clack.log.error(c.error(message));
+  clack.log.error(c.error(terminalLines(message)));
 }
 
 const updateCommand = defineCommand({
@@ -728,6 +848,13 @@ const updateCommand = defineCommand({
       "Update the core set plus every installed HyperFrames skill to the latest. Pass skill names to also install those (how on-demand skills install) — without names it never expands a partial install, and it never removes a skill",
   },
   args: {
+    // Read from `args._`, so every name counts; declared so the usage line shows it.
+    skills: {
+      type: "positional",
+      required: false,
+      description:
+        "Skill names to also install, e.g. figma slideshow remotion-to-hyperframes (any number)",
+    },
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   async run({ args }) {
@@ -755,8 +882,8 @@ const updateCommand = defineCommand({
     // (refreshed, but never expanded) — the on-demand skills install when
     // named. This is where `init` and the stale-skills nudge both lead;
     // pulling the complete skill set here is exactly what users complained
-    // about. Explicit full set: `hyperframes skills` or `npx skills add
-    // heygen-com/hyperframes --all`.
+    // about. Explicit full set: `hyperframes skills` (community skills only by
+    // name) or `npx skills add heygen-com/hyperframes --all` (community too).
     //
     // strict: this is the documented recovery path for the agent/CI contract
     // `hyperframes skills check || hyperframes skills update`. If the install fails (no npx, `skills add` exits

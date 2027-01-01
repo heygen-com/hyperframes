@@ -2,10 +2,26 @@ import type { HistoryTarget } from "@hyperframes/studio-server";
 import { buildProjectApiPath } from "./projectRouting";
 import type { MutableRefObject } from "react";
 import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
-import { createStudioSaveHttpError } from "./studioSaveDiagnostics";
+import { createStudioSaveHttpError, type StudioToastFailure } from "./studioSaveDiagnostics";
 import { studioApiFetch } from "./studioApiFetch";
+import type { PatchTarget } from "./sourcePatcher";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type EditContextTarget = HistoryTarget;
+
+export function editContextTarget(
+  file: string,
+  target: PatchTarget & { label?: string },
+): EditContextTarget {
+  return {
+    file,
+    ...(target.id && { id: target.id }),
+    ...(target.hfId && { hfId: target.hfId }),
+    ...(target.selector && { selector: target.selector }),
+    ...(target.selectorIndex !== undefined && { selectorIndex: target.selectorIndex }),
+    ...(target.label && { name: target.label }),
+  };
+}
 
 export interface RecordEditInput {
   targets?: EditContextTarget[];
@@ -14,11 +30,12 @@ export interface RecordEditInput {
   coalesceMs?: number;
   files: Record<string, { before: string; after: string }>;
   created?: string[];
+  editIds: StudioEditIds;
 }
 
 export interface DomEditCommitBaseParams {
   activeCompPath: string | null;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: ProjectFileWriter;
   editHistory: { recordEdit: (entry: RecordEditInput) => Promise<void> };
   projectIdRef: MutableRefObject<string | null>;
@@ -31,27 +48,16 @@ type ProjectFileWriter = (path: string, content: string, expectedContent?: strin
 interface SaveProjectFilesWithHistoryInput {
   projectId: string;
   label: string;
+  targets?: EditContextTarget[];
   coalesceKey?: string;
   coalesceMs?: number;
   files: Record<string, (contentInsideFileQueue: string) => string>;
   readFile: (path: string) => Promise<string>;
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
-  /**
-   * What a path holds ON DISK right now, when that is not the same as the
-   * history's "before".
-   *
-   * The two are normally one value, so the write's optimistic-concurrency
-   * expectation was taken straight from the undo baseline. They come apart when
-   * a server-side mutation has already written part of the edit: deleting a clip
-   * POSTs `remove-element`, which rewrites the file, and only then saves the
-   * duration shrink — expecting the pre-delete content it read at the start. The
-   * server had moved the file on, so the write was refused as a conflict, the
-   * save queue paused, and the clip stayed on the timeline until a reload.
-   *
-   * Undo still restores `before`; this only says what to expect on disk.
-   */
+  // What a path holds on disk when a server rewrite already moved it past the history's "before".
   diskContent?: Record<string, string>;
+  editIds: StudioEditIds;
 }
 
 export async function readProjectFileContent(pid: string, path: string): Promise<string> {
@@ -59,7 +65,7 @@ export async function readProjectFileContent(pid: string, path: string): Promise
     buildProjectApiPath(pid, `/files/${encodeURIComponent(path)}`),
   );
   if (!response.ok) {
-    throw await createStudioSaveHttpError(response, `Failed to read ${path}`);
+    throw await createStudioSaveHttpError(response, `Failed to read ${path}`, { path });
   }
   const data = (await response.json()) as { content?: string };
   if (typeof data.content !== "string") {
@@ -76,10 +82,7 @@ export async function saveProjectFilesWithHistory(
   );
 }
 
-/**
- * A server-side rewrite and its undo entry, holding the file's queue from the read to the history write.
- * `rewrite` returns what the server left on disk (and the edit's final content if it goes further), or null.
- */
+// `rewrite` returns what the server left on disk (and the edit's final content if it goes further), or null.
 export async function saveServerRewriteWithHistory(input: {
   projectId: string;
   path: string;
@@ -89,6 +92,7 @@ export async function saveServerRewriteWithHistory(input: {
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   rewrite: (original: string) => Promise<{ disk: string; after?: string } | null>;
+  editIds: StudioEditIds;
 }): Promise<boolean> {
   const { projectId, path, writeFile } = input;
   return serializeStudioFileMutations(writeFile, [path], async () => {
@@ -100,6 +104,7 @@ export async function saveServerRewriteWithHistory(input: {
       files: { [path]: () => result.after ?? result.disk },
       readFile: async () => original,
       diskContent: { [path]: result.disk },
+      editIds: input.editIds,
     });
     return true;
   });
@@ -107,6 +112,7 @@ export async function saveServerRewriteWithHistory(input: {
 
 export async function writeProjectFilesWithHistoryInQueue({
   label,
+  targets,
   coalesceKey,
   coalesceMs,
   files,
@@ -114,6 +120,7 @@ export async function writeProjectFilesWithHistoryInQueue({
   writeFile,
   recordEdit,
   diskContent,
+  editIds,
 }: SaveProjectFilesWithHistoryInput): Promise<string[]> {
   const snapshots: Record<string, { before: string; after: string }> = {};
   for (const [path, build] of Object.entries(files)) {
@@ -134,7 +141,14 @@ export async function writeProjectFilesWithHistoryInQueue({
       writtenPaths.push(path);
     }
 
-    await recordEdit({ label, coalesceKey, coalesceMs, files: snapshots });
+    await recordEdit({
+      label,
+      coalesceKey,
+      coalesceMs,
+      ...(targets?.length && { targets }),
+      files: snapshots,
+      editIds,
+    });
   } catch (error) {
     try {
       for (const path of writtenPaths.reverse()) {

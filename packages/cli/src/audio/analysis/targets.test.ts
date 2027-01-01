@@ -16,6 +16,7 @@ function row(
     start: fields.absStart,
     duration: fields.absEnd - fields.absStart,
     end: fields.absEnd,
+    mainTimelineOrigin: 0,
     file: "index.html",
     index: 0,
     nested: false,

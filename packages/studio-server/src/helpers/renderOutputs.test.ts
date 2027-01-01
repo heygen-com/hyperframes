@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { registerRenderOutput, readRenderOutputs } from "./renderOutputs.js";
-import { listProjectFiles, affectsProjectSignature } from "./projectSignature.js";
+import { listProjectFilesAsync, affectsProjectSignature } from "./projectSignature.js";
 import { openProjectHistory } from "../history/projectHistory.js";
 import { beginArtifactCapture, recordRenderSuccess } from "../history/videoState.js";
 
@@ -54,6 +54,41 @@ it("keeps root render outputs out of revisions while tracking source video edits
     rmSync(root, { recursive: true, force: true });
   }
 });
+it("attributes an existing unregistered output only when the render really replaced it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hf-existing-render-"));
+  const dir = join(root, "project");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "index.html"), "page");
+  const output = join(dir, "movie.mp4");
+  writeFileSync(output, "old");
+  const history = await openProjectHistory({ projectDir: dir, historyRoot: join(root, "history") });
+  try {
+    await history.checkpoint();
+    const editing = await history.beginWindow({ kind: "agent", name: "test" }, "edit");
+    writeFileSync(join(dir, "index.html"), "edited");
+    await history.checkpoint();
+    const capture = await beginArtifactCapture(dir, undefined, [], output);
+    expect(capture.revision).toBeTruthy();
+    const alternate = join(dir, "movie (2).mp4");
+    writeFileSync(alternate, "render");
+    await registerRenderOutput(dir, alternate);
+    writeFileSync(output, "source edited");
+    expect((await recordRenderSuccess(dir, alternate, "completed", capture)).revision).toBeNull();
+    await history.checkpoint();
+    await editing.close();
+    const next = await beginArtifactCapture(dir, undefined, [], output);
+    expect(next.revision).toBeTruthy();
+    writeFileSync(output, "render");
+    await registerRenderOutput(dir, output);
+    expect((await recordRenderSuccess(dir, output, "completed", next)).revision).toBe(
+      next.revision,
+    );
+  } finally {
+    await history.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("registers concurrent custom outputs and directory renders without excluding other media", async () => {
   const root = mkdtempSync(join(tmpdir(), "hf-render-registry-"));
   try {
@@ -66,7 +101,7 @@ it("registers concurrent custom outputs and directory renders without excluding 
     writeFileSync(join(root, "hls", "chunk.ts"), "output");
     writeFileSync(join(root, "a.webm"), "output");
     writeFileSync(join(root, "b.webm"), "input");
-    expect(listProjectFiles(root).map((file) => file.path)).toEqual(["b.webm"]);
+    expect((await listProjectFilesAsync(root)).map((file) => file.path)).toEqual(["b.webm"]);
     await registerRenderOutput(root, join(root, "..", "external.mp4"));
     expect(readRenderOutputs(root)).toEqual(["a.webm", "hls"]);
     await expect(registerRenderOutput(root, root)).rejects.toThrow("project directory");
@@ -75,7 +110,7 @@ it("registers concurrent custom outputs and directory renders without excluding 
   }
 });
 
-it("lists project files when the render output registry is unreadable", () => {
+it("lists project files when the render output registry is unreadable", async () => {
   const project = mkdtempSync(join(tmpdir(), "hf-render-registry-"));
   try {
     writeFileSync(join(project, "index.html"), "x");
@@ -85,7 +120,7 @@ it("lists project files when the render output registry is unreadable", () => {
     mkdirSync(join(project, ".hyperframes"));
     writeFileSync(join(project, ".hyperframes", "render-outputs.json"), "{not json");
     expect(() => readRenderOutputs(project)).toThrow();
-    expect(listProjectFiles(project).length).toBeGreaterThan(0);
+    expect((await listProjectFilesAsync(project)).length).toBeGreaterThan(0);
     expect(affectsProjectSignature(project, join(project, "index.html"))).toBe(true);
   } finally {
     rmSync(project, { recursive: true, force: true });

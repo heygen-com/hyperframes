@@ -71,12 +71,12 @@ function collectSites(node: FigmaNodeDocument, out: BindingSite[]): void {
 }
 
 function findInIndex(index: FigmaBindingRecord[], figmaId: string): FigmaBindingRecord | null {
-  for (const b of index) {
-    if (b.figmaId === figmaId) return b;
-    if (b.aliasChain?.includes(figmaId)) return b;
-    if (b.key !== undefined && b.key === figmaId) return b;
-  }
-  return null;
+  return (
+    index.find((b) => b.figmaId === figmaId) ??
+    index.find((b) => b.key === figmaId) ??
+    index.find((b) => b.aliasChain?.includes(figmaId)) ??
+    null
+  );
 }
 
 export function resolveBindings(

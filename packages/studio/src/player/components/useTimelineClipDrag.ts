@@ -1,3 +1,4 @@
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
 import { useRef, useState, useCallback, useMemo, useEffect } from "react";
 import { matchesKey } from "./studioShortcuts";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -38,6 +39,7 @@ import { useTimelineClipCapabilities } from "./timelineReadOnly";
 import { timelineClipFocusId } from "./timelineNavigationIdentity";
 import {
   handleClipPickupKeyboardEvent,
+  listenForClipPickup,
   scrollKeyboardInsertRow,
   timelineKeyboardEventTarget,
 } from "./useTimelineKeyboardActor";
@@ -48,6 +50,7 @@ import {
   type TimelineTrackInsertLayout,
 } from "./timelineTrackInsertLayout";
 import type { TimelineRowGeometry } from "./timelineLayout";
+import type { DragCommitDeps } from "./timelineClipDragCommit";
 import {
   mountTimelineClipDragGestureLifecycle,
   type TimelineGestureKind,
@@ -63,7 +66,7 @@ export type {
 const EMPTY_BEAT_TIMES: number[] = [];
 
 /* ── Hook ───────────────────────────────────────────────────────── */
-interface UseTimelineClipDragInput {
+interface UseTimelineClipDragInput extends ClipDropOptions {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   ppsRef: React.RefObject<number>;
   durationRef: React.RefObject<number>;
@@ -90,7 +93,7 @@ interface UseTimelineClipDragInput {
    * iframe + the canvas z-order persist path; forwarded straight to
    * commitDraggedClipMove. Both optional → absent = no-op (backward compatible).
    */
-  readZIndex?: (element: TimelineElement) => number;
+  readZIndex?: DragCommitDeps["readZIndex"];
   onStackingPatches?: (patches: StackingPatch[]) => Promise<unknown> | void;
   refreshAfterLaneMove?: () => void;
   sessionEpoch?: number;
@@ -115,6 +118,8 @@ export function useTimelineClipDrag({
   onStackingPatches,
   refreshAfterLaneMove,
   sessionEpoch = 0,
+  insertOnClipDrop,
+  onDropRefused,
 }: UseTimelineClipDragInput) {
   const getClipCapabilities = useTimelineClipCapabilities();
   const commitGestureRef = useRef<() => void>(() => {});
@@ -296,6 +301,8 @@ export function useTimelineClipDrag({
   onStackingPatchesRef.current = onStackingPatches;
   const refreshAfterLaneMoveRef = useRef(refreshAfterLaneMove);
   refreshAfterLaneMoveRef.current = refreshAfterLaneMove;
+  const dropOptionsRef = useRef({ insertOnClipDrop, onDropRefused });
+  dropOptionsRef.current = { insertOnClipDrop, onDropRefused };
 
   const clipDragScrollRaf = useRef(0);
   const clipDragPointerRef = useRef<{
@@ -460,6 +467,7 @@ export function useTimelineClipDrag({
       commitGestureRef,
       onStackingPatchesRef,
       refreshAfterLaneMoveRef,
+      dropOptionsRef,
       readZIndexRef,
       onBlockedEditAttemptRef,
       onLinkEditRef,
@@ -491,7 +499,6 @@ export function useTimelineClipDrag({
       lifecycleRef,
     }),
   );
-
   useEffect(() => {
     const movePickup = (drag: DraggedClipState, step: -1 | 1, viewport: HTMLDivElement | null) => {
       const audioTracks = getTimelineElementIndexes(elementsRef.current).audioTracks;
@@ -527,6 +534,7 @@ export function useTimelineClipDrag({
       const target = timelineKeyboardEventTarget(event.target, viewport);
       const key = target?.dataset.elId;
       if (key === undefined || !onMoveElementRef.current) return;
+      if (playsFromPointerClip(event)) return;
       const element = getTimelineElementIndexes(elementsRef.current).byKey.get(key);
       if (!element || !getClipCapabilities(element).canMove) return;
       event.preventDefault();
@@ -550,8 +558,9 @@ export function useTimelineClipDrag({
       if (!matchesKey(event, "pickupClip") || event.repeat) return;
       if (viewport) pickup(event, viewport);
     };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    return listenForClipPickup(scrollRef, handleKeyDown, () => {
+      if (draggedClipRef.current?.pointerId === null) cancelGestureRef.current();
+    });
   }, [
     getClipCapabilities,
     publishDraggedClip,
@@ -587,3 +596,5 @@ export function useTimelineClipDrag({
     stopClipDragAutoScroll,
   };
 }
+
+export type ClipDropOptions = Pick<DragCommitDeps, "insertOnClipDrop" | "onDropRefused">;

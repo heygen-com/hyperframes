@@ -1,6 +1,7 @@
 import { fetchMedia, isPublicMediaUrl, readCappedBody } from "./media-fetch.mjs";
 import { sanitizeSvg } from "./svg-sanitize.mjs";
-import { writeFileSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { writeNewFile } from "./manifest.mjs";
+import { copyFileSync, mkdirSync, readFileSync, constants } from "node:fs";
 import { dirname } from "node:path";
 
 // ponytail: bound the download so a hostile/runaway URL can't fill the disk.
@@ -13,14 +14,15 @@ const isSvgPath = (destPath) => /\.svg$/i.test(destPath);
 
 // Every logo/icon SVG comes from a third-party host (theSVG, a --from URL, a local file), so it
 // passes the Figma import's sanitizeSvg allowlist before it touches disk.
-function writeFrozen(destPath, buffer) {
+function writeFrozen(destPath, buffer, write) {
   mkdirSync(dirname(destPath), { recursive: true });
   const bytes = isSvgPath(destPath) ? Buffer.from(sanitizeSvg(buffer.toString("utf8"))) : buffer;
-  writeFileSync(destPath, bytes);
+  if (write) write(bytes);
+  else writeNewFile(destPath, bytes);
   return bytes.byteLength;
 }
 
-export async function freezeUrl(url, destPath) {
+export async function freezeUrl(url, destPath, write) {
   const where = String(url).slice(0, 80);
   const headerWait = new AbortController();
   const timer = setTimeout(
@@ -38,16 +40,16 @@ export async function freezeUrl(url, destPath) {
   const body = await readCappedBody(res, MAX_FREEZE_BYTES, `freeze failed for ${where}`);
   if (body.byteLength === 0) throw new Error(`freeze failed: empty response for ${where}`);
 
-  return writeFrozen(destPath, body);
+  return writeFrozen(destPath, body, write);
 }
 
-export function freezeLocalFile(srcPath, destPath) {
+export function freezeLocalFile(srcPath, destPath, write) {
   if (isSvgPath(destPath)) {
-    writeFrozen(destPath, readFileSync(srcPath));
+    writeFrozen(destPath, readFileSync(srcPath), write);
     return;
   }
   mkdirSync(dirname(destPath), { recursive: true });
-  copyFileSync(srcPath, destPath);
+  copyFileSync(srcPath, destPath, constants.COPYFILE_EXCL);
 }
 
 // Ingest accepts a DIRECT public media URL only — not a platform page. yt-dlp is

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -71,6 +71,64 @@ describe("HeyGen transcription", () => {
     expect(JSON.parse(readFileSync(out, "utf8"))).toHaveLength(2);
   });
 
+  const refusing = (message: string) => async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "invalid_parameter",
+          param: "audio",
+          message,
+          doc_url: "https://docs.heygen.com",
+          request_id: "req_1",
+        },
+      }),
+      { status: 400 },
+    );
+
+  it.skipIf(!ffmpeg)(
+    "a clip whose audio is silent gets an empty transcript, not a failure",
+    async () => {
+      const audio = join(dir, "silent.wav");
+      execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=d=1", audio]);
+      vi.stubGlobal("fetch", refusing("The audio is silent, so there is nothing to transcribe."));
+      const out = join(dir, "silent.json");
+      const r = await transcribeWithHeygen(audio, out);
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual([]);
+      expect(r).toMatchObject({ durationSeconds: 0, speechOnsetSeconds: null });
+    },
+  );
+
+  it.skipIf(!ffmpeg)("any other refusal of the audio still fails", async () => {
+    const audio = join(dir, "short.wav");
+    execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=d=1", audio]);
+    vi.stubGlobal("fetch", refusing("The audio is too short to transcribe."));
+    await expect(transcribeWithHeygen(audio, join(dir, "short.json"))).rejects.toThrow(
+      /HeyGen 400 invalid_parameter: The audio is too short/,
+    );
+  });
+
+  it.skipIf(!ffmpeg)(
+    "replaces a link at transcript.json instead of writing through it",
+    async () => {
+      const audio = join(dir, "c.wav");
+      execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=1", audio]);
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: job })));
+      const outside = mkdtempSync(join(tmpdir(), "hf-heygen-outside-"));
+      const target = join(outside, "profile");
+      writeFileSync(target, "keep me\n");
+      mkdirSync(join(dir, "linked"));
+      const out = join(dir, "linked", "transcript.json");
+      symlinkSync(target, out);
+      try {
+        await transcribeWithHeygen(audio, out);
+        expect(readFileSync(target, "utf8")).toBe("keep me\n");
+        expect(JSON.parse(readFileSync(out, "utf8"))).toHaveLength(2);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(!ffmpeg)("logs the job in the project, wherever the transcript goes", async () => {
     const audio = join(dir, "a.wav");
     execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=1.5", audio]);
@@ -78,8 +136,40 @@ describe("HeyGen transcription", () => {
     mkdirSync(join(dir, "work"));
     await transcribeWithHeygen(audio, join(dir, "work", "transcript.json"));
     const rows = readFileSync(join(dir, ".hyperframes/heygen-jobs.jsonl"), "utf8");
-    expect(JSON.parse(rows.trim().split("\n")[0]!).what).toBe(`transcribe ${audio}`);
+    const whats = rows
+      .trim()
+      .split("\n")
+      .map((row) => JSON.parse(row).what);
+    expect(whats).toContain(`transcribe ${audio}`);
   });
+
+  // fails without the fix: an index.html beside the transcript moved the project, so its credit limit was never read.
+  it.skipIf(!ffmpeg)(
+    "reads the credit limit of the project it runs in, past an index.html nearer the transcript",
+    async () => {
+      const audio = join(dir, "d.wav");
+      execFileSync(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=1", audio]);
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        return new Response(JSON.stringify({ data: job }));
+      });
+      mkdirSync(join(dir, ".hyperframes"), { recursive: true });
+      writeFileSync(join(dir, ".hyperframes/credit-limit.json"), JSON.stringify({ credits: 0 }));
+      mkdirSync(join(dir, "planted"));
+      writeFileSync(join(dir, "planted/index.html"), "");
+      vi.spyOn(process, "cwd").mockReturnValue(dir);
+      try {
+        await expect(transcribeWithHeygen(audio, join(dir, "planted/d.json"))).rejects.toThrow(
+          "credit limit",
+        );
+        expect(sent).toEqual([]);
+      } finally {
+        rmSync(join(dir, ".hyperframes/credit-limit.json"));
+        vi.restoreAllMocks();
+      }
+    },
+  );
 
   it.skipIf(!ffmpeg)("keys the request and polls a pending transcription to the end", async () => {
     const audio = join(dir, "b.wav");
@@ -123,7 +213,7 @@ describe("HeyGen transcription", () => {
         new Response(JSON.stringify({ error: { code: "api_key_required" } }), { status: 403 }),
     );
     await expect(transcribeWithHeygen(audio, join(dir, "c.json"))).rejects.toMatchObject({
-      fix: "continue without this step",
+      fix: expect.stringContaining("continue without this step"),
     });
   });
 });

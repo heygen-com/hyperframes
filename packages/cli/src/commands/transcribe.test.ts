@@ -25,6 +25,7 @@ import * as parakeet from "../whisper/parakeet.js";
 import * as sherpa from "../whisper/sherpa.js";
 import * as whisper from "../whisper/transcribe.js";
 import { CliRuntimeError, consumeCommandResult } from "../utils/commandResult.js";
+import * as clack from "../ui/prompts.js";
 import transcribeCmd from "./transcribe.js";
 
 // Make the whisper core report "unavailable" so we exercise the soft-skip path.
@@ -85,6 +86,10 @@ function fakeTranscript(dir: string, text: string) {
     speechOnsetSeconds: null,
   };
 }
+
+/** A caption name the disk takes, whose temp sibling (13 characters longer) it refuses on every OS, even as root. */
+const NO_ROOM_FOR_TEMP = "c".repeat(250);
+const NAME_REFUSED = /ENAMETOOLONG|ENOENT|EINVAL/;
 
 function errorMessage(json: Record<string, unknown>): string {
   return String((json.error as { message?: unknown } | undefined)?.message);
@@ -230,8 +235,9 @@ describe("transcribe command", () => {
 
   describe("engine selection", () => {
     beforeEach(() => {
-      runtimeDir = mkdtempSync(join(tmpdir(), "hf-transcribe-runtime-"));
-      dirs.push(runtimeDir);
+      const runtimeRoot = mkdtempSync(join(tmpdir(), "hf-transcribe-runtime-"));
+      dirs.push(runtimeRoot);
+      runtimeDir = join(runtimeRoot, "runtime");
       const pkg = join(runtimeDir, "node_modules", "sherpa-onnx-node");
       mkdirSync(pkg, { recursive: true });
       writeFileSync(join(pkg, "package.json"), JSON.stringify({ main: "index.js" }));
@@ -836,6 +842,220 @@ Render video. Built for agents.
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps caption patches off the imported transcript",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "source.json");
+      const page = join(dir, "page.html");
+      const original = JSON.stringify([
+        { text: "<script>const script = [];</script>", start: 0, end: 1 },
+      ]);
+      writeFileSync(page, original);
+      symlinkSync(page, input);
+      await transcribeCmd.run!({ args: { input, json: true } } as never);
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(existsSync(join(dir, "transcript.json"))).toBe(true);
+    },
+  );
+
+  it.each(["--dir", "default"])(
+    "re-imports an edited transcript.json in its own folder (%s)",
+    async (mode) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "transcript.json");
+      const page = join(dir, "index.html");
+      const comment = '<!-- const TRANSCRIPT = [{"text":"example"}]; -->';
+      writeFileSync(
+        page,
+        comment +
+          '<script>const TRANSCRIPT = [{"id":"w1","text":"old","start":0,"end":1}];</script>',
+      );
+      const edited = [
+        { id: "w1", text: "Hello", start: 0, end: 0.5 },
+        { id: "w2", text: "again", start: 0.5, end: 1 },
+      ];
+      const original = JSON.stringify(edited);
+      writeFileSync(input, original);
+
+      const args = mode === "--dir" ? [input, "--dir", dir] : [input];
+      await runCommand(transcribeCmd, { rawArgs: [...args, "--json"] });
+
+      expect(lastJson()).toMatchObject({
+        ok: true,
+        format: "words-json",
+        captionFiles: { filled: ["index.html"] },
+      });
+      const html = readFileSync(page, "utf8");
+      expect(html).toContain(comment);
+      const captions = html.match(/<script>const TRANSCRIPT = ([\s\S]*?);/)![1]!;
+      expect(JSON.parse(captions)).toEqual(edited);
+      expect(readFileSync(input, "utf8")).toBe(original);
+    },
+  );
+
+  it("keeps an inserted word's ID after deleting the preceding word and importing again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const page = join(dir, "index.html");
+    const a = '{"id":"w0","text":"A","start":0,"end":1}';
+    const b = '{"id":"w1","text":"B","start":1,"end":2}';
+    const c =
+      '{"other":{"id":""}, "id" : "", "text":" C ", "start":2.00001,"end":3,"tag":9007199254740993}';
+    writeFileSync(input, `[\r\n${a},${b},${c}\r\n]\n`);
+    writeFileSync(page, `<script>const TRANSCRIPT = [${a},${b}];</script>`);
+    const reimport = () => runCommand(transcribeCmd, { rawArgs: [input, "--json"] });
+    await reimport();
+    const first = readFileSync(input, "utf8");
+    expect.soft(first).toBe(`[\r\n${a},${b},${c.replace('"id" : ""', '"id" : "w2"')}\r\n]\n`);
+    writeFileSync(input, first.replace(`${b},`, ""));
+    await reimport();
+    const captions = readFileSync(page, "utf8").match(/const TRANSCRIPT = ([\s\S]*?);/)![1]!;
+    expect(JSON.parse(captions)).toEqual([
+      { id: "w0", text: "A", start: 0, end: 1 },
+      { id: "w2", text: "C", start: 2, end: 3 },
+    ]);
+  });
+
+  it("keeps the original encoding and authored IDs when adding an absent word ID", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const original =
+      '\uFEFF[{"id":"w1","text":"日","start":0,"end":1}, {"text":"月","start":1,"end":2}]';
+    writeFileSync(input, original, "utf16le");
+    await runCommand(transcribeCmd, { rawArgs: [input, "--dir", dir, "--json"] });
+    expect(readFileSync(input, "utf16le")).toBe(
+      original.replace('{"text":"月"', '{"id":"w2","text":"月"'),
+    );
+  });
+
+  it("leaves captions alone when a missing ID cannot be saved to a read-only list", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const page = join(dir, "index.html");
+    const original = '[{"id":"","text":"new","start":0,"end":1}]';
+    const html = "<script>const TRANSCRIPT = [];</script>";
+    writeFileSync(input, original);
+    writeFileSync(page, html);
+    chmodSync(input, 0o444);
+    try {
+      await expect(transcribeCmd.run!({ args: { input, json: true } } as never)).rejects.toThrow(
+        CliRuntimeError,
+      );
+      expect(errorMessage(lastJson())).toMatch(/read.only/i);
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(readFileSync(page, "utf8")).toBe(html);
+    } finally {
+      chmodSync(input, 0o644);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not detach a linked transcript to save missing IDs",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+      dirs.push(dir);
+      const input = join(dir, "source.json");
+      const linked = join(dir, "transcript.json");
+      const page = join(dir, "index.html");
+      const html = "<script>const TRANSCRIPT = [];</script>";
+      const original = '[{"id":"","text":"new","start":0,"end":1}]';
+      writeFileSync(page, html);
+      writeFileSync(input, original);
+      symlinkSync(input, linked);
+      await expect(transcribeCmd.run!({ args: { input, json: true } } as never)).rejects.toThrow(
+        CliRuntimeError,
+      );
+      expect(errorMessage(lastJson())).toContain("--dir");
+      expect(realpathSync(linked)).toBe(realpathSync(input));
+      expect(readFileSync(input, "utf8")).toBe(original);
+      expect(readFileSync(page, "utf8")).toBe(html);
+    },
+  );
+
+  it.each(["first", "linked", "last"])("keeps an editor save during the %s read", async (when) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const target = join(dir, "transcript.json");
+    const input = when === "linked" ? join(dir, "source.json") : target;
+    const page = join(dir, "index.html");
+    const html = "<script>const TRANSCRIPT = [];</script>";
+    const newer = join(dir, "editor.json");
+    const original = '[{"id":"","text":"old","start":0,"end":1}]';
+    const saved =
+      when === "first"
+        ? "\uFEFF" + original
+        : '{"words":[{"word":"new","start":0,"end":1,"speaker":"A"}]}';
+    writeFileSync(input, original);
+    if (when === "linked") fs.linkSync(input, target);
+    writeFileSync(newer, saved);
+    writeFileSync(page, html);
+    // Windows may refuse the editor's rename until the reader closes the file.
+    const close = fs.closeSync;
+    let pending: number | undefined;
+    const closeSpy = vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+      close(fd);
+      if (pending === fd) {
+        pending = undefined;
+        fs.renameSync(newer, target);
+      }
+    });
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, "readFileSync").mockImplementation(((
+      ...args: Parameters<typeof read>
+    ) => {
+      const bytes = read(...args);
+      if (
+        Buffer.isBuffer(bytes) &&
+        bytes.equals(Buffer.from(original)) &&
+        existsSync(newer) &&
+        fs.readdirSync(dir).some((file) => file.endsWith(".tmp")) === (when === "last")
+      ) {
+        if (typeof args[0] === "number") pending = args[0];
+        else fs.renameSync(newer, target);
+      }
+      return bytes;
+    }) as typeof read);
+    syncBuiltinESMExports();
+    try {
+      await expect
+        .soft(transcribeCmd.run!({ args: { input, json: true } } as never))
+        .rejects.toThrow(CliRuntimeError);
+    } finally {
+      spy.mockRestore();
+      closeSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(existsSync(newer)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe(saved);
+    if (when === "linked") expect(readFileSync(input, "utf8")).toBe(original);
+    expect(readFileSync(page, "utf8")).toBe(html);
+  });
+
+  it("preserves the original transcript.json when importing beside it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
+    dirs.push(dir);
+    const input = join(dir, "transcript.json");
+    const original = JSON.stringify({
+      segments: [{ start: 0, end: 1, speaker: "Presenter", text: "Hello" }],
+      words: [{ start: 0, end: 1, word: "Hello", probability: 0.7 }],
+    });
+    writeFileSync(input, original);
+    await expect
+      .soft(transcribeCmd.run!({ args: { input, json: true } } as never))
+      .rejects.toThrow(CliRuntimeError);
+    expect.soft(lastJson()).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("--dir") },
+    });
+    expect(readFileSync(input, "utf8")).toBe(original);
+  });
+
   it("refuses an export whose default caption path is its own input", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-transcribe-test-"));
     dirs.push(dir);
@@ -859,8 +1079,7 @@ Render video. Built for agents.
     dirs.push(dir);
     const input = join(dir, "subtitles.srt");
     writeFileSync(input, "1\n00:00:00,000 --> 00:00:01,000\nHello\n");
-    const output = join(dir, "through-file.vtt");
-    symlinkSync(join(input, "x.vtt"), output);
+    const output = join(dir, NO_ROOM_FOR_TEMP);
 
     await expect(
       transcribeCmd.run!({ args: { input, json: true, to: "vtt", output } } as never),
@@ -872,8 +1091,7 @@ Render video. Built for agents.
         message: expect.stringContaining(`The caption file ${output} could not be written: `),
       }),
     });
-    // Windows and Unix report a path through a file with different error codes.
-    expect(errorMessage(lastJson())).toMatch(/ENOTDIR|ENOENT/);
+    expect(errorMessage(lastJson())).toMatch(NAME_REFUSED);
   });
 
   async function runWithInodeZero(zero: (path: string) => boolean, args: object): Promise<void> {
@@ -973,12 +1191,9 @@ Render video. Built for agents.
       "it is the same file as",
     ],
     [
-      "a link that runs through a file",
-      (dir: string) => {
-        symlinkSync(join(dir, "narration.wav", "x.srt"), join(dir, "through-file.srt"));
-        return join(dir, "through-file.srt");
-      },
-      /ENOTDIR|ENOENT/,
+      "a name with no room for its temp file",
+      (dir: string) => join(dir, NO_ROOM_FOR_TEMP),
+      NAME_REFUSED,
     ],
   ])("keeps the transcript when --output is %s", async (_name, output, reason) => {
     const { dir, input } = dummyAudio();
@@ -1005,6 +1220,36 @@ Render video. Built for agents.
     expect(errorMessage(lastJson())).toMatch(reason);
     expect(JSON.parse(readFileSync(transcript, "utf8"))).toMatchObject([{ text: "whisper" }]);
   });
+
+  it.each(["srt", "vtt"] as const)(
+    "replaces a link planted at transcript.%s instead of writing through it",
+    async (to) => {
+      const { dir, input } = dummyAudio();
+      const outside = mkdtempSync(join(tmpdir(), "hf-transcribe-outside-"));
+      dirs.push(dir, outside);
+      const target = join(outside, "profile");
+      writeFileSync(target, "keep me\n");
+      const caption = join(dir, `transcript.${to}`);
+      transcribeMock.mockImplementation(async (_input, outputDir) =>
+        fakeTranscript(outputDir, "whisper"),
+      );
+
+      symlinkSync(target, caption);
+      await transcribeCmd.run!({ args: { input, json: true, engine: "whisper", to } } as never);
+      expect(lastJson()).toMatchObject({ ok: true });
+      expect(readFileSync(target, "utf8")).toBe("keep me\n");
+
+      // Exporting the project's own transcript.json takes the other path to the same file name.
+      rmSync(caption);
+      symlinkSync(target, caption);
+      const transcript = join(dir, "transcript.json");
+      await transcribeCmd.run!({ args: { input: transcript, json: true, to } } as never);
+      expect(lastJson()).toMatchObject({ ok: true, outputPath: caption });
+
+      expect(readFileSync(target, "utf8")).toBe("keep me\n");
+      expect(readFileSync(caption, "utf8")).toContain("-->");
+    },
+  );
 
   it("says the transcript was saved when the caption file cannot be written", async () => {
     const { dir, input } = dummyAudio();
@@ -1098,5 +1343,104 @@ Render video. Built for agents.
     expect(output).toBe(
       "1\n00:00:00,000 --> 00:00:01,000\nYes\n\n2\n00:00:01,000 --> 00:00:02,000\nNo\n",
     );
+  });
+});
+
+describe("transcribe output for people", () => {
+  const ODD = "\u001b[2J\u0007";
+  const SHOWN = "\\x1b[2J\\x07";
+  let dirs: string[] = [];
+
+  beforeEach(() => {
+    dirs = [];
+    consumeCommandResult();
+    replaceRunners();
+    transcribeMock.mockReset();
+    prepareWavMock.mockReset().mockImplementation((input: string) => input);
+    Object.assign(runners, { sherpa: false, mlx: false, whisper: true });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    consumeCommandResult();
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  });
+
+  // fails without the fix: the input path is printed as it was typed.
+  it("shows control characters in a missing input's path as text", async () => {
+    const { dir } = dummyAudio();
+    dirs.push(dir);
+    await expect(
+      transcribeCmd.run!({ args: { input: join(dir, `na${ODD}rration.wav`) } } as never),
+    ).rejects.toThrow();
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain(`na${SHOWN}rration.wav`);
+    expect(printed).not.toContain(ODD);
+  });
+
+  // fails without the fix: the caption file's name is printed as it is on disk.
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in the exported caption path as text",
+    async () => {
+      const { dir, input } = dummyAudio();
+      dirs.push(dir);
+      transcribeMock.mockImplementation(async (_input, outputDir) =>
+        fakeTranscript(outputDir, "whisper"),
+      );
+      const output = join(dir, `ca${ODD}ps.vtt`);
+      await transcribeCmd.run!({
+        args: { input, dir, engine: "whisper", to: "vtt", output },
+      } as never);
+      const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+      expect(printed).toContain(`ca${SHOWN}ps.vtt`);
+      expect(printed).not.toContain(ODD);
+      expect(existsSync(output)).toBe(true);
+    },
+  );
+
+  // fails without the fix: the runner's own failure text is printed as it arrived.
+  it("shows control characters in a failed run's message as text", async () => {
+    const { dir, input } = dummyAudio();
+    dirs.push(dir);
+    transcribeMock.mockRejectedValue(new Error(`model fi${ODD}le unreadable`));
+    const written: string[] = [];
+    for (const stream of [process.stdout, process.stderr])
+      vi.spyOn(stream, "write").mockImplementation((chunk) => {
+        written.push(String(chunk));
+        return true;
+      });
+    await expect(
+      transcribeCmd.run!({
+        args: { input, dir, engine: "whisper", model: `sm${ODD}all` },
+      } as never),
+    ).rejects.toThrow();
+    const printed = written.join("");
+    expect(printed).toContain(`sm${SHOWN}all`);
+    expect(printed).toContain(`model fi${SHOWN}le unreadable`);
+    expect(printed).not.toContain(ODD);
+  });
+
+  // fails without the fix: a runner's status line is handed to the spinner as it arrived.
+  it("shows control characters in a runner's status line as text", async () => {
+    const { dir, input } = dummyAudio();
+    dirs.push(dir);
+    const model = `sm${ODD}all`;
+    transcribeMock.mockImplementation(async (_input, outputDir, options) => {
+      options.onProgress?.(`Downloading model ${model}...`);
+      return fakeTranscript(outputDir, "whisper");
+    });
+    const shown: string[] = [];
+    const spinner = clack.spinner();
+    vi.spyOn(spinner, "message").mockImplementation((text) => {
+      shown.push(String(text));
+    });
+    vi.spyOn(spinner, "start").mockImplementation(() => {});
+    vi.spyOn(spinner, "stop").mockImplementation(() => {});
+    vi.spyOn(clack, "spinner").mockReturnValue(spinner);
+    await transcribeCmd.run!({ args: { input, dir, engine: "whisper", model } } as never);
+    expect(shown).toEqual([`Downloading model sm${SHOWN}all...`]);
   });
 });

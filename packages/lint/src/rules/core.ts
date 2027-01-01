@@ -1,11 +1,22 @@
-import type { LintContext, HyperframeLintFinding } from "../context";
+import { duplicateScriptId } from "./duplicateScriptId";
+import {
+  blockComments,
+  hasInvalidScriptClose,
+  htmlTagTracker,
+  protectedBlockRanges,
+  styleTagTokens,
+} from "../linearScans";
+import type { LintContext, HyperframeLintFinding, OpenTag } from "../context";
 import postcss from "postcss";
+import { parseCss } from "@hyperframes/parsers/postcss";
+import { styleRoot } from "../styleRoots";
 import selectorParser from "postcss-selector-parser";
 import { GLSL_SCRIPT_TYPES } from "../shaderDomains";
+import { MAX_EXPANDED_COMPOSITION_BYTES } from "../sizeLimits";
 import {
-  HTML_BODY_CSS_WIDTH_FIRST_RE,
-  HTML_BODY_CSS_HEIGHT_FIRST_RE,
-  VIEWPORT_META_SIZE_RE,
+  matchHtmlBodyCssWidthFirst,
+  matchHtmlBodyCssHeightFirst,
+  matchViewportMetaSize,
 } from "@hyperframes/parsers/composition";
 import {
   readAttr,
@@ -13,7 +24,7 @@ import {
   truncateSnippet,
   stripJsComments,
   stripStringLiterals,
-  blankInlinedGsapLibrary,
+  blankInlinedLibraries,
   extractCompositionIdsFromCss,
   extractTimelineRegistryKeys,
   getInlineScriptSyntaxError,
@@ -21,7 +32,6 @@ import {
   TIMELINE_REGISTRY_INIT_PATTERN,
   TIMELINE_REGISTRY_ASSIGN_PATTERN,
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
-  INVALID_SCRIPT_CLOSE_PATTERN,
 } from "../utils";
 
 const SCRIPT_SYNTAX_EXEMPT_TYPES = new Set([
@@ -31,6 +41,72 @@ const SCRIPT_SYNTAX_EXEMPT_TYPES = new Set([
   "module",
   ...GLSL_SCRIPT_TYPES,
 ]);
+
+const END_TAG_PATTERN = /<\/(div|section|main|article|template|svg|g)(?=[\s/>])/gi;
+const RAW_TEXT_ELEMENTS = new Set(["script", "style", "textarea", "title"]);
+// A browser ignores an end tag that would have to close one of these on the way.
+const SCOPE_BOUNDARIES = new Set(
+  "applet caption html table td th marquee object template mi mo mn ms mtext annotation-xml foreignobject desc title".split(
+    " ",
+  ),
+);
+
+function findExtraEndTags(source: string, tags: readonly OpenTag[]): Map<string, number[]> {
+  // closeIndex can sit on the previous end tag's `>` when that tag had a space before it.
+  const matched = new Set(tags.map((tag) => source.indexOf("<", tag.closeIndex ?? source.length)));
+  const extra = new Map<string, number[]>();
+  let next = 0;
+  let literalEnd = 0;
+  for (const { 1: name = "", index } of source.matchAll(END_TAG_PATTERN)) {
+    // Text in an open tag or a raw-text element is not markup.
+    for (let tag = tags[next]; tag && tag.index <= index; tag = tags[++next]) {
+      const end = RAW_TEXT_ELEMENTS.has(tag.name)
+        ? (tag.closeIndex ?? source.length)
+        : tag.index + tag.raw.length;
+      literalEnd = Math.max(literalEnd, end);
+    }
+    if (index < literalEnd || matched.has(index)) continue;
+    const tagName = name.toLowerCase();
+    extra.set(tagName, [...(extra.get(tagName) ?? []), index]);
+  }
+  return extra;
+}
+
+function dropIgnoredRootClose(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null,
+  extra: Map<string, number[]>,
+): boolean {
+  const rootEnd = rootTag?.closeIndex;
+  if (rootTag === null || rootEnd === undefined) return false;
+  const swept = tags.filter((tag) => tag.index > rootTag.index && tag.closeIndex === rootEnd);
+  if (!swept.some((tag) => SCOPE_BOUNDARIES.has(tag.name))) return false;
+  for (const { name } of swept) {
+    const at = extra.get(name) ?? [];
+    const own = at.findIndex((index) => index > rootEnd);
+    if (own >= 0) at.splice(own, 1);
+    if (at.length === 0) extra.delete(name);
+  }
+  return true;
+}
+
+/** Timed elements after the root's end that an extra end tag of the root's own name explains. */
+function findExpelledTimedElements(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null,
+  extra: ReadonlyMap<string, number[]>,
+): OpenTag[] {
+  const rootEnd = rootTag?.closeIndex ?? Infinity;
+  const expelledEnd = extra.get(rootTag?.name ?? "")?.at(-1) ?? -1;
+  const templates = tags.filter((tag) => tag.name === "template");
+  return tags.filter(
+    (tag) =>
+      tag.index > rootEnd &&
+      tag.index < expelledEnd &&
+      readAttr(tag.raw, "data-start") !== null &&
+      !templates.some((t) => tag.index > t.index && tag.index < (t.closeIndex ?? Infinity)),
+  );
+}
 
 function repeatedDescendantId(selector: string): string | null {
   let repeated: string | null = null;
@@ -116,7 +192,7 @@ function digitIdsTargetedBySelectors(
   const ids = new Set<string>();
   for (const style of styles) {
     try {
-      postcss.parse(style.content).walkRules((rule) => {
+      styleRoot(style).walkRules((rule) => {
         for (const selector of rule.selectors) addUnescapedDigitIds(selector, ids);
       });
     } catch {
@@ -291,7 +367,7 @@ const TRANSITION_TIME_PROPERTIES = new Set([
 
 // All-zero times (the reduced-motion / render-lock reset) never run on the browser clock.
 function hasNonZeroTime(value: string): boolean {
-  const times = value.match(/[+-]?(?:\d*\.)?\d+m?s\b/g) ?? [];
+  const times = value.match(/(?<![\d.])(?:\d*\.)?\d+m?s\b/g) ?? [];
   return value.includes("var(") || times.some((time) => Number.parseFloat(time) !== 0);
 }
 
@@ -353,55 +429,15 @@ function describeStudioElement(tag: { raw: string; name: string }): string {
   return parts.join("");
 }
 
-const VISIBLE_MARKUP_COMMENT_PATTERN = /\/\*[\s\S]*?\*\//g;
-const VISIBLE_MARKUP_COMMENT_PROTECTED_BLOCK_PATTERN =
-  /<(style|script|template|title|noscript|pre|code|textarea|text)\b[^>]*>[\s\S]*?<\/\1(?:\s[^>]*)?>/gi;
-
-interface SourceRange {
-  start: number;
-  end: number;
-}
-
-function findProtectedVisibleMarkupRanges(source: string): SourceRange[] {
-  const ranges: SourceRange[] = [];
-  for (const match of source.matchAll(VISIBLE_MARKUP_COMMENT_PROTECTED_BLOCK_PATTERN)) {
-    ranges.push({ start: match.index, end: match.index + match[0].length });
-  }
-  return ranges;
-}
-
-function isInsideSourceRange(index: number, ranges: SourceRange[]): boolean {
-  return ranges.some((range) => range.start <= index && index < range.end);
-}
-
-function isInsideHtmlTag(source: string, index: number): boolean {
-  let inTag = false;
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < index; i++) {
-    const char = source[i];
-    if (!inTag) {
-      if (char === "<") inTag = true;
-      continue;
-    }
-    if (quote) {
-      if (char === quote) quote = null;
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === ">") {
-      inTag = false;
-    }
-  }
-  return inTag;
-}
-
 function findVisibleMarkupCommentLeak(source: string): string | null {
-  const protectedRanges = findProtectedVisibleMarkupRanges(source);
-  for (const match of source.matchAll(VISIBLE_MARKUP_COMMENT_PATTERN)) {
-    if (isInsideHtmlTag(source, match.index)) continue;
-    if (isInsideSourceRange(match.index, protectedRanges)) continue;
-    return match[0];
+  const protectedRanges = protectedBlockRanges(source);
+  const insideHtmlTag = htmlTagTracker(source);
+  let range = 0;
+  for (const comment of blockComments(source)) {
+    if (insideHtmlTag(comment.index)) continue;
+    while (protectedRanges[range] && protectedRanges[range]!.end <= comment.index) range++;
+    if ((protectedRanges[range]?.start ?? Infinity) <= comment.index) continue;
+    return comment.text;
   }
   return null;
 }
@@ -411,12 +447,12 @@ type ScaffoldSize = { width: string; height: string };
 // Groups 1 and 3 are prefix text for applyResolutionPreset's in-place
 // replace; lint only reads the digit groups (2 and 4).
 function readHtmlBodyCssSize(source: string): ScaffoldSize | null {
-  const widthFirst = source.match(HTML_BODY_CSS_WIDTH_FIRST_RE);
+  const widthFirst = matchHtmlBodyCssWidthFirst(source);
   if (widthFirst) {
     const [, , width = "", , height = ""] = widthFirst;
     return { width, height };
   }
-  const heightFirst = source.match(HTML_BODY_CSS_HEIGHT_FIRST_RE);
+  const heightFirst = matchHtmlBodyCssHeightFirst(source);
   if (heightFirst) {
     const [, , height = "", , width = ""] = heightFirst;
     return { width, height };
@@ -425,7 +461,7 @@ function readHtmlBodyCssSize(source: string): ScaffoldSize | null {
 }
 
 function readViewportMetaSize(source: string): ScaffoldSize | null {
-  const match = source.match(VIEWPORT_META_SIZE_RE);
+  const match = matchViewportMetaSize(source);
   if (!match) return null;
   const [, , width = "", , height = ""] = match;
   return { width, height };
@@ -481,6 +517,7 @@ function describeRootDimensionsDrift(
 }
 
 export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
+  duplicateScriptId,
   // id_requires_css_escape
   ({ tags, styles, scripts }) => {
     const findings: HyperframeLintFinding[] = [];
@@ -576,14 +613,10 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     let opens = 0;
     let closes = 0;
     let firstTag = "";
-    for (const match of source.matchAll(
-      /<script\b[\s\S]*?<\/script[^>]*>|<style\b|<\/style\s*>/gi,
-    )) {
-      const token = match[0].toLowerCase();
-      if (token.startsWith("<script")) continue;
-      if (token.startsWith("</style")) closes += 1;
+    for (const tag of styleTagTokens(source)) {
+      if (tag.toLowerCase().startsWith("</style")) closes += 1;
       else opens += 1;
-      if (!firstTag) firstTag = match[0];
+      if (!firstTag) firstTag = tag;
     }
     if (opens === closes) return [];
     return [
@@ -619,14 +652,16 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
 
   // missing_timeline_registry
   // fallow-ignore-next-line complexity
-  ({ source, rawSource, rootTag, options }) => {
+  ({ scripts, rawSource, rootTag, options }) => {
     // Sub-compositions inherit window.__timelines from the host composition
     if (options.isSubComposition || rawSource.trimStart().toLowerCase().startsWith("<template")) {
       return [];
     }
     if (/(?:^|\s)data-no-timeline(?=[\s=/]|$)/i.test(rootTag?.attrs || "")) return [];
+    if (options.scriptsOutsideProjectUnread?.length) return [];
+    if (options.linkedFilesOverLimit?.some((file) => file.kind === "script")) return [];
     const findings: HyperframeLintFinding[] = [];
-    const registered = [source, ...(options.externalScripts ?? []).map((script) => script.content)];
+    const registered = scripts.map((script) => stripJsComments(script.content));
     if (
       !registered.some(
         (text) =>
@@ -656,14 +691,32 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     return findings;
   },
 
+  // linked_files_not_checked
+  ({ options }) => {
+    const unread = options.linkedFilesOverLimit ?? [];
+    if (unread.length === 0) return [];
+    const limitMb = MAX_EXPANDED_COMPOSITION_BYTES / (1024 * 1024);
+    return [
+      {
+        code: "linked_files_not_checked",
+        severity: "warning",
+        message:
+          `${unread.length} linked stylesheet or script file(s) were not checked, starting at "${unread[0]!.href}": ` +
+          `the files linked before them already add up to the ${limitMb} MB one page may hold.`,
+        fixHint: "Link each file once, and keep large data out of linked stylesheets and scripts.",
+      },
+    ];
+  },
+
   // timeline_id_mismatch
-  ({ source, compositionIds }) => {
+  ({ scripts, compositionIds }) => {
     const findings: HyperframeLintFinding[] = [];
     const htmlCompIds = new Set(compositionIds);
-    const timelineRegKeys = new Set<string>();
-    for (const key of extractTimelineRegistryKeys(source)) {
-      timelineRegKeys.add(key);
-    }
+    const timelineRegKeys = new Set(
+      scripts
+        .filter((script) => script.index !== -1)
+        .flatMap((script) => extractTimelineRegistryKeys(stripJsComments(script.content))),
+    );
     for (const key of timelineRegKeys) {
       if (!htmlCompIds.has(key)) {
         findings.push({
@@ -685,7 +738,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       if (!/transition/i.test(style.content)) continue;
       let root: postcss.Root;
       try {
-        root = postcss.parse(style.content);
+        root = styleRoot(style);
       } catch {
         // The CSS syntax rule reports malformed style blocks separately.
         continue;
@@ -708,7 +761,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       if (!inlineStyle || !/transition/i.test(inlineStyle)) continue;
       let root: postcss.Root;
       try {
-        root = postcss.parse(inlineStyle);
+        root = parseCss(inlineStyle);
       } catch {
         continue;
       }
@@ -736,7 +789,7 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     for (const style of styles) {
       let root: postcss.Root;
       try {
-        root = postcss.parse(style.content);
+        root = styleRoot(style);
       } catch (error) {
         findings.push({
           ...locate(
@@ -747,7 +800,10 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
           ),
           code: "css_parse_error",
           severity: "error",
-          message: `CSS parse error: ${error instanceof Error ? error.message : "unknown"}`,
+          message:
+            error instanceof postcss.CssSyntaxError
+              ? `CSS parse error: ${error.message}`
+              : "CSS parse error: this style block could not be read.",
           fixHint:
             "Check the CSS at the reported line for an unclosed brace, quote, or comment, or a missing semicolon between declarations.",
         });
@@ -826,9 +882,38 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     return findings;
   },
 
+  // extra_closing_tag
+  ({ source, tags, rootTag }) => {
+    // A swallowed tag is unclosed_tag_swallowed_element's finding.
+    if (tags.some((tag) => hasUnquotedLessThan(tag.attrs))) return [];
+    const extra = findExtraEndTags(source, tags);
+    const ignored = dropIgnoredRootClose(tags, rootTag, extra);
+    if (extra.size === 0) return [];
+    const expelled = ignored ? [] : findExpelledTimedElements(tags, rootTag, extra);
+    const counts = [...extra].map(
+      ([name, at]) => `${at.length} </${name}> with no opening <${name}>`,
+    );
+    const names = expelled.map((tag) => {
+      const id = readAttr(tag.raw, "id");
+      return id ? `#${id}` : `<${tag.name}>`;
+    });
+    const consequence = names.length
+      ? ` The composition root closes early, so these timed elements sit outside it: ${names.join(", ")}.`
+      : "";
+    return [
+      {
+        code: "extra_closing_tag",
+        severity: expelled.length ? "error" : "warning",
+        message: `This file has ${counts.join(" and ")}.${consequence}`,
+        elementId: readAttr(expelled[0]?.raw ?? "", "id") || undefined,
+        fixHint: "Remove the extra closing tag, or restore the opening tag that was deleted.",
+      },
+    ];
+  },
+
   // invalid_inline_script_syntax (malformed close tag)
   ({ source }) => {
-    if (!INVALID_SCRIPT_CLOSE_PATTERN.test(source)) return [];
+    if (!hasInvalidScriptClose(source)) return [];
     return [
       {
         code: "invalid_inline_script_syntax",
@@ -986,8 +1071,10 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       },
     ];
 
+    const nonDeterministicHint = /Math\.random|Date|performance\.now|crypto\.|random\s*\(/;
     for (const script of scripts) {
-      const withoutComments = stripJsComments(blankInlinedGsapLibrary(script.content));
+      if (!nonDeterministicHint.test(script.content)) continue;
+      const withoutComments = stripJsComments(blankInlinedLibraries(script.content));
       // Strings are content, not code. A composition that DISPLAYS source (the
       // code-snippet blocks) carries `Math.random()` inside a string
       // literal it never executes, and reported itself non-deterministic with no

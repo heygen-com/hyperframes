@@ -1,18 +1,30 @@
 // @vitest-environment jsdom
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleToSingleHtml } from "@hyperframes/core/compiler";
+import { parseAutomation } from "@hyperframes/core/audio-automation";
+import { parseRateLane, sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyTimelineMoveAttributes,
-  applyTimelineStackingReorder,
   buildTimelineMoveTimingPatch,
   buildTimelineResizeTimingPatch,
   deleteSelectedKeyframes,
   extendRootDurationIfNeeded,
-  patchIframeDomTiming,
   persistElementAttribute,
   persistTimelineBatchEdit,
   persistTimelineEdit,
+  readTargetAttribute,
+  requirePatchTarget,
+  syncCompositionDurationWithEnd,
   type PersistTimelineBatchChange,
 } from "./timelineEditingHelpers";
+import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
+import { patchIframeDomTiming } from "./previewTimingPatch";
+import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
+import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
 import type { TimelineElement } from "../player/store/playerStore";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import { usePlayerStore } from "../player/store/playerStore";
@@ -45,108 +57,6 @@ function el(input: Partial<TimelineElement> & { id: string; tag: string }): Time
   };
 }
 
-describe("applyTimelineStackingReorder", () => {
-  it("commits via the change's own locator even when the element is not in timelineElements", () => {
-    // Sub-comp children live in the preview iframe but NOT in the top-level
-    // timelineElements list — the intent must be self-contained.
-    const iframe = makeIframeWith(`
-      <div data-composition-id="scene" data-composition-file="scenes/scene.html">
-        <div id="chip" style="z-index: 1"></div>
-      </div>
-    `);
-    const commit = vi.fn<(entries: unknown[]) => void>();
-
-    applyTimelineStackingReorder({
-      element: el({ id: "chip", tag: "div" }),
-      stackingReorder: {
-        contextKey: "scene",
-        placement: { type: "above", layerId: "layer:scene:x" },
-        zIndexChanges: [
-          {
-            key: "scenes/scene.html#chip",
-            zIndex: 5,
-            domId: "chip",
-            sourceFile: "scenes/scene.html",
-          },
-        ],
-      },
-      timelineElements: [], // element intentionally absent from the top-level list
-      iframe,
-      activeCompPath: "index.html",
-      commit,
-    });
-
-    expect(commit).toHaveBeenCalledTimes(1);
-    const entries = commit.mock.calls[0]![0] as Array<{
-      zIndex: number;
-      id?: string;
-      sourceFile: string;
-    }>;
-    expect(entries).toHaveLength(1);
-    expect(entries[0]!.zIndex).toBe(5);
-    expect(entries[0]!.id).toBe("chip");
-    expect(entries[0]!.sourceFile).toBe("scenes/scene.html");
-  });
-
-  it("never commits when the dragged clip is audio", () => {
-    const iframe = makeIframeWith(`<audio id="track"></audio>`);
-    const commit = vi.fn<(entries: unknown[]) => void>();
-
-    applyTimelineStackingReorder({
-      element: el({ id: "track", tag: "audio" }),
-      stackingReorder: {
-        contextKey: "main",
-        placement: { type: "above", layerId: "layer:main:x" },
-        zIndexChanges: [{ key: "track", zIndex: 5, domId: "track" }],
-      },
-      timelineElements: [],
-      iframe,
-      activeCompPath: "index.html",
-      commit,
-    });
-
-    expect(commit).not.toHaveBeenCalled();
-  });
-
-  it("resolves selectorIndex within the change's source file", () => {
-    const iframe = makeIframeWith(`
-      <div data-composition-id="root">
-        <div class="chip">root</div>
-        <div data-composition-id="scene" data-composition-file="scenes/scene.html">
-          <div class="chip">scene zero</div>
-          <div class="chip" style="z-index: 1">scene one</div>
-        </div>
-      </div>
-    `);
-    const sceneOne = iframe.contentDocument?.querySelectorAll(".chip")[2];
-    const commit = vi.fn<(entries: unknown[]) => void>();
-
-    applyTimelineStackingReorder({
-      element: el({ id: "scene-one", tag: "div" }),
-      stackingReorder: {
-        contextKey: "scene",
-        placement: { type: "above", layerId: "layer:scene:x" },
-        zIndexChanges: [
-          {
-            key: "scenes/scene.html#.chip:1",
-            zIndex: 5,
-            selector: ".chip",
-            selectorIndex: 1,
-            sourceFile: "scenes/scene.html",
-          },
-        ],
-      },
-      timelineElements: [],
-      iframe,
-      activeCompPath: "index.html",
-      commit,
-    });
-
-    const entries = commit.mock.calls[0]![0] as Array<{ element: Element }>;
-    expect(entries[0]!.element).toBe(sceneOne);
-  });
-});
-
 describe("patchIframeDomTiming", () => {
   it("patches a top-level composition host in its parent source file", () => {
     const iframe = makeIframeWith(`
@@ -154,7 +64,7 @@ describe("patchIframeDomTiming", () => {
         <div
           id="scene-host"
           data-composition-id="scene"
-          data-composition-src="compositions/scene.html"
+          data-composition-src="compositions/scene.html" data-composition-file="compositions/scene.html"
           data-start="2"
         ></div>
       </div>
@@ -309,12 +219,55 @@ describe("buildTimelineResizeTimingPatch — source in-point read as playback re
   });
 });
 
+describe("buildTimelineResizeTimingPatch with automation", () => {
+  const lanes = [
+    speedPresetLane("bullet", 10),
+    {
+      target: "volume",
+      points: [
+        { t: 0, v: 0 },
+        { t: 4, v: 1 },
+      ],
+    },
+  ];
+  const automation = JSON.stringify({ version: 1, lanes });
+  const source = `<div id="root"><video id="a" data-start="5" data-duration="10" data-media-start="1" data-automation='${automation}'></video></div>`;
+  const trim = (start: number) => {
+    const element = el({ id: "a", tag: "video", domId: "a", start: 5, duration: 10 });
+    const host = document.createElement("div");
+    const updates = { start, duration: 15 - start, playbackStart: undefined };
+    host.innerHTML = buildTimelineResizeTimingPatch(source, { id: "a" }, element, updates);
+    const video = host.querySelector("#a")!;
+    const written = video.getAttribute("data-automation")!;
+    return { written, mediaStart: Number(video.getAttribute("data-media-start")) };
+  };
+
+  it("keeps the ramp and the volume where they were in the film", () => {
+    const { written, mediaStart } = trim(8);
+    expect(mediaStart).toBeCloseTo(1 + sourceTimeAt(lanes[0]!, 3), 3);
+    for (const t of [0, 1, 3, 6])
+      expect(mediaStart + sourceTimeAt(parseRateLane(written)!, t)).toBeCloseTo(
+        1 + sourceTimeAt(lanes[0]!, t + 3),
+        3,
+      );
+    expect(parseAutomation(written).lanes[1]!.points).toEqual([
+      { t: 0, v: 0.75 },
+      { t: 1, v: 1 },
+    ]);
+  });
+
+  it("leaves the lanes as written when only the end moves", () => {
+    expect(trim(5).written).toBe(automation);
+  });
+});
+
 describe("persistTimelineBatchEdit", () => {
   const SOURCE = `<div id="root"><video id="a" class="clip" data-start="1" data-track-index="0"></video><video id="b" class="clip" data-start="2" data-track-index="1"></video></div>`;
 
   function batchInput(changes: PersistTimelineBatchChange[], writes: Array<[string, string]>) {
     return {
       projectId: "p1",
+      editIds: ["edit-id"] as string[],
       activeCompPath: "index.html",
       label: "Move timeline clips",
       changes,
@@ -378,6 +331,24 @@ describe("persistTimelineBatchEdit", () => {
     );
     expect(writes).toEqual([["index.html", perMember]]);
     expect(perMember).toContain('data-duration="9"');
+  });
+
+  it("files the move under every clip it moved, by identity and by the name the clip wears", async () => {
+    stubReadFileContent(SOURCE);
+    const recordEdit = vi.fn(async () => {});
+    await persistTimelineBatchEdit({
+      editIds: ["edit-id"],
+      ...batchInput([moveMember("a", 3, 0, 0), moveMember("b", 4, 1, 1)], []),
+      recordEdit,
+    });
+    expect(recordEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targets: [
+          { file: "index.html", id: "a", name: "a" },
+          { file: "index.html", id: "b", name: "b" },
+        ],
+      }),
+    );
   });
 
   it("skips no-op members instead of aborting the batch (track-insert renumber)", async () => {
@@ -453,6 +424,7 @@ describe("persistTimelineEdit", () => {
     const pending = new Set<string>();
     const element = el({ id, tag: "video", domId: id, start: 1, duration: 3 });
     const done = persistTimelineEdit({
+      editIds: ["edit-id"],
       projectId: "p1",
       element,
       activeCompPath: "index.html",
@@ -492,6 +464,29 @@ describe("persistTimelineEdit", () => {
     expect([...pending]).toEqual(["index.html"]);
   });
 
+  it("files the edit under the clip it changed, by identity and by the name the clip wears", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({ content: SOURCE }) })),
+    );
+    const recordEdit = vi.fn(async () => {});
+    const element = el({ id: "a", tag: "video", domId: "a", start: 1, duration: 3 });
+    await persistTimelineEdit({
+      editIds: ["edit-id"],
+      projectId: "p1",
+      element,
+      activeCompPath: "index.html",
+      label: "Move timeline clip",
+      buildPatches: (original, target) => buildTimelineMoveTimingPatch(original, target, 2, 3, 0),
+      writeProjectFile: async () => {},
+      recordEdit,
+      pendingTimelineEditPathRef: { current: new Set<string>() },
+    });
+    expect(recordEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ targets: [{ file: "index.html", id: "a", name: "a" }] }),
+    );
+  });
+
   it("still throws for a clip the file does not hold", async () => {
     const { done, writes } = await runEdit("ghost", 2);
     await expect(done).rejects.toThrow("Unable to patch timeline element ghost in index.html");
@@ -524,6 +519,25 @@ describe("deleteSelectedKeyframes", () => {
     expect(options[0]).not.toHaveProperty("softReload");
     expect(options[1]).not.toHaveProperty("softReload");
     expect(options[2]).not.toHaveProperty("skipReload");
+  });
+
+  it("settles only after every removal's write has settled", async () => {
+    usePlayerStore.setState({
+      selectedElementId: "card",
+      selectedKeyframes: new Set(["card:10", "card:50"]),
+    });
+    let finish!: () => void;
+    const writing = new Promise<void>((resolve) => (finish = resolve));
+    let settled = false;
+    const done = deleteSelectedKeyframes({
+      selectedGsapAnimations: [{ id: "card-position", keyframes: {} }],
+      handleGsapRemoveKeyframe: () => writing,
+    }).then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await done;
+    expect(settled).toBe(true);
   });
 
   it("deletes two expanded lanes through their own animation and tween percentages", () => {
@@ -645,6 +659,51 @@ describe("persistElementAttribute", () => {
   });
 });
 
+describe("a clip whose file has no ids yet", () => {
+  // Added outside Studio: no id, no class, and nothing has stamped the file since. The preview mints its hf-id.
+  const ON_DISK = `<div data-composition-id="main" data-start="0" data-duration="10"><img src="a.png" data-start="1" data-duration="3" data-volume="0.5"></div>`;
+  const served = () => {
+    const doc = document.implementation.createHTMLDocument("");
+    doc.body.innerHTML = ensureHfIds(ON_DISK);
+    const [clip] = parseTimelineFromDOM(doc, 10);
+    if (!clip?.hfId) throw new Error("expected the served clip to carry an hf-id");
+    return { hfId: clip.hfId };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("saves an attribute on it by the id the preview served it with", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ content: ON_DISK }))),
+    );
+    const target = served();
+    const writes: string[] = [];
+
+    await persistElementAttribute({
+      projectId: "p",
+      targetPath: "index.html",
+      patchTarget: target,
+      attr: "data-volume",
+      value: "0.9",
+      label: "Set volume",
+      writeProjectFile: async (_path, content) => void writes.push(content),
+      recordEdit: vi.fn(async () => {}),
+      pendingTimelineEditPathRef: { current: new Set() },
+      onFileRead: vi.fn(),
+      patchLive: vi.fn(),
+    });
+
+    expect(readTargetAttribute(writes[0] ?? "", target, "data-volume")).toBe("0.9");
+  });
+
+  it("reads its attribute by that id", () => {
+    expect(readTargetAttribute(ON_DISK, served(), "data-volume")).toBe("0.5");
+  });
+});
+
 describe("persistElementAttribute — unwind value", () => {
   /**
    * The unwind has to restore the value on DISK, not the one in the preview.
@@ -689,4 +748,206 @@ describe("persistElementAttribute — unwind value", () => {
     expect(patched).toEqual(["0.9", "0.25"]);
     fetchSpy.mockRestore();
   });
+});
+
+describe("requirePatchTarget", () => {
+  // fails without the fix: a clip with no handle threw Studio's internal words, shown raw in the toast.
+  it("refuses a clip with nothing to find it by, in words a person can act on", () => {
+    let refused: unknown;
+    try {
+      requirePatchTarget({ id: "clip-9" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toBe("Ask the agent to change this clip.");
+    expect(studioSaveErrorKey(refused)).toBe("unaddressable");
+  });
+
+  it("returns the target of a clip it can find", () => {
+    expect(requirePatchTarget({ id: "clip-9", hfId: "hf-9" })).toEqual({
+      hfId: "hf-9",
+      selector: undefined,
+      selectorIndex: undefined,
+    });
+  });
+});
+
+it.each([
+  ["audio", '<audio src="bed.mp3" data-start="0"></audio>'],
+  [
+    "a followed video",
+    '<video src="v.mp4" id="v" data-start="0"></video><div data-start="v + 1" data-duration="2"></div>',
+  ],
+  ["a long clip", '<div data-start="0" data-duration="40"></div>'],
+])("keeps the saved end when a mounted scene contains %s", async (_, clips) => {
+  const source = `<div data-composition-id="main" data-duration="30">
+    <div data-start="0" data-duration="25"></div>
+    <div data-composition-src="scene.html" data-start="0"></div>
+    <div data-start="v + 1" data-duration="2"></div>
+  </div>`;
+  const dir = mkdtempSync(join(tmpdir(), "mounted-scene-"));
+  try {
+    writeFileSync(join(dir, "index.html"), source);
+    writeFileSync(
+      join(dir, "scene.html"),
+      `<div data-composition-id="scene" data-duration="40">${clips}</div>`,
+    );
+    const html = await bundleToSingleHtml(dir, {
+      runtime: "placeholder",
+      inlineAssets: false,
+      staticGuard: false,
+      sceneParts: true,
+    });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("[data-composition-file] [data-start]")).not.toBeNull();
+    const first = syncCompositionDurationWithEnd(source);
+    expect(first.contentEnd).toBe(25);
+    expect(syncCompositionDurationWithEnd(first.source)).toEqual(first);
+    expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    const media = doc.querySelector("audio,video");
+    if (media) {
+      Object.defineProperty(media, "duration", { value: 60 });
+      expect(furthestClipEndFromDocument(doc)).toBe(first.contentEnd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("does not grow the movie on each save when a clip follows the movie's own end", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div data-start="0" data-duration="8"></div>
+    <div id="outro" data-start="main - 1" data-duration="2"></div>
+  </div>`;
+
+  const first = syncCompositionDurationWithEnd(source);
+  const second = syncCompositionDurationWithEnd(first.source);
+
+  expect([first.contentEnd, second.contentEnd]).toEqual([8, 8]);
+  expect(second.source).toBe(source);
+});
+
+it.each([
+  ["intro + 2", 1],
+  ["intro", 1],
+  ["9", 1],
+  ["intro + 2", 0],
+])("limits a clip starting at %s to a scene with in-point %s", (start, inPoint) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+      <div data-composition-id="scene" data-start="5" data-duration="3"${inPoint ? ' data-playback-start="1"' : ""}>
+        <div id="intro" data-start="1" data-duration="2"></div>
+        <div data-start="${start}" data-duration="2"></div>
+      </div>
+    </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it.each([
+  '<img id="last" src="last.png" data-start="intro + 1">',
+  '<div id="last" data-start="intro + 1" data-end="8"></div>',
+  '<div id="last" data-start="intro + 1" data-hf-authored-end="8"></div>',
+])("keeps a relative final clip with no duration attribute: %s", (clip) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    ${clip}
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it("bounds a relative title by the timed section that hides it", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <section id="scene" data-start="0" data-duration="8">
+      <div id="intro" data-start="6" data-duration="2"></div>
+      <div id="title" data-start="intro + 2" data-duration="2"></div>
+    </section>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+});
+
+it.each(["audio", "video"])(
+  "keeps the declared end while a referenced %s awaits metadata",
+  (tag) => {
+    const source = `<div data-composition-id="main" data-duration="8">
+    <${tag} id="intro" src="intro.mp4" data-start="0" muted></${tag}>
+    <div id="title" data-start="intro + 1" data-duration="3"></div>
+  </div>`;
+
+    expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+    const extended = source.replace(
+      "</div>",
+      '</div><div id="last" data-start="8" data-duration="2"></div>',
+    );
+    expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+  },
+);
+
+it.each(["audio", "video"])("keeps the declared end while the last %s awaits metadata", (tag) => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div id="intro" data-start="0" data-duration="4"></div>
+    <${tag} src="last.mp4" data-start="intro + 1"></${tag}>
+  </div>`;
+
+  expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+  const extended = source.replace(
+    "</div>",
+    '</div><div id="last" data-start="8" data-duration="2"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(extended).contentEnd).toBe(10);
+});
+
+it("can shorten the movie to a scene that bounds a video awaiting metadata", () => {
+  const source = `<div data-composition-id="main" data-duration="10">
+    <div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="clip" data-start="1" src="scene.mp4"></video>
+    </div>
+  </div>`;
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(4);
+  const dependent = source.replace(
+    "</div>",
+    '</div><div id="after" data-start="clip + 1" data-duration="3"></div>',
+  );
+  expect(syncCompositionDurationWithEnd(dependent).contentEnd).toBe(10);
+});
+
+it.each([
+  {
+    name: "long audio",
+    root: 30,
+    loaded: 120,
+    clips: `<audio src="intro.mp3" data-start="0"></audio><div data-start="0" data-duration="25"></div>`,
+    end: 30,
+  },
+  {
+    name: "a followed video",
+    root: 10,
+    loaded: 4,
+    clips: `<video id="v" src="intro.mp4" data-start="0"></video><div data-start="v + 1" data-duration="3"></div>`,
+    end: 10,
+  },
+  {
+    name: "a title following a video inside a shorter scene",
+    root: 10,
+    loaded: 4,
+    clips: `<div data-composition-id="scene" data-start="0" data-duration="4" data-playback-start="1">
+      <video id="v" src="intro.mp4" data-start="1"></video></div>
+      <div data-start="v + 1" data-duration="8"></div>`,
+    end: 10,
+  },
+  {
+    name: "a followed video with an explicit end",
+    root: 10,
+    loaded: 120,
+    clips: `<video id="v" src="intro.mp4" data-start="2" data-end="6"></video><div data-start="v + 1" data-duration="2"></div>`,
+    end: 9,
+  },
+])("keeps preview and save in sync after loading $name", ({ root, loaded, clips, end }) => {
+  const source = `<div data-composition-id="main" data-duration="${root}">${clips}</div>`;
+  const preview = new DOMParser().parseFromString(source, "text/html");
+  Object.defineProperty(preview.querySelector("audio,video")!, "duration", { value: loaded });
+  expect(syncCompositionDurationWithEnd(source).contentEnd).toBe(end);
+  expect(furthestClipEndFromDocument(preview)).toBe(end);
 });

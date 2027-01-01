@@ -77,6 +77,7 @@ export {
   type PlanV2MaterializeOptions,
   type PlanV2MaterializationResult,
   type PlanV2MaterializationTarget,
+  type PlanV2RemoteSource,
   type PlanV2RemoteSources,
   type PlanV2Result,
   type PlanV2WithPublisherOptions,
@@ -111,11 +112,13 @@ export {
 // ── Assemble (Activity C) ───────────────────────────────────────────────────
 export {
   assemble,
+  assertChunksShareCaptureMode,
   chunksAreStitchedMp4,
   stitchesSeparateAudio,
   type AssembleChunkPaths,
   type AssembleResult,
 } from "./services/distributed/assemble.js";
+export { MixedCaptureModesError } from "./services/render/perfSummary.js";
 export { muxChunkWithAudio } from "./services/distributed/chunkAudio.js";
 export {
   buildStitchedHeader,
@@ -134,7 +137,14 @@ export {
   validateDistributedRenderConfig,
   validateVariablesPayload,
 } from "./services/distributed/renderConfigValidation.js";
-export { hashProjectDir, listSiteFiles } from "./services/distributed/projectHash.js";
+export {
+  hashProjectDir,
+  isPrivateSitePath,
+  isSiteManifestPath,
+  siteSelectsFile,
+  listSiteFiles,
+  listSiteFilesForUpload,
+} from "./services/distributed/projectHash.js";
 export {
   AUDIO_SIDECAR_MIN_BYTES,
   buildAudioSidecar,
@@ -175,6 +185,19 @@ export {
   PLAN_AUDIO_RELATIVE_PATH,
   resolvePlanAudioPath,
 } from "./services/distributed/shared.js";
+export {
+  assertChunkCount,
+  assertPrefixFitsObjectKeys,
+  audioObjectUri,
+  CHUNK_RECORD_VERSION,
+  chunkObjectUri,
+  chunkReceiptUris,
+  chunkResultsMismatch,
+  type ChunkReceiptFields,
+  newChunkAttempt,
+  receiptCaptureMode,
+  uploadUnderNewChunkKey,
+} from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────
 // Re-exported so adopters that deserialize a planDir's `meta/encoder.json`

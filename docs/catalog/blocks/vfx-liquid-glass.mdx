@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Liquid Glass</h1>
   <p>VFX composition block</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-block-vfx-liquid-glass&amp;prompt=Make%20a%20video%20with%20the%20Liquid%20Glass%20block" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this block in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -17,7 +21,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/vfx-liquid-glass.html"
   title="Liquid Glass"
   variables={[]}
-  meta={{"duration":20,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":752}}
+  meta={{"duration":20,"width":1920,"height":1080,"category":"HTML-in-Canvas","badge":"Experimental","codeLines":758}}
   attribution={{"path":"registry/blocks/vfx-liquid-glass","tags":["html-in-canvas","webgl"]}}
   video="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-liquid-glass.mp4"
   poster="https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/vfx-liquid-glass.png"
@@ -168,6 +172,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       <canvas
         id="cap-text"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -180,7 +185,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           pointer-events: none;
         "
       >
-        <div class="text-source">
+        <div drawable class="text-source">
           <div class="badge">Write HTML → Render Video</div>
           <h1>Ship videos <span>10x faster</span></h1>
           <div class="subtitle">
@@ -307,8 +312,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       // ── Feature Detection ──────────────────────────────────────────────
       function canCapture() {
         var tc = document.createElement("canvas");
-        if (!("layoutSubtree" in tc)) return false;
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }
@@ -772,11 +776,17 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
       window.__timelines["liquid-glass"] = tl;
 
-      setTimeout(function () {
+      function drawBackdrop() {
         captureBackdrop();
         backdropTex.needsUpdate = true;
-        tl.seek(0);
-      }, 0);
+        renderScene(tl.time());
+      }
+      if (apiOk) {
+        capCanvas.addEventListener("paint", drawBackdrop, { once: true });
+        capCanvas.requestPaint();
+      } else {
+        drawBackdrop();
+      }
     </script>
   </body>
 </html>

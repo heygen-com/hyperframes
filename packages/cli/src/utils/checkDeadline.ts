@@ -1,4 +1,5 @@
 import type { Browser, Page } from "puppeteer-core";
+import type { CaptureGpuDecision } from "../capture/captureCompositionFrame.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { withRemainingBudget } from "../capture/captureTimeout.js";
 import { BrowserCleanupError, closeManagedBrowser } from "../browser/launch.js";
@@ -18,6 +19,7 @@ const PHASE_LABELS = {
   settle: "waiting for the page to be ready",
   samples: "checking samples",
   analysis: "analyzing the samples",
+  sceneStarts: "timing slow scene starts",
   overlap: "running the overlap pass",
   crops: "capturing finding crops",
   frames: "capturing finding frames",
@@ -80,6 +82,7 @@ export class CheckDeadline {
   private readonly abort = new AbortController();
   private readonly operations = new Set<Promise<unknown>>();
   readonly signal = this.abort.signal;
+  readonly gpuDecision: CaptureGpuDecision = {};
   private readonly browsers = new Set<Browser>();
   private readonly scripts: string[] = [];
   private expired: Error | undefined;
@@ -169,8 +172,9 @@ export class CheckDeadline {
     this.heartbeat = setInterval(() => {
       if (this.work) {
         const seconds = Math.round((Date.now() - this.work.since) / 1000);
-        const { phase } = this.work;
-        this.announce(phase, `still ${PHASE_LABELS[phase]} (${seconds} s in this step)`);
+        const { phase, detail } = this.work;
+        const step = detail ? ` — ${detail}` : "";
+        this.announce(phase, `still ${PHASE_LABELS[phase]}${step} (${seconds} s in this step)`);
       }
     }, HEARTBEAT_MS);
     this.heartbeat.unref();
@@ -201,6 +205,8 @@ export class CheckDeadline {
     this.rejectExpiry(error);
     this.abort.abort(error);
   }
+
+  progress = (): void => this.rearm();
 
   stop = (signal: string): void => {
     if (this.expired || this.phase === "closed") return;

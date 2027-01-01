@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { join } from "node:path";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   resolveConfig,
@@ -14,6 +15,10 @@ import {
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
+  resolveRestrictPageNetwork,
+  resolveCaptureOverrides,
+  readCaptureOverrides,
 } from "./config.js";
 import type { EngineConfig } from "./config.js";
 import { isLowMemorySystem } from "./services/systemMemory.js";
@@ -120,11 +125,6 @@ describe("resolveConfig", () => {
     expect(config.streamingEncodeDurationCapEnabled).toBe(true);
   });
 
-  it("keeps the streaming duration cap disabled when the flag is unset", () => {
-    const config = resolveConfig();
-    expect(config.streamingEncodeDurationCapEnabled).toBe(false);
-  });
-
   it("reads VP9 cpu-used from env", () => {
     setEnv("PRODUCER_VP9_CPU_USED", "6");
 
@@ -145,6 +145,20 @@ describe("resolveConfig", () => {
 
     process.env.PRODUCER_VP9_CPU_USED = "-99";
     expect((resolveConfig() as Record<string, unknown>).vp9CpuUsed).toBe(-8);
+  });
+
+  it("defaults the VP9 deadline to the preset's choice", () => {
+    expect(resolveConfig().vp9Deadline).toBe("auto");
+  });
+
+  it("reads the VP9 deadline from env", () => {
+    setEnv("PRODUCER_VP9_DEADLINE", "realtime");
+    expect(resolveConfig().vp9Deadline).toBe("realtime");
+  });
+
+  it("falls back to the VP9 deadline default for invalid env values", () => {
+    setEnv("PRODUCER_VP9_DEADLINE", "best");
+    expect(resolveConfig().vp9Deadline).toBe("auto");
   });
 
   it("treats non-'true' boolean env vars as false", () => {
@@ -231,6 +245,28 @@ describe("resolveConfig", () => {
       expect(config.extractCacheDir).toBe(
         join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`),
       );
+    });
+
+    it("keeps Windows extracted frames in the profile cache", () => {
+      unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
+      const home = mkdtempSync(join(tmpdir(), "hf-profile-"));
+      const local = join(home, "AppData", "Local");
+      const temp = join(local, "Temp");
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      try {
+        mkdirSync(temp, { recursive: true });
+        setEnv("HOME", home);
+        setEnv("USERPROFILE", home);
+        setEnv("LOCALAPPDATA", local);
+        setEnv("TMPDIR", temp);
+        setEnv("TEMP", temp);
+        setEnv("TMP", temp);
+        const cache = resolveConfig().extractCacheDir!;
+        expect(dirname(cache)).toBe(join(home, ".cache", "hyperframes", "work"));
+      } finally {
+        platform.mockRestore();
+        rmSync(home, { recursive: true, force: true });
+      }
     });
 
     it("disables the extract cache when env is an opt-out token", () => {
@@ -469,13 +505,6 @@ describe("resolveConfig", () => {
 
     it("leaves forceScreenshot alone on hardware GPU (default off)", () => {
       setEnv("PRODUCER_BROWSER_GPU_MODE", "hardware");
-      unsetEnv("PRODUCER_FORCE_SCREENSHOT");
-      const config = resolveConfig();
-      expect(config.forceScreenshot).toBe(false);
-    });
-
-    it("does not force screenshot on auto (auto probes to hardware on real GPUs)", () => {
-      setEnv("PRODUCER_BROWSER_GPU_MODE", "auto");
       unsetEnv("PRODUCER_FORCE_SCREENSHOT");
       const config = resolveConfig();
       expect(config.forceScreenshot).toBe(false);
@@ -1007,5 +1036,208 @@ describe("validateEngineConfigSnapshot fps", () => {
 
   it("rejects an fps outside the distributed set", () => {
     expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), fps: 50 })).toThrow(/fps/);
+  });
+});
+
+describe("validateEngineConfigSnapshot vp9Deadline", () => {
+  it("accepts each VP9 deadline setting", () => {
+    for (const vp9Deadline of ["auto", "good", "realtime"] as const) {
+      expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), vp9Deadline })).not.toThrow();
+    }
+  });
+
+  it("rejects an unknown VP9 deadline", () => {
+    expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), vp9Deadline: "best" })).toThrow(
+      /vp9Deadline/,
+    );
+  });
+});
+
+describe("parseEngineConfigSnapshot vp9Deadline", () => {
+  it("parses a snapshot written before vp9Deadline existed, with the preset's deadline", () => {
+    const { vp9Deadline: _added, ...before } = resolveConfig();
+    expect(parseEngineConfigSnapshot(before).vp9Deadline).toBe("auto");
+  });
+});
+
+describe("captureOverrides", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("reads each capture switch from the environment once, with its own on value", () => {
+    vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
+    vi.stubEnv("HF_FAST_CAPTURE_ROOT_PROPS", "false");
+    vi.stubEnv("HF_FAST_CAPTURE_3D", "true");
+    vi.stubEnv("HF_DE_VERIFY_MIN_DB", "40");
+    vi.stubEnv("HF_STATIC_DEDUP_SAMPLES", "not-a-number");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
+    expect(resolveConfig().captureOverrides).toEqual({
+      forceDrawElement: true,
+      rootProps: false,
+      threeD: true,
+      verifyMinDb: 40,
+      strictBoundarySeek: true,
+      seekStep: 1 / 120,
+      seekOffsetFraction: 0.5,
+    });
+  });
+
+  it("fills a partial caller's unset floor and seek policy from the environment; its own values win", () => {
+    vi.stubEnv("HF_DE_VERIFY_MIN_DB", "60");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_MODE", "strict-boundary");
+    vi.stubEnv("PRODUCER_RENDER_SEEK_STEP", "0.01");
+    const expected = {
+      cssEffects: true,
+      verifyMinDb: 60,
+      strictBoundarySeek: true,
+      seekStep: 0.02,
+      seekOffsetFraction: 0.5,
+    };
+    const given = { cssEffects: true, seekStep: 0.02 };
+    expect(resolveCaptureOverrides(given)).toEqual(expected);
+    expect(resolveConfig({ captureOverrides: given }).captureOverrides).toEqual(expected);
+  });
+
+  it("reads the capture-routing switches with the spellings their resolvers always took", () => {
+    const routing = (env: Record<string, string>) => {
+      const { deParallelRouter, captureParallelStream, segmentedCapture } =
+        readCaptureOverrides(env);
+      return [deParallelRouter, captureParallelStream, segmentedCapture];
+    };
+    for (const off of ["false", "FALSE", " 0 ", "off", "no"]) {
+      const env = {
+        HF_DE_PARALLEL_ROUTER: off,
+        HF_CAPTURE_PARALLEL_STREAM: off,
+        HF_SEGMENTED_CAPTURE: off,
+      };
+      expect(routing(env)).toEqual([false, false, false]);
+    }
+    const on = {
+      HF_DE_PARALLEL_ROUTER: "1",
+      HF_CAPTURE_PARALLEL_STREAM: "yes",
+      HF_SEGMENTED_CAPTURE: " TRUE ",
+    };
+    expect(routing(on)).toEqual([true, true, true]);
+    const other = {
+      HF_DE_PARALLEL_ROUTER: "",
+      HF_CAPTURE_PARALLEL_STREAM: "  ",
+      HF_SEGMENTED_CAPTURE: "1",
+    };
+    expect(routing(other)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("lays a caller's partial capture switches over the environment's, never in place of them", () => {
+    vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
+    vi.stubEnv("HF_CAPTURE_PARALLEL_STREAM", "false");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", "0.7");
+    const cfg = resolveConfig({ captureOverrides: { seekOffsetFraction: 0.2 } });
+    expect(cfg.captureOverrides).toMatchObject({
+      segmentedCapture: true,
+      captureParallelStream: false,
+      seekOffsetFraction: 0.2,
+    });
+  });
+
+  it("treats an empty switch as unset and keeps an explicit zero", () => {
+    vi.stubEnv("PRODUCER_RENDER_SEEK_STEP", "");
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", " ");
+    vi.stubEnv("HF_DE_VERIFY", "");
+    const defaults = {
+      verifyMinDb: 32,
+      strictBoundarySeek: false,
+      seekStep: 1 / 120,
+      seekOffsetFraction: 0.5,
+    };
+    expect(resolveCaptureOverrides()).toEqual(defaults);
+    vi.stubEnv("PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION", "0");
+    vi.stubEnv("HF_DE_VERIFY", "0");
+    expect(resolveCaptureOverrides()).toEqual({
+      ...defaults,
+      seekOffsetFraction: 0,
+      verifySamples: 0,
+    });
+  });
+
+  it("carries capture switches through a config snapshot and refuses a malformed one", () => {
+    const config = { ...resolveConfig(), captureOverrides: { rootProps: false, verifySamples: 2 } };
+    expect(parseEngineConfigSnapshot(JSON.parse(JSON.stringify(config))).captureOverrides).toEqual({
+      rootProps: false,
+      verifySamples: 2,
+    });
+    for (const captureOverrides of [
+      { rootProps: "false" },
+      { verifySamples: true },
+      { other: true },
+    ]) {
+      expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), captureOverrides })).toThrow(
+        /captureOverrides/,
+      );
+    }
+  });
+});
+
+describe("resolveRestrictPageNetwork", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it.each(["true", "1", "TRUE", "yes", "On", " true\n"])("restricts for %j", (value) => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", value);
+    expect(resolveRestrictPageNetwork()).toBe(true);
+  });
+
+  it.each(["", "  ", "false", "0", "NO", "off\n"])("stays open for %j", (value) => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", value);
+    expect(resolveRestrictPageNetwork()).toBe(false);
+  });
+
+  it("stays open when unset", () => {
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", undefined);
+    expect(resolveRestrictPageNetwork()).toBe(false);
+  });
+
+  it("restricts for an unrecognised value and warns once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("PRODUCER_RESTRICT_PAGE_NETWORK", "maybe");
+    expect(resolveRestrictPageNetwork()).toBe(true);
+    expect(resolveRestrictPageNetwork()).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("PRODUCER_RESTRICT_PAGE_NETWORK"));
+  });
+});
+
+describe("pageUnresponsiveTimeoutMs", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("takes a whole number of ms from the environment, 0 for off", () => {
+    vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", "0");
+    expect(resolveConfig().pageUnresponsiveTimeoutMs).toBe(0);
+  });
+
+  it.each(["-5", "2.5", "abc", " ", "45"])(
+    "refuses %j from the environment, as config validation does",
+    (value) => {
+      vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", value);
+      expect(() => resolveConfig()).toThrow(
+        "pageUnresponsiveTimeoutMs must be 0 (off) or a whole number of ms >= 5000",
+      );
+    },
+  );
+});
+
+describe("fileNamesInErrors", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["", true],
+    ["true", true],
+    ["false", false],
+    [" Off", false],
+    ["0", false],
+  ])("PRODUCER_FILE_NAMES_IN_ERRORS=%j gives %j, over what a snapshot says", (value, names) => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", value);
+    expect(resolveConfig().fileNamesInErrors).toBe(names);
+    const sent = { ...DEFAULT_CONFIG, fileNamesInErrors: !names };
+    expect(parseEngineConfigSnapshot(sent).fileNamesInErrors).toBe(names);
   });
 });

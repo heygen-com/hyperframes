@@ -8,6 +8,7 @@ import { EncoderInterruptedError } from "./encoderInterruption.js";
 import {
   computeCompositionObservabilityHash,
   observeRenderStage,
+  type RenderStageStalledError,
   RenderObservabilityRecorder,
   sanitizeObservationMessage,
   summarizeBrowserDiagnostics,
@@ -215,6 +216,41 @@ describe("RenderObservabilityRecorder", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the first-frame window open while bounded check work goes on, and stalls once it stops", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-stall-activity",
+    });
+    let activity = 0;
+    const checking = setInterval(() => (activity += 1), 1_000);
+    let outcome: unknown = "pending";
+    const stage = observeRenderStage(
+      recorder,
+      "capture_disk",
+      undefined,
+      () => new Promise<void>(() => {}),
+      {
+        stall: {
+          progress: () => 0,
+          noProgressMs: 10_000,
+          firstProgressMs: 10_000,
+          activity: () => activity,
+        },
+      },
+    );
+    stage.catch((error: unknown) => (outcome = error));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(outcome).toBe("pending");
+    clearInterval(checking);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((outcome as Error).message).toBe(
+      "[Render] capture_disk stalled: no progress for 10000ms (stuck at 0).",
+    );
+    vi.useRealTimers();
+  });
+
   describe("the stall watchdog across a system sleep", () => {
     const watch = () => {
       const recorder = new RenderObservabilityRecorder({
@@ -250,6 +286,252 @@ describe("RenderObservabilityRecorder", () => {
       expect((outcome.error as Error).message).toContain("no progress for 10000ms");
       vi.useRealTimers();
     });
+  });
+
+  // fails without the fix: once a stall had been forgiven by progress, a later error was reported as that stall.
+  it("reports a stage's own error as itself once frames landed again after a stall", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-stall-forgiven",
+    });
+    let frames = 0;
+    let fail: (error: Error) => void = () => {};
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>((_, reject) => (fail = reject));
+      },
+      { stall: { progress: () => frames, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(12_000);
+    frames = 1;
+    await vi.advanceTimersByTimeAsync(5_000);
+    fail(new Error("frame 13 is blank"));
+    expect(((await caught) as Error).message).toBe("frame 13 is blank");
+    vi.useRealTimers();
+  });
+
+  describe("the stuck page's counts", () => {
+    const counts = {
+      elements: 29,
+      shapes: 3,
+      dashedShapes: 2,
+      mostDashes: 578_072,
+      filters: 1,
+      canvases: 0,
+      videos: 4,
+      waits: { "hf-seek": 1 },
+      openRequests: { image: 2, font: 1 },
+    };
+    const described =
+      "Page at the stall: 3 SVG shapes, 2 dashed (most dashes on one: 578072), 1 CSS filters, 0 canvases, 4 videos, 29 elements. " +
+      "Seek still waits for: hf-seek=1. Files with no answer yet: image=2 font=1.";
+    const timeout = () => new Error("Page.captureScreenshot timed out.");
+
+    /** A stage that stalls once; `during` acts on the stop, `fail` then ends the stage's own work. */
+    async function stallThenFail(
+      during: (stop: RenderStageStalledError) => void,
+      failure: Error,
+      retry: { lands: boolean; stallsAgain?: boolean } | undefined,
+    ): Promise<string> {
+      vi.useFakeTimers();
+      try {
+        let frames = 0;
+        let fail: (error: Error) => void = () => {};
+        const caught = observeRenderStage(
+          new RenderObservabilityRecorder({
+            pipelineStartMs: Date.now(),
+            log: makeLog(),
+            renderJobId: "render-stall-counts",
+          }),
+          "capture_disk",
+          undefined,
+          (openAttempt) => {
+            const open = (attemptsLeft: number) => {
+              const attempt = openAttempt();
+              attempt.addEventListener("abort", () => {
+                during(attempt.reason as RenderStageStalledError);
+                if (attemptsLeft > 0) open(attemptsLeft - 1);
+              });
+            };
+            open(retry ? 1 : 0);
+            return new Promise<void>((_, reject) => (fail = reject));
+          },
+          {
+            stall: {
+              progress: () => frames,
+              noProgressMs: 10_000,
+              firstProgressMs: 10_000,
+              complete: () => frames === 1,
+            },
+          },
+        ).catch((error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(12_000);
+        if (retry?.lands) frames = 1;
+        await vi.advanceTimersByTimeAsync(retry?.stallsAgain ? 15_000 : 2_000);
+        fail(failure);
+        return (await caught) as string;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it("follow the stall's message", async () => {
+      const message = await stallThenFail((stop) => stop.notePage(counts), timeout(), undefined);
+      expect(message).toBe(
+        `[Render] capture_disk stalled: no progress for 10000ms (stuck at 0). ${described}`,
+      );
+    });
+
+    it("name no wait when the page's runtime cannot tell", async () => {
+      const unknown = { ...counts, waits: undefined };
+      const message = await stallThenFail((stop) => stop.notePage(unknown), timeout(), undefined);
+      expect(message).toBe(
+        `[Render] capture_disk stalled: no progress for 10000ms (stuck at 0). ${described.replace("Seek still waits for: hf-seek=1. ", "")}`,
+      );
+    });
+
+    it("keep the highest number when several workers were stuck", async () => {
+      const message = await stallThenFail(
+        (stop) => {
+          stop.notePage({ ...counts, mostDashes: 7, videos: 4 });
+          stop.notePage({ ...counts, videos: 1, waits: {}, openRequests: { image: 1 } });
+        },
+        timeout(),
+        undefined,
+      );
+      expect(message.endsWith(`(stuck at 0). ${described}`)).toBe(true);
+    });
+
+    // fails without the fix: the retry's own call timed out on the same frame, and its message had no counts.
+    it("follow the timeout of a retry that landed nothing", async () => {
+      const message = await stallThenFail((stop) => stop.notePage(counts), timeout(), {
+        lands: false,
+      });
+      expect(message).toBe(`Page.captureScreenshot timed out. ${described}`);
+    });
+
+    it("follow a second stall whose own page gave none", async () => {
+      let stops = 0;
+      const note = (stop: RenderStageStalledError) => {
+        if (stops++ === 0) stop.notePage(counts);
+      };
+      const message = await stallThenFail(note, timeout(), { lands: false, stallsAgain: true });
+      expect(stops).toBe(2);
+      expect(message).toMatch(/^\[Render\] capture_disk stalled: /);
+      expect(message.endsWith(`(stuck at 0). ${described}`)).toBe(true);
+    });
+
+    // fails without the fix: the tail's window began without forgetting the page that had recovered.
+    it("are left out of a stall in the work after the last frame", async () => {
+      let stops = 0;
+      const note = (stop: RenderStageStalledError) => {
+        if (stops++ === 0) stop.notePage(counts);
+      };
+      const message = await stallThenFail(note, timeout(), { lands: true, stallsAgain: true });
+      expect(stops).toBe(2);
+      expect(message).toBe("[Render] capture_disk stalled: no progress for 10000ms (stuck at 1).");
+    });
+
+    it.each([
+      ["a timeout after the retry landed a frame", timeout(), true],
+      ["a retry's failure of another kind", new Error("frame 13 is blank"), false],
+    ])("are left out of %s", async (_what, failure, lands) => {
+      const plain = failure.message;
+      expect(await stallThenFail((stop) => stop.notePage(counts), failure, { lands })).toBe(plain);
+    });
+  });
+
+  it("reports a page whose script never returned as itself when the stage stall tripped first", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-page-busy",
+    });
+    let fail: (error: Error) => void = () => {};
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>((_, reject) => (fail = reject));
+      },
+      { stall: { progress: () => 0, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(12_000);
+    const busy =
+      "[Render] The composition's script kept the page busy for 10000ms (stuck at frame 60/180).";
+    fail(new Error(busy));
+    expect(((await caught) as Error).message).toBe(busy);
+    vi.useRealTimers();
+  });
+
+  // fails without the fix: after one stall and fresh progress, the next quiet window failed the stage outright.
+  it("gives a stage whose frames landed again after a stall its full two windows once more", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-stall-second-chance",
+    });
+    let frames = 0;
+    let outcome: unknown = "pending";
+    observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>(() => {});
+      },
+      { stall: { progress: () => frames, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    ).catch((error: unknown) => (outcome = error));
+    await vi.advanceTimersByTimeAsync(12_000);
+    frames = 1;
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(outcome).toBe("pending");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(outcome).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+    vi.useRealTimers();
+  });
+
+  // fails without the fix: a capture that answered after its stage had failed opened a fresh attempt.
+  it("gives an attempt opened after the stage stalled out an already aborted signal", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-late-attempt",
+    });
+    let open: ((parent?: AbortSignal) => AbortSignal) | undefined;
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        open = openAttempt;
+        openAttempt();
+        return new Promise<void>(() => {});
+      },
+      { stall: { progress: () => 0, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(25_000);
+    const error = await caught;
+    expect(error).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+    const late = open?.();
+    expect(late?.aborted).toBe(true);
+    expect(late?.reason).toBe(error);
+    vi.useRealTimers();
   });
 
   it("tells the stall rule each time a capture attempt opens", async () => {

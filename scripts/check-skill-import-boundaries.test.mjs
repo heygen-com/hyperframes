@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { it } from "node:test";
+import { skillDirOf } from "./published-skills.mjs";
 
 const parser = new Bun.Transpiler({ loader: "tsx" });
 function moduleSpecifiers(source) {
@@ -34,7 +35,7 @@ it("shipped scripts keep literal relative imports inside their own skill", () =>
   const issues = [];
   let checked = 0;
   for (const name of Object.keys(skills)) {
-    const root = resolve("skills", name);
+    const root = resolve(skillDirOf(name));
     const files = scriptFiles(root);
     checked += files.length;
     issues.push(...files.flatMap((file) => escapingImports(root, file)));

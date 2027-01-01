@@ -20,7 +20,15 @@
  */
 
 import { strict as assert } from "node:assert";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,6 +176,46 @@ async function extractFrameAtIndex(
   }
 }
 
+async function extractFirstFrameFromMov(movPath: string, outPng: string): Promise<void> {
+  const result = await runFfmpeg(
+    ["-y", "-i", movPath, "-frames:v", "1", "-pix_fmt", "rgba", "-update", "1", outPng],
+    { timeout: 60_000 },
+  );
+  if (!result.success) {
+    throw new Error(
+      `ffmpeg failed extracting frame 0 from ${movPath}: ${result.stderr.slice(-400)}`,
+    );
+  }
+}
+
+async function runMovCheck(workRoot: string): Promise<void> {
+  console.log("\n[mov] rendering transparency-regression …");
+  const outDir = join(workRoot, "mov");
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, "out.mov");
+
+  const job = createRenderJob({
+    fps: FPS,
+    quality: "standard",
+    format: "mov",
+    workers: 2,
+  });
+
+  await executeRenderJob(job, FIXTURE_SRC, outPath);
+  assert.equal(job.status, "complete", `mov render did not complete: status=${job.status}`);
+  assert.ok(existsSync(outPath), `mov output not written to ${outPath}`);
+  const size = statSync(outPath).size;
+  assert.ok(size > 0, `mov output ${outPath} is empty`);
+  console.log(`[mov] rendered ${outPath} (${size} bytes)`);
+
+  const framePng = join(outDir, "frame-0.png");
+  await extractFirstFrameFromMov(outPath, framePng);
+  const decoded = decodePng(readFileSync(framePng));
+  assertAlphaPixel(decoded, TRANSPARENT_X, TRANSPARENT_Y, "transparent", "mov");
+  assertAlphaPixel(decoded, OPAQUE_X, OPAQUE_Y, "opaque-red", "mov");
+  console.log("[mov] PASS: transparent + opaque-red pixels verified");
+}
+
 async function runWebmCheck(workRoot: string): Promise<void> {
   console.log("\n[webm] rendering transparency-regression …");
   const outDir = join(workRoot, "webm");
@@ -183,7 +231,7 @@ async function runWebmCheck(workRoot: string): Promise<void> {
   await executeRenderJob(job, FIXTURE_SRC, outPath);
   assert.equal(job.status, "complete", `webm render did not complete: status=${job.status}`);
   assert.ok(existsSync(outPath), `webm output not written to ${outPath}`);
-  const size = (await import("node:fs")).statSync(outPath).size;
+  const size = statSync(outPath).size;
   assert.ok(size > 0, `webm output ${outPath} is empty`);
   console.log(`[webm] rendered ${outPath} (${size} bytes)`);
 
@@ -193,6 +241,45 @@ async function runWebmCheck(workRoot: string): Promise<void> {
   assertAlphaPixel(decoded, TRANSPARENT_X, TRANSPARENT_Y, "transparent", "webm");
   assertAlphaPixel(decoded, OPAQUE_X, OPAQUE_Y, "opaque-red", "webm");
   console.log("[webm] PASS: transparent + opaque-red pixels verified");
+}
+
+async function runWebmParallelCheck(workRoot: string): Promise<void> {
+  console.log("\n[webm-parallel] rendering transparency-regression (2 workers, parallel stream) …");
+  const outDir = join(workRoot, "webm-parallel");
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, "out.webm");
+
+  const prevFlag = process.env.HF_CAPTURE_PARALLEL_STREAM;
+  process.env.HF_CAPTURE_PARALLEL_STREAM = "true";
+  try {
+    const job = createRenderJob({
+      fps: FPS,
+      quality: "draft",
+      format: "webm",
+      workers: 2,
+    });
+
+    await executeRenderJob(job, FIXTURE_SRC, outPath);
+    assert.equal(
+      job.status,
+      "complete",
+      `webm-parallel render did not complete: status=${job.status}`,
+    );
+    assert.ok(existsSync(outPath), `webm-parallel output not written to ${outPath}`);
+    const size = statSync(outPath).size;
+    assert.ok(size > 0, `webm-parallel output ${outPath} is empty`);
+    console.log(`[webm-parallel] rendered ${outPath} (${size} bytes)`);
+
+    const framePng = join(outDir, "frame-0.png");
+    await extractFirstFrameFromWebm(outPath, framePng);
+    const decoded = decodePng(readFileSync(framePng));
+    assertAlphaPixel(decoded, TRANSPARENT_X, TRANSPARENT_Y, "transparent", "webm-parallel");
+    assertAlphaPixel(decoded, OPAQUE_X, OPAQUE_Y, "opaque-red", "webm-parallel");
+    console.log("[webm-parallel] PASS: transparent + opaque-red pixels verified");
+  } finally {
+    if (prevFlag === undefined) delete process.env.HF_CAPTURE_PARALLEL_STREAM;
+    else process.env.HF_CAPTURE_PARALLEL_STREAM = prevFlag;
+  }
 }
 
 async function runRootBackgroundCheck(workRoot: string): Promise<void> {
@@ -235,7 +322,7 @@ async function runGifCheck(workRoot: string): Promise<void> {
   await executeRenderJob(job, FIXTURE_SRC, outPath);
   assert.equal(job.status, "complete", `gif render did not complete: status=${job.status}`);
   assert.ok(existsSync(outPath), `gif output not written to ${outPath}`);
-  const size = (await import("node:fs")).statSync(outPath).size;
+  const size = statSync(outPath).size;
   assert.ok(size > 0, `gif output ${outPath} is empty`);
   console.log(`[gif] rendered ${outPath} (${size} bytes)`);
 
@@ -349,7 +436,9 @@ async function main(): Promise<void> {
   console.log(`work dir: ${workRoot}${keepWork ? " (KEEP_TEMP=1)" : ""}`);
 
   try {
+    await runMovCheck(workRoot);
     await runWebmCheck(workRoot);
+    await runWebmParallelCheck(workRoot);
     await runRootBackgroundCheck(workRoot);
     await runGifCheck(workRoot);
     await runGifShaderTransitionCheck(workRoot);

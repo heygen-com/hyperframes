@@ -100,6 +100,29 @@ describe.skipIf(!hasBrowser)("film-wide reference background integration", () =>
     expect(planned.reference_background).toEqual({ kind: "solid", rgb: [10, 46, 138] });
   });
 
+  it("reads the background of a composition that shows an alert as it loads", async () => {
+    const project = join(root, "alert-project");
+    mkdirSync(project);
+    writeFileSync(
+      join(project, "index.html"),
+      '<html><head><style>body{background:rgb(10 46 138)}</style></head><body><div data-composition-id="film" data-width="320" data-height="240" data-duration="0.1"></div><script>alert("x")</script></body></html>',
+    );
+    const planned = await plan(
+      project,
+      {
+        fps: 30,
+        width: 320,
+        height: 240,
+        format: "mp4",
+        producerConfig: { ...config, pageNavigationTimeout: 5_000 },
+        rejectOnSystemFonts: false,
+        failClosedFontFetch: false,
+      },
+      join(root, "alert-plan"),
+    );
+    expect(planned.reference_background).toEqual({ kind: "solid", rgb: [10, 46, 138] });
+  }, 60_000);
+
   it("gives a static composition the same local, plan, metadata and v2 receipt", async () => {
     const projectDir = join(root, "project");
     mkdirSync(projectDir);

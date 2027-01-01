@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import { jsonResponse, requestUrl } from "./fetchStubTestUtils";
-import { assignGsapTargetAutoIdIfNeeded } from "./useDomEditCommitsHelpers";
+import { assignGsapTargetAutoIdIfNeeded, patchElementBatches } from "./useDomEditCommitsHelpers";
+import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
 
 const selection = {
   hfId: "hf-card",
@@ -82,6 +83,22 @@ describe("assignGsapTargetAutoIdIfNeeded", () => {
     expect(showToast).toHaveBeenCalledWith("Couldn't save edit: target not found", "error");
   });
 
+  it("names the file and why when the file is read-only", async () => {
+    stubPatch(
+      new Response(JSON.stringify({ error: "permission denied", why: "permission" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const { result, showToast } = assign();
+
+    await expect(result).resolves.toBeNull();
+    expect(showToast).toHaveBeenCalledWith(
+      "index.html can't be changed: it is read-only or protected. Check its permissions, then try again.",
+      "error",
+    );
+  });
+
   it("is null with a plain toast when the refusal has no JSON reason", async () => {
     stubPatch(new Response("boom", { status: 500, headers: { "content-type": "text/plain" } }));
     const { result, showToast } = assign();
@@ -112,5 +129,44 @@ describe("assignGsapTargetAutoIdIfNeeded", () => {
       }),
     );
     await expect(assign().result).rejects.toThrow("offline");
+  });
+});
+
+describe("patchElementBatches", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const batches = [{ sourceFile: "index.html", patches: [] }];
+  const rejecting = (error: Error) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(error)),
+    );
+
+  it("files a request that never got an answer as a network failure, keeping its message", async () => {
+    rejecting(new TypeError("Failed to fetch"));
+    const error = await patchElementBatches("p1", batches).catch((e: unknown) => e);
+    expect(studioSaveErrorKey(error)).toBe("network");
+    expect(String(error)).toContain("Failed to fetch");
+  });
+});
+
+describe("a single element's patch request", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("files a request that never got an answer as a network failure", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new TypeError("offline"))),
+    );
+    const error = await assign().result.catch((e: unknown) => e);
+    expect(studioSaveErrorKey(error)).toBe("network");
+  });
+
+  it("keeps an aborted request an abort", async () => {
+    const abort = Object.assign(new Error("stopped"), { name: "AbortError" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(abort)),
+    );
+    await expect(assign().result).rejects.toBe(abort);
   });
 });

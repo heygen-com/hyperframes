@@ -1,9 +1,8 @@
-import { failCommand } from "../../utils/commandResult.js";
+import { terminalText } from "@hyperframes/core";
+import { isUnattended } from "../../utils/attendedTerminal.js";
+import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 /**
- * `hyperframes auth logout` — remove the credential file. With
- * `--keep-api-key`, only the OAuth block is cleared (no-op for
- * API-key-only stores).
- *
+ * Keeping the API key still signs out the session and clears its display profile.
  * Env-only credentials (`HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`,
  * `HEYGEN_ACCESS_TOKEN`) can't be cleared by this command — we tell the user to unset them.
  */
@@ -11,11 +10,10 @@ import { failCommand } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import {
   ENV_CREDENTIAL_VAR,
-  clearOAuth,
+  removeLogin,
+  type OAuthTokens,
   configDir,
   credentialPath,
-  deleteStore,
-  readStore,
   revokeTokens,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
@@ -43,17 +41,13 @@ export default defineCommand({
       failCommand();
     }
 
-    // Best-effort revoke before we wipe local state. RFC 7009 says
-    // success is empty 200 — we ignore failure either way.
-    await bestEffortRevoke();
+    await removeLogin(keepApiKey, credentialPath(), bestEffortRevoke);
 
     if (keepApiKey) {
-      await clearOAuth();
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await deleteStore();
-    console.log(c.success(`✓ Signed out. Removed ${credentialPath()}.`));
+    console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
   },
 });
 
@@ -68,30 +62,21 @@ function warnIfEnvCredentialActive(): void {
 
 async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boolean> {
   if (yes) return true;
+  if (isUnattended())
+    throw new CliUsageError(
+      "Signing out requires confirmation. Run hyperframes auth logout --yes to sign out without a prompt.",
+    );
   const prompt = keepApiKey
     ? `This will sign out of any active OAuth session on this machine (~/.hyperframes lives at ${configDir()}). Continue? [y/N] `
     : `This will sign out of HeyGen on this machine (~/.hyperframes lives at ${configDir()}). Continue? [y/N] `;
   return confirmInteractive(prompt);
 }
 
-// fallow-ignore-next-line complexity
-async function bestEffortRevoke(): Promise<void> {
-  try {
-    const { credentials, source } = await readStore();
-    if (source === "absent" || !credentials.oauth) return;
-    const { access_token, refresh_token } = credentials.oauth;
-    // Revoke the refresh_token first (per RFC 7009, that typically
-    // invalidates all derived access tokens), but also revoke the
-    // access_token explicitly to cover servers that don't cascade.
-    if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
-    }
-    if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token" });
-    }
-  } catch {
-    /* Best-effort — never block local wipe on a network/IdP issue. */
+async function bestEffortRevoke(removed: OAuthTokens): Promise<void> {
+  if (removed.refresh_token) {
+    await revokeTokens(removed.refresh_token, { token_type_hint: "refresh_token", grant: removed });
   }
+  await revokeTokens(removed.access_token, { token_type_hint: "access_token", grant: removed });
 }
 
 async function confirmInteractive(prompt: string): Promise<boolean> {

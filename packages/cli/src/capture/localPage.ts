@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import {
   createReadStream,
   readdirSync,
@@ -6,14 +7,19 @@ import {
   statSync,
   type Dirent,
 } from "node:fs";
-import { writeCaptureFileSync } from "./captureFile.js";
+import { checkCaptureOutput, writeCaptureFileSync } from "./captureFile.js";
+import {
+  refusedPageLoadFromAnotherOrigin,
+  refusedSignInReturn,
+} from "../utils/strayRequestRefusal.js";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { listenOnBrowserSafePort } from "@hyperframes/engine";
+import { isOwnLoopbackHost, listenOnBrowserSafePort } from "@hyperframes/engine";
+import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
 
 export interface LocalCaptureTarget {
   /** Real path of the directory the page may read from. */
@@ -37,7 +43,27 @@ const CONTENT_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
+  ".cjs": "text/javascript; charset=utf-8",
   ".json": "application/json",
+  ".map": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".xml": "application/xml",
+  ".xhtml": "application/xhtml+xml",
+  ".wasm": "application/wasm",
+  ".csv": "text/csv; charset=utf-8",
+  ".vtt": "text/vtt; charset=utf-8",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".bmp": "image/bmp",
+  ".apng": "image/apng",
+  ".eot": "application/vnd.ms-fontobject",
+  ".m4v": "video/mp4",
+  ".ogv": "video/ogg",
+  ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -65,8 +91,9 @@ function localSiteName(entry: string): string {
   const name = stem.toLowerCase() === "index" ? basename(dirname(entry)) : stem;
   return (
     name
+      .normalize("NFC")
       .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")
       .replace(/^-+|-+$/g, "") || "local"
   );
 }
@@ -82,11 +109,27 @@ function isInside(root: string, path: string): boolean {
   return rel === "" || (!!rel && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
+// Preflight fixed destinations before navigation. Optional assets are checked when actually written.
+const LOCAL_CAPTURE_OUTPUTS = [
+  "BLOCKED.md",
+  "meta.json",
+  "extracted/page.html",
+  "extracted/tokens.json",
+  "extracted/design-styles.json",
+  "extracted/response.json",
+  "extracted/visible-text.txt",
+  "screenshots/scroll-000.png",
+];
+
 /**
  * Resolves a local HTML file (path or `file://` URL) or a directory's `index.html` to a capture
  * target. The entry must lie inside `root` (default: the directory it was named in).
  */
-export function resolveLocalCaptureTarget(target: string, root?: string): LocalCaptureTarget {
+export function resolveLocalCaptureTarget(
+  target: string,
+  root?: string,
+  outputDir?: string,
+): LocalCaptureTarget {
   const path = resolve(target.startsWith("file:") ? fileURLToPath(target) : target);
   let entry: string;
   let directory: string;
@@ -114,6 +157,9 @@ export function resolveLocalCaptureTarget(target: string, root?: string): LocalC
   if (!isInside(rootPath, entry)) {
     throw new Error(`Local capture target ${entry} is outside the root ${rootPath}`);
   }
+  if (outputDir !== undefined) {
+    for (const name of LOCAL_CAPTURE_OUTPUTS) checkCaptureOutput(resolve(outputDir, name), entry);
+  }
   return { root: rootPath, entry, fileUrl: pathToFileURL(entry).href };
 }
 
@@ -127,6 +173,7 @@ async function servedFile(root: string, pathname: string): Promise<string | null
   if (decoded.includes("\0")) return null;
   const candidate = resolve(root, `.${decoded}`);
   if (!isInside(root, candidate)) return null;
+  if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) return null;
   try {
     // Symlinks are followed, so the containment check must run on the real path.
     const real = await realpath(candidate);
@@ -141,21 +188,35 @@ function contentType(file: string): string {
   return CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 
+const NOSNIFF = { "X-Content-Type-Options": "nosniff" };
+
+// A file of a type not listed above keeps the browser's sniffing, so a script with no extension still runs.
+function typeHeaders(file: string): Record<string, string> {
+  const known = CONTENT_TYPES[extname(file).toLowerCase()] !== undefined;
+  return { "Content-Type": contentType(file), ...(known ? NOSNIFF : {}) };
+}
+
 function end(response: ServerResponse, status: number): void {
-  response.writeHead(status, { "Content-Length": 0, Connection: "close" });
+  response.writeHead(status, { "Content-Length": 0, Connection: "close", ...NOSNIFF });
   response.end();
 }
 
-/** Serves only regular files whose real path lies inside `target.root`, on a loopback port. */
+/** Serves only regular, non-private files inside `target.root`, on a loopback port, to its own loopback Host. */
 export async function startLocalPageServer(target: LocalCaptureTarget): Promise<LocalPageServer> {
   const sockets = new Set<Socket>();
+  let port = -1;
   const server = createServer((request, response) => {
+    if (refusedSignInReturn(request.url, response)) return;
+    if (!isOwnLoopbackHost(request.headers.host, port)) return end(response, 403);
+    const { "service-worker": serviceWorker, "sec-fetch-dest": fetchDest } = request.headers;
+    if (serviceWorkerScriptFetch({ serviceWorker, fetchDest })) return end(response, 403);
     void (async () => {
       if (request.method !== "GET" && request.method !== "HEAD") return end(response, 405);
       const pathname = new URL(request.url ?? "/", "http://local").pathname;
       const file = await servedFile(target.root, pathname);
       if (!file) return end(response, 404);
-      response.writeHead(200, { "Content-Type": contentType(file), "Cache-Control": "no-store" });
+      if (refusedPageLoadFromAnotherOrigin(request, response, contentType(file))) return;
+      response.writeHead(200, { ...typeHeaders(file), "Cache-Control": "no-store" });
       if (request.method === "HEAD") return response.end();
       const stream = createReadStream(file);
       stream.on("error", () => response.destroy());
@@ -169,7 +230,8 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
   await listenOnBrowserSafePort(server, "127.0.0.1");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Local page server did not bind");
-  const origin = `http://127.0.0.1:${address.port}`;
+  port = address.port;
+  const origin = `http://127.0.0.1:${port}`;
   const entryPath = relative(target.root, target.entry).split(sep).map(encodeURIComponent);
   activeSites.set(origin, { root: target.root, name: localSiteName(target.entry) });
   let closing: Promise<void> | undefined;
@@ -191,10 +253,7 @@ async function localResponse(root: string, pathname: string, method: string): Pr
   if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
   const file = await servedFile(root, pathname);
   if (!file) return new Response(null, { status: 404 });
-  const body =
-    method === "HEAD"
-      ? null
-      : (Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>);
+  const body = method === "HEAD" ? null : responseBody(createReadStream(file));
   return new Response(body, { status: 200, headers: { "Content-Type": contentType(file) } });
 }
 

@@ -13,7 +13,7 @@
  * existing destination is replaced only after the download succeeds.
  */
 
-import { chmodSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, renameSync, rmSync, statSync } from "node:fs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -34,6 +34,9 @@ export interface DownloadOptions {
   /** Called with (bytes downloaded, total or undefined). */
   onProgress?: (bytes: number, total: number | undefined) => void;
   partBytes?: number;
+  /** Replace a link at `destPath` with the download instead of writing to the file it points at. */
+  replaceLink?: boolean;
+  beforeRename?: (destination: string) => undefined;
 }
 
 export interface DownloadResult {
@@ -76,9 +79,10 @@ export async function downloadToFile(
 
   makeOutputFolder(dirname(destPath));
 
-  // Writes through a caller-selected symlink, as before.
-  const destination = resolveWritePath(destPath);
-  const previous = statSync(destination, { throwIfNoEntry: false });
+  const destination = options.replaceLink ? destPath : resolveWritePath(destPath);
+  const previous = options.replaceLink
+    ? lstatSync(destination, { throwIfNoEntry: false })
+    : statSync(destination, { throwIfNoEntry: false });
   const stage = createStagingDir(dirname(destination), ".hf-download-");
   const stagedFile = join(stage, "download");
   let bytes = 0;
@@ -101,7 +105,9 @@ export async function downloadToFile(
         try {
           res ??= await get(`bytes=${part.at}-${end}`);
           assertOk(res, url);
-          if (res.status !== 206) throw new Error(`Failed to download ${url}: range ignored`);
+          if (res.status !== 206) {
+            throw new Error(`Failed to download ${safeUrl(url)}: range ignored`);
+          }
           await pump(res, part);
           if (part.at > end) return;
           throw new Error(`connection closed at byte ${part.at}`);
@@ -109,7 +115,7 @@ export async function downloadToFile(
           if (signal.aborted) throw error;
           if (attempt === RETRIES) {
             throw new Error(
-              `Failed to download ${url}: bytes ${start}-${end} dropped ${RETRIES + 1} times`,
+              `Failed to download ${safeUrl(url)}: bytes ${start}-${end} dropped ${RETRIES + 1} times`,
               { cause: error },
             );
           }
@@ -153,6 +159,7 @@ export async function downloadToFile(
     if (firstError !== undefined) throw firstError;
     options.signal?.throwIfAborted();
     if (previous?.isFile()) chmodSync(stagedFile, previous.mode & 0o777);
+    options.beforeRename?.(destination);
     renameSync(stagedFile, destination);
   } catch (error) {
     const reason = options.signal?.reason;
@@ -164,12 +171,21 @@ export async function downloadToFile(
   return { path: destPath, bytes };
 }
 
+function safeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split(/[?#]/, 1)[0] ?? "";
+  }
+}
+
 function assertOk(res: Response, url: string): void {
   if (!res.ok) {
-    throw new Error(`Failed to download ${url}: HTTP ${res.status} ${res.statusText}`);
+    throw new Error(`Failed to download ${safeUrl(url)}: HTTP ${res.status} ${res.statusText}`);
   }
   if (!res.body) {
-    throw new Error(`Failed to download ${url}: empty response body`);
+    throw new Error(`Failed to download ${safeUrl(url)}: empty response body`);
   }
 }
 

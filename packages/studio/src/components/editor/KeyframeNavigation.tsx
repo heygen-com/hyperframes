@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { nearestKeyframeIndex } from "../../hooks/gsapParsedTween";
 import { KeyframeDiamond, type DiamondState } from "./KeyframeDiamond";
 
 interface KeyframeNavigationProps {
@@ -49,9 +50,8 @@ export function getKeyframeNavigationState<Keyframe extends NavigableKeyframe>(
       propertyKeyframes.find((keyframe) => keyframe.percentage > currentPercentage + TOLERANCE) ??
       null,
     currentKeyframe:
-      propertyKeyframes.find(
-        (keyframe) => Math.abs(keyframe.percentage - currentPercentage) <= TOLERANCE,
-      ) ?? null,
+      propertyKeyframes[nearestKeyframeIndex(propertyKeyframes, currentPercentage, TOLERANCE)] ??
+      null,
   };
 }
 

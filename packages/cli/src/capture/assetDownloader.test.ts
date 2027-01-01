@@ -11,21 +11,24 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assetDropWarning,
   downloadAndRewriteFonts,
   downloadAssets,
   isPrivateUrl,
+  noDrops,
   safeFetch,
   toStandaloneSvg,
 } from "./assetDownloader.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
+import type { CatalogedAsset } from "./assetCataloger.js";
 import type { DesignTokens } from "./types.js";
 import type { IconCandidate } from "./faviconRanker.js";
 import { CAPTURE_USER_AGENT } from "./userAgent.js";
 import sharp from "sharp";
-import { publicRequest } from "./publicNetwork.js";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import { loadSharp } from "../utils/optionalPackages.js";
 
-vi.mock("./publicNetwork.js", () => ({ publicRequest: vi.fn() }));
+vi.mock("@hyperframes/engine/public-network", () => ({ publicRequest: vi.fn() }));
 vi.mock("../utils/optionalPackages.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/optionalPackages.js")>();
   return { ...actual, loadSharp: vi.fn(actual.loadSharp) };
@@ -469,6 +472,33 @@ describe("drop counts — why a referenced asset is not in the capture", () => {
       expect(drops["size-ceiling"]).toBe(1);
     });
   });
+
+  it("writes only inline SVGs that are plain images as files", async () => {
+    await withTempDir(async (dir) => {
+      const plain =
+        '<svg viewBox="0 0 24 24" class="icon" fill="currentColor"><path d="M0 0h24v24H0z"/></svg>';
+      const shape = '<rect width="24" height="24" fill="#abc"/>';
+      const notPlain = [
+        `<svg viewBox="0 0 24 24">${shape}<script>fetch("/api/projects")</script></svg>`,
+        `<svg viewBox="0 0 24 24" onload="fetch('/api/projects')">${shape}</svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<foreignObject><iframe src="/"></iframe></foreignObject></svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<a href="javascript:fetch('/')"><rect width="9" height="9"/></a></svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<use href="https://elsewhere.example/sprite.svg#mark"/></svg>`,
+      ];
+      const { assets, drops } = await downloadAssets(
+        {
+          svgs: [plain, ...notPlain].map((outerHTML) => ({ outerHTML, isLogo: false })),
+          sections: [],
+          ogImage: "",
+        } as unknown as DesignTokens,
+        dir,
+      );
+      expect(readdirSync(join(dir, "assets", "svgs"))).toHaveLength(1);
+      expect(assets).toHaveLength(1);
+      expect(readFileSync(join(dir, assets[0]!.localPath), "utf-8")).toBe(toStandaloneSvg(plain));
+      expect(drops.unavailable).toBe(notPlain.length);
+    });
+  });
 });
 
 describe("asset fetches present the same identity as the page navigation", () => {
@@ -534,6 +564,39 @@ async function testIco(): Promise<Buffer> {
   header.writeUInt32LE(22, 18);
   return Buffer.concat([header, png]);
 }
+
+describe("image names", () => {
+  afterEach(() => vi.mocked(publicRequest).mockReset());
+
+  it.each([
+    ["Our team", "our-team.png"],
+    ["Наша команда", "наша-команда.png"],
+    ["チームの写真", "チームの写真.png"],
+    ["Équipe à Paris", "équipe-à-paris.png"],
+    ["Équipe à Paris".normalize("NFD"), "équipe-à-paris.png"],
+  ])("names an image after its alt text %s", async (description, file) => {
+    const size = 64;
+    const noise = Buffer.from(
+      Uint8Array.from({ length: size * size * 3 }, (_, i) => (i * 7919 + (i >> 3) * 104729) % 251),
+    );
+    const png = await sharp(noise, { raw: { width: size, height: size, channels: 3 } })
+      .png({ compressionLevel: 0 })
+      .toBuffer();
+    mockRequest(async () => new Response(new Uint8Array(png), { status: 200 }));
+    const url = "https://site.example/i/0a1b2c3d4e5f.png";
+    const image = { url, type: "Image", contexts: ["img[src]"], description } as CatalogedAsset;
+    await withTempDir(async (dir) => {
+      const { assets } = await downloadAssets(
+        { svgs: [] } as unknown as DesignTokens,
+        dir,
+        [image],
+        [],
+      );
+      expect(assets.map((asset) => asset.localPath)).toEqual([`assets/${file}`]);
+      expect(existsSync(join(dir, "assets", file))).toBe(true);
+    });
+  });
+});
 
 describe("declared icons — keep them all, headline the bare mark", () => {
   afterEach(() => vi.mocked(publicRequest).mockReset());
@@ -953,5 +1016,21 @@ describe("downloadAssets without sharp", () => {
       ).rejects.toThrow("sharp is not installed");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("assetDropWarning", () => {
+  // fails without the fix: one 404 favicon was reported as a truncated capture.
+  it("does not call a capture truncated when assets only failed to load", () => {
+    const warning = assetDropWarning({ ...noDrops(), unavailable: 1 });
+    expect(warning).toContain("1 referenced asset(s) are not in this capture (1 unavailable)");
+    expect(warning).not.toMatch(/cut this capture short|truncated/);
+  });
+
+  it("says a limit cut the capture short when one did", () => {
+    const warning = assetDropWarning({ ...noDrops(), "budget-exhausted": 2, unavailable: 1 });
+    expect(warning).toContain("3 referenced asset(s)");
+    expect(warning).toContain("2 budget-exhausted, 1 unavailable");
+    expect(warning).toContain("cut this capture short");
   });
 });

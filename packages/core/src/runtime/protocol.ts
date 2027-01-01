@@ -1,3 +1,5 @@
+import { durationToFrameCount } from "../fps.js";
+
 export const RUNTIME_PROTOCOL_VERSION = 1 as const;
 
 export const RUNTIME_FILLER = "hf-runtime-filler";
@@ -11,6 +13,7 @@ export const RUNTIME_PROTOCOL_CAPABILITIES = [
   "composition-manifest-v1",
   "runtime-data",
   "play-range",
+  "announce-timeline",
 ] as const;
 
 export type RuntimeProtocolFps = {
@@ -54,7 +57,7 @@ export function runtimeProtocolFpsFromNumber(value: number): RuntimeProtocolFps 
 }
 
 export function playRangeHoldTime(start: number, end: number, fps: number): number {
-  return Math.max(start, (Math.ceil(end * fps - 1e-6) - 1) / fps);
+  return Math.max(start, (durationToFrameCount(end, fps) - 1) / fps);
 }
 
 export function runtimeProtocolFpsToNumber(value: unknown): number | null {
@@ -79,8 +82,27 @@ export function frameDisplayScale(frame: HTMLElement): number | null {
   return layoutWidth > 0 && shownWidth > 0 ? shownWidth / layoutWidth : null;
 }
 
+export const MAX_MESSAGE_LIST = 1000;
+
+export type MessageListRefusal = { reason: "length" | "hole"; length: number };
+
+export function refuseMessageList(
+  value: unknown[],
+  max = MAX_MESSAGE_LIST,
+): MessageListRefusal | null {
+  if (value.length > max) return { reason: "length", length: value.length };
+  for (let i = 0; i < value.length; i++) {
+    if (!(i in value)) return { reason: "hole", length: value.length };
+  }
+  return null;
+}
+
+export function isMessageList(value: unknown, max = MAX_MESSAGE_LIST): value is unknown[] {
+  return Array.isArray(value) && refuseMessageList(value, max) === null;
+}
+
 function hasDeclaredCapabilities(value: unknown): boolean {
-  return Array.isArray(value) && value.every((capability) => typeof capability === "string");
+  return isMessageList(value) && value.every((capability) => typeof capability === "string");
 }
 
 export function inspectRuntimeProtocol(value: unknown, legacyFps = 30): RuntimeProtocolInspection {

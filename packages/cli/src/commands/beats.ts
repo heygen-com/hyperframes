@@ -1,6 +1,7 @@
 import { failCommand } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, readFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, statSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { join, dirname, resolve } from "node:path";
 import {
   analyzeMusicFromSignal,
@@ -11,12 +12,15 @@ import {
 } from "@hyperframes/core/beats";
 import { parseHTMLContent } from "@hyperframes/core/compiler";
 import { walkCompositionDescendants } from "@hyperframes/parsers";
-import { isSafePath, resolveWithinProject } from "@hyperframes/core";
+import { isSafePath, resolveWithinProject, terminalText } from "@hyperframes/core";
+import { printFailureLine } from "../utils/jsonError.js";
 import type { Example } from "./_examples.js";
 import { resolveProject, type ProjectDir } from "../utils/project.js";
 import type { AudioSignal } from "@hyperframes/core/audio-analysis";
 import { decodeAudio } from "../audio/analysis/decode.js";
 import { c } from "../ui/colors.js";
+import { pathArg } from "../utils/shellArg.js";
+import { childMediaSrc, mediaSrc } from "../utils/mediaElementSrc.js";
 
 export const examples: Example[] = [
   ["Generate the beat file for the current project", "hyperframes beats"],
@@ -25,15 +29,8 @@ export const examples: Example[] = [
 ];
 
 function fail(message: string): never {
-  console.error(c.error(message));
+  printFailureLine((show) => c.error(show(message)));
   failCommand();
-}
-
-function mediaSrc(element: Element): string | null {
-  return (
-    Array.from(element.attributes).find((attribute) => attribute.name.toLowerCase() === "src")
-      ?.value ?? null
-  );
 }
 
 function findMusicSrc(html: string): string | null {
@@ -41,10 +38,7 @@ function findMusicSrc(html: string): string | null {
   walkCompositionDescendants(document, (element) => {
     const tag = element.tagName.toLowerCase();
     if ((tag !== "audio" && tag !== "video") || mediaSrc(element)) return;
-    const sources = Array.from(element.querySelectorAll("source"))
-      .map(mediaSrc)
-      .filter((src): src is string => Boolean(src));
-    const src = sources.find((value) => !/^https?:\/\//i.test(value)) ?? sources[0];
+    const src = childMediaSrc(element);
     if (src) element.setAttribute("src", src);
   });
   return findMusicAudioSrc(document.toString());
@@ -82,6 +76,9 @@ async function decode(audioPath: string): Promise<AudioSignal> {
   fail(`Beat detection failed: ${audioPath} has no audio stream`);
 }
 
+const analyze = async (audioPath: string) =>
+  analyzeMusicFromSignal(await decode(audioPath), { keepChannelData: false });
+
 function report(file: string, result: MusicBeatAnalysis, json: boolean): void {
   if (json) {
     console.log(
@@ -91,7 +88,7 @@ function report(file: string, result: MusicBeatAnalysis, json: boolean): void {
   }
   console.log(
     c.success(
-      `✓ Wrote ${result.beatTimes.length} beats → ${file} (bpm ${result.bpm ?? "?"}, ${result.bpmConfidence})`,
+      `✓ Wrote ${result.beatTimes.length} beats → ${terminalText(file)} (bpm ${result.bpm ?? "?"}, ${result.bpmConfidence})`,
     ),
   );
 }
@@ -100,12 +97,12 @@ function answerNoBeats(rel: string, json: boolean): void {
   if (json) {
     console.log(JSON.stringify({ ok: true, track: rel, file: null, count: 0, bpm: null }, null, 2));
   } else {
-    console.log(c.dim(`No beats in ${rel}; nothing written.`));
+    console.log(c.dim(`No beats in ${terminalText(rel)}; nothing written.`));
   }
 }
 
 async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
-  const result = await analyzeMusicFromSignal(await decode(audioPath));
+  const result = await analyze(audioPath);
   if (json) {
     console.log(
       JSON.stringify(
@@ -123,15 +120,18 @@ async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
     return;
   }
   if (result.beatTimes.length === 0) {
-    console.log(c.dim(`No beats in ${audioPath}.`));
+    console.log(c.dim(`No beats in ${terminalText(audioPath)}.`));
     return;
   }
   console.log(
     c.success(
-      `✓ ${result.beatTimes.length} beats in ${audioPath} (bpm ${result.bpm ?? "?"}, ${result.bpmConfidence})`,
+      `✓ ${result.beatTimes.length} beats in ${terminalText(audioPath)} (bpm ${result.bpm ?? "?"}, ${result.bpmConfidence})`,
     ),
   );
 }
+
+const folderNotFile = (file: string) =>
+  `${file} is a file; beats takes the project folder: hyperframes beats ${pathArg(dirname(file)) ?? "<project folder>"}`;
 
 export default defineCommand({
   meta: {
@@ -150,9 +150,7 @@ export default defineCommand({
   async run({ args }) {
     if (args.dir && existsSync(resolve(args.dir)) && statSync(resolve(args.dir)).isFile()) {
       if (/\.html?$/i.test(args.dir)) {
-        fail(
-          `${args.dir} is a file; beats takes the project folder: hyperframes beats ${JSON.stringify(dirname(args.dir))}`,
-        );
+        fail(folderNotFile(args.dir));
       }
       return await analyzeFile(resolve(args.dir), Boolean(args.json));
     }
@@ -160,9 +158,9 @@ export default defineCommand({
     const target = resolveMusicTarget(project);
     if (!target) return answerNoTrack(Boolean(args.json));
     const { rel, audioPath } = target;
-    if (!args.json) console.log(c.dim(`Analyzing ${rel}…`));
+    if (!args.json) console.log(c.dim(`Analyzing ${terminalText(rel)}…`));
 
-    const result = await analyzeMusicFromSignal(await decode(audioPath));
+    const result = await analyze(audioPath);
     // The Studio ignores a 0-beat file (treats it as a stale seed), so don't write one.
     if (result.beatTimes.length === 0) return answerNoBeats(rel, Boolean(args.json));
 
@@ -170,7 +168,7 @@ export default defineCommand({
     if (!isSafePath(project.dir, outPath))
       fail(`Beat file path resolves outside the project: ${rel}`);
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, serializeBeats(result.beatTimes, result.beatStrengths, rel));
+    replaceFileAtomically(outPath, serializeBeats(result.beatTimes, result.beatStrengths, rel));
     report(`beats/${rel}.json`, result, Boolean(args.json));
   },
 });

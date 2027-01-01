@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatCombo, matchCombo, parseCombo } from "./studioCombo";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatCombo, matchCombo, parseCombo } from "@hyperframes/core/key-combo";
 import {
   getStudioKey,
   getStudioKeys,
@@ -10,6 +10,9 @@ import {
   studioKeyClash,
 } from "./studioShortcuts";
 
+const onPlatform = (platform: string) =>
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+beforeEach(() => void onPlatform("MacIntel"));
 afterEach(() => {
   setStudioKeys(null);
   vi.restoreAllMocks();
@@ -70,6 +73,17 @@ describe("combo model", () => {
     expect(formatCombo(parseCombo("alt+shift+d")!)).toBe("⌥⇧D");
     expect(formatCombo(parseCombo("ArrowLeft")!)).toBe("←");
     expect(formatCombo(parseCombo("[")!)).toBe("[");
+  });
+
+  it.each(["Linux x86_64", "Win32"])("names the keys a person on %s has", (platform) => {
+    onPlatform(platform);
+    const shown = (text: string) => formatCombo(parseCombo(text)!);
+    expect(shown("mod+shift+z")).toBe("Ctrl+Shift+Z");
+    expect(shown("ctrl+y")).toBe("Ctrl+Y");
+    expect(shown("cmd+y")).toBe("Meta+Y");
+    expect(shown("alt+shift+d")).toBe("Alt+Shift+D");
+    expect(shown("alt+Backspace")).toBe("Alt+Backspace");
+    expect(shown("shift+ArrowLeft")).toBe("Shift+←");
   });
 });
 

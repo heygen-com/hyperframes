@@ -1,26 +1,47 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig, type WorkerTask } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  DrawElementVerificationError,
+  resolveConfig,
+  type WorkerTask,
+} from "@hyperframes/engine";
 import { formatCaptureFrameName } from "../utils/paths.js";
-import { createRenderJob, executeRenderJob, type ProgressCallback } from "./renderOrchestrator.js";
+import {
+  createRenderJob,
+  executeRenderJob,
+  firstFrameWindowMs,
+  type ProgressCallback,
+} from "./renderOrchestrator.js";
 import { OrderedRenderEventPublisher } from "./render/renderEventPublisher.js";
 
 // Entry: executeRenderJob with the real disk capture stage and retry ladder. Each parallel attempt is
 // scripted: "stall" lands three frames then hangs until its signal aborts; a pace lands every frame.
 type AttemptScript =
   | "stall"
+  | "dead"
+  | "damaged"
   | "spread"
   | { firstFrameAfterMs: number; frameEveryMs: number; tailMs?: number };
 const capture = vi.hoisted(() => ({
   scripts: [] as AttemptScript[],
   calls: 0,
   retriedWithWorkers: [] as number[],
+  tileChoices: [] as (boolean | undefined)[],
+  screenshots: [] as boolean[],
   hdrSignal: undefined as AbortSignal | undefined,
   workerCount: 4,
   shaderTransitions: false,
   blocked: 0,
+  probeMs: 0,
+  sequentialDead: false,
+  streamSessions: 0,
+  slowFreshSessionMs: 0,
+  riskFrame: undefined as number | undefined,
+  riskCaptureMs: 0,
+  stageAttempts: [] as AbortSignal[],
 }));
 
 // The 250 ms memory sampler is a faked interval: left running it is the next timer on every jump.
@@ -47,21 +68,23 @@ function listFrames(tasks: WorkerTask[]): ScriptedFrame[] {
 // "spread" lands the first frame of each worker's range, leaving four missing ranges.
 function landedFrames(script: AttemptScript, frames: ScriptedFrame[]): ScriptedFrame[] {
   if (script === "spread") return frames.filter((frame) => frame.index % 10 === 0);
-  return frames.slice(0, script === "stall" ? 3 : frames.length);
+  return frames.slice(0, script === "stall" || script === "dead" ? 3 : frames.length);
 }
 
-function writeFrame(frame: ScriptedFrame, extension: string): void {
+function writeFrame(frame: ScriptedFrame, extension: string): string {
   mkdirSync(frame.dir, { recursive: true });
-  writeFileSync(
-    join(frame.dir, formatCaptureFrameName(frame.index, extension)),
-    "frame bytes over the 8-byte placeholder floor",
-  );
+  const path = join(frame.dir, formatCaptureFrameName(frame.index, extension));
+  writeFileSync(path, "frame bytes over the 8-byte placeholder floor");
+  return path;
 }
 
-function neverSettlesUntilAborted(signal: AbortSignal): Promise<never> {
+function neverSettlesUntilAborted(
+  signal: AbortSignal,
+  error = new Error("worker cancelled"),
+): Promise<never> {
   return block(
     new Promise<never>((_, reject) =>
-      signal?.addEventListener("abort", () => reject(new Error("worker cancelled")), {
+      signal?.addEventListener("abort", () => reject(error), {
         once: true,
       }),
     ),
@@ -87,15 +110,31 @@ async function landFrame(
   extension: string,
   delayMs: number,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   await wait(delayMs);
   if (signal?.aborted) throw new Error("worker cancelled");
-  writeFrame(frame, extension);
+  return writeFrame(frame, extension);
 }
 
-/** Work after the last frame (closing workers, flushing) does not watch the abort. */
-async function holdTail(script: AttemptScript): Promise<void> {
-  if (typeof script === "object" && script.tailMs) await wait(script.tailMs);
+async function finishAttempt(script: AttemptScript, signal: AbortSignal): Promise<void> {
+  // Chrome that stops answering a screenshot leaves the call pending whether or not the attempt is aborted.
+  if (script === "dead") await block(new Promise<never>(() => {}));
+  if (script === "damaged") {
+    await neverSettlesUntilAborted(
+      signal,
+      new CaptureFailure({
+        kind: "memory_exhaustion",
+        message: "capture memory limit reached",
+        cause: new DrawElementVerificationError("drawElement self-verify failed", {
+          kind: "psnr",
+          frameIndex: 1,
+          failedDb: 1,
+        }),
+      }),
+    );
+  }
+  if (typeof script !== "object") return neverSettlesUntilAborted(signal);
+  if (script.tailMs) await wait(script.tailMs);
 }
 
 async function runScriptedAttempt(
@@ -111,13 +150,18 @@ async function runScriptedAttempt(
   let captured = 0;
   for (const frame of landedFrames(script, frames)) {
     const delayMs = pace && captured === 0 ? pace.firstFrameAfterMs : 1_000;
-    await landFrame(frame, extension, delayMs, signal);
+    const path = await landFrame(frame, extension, delayMs, signal);
     captured += 1;
-    onProgress({ capturedFrames: captured, totalFrames: frames.length, activeWorkers: 1 });
+    // As the engine reports a landed disk frame, so the producer keeps it.
+    onProgress({
+      capturedFrames: captured,
+      totalFrames: frames.length,
+      activeWorkers: 1,
+      landedFrame: { index: frame.index, path },
+    });
     if (pace) await wait(pace.frameEveryMs - 1_000);
   }
-  if (!pace) await neverSettlesUntilAborted(signal);
-  await holdTail(script);
+  await finishAttempt(script, signal);
   return [];
 }
 
@@ -125,24 +169,62 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
   const engine = await importOriginal<typeof import("@hyperframes/engine")>();
   return {
     ...engine,
+    resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
     assertConfiguredFfmpegBinariesExist: () => {},
     resolveBrowserGpuMode: async () => "software",
-    createCaptureSession: async () => ({ browserConsoleBuffer: [], options: {} }),
+    createCaptureSession: async () => {
+      capture.streamSessions += 1;
+      if (capture.streamSessions > 1 && capture.slowFreshSessionMs) {
+        await wait(capture.slowFreshSessionMs);
+      }
+      const id = capture.streamSessions;
+      const risk = id === 1 && capture.riskFrame !== undefined;
+      return {
+        browserConsoleBuffer: [],
+        options: {},
+        id,
+        ...(risk && { workerEncodeEnabled: true, deRiskFrames: new Set([capture.riskFrame]) }),
+      };
+    },
+    captureFrameToBufferPipelined: async () => {
+      await wait(1_000);
+      return { encodeResult: Promise.resolve(Buffer.alloc(30_000, 1)) };
+    },
+    // Streaming, one worker: the first session's fourth frame never answers; a fresh session's frames do.
+    captureFrameToBuffer: async (session: { id: number }, index: number) => {
+      if (session.id === 1 && index >= 3) await block(new Promise<never>(() => {}));
+      await wait(session.id === 2 && capture.riskCaptureMs ? capture.riskCaptureMs : 1_000);
+      return { buffer: Buffer.alloc(30_000, 1) };
+    },
     initializeSession: async () => {},
     closeCaptureSession: async () => {},
     verifyDiskDrawElementSamples: async () => {},
     getCapturePerfSummary: () => ({}),
     // Sequential disk: three quick frames, then every frame takes 70 s.
-    captureFrame: (_session: unknown, index: number) => wait(index < 3 ? 1_000 : 70_000),
+    captureFrame: (_session: unknown, index: number) =>
+      index >= 3 && capture.sequentialDead
+        ? block(new Promise<never>(() => {}))
+        : wait(index < 3 ? 1_000 : 70_000),
     executeParallelCapture: (
       _url: string,
       _workDir: string,
       tasks: WorkerTask[],
-      options: { format?: "jpeg" | "png" },
+      options: { format?: "jpeg" | "png"; largeRasterTiles?: boolean },
       _hook: unknown,
       signal: AbortSignal,
       onProgress: (progress: object) => void,
-    ) => runScriptedAttempt(tasks, engine.frameFileExtension(options.format), signal, onProgress),
+      _stream: unknown,
+      cfg: { forceScreenshot?: boolean },
+    ) => {
+      capture.screenshots.push(cfg.forceScreenshot === true);
+      capture.tileChoices.push(options.largeRasterTiles);
+      return runScriptedAttempt(
+        tasks,
+        engine.frameFileExtension(options.format),
+        signal,
+        onProgress,
+      );
+    },
   };
 });
 vi.mock("./fileServer.js", async (importOriginal) => ({
@@ -166,7 +248,7 @@ vi.mock("./render/stages/compileStage.js", () => ({
     outputWidth: 16,
     outputHeight: 16,
     compileOnlyMs: 0,
-    forceScreenshot: true,
+    forceScreenshot: capture.scripts[0] !== "damaged",
   }),
 }));
 vi.mock("./render/stages/probeStage.js", () => ({
@@ -177,7 +259,7 @@ vi.mock("./render/stages/probeStage.js", () => ({
     lastBrowserConsole: [],
     duration: 40 / 30,
     totalFrames: 40,
-    browserProbeMs: 0,
+    browserProbeMs: capture.probeMs,
     beginFrameStalled: false,
   }),
 }));
@@ -207,6 +289,34 @@ vi.mock("./render/stages/audioStage.js", () => ({
 vi.mock("./render/captureCost.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/captureCost.js")>()),
   resolveRenderWorkerCount: () => capture.workerCount,
+}));
+// Records every attempt a stage opens on its stall rule, so a test can see the rule trip.
+vi.mock("./render/observability.js", async (importOriginal) => {
+  const observability = await importOriginal<typeof import("./render/observability.js")>();
+  return {
+    ...observability,
+    observeRenderStage: ((recorder, phase, data, fn, options) =>
+      observability.observeRenderStage(
+        recorder,
+        phase,
+        data,
+        (openAttempt) =>
+          fn((parent) => {
+            const attempt = openAttempt(parent);
+            capture.stageAttempts.push(attempt);
+            return attempt;
+          }),
+        options,
+      )) as typeof observability.observeRenderStage,
+  };
+});
+vi.mock("./render/stages/captureEncoder.js", () => ({
+  spawnCaptureEncoder: async () => ({
+    writeFrame: async () => true,
+    close: async () => ({ success: true, durationMs: 0, drainWaitMs: 0 }),
+    getExitStatus: () => "running",
+    getExitError: () => undefined,
+  }),
 }));
 vi.mock("./render/stages/captureHdrStage.js", () => ({
   runCaptureHdrStage: (input: { abortSignal: AbortSignal }) => {
@@ -247,17 +357,43 @@ async function timed<T>(step: string, run: () => Promise<T>): Promise<T> {
     spent.set(step, (spent.get(step) ?? 0) + performance.now() - started);
   }
 }
-beforeEach(() => {
-  spent.clear();
-  testStarted = performance.now();
-  budgetRanOut = 0;
+function resetCapture(): void {
   capture.scripts = [];
   capture.calls = 0;
   capture.retriedWithWorkers = [];
+  capture.tileChoices = [];
+  capture.screenshots = [];
   capture.hdrSignal = undefined;
   capture.shaderTransitions = false;
   capture.workerCount = 4;
   capture.blocked = 0;
+  capture.probeMs = 0;
+  capture.sequentialDead = false;
+  capture.streamSessions = 0;
+  capture.slowFreshSessionMs = 0;
+  capture.riskFrame = undefined;
+  capture.riskCaptureMs = 0;
+  capture.stageAttempts = [];
+}
+// A worker's first render pays a one-time start-up cost: tens of ms on an idle host, up to 6 s on a loaded CI
+// runner. One finished render here pays it outside the tests, so each test's 5 s covers only its own rule.
+beforeAll(async () => {
+  resetCapture();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
+  capture.scripts = [{ firstFrameAfterMs: 1_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(60_000, outcome);
+  await settled(outcome);
+  vi.useRealTimers();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(() => {
+  spent.clear();
+  testStarted = performance.now();
+  budgetRanOut = 0;
+  resetCapture();
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
   });
@@ -384,6 +520,8 @@ it("fails typed and non-retryable once every attempt down the ladder stalls", as
     owner: "system",
     retryable: false,
   });
+  // A render on the user's own machine keeps Chrome's own tiles on every retry.
+  expect(capture.tileChoices).toEqual([undefined, undefined, undefined]);
 });
 
 it("never kills a capture that keeps landing frames", async () => {
@@ -399,6 +537,63 @@ it("fails a sequential disk capture at the first frame after its window ran out"
   const outcome = startRender();
   await runFor(3_000 + 70_000 + 5_000, outcome);
   expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+it("fails a disk capture whose worker Chrome never answers, even after the attempt is aborted", async () => {
+  capture.scripts = ["dead", "dead", "dead"];
+  const outcome = startRender();
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+// fails without the fix: the streaming watchdog tripped, then waited forever on a worker Chrome never answered.
+it("fails a streaming capture whose worker Chrome never answers, even after the attempt is aborted", async () => {
+  vi.stubEnv("HF_DE_PARALLEL_STREAM", "true");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  capture.scripts = ["dead", "dead", "dead"];
+  const outcome = startRender(undefined, "mp4");
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+});
+
+it("fails a sequential disk capture whose frame Chrome never answers", async () => {
+  capture.workerCount = 1;
+  capture.sequentialDead = true;
+  const outcome = startRender();
+  await runFor(3_000 + 2 * (60_000 + 5_000) + 10_000, outcome);
+  expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+// fails without the fix: the stage rule failed a sequential resume whose fresh session took longer than one window.
+it("lets a one-worker streaming capture resume on a fresh session slower than one stall window", async () => {
+  capture.workerCount = 1;
+  capture.slowFreshSessionMs = 90_000;
+  let streamed = 0;
+  const outcome = startRender((job) => {
+    const frame = /^Streaming frame (\d+)\//.exec(job.currentStage ?? "");
+    if (frame) streamed = Number(frame[1]);
+  }, "mp4");
+  await runFor(3_000 + 70_000 + 90_000 + 40_000 + 10_000, outcome);
+  expect(capture.streamSessions).toBe(2);
+  expect(streamed).toBe(40);
+  expect(outcome()).not.toMatchObject({ code: "RENDER_STAGE_STALLED" });
+});
+
+it("finishes a one-worker frame whose screenshot session opens slowly, then captures", async () => {
+  vi.stubEnv("HF_DE_BATCH", "1");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  capture.workerCount = 1;
+  capture.riskFrame = 5;
+  capture.slowFreshSessionMs = 40_000;
+  capture.riskCaptureMs = 30_000;
+  let streamed = 0;
+  const outcome = startRender((job) => {
+    const frame = /^Streaming frame (\d+)\//.exec(job.currentStage ?? "");
+    if (frame) streamed = Number(frame[1]);
+  }, "mp4");
+  await runFor(5_000 + 40_000 + 30_000 + 40_000 + 10_000, outcome);
+  expect(streamed).toBe(40);
+  expect(outcome()).not.toMatchObject({ code: "RENDER_STAGE_STALLED" });
 });
 
 it("fails an HDR capture that stops, the only attempt it has, and aborts that attempt", async () => {
@@ -418,11 +613,70 @@ it("does not fail a capture that landed every frame for the work that follows it
   expect(await settled(outcome)).toBe("completed");
 });
 
+it("recaptures complete files when a failed comparison arrives after the tail abort", async () => {
+  vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "true");
+  vi.stubEnv("PRODUCER_FORCE_SCREENSHOT", "false");
+  vi.stubEnv("PRODUCER_LOW_MEMORY_MODE", "false");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  capture.scripts = ["damaged", { firstFrameAfterMs: 1_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(400_000, outcome);
+  expect(await settled(outcome)).toBe("completed");
+  expect(capture.screenshots).toEqual([false, true]);
+});
+
 it("still fails a capture whose tail outlasts the tail budget", async () => {
   capture.scripts = [{ firstFrameAfterMs: 1_000, frameEveryMs: 1_000, tailMs: 700_000 }];
   const outcome = startRender();
   await runFor(40 * 1_000 + 2 * 300_000 + 20_000, outcome);
   expect(outcome()).toMatchObject({ code: "RENDER_STAGE_STALLED", retryable: false });
+});
+
+it("waits for a first frame that comes after a start-up as slow as the probe's", async () => {
+  capture.probeMs = 304_000;
+  capture.scripts = [{ firstFrameAfterMs: 304_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(304_000 + 40 * 1_000 + 10_000, outcome);
+  expect(capture.retriedWithWorkers).toEqual([]);
+  expect(await settled(outcome)).toBe("completed");
+});
+
+it("after a slow start, still retries a capture that stops once frames flow, on the same window", async () => {
+  capture.probeMs = 304_000;
+  capture.scripts = ["stall", { firstFrameAfterMs: 1_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(3_000 + 60_000 + 10_000, outcome);
+  expect(capture.retriedWithWorkers).toEqual([2]);
+});
+
+it("with no probe start-up, treats a first frame later than 300 s as a stall", async () => {
+  capture.scripts = [{ firstFrameAfterMs: 400_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(290_000, outcome);
+  expect(outcome()).toBe(PENDING);
+  await runFor(20_000 + 60_000 + 10_000, outcome);
+  expect(await settled(outcome)).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+});
+
+it("never waits past the ceiling for a first frame, however slow the probe was", async () => {
+  capture.probeMs = 600_000;
+  capture.scripts = [{ firstFrameAfterMs: 1_300_000, frameEveryMs: 1_000 }];
+  const outcome = startRender();
+  await runFor(880_000, outcome);
+  expect(outcome()).toBe(PENDING);
+  await runFor(30_000 + 60_000 + 10_000, outcome);
+  expect(await settled(outcome)).toMatchObject({ code: "RENDER_STAGE_STALLED" });
+});
+
+it.each([
+  [undefined, 300_000],
+  [0, 300_000],
+  [Number.NaN, 300_000],
+  [100_000, 300_000],
+  [304_000, 608_000],
+  [600_000, 900_000],
+])("gives a probe start-up of %s ms a first-frame window of %s ms", (probeMs, windowMs) => {
+  expect(firstFrameWindowMs(probeMs)).toBe(windowMs);
 });
 
 it("completes even when the progress sink never drains", async () => {

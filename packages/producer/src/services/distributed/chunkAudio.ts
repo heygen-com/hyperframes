@@ -2,7 +2,7 @@
 // plan-wide encode that start inside the chunk's frame range, so the chunks' audio has no seams.
 
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { writeFileSync, writeSync } from "node:fs";
+import { fstatSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Fps } from "@hyperframes/core";
 import { appendRenderProvenanceArgs, describeFfmpegFailure, runFfmpeg } from "@hyperframes/engine";
@@ -80,21 +80,24 @@ interface FfprobeAudioGrid {
   packets?: { pts?: number; duration?: number }[];
 }
 
-async function probeAacPacketGrid(audioPath: string): Promise<AacPacketGrid> {
-  const probe = await runFfprobeJson<FfprobeAudioGrid>([
-    "-v",
-    "error",
-    "-select_streams",
-    "a:0",
-    "-show_entries",
-    "stream=sample_rate,time_base,nb_frames:packet=pts,duration",
-    "-read_intervals",
-    "%+#1",
-    "-of",
-    "json",
-    "--",
-    audioPath,
-  ]);
+async function probeAacPacketGrid(audioPath: string, signal?: AbortSignal): Promise<AacPacketGrid> {
+  const probe = await runFfprobeJson<FfprobeAudioGrid>(
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "stream=sample_rate,time_base,nb_frames:packet=pts,duration",
+      "-read_intervals",
+      "%+#1",
+      "-of",
+      "json",
+      "--",
+      audioPath,
+    ],
+    signal,
+  );
   const stream = probe.streams?.[0] ?? {};
   const packet = probe.packets?.[0] ?? {};
   const sampleRate = Number(stream.sample_rate);
@@ -138,14 +141,33 @@ export function chunkAudioSliceTarget(path: string): "all" | number | null {
   return match ? Number(match[1]) : null;
 }
 
+function copyAudioRanges(fd: number, block: Buffer, path: string, ...ranges: [number, number][]) {
+  const out = openSync(path, "w");
+  try {
+    for (const [start, end] of ranges) {
+      for (let offset = start; offset < end; ) {
+        const n = readSync(fd, block, 0, Math.min(block.length, end - offset), offset);
+        if (!n) throw new Error("[chunkAudio] audio payload is cut short");
+        writeFileSync(out, block.subarray(0, n));
+        offset += n;
+      }
+    }
+  } finally {
+    closeSync(out);
+  }
+}
+
 export async function writeChunkAudioSlices(input: {
   audioPath: string;
   planDir: string;
   chunks: readonly ChunkSliceJson[];
   fps: Fps;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const grid = await probeAacPacketGrid(input.audioPath);
-  const { payloadStart, payloadEnd, moov } = await readMp4Layout(fileRange(input.audioPath));
+  const grid = await probeAacPacketGrid(input.audioPath, input.signal);
+  const { payloadStart, payloadEnd, moov } = await readMp4Layout(
+    fileRange(input.audioPath, input.signal),
+  );
   const [track] = readTracks(moov);
   const offsets: number[] = [];
   track!.chunkOffsets.forEach((offset, chunk) => {
@@ -154,21 +176,33 @@ export async function writeChunkAudioSlices(input: {
       offset += track!.sizes[offsets.length - 1]!;
     }
   });
-  const bytes = readFileSync(input.audioPath);
-  const layout: SliceLayout = { sizeBytes: bytes.length, payloadStart, payloadEnd, partStarts: {} };
-  mkdirSync(join(input.planDir, SLICE_DIR), { recursive: true });
-  input.chunks.forEach((_, index) => {
-    const cut = audioCutForChunk(grid, input.chunks, index, input.fps);
-    if (!cut) return;
-    const last = cut.firstPacket + cut.packetCount - 1;
-    const start = offsets[cut.firstPacket]!;
-    layout.partStarts[index] = start;
-    const end = offsets[last]! + track!.sizes[last]!;
-    writeFileSync(join(input.planDir, chunkAudioSlicePath(index)), bytes.subarray(start, end));
-  });
-  const frame = [bytes.subarray(0, payloadStart), bytes.subarray(payloadEnd)];
-  writeFileSync(join(input.planDir, SLICE_FRAME), Buffer.concat(frame));
-  writeFileSync(join(input.planDir, SLICE_LAYOUT), JSON.stringify(layout));
+  const fd = openSync(input.audioPath, "r", 0o600);
+  try {
+    const sizeBytes = fstatSync(fd).size;
+    if (payloadEnd > sizeBytes) throw new Error("[chunkAudio] audio payload is cut short");
+    const block = Buffer.alloc(Math.min(sizeBytes, 1024 * 1024));
+    const layout: SliceLayout = { sizeBytes, payloadStart, payloadEnd, partStarts: {} };
+    mkdirSync(join(input.planDir, SLICE_DIR), { recursive: true });
+    input.chunks.forEach((_, index) => {
+      const cut = audioCutForChunk(grid, input.chunks, index, input.fps);
+      if (!cut) return;
+      const last = cut.firstPacket + cut.packetCount - 1;
+      const start = offsets[cut.firstPacket]!;
+      layout.partStarts[index] = start;
+      const end = offsets[last]! + track!.sizes[last]!;
+      copyAudioRanges(fd, block, join(input.planDir, chunkAudioSlicePath(index)), [start, end]);
+    });
+    copyAudioRanges(
+      fd,
+      block,
+      join(input.planDir, SLICE_FRAME),
+      [0, payloadStart],
+      [payloadEnd, sizeBytes],
+    );
+    writeFileSync(join(input.planDir, SLICE_LAYOUT), JSON.stringify(layout));
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The plan audio for a chunk: the whole file, or one rebuilt at `scratchPath` from its slice. */
@@ -229,7 +263,7 @@ function chunkMuxArgs(input: MuxInput, cut: AudioCut | null): string[] {
 
 /** Mux one encoded chunk with the plan audio packets it owns into a regular mp4 at `outputPath`. */
 export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
-  const grid = input.audioPath ? await probeAacPacketGrid(input.audioPath) : null;
+  const grid = input.audioPath ? await probeAacPacketGrid(input.audioPath, input.signal) : null;
   const cut = grid ? audioCutForChunk(grid, input.chunks, input.chunkIndex, input.fps) : null;
   const args = [...chunkMuxArgs(input, cut), "-c", "copy"];
   appendRenderProvenanceArgs(args, input.outputPath);
@@ -245,17 +279,20 @@ export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
   if (cut) expected.audio = cut.packetCount;
   const probe = await runFfprobeJson<{
     streams?: { codec_type?: string; nb_read_packets?: string }[];
-  }>([
-    "-v",
-    "error",
-    "-count_packets",
-    "-show_entries",
-    "stream=codec_type,nb_read_packets",
-    "-of",
-    "json",
-    "--",
-    input.outputPath,
-  ]);
+  }>(
+    [
+      "-v",
+      "error",
+      "-count_packets",
+      "-show_entries",
+      "stream=codec_type,nb_read_packets",
+      "-of",
+      "json",
+      "--",
+      input.outputPath,
+    ],
+    input.signal,
+  );
   for (const [type, count] of Object.entries(expected)) {
     const packets = Number(probe.streams?.find((s) => s.codec_type === type)?.nb_read_packets ?? 0);
     if (packets !== count) {

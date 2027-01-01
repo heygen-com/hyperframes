@@ -1,9 +1,11 @@
 import { TIMELINE_VIEWPORT_BUDGETS, type TimelineViewportBudgets } from "./timelineViewportBudgets";
 import {
   createThumbnailKey,
+  decodedImageBytes,
   type ThumbnailLoadedResult,
   type ThumbnailValue,
 } from "./thumbnailScheduler";
+import { scaledFrames } from "./thumbnailFrameSink";
 import { MediaFetchError, reportMediaFetchFailure } from "./mediaFetch";
 import {
   acquireThumbnailSource,
@@ -235,7 +237,7 @@ function loadedResult(
       : { kind: "filmstrip", urls, aspect };
   return {
     value,
-    weight: width * height * 4 * decoded.length,
+    weight: decodedImageBytes(width, height) * decoded.length,
     dispose: () => releaseDecodedResources(resources),
   };
 }
@@ -338,7 +340,6 @@ export async function decodeVideoThumbnail(
     return await decodeMissingFrames(request, signal, budgets, keyOf, resources, stored);
   } catch (error) {
     releaseDecodedResources(resources);
-    reportMediaFetchFailure(error);
     throw error;
   }
 }
@@ -360,7 +361,9 @@ async function decodeMissingFrames(
       budgets.thumbnailSourceIdleMs,
     );
   } catch (error) {
-    if (timedOut(signal)) reportMediaFetchFailure(timeoutWithoutProgress());
+    if (timedOut(signal) && !reportMediaFetchFailure(error)) {
+      reportMediaFetchFailure(timeoutWithoutProgress());
+    }
     throw error;
   }
   const framesBefore = source.progress.framesFromAnyJob;
@@ -395,12 +398,11 @@ async function decodeMissingFrames(
         }
       }
       const target = targetDimensions(info.aspect, budgets);
-      const sink = new mediabunny.CanvasSink(track, {
-        width: target.width,
-        height: target.height,
-        fit: request.fit ?? "cover",
-        poolSize: 1,
-      });
+      const frames = new mediabunny.VideoSampleSink(track);
+      const sink: ThumbnailCanvasSink = {
+        canvasesAtTimestamps: (timestamps) =>
+          scaledFrames(frames, timestamps, target, request.fit ?? "cover"),
+      };
       const times = decodeTimesAtNearbyKeyframes();
       await decodeFrames(sink, times, slots, signal, resources, source.progress);
     }
@@ -409,6 +411,7 @@ async function decodeMissingFrames(
     return result;
   } catch (error) {
     source.release(isSourceFailure(error));
+    if (!signal.aborted) reportMediaFetchFailure(error);
     throw error;
   } finally {
     signal.removeEventListener("abort", releaseOnAbort);

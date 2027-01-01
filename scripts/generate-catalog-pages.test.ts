@@ -21,8 +21,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
+import type { RegistryItem } from "../packages/core/src/registry/types.ts";
 import { prepareSrcForElement } from "../packages/player/src/shader-options.ts";
 import {
+  generateItemMdx,
   groupForItem,
   mdxStringAttribute,
   mdxText,
@@ -33,6 +36,47 @@ import {
 } from "./generate-catalog-pages.ts";
 
 const here = join(fileURLToPath(import.meta.url), "..");
+
+describe("Studio catalog CTA", () => {
+  for (const kind of ["block", "component"] as const) {
+    it(`links the ${kind} to Studio once, below its description and before Install`, () => {
+      const base = {
+        name: "studio-cta-test",
+        title: 'Café & "Shapes" + 50% / 東京?',
+        description: "A catalog CTA fixture.",
+        files: [],
+      };
+      const manifest: RegistryItem =
+        kind === "block"
+          ? {
+              ...base,
+              type: "hyperframes:block",
+              dimensions: { width: 1920, height: 1080 },
+              duration: 5,
+            }
+          : { ...base, type: "hyperframes:component" };
+      const mdx = generateItemMdx(kind, manifest);
+      const link = /<a href="([^"]+)"[^>]*>Use this in Studio, free →<\/a>/g;
+      const matches = [...mdx.matchAll(link)];
+      assert.equal(matches.length, 1);
+      const href = matches[0]?.[1];
+      assert.ok(href);
+      const url = new URL(href.replace(/&amp;/g, "&"));
+      assert.equal(url.origin + url.pathname, "https://hyperframes.studio/agent");
+      assert.equal(url.searchParams.get("send"), "1");
+      assert.equal(url.searchParams.get("src"), `docs-${kind}-${manifest.name}`);
+      assert.equal(
+        url.searchParams.get("prompt"),
+        `Make a video with the ${manifest.title} ${kind}`,
+      );
+      assert.ok(mdx.indexOf(`<p>${manifest.description}</p>`) < mdx.indexOf("<a "));
+      assert.ok(mdx.indexOf("<a ") < mdx.indexOf('<CatalogSlot slot="install">'));
+      assert.ok(
+        mdx.includes(`Opens Studio with this ${kind} in the prompt · no credit card</span>`),
+      );
+    });
+  }
+});
 
 /** The player as the catalog uses it: no shader attributes at all, so its only
  *  effect on a src is whatever it does to the query it was handed. */
@@ -155,6 +199,38 @@ function formEncodingPlayer(src: string): string {
   if (index < 0) return src;
   return `${src.slice(0, index)}?${new URLSearchParams(src.slice(index + 1)).toString()}`;
 }
+
+describe("search title and description", () => {
+  const base = {
+    name: "seo-test",
+    type: "hyperframes:component" as const,
+    title: "Text Match Cut",
+    description: "The standfirst under the H1.",
+    files: [],
+  };
+  const frontmatter = (mdx: string) => mdx.split("---")[1] ?? "";
+
+  it("uses the short title and description when no seo fields are set", () => {
+    const fm = frontmatter(generateItemMdx("component", base));
+    assert.match(fm, /^title: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "The standfirst under the H1\."$/m);
+    assert.doesNotMatch(fm, /sidebarTitle/);
+  });
+
+  it("puts seoTitle and seoDescription in the frontmatter, keeping the H1, standfirst and nav label", () => {
+    const mdx = generateItemMdx("component", {
+      ...base,
+      seoTitle: "Text Match Cut Template: Free Animated Text Effect",
+      seoDescription: "A free text match cut template.",
+    });
+    const fm = frontmatter(mdx);
+    assert.match(fm, /^title: "Text Match Cut Template: Free Animated Text Effect"$/m);
+    assert.match(fm, /^sidebarTitle: "Text Match Cut"$/m);
+    assert.match(fm, /^description: "A free text match cut template\."$/m);
+    assert.match(mdx, /<h1>Text Match Cut<\/h1>/);
+    assert.match(mdx, /<p>The standfirst under the H1\.<\/p>/);
+  });
+});
 
 describe("hfv round trip", () => {
   const assertDeclaredSurvives = (demoSrc: string): void => {
@@ -385,5 +461,61 @@ describe("Cursors shelf", () => {
       "HTML-in-Canvas",
     );
     assert.equal(component(["video-primitive", "cursor"]), "Motion Primitives");
+  });
+});
+
+describe("the example under Variables", () => {
+  const win = new Window();
+  /** The defaults the example on an item's page gives once a browser has read it; null without an example. */
+  const exampleValues = (kind: "block" | "component", manifest: RegistryItem): unknown => {
+    const mdx = generateItemMdx(kind, manifest);
+    const example = /```html wrap\n(<div\n[^]*?data-variable-values=[^]*?<\/div>)\n```/.exec(
+      mdx,
+    )?.[1];
+    if (example === undefined) return null;
+    const holder = win.document.createElement("div");
+    holder.innerHTML = example;
+    return JSON.parse(holder.firstElementChild?.getAttribute("data-variable-values") ?? "");
+  };
+  const defaultsOf = (manifest: RegistryItem) =>
+    Object.fromEntries(
+      ((manifest as { variables?: { id: string; default?: unknown }[] }).variables ?? [])
+        .filter((v) => v.default !== undefined)
+        .map((v) => [v.id, v.default]),
+    );
+
+  it("gives back every catalog item's own defaults", () => {
+    let examples = 0;
+    const wrong: string[] = [];
+    const registry = join(here, "..", "registry");
+    const read = (...path: string[]) => JSON.parse(readFileSync(join(registry, ...path), "utf-8"));
+    for (const { name, type } of read("registry.json").items as RegistryItem[]) {
+      if (type !== "hyperframes:block" && type !== "hyperframes:component") continue;
+      const kind = type === "hyperframes:block" ? "block" : "component";
+      const manifest: RegistryItem = read(`${kind}s`, name, "registry-item.json");
+      const defaults = defaultsOf(manifest);
+      if (Object.keys(defaults).length === 0) continue;
+      examples += 1;
+      try {
+        assert.deepEqual(exampleValues(kind, manifest), defaults);
+      } catch {
+        wrong.push(name);
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.ok(examples > 200, `only ${examples} examples were read`);
+  });
+
+  it("gives back quotes and character references as they were written", () => {
+    const text = `it's "A & B", &amp; and &#39;`;
+    const manifest = {
+      name: "quotes-test",
+      type: "hyperframes:component" as const,
+      title: "Quotes",
+      description: "Quotes in a default.",
+      files: [],
+      variables: [{ id: "text", type: "string", label: "Text", default: text }],
+    };
+    assert.deepEqual(exampleValues("component", manifest), { text });
   });
 });

@@ -9,6 +9,7 @@
 import { freemem } from "node:os";
 import type { CanvasResolution, Fps } from "@hyperframes/core";
 import { fpsToNumber } from "@hyperframes/core";
+import { redactKnownPaths } from "@hyperframes/core/telemetry-redaction";
 import type { RenderJob, RenderPerfSummary } from "@hyperframes/producer";
 import { trackRenderComplete, trackRenderError } from "../telemetry/events.js";
 import { renderMotionBlurTelemetryPayload } from "../telemetry/renderMotionBlur.js";
@@ -16,10 +17,12 @@ import {
   renderJobObservabilityTelemetryPayload,
   renderObservabilityTelemetryPayload,
 } from "../telemetry/renderObservability.js";
+import { normalizeStageCode } from "../telemetry/stageCode.js";
 import { bytesToMb } from "../telemetry/system.js";
 import type { RenderCpuTelemetryPayload } from "../telemetry/renderCpu.js";
 
 export interface StudioRenderOpts {
+  project: { dir: string; id: string; title?: string };
   fps: Fps;
   quality: string;
   format?: "mp4" | "webm" | "mov" | "gif";
@@ -117,7 +120,6 @@ function perfPayload(
 export function emitStudioRenderError(
   opts: StudioRenderOpts,
   elapsedMs: number,
-  failedStage: string | undefined,
   err: unknown,
   job: RenderJob | undefined,
   cpuUsage: RenderCpuTelemetryPayload = {},
@@ -127,14 +129,20 @@ export function emitStudioRenderError(
   // failures we genuinely don't know one. The CLI side has the value from
   // `options.workers` even before `job.perfSummary` exists; studio doesn't.
   if (opts.telemetryOptOut === true) return;
+  const { dir, id, title = "" } = opts.project;
   trackRenderError({
     fps: fpsToNumber(opts.fps),
     quality: opts.quality,
     docker: false,
     gpu: opts.useGpu === true,
     source: "studio",
-    failedStage,
-    errorMessage: err instanceof Error ? err.message : String(err),
+    failedStage: job?.failedStage,
+    failedStageCode: normalizeStageCode(job?.failedStage || "pipeline"),
+    errorMessage: redactKnownPaths(err instanceof Error ? err.message : String(err), [
+      dir,
+      id,
+      title,
+    ]),
     elapsedMs,
     outputFormat: opts.format,
     outputResolutionPreset: opts.outputResolution,

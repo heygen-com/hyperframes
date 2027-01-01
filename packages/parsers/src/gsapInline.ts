@@ -29,6 +29,7 @@ const SKIP_KEYS = new Set([
   "__hfProvenance",
   "__hfOrder",
   "__hfSiteStart",
+  "__hfSiteEnd",
 ]);
 
 const FUNCTION_TYPES = new Set([
@@ -41,6 +42,14 @@ const GSAP_METHODS = new Set(["set", "to", "from", "fromTo"]);
 // Bounds on synthetic expansion (recursion + iteration runaway guards).
 const MAX_DEPTH = 8;
 const MAX_ITERS = 512;
+// ponytail: clone budget per script; >10x the measured max of 21,000 (registry, examples, skills, docs, producer tests).
+const MAX_EXPANDED_NODES = 250_000;
+
+export function expansionBudget(): { left: number } {
+  return { left: MAX_EXPANDED_NODES };
+}
+
+class ExpansionBudgetExceeded extends Error {}
 
 export function isFunctionNode(node: Node): boolean {
   return !!node && FUNCTION_TYPES.has(node.type);
@@ -56,7 +65,7 @@ function isNode(x: Node): boolean {
  * The one place array-vs-single child traversal lives, so walkers stay flat.
  */
 function transformChildren(node: Node, fn: (child: Node) => Node): void {
-  for (const key of Object.keys(node)) {
+  for (const key in node) {
     if (SKIP_KEYS.has(key) || isNonValueIdentifierSlot(node, key)) continue;
     const child = node[key];
     if (Array.isArray(child)) {
@@ -132,9 +141,10 @@ export function substituteParams(node: Node, bindings: ReadonlyMap<string, Node>
 }
 
 function replace(node: Node, bindings: ReadonlyMap<string, Node>): Node {
-  if (!isNode(node)) return node;
+  // A value put in from outside keeps its own names, even when this scope has a variable spelled the same.
+  if (!isNode(node) || node.__hfFromOutside) return node;
   if (node.type === "Identifier" && bindings.has(node.name)) {
-    return cloneNode(bindings.get(node.name));
+    return { ...cloneNode(bindings.get(node.name)), __hfFromOutside: true };
   }
   transformChildren(node, (child) => replace(child, bindings));
   return node;
@@ -172,6 +182,15 @@ interface ExpandCtx {
   order: { n: number };
   /** Source offset of the top-level statement being expanded; tweens inherit it as their sort site. */
   rootStart: number;
+  rootEnd: number;
+  budget: { left: number };
+}
+
+export function childNodes(node: Node): Node[] {
+  return Object.keys(node)
+    .filter((key) => !SKIP_KEYS.has(key))
+    .flatMap((key) => node[key])
+    .filter(isNode);
 }
 
 function walkNodes(node: Node, fn: (n: Node) => void): void {
@@ -395,9 +414,17 @@ function isExplicitUndefined(node: Node | undefined): boolean {
   );
 }
 
+function hasSpreadArgument(call: Node): boolean {
+  return !!call.arguments?.some((arg: Node) => arg?.type === "SpreadElement");
+}
+
 /** Resolve one call exactly as JavaScript binds identifier/default parameters. */
-function resolveHelperBindings(call: Node, params: SupportedParam[]): Map<string, Node> | null {
-  if (call.arguments?.some((arg: Node) => arg?.type === "SpreadElement")) return null;
+function resolveHelperBindings(
+  call: Node,
+  params: SupportedParam[],
+  ctx: ExpandCtx,
+): Map<string, Node> | null {
+  if (hasSpreadArgument(call)) return null;
 
   const bindings = new Map<string, Node>();
   for (let i = 0; i < params.length; i++) {
@@ -406,6 +433,7 @@ function resolveHelperBindings(call: Node, params: SupportedParam[]): Map<string
     if (arg && !isExplicitUndefined(arg)) {
       bindings.set(param.name, arg);
     } else if (param.defaultExpression) {
+      chargeBudget([param.defaultExpression], bindings, ctx);
       bindings.set(param.name, substituteParams(cloneNode(param.defaultExpression), bindings));
     } else {
       // Omitted required parameters are still bound by JavaScript. Keeping an
@@ -443,7 +471,7 @@ function safelyDroppable(program: Node, candidates: Map<string, Node>): Map<stri
     bump(stmtCalls, call.callee.name);
     const fn = candidates.get(call.callee.name);
     const params = fn && supportedParams(fn);
-    if (!params || !resolveHelperBindings(call, params)) unbindable.add(call.callee.name);
+    if (!params || hasSpreadArgument(call)) unbindable.add(call.callee.name);
   });
   const safe = new Map<string, Node>();
   for (const [name, fn] of candidates) {
@@ -495,8 +523,35 @@ function tagTimelineCalls(stmts: Node[], prov: GsapProvenance, ctx: ExpandCtx): 
       tagProvenance(n, { ...prov });
       n.__hfOrder = ctx.order.n++;
       n.__hfSiteStart = ctx.rootStart;
+      n.__hfSiteEnd = ctx.rootEnd;
     }
   }
+}
+
+function nodeCount(root: Node): number {
+  let n = 0;
+  walkNodes(root, () => n++);
+  return n;
+}
+
+/** Charge the nodes about to be cloned (and a fixed cost), plus each bound argument's size per use; abort past the budget. */
+function chargeBudget(
+  stmts: Node[],
+  bindings: Map<string, Node>,
+  ctx: ExpandCtx,
+  fixedCost = 0,
+): void {
+  const bindingSize = new Map<string, number>();
+  ctx.budget.left -= fixedCost;
+  for (const stmt of stmts) {
+    walkNodes(stmt, (n) => {
+      ctx.budget.left--;
+      if (n.type !== "Identifier" || !bindings.has(n.name)) return;
+      if (!bindingSize.has(n.name)) bindingSize.set(n.name, nodeCount(bindings.get(n.name)));
+      ctx.budget.left -= bindingSize.get(n.name)!;
+    });
+  }
+  if (ctx.budget.left < 0) throw new ExpansionBudgetExceeded();
 }
 
 /** Clone a body as one scope, substitute the bindings, tag provenance, recurse. */
@@ -506,6 +561,7 @@ function expandBody(
   prov: GsapProvenance,
   ctx: ExpandCtx,
 ): Node[] {
+  chargeBudget(bodyStmts, bindings, ctx, 1 + bindings.size);
   const block = substituteParams(cloneNode({ type: "BlockStatement", body: bodyStmts }), bindings);
   tagProvenance(block, prov);
   tagTimelineCalls(block.body, prov, ctx);
@@ -513,7 +569,20 @@ function expandBody(
   // Keep each synthetic expansion in its own lexical scope. Flattening repeated
   // loop/helper bodies into Program scope makes same-named local DOM bindings
   // overwrite one another during selector analysis.
-  return [block];
+  const shadowed = collectBoundNames({ type: "BlockStatement", body: bodyStmts });
+  const unread = [...bindings].filter(([name]) => shadowed.has(name)).map(([, value]) => value);
+  return unread.length > 0 ? [block, erased(unread)] : [block];
+}
+
+/** Keeps code the expansion drops but the script still reads, so a search for a value's uses finds it. */
+const erased = (nodes: Node[]): Node => ({ type: "EmptyStatement", erased: nodes });
+
+function readsArguments(fn: Node): boolean {
+  let reads = false;
+  walkNodes(fn.body, (n) => {
+    if (n.type === "Identifier" && n.name === "arguments") reads = true;
+  });
+  return reads;
 }
 
 function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
@@ -521,7 +590,7 @@ function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
   if (!fn) return null;
   const params = supportedParams(fn);
   if (!params) return null;
-  const bindings = resolveHelperBindings(call, params);
+  const bindings = resolveHelperBindings(call, params, ctx);
   if (!bindings) return null;
   const prov: GsapProvenance = {
     kind: "helper",
@@ -529,7 +598,8 @@ function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
     callSite: ++ctx.site.n,
     sourceRange: rangeOf(call),
   };
-  return expandBody(fn.body.body, bindings, prov, ctx);
+  const body = expandBody(fn.body.body, bindings, prov, ctx);
+  return readsArguments(fn) ? [...body, erased(call.arguments)] : body;
 }
 
 function assignStep(update: Node, resolve: LiteralResolver): number | undefined {
@@ -601,11 +671,14 @@ function unrollFor(stmt: Node, ctx: ExpandCtx): Node[] | null {
   const h = parseForHeader(stmt, ctx.resolve);
   if (!h) return null;
   const body = bodyStatements(stmt.body);
-  const out: Node[] = [];
+  const out: Node[] = [erased([stmt.init, stmt.test, stmt.update])];
+  let count = 0;
+  for (let x = h.start; loopSatisfied(h.op, x, h.end); x += h.step) {
+    if (++count > MAX_ITERS) return null;
+  }
   const site = ++ctx.site.n;
   let iteration = 0;
   for (let x = h.start; loopSatisfied(h.op, x, h.end); x += h.step) {
-    if (iteration >= MAX_ITERS) return null;
     const prov: GsapProvenance = {
       kind: "loop",
       callSite: site,
@@ -634,7 +707,8 @@ function unrollOverArray(
   idxName: string | null,
   range: [number, number] | undefined,
   ctx: ExpandCtx,
-): Node[] {
+): Node[] | null {
+  if (elements.length > MAX_ITERS) return null;
   const out: Node[] = [];
   const site = ++ctx.site.n;
   elements.forEach((el, i) => {
@@ -694,7 +768,7 @@ function unrollForEach(call: Node, ctx: ExpandCtx): Node[] | null {
   if (!target) return null;
   const params = callbackParamNames(target.cb);
   if (!params) return null;
-  return unrollOverArray(
+  const unrolled = unrollOverArray(
     target.elements,
     bodyStatements(target.cb.body),
     params.el,
@@ -702,6 +776,8 @@ function unrollForEach(call: Node, ctx: ExpandCtx): Node[] | null {
     rangeOf(call),
     ctx,
   );
+  const readsList = target.cb.params.length > 2 || readsArguments(target.cb);
+  return unrolled && readsList ? [...unrolled, erased(target.elements)] : unrolled;
 }
 
 function expandCall(call: Node, ctx: ExpandCtx): Node[] | null {
@@ -737,13 +813,18 @@ function expandStatements(stmts: Node[], ctx: ExpandCtx): Node[] {
  * statements, each tagged with provenance. Mutates `ast` in place (caller owns
  * the freshly-parsed tree). Constructs it can't statically resolve are left
  * untouched, so the parser falls back to current behavior for them.
+ *
+ * An overrun leaves `ast` as received: `ast.body` is assigned only after every statement expanded.
  */
 export function inlineComputedTimelines(
   ast: Node,
   timelineVar: string,
   resolve: LiteralResolver,
+  budget: { left: number } = expansionBudget(),
 ): void {
+  const stmts: Node[] = ast.body ?? [];
   const helpers = collectInlinableHelpers(ast, timelineVar);
+  if (helpers.size === 0 && !hasTopLevelExpandableLoop(stmts)) return;
   const ctx: ExpandCtx = {
     helpers,
     timelineVar,
@@ -752,10 +833,33 @@ export function inlineComputedTimelines(
     site: { n: 0 },
     order: { n: 0 },
     rootStart: 0,
+    rootEnd: 0,
+    budget,
   };
-  const body = (ast.body ?? []).filter((stmt: Node) => !isHelperDecl(stmt, helpers));
-  ast.body = body.flatMap((stmt: Node) => {
-    ctx.rootStart = stmt.start;
-    return expandStatements([stmt], ctx);
-  });
+  const body =
+    helpers.size === 0 ? stmts : stmts.filter((stmt: Node) => !isHelperDecl(stmt, helpers));
+  try {
+    ast.body = body.flatMap((stmt: Node) => {
+      ctx.rootStart = stmt.start;
+      ctx.rootEnd = stmt.end;
+      return expandStatements([stmt], ctx);
+    });
+  } catch (error) {
+    if (!(error instanceof ExpansionBudgetExceeded)) throw error;
+  }
+}
+
+function hasTopLevelExpandableLoop(stmts: Node[]): boolean {
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i];
+    if (stmt.type === "ForStatement" || stmt.type === "ForOfStatement") return true;
+    if (
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression?.type === "CallExpression" &&
+      isForEachCall(stmt.expression.callee)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

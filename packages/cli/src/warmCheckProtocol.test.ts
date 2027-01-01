@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   Frame,
@@ -7,8 +7,11 @@ import {
   envDigest,
   frameForwarder,
   frameReader,
+  matchingWarmEnvironment,
+  parseWarmServerArgs,
   warmCheckDirectory,
   warmCheckEndpoint,
+  warmServerArgs,
 } from "./warmCheckProtocol.js";
 
 const TOKEN = "a".repeat(64);
@@ -26,6 +29,17 @@ describe.skipIf(process.platform === "win32")("the warm check endpoint", () => {
     expect(endpoint?.address.startsWith(join(runtime, "hyperframes-warm"))).toBe(true);
     expect(endpoint?.token).toMatch(/^[0-9a-f]{64}$/);
     expect(warmCheckEndpoint({ XDG_RUNTIME_DIR: runtime })).toEqual(endpoint);
+  });
+
+  // fails without the fix: a snapshot could reach a warm process left by another command or CLI version.
+  it("gives each command and CLI version its own socket in the same private directory", () => {
+    const env = { XDG_RUNTIME_DIR: base() };
+    const check = warmCheckEndpoint(env)!;
+    const snapshot = warmCheckEndpoint(env, "snapshot")!;
+    expect(snapshot.address.startsWith(join(env.XDG_RUNTIME_DIR, "hyperframes-warm"))).toBe(true);
+    expect(snapshot.token).toBe(check.token);
+    expect(snapshot.address).not.toBe(check.address);
+    expect(warmCheckEndpoint(env, "snapshot", "0.0.0-other")!.address).not.toBe(snapshot.address);
   });
 
   it("refuses a directory others can write to, or one that is a symlink", () => {
@@ -71,6 +85,65 @@ describe("envDigest", () => {
   });
 });
 
+describe("matchingWarmEnvironment", () => {
+  const previous = resolve("previous.ndjson");
+  const current = resolve("current-$&.ndjson");
+  const env = (path: string, extra: Record<string, unknown> = {}) => {
+    const capabilities = { ...extra, events: { transport: { type: "ndjson-file", path } } };
+    return { HF_TOOL_CONTEXT: JSON.stringify({ version: 1, capabilities }, null, 2) };
+  };
+  const request = { eventsPath: current, envDigest: envDigest(TOKEN, env(current)) };
+
+  it("allows a new destination and preserves the declaration's formatting", () => {
+    const other = { "project-lock": { waitMs: 100 }, future: { x: 1 } };
+    const start = env(previous, other);
+    const next = env(current, other);
+    const changed = { eventsPath: current, envDigest: envDigest(TOKEN, next) };
+    expect(matchingWarmEnvironment(TOKEN, start, changed)).toEqual(next);
+    expect(start).toEqual(env(previous, other));
+  });
+
+  it("declines a different lock, review, unknown capability or environment variable", () => {
+    for (const start of [
+      env(previous, { "project-lock": { waitMs: 100 } }),
+      env(previous, { "check-review": { inspect: true } }),
+      env(previous, { future: true }),
+      ...[
+        "HYPERFRAMES_BROWSER_PATH",
+        "PRODUCER_HEADLESS_SHELL_PATH",
+        "NODE_OPTIONS",
+        "PATH",
+        "HTTPS_PROXY",
+        "SHLVL",
+        "OTHER",
+      ].map((key) => ({ ...env(previous), [key]: "1" })),
+    ]) {
+      expect(matchingWarmEnvironment(TOKEN, start, request)).toBeUndefined();
+    }
+  });
+
+  it("requires an existing declaration and the exact requested absolute path", () => {
+    for (const start of [{}, { HF_TOOL_CONTEXT: "{" }, env("relative.ndjson")]) {
+      expect(matchingWarmEnvironment(TOKEN, start, request)).toBeUndefined();
+    }
+    const relative = "relative.ndjson";
+    for (const invalid of [
+      { envDigest: request.envDigest },
+      { ...request, eventsPath: previous },
+      { eventsPath: relative, envDigest: envDigest(TOKEN, env(relative)) },
+    ]) {
+      expect(matchingWarmEnvironment(TOKEN, env(previous), invalid)).toBeUndefined();
+    }
+  });
+
+  it("declines a change to a matching string outside the events transport", () => {
+    const start = env(previous, { other: previous });
+    const changed = env(previous, { other: current });
+    const mismatch = { eventsPath: current, envDigest: envDigest(TOKEN, changed) };
+    expect(matchingWarmEnvironment(TOKEN, start, mismatch)).toBeUndefined();
+  });
+});
+
 describe("frames", () => {
   it("decodes frames however the bytes are split", () => {
     const bytes = Buffer.concat([
@@ -110,5 +183,27 @@ describe("frameForwarder", () => {
     const seen: string[] = [];
     frameReader((_type, body) => seen.push(body.toString()))(Buffer.concat(sent));
     expect(seen).toEqual(["one ", "two ", "thrée"]);
+  });
+});
+
+// fails without the fix: a caller running several renders at once could not tell whose warm check server was whose.
+describe("the warm server's command line", () => {
+  it("names the caller's owner and hands the check its own args back", () => {
+    const argv = warmServerArgs("snapshot", ["--json", "./film"], { HYPERFRAMES_OWNER: "run-7" });
+    expect(argv).toContain("--hyperframes-owner=run-7");
+    expect(parseWarmServerArgs(argv)).toEqual({
+      idleMs: 300_000,
+      command: "snapshot",
+      commandArgs: ["--json", "./film"],
+    });
+  });
+
+  it("names no owner when the caller sets none or one that is not a plain id", () => {
+    for (const owner of [undefined, "", "a b", "x".repeat(65)])
+      expect(warmServerArgs("check", ["."], { HYPERFRAMES_OWNER: owner })).toEqual([
+        "300000",
+        "check",
+        ".",
+      ]);
   });
 });

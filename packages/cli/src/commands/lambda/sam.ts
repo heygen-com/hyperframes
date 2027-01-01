@@ -22,6 +22,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CliUsageError } from "../../utils/commandResult.js";
+import { projectCopyHint } from "../../utils/projectCopyHint.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 /** Throws with a clear hint when the SAM CLI is not on PATH. */
 function assertSamAvailable(): void {
@@ -29,7 +31,8 @@ function assertSamAvailable(): void {
     execFileSync("sam", ["--version"], { stdio: "ignore" });
   } catch {
     throw new Error(
-      "`sam` CLI not found on PATH. Install AWS SAM CLI from https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html and retry.",
+      "`sam` CLI not found on PATH. Install AWS SAM CLI from https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html and retry." +
+        projectCopyHint("sam"),
     );
   }
 }
@@ -40,7 +43,8 @@ function assertAwsCliAvailable(): void {
     execFileSync("aws", ["--version"], { stdio: "ignore" });
   } catch {
     throw new Error(
-      "`aws` CLI not found on PATH. Install from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html and configure credentials before retrying.",
+      "`aws` CLI not found on PATH. Install from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html and configure credentials before retrying." +
+        projectCopyHint("aws"),
     );
   }
 }
@@ -82,8 +86,14 @@ export function locateSamTemplate(repoRoot: string): string {
 export function parseReservedConcurrency(raw: unknown): number | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
   if (raw === "none") return -1;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1) {
+  const token = String(raw);
+  if (!/^-?\d+$/.test(token)) {
+    throw new CliUsageError(
+      `[lambda] --concurrency must be a positive integer or "none"; got ${String(raw)}`,
+    );
+  }
+  const n = Number.parseInt(token, 10);
+  if (!Number.isSafeInteger(n) || n < 1) {
     throw new CliUsageError(
       `[lambda] --concurrency must be a positive integer or "none"; got ${String(raw)}`,
     );
@@ -129,8 +139,8 @@ export function samDeploy(opts: DeployOptions): void {
       `[lambda] sam deploy exited with code ${result.status ?? "unknown"}\n` +
         `If a prior attempt left a stack in ROLLBACK_COMPLETE, CloudFormation can't reuse it. ` +
         `Delete it before retrying:\n` +
-        `  aws cloudformation delete-stack --stack-name aws-sam-cli-managed-default --region ${opts.region}\n` +
-        `  aws cloudformation delete-stack --stack-name ${opts.stackName} --region ${opts.region}\n` +
+        `  aws cloudformation delete-stack --stack-name aws-sam-cli-managed-default --region ${wordArg(opts.region, "<region>")}\n` +
+        `  aws cloudformation delete-stack --stack-name ${wordArg(opts.stackName, "<stack name>")} --region ${wordArg(opts.region, "<region>")}\n` +
         `(the first is SAM's managed artifacts stack from --resolve-s3; the second is the render stack).`,
     );
   }

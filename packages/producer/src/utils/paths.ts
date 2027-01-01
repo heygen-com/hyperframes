@@ -5,13 +5,24 @@
 import {
   basename,
   join,
+  sep,
   resolve as nodeResolve,
   relative as nodeRelative,
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
-import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
+import { shownFile, withOwnerPaths } from "@hyperframes/engine";
+import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import {
+  type LeftOutReason,
+  leftOutWarning,
+  linksOutside,
+  type OutsideFilePolicy,
+  outsideLinkRefusal,
+} from "@hyperframes/studio-server/outside-file";
+
+export type { OutsideFilePolicy };
+import { realFilePath } from "@hyperframes/studio-server/safe-path";
 
 export interface RenderPaths {
   absoluteProjectDir: string;
@@ -64,6 +75,51 @@ export function isPathInside(
   // is above the parent, and an absolute path when they live on different
   // drives/volumes (Windows) — none of which count as "inside".
   return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
+}
+
+/** `error` with `paths` as the owner's files, those of them that are files of the project. */
+export function withProjectFile<E extends Error>(
+  error: E,
+  projectDir: string,
+  ...paths: string[]
+): E {
+  const inside = paths.filter((path) => isPathInside(path, projectDir));
+  const files = inside.map((path) => nodeRelative(projectDir, path).split(sep).join("/"));
+  return withOwnerPaths(error, files.filter(Boolean));
+}
+
+/** True when `assetRoot` is set and `path`, symlinks resolved, leaves it. */
+export function escapesAssetRoot(path: string, assetRoot: string | undefined): boolean {
+  return assetRoot !== undefined && !isSafePath(assetRoot, path);
+}
+
+/** Why a trusted local render leaves out `path`, which leads outside `projectDir`, as publish does; null to bring it in. */
+export function outsideAssetRefusal(
+  projectDir: string,
+  path: string,
+  policy: OutsideFilePolicy = {},
+): LeftOutReason | null {
+  if (linksOutside(projectDir, path)) return outsideLinkRefusal(projectDir, path, policy);
+  const privateByAnotherSpelling =
+    !isPathInside(path, projectDir) && isPrivateFileUnder(projectDir, path, isStudioPrivatePath);
+  return privateByAnotherSpelling ? "blocklisted" : null;
+}
+
+export const leftOutOfRender = (file: string, reference: string, reason: LeftOutReason): string =>
+  leftOutWarning(file, shownFile(reference), reason, "render");
+
+/** True, after a warning, when a trusted local render must not serve or copy `path`, a project file that leads outside. */
+export function refusesOutsideLink(
+  projectDir: string,
+  path: string,
+  warn: (line: string) => void,
+  policy: OutsideFilePolicy = {},
+) {
+  const refusal = outsideAssetRefusal(projectDir, path, policy);
+  if (!refusal) return false;
+  const file = nodeRelative(projectDir, path).split(sep).join("/");
+  warn(leftOutOfRender(shownFile(file), realFilePath(path), refusal));
+  return true;
 }
 
 /**
@@ -120,9 +176,7 @@ export function formatCaptureFrameName(index: number, ext: string): string {
   return `frame_${String(index).padStart(6, "0")}.${ext}`;
 }
 
-export function formatExportFrameName(index: number, ext: string): string {
-  return `frame_${String(index + 1).padStart(6, "0")}.${ext}`;
-}
+export { formatExportFrameName } from "./exportFrameName.js";
 
 export function resolveRenderPaths(
   projectDir: string,
@@ -135,13 +189,4 @@ export function resolveRenderPaths(
   const absoluteOutputPath = nodeResolve(resolvedOutputPath);
 
   return { absoluteProjectDir, absoluteOutputPath };
-}
-
-/** The project file a data-composition-src names, as the preview reads it; null when it leaves the project. */
-export function resolveCompositionSrc(projectDir: string, src: string): string | null {
-  const rooted = (value: string) => nodeResolve(projectDir, value.replace(/^(?:\.?[\\/])+/, ""));
-  const decoded = rooted(decodedUrlPath(src));
-  if (!isPathInside(decoded, projectDir)) return null;
-  const raw = rooted(src);
-  return !existsSync(decoded) && isPathInside(raw, projectDir) && existsSync(raw) ? raw : decoded;
 }

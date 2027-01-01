@@ -56,6 +56,17 @@ describe("bindings index", () => {
     );
   });
 
+  it("prefers a variable's own record over an earlier alias of it", () => {
+    appendBinding(dir, {
+      ...REC,
+      figmaId: "VariableID:9:1",
+      aliasChain: ["VariableID:9:1", REC.figmaId],
+      compositionVariableId: "figma:button/bg",
+    });
+    appendBinding(dir, REC);
+    expect(findBindingByFigmaId(dir, REC.figmaId)?.compositionVariableId).toBe("figma:Blue/500");
+  });
+
   it("persists answered library-file mappings (asked once per project)", () => {
     expect(readLibraryMap(dir)).toEqual({});
     recordLibraryFile(dir, "libkey-1", "LIBFILE");

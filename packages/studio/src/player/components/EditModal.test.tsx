@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditPopover } from "./EditModal";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,6 +28,29 @@ describe("EditPopover", () => {
     const textarea = document.querySelector("textarea");
     expect(textarea).not.toBeNull();
     expect(panel.contains(textarea)).toBe(false);
+
+    act(() => root.unmount());
+  });
+
+  it("stays open on the Escape that cancels an IME conversion, and closes on the next one", () => {
+    const onClose = vi.fn();
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() =>
+      root.render(
+        <EditPopover rangeStart={1} rangeEnd={2} anchorX={400} anchorY={300} onClose={onClose} />,
+      ),
+    );
+    const press = (init: KeyboardEventInit) =>
+      act(() => {
+        document
+          .querySelector("textarea")!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...init }));
+      });
+
+    press({ isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    press({});
+    expect(onClose).toHaveBeenCalledTimes(1);
 
     act(() => root.unmount());
   });

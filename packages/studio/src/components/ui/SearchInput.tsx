@@ -1,5 +1,3 @@
-// fallow-ignore-file unused-file
-// (consumers land in the sidebar/panels PR later in this stack)
 import { type InputHTMLAttributes } from "react";
 
 interface SearchInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "type"> {
@@ -45,6 +43,7 @@ export function SearchInput({ className = "", ...props }: SearchInputProps) {
       </svg>
       <input
         type="text"
+        data-holds-no-edit
         className="min-w-0 w-full bg-transparent text-[11px] text-panel-text-1 outline-hidden placeholder:text-panel-text-5"
         {...props}
       />

@@ -1,11 +1,17 @@
+import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
+import {
+  outsideTextChange,
+  sameTextAsWritten,
+  sayingTypedWords,
+  TEXT_CHANGED_OUTSIDE,
+} from "./savedText";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
-import { refreshTimelineRowText } from "./refreshTimelineRowText";
 import { normalizeDomEditStyleValue } from "../utils/studioHelpers";
 import { injectPreviewGoogleFont, injectPreviewImportedFont } from "../utils/studioFontHelpers";
 import {
   buildDomEditRichTextPatchOperation,
-  findElementForSelection,
   getDomEditTargetKey,
   isTextEditableSelection,
   buildDefaultDomEditTextField,
@@ -14,20 +20,41 @@ import {
 } from "../components/editor/domEditing";
 import type { ImportedFontAsset } from "../components/editor/fontAssets";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
-import { canEditElementTextInline } from "../components/editor/domEditInlineText";
+import { GONE, liveInlineTextSelection, sealedInlineTextSelection } from "./inlineTextSelection";
+import { previewStandIn } from "../components/editor/previewDrafts";
 import { buildNextDomTextFields, planDomTextCommit } from "./domEditTextCommitPlan";
 import { reportDomEditPersistFailure } from "./domEditPersistFailure";
 import {
-  bumpDomEditCommitMapVersion,
+  drawFileAgain,
+  resyncDomTextSelectionFromPreview,
+  textWriteSteps,
+  textEditNotSaved,
+  selectionAtTurn,
+} from "./domEditTextWriteSteps";
+import {
+  claimTextWrite,
+  textWriteOrder,
+  type TextWriteOrder,
   domEditCommitDeclined,
   runDomEditCommit,
   runReportedDomEditCommit,
   type DomEditCommitOutcome,
 } from "./domEditCommitRunner";
 import { commitDomStyles } from "./domStyleCommit";
+import { afterSealedDraw, editPreviewElement } from "../player/lib/previewElements";
 import { useDomEditAttributeCommits } from "./useDomEditAttributeCommits";
-import type { InlineTextEditCommit } from "./useInlineTextEdit";
-import type { ResolveDomSelectionOptions } from "./useDomSelectionTypes";
+import { endInlineEditOn, textSaveEnded, type InlineTextEditCommit } from "./useInlineTextEdit";
+import {
+  fieldSave,
+  landedFields,
+  type TextSaveBookkeeping,
+  landedTextFor,
+  nextTextSaveOrder,
+  queueTextSave,
+  rememberTextTarget,
+  requestedOrder,
+} from "./textSaves";
+import type { UseDomSelectionReturn } from "./useDomSelectionTypes";
 
 // ── Types ──
 
@@ -36,41 +63,29 @@ export interface UseDomEditTextCommitsParams {
   previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
   showToast: (message: string, tone?: "error" | "info") => void;
   domEditSelection: DomEditSelection | null;
-  applyDomSelection: (
-    selection: DomEditSelection | null,
-    options?: { revealPanel?: boolean; additive?: boolean; preserveGroup?: boolean },
-  ) => void;
+  applyDomSelection: UseDomSelectionReturn["applyDomSelection"];
   refreshDomEditSelectionFromPreview: (selection: DomEditSelection) => void;
-  buildDomSelectionFromTarget: (
-    target: HTMLElement,
-    options?: ResolveDomSelectionOptions,
-  ) => Promise<DomEditSelection | null>;
+  buildDomSelectionFromTarget: UseDomSelectionReturn["buildDomSelectionFromTarget"];
   persistDomEditOperations: PersistDomEditOperations;
   resolveImportedFontAsset: (fontFamilyValue: string) => ImportedFontAsset | null;
   readOnlyPreview: boolean;
+  /** Draws the file again: what a failed save falls back to when no save of its target reached the file. */
+  reloadPreview: () => void;
 }
 
-function canCommitInlineTextSelection(selection: DomEditSelection, element: HTMLElement): boolean {
-  if (selection.isCompositionHost || selection.isInsideLockedComposition) return false;
-  return canEditElementTextInline(element);
-}
+export { textEditNotSaved };
 
-async function resyncDomTextSelectionFromPreview(
-  doc: Document | null | undefined,
-  selection: DomEditSelection,
-  activeCompPath: string | null,
-  buildDomSelectionFromTarget: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
-  applyDomSelection: UseDomEditTextCommitsParams["applyDomSelection"],
-): Promise<void> {
-  if (!doc) return;
-  const refreshed = findElementForSelection(doc, selection, activeCompPath);
-  if (!refreshed) return;
-  refreshTimelineRowText(refreshed);
-  const nextSelection = await buildDomSelectionFromTarget(refreshed);
-  if (!nextSelection) return;
-  applyDomSelection(nextSelection, { revealPanel: false, preserveGroup: true });
+function claimTextFor(
+  order: TextWriteOrder,
+  element: HTMLElement,
+  key: string,
+  number: number,
+  composes = false,
+) {
+  const claim = claimTextWrite(order, key, number, () => textSaveEnded(element), composes);
+  if (claim) rememberTextTarget(element, order, key);
+  return claim;
 }
-
 // ── Hook ──
 
 export function useDomEditTextCommits({
@@ -84,13 +99,15 @@ export function useDomEditTextCommits({
   persistDomEditOperations,
   resolveImportedFontAsset,
   readOnlyPreview,
+  reloadPreview,
 }: UseDomEditTextCommitsParams) {
-  const latestReadOnlyPreviewRef = useRef(readOnlyPreview);
-  latestReadOnlyPreviewRef.current = readOnlyPreview;
-  const latestSelectionRef = useRef(domEditSelection);
-  latestSelectionRef.current = domEditSelection;
-  const domTextCommitVersionRef = useRef(new Map<string, symbol>());
-  const domStyleCommitVersionRef = useRef(new Map<string, symbol>());
+  const latestRef = useRef({ readOnlyPreview, selection: domEditSelection });
+  latestRef.current = { readOnlyPreview, selection: domEditSelection };
+  const writesRef = useRef<TextSaveBookkeeping>({
+    text: textWriteOrder(),
+    newestFieldSave: new Map(),
+    styleVersions: new Map(),
+  });
 
   const {
     handleDomAttributeCommit,
@@ -120,7 +137,7 @@ export function useDomEditTextCommits({
           previewIframeRef,
           persistDomEditOperations,
           showToast,
-          versions: domStyleCommitVersionRef.current,
+          versions: writesRef.current.styleVersions,
           resolveImportedFontAsset,
           resync: refreshDomEditSelectionFromPreview,
         },
@@ -147,65 +164,74 @@ export function useDomEditTextCommits({
     [domEditSelection, handleDomStyleCommitForSelection],
   );
 
-  const handleDomTextCommitForSelection = useCallback(
+  const commitTextForSelection = useCallback(
     async (
       selection: DomEditSelection,
       value: string,
       fieldKey?: string,
     ): Promise<DomEditCommitOutcome> => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!isTextEditableSelection(selection)) {
         return domEditCommitDeclined("not-text-editable");
       }
-      const isLatestTextCommit = bumpDomEditCommitMapVersion(
-        domTextCommitVersionRef.current,
+      const ending = endInlineEditOn(selection.element);
+      const number = nextTextSaveOrder();
+      const field = `${getDomEditTargetKey(selection)}|${fieldKey ?? ""}`;
+      writesRef.current.newestFieldSave.set(field, number);
+      await ending;
+      const claim = claimTextFor(
+        writesRef.current.text,
+        selection.element,
         getDomEditTargetKey(selection),
+        number,
+        true,
       );
-      const nextTextFields = buildNextDomTextFields(selection.textFields, value, fieldKey);
-      const textCommit = planDomTextCommit(selection.textFields, nextTextFields, value);
-      const iframe = previewIframeRef.current;
-      const doc = iframe?.contentDocument;
-      let editedElement: HTMLElement | null = null;
-      let previousInnerHtml: string | null = null;
+      if (!claim) return { ok: true, changed: false };
+      const save = fieldSave(writesRef.current.newestFieldSave, field, number);
+      const landed = await selectionAtTurn(
+        claim,
+        selection,
+        buildDomSelectionFromTarget,
+        showToast,
+        fieldKey,
+      );
+      if (!landed) {
+        save.done();
+        return domEditCommitDeclined("preview-stale");
+      }
+      const nextTextFields = buildNextDomTextFields(landed.textFields, value, fieldKey);
+      const textCommit = planDomTextCommit(landed.textFields, nextTextFields, value);
+      const write = textWriteSteps({
+        iframe: previewIframeRef.current,
+        selection: landed,
+        activeCompPath,
+        textCommit,
+        text: value,
+        isLatest: claim,
+        showToast,
+        resync: {
+          buildDomSelectionFromTarget,
+          applyDomSelection,
+          refreshDomEditSelectionFromPreview,
+        },
+        reloadFromFile: () => drawFileAgain(reloadPreview),
+      });
 
       return runReportedDomEditCommit({
-        capture: () => {
-          if (!doc) return;
-          const el = findElementForSelection(doc, selection, activeCompPath);
-          if (!el) return;
-          editedElement = el;
-          previousInnerHtml = el.innerHTML;
-        },
-        apply: () => {
-          if (!editedElement) return;
-          if (textCommit.usesSerializedTextFields) {
-            editedElement.innerHTML = textCommit.nextContent;
-          } else {
-            editedElement.textContent = value;
-          }
-        },
+        ...write.steps,
         persist: () =>
-          persistDomEditOperations(selection, textCommit.operations, {
-            label: "Edit text",
-            skipRefresh: true,
-            shouldSave: isLatestTextCommit,
+          claim.write(async () => {
+            const result = await afterSealedDraw(write.sealedEdit(), (drawn) =>
+              persist(landed, textCommit.operations, {
+                label: "Edit text",
+                skipRefresh: drawn,
+                shouldSave: save.shouldSave,
+              }),
+            );
+            if (save.landed()) landedFields(claim, selection, nextTextFields, write.drawn());
+            save.done();
+            return result;
           }),
-        shouldRevert: () => isLatestTextCommit(),
-        revert: () => {
-          if (!editedElement || previousInnerHtml === null) return;
-          editedElement.innerHTML = previousInnerHtml;
-        },
-        onError: (error) =>
-          reportDomEditPersistFailure(selection, textCommit.operations, error, showToast),
-        shouldResync: isLatestTextCommit,
-        resync: () =>
-          resyncDomTextSelectionFromPreview(
-            doc,
-            selection,
-            activeCompPath,
-            buildDomSelectionFromTarget,
-            applyDomSelection,
-          ),
-        onFinally: isLatestTextCommit.release,
       });
     },
     [
@@ -214,8 +240,16 @@ export function useDomEditTextCommits({
       buildDomSelectionFromTarget,
       persistDomEditOperations,
       previewIframeRef,
+      refreshDomEditSelectionFromPreview,
+      reloadPreview,
       showToast,
     ],
+  );
+
+  const handleDomTextCommitForSelection = useCallback(
+    (selection: DomEditSelection, value: string, fieldKey?: string) =>
+      queueTextSave(selection.element, commitTextForSelection(selection, value, fieldKey)),
+    [commitTextForSelection],
   );
 
   const handleDomTextCommit = useCallback(
@@ -226,88 +260,108 @@ export function useDomEditTextCommits({
     [domEditSelection, handleDomTextCommitForSelection],
   );
 
-  /**
-   * Persist an element's own markup, for a text edit that styled part of it.
-   *
-   * Its own commit rather than a mode of the one above: that one plans a change
-   * to the text-field model, which escapes markup on the way out and refuses a
-   * change in child structure, and both of those are correct for the design
-   * panel. Styling a run of characters is neither of those things. The element
-   * already holds what the user typed, so there is nothing to apply, only
-   * something to save and something to put back if saving fails.
-   */
-  const handleDomRichTextCommit = useCallback(
-    async ({ element, html, previousHtml }: InlineTextEditCommit) => {
+  // An inline edit has already drawn its markup. Persist it directly so styled runs survive.
+  const commitRichText = useCallback(
+    async (
+      element: HTMLElement,
+      html: string,
+      previousHtml: string,
+      number: number,
+      openedOn?: DomEditSelection,
+    ) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
+      const outside = outsideTextChange(element);
+      const sealed = previewStandIn(element);
+      // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
-        if (element.isConnected && element.innerHTML === html) element.innerHTML = previousHtml;
+        const back = landedTextFor(element);
+        if (back === undefined || namesChildren(back)) return drawFileAgain(reloadPreview);
+        if (sealed)
+          void editPreviewElement(sealed.iframe, sealed.handle, { html: back, expect: html });
+        else if (element.isConnected && element.innerHTML === html) element.innerHTML = back;
       };
-      if (latestReadOnlyPreviewRef.current) return putBack();
+      if (latestRef.current.readOnlyPreview) return putBack();
       const refuse = (reason: string) => {
         console.error("[Studio] text edit not saved:", reason, element);
-        showToast(`Couldn't save the text edit: ${reason}`, "error");
-        putBack();
+        showToast(textEditNotSaved(reason), "error");
+        if (reason !== GONE) putBack();
       };
-      // The edited node, not the current selection: a press can open an edit on a child of what
-      // is selected, and a host can clear the selection before the edit closes.
       const doc = previewIframeRef.current?.contentDocument;
-      if (!doc || !element.isConnected || element.ownerDocument !== doc) {
-        return refuse("the text's element is gone from the preview");
-      }
-      const selection = await buildDomSelectionFromTarget(element, {
-        exactTarget: true,
-        skipSourceProbe: true,
-      });
-      if (selection?.element !== element) {
-        return refuse("this text was not found in the composition's source");
-      }
-      // The same gate that let the edit open, not the design panel's field rule: an element
-      // whose text holds a line break has no fields, and editing in place rewrites its markup.
-      if (!canCommitInlineTextSelection(selection, element)) {
-        return refuse("this text can't be edited in place");
-      }
-      const isLatestTextCommit = bumpDomEditCommitMapVersion(
-        domTextCommitVersionRef.current,
+      const selection = sealed
+        ? await sealedInlineTextSelection(element, sealed, buildDomSelectionFromTarget, {
+            html,
+            openedOn,
+          })
+        : await liveInlineTextSelection(element, doc, buildDomSelectionFromTarget);
+      if (typeof selection === "string") return refuse(selection);
+      const claim = claimTextFor(
+        writesRef.current.text,
+        element,
         getDomEditTargetKey(selection),
+        number,
       );
+      if (!claim) return;
       const operations = [buildDomEditRichTextPatchOperation(html)];
-      let appliedHtml = "";
 
       await runDomEditCommit({
         capture: () => {},
         apply: () => {
+          if (sealed)
+            return void editPreviewElement(sealed.iframe, sealed.handle, {
+              html,
+              expect: previousHtml,
+            });
           // Idempotent: the caret put this there. Assigned anyway so a commit
           // raised from anywhere but the element itself still lands.
           element.innerHTML = html;
-          appliedHtml = element.innerHTML;
         },
         persist: async () => {
-          const result = await persistDomEditOperations(selection, operations, {
-            label: "Edit text",
-            skipRefresh: true,
-            shouldSave: isLatestTextCommit,
+          const result = await claim.write(async () => {
+            let landed = html;
+            const saved = await persist(selection, operations, {
+              label: "Edit text",
+              skipRefresh: true,
+              shouldSave: claim.shouldSave,
+              onReplaced: outside.onReplaced,
+              onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
+            });
+            if (landed !== html && claim()) {
+              if (sealed)
+                await editPreviewElement(sealed.iframe, sealed.handle, {
+                  html: landed,
+                  expect: html,
+                }).drawn;
+              else if (element.innerHTML === html) element.innerHTML = landed;
+            }
+            claim.landed(landed);
+            return saved;
           });
-          if (result?.changed) trackPreviewFeatureUsed("text_edit", "field");
+          if (!result?.changed) return;
+          trackPreviewFeatureUsed("text_edit", "field");
+          if (await outside.found(selection)) showToast(TEXT_CHANGED_OUTSIDE, "info");
         },
-        shouldRevert: () => isLatestTextCommit(),
-        revert: () => {
-          // An external actor that changed the live node while the request was
-          // in flight owns its new value; only roll back the value we submitted.
-          if (element.isConnected && element.innerHTML === appliedHtml) {
-            element.innerHTML = previousHtml;
-          }
-        },
-        onError: (error) => reportDomEditPersistFailure(selection, operations, error, showToast),
-        // Re-select only what is still selected: the selection may have moved on, or a host cleared it.
-        shouldResync: () => isLatestTextCommit() && latestSelectionRef.current?.element === element,
-        resync: () =>
-          resyncDomTextSelectionFromPreview(
-            doc,
+        shouldRevert: () => claim(),
+        revert: putBack,
+        onError: (error) =>
+          reportDomEditPersistFailure(
             selection,
-            activeCompPath,
-            buildDomSelectionFromTarget,
-            applyDomSelection,
+            operations,
+            error,
+            sayingTypedWords(showToast, html),
           ),
-        onFinally: isLatestTextCommit.release,
+        // Re-select only what is still selected: the selection may have moved on, or a host cleared it.
+        shouldResync: () => claim() && latestRef.current.selection?.element === element,
+        resync: () =>
+          sealed
+            ? refreshDomEditSelectionFromPreview(selection)
+            : resyncDomTextSelectionFromPreview(
+                doc,
+                selection,
+                activeCompPath,
+                buildDomSelectionFromTarget,
+                applyDomSelection,
+              ),
+        onFinally: claim.release,
       });
     },
     [
@@ -316,71 +370,92 @@ export function useDomEditTextCommits({
       buildDomSelectionFromTarget,
       persistDomEditOperations,
       previewIframeRef,
+      refreshDomEditSelectionFromPreview,
+      reloadPreview,
       showToast,
     ],
   );
 
-  const commitDomTextFields = useCallback(
+  const handleDomRichTextCommit = useCallback(
+    (commit: InlineTextEditCommit) =>
+      commitRichText(
+        commit.element,
+        commit.html,
+        commit.previousHtml,
+        requestedOrder(commit) ?? nextTextSaveOrder(),
+        commit.openedOn,
+      ),
+    [commitRichText],
+  );
+
+  const commitTextFields = useCallback(
     async (
-      selection: DomEditSelection,
-      nextTextFields: DomEditTextField[],
-      options?: { importedFont?: ImportedFontAsset | null },
+      snapshot: DomEditSelection,
+      change: (fields: DomEditTextField[]) => DomEditTextField[],
+      options?: {
+        fieldKey?: string;
+        importedFont?: ImportedFontAsset | null;
+        fontFamily?: boolean;
+      },
     ) => {
-      const isLatestTextCommit = bumpDomEditCommitMapVersion(
-        domTextCommitVersionRef.current,
-        getDomEditTargetKey(selection),
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
+      const ending = endInlineEditOn(snapshot.element);
+      const number = nextTextSaveOrder();
+      await ending;
+      const claim = claimTextFor(
+        writesRef.current.text,
+        snapshot.element,
+        getDomEditTargetKey(snapshot),
+        number,
+        true,
       );
+      if (!claim) return;
+      const selection = await selectionAtTurn(
+        claim,
+        snapshot,
+        buildDomSelectionFromTarget,
+        showToast,
+        options?.fieldKey,
+      );
+      if (!selection) return;
+      const nextTextFields = change(selection.textFields);
       const textCommit = planDomTextCommit(
         selection.textFields,
         nextTextFields,
         nextTextFields[0]?.value ?? "",
       );
-      const iframe = previewIframeRef.current;
-      const doc = iframe?.contentDocument;
-      let editedElement: HTMLElement | null = null;
-      let previousInnerHtml: string | null = null;
       const importedFont = options?.importedFont ?? null;
+      const write = textWriteSteps({
+        iframe: previewIframeRef.current,
+        selection,
+        activeCompPath,
+        textCommit,
+        text: textCommit.nextContent,
+        isLatest: claim,
+        showToast,
+        resync: {
+          buildDomSelectionFromTarget,
+          applyDomSelection,
+          refreshDomEditSelectionFromPreview,
+        },
+        reloadFromFile: () => drawFileAgain(reloadPreview),
+      });
 
       await runDomEditCommit({
-        capture: () => {
-          if (!doc) return;
-          const el = findElementForSelection(doc, selection, activeCompPath);
-          if (!el) return;
-          editedElement = el;
-          previousInnerHtml = el.innerHTML;
-        },
-        apply: () => {
-          if (!editedElement) return;
-          if (textCommit.usesSerializedTextFields) {
-            editedElement.innerHTML = textCommit.nextContent;
-          } else {
-            editedElement.textContent = textCommit.nextContent;
-          }
-        },
+        ...write.steps,
         persist: async () => {
-          await persistDomEditOperations(selection, textCommit.operations, {
-            label: "Edit text",
-            skipRefresh: true,
-            importedFont: importedFont ?? undefined,
+          const sealedFontNeedsReload = Boolean(write.sealedEdit() && options?.fontFamily);
+          await claim.write(async () => {
+            await afterSealedDraw(write.sealedEdit(), (drawn) =>
+              persist(selection, textCommit.operations, {
+                label: "Edit text",
+                skipRefresh: drawn && !sealedFontNeedsReload,
+                importedFont: importedFont ?? undefined,
+              }),
+            );
+            landedFields(claim, snapshot, nextTextFields, write.drawn());
           });
         },
-        shouldRevert: () => isLatestTextCommit(),
-        revert: () => {
-          if (!editedElement || previousInnerHtml === null) return;
-          editedElement.innerHTML = previousInnerHtml;
-        },
-        onError: (error) =>
-          reportDomEditPersistFailure(selection, textCommit.operations, error, showToast),
-        shouldResync: isLatestTextCommit,
-        resync: () =>
-          resyncDomTextSelectionFromPreview(
-            doc,
-            selection,
-            activeCompPath,
-            buildDomSelectionFromTarget,
-            applyDomSelection,
-          ),
-        onFinally: isLatestTextCommit.release,
       });
     },
     [
@@ -389,8 +464,16 @@ export function useDomEditTextCommits({
       buildDomSelectionFromTarget,
       persistDomEditOperations,
       previewIframeRef,
+      refreshDomEditSelectionFromPreview,
+      reloadPreview,
       showToast,
     ],
+  );
+
+  const commitDomTextFields = useCallback<typeof commitTextFields>(
+    (snapshot, change, options) =>
+      queueTextSave(snapshot.element, commitTextFields(snapshot, change, options)),
+    [commitTextFields],
   );
 
   const handleDomTextFieldStyleCommit = useCallback(
@@ -413,23 +496,22 @@ export function useDomEditTextCommits({
           if (importedFont) injectPreviewImportedFont(doc, importedFont);
         }
       }
-      const nextTextFields = domEditSelection.textFields.map((entry) =>
-        entry.key === fieldKey
-          ? {
-              ...entry,
-              inlineStyles: {
-                ...entry.inlineStyles,
-                [property]: normalizedValue,
-              },
-              computedStyles: {
-                ...entry.computedStyles,
-                [property]: normalizedValue,
-              },
-            }
-          : entry,
-      );
+      const styled = (fields: DomEditTextField[]) =>
+        fields.map((entry) =>
+          entry.key === fieldKey
+            ? {
+                ...entry,
+                inlineStyles: { ...entry.inlineStyles, [property]: normalizedValue },
+                computedStyles: { ...entry.computedStyles, [property]: normalizedValue },
+              }
+            : entry,
+        );
 
-      await commitDomTextFields(domEditSelection, nextTextFields, { importedFont });
+      await commitDomTextFields(domEditSelection, styled, {
+        fieldKey,
+        importedFont,
+        fontFamily: property === "font-family",
+      });
     },
     [
       commitDomTextFields,
@@ -445,22 +527,18 @@ export function useDomEditTextCommits({
       if (!domEditSelection) return null;
       if (!domEditSelection.textFields.some((field) => field.source === "child")) return null;
 
-      const insertionIndex = domEditSelection.textFields.findIndex(
-        (field) => field.key === afterFieldKey,
-      );
-      const baseField =
-        domEditSelection.textFields[insertionIndex >= 0 ? insertionIndex : 0] ??
-        domEditSelection.textFields[0];
-      const nextField = buildDefaultDomEditTextField(baseField);
-      const nextTextFields = [...domEditSelection.textFields];
-      nextTextFields.splice(
-        insertionIndex >= 0 ? insertionIndex + 1 : nextTextFields.length,
-        0,
-        nextField,
-      );
-
-      await commitDomTextFields(domEditSelection, nextTextFields);
-      return nextField.key;
+      let added: string | null = null;
+      await commitDomTextFields(domEditSelection, (fields) => {
+        const insertionIndex = fields.findIndex((field) => field.key === afterFieldKey);
+        const nextField = buildDefaultDomEditTextField(
+          fields[insertionIndex >= 0 ? insertionIndex : 0] ?? fields[0],
+        );
+        added = nextField.key;
+        const next = [...fields];
+        next.splice(insertionIndex >= 0 ? insertionIndex + 1 : next.length, 0, nextField);
+        return next;
+      });
+      return added;
     },
     [commitDomTextFields, domEditSelection],
   );
@@ -476,8 +554,11 @@ export function useDomEditTextCommits({
         return;
       }
 
-      const nextTextFields = domEditSelection.textFields.filter((entry) => entry.key !== fieldKey);
-      await commitDomTextFields(domEditSelection, nextTextFields);
+      await commitDomTextFields(
+        domEditSelection,
+        (fields) => fields.filter((entry) => entry.key !== fieldKey),
+        { fieldKey },
+      );
     },
     [commitDomTextFields, domEditSelection, handleDomTextCommit],
   );

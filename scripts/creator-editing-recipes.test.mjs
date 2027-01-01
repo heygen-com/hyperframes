@@ -4,6 +4,7 @@ import test from "node:test";
 import { lintHyperframeHtml } from "../packages/lint/src/index.ts";
 
 const MIXING = "skills/media-use/references/mixing.md";
+const FILM = "skills/hyperframes/references/film.md";
 const FORMAT = "skills/hyperframes/references/format.md";
 const ENTRY_SKILL = "skills/hyperframes/SKILL.md";
 const VOLUME_TWEEN = /\.(?:to|from|fromTo|set)\(\s*["'`]#[\w-]+["'`]\s*,\s*\{[^}]*\bvolume\s*:/;
@@ -12,7 +13,7 @@ const TWEEN_SCANNED = [
   FORMAT,
   "skills/hyperframes/references/runtimes.md",
   "skills/hyperframes/references/motion.md",
-  "skills/hyperframes/references/film.md",
+  FILM,
   "skills/media-use/references/operations.md",
   "packages/cli/src/docs/data-attributes.md",
 ];
@@ -25,6 +26,14 @@ const wrap = (fragment) =>
   fragment.includes("<html")
     ? fragment
     : `<html><body><div id="root" data-composition-id="main" data-start="0" data-duration="120" data-width="1920" data-height="1080">${fragment}</div><script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script><script>window.__timelines = window.__timelines || {};</script></body></html>`;
+
+test("SVG draw-ons start hidden in CSS and tween only the end offset", async () => {
+  assert.match(
+    await read(FORMAT),
+    /stroke-dasharray:\s*100\s+120.*stroke-dashoffset:\s*110.*\.to\(.*strokeDashoffset:\s*0/,
+  );
+  assert.match(await read(FILM), /stroke-dashoffset=.*CSS.*tl\.to/);
+});
 
 test("every html example in the mixing doc lints with no errors and no volume double-automation", async () => {
   const blocks = htmlBlocks(await read(MIXING));
@@ -60,7 +69,7 @@ test("the Remotion translation docs do not claim volume ramps are unsupported", 
 });
 
 test("the entry skill's safe boxes equal the preview's", async () => {
-  const src = await read("packages/studio/src/utils/previewSafeMargins.ts");
+  const src = await read("packages/core/src/safeAreas.ts");
   const action = src.match(/ACTION_SAFE_PERCENT = (\d+)/)?.[1];
   const title = src.match(/TITLE_SAFE_PERCENT = (\d+)/)?.[1];
   const skill = await read(ENTRY_SKILL);
@@ -76,11 +85,13 @@ async function studioDefaultSeconds(kind) {
   return value ? value[1] : undefined;
 }
 
-async function addMediaSection() {
+async function formatSection(heading) {
   const doc = await read(FORMAT);
-  const afterHeading = doc.split("## Adding media")[1] ?? "";
+  const afterHeading = doc.split(`\n## ${heading}\n`)[1] ?? "";
   return afterHeading.split("\n## ")[0];
 }
+
+const addMediaSection = () => formatSection("Adding media");
 
 test("an image without a duration lasts Studio's default image duration", async () => {
   const imageSecs = await studioDefaultSeconds("image");
@@ -118,4 +129,25 @@ test("the add-media recipe names every attribute Studio's drop writes, and no me
     assert.ok(attributes.includes(attr), `the add-media attributes lack ${attr}`);
   }
   assert.doesNotMatch(attributes, /data-duration/, "media must not author a duration");
+});
+
+test("agents keep clips that never overlap on one lane, and no doc teaches a lane per clip", async () => {
+  const lanes = await formatSection("Lanes");
+  assert.match(lanes, /Clips that never overlap in time share a lane/);
+  assert.match(lanes, /Scenes and full-frame sections, back to back: one lane/);
+  assert.match(lanes, /Every sound effect: one lane; a second only where two of them overlap/);
+  assert.match(lanes, /never on a new lane of its own/);
+  assert.match(
+    await read(ENTRY_SKILL),
+    /clips that never overlap share one: `references\/format\.md`/,
+  );
+  assert.match(await read("skills/hyperframes/references/sound.md"), /every effect on one lane/);
+  assert.doesNotMatch(
+    await read("skills/hyperframes/references/overlays.md"),
+    /timed elements on one track/,
+  );
+  assert.doesNotMatch(
+    await read("skills/hyperframes-registry/references/wiring-blocks.md"),
+    /higher numbers render in front/,
+  );
 });

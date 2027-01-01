@@ -16,6 +16,7 @@ import {
 import { canvasNudgeKeysClaimed } from "../../utils/canvasNudgeGate";
 import { usePlayerStore } from "../store/playerStore";
 import { matchesKey, type StudioKeyAction } from "../components/studioShortcuts";
+import { previewFrameOpaque } from "../lib/previewChannel";
 import { resolveCanvasNudgeDelta } from "../../components/editor/domEditNudge";
 import { stepFrameTime } from "../lib/time";
 import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
@@ -134,6 +135,7 @@ export function usePlaybackKeyboard({
       if (direction === "forward") {
         play();
       } else {
+        usePlayerStore.getState().setPlayWhenReady(false);
         playBackward(speed);
       }
     },
@@ -141,7 +143,8 @@ export function usePlaybackKeyboard({
   );
 
   const togglePlay = useCallback(() => {
-    if (usePlayerStore.getState().isPlaying) {
+    const { isPlaying, playWhenReady } = usePlayerStore.getState();
+    if (isPlaying || playWhenReady) {
       pause();
     } else {
       play();
@@ -198,6 +201,8 @@ export function usePlaybackKeyboard({
   const attachIframeShortcutListeners = useCallback(() => {
     iframeShortcutCleanupRef.current?.();
     iframeShortcutCleanupRef.current = null;
+    const iframe = iframeRef.current;
+    if (iframe && previewFrameOpaque(iframe)) return;
 
     let iframeWin: Window | null = null;
     let iframeDoc: Document | null = null;

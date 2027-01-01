@@ -82,6 +82,7 @@ async function studio() {
       readProjectFile: readFile,
       writeProjectFile: async (p, content) => writeFileSync(join(dir, p), content),
       showToast: () => {},
+      replaceToast: () => {},
       syncHistoryPreviewAfterApply: persistence.syncHistoryPreviewAfterApply,
       showHistoryRestoreNow: persistence.showHistoryRestoreNow,
       waitForPendingDomEditSaves: persistence.settlePendingEdits,
@@ -107,6 +108,7 @@ async function studio() {
     await act(() =>
       history.recordEdit({
         label: "Move layer",
+        editIds: ["00000000-0000-4000-8000-000000000001"],
         files: { "index.html": { before: BEFORE, after: AFTER } },
       }),
     );
@@ -202,12 +204,16 @@ function Nudge({ target, save }: { target: HTMLElement; save: () => Promise<void
     selection,
     groupSelections: [],
     allowCanvasMovement: true,
+    iframeRef: ref(null),
+    overlayRef: ref(null),
+    activeCompositionPathRef: ref(null),
     selectionRef: ref(selection),
     overlayRectRef: ref({ left: 0, top: 0, width: 100, height: 40, editScaleX: 1, editScaleY: 1 }),
     groupOverlayItemsRef: ref([]),
     gestureRef: ref(null),
     groupGestureRef: ref(null),
     blockedMoveRef: ref(null),
+    waitingPressRef: ref(null),
     onManualDragStartRef: ref(() => {}),
     onBlockedMoveRef: ref(() => {}),
     onPathOffsetCommitRef: ref(save),
@@ -224,6 +230,7 @@ function queuedNudgeSave(s: Awaited<ReturnType<typeof studio>>) {
     writeFileSync(s.path, NUDGED);
     await s.history().recordEdit({
       label: "Move layer",
+      editIds: ["00000000-0000-4000-8000-000000000001"],
       files: { "index.html": { before: AFTER, after: NUDGED } },
     });
   });

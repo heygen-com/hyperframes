@@ -1,5 +1,6 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { editContextTarget } from "../utils/studioFileHistory";
+import { useCallback, useMemo } from "react";
 import { findUnsafeDomPatchValues } from "@hyperframes/core/studio-api/finite-mutation";
 import { FONT_EXT } from "../utils/mediaTypes";
 import { primaryFontFamilyValue } from "../utils/studioFontHelpers";
@@ -7,12 +8,11 @@ import { StudioSaveHttpError, trackStudioSaveFailure } from "../utils/studioSave
 import type { DomEditSelection } from "../components/editor/domEditing";
 import { fontFamilyFromAssetPath, type ImportedFontAsset } from "../components/editor/fontAssets";
 import type { CommitDomEditPatchBatches } from "./domEditCommitTypes";
-import type { ResolveDomSelectionOptions } from "./useDomSelectionTypes";
 import type { PatchOperation } from "../utils/sourcePatcher";
 import { DomEditPersistUnsafeValueError } from "./domEditPersistFailure";
-import { useDomEditPersist, type RecordEditInput } from "./useDomEditPersist";
+import { useDomEditPersist, type UseDomEditPersistParams } from "./useDomEditPersist";
 import { useDomEditPositionPatchCommit } from "./useDomEditPositionPatchCommit";
-import { useDomEditTextCommits } from "./useDomEditTextCommits";
+import { useDomEditTextCommits, type UseDomEditTextCommitsParams } from "./useDomEditTextCommits";
 import { useDomGeometryCommits } from "./useDomGeometryCommits";
 import { useElementLifecycleOps } from "./useElementLifecycleOps";
 import {
@@ -23,15 +23,19 @@ import {
 } from "./useDomEditCommitsHelpers";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import { encodeUrlPath } from "@hyperframes/parsers";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
-export interface UseDomEditCommitsParams {
-  activeCompPath: string | null;
-  previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
-  showToast: (message: string, tone?: "error" | "info") => void;
-  queueDomEditSave: <T>(save: () => Promise<T>) => Promise<T>;
-  writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
-  editHistory: { recordEdit: (entry: RecordEditInput) => Promise<void> };
+export interface UseDomEditCommitsParams extends Pick<
+  UseDomEditPersistParams,
+  | "activeCompPath"
+  | "previewIframeRef"
+  | "showToast"
+  | "queueDomEditSave"
+  | "writeProjectFile"
+  | "editHistory"
+> {
   fileTree: string[];
   importedFontAssetsRef: React.MutableRefObject<ImportedFontAsset[]>;
   projectId: string | null;
@@ -46,10 +50,7 @@ export interface UseDomEditCommitsParams {
   ) => void;
   clearDomSelection: () => void;
   refreshDomEditSelectionFromPreview: (selection: DomEditSelection) => void;
-  buildDomSelectionFromTarget: (
-    target: HTMLElement,
-    options?: ResolveDomSelectionOptions,
-  ) => Promise<DomEditSelection | null>;
+  buildDomSelectionFromTarget: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"];
   /** Resync the in-memory SDK session after a SERVER-side write (NOT the SDK
    * path, whose session is already current) so a later SDK edit doesn't
    * serialize the pre-write doc and revert the server's change. */
@@ -60,13 +61,19 @@ export interface UseDomEditCommitsParams {
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options?: { label?: string; coalesceKey?: string; skipRefresh?: boolean },
+    options: {
+      label?: string;
+      coalesceKey?: string;
+      skipRefresh?: boolean;
+      editIds: StudioEditIds;
+    },
   ) => Promise<CutoverResult>;
   /** Stage 7 §3.1: called before the server-side delete path. */
   onTrySdkDelete?: (
     hfId: string,
     originalContent: string,
     targetPath: string,
+    editIds: StudioEditIds,
   ) => Promise<CutoverResult>;
   /** Resolver-shadow tripwire for z-index reorder targets (telemetry-only, decoupled from cutover). */
   onReorderShadow?: (targets: string[]) => void;
@@ -132,8 +139,8 @@ export function useDomEditCommits({
     onTrySdkPersist,
   });
 
-  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useCallback(
-    (batches, options) => {
+  const commitPatchBatchesInEdit = useCallback(
+    (editIds: StudioEditIds, ...[batches, options]: Parameters<CommitDomEditPatchBatches>) => {
       const expectedProjectId = projectIdRef.current;
       if (!expectedProjectId) return Promise.reject(new Error("No active project"));
       return queueDomEditSave(
@@ -178,18 +185,13 @@ export function useDomEditCommits({
                   coalesceKey: options.coalesceKey,
                   coalesceMs: options.coalesceMs,
                   files,
+                  editIds,
                   targets: batches
                     .filter((batch) => Object.hasOwn(files, batch.sourceFile))
                     .flatMap((batch) =>
-                      batch.patches.map(({ target }) => ({
-                        file: batch.sourceFile,
-                        ...(target.id && { id: target.id }),
-                        ...(target.hfId && { hfId: target.hfId }),
-                        ...(target.selector && { selector: target.selector }),
-                        ...(target.selectorIndex !== undefined && {
-                          selectorIndex: target.selectorIndex,
-                        }),
-                      })),
+                      batch.patches.map(({ target }) =>
+                        editContextTarget(batch.sourceFile, target),
+                      ),
                     ),
                 });
               }
@@ -242,6 +244,10 @@ export function useDomEditCommits({
       writeProjectFile,
     ],
   );
+  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useMemo(
+    () => openingStudioEdit(commitPatchBatchesInEdit),
+    [commitPatchBatchesInEdit],
+  );
 
   // ── Text & style commits (delegated to useDomEditTextCommits) ──
 
@@ -272,12 +278,14 @@ export function useDomEditCommits({
     persistDomEditOperations,
     resolveImportedFontAsset,
     showToast,
+    reloadPreview,
   });
 
   // ── Position patch helper (shared by geometry + lifecycle hooks) ──
 
   const commitPositionPatchToHtml = useDomEditPositionPatchCommit({
     activeCompPath,
+    previewIframeRef,
     persistDomEditOperations,
     showToast,
   });

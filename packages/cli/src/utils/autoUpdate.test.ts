@@ -1,7 +1,8 @@
-// fallow-ignore-file code-duplication
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -91,6 +92,7 @@ function setupMocks(opts: {
   // before the test runs. Critical for CI, where GitHub Actions always sets
   // CI=true and would cause every scheduling assertion to fail false-negative.
   // Tests that specifically want one of these set pass it via opts.env.
+  delete process.env["npm_lifecycle_event"];
   delete process.env["CI"];
   delete process.env["HYPERFRAMES_NO_AUTO_INSTALL"];
   delete process.env["HYPERFRAMES_NO_UPDATE_CHECK"];
@@ -117,6 +119,7 @@ describe("scheduleBackgroundInstall", () => {
     vi.doUnmock("./installerDetection.js");
     vi.doUnmock("node:child_process");
     vi.doUnmock("node:fs");
+    vi.doUnmock("node:os");
     vi.resetModules();
   });
 
@@ -129,10 +132,92 @@ describe("scheduleBackgroundInstall", () => {
     const scheduled = scheduleBackgroundInstall("0.4.4", "0.4.3");
 
     expect(scheduled).toBe(true);
-    expect(spawnSpy).toHaveBeenCalledOnce();
+    expect(spawnSpy).toHaveBeenCalledWith(
+      process.execPath,
+      expect.any(Array),
+      expect.objectContaining({ cwd: homedir(), detached: true }),
+    );
     expect(writeSpy).toHaveBeenCalled();
     expect(config.pendingUpdate?.version).toBe("0.4.4");
     expect(config.pendingUpdate?.command).toBe("npm install -g hyperframes@0.4.4");
+  });
+
+  it.each(["missing", "relative", "file"] as const)(
+    "skips an install with a %s home directory",
+    async (kind) => {
+      const { spawnSpy, writeSpy } = setupMocks({
+        installer: { kind: "bun", command: "bun add -g hyperframes@0.4.4" },
+      });
+      const homes = { missing: join(homedir(), "absent"), relative: ".", file: process.execPath };
+      vi.doMock("node:os", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("node:os")>()),
+        homedir: () => homes[kind],
+      }));
+      const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
+      expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(false);
+      expect(spawnSpy).not.toHaveBeenCalled();
+      expect(writeSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(!process.geteuid).each([
+    ["other-owner", "belongs to a different user"],
+    ["group-writable", "allows writes by the group or other users"],
+  ] as const)(
+    "explains a rejected %s home on stderr without writing in it",
+    async (kind, message) => {
+      const home = mkdtempSync(join(tmpdir(), "hf-update-home-"));
+      try {
+        const { spawnSpy, writeSpy } = setupMocks({
+          installer: { kind: "npm", command: "npm install -g hyperframes@0.4.4" },
+        });
+        if (kind === "other-owner") {
+          vi.spyOn(process, "geteuid").mockReturnValue(process.geteuid!() + 1);
+        } else {
+          chmodSync(home, 0o775);
+        }
+        vi.doMock("node:os", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("node:os")>()),
+          homedir: () => home,
+        }));
+        const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+        const fs = await import("node:fs");
+        const logWrite = vi.spyOn(fs, "appendFileSync");
+        const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
+        expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(false);
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining(message));
+        expect(spawnSpy).not.toHaveBeenCalled();
+        expect(writeSpy).not.toHaveBeenCalled();
+        expect(logWrite).not.toHaveBeenCalled();
+      } finally {
+        vi.restoreAllMocks();
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("leaves no pending install when launched by a package script", async () => {
+    const { spawnSpy, writeSpy } = setupMocks({
+      installer: { kind: "bun", command: "bun add -g hyperframes@0.4.4" },
+      env: { npm_lifecycle_event: "preview", npm_config_color: "always" },
+    });
+    const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
+    expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(false);
+    expect(spawnSpy).not.toHaveBeenCalled();
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  it("clears the pending update if the installer cannot enter its working directory", async () => {
+    const { spawnSpy, config } = setupMocks({
+      installer: { kind: "npm", command: "npm install -g hyperframes@0.4.4" },
+    });
+    const child = new EventEmitter();
+    spawnSpy.mockReturnValueOnce(child);
+    const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
+
+    expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(false);
+    child.emit("error", new Error("ENOENT"));
+    expect(config.pendingUpdate).toBeUndefined();
   });
 
   it("schedules nothing from a CLI that could not put itself on record as running", async () => {
@@ -338,7 +423,7 @@ describe("scheduleBackgroundInstall", () => {
     expect(spawnSpy).not.toHaveBeenCalled();
   });
 
-  it("writes completed updates atomically in the detached child script", async () => {
+  it("starts the shipped installer file, never code as text", async () => {
     const { spawnSpy } = setupMocks({
       installer: { kind: "npm", command: "npm install -g hyperframes@0.4.4" },
     });
@@ -349,9 +434,9 @@ describe("scheduleBackgroundInstall", () => {
 
     const spawnArgs = spawnSpy.mock.calls[0]?.[1];
     expect(Array.isArray(spawnArgs)).toBe(true);
-    expect(spawnArgs?.[0]).toBe("-e");
-    expect(spawnArgs?.[1]).toContain("renameSync");
-    expect(spawnArgs?.[1]).toContain(".tmp");
+    expect(spawnArgs).toHaveLength(2);
+    expect(spawnArgs?.[0]).toMatch(/[\\/]autoInstall\.js$/);
+    expect(JSON.parse(String(spawnArgs?.[1]))).toMatchObject({ version: "0.4.4" });
   });
 
   it("surfaces failed installs once but still blocks retries for the same version", async () => {
@@ -397,6 +482,40 @@ describe("scheduleBackgroundInstall", () => {
     }
   });
 
+  // fails without the fix: the version stored in the settings file was printed as stored
+  it.each([
+    [true, "auto-updated to v0.4.4\\x07\n"],
+    [false, "auto-update to v0.4.4\\x07 failed"],
+  ])(
+    "shows control characters in a finished update's version as text (ok=%s)",
+    async (ok, shown) => {
+      setupMocks({
+        installer: { kind: "npm", command: "npm install -g hyperframes@0.4.4" },
+        config: {
+          completedUpdate: { version: "0.4.4\u0007", ok, finishedAt: new Date().toISOString() },
+        },
+      });
+      const { reportCompletedUpdate } = await import("./autoUpdate.js");
+      const stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const originalIsTTY = process.stderr.isTTY;
+      Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+
+      try {
+        reportCompletedUpdate();
+
+        const printed = stderrWrite.mock.calls.map(([text]) => String(text)).join("");
+        expect(printed).toContain(shown);
+        expect(printed).not.toContain("\u0007");
+      } finally {
+        stderrWrite.mockRestore();
+        Object.defineProperty(process.stderr, "isTTY", {
+          value: originalIsTTY,
+          configurable: true,
+        });
+      }
+    },
+  );
+
   describe("the detached child's settings write", () => {
     const home = mkdtempSync(join(tmpdir(), "hf-auto-update-"));
     const dir = join(home, ".hyperframes");
@@ -408,7 +527,7 @@ describe("scheduleBackgroundInstall", () => {
       vi.doUnmock("node:os");
     });
 
-    /** The script the CLI would spawn, pointed at a throwaway home and an install that does nothing. */
+    /** The installer the CLI would spawn, pointed at a throwaway home and an install that does nothing. */
     async function runChild(): Promise<void> {
       const { spawnSpy } = setupMocks({ installer: { kind: "npm", command: "npm i" } });
       vi.doMock("node:os", async () => ({
@@ -422,15 +541,16 @@ describe("scheduleBackgroundInstall", () => {
       const { scheduleBackgroundInstall } = await import("./autoUpdate.js");
       expect(scheduleBackgroundInstall("0.4.4", "0.4.3")).toBe(true);
       const args = spawnSpy.mock.calls[0]?.[1] as unknown as string[];
-      expect(args[1]).toContain(JSON.stringify(cfg));
-      execFileSync(process.execPath, args);
+      const installer = fileURLToPath(new URL("../autoInstall.ts", import.meta.url));
+      expect(JSON.parse(args[1]!).configFile).toBe(cfg);
+      execFileSync(process.execPath, ["--import", "tsx", installer, args[1]!]);
     }
 
     it("waits for another process's locked write, then keeps the no it saved", async () => {
       const script = `
         const fs = require("fs");
         const dir = process.argv[1];
-        fs.writeFileSync(dir + "/config.json.lock", "", { flag: "wx" });
+        fs.writeFileSync(dir + "/config.json.lock", process.pid + "-holder", { flag: "wx" });
         process.stdout.write("locked\\n");
         setTimeout(() => {
           fs.writeFileSync(dir + "/other.tmp", JSON.stringify({ localEmbeddingEnabled: false }));

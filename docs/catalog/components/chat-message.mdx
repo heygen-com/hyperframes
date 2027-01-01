@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Chat Message</h1>
   <p>One message arrives on the measured entry - scale 0.75, 0.12s, growing from its sender's corner. The type is an enum switched like marker-highlight's style: a received or sent bubble with a real tail, a large emoji row, an image, or a link card with title and domain. The atom that chat-thread builds conversations from</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-chat-message&amp;prompt=Make%20a%20video%20with%20the%20Chat%20Message%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -18,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/chat-message.html"
   title="Chat Message"
   variables={[{"id":"type","type":"enum","role":"content","label":"Type","description":"Which message form arrives.","default":"sent","options":[{"value":"recv","label":"Received"},{"value":"sent","label":"Sent"},{"value":"emoji","label":"Emoji"},{"value":"img","label":"Image"},{"value":"card","label":"Link card"}]},{"id":"text","type":"string","role":"content","label":"Text","description":"Bubble text, or the emoji row for the Emoji type.","default":"wait look 👀"},{"id":"cardTitle","type":"string","role":"content","label":"Card title","description":"Link-card title (Link card type only).","default":"HyperFrames — Write HTML, render pixel-perfect video"},{"id":"cardDomain","type":"string","role":"content","label":"Card domain","description":"Link-card domain line (Link card type only).","default":"hyperframes.heygen.com"},{"id":"tail","type":"enum","role":"style","label":"Tail","description":"The bubble tail anchoring the message to its side.","default":"on","options":[{"value":"on","label":"On"},{"value":"off","label":"Off"}]},{"id":"delivered","type":"enum","role":"content","label":"Delivered","description":"The receipt under a sent message.","default":"on","options":[{"value":"on","label":"On"},{"value":"off","label":"Off"}]}]}
-  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":304}}
+  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":305}}
   attribution={{"author":"Miao Yang","path":"registry/components/chat-message","tags":["video-primitive","chat","mock-ui","message"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/chat-message/chat-message.html"
@@ -66,7 +70,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             overflow: hidden;
             container-type: size;
             isolation: isolate;
-            background: #000;
+            --hf-component-background: #000;
+            background: var(--hf-component-background);
             font-family: var(
               --font-body,
               -apple-system,
@@ -126,7 +131,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             bottom: -0.3cqmin;
             width: 3cqmin;
             height: 4.6cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-right-radius: 2.4cqmin;
           }
           .cm-tail-sent::before {
@@ -146,7 +151,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             bottom: -0.3cqmin;
             width: 3cqmin;
             height: 4.6cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-left-radius: 2.4cqmin;
           }
           .cm-delivered {

@@ -4,11 +4,11 @@ Preview and render run the same Web Audio graph, so what plays while scrubbing i
 
 ## Level and fades
 
-| Attribute                       | Meaning                                                                                   |
-| ------------------------------- | ----------------------------------------------------------------------------------------- |
-| `data-volume`                   | Track gain, 1 = 0 dB                                                                      |
-| `data-fade-in`, `data-fade-out` | Edge fades in seconds                                                                     |
-| `data-playback-rate`            | Constant speed, 0.1–10, pitch preserved; give a video and its paired audio the same value |
+| Attribute                       | Meaning                                                                                                     |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `data-volume`                   | Track gain, 1 = 0 dB                                                                                        |
+| `data-fade-in`, `data-fade-out` | Edge fades in seconds                                                                                       |
+| `data-playback-rate`            | Constant speed, 0.1–10, pitch preserved, speech 0.85–1.15; give a video and its paired audio the same value |
 
 A crossfade is two clips on different tracks that overlap, each with a fade.
 
@@ -22,7 +22,7 @@ A crossfade is two clips on different tracks that overlap, each with a fade.
 ></audio>
 ```
 
-- `target` is `volume`, `rate` (a speed ramp, 0.1–10, overrides `data-playback-rate`) or `fx.<nodeId>.<param>`.
+- `target` is `volume`, `rate` (a speed ramp, 0.1–10, speech 0.85–1.15, overrides `data-playback-rate`) or `fx.<nodeId>.<param>`.
 - `t` is seconds from the start of the clip, not of the composition. `v` is in the parameter's unit: 0..1 for volume, dB for a gain, Hz for a frequency.
 - A `volume` lane multiplies `data-volume` in preview and render, so write the level in one of them: `data-volume="0.5"` under a lane at `0.5` plays at `0.25`.
 - A lane holds its first value back to the clip's start and its last value to its end, so a bed that starts before the voice needs an explicit full-level point at `t: 0`.
@@ -65,7 +65,7 @@ A crossfade is two clips on different tracks that overlap, each with a fade.
 
 ## Music under a voice
 
-Duck the bed with a `volume` lane on the music: full level before the voice, down to about 0.3–0.4 while anyone speaks (word timings from `npx hyperframes transcribe` or the voiceover give the times), back up after. Then carve the bed, which dips only the bands the voice uses: `node <SKILL_DIR>/audio/scripts/carve.mjs --comp index.html` (needs `ffmpeg` and `@hyperframes/core` in the project; `--dry-run` to see the plan). It is the same analysis as Studio's carve panel. It reads only double-quoted attributes (JSON quotes as `&quot;`), so write the bed's chain and lanes that way or it overwrites them. Never put a carve on a voice track.
+Duck the bed with a `volume` lane on the music: full level before the voice, down to about 0.3–0.4 while anyone speaks (word timings from `npx hyperframes transcribe` or the voiceover give the times), back up after. Then carve the bed, which dips only the bands the voice uses: `node <SKILL_DIR>/audio/scripts/carve.mjs --comp index.html` (needs `ffmpeg`; `--dry-run` to see the plan). It is the same analysis as Studio's carve panel. It decodes only media files inside the composition's folder, so copy an outside track into the project first. It reads only double-quoted attributes (JSON quotes as `&quot;`), so write the bed's chain and lanes that way or it overwrites them. Never put a carve on a voice track.
 
 ## Group buses
 

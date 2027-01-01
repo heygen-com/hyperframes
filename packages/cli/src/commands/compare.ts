@@ -1,9 +1,11 @@
+import { comparisonOutputCheck } from "../utils/comparisonOutput.js";
+import { rememberSavedFile } from "../utils/savedThisRun.js";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import {
-  cpSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
-  readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -11,7 +13,7 @@ import {
 } from "node:fs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { defineCommand } from "../utils/defineCommand.js";
 import { createContactSheet } from "../capture/contactSheet.js";
 import {
@@ -22,11 +24,12 @@ import {
 import { c } from "../ui/colors.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { displayPathFromInput, readOptionalString, resolveFromBase } from "../utils/pathArgs.js";
+import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { trackCompareSheet } from "../telemetry/events.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
 import { withMeta } from "../utils/updateCheck.js";
 import type { Example } from "./_examples.js";
-import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { failCaught } from "../utils/jsonError.js";
 import { CliUsageError } from "../utils/commandResult.js";
 
@@ -127,6 +130,13 @@ function parseColumns(value: unknown): number | undefined {
   return parsed;
 }
 
+function parseTimeoutMs(value: unknown): number {
+  return (
+    parsePositiveIntegerArg(readOptionalString(value), "--timeout", { unit: "milliseconds" }) ??
+    DEFAULT_RENDER_READY_TIMEOUT_MS
+  );
+}
+
 function defaultCompareCols(cellCount: number): number {
   return Math.max(1, Math.min(MAX_COLUMNS, Math.ceil(Math.sqrt(cellCount))));
 }
@@ -161,9 +171,7 @@ export function parseCompareArgs(
     atSeconds: parseAtSeconds(args.at),
     cols: parseColumns(args.cols),
     json: args.json === true,
-    timeoutMs:
-      Number.parseInt(readOptionalString(args.timeout) ?? "", 10) ||
-      DEFAULT_RENDER_READY_TIMEOUT_MS,
+    timeoutMs: parseTimeoutMs(args.timeout),
   };
 }
 
@@ -213,40 +221,16 @@ function inputError(variant: CompareVariantSpec): Error {
   );
 }
 
-function copyVariantSiblings(
-  sourceDir: string,
-  destinationDir: string,
-  stagingPaths: readonly string[],
-): void {
-  mkdirSync(destinationDir, { recursive: true });
-  for (const entry of readdirSync(sourceDir)) {
-    if (entry === "node_modules" || entry === ".git") continue;
-    const src = join(sourceDir, entry);
-    const dest = join(destinationDir, entry);
-    if (stagingPaths.includes(src)) continue;
-    if (stagingPaths.some((path) => isPathInside(path, src))) {
-      copyVariantSiblings(src, dest, stagingPaths);
-      continue;
-    }
-    cpSync(src, dest, {
-      recursive: true,
-      filter: (path) => basename(path) !== "node_modules" && basename(path) !== ".git",
-    });
-  }
-}
-
-function stageHtmlVariant(
-  variant: CompareVariantSpec,
-  existingStagedDirs: readonly string[],
-): PreparedCompareVariant {
+function stageHtmlVariant(variant: CompareVariantSpec): PreparedCompareVariant {
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-compare-variant-"));
   try {
-    // Copy the composition's sibling files but skip heavy/irrelevant trees — a
-    // variant sitting next to node_modules or .git shouldn't drag them into tmp.
-    const sourceDir = realpathSync(dirname(variant.inputPath));
-    const stagingPaths = [stagedDir, ...existingStagedDirs].map((path) => realpathSync(path));
-    copyVariantSiblings(sourceDir, realpathSync(stagedDir), stagingPaths);
-    const sourceName = basename(variant.inputPath);
+    const source = realpathSync(variant.inputPath);
+    const notice = leftOutNotice(
+      `compare ${variant.displayPath}`,
+      stageReferencedFiles(dirname(source), [source], stagedDir),
+    );
+    if (notice) console.warn(c.dim(terminalLines(notice)));
+    const sourceName = basename(source);
     if (sourceName !== "index.html") {
       renameSync(join(stagedDir, sourceName), join(stagedDir, "index.html"));
     }
@@ -279,10 +263,7 @@ export function prepareCompareVariantProjects(
         continue;
       }
       if (stat.isFile() && extname(variant.inputPath).toLowerCase() === ".html") {
-        const stagedDirs = prepared.flatMap((project) =>
-          project.stagedDir ? [project.stagedDir] : [],
-        );
-        prepared.push(stageHtmlVariant(variant, stagedDirs));
+        prepared.push(stageHtmlVariant(variant));
         continue;
       }
       throw inputError(variant);
@@ -306,13 +287,20 @@ function cleanupPreparedCompareVariants(variants: readonly PreparedCompareVarian
   }
 }
 
+export async function bundleCompareVariantHtml(
+  projectDir: string,
+  localizeFonts?: (html: string) => Promise<string>,
+): Promise<string> {
+  const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+  return bundleWithLocalizedFonts(projectDir, localizeFonts);
+}
+
 async function renderCompareVariant(
   variant: PreparedCompareVariant,
   opts: { atSeconds: number; framePath: string; timeoutMs: number },
 ): Promise<{ framePath: string; renderReadyTimedOut: boolean }> {
   try {
-    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-    const html = await bundleToSingleHtml(variant.projectDir);
+    const html = await bundleCompareVariantHtml(variant.projectDir);
     const server = await serveStaticProjectHtml(variant.projectDir, html);
     try {
       const {
@@ -345,6 +333,13 @@ async function renderCompareVariant(
 }
 
 async function renderCompareSheet(parsed: ParsedCompareArgs): Promise<CompareSuccessPayload> {
+  const inputs = parsed.variants.flatMap(({ inputPath }) => {
+    if (statSync(inputPath, { throwIfNoEntry: false })?.isDirectory())
+      return [inputPath, join(inputPath, "index.html")];
+    return [inputPath, resolve(inputPath)];
+  });
+  const checkOutput = comparisonOutputCheck(parsed.outPath, inputs);
+  checkOutput();
   const capResult = capCompareVariants(parsed.variants);
   const variants = capResult.variants;
   const prepared = prepareCompareVariantProjects(variants);
@@ -366,13 +361,18 @@ async function renderCompareSheet(parsed: ParsedCompareArgs): Promise<CompareSuc
     }
 
     makeOutputFolder(dirname(parsed.outPath));
-    await createContactSheet(framePaths, parsed.outPath, {
+    const sheet = join(frameDir, "sheet" + extname(parsed.outPath));
+    await createContactSheet(framePaths, sheet, {
       cols: parsed.cols ?? defaultCompareCols(framePaths.length),
       maxImages: framePaths.length,
       labelMode: "custom",
       labels: variants.map((variant) => variant.label),
     });
 
+    replaceFileAtomically(parsed.outPath, readFileSync(sheet), 0o600, undefined, {
+      beforeRename: checkOutput,
+    });
+    rememberSavedFile(parsed.outPath);
     trackCompareSheet({
       command: "compare",
       cells: variants.length,
@@ -441,7 +441,9 @@ export default defineCommand({
       if (parsed.json) {
         printJson(payload);
       } else {
-        console.log(`\n${c.success("◇")}  Comparison sheet saved to ${payload.sheet}`);
+        console.log(
+          `\n${c.success("◇")}  Comparison sheet saved to ${terminalText(payload.sheet)}`,
+        );
       }
     } catch (err) {
       failCaught(err, jsonRequested, (m) => `\n${c.error("✗")} Compare failed: ${m}`, printJson);

@@ -5,11 +5,13 @@ import {
   existsSync,
   copyFileSync,
   statSync,
+  constants,
 } from "node:fs";
 import { join, basename } from "node:path";
 import { createHash } from "node:crypto";
-import { readManifest, appendRecord, normalizePrompt } from "./manifest.mjs";
+import { readManifest, appendRecord, normalizePrompt, ownTypeDir } from "./manifest.mjs";
 import { globalMediaDir, mediaHome } from "./media-home.mjs";
+import { recordAvailable, recordPathInProject } from "./record-path.mjs";
 
 export { globalMediaDir };
 
@@ -129,10 +131,9 @@ export function importFromCache(cacheRecord, projectDir, localId, localPath) {
   const sha = cacheRecord.sha;
   const cachedFile = cacheRecord.cached_path;
 
-  mkdirSync(join(projectDir, ".media"), { recursive: true });
+  ownTypeDir(projectDir, cacheRecord.type);
   const fullDest = join(projectDir, localPath);
-  mkdirSync(join(fullDest, ".."), { recursive: true });
-  copyFileSync(cachedFile, fullDest);
+  copyFileSync(cachedFile, fullDest, constants.COPYFILE_EXCL);
 
   const projectRecord = {
     ...cacheRecord,
@@ -155,8 +156,8 @@ export function promote(projectDir, id) {
   const record = records.find((r) => r.id === id);
   if (!record) throw new Error(`asset not found in project manifest: ${id}`);
 
-  const filePath = join(projectDir, record.path);
-  if (!existsSync(filePath)) throw new Error(`asset file not found: ${filePath}`);
+  if (!record.path || !recordAvailable(projectDir, record))
+    throw new Error(`asset file not found in the project: ${record.path ?? id}`);
 
-  return cachePut(filePath, record);
+  return cachePut(recordPathInProject(projectDir, record.path), record);
 }

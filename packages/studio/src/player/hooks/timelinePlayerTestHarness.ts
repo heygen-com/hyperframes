@@ -6,6 +6,7 @@ import { vi } from "vitest";
 import { useTimelinePlayer, type UseTimelinePlayerOptions } from "./useTimelinePlayer";
 import { usePlayerStore } from "../store/playerStore";
 import { setPreviewFrame } from "../store/previewFrameStore";
+import { openPreviewPortsForTests } from "../lib/previewChannel";
 
 export type TimelinePlayerApi = ReturnType<typeof useTimelinePlayer>;
 
@@ -60,13 +61,22 @@ export function renderTimelinePlayerHarness(options?: UseTimelinePlayerOptions) 
   };
 }
 
-export function makeFakeIframe(iframeWindow: Record<string, unknown>): HTMLIFrameElement {
+const fakeIframes = new WeakMap<object, HTMLIFrameElement>();
+
+export function detachedFakeIframe(iframeWindow: Record<string, unknown>): HTMLIFrameElement {
   const iframe = document.createElement("iframe");
+  fakeIframes.set(iframeWindow, iframe);
   Object.defineProperty(iframe, "contentWindow", { value: iframeWindow, configurable: true });
   Object.defineProperty(iframe, "contentDocument", {
     value: document.implementation.createHTMLDocument("preview"),
     configurable: true,
   });
+  return iframe;
+}
+
+export function makeFakeIframe(iframeWindow: Record<string, unknown>): HTMLIFrameElement {
+  const iframe = detachedFakeIframe(iframeWindow);
+  document.body.appendChild(iframe);
   return iframe;
 }
 
@@ -146,4 +156,32 @@ export async function paintShadow(getApi: () => TimelinePlayerApi, shadow: HTMLI
     getApi().onShadowReadyChange(slot.gen, true);
   });
   return slot.gen;
+}
+
+export function serveEditingRequests(
+  frame: Record<string, unknown>,
+  answer: (kind: string, params: unknown) => unknown,
+  onPort?: (port: MessagePort) => void,
+): () => void {
+  const iframe = fakeIframes.get(frame);
+  if (!iframe) throw new Error("serveEditingRequests serves a frame made by detachedFakeIframe");
+  const ports: MessagePort[] = [];
+  const stop = openPreviewPortsForTests(iframe, () => {
+    const { port1, port2: port } = new MessageChannel();
+    ports.push(port1, port);
+    onPort?.(port);
+    let greeted = false;
+    port.onmessage = (event: MessageEvent<{ id: number; kind: string; params: unknown }>) => {
+      const { id, kind, params } = event.data;
+      const helloThatConnects = kind === "hello" && !greeted;
+      greeted = true;
+      const result = helloThatConnects ? {} : answer(kind, params);
+      port.postMessage({ v: 1, id, ok: true, result });
+    };
+    return port1;
+  });
+  return () => {
+    stop();
+    ports.forEach((port) => port.close());
+  };
 }

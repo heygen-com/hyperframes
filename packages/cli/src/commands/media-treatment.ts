@@ -1,13 +1,27 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
+import { unchangedFile } from "@hyperframes/core/file-id";
+import { replaceFileAtomically, resolveWritePath } from "@hyperframes/core/atomic-file";
+import { fileContentVersion } from "@hyperframes/studio-server";
 import { relative, resolve } from "node:path";
 import {
   HF_COLOR_GRADING_ATTR,
   HF_COLOR_GRADING_HUE_CURVE_KEYS,
+  HF_COLOR_GRADING_PRESETS,
   getHfColorGradingCapabilities,
   hasHfColorGradingAuthoredValues,
   isPathInside,
   normalizeHfColorGrading,
   serializeHfColorGrading,
+  terminalLines,
+  terminalText,
 } from "@hyperframes/core";
 import {
   COLOR_GRADING_SOURCE_TAGS,
@@ -26,7 +40,7 @@ import {
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { defineCommand } from "../utils/defineCommand.js";
 import { lintHyperframeHtml } from "@hyperframes/lint";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js";
@@ -34,8 +48,10 @@ import { readOptionalString } from "../utils/pathArgs.js";
 import { projectCompositionFiles } from "../utils/mountedCompositions.js";
 import { readJsonFileText, readJsonFlag } from "../utils/jsonFlag.js";
 import { resolveProject } from "../utils/project.js";
+import { withCliWrites } from "../utils/cliWrites.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { analyzeMediaTreatment } from "./media-treatment-analysis.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 
 export function getMediaTreatmentCapabilityOverview() {
@@ -388,6 +404,23 @@ function assertKnownGradingShape(value: unknown): void {
   }
 }
 
+const isBuiltInPreset = (id: string): boolean =>
+  HF_COLOR_GRADING_PRESETS.some((preset) => preset.id === id);
+
+function assertKnownPreset(patch: unknown): void {
+  const raw = typeof patch === "string" ? patch : isRecord(patch) ? patch.preset : undefined;
+  if (typeof raw !== "string") return;
+  const id = raw.trim();
+  if (!id || id.startsWith("{") || isColorGradingVariableRef(id) || isBuiltInPreset(id)) {
+    return;
+  }
+  throw new CliUsageError(
+    `Unknown color-grading preset "${id}". Valid presets: ${HF_COLOR_GRADING_PRESETS.map(
+      (preset) => preset.id,
+    ).join(", ")}.`,
+  );
+}
+
 function containsColorGradingVariableRef(value: unknown): boolean {
   if (isColorGradingVariableRef(value)) return true;
   if (Array.isArray(value)) return value.some(containsColorGradingVariableRef);
@@ -433,6 +466,7 @@ function withoutEmptyHueCurves(grading: unknown): unknown {
 
 function serializeGradingPatch(before: unknown, patch: unknown): string | null {
   assertKnownGradingShape(patch);
+  assertKnownPreset(patch);
   if (isColorGradingVariableRef(before) && isRecord(patch)) {
     throw new Error("Cannot merge a grading patch into an unresolved whole-grade variable");
   }
@@ -604,7 +638,11 @@ function parseGrading(
     if (raw !== undefined) throw new CliUsageError("--grading requires --apply or --dry-run");
     throw new CliUsageError("Use --apply with --grading <json> or --clear");
   }
-  if (raw === undefined) throw new CliUsageError("--apply requires --grading <json>");
+  if (raw === undefined) {
+    throw new CliUsageError(
+      `--${apply ? "apply" : "dry-run"} requires --grading <json>, e.g. --grading '{"preset":"warm-daylight"}' (presets: --capability presets)`,
+    );
+  }
   return readJsonFlag("--grading", raw, {
     readFile: (path) => readJsonFileText(resolve(projectDir, path)),
   });
@@ -671,10 +709,11 @@ function fileDeclaringSelector(projectDir: string, selector: string): string {
 }
 
 function resolveMutationFile(args: MediaTreatmentCommandArgs, selector: string | undefined) {
-  const project = resolveProject(readOptionalString(args.project));
-  const fileArg =
-    readOptionalString(args.file) ??
-    (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
+  const file = readOptionalString(args.file);
+  const project = resolveProject(readOptionalString(args.project), {
+    entry: file,
+  });
+  const fileArg = file ?? (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
   const filePath = resolve(project.dir, fileArg);
   if (!isPathInside(filePath, project.dir) || !filePath.toLowerCase().endsWith(".html")) {
     throw new CliUsageError("--file must be an HTML file inside the project");
@@ -704,6 +743,8 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
   const source = mediaSourceForElement(element);
   const compositionFile = relative(project.dir, filePath).split("\\").join("/");
   const mediaPath = resolveMediaTreatmentSource(project.dir, compositionFile, source);
+  const spin = lineSpinner();
+  spin.start("Measuring the picture...");
   return {
     ok: true,
     action: "analyze",
@@ -712,8 +753,54 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
     selectorIndex: selectorIndex ?? 0,
     tag,
     media: source,
-    ...analyzeMediaTreatment(mediaPath),
+    ...analyzeMediaTreatment(mediaPath, () => spin.message("Still measuring the picture...")),
   };
+}
+
+function readTreatmentPage(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) throw new Error("Expected a composition file.");
+    return { stat, bytes: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function saveTreatmentPage(
+  projectDir: string,
+  path: string,
+  { root, target }: { root: string; target: string },
+  before: ReturnType<typeof readTreatmentPage>,
+  html: string,
+) {
+  function checkPage(): undefined {
+    const current = readTreatmentPage(target);
+    const named = lstatSync(target, { bigint: true });
+    if (
+      resolveWritePath(projectDir) !== root ||
+      resolveWritePath(path) !== target ||
+      !named.isFile() ||
+      !unchangedFile(before.stat, current.stat) ||
+      !unchangedFile(before.stat, named) ||
+      before.stat.ctimeNs !== named.ctimeNs ||
+      !before.bytes.equals(current.bytes)
+    )
+      throw new Error(
+        "The composition changed while checking the treatment. Review the latest file and try again.",
+      );
+  }
+  checkPage();
+  return withCliWrites(
+    root,
+    "media-treatment",
+    () => replaceFileAtomically(target, html, undefined, undefined, { beforeRename: checkPage }),
+    {
+      path: relative(root, target).split("\\").join("/"),
+      version: fileContentVersion(before.bytes),
+    },
+  );
 }
 
 async function prepareMutation(args: MediaTreatmentCommandArgs) {
@@ -724,7 +811,13 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const apply = args.apply === true;
   const dryRun = args["dry-run"] === true;
   const selectorIndex = parseSelectorIndex(readOptionalString(args["selector-index"]));
-  const result = applyMediaTreatmentToHtml(readFileSync(filePath, "utf8"), {
+  const root = resolveWritePath(project.dir);
+  const target = resolveWritePath(filePath);
+  if (!isPathInside(target, root) || !target.toLowerCase().endsWith(".html")) {
+    throw new CliUsageError("--file must resolve to an HTML file inside the project");
+  }
+  const before = readTreatmentPage(target);
+  const result = applyMediaTreatmentToHtml(before.bytes.toString("utf8"), {
     selector,
     selectorIndex,
     grading: parseGrading(project.dir, readOptionalString(args.grading), apply, clear, dryRun),
@@ -733,7 +826,8 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   const lintResult = await lintHyperframeHtml(result.html);
   const findings = lintResult.findings.filter(({ code }) => code.startsWith("color_grading_"));
   const lint = { ok: findings.every(({ severity }) => severity !== "error"), findings };
-  if (result.changed && !dryRun) writeFileSync(filePath, result.html);
+  if (result.changed && !dryRun)
+    await saveTreatmentPage(project.dir, filePath, { root, target }, before, result.html);
 
   const action: "clear" | "apply" = result.targets.every(({ value }) => value === null)
     ? "clear"
@@ -765,6 +859,37 @@ async function prepareMutation(args: MediaTreatmentCommandArgs) {
   };
 }
 
+function isBareCall(args: MediaTreatmentCommandArgs): boolean {
+  return ![
+    readOptionalString(args.selector),
+    readOptionalString(args.grading),
+    readOptionalString(args["selector-index"]),
+    args.apply === true,
+    args.clear === true,
+    args.analyze === true,
+    args["dry-run"] === true,
+  ].some(Boolean);
+}
+
+export function mediaTreatmentGuideLines(): string[] {
+  return [
+    "media-treatment grades one <img>, <video> or <canvas> in a composition.",
+    "",
+    "Pick a target with --selector, then one of:",
+    "  --analyze                  measure the media and suggest a correction",
+    "  --grading <json> --dry-run show the attribute that would be written",
+    "  --grading <json> --apply   write it",
+    "  --clear                    remove the treatment",
+    "",
+    `Presets: ${HF_COLOR_GRADING_PRESETS.map((preset) => preset.id).join(", ")}`,
+    "",
+    "Examples:",
+    "  hyperframes media-treatment --selector '#hero' --analyze",
+    `  hyperframes media-treatment --selector '#hero' --grading '{"preset":"warm-daylight"}' --dry-run`,
+    "  hyperframes media-treatment --capabilities --json",
+  ];
+}
+
 function isCapabilityQuery(args: MediaTreatmentCommandArgs): boolean {
   return (
     args.capabilities === true || Boolean(readOptionalString(args.capability)) || args.all === true
@@ -777,10 +902,10 @@ function printAnalysis(args: MediaTreatmentCommandArgs): void {
     console.log(JSON.stringify(withMeta(result), null, 2));
     return;
   }
-  console.log(`${c.success("◇")}  Analyzed ${c.accent(result.selector)}`);
-  for (const diagnosis of result.diagnosis) console.log(`   ${diagnosis}`);
-  for (const warning of result.warnings) console.log(`   ${c.warn(warning)}`);
-  console.log(`   suggested patch: ${JSON.stringify(result.suggestedPatch)}`);
+  console.log(`${c.success("◇")}  Analyzed ${c.accent(terminalText(result.selector))}`);
+  for (const diagnosis of result.diagnosis) console.log(`   ${terminalLines(diagnosis)}`);
+  for (const warning of result.warnings) console.log(`   ${c.warn(terminalLines(warning))}`);
+  console.log(`   suggested patch: ${terminalText(JSON.stringify(result.suggestedPatch))}`);
 }
 
 async function printMutation(args: MediaTreatmentCommandArgs): Promise<void> {
@@ -795,7 +920,45 @@ async function printMutation(args: MediaTreatmentCommandArgs): Promise<void> {
     result.targets.length > 1
       ? ` (${changedCount} of ${result.targets.length} elements ${payload.dryRun ? "would change" : "changed"})`
       : "";
-  console.log(`${c.success("◇")}  ${verb} media treatment on ${c.accent(selector)}${count}`);
+  console.log(
+    `${c.success("◇")}  ${verb} media treatment on ${c.accent(terminalText(selector))} in ${terminalText(payload.file)}${count}`,
+  );
+  for (const line of mutationDetailLines(result.targets, payload.dryRun)) console.log(line);
+  for (const finding of payload.lint.findings) {
+    const paint = finding.severity === "error" ? c.error : c.warn;
+    console.log(`   ${paint(terminalLines(`${finding.severity}: ${finding.message}`))}`);
+  }
+}
+
+export function mutationDetailLines(
+  targets: ReadonlyArray<{
+    selectorIndex: number;
+    tag: string;
+    changed: boolean;
+    value: string | null;
+    before: unknown;
+  }>,
+  dryRun: boolean,
+): string[] {
+  const describe = (value: unknown): string =>
+    value === null || value === undefined
+      ? "(none)"
+      : terminalText(typeof value === "string" ? value : JSON.stringify(value));
+  const lines: string[] = [];
+  for (const target of targets) {
+    const prefix = targets.length > 1 ? `   [${target.selectorIndex}] <${target.tag}> ` : "   ";
+    if (!target.changed) {
+      lines.push(`${prefix}unchanged: ${HF_COLOR_GRADING_ATTR}=${describe(target.value)}`);
+      continue;
+    }
+    lines.push(`${prefix}${HF_COLOR_GRADING_ATTR}`);
+    lines.push(`${prefix}  before: ${describe(target.before)}`);
+    lines.push(`${prefix}  ${dryRun ? "would be" : "after"}: ${describe(target.value)}`);
+  }
+  if (dryRun && targets.some(({ changed }) => changed)) {
+    lines.push("   Nothing written. Re-run with --apply instead of --dry-run to write it.");
+  }
+  return lines;
 }
 
 function printFailure(error: unknown, json: boolean): void {
@@ -805,7 +968,7 @@ function printFailure(error: unknown, json: boolean): void {
     console.log(
       JSON.stringify(withMeta(jsonFailure(usage ? error.code : "runtime_error", message))),
     );
-  } else console.error(`${c.error("✗")} ${message}`);
+  } else console.error(`${c.error("✗")} ${terminalLines(message)}`);
   if (usage) failUsage();
   failCommand(1, error);
 }
@@ -869,6 +1032,15 @@ export const mediaTreatmentCommand = defineCommand({
   async run({ args }) {
     try {
       if (isCapabilityQuery(args)) return runCapabilityQuery(args);
+      if (isBareCall(args)) {
+        if (args.json === true) {
+          const capabilities = getMediaTreatmentCapabilityOverview();
+          console.log(JSON.stringify(withMeta({ ok: true, capabilities }), null, 2));
+        } else {
+          for (const line of mediaTreatmentGuideLines()) console.log(line);
+        }
+        return;
+      }
       if (args.analyze === true) {
         printAnalysis(args);
         return;

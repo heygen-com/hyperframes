@@ -371,13 +371,18 @@ function renderTimeline() {
 
 // ── Element list ──────────────────────────────────────────────────────────────
 
+function elSpan(className: string, text: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
 function buildElItem(el: { id: string; tag: string; text: string | null }): HTMLDivElement {
   const item = document.createElement("div");
   item.className = "el-item" + (el.id === selectedId ? " selected" : "");
-  item.innerHTML =
-    `<span class="el-tag">&lt;${el.tag}&gt;</span>` +
-    `<span class="el-id">${el.id}</span>` +
-    (el.text ? `<span class="el-text">${el.text}</span>` : "");
+  item.append(elSpan("el-tag", `<${el.tag}>`), elSpan("el-id", el.id));
+  if (el.text) item.append(elSpan("el-text", el.text));
   item.addEventListener("click", () => setSelection(el.id));
   return item;
 }
@@ -490,9 +495,18 @@ function makeStyleRow(
   return row;
 }
 
+function canSetStyle(target: string | string[], styles: Record<string, string | null>): boolean {
+  if (!comp) return false;
+  const check = comp.can({ type: "setStyle", target, styles });
+  if (!check.ok) logEntry("info", check.message);
+  return check.ok;
+}
+
 function commitStyle(prop: string, value: string | null) {
   if (!comp || !selectedId) return;
-  comp.element(selectedId).setStyle({ [prop]: value });
+  const styles = { [prop]: value };
+  if (!canSetStyle(selectedId, styles)) return;
+  comp.element(selectedId).setStyle(styles);
   logEntry("op", { "element().setStyle": { id: selectedId, [prop]: value } });
 }
 
@@ -758,7 +772,9 @@ function buildSetStyleSection(): HTMLDivElement {
   colorInput.style.width = "100px";
   const setColor = mkBtn("Headline color", "primary", () => {
     if (!needSelection()) return;
-    comp!.setStyle(selectedId!, { color: colorInput.value });
+    const styles = { color: colorInput.value };
+    if (!canSetStyle(selectedId!, styles)) return;
+    comp!.setStyle(selectedId!, styles);
     logEntry("op", { setStyle: { id: selectedId, color: colorInput.value } });
   });
   const bold = mkBtn("Bold", "", () =>
@@ -927,7 +943,9 @@ function buildSelectionProxySection(): HTMLDivElement {
   const val = mkInput("value", "0.5");
   val.style.width = "80px";
   const setStyle = mkBtn("setStyle", "primary", () => {
-    comp!.selection().setStyle({ [prop.value.trim()]: val.value.trim() || null });
+    const styles = { [prop.value.trim()]: val.value.trim() || null };
+    if (!canSetStyle(comp!.getSelection(), styles)) return;
+    comp!.selection().setStyle(styles);
     logEntry("op", { "selection().setStyle": { [prop.value]: val.value } });
   });
   const remove = mkBtn("remove", "danger", () => {

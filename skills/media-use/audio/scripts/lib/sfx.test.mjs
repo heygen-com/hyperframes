@@ -5,6 +5,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { appendRecord } from "../../../scripts/lib/manifest.mjs";
 import { BUNDLED_SFX_DIR, findSoundEffect, resolveSfx } from "./sfx.mjs";
+import { afterEach, beforeEach } from "node:test";
+import { mediaTransport } from "../../../scripts/lib/media-fetch.mjs";
+
+// These tests stub globalThis.fetch; media downloads reach the same stub.
+const transportFetch = mediaTransport.fetch;
+beforeEach(() => {
+  mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);
+});
+afterEach(() => {
+  mediaTransport.fetch = transportFetch;
+});
 
 // No real network: each test serves Openverse's answers; by default it is unreachable.
 const offline = async () => {
@@ -282,6 +293,75 @@ test("openverse: one effect named in two lines is searched and downloaded once",
         existsSync(join(projDir, "assets/sfx/CREDITS.md")),
         false,
         "CC0 needs no credit",
+      );
+    } finally {
+      serve = offline;
+    }
+  });
+});
+
+// Each query gets its own sound, so a cue that reuses another's file reads the wrong bytes.
+const soundPerQuery = () =>
+  openverse((query) =>
+    Response.json({
+      results: [
+        sound({ license: "cc0", url: `https://cdn.freesound.test/${encodeURIComponent(query)}` }),
+      ],
+    }),
+  );
+for (const [what, names, files] of [
+  ["names in Korean", ["비", "박수"], ["비.mp3", "박수.mp3"]],
+  ["names in Japanese", ["雨", "拍手"], ["雨.mp3", "拍手.mp3"]],
+  ["names with no letters", ["🔔", "👏"], ["x.mp3", "x-2.mp3"]],
+  [
+    "long names that differ only at the end",
+    [
+      "heavy wooden door slams shut in a stone hallway",
+      "heavy wooden door slams shut in a stone cellar",
+    ],
+    [
+      "heavy-wooden-door-slams-shut-in-a-stone-.mp3",
+      "heavy-wooden-door-slams-shut-in-a-stone--2.mp3",
+    ],
+  ],
+]) {
+  test(`openverse: ${what} each keep their own sound`, async () => {
+    await withDirs(async ({ libDir, projDir }) => {
+      libraryWith(libDir, []);
+      const searches = soundPerQuery();
+      try {
+        const { sfx } = await run(libDir, projDir, names);
+        assert.deepEqual(searches, names);
+        assert.deepEqual(
+          sfx.map(({ file }) => file),
+          files.map((file) => `assets/sfx/${file}`),
+        );
+        assert.deepEqual(
+          sfx.map(({ file }) => readFileSync(join(projDir, file), "utf8")),
+          names.map((name) => `bytes of https://cdn.freesound.test/${encodeURIComponent(name)}`),
+        );
+      } finally {
+        serve = offline;
+      }
+    });
+  });
+}
+
+test("openverse: one effect spelled with other case, punctuation or Unicode form is one sound", async () => {
+  await withDirs(async ({ libDir, projDir }) => {
+    libraryWith(libDir, []);
+    const searches = soundPerQuery();
+    try {
+      const { sfx } = await run(libDir, projDir, [
+        "UI click",
+        "ui-click!",
+        "박수",
+        "박수".normalize("NFD"),
+      ]);
+      assert.deepEqual(searches, ["UI click", "박수"]);
+      assert.deepEqual(
+        sfx.map(({ file }) => file),
+        ["ui-click", "ui-click", "박수", "박수"].map((stem) => `assets/sfx/${stem}.mp3`),
       );
     } finally {
       serve = offline;

@@ -55,6 +55,21 @@ afterEach(() => {
 });
 
 describe("stored thumbnails", () => {
+  it("are shared by every revision of a source's address, so an unchanged file is not decoded again", async () => {
+    const seenAgain = { ...v1, source: `${v1.source}?revision=3` };
+    await rememberVersion(v1);
+    await storeInfo(v1, { aspect: 16 / 9, metadataDuration: 30 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 304 })),
+    );
+    expect(await storedVersion(seenAgain.source)).toEqual(seenAgain);
+    expect(await readStoredInfo(seenAgain)).toEqual({ aspect: 16 / 9, metadataDuration: 30 });
+
+    await rememberVersion({ ...v2, source: `${v2.source}?revision=4` });
+    expect(await readStoredInfo(v1)).toBeUndefined();
+  });
+
   it("keep a source's facts and each frame with the time it was decoded at", async () => {
     await storeInfo(v1, { aspect: 16 / 9, metadataDuration: 30 });
     await storeFrame(v1, "cover 320x180 2.5", 2.4, jpeg());
@@ -76,6 +91,7 @@ describe("stored thumbnails", () => {
     await rememberVersion(v1);
     expect(await storedVersion(v1.source)).toEqual(v1);
     expect(fetch).toHaveBeenCalledWith(v1.source, {
+      cache: "no-store",
       headers: { Range: "bytes=0-0", "If-None-Match": '"one"' },
     });
     fetch.mockResolvedValueOnce(new Response("x", { status: 206 }));

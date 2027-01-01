@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeCaptureFileSync } from "./captureFile.js";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -87,6 +96,62 @@ function written(path: string): string {
 }
 
 describe("local capture output", () => {
+  it.each(["page.html", "tokens.json", "design-styles.json"])(
+    "preserves the local page at the partial output path extracted/%s",
+    async (name) => {
+      const localFile = join(outputDir, "extracted", name);
+      mkdirSync(join(outputDir, "extracted"), { recursive: true });
+      writeFileSync(localFile, "<h1>original</h1>");
+      await expect
+        .soft(captureWebsite({ url: "", localFile, outputDir }))
+        .rejects.toThrow(/--output/);
+      expect.soft(attemptMock).not.toHaveBeenCalled();
+      expect(readFileSync(localFile, "utf8")).toBe("<h1>original</h1>");
+    },
+  );
+
+  it("protects a screenshot path linked to the local page before capture starts", async () => {
+    const input = join(site, "index.html");
+    mkdirSync(join(outputDir, "screenshots"), { recursive: true });
+    linkSync(input, join(outputDir, "screenshots", "scroll-000.png"));
+    await expect(captureWebsite({ url: "", localFile: input, outputDir })).rejects.toThrow(
+      /--output/,
+    );
+    expect(attemptMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dynamically named capture asset from replacing its source", async () => {
+    const localFile = join(outputDir, "assets", "download.html");
+    mkdirSync(join(outputDir, "assets"), { recursive: true });
+    writeFileSync(localFile, "original");
+    attemptMock.mockImplementationOnce(async () => {
+      writeCaptureFileSync(localFile, "replacement");
+      throw new Error("unexpected write");
+    });
+    await expect
+      .soft(captureWebsite({ url: "", localFile, outputDir }))
+      .rejects.toThrow(/--output/);
+    expect(readFileSync(localFile, "utf8")).toBe("original");
+  });
+
+  it("permits an unused asset manifest when asset extraction is off", async () => {
+    const localFile = join(outputDir, "extracted", "icons-manifest.json");
+    mkdirSync(join(outputDir, "extracted"), { recursive: true });
+    writeFileSync(localFile, "original");
+    await captureWebsite({ url: "", localFile, outputDir, skipAssets: true });
+    expect(readFileSync(localFile, "utf8")).toBe("original");
+  });
+
+  it("repeats a capture in an occupied folder beside the source", async () => {
+    mkdirSync(outputDir);
+    const localFile = join(outputDir, "page.html");
+    writeFileSync(localFile, "<h1>original</h1>");
+    await captureWebsite({ url: "", localFile, outputDir });
+    await captureWebsite({ url: "", localFile, outputDir });
+    expect(attemptMock).toHaveBeenCalledTimes(2);
+    expect(written("page.html")).toBe("<h1>original</h1>");
+  });
+
   it("never mentions the temporary loopback server", async () => {
     const result = await captureWebsite({ url: "", localFile: site, outputDir });
     const outputs = [

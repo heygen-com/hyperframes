@@ -1,6 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assemble } from "./assemble.js";
@@ -11,6 +21,7 @@ import {
   muxChunkWithAudio,
   writeChunkAudioSlices,
 } from "./chunkAudio.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const FPS = { num: 30, den: 1 };
 
@@ -84,9 +95,7 @@ describe("chunksWithSubRange", () => {
   });
 });
 
-const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
-
-describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
+describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
   let root: string;
 
   beforeAll(() => {
@@ -101,7 +110,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
     if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${result.stderr}`);
     return result.stdout;
   }
-  const ffmpeg = (args: string[]) => run("ffmpeg", ["-nostdin", "-loglevel", "error", ...args]);
+  const ffmpeg = (args: string[]) => run(FFMPEG, ["-nostdin", "-loglevel", "error", ...args]);
   const frames = (path: string) =>
     ffmpeg(["-i", path, "-map", "0:v", "-f", "framemd5", "-"])
       .split("\n")
@@ -109,7 +118,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
   const pcm = (path: string) => ffmpeg(["-i", path, "-map", "0:a", "-f", "s16le", "-"]);
   const streams = (path: string) =>
     JSON.parse(
-      run("ffprobe", [
+      run(FFPROBE, [
         "-v",
         "error",
         "-count_packets",
@@ -123,7 +132,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
     ).streams as { codec_type: string; nb_read_packets: string; duration: string }[];
   // Each stream's packets (timing, size, payload hash), independent of how the muxer interleaved them.
   const packets = (path: string) =>
-    run("ffprobe", [
+    run(FFPROBE, [
       ...["-v", "error", "-show_entries", "stream=index,start_pts,duration_ts:packet=stream_index"],
       ...[
         "-show_entries",
@@ -138,6 +147,46 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
         (a, b) =>
           Number(/stream_index=(\d)/.exec(a)?.[1]) - Number(/stream_index=(\d)/.exec(b)?.[1]),
       );
+
+  function makePlan(name: string) {
+    const planDir = join(root, name);
+    mkdirSync(planDir);
+    const audioPath = join(planDir, "audio.m4a");
+    ffmpeg([
+      ...["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2"],
+      ...["-c:a", "aac", "-movflags", "+faststart", "-y", audioPath],
+    ]);
+    return { audioPath, planDir };
+  }
+
+  it("rebuilds the exact file when the data after the packets spans multiple reads", async () => {
+    const { audioPath, planDir } = makePlan("large-frame");
+    const padding = Buffer.alloc(1024 * 1024 + 17, 0x55);
+    padding.writeUInt32BE(padding.length);
+    padding.write("free", 4);
+    appendFileSync(audioPath, padding);
+
+    const chunks = [{ index: 0, startFrame: 0, endFrame: 60 }];
+    await writeChunkAudioSlices({ audioPath, planDir, chunks, fps: FPS });
+    const rebuilt = join(planDir, "rebuilt.m4a");
+    chunkAudioSource(planDir, 0, rebuilt);
+    expect(readFileSync(rebuilt).equals(readFileSync(audioPath))).toBe(true);
+  });
+
+  it("refuses to publish slices when the last AAC packet is cut short", async () => {
+    const { audioPath, planDir } = makePlan("short-audio");
+    // Faststart puts the packet table before the samples. Losing the last byte leaves it readable.
+    truncateSync(audioPath, statSync(audioPath).size - 1);
+    const chunks = [
+      { index: 0, startFrame: 0, endFrame: 30 },
+      { index: 1, startFrame: 30, endFrame: 60 },
+    ];
+
+    await expect(writeChunkAudioSlices({ audioPath, planDir, chunks, fps: FPS })).rejects.toThrow(
+      "audio payload is cut short",
+    );
+    expect(existsSync(join(planDir, "audio-chunks", "layout.json"))).toBe(false);
+  });
 
   // Uneven chunks with a 1-frame tail, and a single chunk (read without a concat list today). At
   // 60 fps a 1-frame tail is shorter than an AAC packet: 51 frames are 40800 samples, 41 packets
@@ -297,7 +346,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
       const split = chunksWithSubRange(CHUNKS, index, { startFrame, endFrame });
       await muxChunkWithAudio({
         videoPath,
-        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, "rebuilt.m4a")),
+        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, `rebuilt-${name}.m4a`)),
         outputPath: chunkPath,
         chunks: split.chunks,
         chunkIndex: split.index,
@@ -335,6 +384,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
     );
     // The parts carry the same audio packets the whole chunks do, so the audio is unchanged.
     expect(pcm(fromParts) === pcm(fromWholes)).toBe(true);
+    expect(pcm(fromParts) === pcm(audioPath)).toBe(true);
     const audioPacketsOf = (path: string) =>
       streams(path).find((stream) => stream.codec_type === "audio")!.nb_read_packets;
     expect(audioPacketsOf(fromParts)).toBe(audioPacketsOf(fromWholes));

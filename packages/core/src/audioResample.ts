@@ -1,7 +1,5 @@
 /** Band-limited resampling by windowed-sinc interpolation, so analysis reads the same at any decode rate. */
 
-import { finish, type Steps } from "./audioSteps";
-
 const ZERO_CROSSINGS = 8;
 const STEPS_PER_CROSSING = 256;
 /** Cutoff as a share of the lower Nyquist, leaving the window's transition band below it. */
@@ -22,30 +20,35 @@ function kernelAt(x: number): number {
   return KERNEL[i]! * (1 - frac) + KERNEL[i + 1]! * frac;
 }
 
-export function resample(samples: Float32Array, from: number, to: number): Float32Array {
-  return finish(resampleSteps(samples, from, to));
-}
+export const resampledLength = (length: number, from: number, to: number) =>
+  Math.floor(length * (to / from));
 
-const SAMPLES_PER_STEP = 4096;
-
-export function* resampleSteps(
+export function resampleInto(
+  out: Float32Array,
+  first: number,
   samples: Float32Array,
   from: number,
   to: number,
-): Steps<Float32Array> {
-  if (from === to) return samples;
+): void {
   const ratio = to / from;
   const scale = Math.min(1, ratio) * CUTOFF;
   const reach = ZERO_CROSSINGS / scale;
-  const out = new Float32Array(Math.floor(samples.length * ratio));
-  for (let n = 0; n < out.length; n++) {
-    if (n % SAMPLES_PER_STEP === 0) yield;
+  const length = resampledLength(samples.length, from, to);
+  for (let i = 0; i < out.length; i++) {
+    const n = first + i;
+    if (n < 0 || n >= length) {
+      out[i] = 0;
+      continue;
+    }
+    if (from === to) {
+      out[i] = samples[n]!;
+      continue;
+    }
     const t = n / ratio;
     const last = Math.min(samples.length - 1, Math.floor(t + reach));
     let sum = 0;
     for (let k = Math.max(0, Math.ceil(t - reach)); k <= last; k++)
       sum += samples[k]! * kernelAt((t - k) * scale);
-    out[n] = sum * scale;
+    out[i] = sum * scale;
   }
-  return out;
 }

@@ -276,24 +276,10 @@
 
         /* ---- Timeline: paused, registered, hf-seek wired ---- */
         var tl = gsap.timeline({ paused: true });
-        tl.eventCallback("onUpdate", function () {
+        function gstOnSeek() {
           if (window.__gstRender) window.__gstRender();
-        });
-        /* Studio's player seeks with GSAP events suppressed and dispatches an
-           hf-seek CustomEvent instead — re-sync and repaint so the stage follows. */
-        /* Exactly one listener and one live timeline per document. A second
-           evaluation of this script would otherwise stack another hf-seek
-           listener and leave the previous paused timeline registered, so every
-           seek would drive N timelines and repaint N times. Declared as a
-           named function (not an arrow) so the reference read back off window
-           is identical and removeEventListener actually matches. */
-        function gstOnSeek(event) {
-          var d = event && event.detail;
-          if (d && typeof d.time === "number")
-            tl.totalTime(Math.min(d.time, tl.totalDuration()), true);
-          var fn = tl.eventCallback("onUpdate");
-          if (fn) fn();
         }
+        tl.eventCallback("onUpdate", gstOnSeek);
         if (window.__gstSeekHandler) window.removeEventListener("hf-seek", window.__gstSeekHandler);
         if (window.__gstTimeline && window.__gstTimeline !== tl) {
           try {

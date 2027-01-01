@@ -1,12 +1,18 @@
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, posix } from "node:path";
 import type { MediaProcessingJobState, StudioApiAdapter } from "../types.js";
 import { requestedProjectPath } from "../helpers/requestSubPath.js";
-import { mkdirWithinProject, pinWithinProject, resolveWithinProject } from "../helpers/safePath.js";
-import { probeMediaMetadata } from "../helpers/mediaMetadata.js";
+import {
+  mkdirWithinProject,
+  pinWritableWithinProject,
+  resolveWithinProjectAnyForm,
+  resolveWritableWithinProject,
+} from "../helpers/safePath.js";
+import { probeMediaMetadata, type MediaMetadata } from "../helpers/mediaMetadata.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
+import { ThumbnailGenerationCoordinator } from "./thumbnailGenerationCoordinator.js";
 
 const VIDEO_EXTENSIONS = new Set([
   ".mp4",
@@ -37,6 +43,8 @@ interface BackgroundRemovalBody {
 }
 
 type ProbeMediaMetadata = typeof probeMediaMetadata;
+
+const MAX_CONCURRENT_METADATA_PROBES = 4;
 
 function isVideoPath(path: string): boolean {
   return VIDEO_EXTENSIONS.has(extname(path).toLowerCase());
@@ -129,6 +137,7 @@ export function registerMediaRoutes(
   const mediaJobs = new Map<string, MediaProcessingJobState>();
   const TTL_MS = 300_000;
   const readMediaMetadata = options.probeMediaMetadata ?? probeMediaMetadata;
+  const probes = new ThumbnailGenerationCoordinator<MediaMetadata>(MAX_CONCURRENT_METADATA_PROBES);
 
   function cleanupFinishedJobs(): void {
     forgetJobsFinishedLongerThan(
@@ -149,11 +158,14 @@ export function registerMediaRoutes(
       return c.json({ error: "media metadata requires a project-local asset" }, 400);
     }
 
-    const filePath = resolveWithinProject(project.dir, assetPath);
+    const filePath = await resolveWithinProjectAnyForm(project.dir, assetPath);
     if (!filePath) return c.json({ error: "forbidden" }, 403);
-    if (!existsSync(filePath)) return c.json({ error: "media not found" }, 404);
+    const stat = statSync(filePath, { throwIfNoEntry: false });
+    if (!stat) return c.json({ error: "media not found" }, 404);
 
-    return c.json({ path: assetPath, metadata: await readMediaMetadata(filePath) });
+    const key = JSON.stringify([filePath, stat.dev, stat.ino, stat.size, stat.mtimeMs]);
+    const metadata = await probes.acquire(key, c.req.raw.signal, () => readMediaMetadata(filePath));
+    return c.json({ path: assetPath, metadata });
   });
 
   api.post(
@@ -179,7 +191,7 @@ export function registerMediaRoutes(
         return c.json({ error: "background removal requires a project-local media asset" }, 400);
       }
 
-      const inputPath = resolveWithinProject(project.dir, inputAssetPath);
+      const inputPath = await resolveWithinProjectAnyForm(project.dir, inputAssetPath);
       if (!inputPath) return c.json({ error: "forbidden" }, 403);
       if (!existsSync(inputPath)) return c.json({ error: "input media not found" }, 404);
 
@@ -195,14 +207,14 @@ export function registerMediaRoutes(
       if (requestedOutput && containsNullByte(requestedOutput)) {
         return c.json({ error: "forbidden" }, 403);
       }
-      if (requestedOutput && !resolveWithinProject(project.dir, requestedOutput)) {
+      if (requestedOutput && !resolveWritableWithinProject(project.dir, requestedOutput)) {
         return c.json({ error: "forbidden" }, 403);
       }
       const taken = outputsInFlight(mediaJobs);
       const outputAssetPath = requestedOutput
         ? uniqueAssetPath(project.dir, requestedOutput, taken)
         : defaultOutputPath(project.dir, inputAssetPath, taken);
-      const outputPath = pinWithinProject(project.dir, outputAssetPath);
+      const outputPath = pinWritableWithinProject(project.dir, outputAssetPath);
       if (!outputPath) return c.json({ error: "forbidden" }, 403);
       if (inputIsVideo && !VIDEO_OUTPUT_EXTENSIONS.has(extname(outputAssetPath).toLowerCase())) {
         return c.json({ error: "video background removal output must be .webm or .mov" }, 400);
@@ -220,7 +232,7 @@ export function registerMediaRoutes(
         taken.add(outputAssetPath);
         backgroundOutputAssetPath = defaultPlatePath(project.dir, inputAssetPath, taken);
         backgroundOutputPath =
-          pinWithinProject(project.dir, backgroundOutputAssetPath) ?? undefined;
+          pinWritableWithinProject(project.dir, backgroundOutputAssetPath) ?? undefined;
         if (!backgroundOutputPath) {
           return c.json({ error: "forbidden" }, 403);
         }

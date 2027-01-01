@@ -1,3 +1,4 @@
+import { exportOnceSaved } from "./renders/exportOnceSaved";
 import { memo, useCallback, type ReactNode } from "react";
 import { SourceEditor } from "./editor/SourceEditor";
 import { FileTree } from "./editor/FileTree";
@@ -48,7 +49,8 @@ export const StudioLeftPanels = memo(function StudioLeftPanels({
   onAddAssetToTimeline,
   onAddCompositionToTimeline,
 }: StudioLeftPanelsProps) {
-  const { projectId, renderQueue, waitForPendingDomEditSaves } = useStudioShellContext();
+  const { projectId, activeCompPath, renderQueue, showToast, waitForPendingDomEditSaves } =
+    useStudioShellContext();
   const {
     compositions,
     assets,
@@ -74,11 +76,12 @@ export const StudioLeftPanels = memo(function StudioLeftPanels({
         useDockLayoutStore.getState().activatePanel("renders");
         return;
       }
-      await waitForPendingDomEditSaves();
       const { format, quality, fps, gpu } = getPersistedRenderSettings();
-      await renderQueue.startRender({ composition: comp, format, quality, fps, gpu });
+      await exportOnceSaved(waitForPendingDomEditSaves, showToast, () =>
+        renderQueue.startRender({ composition: comp, format, quality, fps, gpu }),
+      );
     },
-    [renderQueue, waitForPendingDomEditSaves],
+    [renderQueue, showToast, waitForPendingDomEditSaves],
   );
 
   const importFiles = async (files: FileList, dir?: string) => {
@@ -101,6 +104,7 @@ export const StudioLeftPanels = memo(function StudioLeftPanels({
             projectId={projectId}
             compositions={compositions}
             activeComposition={editingFile?.path ?? null}
+            previewedComposition={activeCompPath}
             onSelect={onSelectComposition}
             onAddToTimeline={onAddCompositionToTimeline}
             onRenderComposition={handleRenderComposition}

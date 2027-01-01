@@ -2,13 +2,19 @@ import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
-import { isProjectRootMissing, isSafePath, mkdirWithinProject } from "./safePath.js";
+import {
+  isLinkFreeWithinProject,
+  isProjectRootMissing,
+  isSafePath,
+  mkdirWithinProject,
+} from "./safePath.js";
 
 const DEFAULT_KEEP_PER_FILE = 10;
 
 export interface BackupJournalResult {
   backupPath: string | null;
   error?: string;
+  cause?: unknown;
 }
 
 function timestampPrefix(): string {
@@ -28,15 +34,16 @@ export function backupPathForResponse(
 export function snapshotBeforeWrite(
   projectDir: string,
   absPath: string,
-  options: { keepPerFile?: number } = {},
+  options: { keepPerFile?: number; content?: Buffer } = {},
 ): BackupJournalResult {
   if (!isSafePath(projectDir, absPath)) return { backupPath: null };
 
   try {
-    const content = readFileSync(absPath);
+    const content = options.content ?? readFileSync(absPath);
 
     const relativePath = relative(projectDir, absPath);
     const backupDir = join(projectDir, ".hyperframes", "backup");
+    if (!isLinkFreeWithinProject(projectDir, backupDir)) return { backupPath: null };
     mkdirWithinProject(projectDir, backupDir);
 
     const pathKey = Buffer.from(relativePath, "utf-8").toString("base64url");
@@ -44,53 +51,77 @@ export function snapshotBeforeWrite(
       pathKey.length <= 200
         ? pathKey
         : `sha256~${createHash("sha256").update(relativePath).digest("hex")}`;
-    const backupPath = nextBackupPath(backupDir, backupKey);
-    writeFileSync(backupPath, content);
-    pruneBackups(backupDir, [pathKey, backupKey], options.keepPerFile ?? DEFAULT_KEEP_PER_FILE);
+    const existing = backupsNewestFirst(backupDir, [pathKey, backupKey]);
+    const newest = existing[0];
+    if (newest && readFileSync(newest).equals(content)) return { backupPath: newest };
+    const backupPath = writeBackupExclusive(backupDir, backupKey, existing, content);
+    pruneOldBackups(existing, options.keepPerFile ?? DEFAULT_KEEP_PER_FILE);
     return { backupPath };
   } catch (error) {
-    if (isProjectRootMissing(error)) throw error;
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "EISDIR")
-    ) {
-      return { backupPath: null };
-    }
-    return { backupPath: null, error: error instanceof Error ? error.message : String(error) };
+    return backupFailureResult(error);
   }
 }
 
-function nextBackupPath(backupDir: string, backupKey: string): string {
-  const base = `${timestampPrefix()}-${backupKey}`;
-  let candidate = join(backupDir, base);
-  let counter = 2;
+function backupFailureResult(error: unknown): BackupJournalResult {
+  if (isProjectRootMissing(error)) throw error;
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (code === "ENOENT" || code === "EISDIR") return { backupPath: null };
+  return {
+    backupPath: null,
+    error: error instanceof Error ? error.message : String(error),
+    cause: error,
+  };
+}
+
+function nextCounterFromExisting(basePath: string, existing: string[]): number {
+  let max = 0;
+  const prefix = `${basePath}-`;
+  for (const file of existing) {
+    if (file === basePath) {
+      if (max < 1) max = 1;
+    } else if (file.startsWith(prefix)) {
+      const n = Number.parseInt(file.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  return max;
+}
+
+function writeBackupExclusive(
+  backupDir: string,
+  backupKey: string,
+  existing: string[],
+  content: Buffer,
+): string {
+  const basePath = join(backupDir, `${timestampPrefix()}-${backupKey}`);
+  const taken = nextCounterFromExisting(basePath, existing);
+  let counter = taken === 0 ? 1 : taken + 1;
   while (true) {
+    const candidate = counter === 1 ? basePath : `${basePath}-${counter}`;
     try {
-      readFileSync(candidate);
+      writeFileSync(candidate, content, { flag: "wx" });
+      return candidate;
     } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        return candidate;
+      if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
+        counter += 1;
+        continue;
       }
       throw error;
     }
-    candidate = join(backupDir, `${base}-${counter}`);
-    counter += 1;
   }
 }
 
-function pruneBackups(backupDir: string, backupKeys: string[], keepPerFile: number): void {
-  const keep = Math.max(1, Math.floor(keepPerFile));
+function backupsNewestFirst(backupDir: string, backupKeys: string[]): string[] {
   const suffix = new RegExp(`-(?:${backupKeys.join("|")})(?:-\\d+)?$`);
-  const matches = readdirSync(backupDir)
+  return readdirSync(backupDir)
     .filter((name) => suffix.test(name))
     .map((name) => join(backupDir, name))
-    .sort((a, b) => {
-      return b.localeCompare(a);
-    });
+    .sort((a, b) => b.localeCompare(a));
+}
 
-  for (const file of matches.slice(keep)) {
+function pruneOldBackups(existingNewestFirst: string[], keepPerFile: number): void {
+  const keepExisting = Math.max(0, Math.floor(keepPerFile) - 1);
+  for (const file of existingNewestFirst.slice(keepExisting)) {
     try {
       unlinkSync(file);
     } catch {

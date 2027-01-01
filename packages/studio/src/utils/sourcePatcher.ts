@@ -3,6 +3,7 @@ import {
   decodeAuthoredAttribute,
   HTML_ATTRIBUTE_ENTITIES,
 } from "@hyperframes/parsers";
+import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 
 /**
  * Source Patcher — Maps visual property edits back to source HTML files.
@@ -120,11 +121,14 @@ export interface PatchOperation {
   value: string | null;
   childSelector?: string;
   childIndex?: number;
+  childCount?: number;
 }
 
 export interface PatchTarget {
   id?: string | null;
   hfId?: string;
+  attributeIndex?: number;
+  trackIndex?: string;
   selector?: string;
   selectorIndex?: number;
 }
@@ -251,14 +255,46 @@ function replaceTagAtMatch(html: string, match: TagMatch, newTag: string): strin
   return `${html.slice(0, match.start)}${newTag}${html.slice(match.end)}`;
 }
 
-function findTagByAttribute(html: string, name: string, value: string): TagMatch | null {
-  const found = scanHtmlOpeningTags(html).find((tag) => {
+function attributeMatches(name: string, value: string) {
+  return (tag: ReturnType<typeof scanHtmlOpeningTags>[number]) => {
     const attr = tag.attributes.find((attr) => attr.name === name);
     return tag.closed && attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === value;
-  });
+  };
+}
+
+export function hasUniqueSourceId(html: string, id: string | null, hfId?: string): boolean {
+  if (!id && !hfId) return false;
+  const matches = id ? attributeMatches("id", id) : attributeMatches("data-hf-id", hfId!);
+  return scanHtmlOpeningTags(html).filter(matches).length === 1;
+}
+
+function findTagByAttribute(
+  html: string,
+  name: string,
+  value: string,
+  target?: PatchTarget,
+): TagMatch | null {
+  const tags = scanHtmlOpeningTags(html);
+  const matches = attributeMatches(name, value);
+  const found =
+    target?.attributeIndex !== undefined || target?.trackIndex !== undefined
+      ? repeatedTag(tags.filter(matches), target)
+      : tags.find(matches);
   return found
     ? { tag: html.slice(found.start, found.bodyEnd), start: found.start, end: found.bodyEnd }
     : null;
+}
+
+function repeatedTag(tags: ReturnType<typeof scanHtmlOpeningTags>, target?: PatchTarget) {
+  if (tags.length < 2) return tags[0];
+  if (target?.trackIndex !== undefined) {
+    const onTrack = tags.filter((tag) => {
+      const attr = tag.attributes.find((attr) => attr.name === "data-track-index");
+      return attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === target.trackIndex;
+    });
+    if (onTrack.length === 1) return onTrack[0];
+  }
+  return tags[target?.attributeIndex ?? 0];
 }
 
 function findTagByClass(html: string, target: PatchTarget): TagMatch | null {
@@ -277,14 +313,20 @@ function findTagByClass(html: string, target: PatchTarget): TagMatch | null {
     : null;
 }
 
+export function servedSource(html: string, target: PatchTarget): string {
+  if (!target.hfId || findTagByAttribute(html, "data-hf-id", target.hfId)) return html;
+  const stamped = stampHfIdsInPlace(html);
+  return findTagByTarget(stamped, target) ? stamped : html;
+}
+
 export function findTagByTarget(html: string, target: PatchTarget): TagMatch | null {
   if (target.hfId) {
-    const result = findTagByAttribute(html, "data-hf-id", target.hfId);
+    const result = findTagByAttribute(html, "data-hf-id", target.hfId, target);
     if (result) return result;
   }
 
   if (target.id) {
-    const result = findTagByAttribute(html, "id", target.id);
+    const result = findTagByAttribute(html, "id", target.id, target);
     if (result) return result;
   }
 
@@ -304,7 +346,7 @@ export function readAttributeByTarget(
   target: PatchTarget,
   attr: string,
 ): string | undefined {
-  const match = findTagByTarget(html, target);
+  const match = findTagByTarget(servedSource(html, target), target);
   if (!match) return undefined;
 
   return readTagAttribute(match.tag, attr.startsWith("data-") ? attr : `data-${attr}`);
@@ -316,7 +358,7 @@ export function readTagAttribute(tag: string, attr: string): string | undefined 
 }
 
 export function readTagSnippetByTarget(html: string, target: PatchTarget): string | undefined {
-  const match = findTagByTarget(html, target);
+  const match = findTagByTarget(servedSource(html, target), target);
   return match?.tag;
 }
 
@@ -454,22 +496,23 @@ export function applyPatch(html: string, elementId: string, op: PatchOperation):
 }
 
 export function applyPatchByTarget(html: string, target: PatchTarget, op: PatchOperation): string {
-  if (target.id) {
-    const patchedById = applyPatch(html, target.id, op);
-    if (patchedById !== html || !target.selector) {
+  const source = servedSource(html, target);
+  if (target.id && target.attributeIndex === undefined) {
+    const patchedById = applyPatch(source, target.id, op);
+    if (patchedById !== source || (!target.selector && !target.hfId)) {
       return patchedById;
     }
   }
 
   switch (op.type) {
     case "inline-style":
-      return patchInlineStyleByTarget(html, target, op.property, op.value);
+      return patchInlineStyleByTarget(source, target, op.property, op.value);
     case "attribute":
-      return patchAttributeByTarget(html, target, op.property, op.value);
+      return patchAttributeByTarget(source, target, op.property, op.value);
     case "html-attribute":
-      return patchHtmlAttributeByTarget(html, target, op.property, op.value);
+      return patchHtmlAttributeByTarget(source, target, op.property, op.value);
     case "text-content":
-      return op.value !== null ? patchTextContentByTarget(html, target, op.value) : html;
+      return op.value !== null ? patchTextContentByTarget(source, target, op.value) : html;
     default:
       return html;
   }

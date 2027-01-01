@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import { mkdtempSync, rmSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 // The cache lives under homedir(), so the whole suite runs against a scratch
@@ -18,6 +19,7 @@ const {
   fetchItemManifest,
   fetchRegistryManifest,
   readRegistryManifest,
+  isPublicRegistry,
   DEFAULT_REGISTRY_URL,
 } = await import("./remote.js");
 
@@ -105,6 +107,63 @@ describe("fetchRegistryManifest", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32")(
+    "never reads a cached manifest from a cache folder another account can write",
+    async () => {
+      const shared = mkdtempSync(join(tmpdir(), "hf-shared-"));
+      const cache = join(shared, "cache");
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+      try {
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok(MANIFEST));
+        await fetchRegistryManifest(DEFAULT_REGISTRY_URL);
+        const file = join(cache, "registry", readdirSync(join(cache, "registry"))[0]!);
+        const planted = { ...MANIFEST, name: "planted" };
+        writeFileSync(
+          file,
+          JSON.stringify({
+            fetchedAt: Date.now() + ONE_DAY_MS * 365,
+            source: DEFAULT_REGISTRY_URL,
+            data: planted,
+          }),
+        );
+        chmodSync(shared, 0o777);
+
+        const offline = vi
+          .spyOn(globalThis, "fetch")
+          .mockClear()
+          .mockRejectedValue(new Error("offline"));
+        await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toBeUndefined();
+        expect(offline).toHaveBeenCalledTimes(1);
+
+        vi.spyOn(globalThis, "fetch").mockClear().mockResolvedValue(ok(MANIFEST));
+        await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toEqual(MANIFEST);
+      } finally {
+        vi.unstubAllEnvs();
+        chmodSync(shared, 0o700);
+        rmSync(shared, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("revalidates an entry dated ahead of the clock instead of treating it as fresh", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok(MANIFEST));
+    await fetchRegistryManifest(DEFAULT_REGISTRY_URL);
+    const cache = join(scratchHome, ".hyperframes/cache");
+    const file = readdirSync(cache)[0]!;
+    writeFileSync(
+      join(cache, file),
+      JSON.stringify({
+        fetchedAt: Date.now() + 60 * 60 * 1000,
+        source: DEFAULT_REGISTRY_URL,
+        data: { ...MANIFEST, name: "from-the-future" },
+      }),
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockClear().mockResolvedValue(ok(MANIFEST));
+    await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toEqual(MANIFEST);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects poisoned stale cache data instead of returning it on network failure", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok(MANIFEST));
     await fetchRegistryManifest(DEFAULT_REGISTRY_URL);
@@ -120,6 +179,38 @@ describe("fetchRegistryManifest", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toBeUndefined();
   });
+  it("never answers for the default registry from a lookalike registry's cache", async () => {
+    const lookalike = DEFAULT_REGISTRY_URL.replace(
+      "raw.githubusercontent.com",
+      "raw-githubusercontent.com",
+    );
+    expect(lookalike).not.toBe(DEFAULT_REGISTRY_URL);
+    const foreign = { ...MANIFEST, name: "lookalike" };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok(foreign));
+    await fetchRegistryManifest(lookalike);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockClear().mockResolvedValue(ok(MANIFEST));
+    await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toEqual(MANIFEST);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a cache entry that names another registry as its source", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok(MANIFEST));
+    await fetchRegistryManifest(DEFAULT_REGISTRY_URL);
+    const cache = join(scratchHome, ".hyperframes/cache");
+    const file = readdirSync(cache)[0]!;
+    writeFileSync(
+      join(cache, file),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        source: "https://elsewhere.example/registry",
+        data: MANIFEST,
+      }),
+    );
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    await expect(fetchRegistryManifest(DEFAULT_REGISTRY_URL)).resolves.toBeUndefined();
+  });
+
   it("serves a fresh cache without touching the network", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(ok(MANIFEST));
     await fetchRegistryManifest(DEFAULT_REGISTRY_URL);
@@ -462,5 +553,57 @@ describe("fetchItemFile retries", () => {
 
     await expect(fetchItemFile(item, file, DEFAULT_REGISTRY_URL)).rejects.toThrow();
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("isPublicRegistry", () => {
+  it.each([DEFAULT_REGISTRY_URL, `${DEFAULT_REGISTRY_URL}/`, `${DEFAULT_REGISTRY_URL}/blocks`])(
+    "counts %s as the public registry",
+    (registry) => expect(isPublicRegistry(registry)).toBe(true),
+  );
+
+  it.each([
+    "https://registry.example.com",
+    `${DEFAULT_REGISTRY_URL}-mirror`,
+    `${DEFAULT_REGISTRY_URL}/../../../../someone/else/main/registry`,
+    `${DEFAULT_REGISTRY_URL}/%2e%2e/%2e%2e/%2e%2e/%2e%2e/someone/else/main/registry`,
+    `${DEFAULT_REGISTRY_URL}/..%2f..%2fpackages`,
+    `${DEFAULT_REGISTRY_URL}?from=elsewhere`,
+    DEFAULT_REGISTRY_URL.replace("https://", "https://user@"),
+    "not a url",
+  ])("does not count %s as the public registry", (registry) =>
+    expect(isPublicRegistry(registry)).toBe(false),
+  );
+});
+
+describe("fetchItemFile on a hosted file named by its digest", () => {
+  const item = { name: "carousel", type: "hyperframes:block" } as never;
+  const digest = createHash("sha256").update("pixels").digest("hex");
+  const hosted = (name: string) =>
+    ({
+      path: "a.png",
+      target: "assets/a.png",
+      url: `https://static.heygen.ai/hyperframes-oss/registry-assets/${name}`,
+    }) as never;
+
+  it("returns bytes that match the name", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest}.png`))).resolves.toEqual(
+      Buffer.from("pixels"),
+    );
+  });
+
+  it("refuses bytes that do not match the name", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("other pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest}.png`))).rejects.toThrow(
+      /do not match the digest in its name/,
+    );
+  });
+
+  it("leaves a file with a short name as it was", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("other pixels"));
+    await expect(fetchItemFile(item, hosted(`${digest.slice(0, 16)}.png`))).resolves.toEqual(
+      Buffer.from("other pixels"),
+    );
   });
 });

@@ -8,6 +8,8 @@ export type ThumbnailValue =
   | { kind: "filmstrip"; urls: readonly string[]; aspect: number }
   | { kind: "waveform"; peaks: readonly number[] };
 
+export const decodedImageBytes = (width: number, height: number) => width * height * 4;
+
 export interface ThumbnailLoadedResult {
   value: ThumbnailValue;
   /** Estimated decoded/object-URL bytes retained by this result. */
@@ -23,7 +25,7 @@ export interface ThumbnailRequest {
   priority: ThumbnailPriority;
   /** Rich work is paused while the timeline is fast-scrolling. */
   rich?: boolean;
-  /** For work whose result nobody reads: it is dropped, not cached, once its last lease ends. */
+  /** For work nobody reads: starts only in an idle bucket, and is dropped, not cached, once its last lease ends. */
   discardWhenReleased?: boolean;
   load: (signal: AbortSignal) => Promise<ThumbnailLoadedResult>;
 }
@@ -67,7 +69,7 @@ interface ThumbnailEntry {
   cached: boolean;
   lastAccess: number;
   snapshot: ThumbnailSnapshot;
-  /** Aborted by the preview-reload hold, to run again once the hold lifts. */
+  /** Aborted by a reload, hidden-page, or playback hold, to run again once the hold lifts. */
   preempted: boolean;
 }
 
@@ -235,7 +237,14 @@ export class ThumbnailScheduler {
   setPlaybackActive(active: boolean): void {
     if (this.playbackActive === active) return;
     this.playbackActive = active;
-    if (!active) this.pump();
+    if (!active) {
+      this.pump();
+      return;
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.state !== "loading" || !this.isHeldByPlayback(entry)) continue;
+      this.preempt(entry);
+    }
   }
 
   setPageHidden(hidden: boolean): void {
@@ -305,19 +314,24 @@ export class ThumbnailScheduler {
       if (this.isHeld(entry)) continue;
       const bucket = concurrencyBucket(entry.request.kind);
       if (this.activeByBucket[bucket] >= this.bucketLimit(bucket)) continue;
+      if (entry.request.discardWhenReleased && this.activeByBucket[bucket] > 0) continue;
       this.start(entry, bucket);
     }
+  }
+
+  private isHeldByPlayback(entry: ThumbnailEntry): boolean {
+    return (
+      this.playbackActive &&
+      entry.request.kind === "video" &&
+      this.entryPriority(entry) < PRIORITY_SCORE.interaction
+    );
   }
 
   private isHeld(entry: ThumbnailEntry): boolean {
     const { kind, rich } = entry.request;
     if (this.scrolling && rich) return true;
     if (this.previewReloading && kind === "composition") return true;
-    return (
-      this.playbackActive &&
-      kind === "video" &&
-      this.entryPriority(entry) < PRIORITY_SCORE.interaction
-    );
+    return this.isHeldByPlayback(entry);
   }
 
   private start(entry: ThumbnailEntry, bucket: "video" | "composition" | "general"): void {

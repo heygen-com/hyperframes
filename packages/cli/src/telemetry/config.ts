@@ -2,12 +2,14 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { randomUUID } from "node:crypto";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { telemetryRuntimeOverride } from "./policy.js";
 import { isAttendedTerminal } from "../utils/attendedTerminal.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
+import { dropUnsent } from "./unsentEvents.js";
 
 // ---------------------------------------------------------------------------
 // Config directory: ~/.hyperframes/
@@ -131,7 +133,7 @@ function warnSeedBackfillFailed(error: string | undefined): void {
   // all. `hyperframes doctor` still surfaces it on demand.
   if (telemetryRuntimeOverride() !== null) return;
   console.warn(
-    `[hyperframes] Could not persist telemetry config${error ? `: ${error}` : ""}. ` +
+    `[hyperframes] Could not persist telemetry config${error ? `: ${terminalText(String(error))}` : ""}. ` +
       "Canary cohort assignment will not be stable across runs.",
   );
 }
@@ -448,11 +450,25 @@ function parseDeRouterBreaker(value: unknown): DeRouterBreaker | undefined {
   return parsed.strike || parsed.trip ? parsed : undefined;
 }
 
+type TelemetryConsent = "yes" | "no";
+
+const USAGE_HARNESSES = ["claude-code", "codex", "grok"] as const;
+export type UsageHarness = (typeof USAGE_HARNESSES)[number];
+type HarnessUsageConsent = Partial<Record<UsageHarness, boolean>>;
+
 export interface HyperframesConfig {
   /** Has the user agreed to download the on-device search model? Undefined means never asked. */
   localEmbeddingEnabled?: boolean;
+  /** Superseded by `harnessUsageConsent`; still read (a no holds) and kept on disk, never written. */
+  harnessUsageAllowed?: boolean;
+  /** Per coding tool: may `usage` read its sign-in? A tool with no entry was never asked. */
+  harnessUsageConsent?: HarnessUsageConsent;
   /** Whether anonymous telemetry is enabled (default: true in production) */
   telemetryEnabled: boolean;
+  /** The explicit answer `telemetry enable`/`disable` records; where consent is required, only "yes" sends. */
+  telemetryConsent?: TelemetryConsent;
+  /** Whether the notice that usage data is off until a yes has been shown */
+  telemetryConsentNoticeShown?: boolean;
   /** Stable anonymous identifier — no PII, just a random UUID */
   anonymousId: string;
   /** Whether the first-run telemetry notice has been shown */
@@ -748,6 +764,10 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     skillsInstalled: stringList(parsed.skillsInstalled),
     skillsOutdated: stringList(parsed.skillsOutdated),
     localEmbeddingEnabled: consentFrom(parsed.localEmbeddingEnabled),
+    harnessUsageAllowed: consentFrom(parsed.harnessUsageAllowed),
+    harnessUsageConsent: usageConsentFrom(parsed.harnessUsageConsent),
+    telemetryConsent: telemetryConsentFrom(parsed.telemetryConsent),
+    telemetryConsentNoticeShown: parsed.telemetryConsentNoticeShown === true ? true : undefined,
   };
 }
 
@@ -910,7 +930,13 @@ export function writeConfigWithResult(config: HyperframesConfig): ConfigWriteRes
   try {
     // The consent answer changes only through updateLocalModelConsent; a copy read earlier must not undo one.
     return withConfigLock(() =>
-      persistConfig({ ...config, localEmbeddingEnabled: localModelConsentOnDisk() }),
+      persistConfig({
+        ...config,
+        localEmbeddingEnabled: localModelConsentOnDisk(),
+        harnessUsageAllowed: consentOnDisk("harnessUsageAllowed", undefined),
+        harnessUsageConsent: usageConsentOnDisk(),
+        telemetryConsent: telemetryConsentOnDisk(),
+      }),
     );
   } catch (error) {
     warnSettingsLockedOnce(error);
@@ -930,7 +956,7 @@ function warnSettingsLockedOnce(error: unknown): void {
     process.argv.some((arg) => arg === "--json" || arg.startsWith("--json="))
   )
     return;
-  console.error(`${(error as Error).message} (see \`hyperframes doctor\`).`);
+  console.error(`${terminalText((error as Error).message)} (see \`hyperframes doctor\`).`);
 }
 
 export function updateLocalModelConsent(
@@ -963,12 +989,103 @@ function consentFrom(value: unknown): boolean | undefined {
   return value === undefined ? undefined : value === true;
 }
 
-function localModelConsentOnDisk(): boolean | undefined {
+function usageConsentFrom(value: unknown): HarnessUsageConsent | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const answers: HarnessUsageConsent = {};
+  for (const harness of USAGE_HARNESSES) {
+    const answer = consentFrom(Reflect.get(value, harness));
+    if (answer !== undefined) answers[harness] = answer;
+  }
+  return Object.keys(answers).length > 0 ? answers : undefined;
+}
+
+function usageConsentOnDisk(): HarnessUsageConsent | undefined {
   try {
-    return consentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).localEmbeddingEnabled);
+    return usageConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).harnessUsageConsent);
+  } catch {
+    return undefined;
+  }
+}
+
+function localModelConsentOnDisk(): boolean | undefined {
+  return consentOnDisk("localEmbeddingEnabled");
+}
+
+/** Store the answer for one coding tool's sign-in; false when it could not be saved. */
+export function setHarnessUsageConsent(harness: UsageHarness, next: boolean): boolean {
+  try {
+    return withConfigLock(() => {
+      const config = readConfigFresh();
+      return persistConfig({
+        ...config,
+        // An older CLI only knows the single answer: drop its yes so it stops reading every tool.
+        harnessUsageAllowed:
+          config.harnessUsageAllowed === true ? undefined : config.harnessUsageAllowed,
+        harnessUsageConsent: { ...config.harnessUsageConsent, [harness]: next },
+      }).ok;
+    });
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return false;
+  }
+}
+
+/** The stored answer for one tool: its own, else a no from the older single answer; a single yes never carries over. */
+export function harnessUsageAnswer(harness: UsageHarness): boolean | undefined {
+  const { harnessUsageConsent, harnessUsageAllowed } = readConfig();
+  return harnessUsageConsent?.[harness] ?? (harnessUsageAllowed === false ? false : undefined);
+}
+
+/** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
+export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
+  try {
+    const result = withConfigLock(() =>
+      persistConfig({
+        ...readConfigFresh(),
+        telemetryEnabled: enabled,
+        telemetryConsent: enabled ? "yes" : "no",
+        ...(enabled ? { telemetryNoticeShown: true } : {}),
+      }),
+    );
+    if (!enabled) dropUnsent();
+    return result;
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return { ok: false, error: normalizeErrorMessage(error) };
+  }
+}
+
+function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
+  return value === "yes" || value === "no" ? value : undefined;
+}
+
+/** The saved choice as it stands, or undefined when it can't be read. Unlike `readConfigFresh`, never writes. */
+export function telemetryChoiceOnDisk():
+  | Pick<HyperframesConfig, "telemetryEnabled" | "telemetryConsent">
+  | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(configFile(), "utf-8")) as Partial<HyperframesConfig>;
+    return {
+      telemetryEnabled: saved.telemetryEnabled ?? DEFAULT_CONFIG.telemetryEnabled,
+      telemetryConsent: telemetryConsentFrom(saved.telemetryConsent),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+const telemetryConsentOnDisk = (): TelemetryConsent | undefined =>
+  telemetryChoiceOnDisk()?.telemetryConsent;
+
+function consentOnDisk(
+  key: "localEmbeddingEnabled" | "harnessUsageAllowed",
+  unreadable: false | undefined = false,
+): boolean | undefined {
+  try {
+    return consentFrom(JSON.parse(readFileSync(configFile(), "utf-8"))[key]);
   } catch (error) {
     // A settings file that exists but cannot be read may hold a no; only a missing one was never asked.
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : false;
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : unreadable;
   }
 }
 

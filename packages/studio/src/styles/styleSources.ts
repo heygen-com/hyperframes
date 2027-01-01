@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const TAILWIND_DIR = path.dirname(require.resolve("tailwindcss/package.json"));
 
 /** Resolves `@import` for Tailwind's compiler: bare `tailwindcss`, or a path. */
-export function loadStylesheet(id: string, base: string) {
+export async function loadStylesheet(id: string, base: string) {
   const file = id === "tailwindcss" ? path.join(TAILWIND_DIR, "index.css") : path.resolve(base, id);
   return { path: file, base: path.dirname(file), content: readFileSync(file, "utf8") };
 }

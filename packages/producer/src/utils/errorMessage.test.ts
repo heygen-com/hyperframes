@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { PageCrashedError } from "@hyperframes/engine";
 import { normalizeErrorMessage } from "./errorMessage.js";
 
 describe("normalizeErrorMessage", () => {
@@ -39,5 +40,14 @@ describe("normalizeErrorMessage", () => {
     obj.self = obj;
     // Falls through JSON.stringify failure to Object.keys()
     expect(normalizeErrorMessage(obj)).toBe("{self}");
+  });
+
+  it("keeps a crashed page's honest message through a wrapping error", () => {
+    const crashed = new PageCrashedError(new Error("Page crashed!"));
+    expect(normalizeErrorMessage(crashed)).toContain("--workers 1");
+    expect(normalizeErrorMessage(crashed)).toContain("--low-memory-mode");
+    expect(normalizeErrorMessage(new Error("Target closed", { cause: crashed }))).toBe(
+      crashed.message,
+    );
   });
 });

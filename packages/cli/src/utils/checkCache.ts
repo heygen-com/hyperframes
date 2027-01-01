@@ -1,16 +1,10 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { CACHE_DIR_NAME as PROXY_CACHE_DIR_NAME } from "@hyperframes/studio-server/proxy-transcoder";
 import type { CheckOptions, CheckReport } from "./checkTypes.js";
+import { readRecordTail, writeRecord } from "./projectRecords.js";
 
 const PROJECT_STATE_DIR = ".hyperframes";
 // What the CLI itself writes under .hyperframes; anything else there (a script the page loads) is project input.
@@ -18,10 +12,17 @@ const TOOL_OWNED = new Set([
   "artifacts",
   "cache",
   "history-id",
+  "media-codec-cache.json",
   "video-state.json",
+  "video-state.json.bak",
   "video-state-lock",
   "project.lock",
 ]);
+
+function isToolOwned(name: string): boolean {
+  const published = isAtomicTempPath(name) ? name.slice(0, name.lastIndexOf(".hf")) : name;
+  return TOOL_OWNED.has(published) || published.startsWith("video-state.json.invalid-");
+}
 // Bigger files (video, audio) are not read: size, mtime and ctime (which a tool cannot restore) stand for them.
 const HASH_CONTENT_UP_TO = 2 * 1024 * 1024;
 // Environment that changes what a check loads or how long it waits, so it is part of the key.
@@ -29,9 +30,8 @@ const VERDICT_ENV = /^(HYPERFRAMES?|PRODUCER|HF)_/;
 
 class Uncacheable extends Error {}
 
-function cachePath(projectDir: string): string {
-  return join(projectDir, ".hyperframes", "cache", "check.json");
-}
+const CACHE_RECORD = "cache/check.json";
+const CACHE_RECORD_MAX_BYTES = 16 * 1024 * 1024;
 
 /** The browser binary a check would launch, by path and file identity; undefined when none is installed. */
 export async function browserIdentity(): Promise<string | undefined> {
@@ -70,7 +70,7 @@ function hashTree(dir: string, prefix: string, hash: ReturnType<typeof createHas
   );
   for (const entry of entries) {
     if (entry.name === ".git" || entry.name === PROXY_CACHE_DIR_NAME) continue;
-    if (prefix === `${PROJECT_STATE_DIR}/` && TOOL_OWNED.has(entry.name)) continue;
+    if (prefix === `${PROJECT_STATE_DIR}/` && isToolOwned(entry.name)) continue;
     if (entry.name === "node_modules")
       throw new Uncacheable("node_modules can hold code the page runs");
     const path = join(dir, entry.name);
@@ -86,9 +86,11 @@ export function checkCacheKey(
   options: CheckOptions,
   version: string,
   browser: string | undefined,
+  entryFile?: string,
 ): string | undefined {
   if (browser === undefined) return undefined; // no installed browser: the check would download one
   const hash = createHash("sha256").update(`${version}\0${browser}\0`);
+  if (entryFile) hash.update(entryFile + "\0");
   const { cache: _cache, ...verdictOptions } = options;
   const env = Object.entries(process.env)
     .filter(([name]) => VERDICT_ENV.test(name))
@@ -115,7 +117,9 @@ export function checkCacheable(options: CheckOptions): boolean {
 
 export function readCachedPass(projectDir: string, key: string): CheckReport | undefined {
   try {
-    const stored = JSON.parse(readFileSync(cachePath(projectDir), "utf8"));
+    const record = readRecordTail(projectDir, CACHE_RECORD, CACHE_RECORD_MAX_BYTES);
+    if (!record?.whole) return undefined;
+    const stored = JSON.parse(record.text);
     if (stored.key !== key || !stored.report?.ok) return undefined;
     return { ...stored.report, cached: { at: stored.at } };
   } catch {
@@ -123,17 +127,13 @@ export function readCachedPass(projectDir: string, key: string): CheckReport | u
   }
 }
 
-/** Only a clean pass that ran the browser is stored; a failure is always re-run. */
+/** Only a clean pass that ran the browser is stored when it can be (else the next run re-checks); a failure re-runs. */
 export function storePass(projectDir: string, key: string, report: CheckReport): void {
   if (!report.ok || report.browserSkipped) return;
-  try {
-    mkdirSync(join(projectDir, ".hyperframes", "cache"), { recursive: true });
-    const { saved: _saved, ...clean } = report as CheckReport & { saved?: unknown };
-    writeFileSync(
-      cachePath(projectDir),
-      JSON.stringify({ key, at: new Date().toISOString(), report: clean }),
-    );
-  } catch {
-    // A cache that cannot be written only costs the next run its speed-up.
-  }
+  const { saved: _saved, ...clean } = report as CheckReport & { saved?: unknown };
+  writeRecord(
+    projectDir,
+    CACHE_RECORD,
+    JSON.stringify({ key, at: new Date().toISOString(), report: clean }),
+  );
 }

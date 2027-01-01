@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
 import type { Page } from "puppeteer-core";
-import { downloadAndRewriteFonts } from "./assetDownloader.js";
-import { extractHtml } from "./htmlExtractor.js";
-import { publicRequest } from "./publicNetwork.js";
+import * as assetDownloader from "./assetDownloader.js";
+import { extractHtml, trackStylesheets } from "./htmlExtractor.js";
+import { publicRequest } from "@hyperframes/engine/public-network";
 
-vi.mock("./publicNetwork.js", () => ({ publicRequest: vi.fn() }));
+vi.mock("@hyperframes/engine/public-network", () => ({ publicRequest: vi.fn() }));
 
 const FONT = readFileSync(
   new URL("../../../../docs/public/catalog/assets/a634cb9e7783af7e.woff2", import.meta.url),
@@ -98,6 +99,55 @@ async function extractStyles(head: string, sheets: Record<string, string | Respo
   }
 }
 
+describe("browser stylesheet responses", () => {
+  const theme = "https://cdn.example.com/theme.css";
+  const other = "https://other.example.com/theme.css";
+
+  function tracked(headers: Record<string, string>, url = theme, redirects: string[] = []) {
+    const frame = {};
+    const page = Object.assign(new EventEmitter(), { mainFrame: () => frame });
+    const loaded = trackStylesheets(page as unknown as Page);
+    page.emit("requestfinished", {
+      resourceType: () => "stylesheet",
+      frame: page.mainFrame,
+      redirectChain: () => redirects.map((hop) => ({ url: () => hop })),
+      response: () => ({ ok: () => true, url: () => url, headers: () => headers }),
+    });
+    return loaded;
+  }
+
+  it.each([
+    ["text/css; charset=utf-8", true, true],
+    ["text/plain", false, false],
+    [undefined, false, true],
+    [undefined, true, false],
+    ["application/x-unknown-content-type", false, true],
+    ["application/x-unknown-content-type", true, false],
+  ] as const)("checks the stylesheet type %s with nosniff %s", (type, nosniff, applied) => {
+    const loaded = tracked({
+      ...(type && { "content-type": type }),
+      ...(nosniff && { "x-content-type-options": "nosniff" }),
+    });
+    expect(loaded.has(theme)).toBe(applied);
+  });
+
+  it("applies the download rules to the whole stylesheet route", () => {
+    const check = vi
+      .spyOn(assetDownloader, "isPrivateUrl")
+      .mockImplementation((url) => url === other);
+    try {
+      const headers = { "content-type": "text/css" };
+      expect(tracked(headers).has(theme)).toBe(true);
+      expect(tracked(headers, other).size).toBe(0);
+      expect(tracked(headers, theme, [other]).size).toBe(0);
+      expect(tracked(headers, theme, [theme, other]).size).toBe(0);
+      expect(tracked(headers, other, [theme]).size).toBe(0);
+    } finally {
+      check.mockRestore();
+    }
+  });
+});
+
 describe("captured stylesheet cascade", () => {
   it("keeps a later inline override in the saved page", async () => {
     const result = await extractStyles(
@@ -170,6 +220,113 @@ describe("captured stylesheet cascade", () => {
     },
   );
 
+  it.each([new Response("Unavailable", { status: 503 }), new Error("Network unavailable")])(
+    "saves the page's loaded rules when the second request fails: %s",
+    async (failure) => {
+      const css =
+        '.hero { background-color: rgb(10, 40, 70); background-image: url("paper.png") } .footer { color: red }';
+      const page: Window = new Window({
+        url: "https://capture.example.com/",
+        settings: {
+          enableCSSFileLoading: true,
+          fetch: {
+            interceptor: {
+              beforeAsyncRequest: async () =>
+                new page.Response(css, { headers: { "Content-Type": "text/css" } }),
+            },
+          },
+        },
+      });
+      const saved = new Window({ settings: { disableCSSFileLoading: true } });
+      try {
+        page.document.head.innerHTML =
+          '<link rel="stylesheet" href="/css/theme.css" media="screen"><style>.footer { color: blue }</style>';
+        page.document.body.innerHTML = '<div class="hero"></div><div class="footer"></div>';
+        await page.happyDOM.waitUntilComplete();
+        if (failure instanceof Error) {
+          const first = page.document.createElement("link");
+          Object.defineProperty(first, "disabled", { value: true });
+          first.rel = "stylesheet";
+          first.href = "/css/theme.css";
+          page.document.head.prepend(first);
+        }
+        const background = (window: Window) =>
+          window.getComputedStyle(window.document.querySelector(".hero")!).backgroundColor;
+        expect(background(page)).toBe("rgb(10, 40, 70)");
+        vi.mocked(publicRequest).mockImplementation(async () => {
+          if (failure instanceof Error) throw failure;
+          return failure;
+        });
+
+        const result = await extractHtml(fakePage(page), { settleTime: 0 });
+        expect(publicRequest).toHaveBeenCalledTimes(failure instanceof Error ? 2 : 1);
+        saved.document.head.innerHTML = result.headHtml;
+        saved.document.body.innerHTML = result.bodyHtml;
+        expect(background(saved)).toBe("rgb(10, 40, 70)");
+        expect(saved.getComputedStyle(saved.document.querySelector(".footer")!).color).toBe("blue");
+        expect(result.headHtml).toContain('media="screen"');
+        expect(result.headHtml).toContain("https://capture.example.com/css/paper.png");
+      } finally {
+        await page.happyDOM.close();
+        await saved.happyDOM.close();
+      }
+    },
+  );
+
+  it("reuses the browser response when a CDN sheet hides its rules and the retry fails", async () => {
+    const href = "https://cdn.example.com/dir/site.css";
+    const finalUrl = "https://assets.example.com/css/site.css";
+    const window = new Window({ settings: { disableCSSFileLoading: true } });
+    const saved = new Window({ settings: { disableCSSFileLoading: true } });
+    try {
+      window.document.head.innerHTML = `<link rel="stylesheet" href="${href}">`;
+      const link = window.document.querySelector("link");
+      if (!link) throw new Error("Missing stylesheet");
+      Object.defineProperty(link, "sheet", {
+        value: {
+          get cssRules() {
+            throw new Error("Cross-origin sheet");
+          },
+        },
+      });
+      window.document.body.innerHTML = '<div class="hero"></div>';
+      vi.mocked(publicRequest).mockResolvedValue(new Response("Unavailable", { status: 503 }));
+      const page = Object.assign(new EventEmitter(), fakePage(window), { mainFrame: () => window });
+      const loadedStylesheets = trackStylesheets(page);
+      const text = vi.fn(
+        async () =>
+          '.hero { background-color: rgb(10, 40, 70); background-image: url("paper.png") } .hero::after { content: "</style>" }',
+      );
+      page.emit("requestfinished", {
+        resourceType: () => "stylesheet",
+        redirectChain: () => [{ url: () => href }],
+        frame: page.mainFrame,
+        response: () => ({
+          ok: () => true,
+          url: () => finalUrl,
+          headers: () => ({ "content-type": "text/css; charset=utf-8" }),
+          text,
+        }),
+      });
+      page.emit("framenavigated", window);
+      const result = await extractHtml(page, { settleTime: 0, loadedStylesheets });
+      expect(result.headHtml.match(/<\/style>/gi)).toHaveLength(1);
+      saved.document.head.innerHTML = result.headHtml;
+      saved.document.body.innerHTML = result.bodyHtml;
+      expect(text).toHaveBeenCalledOnce();
+      expect(result.headHtml).toContain("https://assets.example.com/css/paper.png");
+      expect(publicRequest).toHaveBeenCalledOnce();
+      const hero = saved.document.querySelector(".hero");
+      if (!hero) throw new Error("Missing hero");
+      expect(saved.getComputedStyle(hero).backgroundColor).toBe("rgb(10, 40, 70)");
+      page.emit("request", { isNavigationRequest: () => true, frame: page.mainFrame });
+      expect(loadedStylesheets.size).toBe(0);
+    } finally {
+      await window.happyDOM.close();
+      await saved.happyDOM.close();
+    }
+  });
+
   it("resolves relative CSS assets against the original stylesheet URL", async () => {
     const result = await extractStyles('<link rel="stylesheet" href="/css/theme.css">', {
       "https://capture.example.com/css/theme.css":
@@ -198,7 +355,7 @@ describe("extractHtml", () => {
         fetched.push(String(url));
         return new Response(new Uint8Array(FONT));
       });
-      const fonts = await downloadAndRewriteFonts(extracted.headHtml, dir);
+      const fonts = await assetDownloader.downloadAndRewriteFonts(extracted.headHtml, dir);
       expect(fetched).toEqual(["https://brand.example/fonts/Display-Medium.woff2"]);
       expect(fonts.css).toContain("assets/fonts/Display-Medium.woff2");
       expect(readFileSync(join(dir, "assets/fonts/Display-Medium.woff2"))).toEqual(FONT);
@@ -278,12 +435,13 @@ it("fetches Node stylesheets through validated redirects and refuses metadata re
         headers: { location: "http://169.254.169.254/metadata" },
       });
     if (String(url) === "https://styles.example/final.css")
-      return new Response("body{color:purple}");
+      return new Response("body{color:purple} .hero{background:url(hero.png)}");
     throw new Error(`Unexpected request: ${url}`);
   });
   try {
     const html = await extractHtml(fakePage(window), { settleTime: 0 });
     expect(html.headHtml).toContain("body{color:purple}");
+    expect(html.headHtml).toContain("https://styles.example/hero.png");
     expect(window.document.querySelector('link[href$="start.css"]')).toBeNull();
     expect(window.document.querySelector('link[href$="private.css"]')).not.toBeNull();
     expect(vi.mocked(publicRequest).mock.calls.map(([url]) => String(url))).toEqual([

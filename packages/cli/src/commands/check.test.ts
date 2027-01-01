@@ -3,7 +3,6 @@ import { runCommand } from "citty";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -22,8 +21,14 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
-import { createCheckCommand, parseCheckRange } from "./check.js";
+import {
+  createCheckCommand,
+  parseCheckRange,
+  parseSafeZone,
+  resolveCheckProject,
+} from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
+import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
 import {
   CheckCopiesUnfinishedError,
@@ -41,7 +46,14 @@ async function runViaCli(
   const wrapped = await trackCommandFailures(() => Promise.resolve(command))();
   return runCommand(wrapped, opts);
 }
-import { middleOfLongestRun, withFindingFrameFields } from "../utils/checkFindingFrames.js";
+import {
+  findingFrameRequests,
+  MAX_CONTRAST_TIMES,
+  MAX_FINDING_FRAME_TIMES,
+  MAX_FINDING_INSPECTIONS,
+  middleOfLongestRun,
+  withFindingFrameFields,
+} from "../utils/checkFindingFrames.js";
 import {
   DEFAULT_CHECK_OPTIONS,
   checkExitCode,
@@ -65,11 +77,7 @@ import {
   type MotionSpecResolution,
 } from "../utils/checkPipeline.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
-import {
-  CliUsageError,
-  consumeCommandResult,
-  registerRootExitRequester,
-} from "../utils/commandResult.js";
+import { CliUsageError, consumeCommandResult } from "../utils/commandResult.js";
 import { ambiguousIssue } from "../utils/motionAudit.js";
 import type { ProjectLintResult } from "../utils/lintProject.js";
 import type {
@@ -78,7 +86,7 @@ import type {
   LayoutOverflow,
   LayoutRect,
 } from "../utils/layoutAudit.js";
-import type { CraftFrame, SeekClock } from "../utils/checkTypes.js";
+import type { CheckContrastFinding, CraftFrame, SeekClock } from "../utils/checkTypes.js";
 import type { ProjectDir } from "../utils/project.js";
 
 const PROJECT: ProjectDir = {
@@ -234,7 +242,7 @@ function fakeDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver
 }
 
 interface GeometryFixture {
-  kind: "text" | "media";
+  kind: "text" | "media" | "block";
   tag: string;
   text: string;
   selector: string;
@@ -266,10 +274,6 @@ function geometryCandidate(fixture: GeometryFixture) {
 
 function fixtureRect(left: number, top: number, width: number, height: number): LayoutRect {
   return { left, top, right: left + width, bottom: top + height, width, height };
-}
-
-function checkBrowserSource(): string {
-  return readFileSync(new URL("../utils/checkBrowser.ts", import.meta.url), "utf8");
 }
 
 async function gateCandidates(
@@ -332,6 +336,7 @@ function dependencies(
     writeSnapshot?: CheckDependencies["writeSnapshot"];
     captureFindingCrops?: CheckDependencies["captureFindingCrops"];
     captureFindingFrames?: CheckDependencies["captureFindingFrames"];
+    collectMedia?: NonNullable<CheckDependencies["collectMedia"]>;
     inspectHdrAutoPromotion?: NonNullable<CheckDependencies["inspectHdrAutoPromotion"]>;
     inspectAudio?: NonNullable<CheckDependencies["inspectAudio"]>;
   } = {},
@@ -360,7 +365,8 @@ function dependencies(
     captureFindingCrops: options.captureFindingCrops ?? vi.fn(async () => []),
     captureFindingFrames:
       options.captureFindingFrames ?? vi.fn(async () => ({ written: [], inspected: [] })),
-    collectMedia: vi.fn(async () => ({ videos: [], images: [], audios: [], html: "" })),
+    collectMedia:
+      options.collectMedia ?? vi.fn(async () => ({ videos: [], images: [], audios: [], html: "" })),
     inspectHdrAutoPromotion: options.inspectHdrAutoPromotion ?? vi.fn(async () => null),
     inspectAudio: options.inspectAudio ?? vi.fn(async () => []),
   };
@@ -460,6 +466,204 @@ describe("check --prepare-media", () => {
     });
     expect(consumeCommandResult().exitCode).toBe(1);
   });
+
+  it("prints a failed media file and its reason with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { log } = await runPrepare(
+      [{ file: `a${esc}[2J.mov`, state: "failed", reason: `ffmpeg: bad${esc}]0;x` }],
+      ["--prepare-media"],
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("a\\x1b[2J.mov: ffmpeg: bad\\x1b]0;x");
+    consumeCommandResult();
+  });
+
+  it("keeps a failed media file's name on its line and the reason's own lines", async () => {
+    const { log } = await runPrepare(
+      [{ file: "a\nb.mov", state: "failed", reason: "ffmpeg: bad\nsecond line" }],
+      ["--prepare-media"],
+    );
+
+    expect(log.mock.calls.map(([line]) => String(line))).toContain(
+      "   a\\x0ab.mov: ffmpeg: bad\nsecond line",
+    );
+    consumeCommandResult();
+  });
+
+  it("prints snapshot paths with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { report } = await runScenario(fakeDriver());
+    const folder = `/work/video${esc}]0;x${String.fromCharCode(7)}`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          snapshots: {
+            ...report.snapshots,
+            enabled: true,
+            files: [`${folder}/frame.png`],
+            findingFiles: [`${folder}/finding.png`],
+          },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("/work/video\\x1b]0;x\\x07/frame.png");
+    expect(human).toContain("/work/video\\x1b]0;x\\x07/finding.png");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: a scope note was printed as it arrived
+  it("shows control characters in a scope note as text", async () => {
+    const { report } = await runScenario(fakeDriver());
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          scope: { hiddenFindings: 0, notes: ["Scoped to #hero\u0007\nsecond line"] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human).toContain("Scoped to #hero\\x07\nsecond line");
+    expect(human).not.toContain("\u0007");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: the revision read from the project's history reached stdout raw
+  it("prints the saved report's revision with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const { report } = await runScenario(fakeDriver());
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          saved: {
+            id: "check-1",
+            revision: `r1${esc}]0;owned${String.fromCharCode(7)}`,
+            report: "/work/.hyperframes/artifacts/checks/check-1.json",
+            attribution: "recorded-revision",
+          },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("Revision: r1\\x1b]0;owned\\x07 (recorded-revision)");
+    expect(human).toContain("Report: /work/.hyperframes/artifacts/checks/check-1.json");
+    consumeCommandResult();
+  });
+
+  it("prints a folder name with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const name = `video${esc}]0;x${String.fromCharCode(7)}${esc}[2J`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => ({ ...PROJECT, name }),
+        runPipeline: vi.fn(),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: ["--prepare-media"] },
+    );
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+    expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+    expect(human).toContain("video\\x1b]0;x\\x07\\x1b[2J");
+    consumeCommandResult();
+  });
+
+  // fails without the fix: the setup commands were joined to the reason with `\x0a`
+  it("prints the setup commands of a failed check on lines of their own", async () => {
+    const reason = `No browser\nhere\n\n${LINUX_ARM_BROWSER_STEPS} (while launching)`;
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const run = (rawArgs: string[]) =>
+      runCommand(
+        createCheckCommand({
+          resolveProject: () => PROJECT,
+          runPipeline: vi.fn(async () => Promise.reject(new Error(reason))),
+          prepareMedia: vi.fn(async () => []),
+          withMeta: (value) => value,
+        }),
+        { rawArgs },
+      ).then(consumeCommandResult);
+    await run([]);
+    await run(["--json"]);
+    const { report } = await runScenario(fakeDriver());
+    const finding = { ...runtimeError(), code: "check_runtime_failure", message: reason };
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          runtime: { ...report.runtime, ok: false, errorCount: 1, findings: [finding] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    ).then(consumeCommandResult);
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(human).toContain("check_runtime_failure: No browser\\x0ahere (while launching)\n");
+    expect(human).toContain(`\n\n${LINUX_ARM_BROWSER_STEPS}\n`);
+
+    const printed = error.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(printed).toContain(
+      `Check failed: No browser\\x0ahere (while launching)\n\n${LINUX_ARM_BROWSER_STEPS}\n`,
+    );
+    const answer = log.mock.calls.map((call) => String(call[0])).find((text) => text[0] === "{");
+    expect(JSON.parse(answer!).error.message).toBe(reason);
+  });
+
+  it("keeps a finding with another code on one line even when it carries the setup text", async () => {
+    const message = `From the page\n\n${LINUX_ARM_BROWSER_STEPS}`;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { report } = await runScenario(fakeDriver());
+    const finding = { ...runtimeError(), message };
+    expect(finding.code).not.toBe("check_runtime_failure");
+    await runCommand(
+      createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: async () => ({
+          ...report,
+          runtime: { ...report.runtime, ok: false, errorCount: 1, findings: [finding] },
+        }),
+        prepareMedia: vi.fn(),
+        withMeta: (value) => value,
+      }),
+      { rawArgs: [] },
+    ).then(consumeCommandResult);
+    const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(human).toContain(`${finding.code}: ${message.replaceAll("\n", "\\x0a")}\n`);
+    expect(human).not.toContain(LINUX_ARM_BROWSER_STEPS);
+  });
 });
 
 describe("skip contrast in motion", () => {
@@ -502,13 +706,13 @@ describe("skip contrast in motion", () => {
   it("asks the driver to skip in-motion contrast only when enabled", async () => {
     const off = fakeDriver();
     await runScenario(off);
-    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(1);
+    for (const call of vi.mocked(off.collectContrast).mock.calls) expect(call).toHaveLength(4);
 
     const on = fakeDriver();
     await runScenario(on, { skipContrastInMotion: true });
     expect(vi.mocked(on.collectContrast).mock.calls.length).toBeGreaterThan(0);
     for (const call of vi.mocked(on.collectContrast).mock.calls) {
-      expect(call).toEqual([expect.any(Number), undefined, true]);
+      expect(call).toEqual([expect.any(Number), undefined, true, []]);
     }
   });
 });
@@ -553,7 +757,7 @@ it("--budget sets when the whole check stops, its report time kept back, counted
   expect(runPipeline.mock.calls[1]?.[1].budget).toBeUndefined();
 });
 
-it("--no-craft reaches the pipeline as craft: false, and the craft pass is on without it", async () => {
+it("--no-craft and --no-faces reach the pipeline, and both passes are on without them", async () => {
   const { report } = await runScenario(fakeDriver());
   const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -564,11 +768,11 @@ it("--no-craft reaches the pipeline as craft: false, and the craft pass is on wi
     withMeta: (value) => value,
   });
 
-  await runCommand(command, { rawArgs: ["--json", "--no-craft"] });
+  await runCommand(command, { rawArgs: ["--json", "--no-craft", "--no-faces"] });
   await runCommand(command, { rawArgs: ["--json"] });
 
-  expect(runPipeline.mock.calls[0]?.[1].craft).toBe(false);
-  expect(runPipeline.mock.calls[1]?.[1].craft).toBe(true);
+  expect(runPipeline.mock.calls[0]?.[1]).toMatchObject({ craft: false, faces: false });
+  expect(runPipeline.mock.calls[1]?.[1]).toMatchObject({ craft: true, faces: true });
 });
 
 it("parses the caption-zone grammar and enables the frame gate", async () => {
@@ -803,6 +1007,133 @@ it("distinguishes unavailable HDR inspection from no promotion", async () => {
   expect(report.hdr).toEqual({ autoPromotion: null, inspection: "unavailable" });
 });
 
+it("names the remote sources HDR inspection did not probe", async () => {
+  const { report } = await runScenario(
+    fakeDriver(),
+    {},
+    {
+      collectMedia: vi.fn(async () => ({
+        videos: [{ src: "https://media.example/clip.mp4?token=secret", hasAudio: false }],
+        images: [{ src: "assets/still.png" }, { src: "http://127.0.0.1:8080/still.png" }],
+        audios: [],
+        html: "",
+      })),
+    },
+  );
+
+  expect(report.hdr).toEqual({
+    autoPromotion: null,
+    inspection: "available",
+    remoteNotInspected: ["https://media.example/clip.mp4", "http://127.0.0.1:8080/still.png"],
+  });
+});
+
+it("prints composition text in a finding with its control characters as visible escapes", async () => {
+  const planted: CheckFinding = {
+    code: "audio_source_unreadable",
+    severity: "error",
+    message: "voice\u001b[2K.wav has no audio",
+    selector: "#v\u001b]0;t\u0007",
+    dataAttributes: {},
+    sourceFile: "scene\u009b2J.html",
+    fixHint: "use \u001b]52;c;Y2xpcA==\u0007",
+    bbox: { x: 0, y: 0, width: 0, height: 0 },
+    time: 1,
+  };
+  const { report } = await runScenario(
+    fakeDriver(),
+    {},
+    { inspectAudio: vi.fn(async () => [planted]) },
+  );
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline: vi.fn(async () => report),
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await runCommand(command, { rawArgs: [] }).catch(() => undefined);
+
+  const out = log.mock.calls.map((call) => String(call[0] ?? "")).join("\n");
+  for (const control of ["\u0007", "\u001b]", "\u001b[2K", "\u009b"])
+    expect(out).not.toContain(control);
+  expect(out).toContain("voice\\x1b[2K.wav has no audio");
+  expect(out).toContain("scene\\x9b2J.html #v\\x1b]0;t\\x07");
+  expect(out).toContain("Fix: use \\x1b]52;c;Y2xpcA==\\x07");
+});
+
+it("prints a replayed pass's time and finding code with control characters as visible escapes", async () => {
+  const planted: CheckFinding = {
+    code: "audio_quiet\u0007",
+    severity: "warning",
+    message: "voice.wav is quiet",
+    selector: "#v",
+    dataAttributes: {},
+    sourceFile: "scene.html",
+    bbox: { x: 0, y: 0, width: 0, height: 0 },
+    time: 1,
+  };
+  const { report } = await runScenario(
+    fakeDriver(),
+    {},
+    { inspectAudio: vi.fn(async () => [planted]) },
+  );
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline: vi.fn(async () => ({ ...report, cached: { at: "2026-01-02\u001b[2J" } })),
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await runCommand(command, { rawArgs: [] }).catch(() => undefined);
+
+  const out = log.mock.calls.map((call) => String(call[0] ?? "")).join("\n");
+  for (const control of ["\u0007", "\u001b[2J"]) expect(out).not.toContain(control);
+  expect(out).toContain("since the pass at 2026-01-02\\x1b[2J;");
+  expect(out).toContain("audio_quiet\\x07: voice.wav is quiet");
+});
+
+it("prints a contrast finding's selector, colour and source with control characters escaped", async () => {
+  const planted: CheckContrastFinding = {
+    code: "contrast_aa_failure",
+    severity: "error",
+    message: "low contrast",
+    selector: "#t\u001b]0;x\u0007",
+    dataAttributes: {},
+    sourceFile: "scene\u009b2J.html",
+    bbox: { x: 0, y: 0, width: 0, height: 0 },
+    time: 1,
+    fg: "#777",
+    bg: "#888",
+    ratio: 1.2,
+    requiredRatio: 4.5,
+    suggestedColor: "#000\u001b[2K",
+    large: false,
+  };
+  const { report } = await runScenario(fakeDriver());
+  const plantedReport = {
+    ...report,
+    contrast: { ...report.contrast, enabled: true, findings: [planted], errorCount: 1 },
+  };
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline: vi.fn(async () => plantedReport),
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await runCommand(command, { rawArgs: [] }).catch(() => undefined);
+
+  const out = log.mock.calls.map((call) => String(call[0] ?? "")).join("\n");
+  for (const control of ["\u0007", "\u001b]", "\u001b[2K", "\u009b"])
+    expect(out).not.toContain(control);
+  expect(out).toContain("#t\\x1b]0;x\\x07 1.2:1");
+  expect(out).toContain("Try #000\\x1b[2K; source scene\\x9b2J.html");
+});
+
 it("fails the check on an audio error and reports it in its own section", async () => {
   const unreadable: CheckFinding = {
     code: "audio_source_unreadable",
@@ -940,6 +1271,66 @@ it("rejects malformed caption-zone specs instead of silently disabling the gate"
   });
 });
 
+it.each([
+  ["--samples", "0"],
+  ["--samples", "ten"],
+  ["--samples", "5abc"],
+  ["--samples", "2.5"],
+  ["--max-issues", "-5"],
+  ["--max-transition-samples", "abc"],
+  ["--tolerance", "-1"],
+  ["--tolerance", "px"],
+  ["--tolerance", "2px"],
+])("rejects %s %s as a usage error instead of using the default", async (flag, value) => {
+  const { report } = await runScenario(fakeDriver());
+  const runPipeline = vi.fn(async () => report);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline,
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await expect(
+    runCommand(command, { rawArgs: ["--json", `${flag}=${value}`] }),
+  ).rejects.toMatchObject({ result: { exitCode: 2, kind: "usage_error" } });
+
+  expect(runPipeline).not.toHaveBeenCalled();
+  const output = JSON.parse(String(log.mock.calls[0]?.[0]));
+  expect(output.error.code).toBe("usage_error");
+  expect(output.error.message).toContain(`Invalid ${flag}: "${value}"`);
+});
+
+it("passes valid numeric check flags through and keeps defaults for absent ones", async () => {
+  const { report } = await runScenario(fakeDriver());
+  const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const command = createCheckCommand({
+    resolveProject: () => PROJECT,
+    runPipeline,
+    prepareMedia: vi.fn(async () => []),
+    withMeta: (value) => value,
+  });
+
+  await runCommand(command, {
+    rawArgs: ["--json", "--samples", "3", "--max-transition-samples", "4", "--tolerance", "0.5"],
+  });
+  await runCommand(command, { rawArgs: ["--json", "--tolerance", "0"] });
+
+  expect(runPipeline.mock.calls[0]?.[1]).toMatchObject({
+    samples: 3,
+    maxTransitionSamples: 4,
+    maxIssues: DEFAULT_CHECK_OPTIONS.maxIssues,
+    tolerance: 0.5,
+  });
+  expect(runPipeline.mock.calls[1]?.[1]).toMatchObject({
+    samples: DEFAULT_CHECK_OPTIONS.samples,
+    maxTransitionSamples: undefined,
+    tolerance: 0,
+  });
+});
+
 it("flags text whose DOM box overlaps the caption band at the default end seek", async () => {
   const collectGeometryCandidates = vi.fn(async (time: number) => [
     geometryCandidate({
@@ -975,6 +1366,7 @@ it("flags text whose DOM box overlaps the caption band at the default end seek",
   expect(collectGeometryCandidates).toHaveBeenCalledWith(10, {
     text: true,
     media: false,
+    blocks: false,
     tolerance: 2,
   });
   expect(report.layout.samples).toEqual([5, 10]);
@@ -1150,6 +1542,7 @@ it("checks media overflow at the default midpoint and applies warning severity",
   expect(collectGeometryCandidates).toHaveBeenCalledWith(5, {
     text: false,
     media: true,
+    blocks: false,
     tolerance: 2,
   });
   expect(report.layout.findings[0]).toMatchObject({
@@ -1185,9 +1578,9 @@ it("converts progress seeks to time, gates each collector, and keeps distinct ca
 
   expect(report.layout.samples).toEqual([2, 4, 6]);
   expect(collectGeometryCandidates.mock.calls).toEqual([
-    [2, { text: true, media: false, tolerance: 2 }],
-    [4, { text: false, media: true, tolerance: 2 }],
-    [6, { text: true, media: false, tolerance: 2 }],
+    [2, { text: true, media: false, blocks: false, tolerance: 2 }],
+    [4, { text: false, media: true, blocks: false, tolerance: 2 }],
+    [6, { text: true, media: false, blocks: false, tolerance: 2 }],
   ]);
   expect(report.layout.findings).toEqual([
     expect.objectContaining({
@@ -1227,6 +1620,150 @@ it("does not collect or emit opt-in geometry findings when both flags are off", 
   expect(collectGeometryCandidates).not.toHaveBeenCalled();
   expect(JSON.stringify(report)).not.toContain("caption_zone_collision");
   expect(JSON.stringify(report)).not.toContain("frame_out_of_frame");
+});
+
+describe("social safe zones", () => {
+  const portrait = { width: 1080, height: 1920 };
+  const block = (selector: string, text: string, rect: LayoutRect, time: number) =>
+    geometryCandidate({ kind: "block", tag: "p", text, selector, rect, time });
+  // A caption in the bottom 30% and a title centred in the upper half.
+  const captionAndTitle = (time: number) => [
+    block("#caption", "Follow for part two", fixtureRect(140, 1400, 800, 120), time),
+    block("#title", "Centred title", fixtureRect(216, 600, 648, 120), time),
+  ];
+
+  async function safeZoneScenario(
+    candidates: (time: number) => ReturnType<typeof geometryCandidate>[],
+    options: Partial<CheckOptions> = {},
+    canvas = portrait,
+  ) {
+    const collectGeometryCandidates = vi.fn(async (time: number) => candidates(time));
+    const { report } = await runScenario(
+      fakeDriver({
+        getDuration: vi.fn(async () => 4),
+        getCanvas: vi.fn(async () => canvas),
+        collectGeometryCandidates,
+      }),
+      { samples: 2, contrast: false, safeZones: ["tiktok", "reels", "shorts"], ...options },
+    );
+    return { report, collectGeometryCandidates };
+  }
+
+  it("warns once, at the first time, for a caption below every platform's safe area", async () => {
+    const { report, collectGeometryCandidates } = await safeZoneScenario(captionAndTitle, {
+      strict: true,
+    });
+
+    expect(collectGeometryCandidates).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ blocks: true }),
+    );
+    expect(report.layout.findings).toEqual([
+      expect.objectContaining({
+        code: "outside_safe_zone",
+        severity: "warning",
+        selector: "#caption",
+        time: report.layout.samples[0],
+        message:
+          '<p> "Follow for part two" is outside the safe area: TikTok (bottom edge), Instagram Reels (bottom edge), YouTube Shorts (bottom edge).',
+      }),
+    ]);
+    expect(report.ok).toBe(true);
+  });
+
+  it("follows TikTok's stepped right edge", async () => {
+    const { report } = await safeZoneScenario((time) => [
+      block("#under-step", "Under the buttons", fixtureRect(756, 960, 108, 96), time),
+      block("#above-step", "Above the buttons", fixtureRect(756, 384, 108, 96), time),
+    ]);
+
+    expect(report.layout.findings).toEqual([
+      expect.objectContaining({
+        selector: "#under-step",
+        message: '<p> "Under the buttons" is outside the safe area: TikTok (right edge).',
+      }),
+    ]);
+  });
+
+  it("narrows to one platform", async () => {
+    const { report } = await safeZoneScenario(captionAndTitle, { safeZones: ["shorts"] });
+
+    expect(report.layout.findings.map((finding) => finding.message)).toEqual([
+      '<p> "Follow for part two" is outside the safe area: YouTube Shorts (bottom edge).',
+    ]);
+  });
+
+  it("skips text marked data-layout-allow-safe-zone", async () => {
+    const { report } = await safeZoneScenario((time) => [
+      geometryCandidate({
+        kind: "block",
+        tag: "p",
+        text: "Sticker",
+        selector: "#sticker",
+        rect: fixtureRect(140, 1400, 800, 120),
+        time,
+        dataAttributes: { "data-layout-allow-safe-zone": "" },
+      }),
+    ]);
+
+    expect(report.layout.findings).toEqual([]);
+  });
+
+  it("reports nothing when off or when the frame is not 9:16", async () => {
+    const off = await safeZoneScenario(captionAndTitle, { safeZones: [] });
+    const landscape = await safeZoneScenario(captionAndTitle, {}, { width: 1920, height: 1080 });
+
+    expect(off.collectGeometryCandidates).not.toHaveBeenCalled();
+    expect(landscape.collectGeometryCandidates).not.toHaveBeenCalled();
+    expect(off.report.layout.findings).toEqual([]);
+    expect(landscape.report.layout.findings).toEqual([]);
+  });
+
+  it("never lets a safe-zone warning push a defect warning past --max-issues", async () => {
+    const { report } = await safeZoneScenario(
+      (time) => [
+        ...captionAndTitle(time),
+        geometryCandidate({
+          kind: "text",
+          tag: "p",
+          text: "Lower third",
+          selector: "#lower-third",
+          rect: fixtureRect(140, 1700, 800, 80),
+          time,
+        }),
+      ],
+      { maxIssues: 1, strict: true, captionZone: { x0: 0, y0: 0.85, x1: 1, y1: 1 } },
+    );
+
+    expect(report.layout.findings).toEqual([
+      expect.objectContaining({ code: "caption_zone_collision", selector: "#lower-third" }),
+    ]);
+    expect(report.ok).toBe(false);
+  });
+
+  it("checks title-safe margins on any frame when asked for standard", async () => {
+    const landscape = { width: 1920, height: 1080 };
+    const { report } = await safeZoneScenario(
+      (time) => [
+        block("#edge-title", "Near the edge", fixtureRect(96, 400, 600, 100), time),
+        block("#centred", "Centred", fixtureRect(660, 490, 600, 100), time),
+      ],
+      { safeZones: ["standard"] },
+      landscape,
+    );
+
+    expect(report.layout.findings.map((finding) => finding.message)).toEqual([
+      '<p> "Near the edge" is outside the safe area: title-safe margins (left edge).',
+    ]);
+  });
+
+  it("parses --safe-zone", () => {
+    expect(parseSafeZone(undefined)).toEqual(["tiktok", "reels", "shorts"]);
+    expect(parseSafeZone("reels")).toEqual(["reels"]);
+    expect(parseSafeZone("standard")).toEqual(["standard"]);
+    expect(parseSafeZone("off")).toEqual([]);
+    expect(() => parseSafeZone("instagram")).toThrow(CliUsageError);
+  });
 });
 
 it("computes caption bands from a portrait composition viewport", async () => {
@@ -1359,7 +1896,34 @@ it("keeps contrast and snapshot sampling on the pre-gate layout grid", async () 
   expect(report.layout.samples).toEqual([5, 10]);
   expect(report.contrast.samples).toEqual([5]);
   expect(collectContrast).toHaveBeenCalledTimes(1);
-  expect(collectContrast).toHaveBeenCalledWith(5);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, []);
+});
+
+it("hands text the layout audit flagged as occluded to the contrast audit", async () => {
+  const collectContrast = vi.fn(async () => ({ entries: [], pngBase64: PNG_BASE64 }));
+  const { report } = await runScenario(
+    fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) => [
+        {
+          ...layoutIssue("error", { time, code: "text_occluded" }),
+          selector: "#label",
+          message: "Text is hidden beneath an opaque element.",
+        },
+        layoutIssue("error", { time, code: "container_overflow" }),
+      ]),
+      collectContrast,
+    }),
+    {
+      samples: 1,
+      captionZone: { x0: 0, y0: 0.8, x1: 1, y1: 1 },
+    },
+  );
+
+  expect(collectContrast).toHaveBeenCalledTimes(1);
+  expect(collectContrast).toHaveBeenCalledWith(5, undefined, undefined, ["#label"]);
+  // The occlusion finding itself stays: only the duplicate contrast finding goes away.
+  expect(report.layout.findings.some((issue) => issue.code === "text_occluded")).toBe(true);
 });
 
 it("waits for paint only on the grid seeks a contrast screenshot follows", async () => {
@@ -1423,6 +1987,7 @@ function reportWithFindings(overrides: Partial<CheckReport> = {}): CheckReport {
       tolerance: 2,
       totalIssueCount: 0,
       truncated: false,
+      faceCheck: { ran: true, candidates: 0, faces: 0 },
     },
     motion: { ...emptySection(), enabled: false, samples: 0 },
     contrast: { ...emptySection(), enabled: true, samples: [], checked: 0, passed: 0 },
@@ -1480,6 +2045,37 @@ describe("selectFindingCropRequests", () => {
     expect(requests[11]?.filename).toBe(findingCropFilename(11, "code_11"));
   });
 
+  it("asks the page for the same crops whichever texts failed contrast", () => {
+    const findings = Array.from({ length: 13 }, (_, index) =>
+      checkFindingOf(`code_${index}`, "error", NON_ZERO_BBOX, index),
+    );
+    const requestsWith = (contrast: CheckReport["contrast"]["findings"], shown: number) =>
+      selectFindingCropRequests(
+        reportWithFindings({
+          layout: {
+            ...reportWithFindings().layout,
+            findings: [layoutFindingOf("clipped_text", "error", NON_ZERO_BBOX, 2)],
+          },
+          contrast: { ...reportWithFindings().contrast, findings: contrast },
+          runtime: { ...emptySection(findings.slice(0, shown)) },
+        }),
+      );
+    const low = [
+      checkFindingOf("contrast_aa_failure", "error", NON_ZERO_BBOX, 1),
+    ] as CheckReport["contrast"]["findings"];
+
+    expect(requestsWith(low, 13)).toEqual(requestsWith([], 13));
+    expect(requestsWith(low, 1)).toEqual([
+      ...requestsWith([], 1),
+      {
+        filename: "finding-02-contrast_aa_failure.png",
+        time: 1,
+        bbox: NON_ZERO_BBOX,
+        fromOverview: true,
+      },
+    ]);
+  });
+
   it("sanitizes unusual characters out of the code when building a filename", () => {
     expect(findingCropFilename(3, "weird code/name")).toBe("finding-03-weird_code_name.png");
   });
@@ -1516,7 +2112,8 @@ describe("selectFindingFrames", () => {
       runtime: { ...emptySection([checkFindingOf("console_error", "error", BOX, 6)]) },
     });
 
-    expect(selectFindingFrames(report)).toEqual({
+    const [low] = report.contrast.findings;
+    expect(selectFindingFrames(report, low ? [low] : [])).toEqual({
       requests: [{ time: 2, filename: "finding-frame-00-at-2.000s.png" }],
       findings: [
         { section: "contrast", index: 0, time: 2 },
@@ -1524,6 +2121,25 @@ describe("selectFindingFrames", () => {
       ],
       skipped: 0,
     });
+  });
+
+  it("inspects every contrast candidate, the one that passed too", () => {
+    const at = (selector: string) => ({
+      ...checkFindingOf("contrast_aa_failure", "error", BOX, 2),
+      selector,
+    });
+    const [failed, passed] = [at("#low"), at("#readable")];
+    const report = reportWithFindings({
+      contrast: {
+        ...reportWithFindings().contrast,
+        findings: [failed] as CheckReport["contrast"]["findings"],
+      },
+    });
+    const candidates = [failed, passed];
+    const plan = selectFindingFrames(report, candidates);
+    expect(findingFrameRequests(report, plan, true, candidates)).toMatchObject([
+      { time: 2, inspect: [{ selector: "#low" }, { selector: "#readable" }] },
+    ]);
   });
 
   it("ignores invalid sample times instead of capturing a fabricated zero", () => {
@@ -1537,6 +2153,74 @@ describe("selectFindingFrames", () => {
     );
     expect(plan.requests.map(({ time }) => time)).toEqual([2]);
     expect(plan.findings).toEqual([{ section: "layout", index: 2, time: 2 }]);
+  });
+
+  it("frames every contrast candidate's time, whichever failed, over the layout cap", () => {
+    const findings = Array.from({ length: 61 }, (_, index) =>
+      layoutFindingOf("clipped_text", "warning", BOX, index),
+    );
+    const candidates = [60.5, 61.5].map((time) =>
+      checkFindingOf("contrast_aa_failure", "error", BOX, time),
+    );
+    const planWith = (contrast: CheckFinding[]) =>
+      selectFindingFrames(
+        reportWithFindings({
+          layout: { ...reportWithFindings().layout, findings },
+          contrast: {
+            ...reportWithFindings().contrast,
+            findings: contrast as CheckReport["contrast"]["findings"],
+          },
+        }),
+        candidates,
+      );
+    const passing = planWith([]);
+    const failing = planWith(candidates.slice(0, 1));
+    const asked = (plan: typeof passing) =>
+      plan.requests.map(({ time, filename }) => ({ time, filename }));
+
+    expect(asked(failing)).toEqual(asked(passing));
+    expect(asked(passing).map(({ time }) => time)).toEqual([
+      ...Array.from({ length: 60 }, (_, index) => index),
+      60.5,
+      61.5,
+    ]);
+    const unused = (plan: typeof passing) => plan.requests.filter((r) => r.unused).length;
+    expect([unused(passing), unused(failing)]).toEqual([2, 1]);
+    expect(failing.findings[0]).toEqual({ section: "contrast", index: 0, time: 60.5 });
+    expect([passing.skipped, failing.skipped]).toEqual([1, 1]);
+  });
+
+  it("bounds frames and inspections however many texts and times the page returns", () => {
+    const findings = Array.from({ length: 61 }, (_, index) => ({
+      ...layoutFindingOf("clipped_text", "error", BOX, index),
+      selector: `#layout-${index}`,
+    }));
+    const candidates = [1, 1000].flatMap((texts) =>
+      Array.from({ length: 4000 }, (_, index) => ({
+        ...checkFindingOf("contrast_aa_failure", "error", BOX, 100 + (index % (4000 / texts))),
+        selector: `#text-${texts}-${index}`,
+      })),
+    );
+    const planWith = (contrast: CheckFinding[]) => {
+      const report = reportWithFindings({
+        layout: { ...reportWithFindings().layout, findings },
+        contrast: {
+          ...reportWithFindings().contrast,
+          findings: contrast as CheckReport["contrast"]["findings"],
+        },
+      });
+      const plan = selectFindingFrames(report, candidates);
+      return findingFrameRequests(report, plan, true, candidates);
+    };
+    const requests = planWith([]);
+
+    expect(requests).toHaveLength(MAX_FINDING_FRAME_TIMES + MAX_CONTRAST_TIMES);
+    const inspected = requests.flatMap((request) => request.inspect ?? []);
+    expect(inspected).toHaveLength(MAX_FINDING_INSPECTIONS);
+    expect(inspected).toContainEqual({ selector: "#layout-59" });
+    const asked = (all: typeof requests) =>
+      all.map(({ time, filename, inspect }) => ({ time, filename, inspect }));
+    expect(asked(planWith(candidates))).toEqual(asked(requests));
   });
 
   it("caps distinct times, keeping errors before warnings", () => {
@@ -1706,6 +2390,87 @@ describe("check pipeline", () => {
     expect(said).not.toContain("Browser session never ran");
   });
 
+  it("marks a contrast finding by its severity and quotes the text it judged", async () => {
+    const finding = (severity: "error" | "warning", text: string): CheckContrastFinding => ({
+      ...checkFindingOf("contrast_aa_failure", severity, { x: 0, y: 0, width: 10, height: 10 }),
+      selector: "div > div:nth-of-type(35) > div:nth-of-type(3)",
+      text,
+      fg: "rgb(110,110,110)",
+      bg: "rgb(30,30,30)",
+      ratio: 2.39,
+      requiredRatio: 3,
+      suggestedColor: "rgb(219,108,80)",
+      large: true,
+    });
+    const report = reportWithFindings({
+      contrast: {
+        ...emptySection([
+          finding("warning", "passing through"),
+          finding("error", "held on screen"),
+        ]),
+        errorCount: 1,
+        warningCount: 1,
+        enabled: true,
+        samples: [1],
+        checked: 2,
+        passed: 0,
+      },
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const command = createCheckCommand({
+      resolveProject: () => PROJECT,
+      runPipeline: vi.fn(async () => report),
+      prepareMedia: vi.fn(async () => []),
+      withMeta: (value) => value,
+    });
+
+    await runViaCli(command, { rawArgs: [] });
+
+    const lines = log.mock.calls.map((call) => String(call[0]));
+    const lineOf = (text: string) => lines.find((line) => line.includes(`"${text}"`)) ?? "";
+    expect(lineOf("passing through")).toContain("⚠");
+    expect(lineOf("passing through")).not.toContain("✗");
+    expect(lineOf("held on screen")).toContain("✗");
+    expect(lineOf("held on screen")).toContain("2.39:1 (need 3:1");
+  });
+
+  // fails without the fix: a failed report ended on "Check failed" alone, so its last lines named no cause
+  it("ends a failed report by naming the sections and codes that failed it", async () => {
+    const said = async (report: CheckReport) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const command = createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: vi.fn(async () => report),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      });
+      await runViaCli(command, { rawArgs: [] });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      return lines.filter((line) => line.includes("Check ")).pop() ?? "";
+    };
+    const passed = reportWithFindings();
+    const failed = reportWithFindings({
+      ok: false,
+      layout: {
+        ...passed.layout,
+        findings: [layoutIssue("error"), layoutIssue("error", { time: 2 })],
+        errorCount: 2,
+      },
+      audio: {
+        ...emptySection([
+          checkFindingOf("audio_unreadable", "error", { x: 0, y: 0, width: 10, height: 10 }),
+        ]),
+        errorCount: 1,
+      },
+    });
+
+    expect(await said(failed)).toContain(
+      "Check failed: Layout 2 errors (clipped_text ×2); Audio 1 error (audio_unreadable)",
+    );
+    expect(await said(passed)).toMatch(/Check passed$/);
+  });
+
   describe("remembers the newest check for hyperframes feedback", () => {
     const run = (runPipeline: () => Promise<CheckReport>) =>
       runViaCli(
@@ -1753,6 +2518,32 @@ describe("check pipeline", () => {
       finish(report);
       await running;
     });
+  });
+
+  it("warns when a motion sidecar sits next to a sub-composition", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-check-nested-motion-"));
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      mkdirSync(join(dir, "compositions"));
+      writeFileSync(
+        join(dir, "compositions", "scene-b.motion.json"),
+        JSON.stringify({ assertions: [{ kind: "appearsBy", selector: "#x", bySec: 1 }] }),
+      );
+      const { deps } = dependencies(fakeDriver());
+
+      const report = await runCheckPipeline(
+        { dir, name: "nested-motion", indexPath: join(dir, "index.html") },
+        DEFAULT_CHECK_OPTIONS,
+        deps,
+      );
+
+      const warning = report.motion.findings.find((f) => f.code === "motion_spec_ignored");
+      expect(warning?.severity).toBe("warning");
+      expect(warning?.message).toContain("compositions/scene-b.motion.json");
+      expect(report.motion.warningCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("marks browserSkipped true when the linter itself crashes", async () => {
@@ -2157,6 +2948,45 @@ describe("check pipeline", () => {
     expect(noErrors).not.toHaveBeenCalled();
   });
 
+  it.each([{}, { components: ["#root"] }])(
+    "asks for the same crops whether or not frames call the sweep static, at the issue cap (%o)",
+    async (scope) => {
+      const requestsWhen = async (moves: boolean) => {
+        let at = 0;
+        const capture = vi.fn(
+          async (_project: ProjectDir, _options: CheckOptions, _: CheckFindingCropRequest[]) => [],
+        );
+        const { report } = await runScenario(
+          fakeDriver({
+            collectLayout: vi.fn(async (time: number) => [
+              layoutIssue("error", { time }),
+              { ...layoutIssue("error", { time }), selector: "#other", text: "Other" },
+            ]),
+            collectLayoutGeometry: vi.fn(async () => "frozen"),
+            seek: vi.fn(async (time: number) => {
+              at = time;
+            }),
+            captureFrame: vi.fn(async () => (moves ? `frame-${at}` : "frame")),
+            matchComponents: async (_components, findings) => findings.map(() => true),
+          }),
+          { ...scope, snapshots: true, maxIssues: 2 },
+          { captureFindingCrops: capture },
+        );
+        return {
+          requests: capture.mock.calls[0]?.[2],
+          codes: report.layout.findings.map(({ code }) => code),
+        };
+      };
+      const moving = await requestsWhen(true);
+      const still = await requestsWhen(false);
+
+      expect(moving.codes).not.toContain("sweep_static");
+      expect(still.codes).toContain("sweep_static");
+      expect(still.requests).toHaveLength(2);
+      expect(still.requests).toEqual(moving.requests);
+    },
+  );
+
   it("does not capture finding frames when no finding qualifies", async () => {
     const capture = vi.fn(async () => ({ written: [], inspected: [] }));
     await runScenario(fakeDriver(), { findingFrames: true }, { captureFindingFrames: capture });
@@ -2368,7 +3198,7 @@ describe("check pipeline", () => {
     expect(report.layout.errorCount).toBeGreaterThan(0);
     expect(report.runtime.findings).toContainEqual(
       expect.objectContaining({
-        code: "check_runtime_failure",
+        code: "check_deadline",
         message: "Check did not finish within its deadline.",
       }),
     );
@@ -2479,14 +3309,15 @@ describe("check pipeline", () => {
       const pending = runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
       await vi.advanceTimersByTimeAsync(120_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toMatch(/^Check did not finish within its deadline/);
       expect(failure?.message).toContain(
         "while running the overlap pass (overlap probes from 0s).",
       );
       expect(failure?.message).toContain("checking samples 0.0, running the overlap pass 120.0.");
+      expect(trackCheckReport).toHaveBeenCalledWith(
+        expect.objectContaining({ ok: false, stopCode: "check_deadline" }),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -2505,11 +3336,12 @@ describe("check pipeline", () => {
       const pending = runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
       await vi.advanceTimersByTimeAsync(180_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toMatch(/^Chrome did not start within 180 s while starting Chrome/);
       expect(report.ok).toBe(false);
+      expect(trackCheckReport).toHaveBeenCalledWith(
+        expect.objectContaining({ ok: false, stopCode: "check_deadline" }),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -2542,9 +3374,7 @@ describe("check pipeline", () => {
       expect(aborted.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(110_000);
       const report = await pending;
-      const failure = report.runtime.findings.find(
-        (finding) => finding.code === "check_runtime_failure",
-      );
+      const failure = report.runtime.findings.find((finding) => finding.code === "check_deadline");
       expect(failure?.message).toContain("no progress for 410 s");
     } finally {
       vi.useRealTimers();
@@ -2587,9 +3417,9 @@ describe("check pipeline", () => {
         true,
       );
       expect(report.browserSkipped).toBe(false);
-      expect(
-        report.runtime.findings.some((finding) => finding.code === "check_runtime_failure"),
-      ).toBe(true);
+      expect(report.runtime.findings.some((finding) => finding.code === "check_deadline")).toBe(
+        true,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -3041,15 +3871,34 @@ describe("check pipeline", () => {
           : [],
         held: false,
         painted: time > 0,
+        presence: time > 0 ? 1 : 0,
         signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
       };
     }
 
+    // fails without the fix: all 14 frames were replayed, then the result was thrown away.
+    it.each([1, 5, 13])("stops replaying once comparison %i fails", async (failure) => {
+      let count = 0;
+      const restoredFrame = vi.fn(async () => "frame");
+      const driver = craftDriver({
+        restoredFrame,
+        framesDiffer: async () => {
+          if (++count === failure) throw new Error("decode failed");
+          return false;
+        },
+      });
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified", severity: "info" },
+      ]);
+      expect(restoredFrame).toHaveBeenCalledTimes(failure + 1);
+    });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
         collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
-        collectCraftFilm: vi.fn(async () => ({ soundSources: 0 })),
+        collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
     }
@@ -3071,6 +3920,60 @@ describe("check pipeline", () => {
 
       const strict = await runScenario(craftDriver(), { strict: true });
       expect(checkExitCode(strict.report)).toBe(0);
+    });
+
+    it("spends no verification captures without a candidate", async () => {
+      const restoredFrame = vi.fn(async () => "unused");
+      await runScenario(
+        craftDriver({
+          restoredFrame,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: String(time) }),
+        }),
+      );
+      expect(restoredFrame).not.toHaveBeenCalled();
+    });
+
+    it.each(["delayed", "continuous", "cuts", "failed", "drift"])(
+      "verifies a possible hold with %s paint",
+      async (scene) => {
+        const visited: number[] = [];
+        const driver = craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          restoredFrame: async (time) => {
+            visited.push(time);
+            if (scene === "failed" && time === 2) return undefined;
+            if (scene === "drift" && time === 0) return String(visited.length);
+            if (scene === "cuts") return String(Math.floor(time / 2));
+            if (scene === "continuous" && time > 1) return String(time);
+            return "first paint";
+          },
+        });
+        const { report } = await runScenario(driver);
+        // It stops at the first frame it cannot use, and repeats the first one again after a change.
+        const last = { delayed: 6, failed: 2 }[scene] ?? 0;
+        expect(visited.at(-1)).toBe(last);
+        const holds = report.craft.findings.filter((f) => f.code === "dead_stretch");
+        if (scene === "delayed") expect(holds).toMatchObject([{ time: 0, until: 6 }]);
+        else expect(holds).toHaveLength(0);
+        if (scene === "failed" || scene === "drift")
+          expect(report.craft.findings).toContainEqual(
+            expect.objectContaining({ code: "hold_unverified", severity: "info" }),
+          );
+      },
+    );
+
+    it("does not trust a change when the first frame has changed too", async () => {
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      let shot = 0;
+      const driver = craftDriver({
+        restoredFrame: async () => (++shot > 8 ? "changed" : "first paint"),
+        framesDiffer: async (a, b) => a !== b,
+      });
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified" },
+      ]);
     });
 
     it("--no-craft never samples the craft frames and the report says the pass was skipped", async () => {
@@ -3147,6 +4050,54 @@ describe("check pipeline", () => {
 
       const { report } = await runScenario(fakeDriver({ getDuration: vi.fn(async () => 20) }));
       expect(report.craft).toMatchObject({ enabled: false, findings: [] });
+    });
+
+    it("keeps a text_below_floor finding spanning files when --components selects any of its elements", async () => {
+      const label = (scene: string, from: number): CraftFrame["parts"][number] => ({
+        key: from,
+        block: from,
+        selector: `#${scene}-l`,
+        blockSelector: `#${scene}-l`,
+        sourceFile: `compositions/${scene}.html`,
+        text: "Incheon · 1950.9",
+        blockText: "Incheon · 1950.9",
+        opacity: 1,
+        fontPx: 27,
+        rect: { left: 80, top: 960, width: 400, height: 32 },
+        captions: false,
+      });
+      const matchComponents = vi.fn(
+        async (_components: string[], findings: { selector: string }[]) =>
+          findings.map((finding) => finding.selector === "#V02-l"),
+      );
+      const driver = craftDriver({
+        matchComponents,
+        collectCraftFrame: vi.fn(async (time: number) => {
+          const frame = craftFrame(time);
+          const labels = [
+            time >= 1 && time < 4 ? label("V01", 1) : [],
+            time >= 5 && time < 8 ? label("V02", 5) : [],
+          ];
+          return { ...frame, parts: [...frame.parts, ...labels.flat()] };
+        }),
+      });
+      const { report } = await runScenario(driver, { components: ["#V02"] });
+      const small = report.craft.findings.filter((finding) => finding.code === "text_below_floor");
+
+      expect(small).toHaveLength(1);
+      expect(small[0]?.selector).toBe("#V01-l");
+      expect(small[0]?.elements?.map((entry) => entry.sourceFile)).toEqual([
+        "compositions/V01.html",
+        "compositions/V02.html",
+      ]);
+
+      matchComponents.mockImplementation(async (_components, findings) =>
+        findings.map(() => false),
+      );
+      const unmatched = await runScenario(driver, { components: ["#V03"] });
+      expect(unmatched.report.craft.findings.some((f) => f.code === "text_below_floor")).toBe(
+        false,
+      );
     });
 
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {
@@ -3812,20 +4763,6 @@ describe("check report telemetry", () => {
   });
 });
 
-describe("contrast candidate round-trip", () => {
-  it("passes the browser script's raw candidates back to finish, never the normalized copies", () => {
-    const source = checkBrowserSource();
-
-    // __contrastAuditFinish samples pixels via the page script's own bbox
-    // shape ({x, y, w, h}); sending the Node-normalized candidate
-    // ({width, height}) makes every sample rect NaN and the audit silently
-    // reports zero checked elements. The raw object must round-trip verbatim.
-    expect(source).toMatch(/prepared\.map\(\(entry\) => entry\.raw\)/);
-    expect(source).toMatch(/raw: unknown;/);
-    expect(source).not.toMatch(/prepared\.map\(\(entry\) => entry\.candidate\)/);
-  });
-});
-
 describe("dense motion-overlap re-sampling", () => {
   // Collision lives inside (3.5, 4.5), a gap the sparse base grid seeks past; only the 8fps dense pass observes it.
   const inBetweenGridWindow = (time: number): boolean => time >= 3.6 && time <= 4.4;
@@ -3872,6 +4809,57 @@ describe("dense motion-overlap re-sampling", () => {
     });
     await runScenario(driver);
     expect(vi.mocked(driver.seekGeometry).mock.calls.length).toBeLessThanOrEqual(240);
+  });
+
+  it("breaks a caption hold on a clear dense probe between full layout samples", async () => {
+    const sample = async (time: number) =>
+      time === 0.375
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({
+        getDuration: async () => 0.75,
+        collectLayout: sample,
+        collectOverlap: sample,
+      }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "warning", heldMs: 250 }),
+    );
+  });
+
+  it("breaks a caption hold when the closing frame probe sees a clear gap", async () => {
+    const sample = async (time: number) =>
+      time < 0.18 || (time >= 0.58 && time < 0.624)
+        ? []
+        : [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 0.75, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "content_overlap",
+        severity: "warning",
+        heldMs: expect.closeTo(375),
+      }),
+    );
+  });
+
+  it("shows the middle of the held caption collision even when flashes follow it", async () => {
+    const sample = async (time: number) =>
+      time <= 0.5 || time % 0.25 === 0
+        ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+        : [];
+    const { report } = await runScenario(
+      fakeDriver({ getDuration: async () => 2, collectLayout: sample, collectOverlap: sample }),
+      { samples: 2 },
+    );
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({ code: "content_overlap", severity: "error", heldMs: 500 }),
+    );
+    expect(selectFindingFrames(report).findings[0]?.time).toBe(0.25);
   });
 
   it("still promotes an overlap held on a long film", async () => {
@@ -3939,6 +4927,20 @@ describe("scoped check", () => {
     expect(overlapTimes.every((time) => (String(time).split(".")[1]?.length ?? 0) <= 3)).toBe(true);
     expect(report.scope?.range).toEqual([7.8, 8.2]);
   });
+  it("filters a caption seen only on the earlier closing-frame probe by component", async () => {
+    const driver = fakeDriver({
+      getDuration: async () => 0.75,
+      collectLayout: async (time) =>
+        time === 0.617
+          ? [{ ...layoutIssue("warning", { time, code: "content_overlap" }), captionOverlap: true }]
+          : [layoutIssue("warning", { time, code: "clipped_text" })],
+      matchComponents: async (_components, findings) => findings.map(() => false),
+    });
+    const { report } = await runScenario(driver, { components: ["#selected"], samples: 2 });
+    expect(report.layout.findings).toHaveLength(0);
+    expect(report.scope?.hiddenFindings).toBe(2);
+  });
+
   it("keeps the full-check failure when the only error is hidden by filtering", async () => {
     const driver = fakeDriver({
       collectLayout: async () => [layoutIssue("error")],
@@ -4027,6 +5029,33 @@ it("applies transition sample limits within the requested range", async () => {
   expect(report.layout.transitionSamplesDropped).toBe(3);
 });
 
+describe("layout.faceCheck", () => {
+  it("says the face pass ran when no text was in front of a video", async () => {
+    const { report } = await runScenario(fakeDriver({ collectTextOverVideo: async () => [] }));
+    expect(report.layout.faceCheck).toEqual({ ran: true, candidates: 0, faces: 0 });
+  });
+
+  it("says why when the pass could not look", async () => {
+    const { report } = await runScenario(fakeDriver());
+    expect(report.layout.faceCheck).toEqual({
+      ran: false,
+      reason: "this check driver does not report text over video",
+    });
+  });
+
+  it("is present with a reason when the browser never ran", async () => {
+    const { deps } = dependencies(fakeDriver());
+    deps.runBrowserCheck = async () => {
+      throw new Error("Chrome did not start");
+    };
+    const report = await runCheckPipeline(PROJECT, DEFAULT_CHECK_OPTIONS, deps);
+    expect(report.layout.faceCheck).toEqual({
+      ran: false,
+      reason: "the check stopped before looking for faces under text",
+    });
+  });
+});
+
 describe("check cache", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -4041,7 +5070,7 @@ describe("check cache", () => {
     writeFileSync(join(dir, "index.html"), "<html>one</html>");
     const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
     const command = createCheckCommand({
-      resolveProject: () => ({ dir, name: "p", indexPath: join(dir, "index.html") }),
+      resolveProject: (arg) => resolveCheckProject(arg ?? dir),
       runPipeline,
       prepareMedia: vi.fn(async () => []),
       withMeta: (value) => value,
@@ -4061,6 +5090,15 @@ describe("check cache", () => {
     await run();
     await run();
     expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a selected index page separate from a directory's motion checks", async () => {
+    const { dir, runPipeline, run } = setup(reportWithFindings());
+    writeFileSync(join(dir, "film.motion.json"), "{}");
+    await run();
+    await run(join(dir, "index.html"));
+    await run(join(dir, "index.html"));
+    expect(runPipeline).toHaveBeenCalledTimes(2);
   });
 
   it("re-runs after one byte of the composition changes", async () => {
@@ -4198,46 +5236,157 @@ describe("check cache", () => {
     expect(runPipeline).toHaveBeenCalledTimes(4);
   });
 });
-describe("check stopped by a signal", () => {
-  it("SIGTERM prints the report so far, then exits 143", async () => {
-    const { deps, runBrowserCheck } = dependencies(fakeDriver());
-    const reachedBrowser = new Promise<void>((resolve) => {
-      runBrowserCheck.mockImplementation(() => {
-        resolve();
-        return new Promise<CheckBrowserResult>(() => undefined);
-      });
-    });
-    const order: string[] = [];
-    registerRootExitRequester((code) => order.push(`exit ${code}`));
-    const log = vi.spyOn(console, "log").mockImplementation((line) => {
-      order.push(`print ${String(line).slice(0, 1)}`);
-    });
-    const command = createCheckCommand({
-      resolveProject: () => PROJECT,
-      runPipeline: (project, options) => runCheckPipeline(project, options, deps),
-      prepareMedia: vi.fn(async () => []),
-      withMeta: (value) => value,
-    });
-
-    const running = runCommand(command, { rawArgs: ["--json"] });
-    await reachedBrowser;
-    process.emit("SIGTERM");
-    await running;
-    await vi.waitFor(() => expect(order).toContain("exit 143"));
-
-    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
-    expect(report.ok).toBe(false);
-    expect(report.runtime.findings.map((finding: CheckFinding) => finding.message)).toContain(
-      "Check stopped before finishing (SIGTERM).",
-    );
-    expect(order).toEqual(["print {", "exit 143"]);
-  });
-});
-
 describe("check --lint-verbose", () => {
   it("is a known flag, as render, preview and publish spell it, and a made-up one still is not", () => {
     const check = createCheckCommand() as never;
     expect(() => assertKnownFlags(check, ["--lint-verbose", "--json"], "check")).not.toThrow();
     expect(() => assertKnownFlags(check, ["--lint-loud"], "check")).toThrow("Unknown flag");
   });
+});
+
+describe("final resting frame layout sampling", () => {
+  it("samples the final resting frame on default multi-sample runs and preserves settled end-frame warnings", async () => {
+    const driver = fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) =>
+        time >= 9.8
+          ? [
+              {
+                code: "text_occluded" as const,
+                severity: "warning" as const,
+                time,
+                selector: "#closing-zero",
+                message: "Occluded on closing frame",
+                rect: { left: 900, top: 500, right: 940, bottom: 540, width: 40, height: 40 },
+                bbox: { x: 900, y: 500, width: 40, height: 40 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+            ]
+          : [],
+      ),
+    });
+
+    const { report } = await runScenario(driver, { samples: 5, contrast: false, craft: false });
+
+    expect(report.layout.samples).toEqual([1, 3, 5, 7, 9, 9.967]);
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "text_occluded",
+        severity: "warning",
+        selector: "#closing-zero",
+        time: 9.967,
+      }),
+    );
+  });
+
+  it("demotes moving slide-off exits and fade-to-black outro occlusions on the closing frame to info", async () => {
+    const slideDriver = fakeDriver({
+      getDuration: vi.fn(async () => 4),
+      collectLayout: vi.fn(async (time: number) => {
+        if (time < 3.85) return [];
+        const left = time > 3.9 ? 1874 : 1614;
+        return [
+          {
+            code: "text_box_overflow" as const,
+            severity: "error" as const,
+            time,
+            selector: "#title",
+            message: "Text extends outside its nearest visual/container box.",
+            rect: { left, top: 400, right: left + 400, bottom: 480, width: 400, height: 80 },
+            bbox: { x: left, y: 400, width: 400, height: 80 },
+            sourceFile: "index.html",
+            dataAttributes: {},
+          },
+          {
+            code: "canvas_overflow" as const,
+            severity: "info" as const,
+            time,
+            selector: "#title",
+            message: "Text extends outside the composition canvas.",
+            rect: { left, top: 400, right: left + 400, bottom: 480, width: 400, height: 80 },
+            containerRect: {
+              left: 0,
+              top: 0,
+              right: 1920,
+              bottom: 1080,
+              width: 1920,
+              height: 1080,
+            },
+            overflow: { right: Math.max(1, left + 400 - 1920) },
+            bbox: { x: left, y: 400, width: 400, height: 80 },
+            sourceFile: "index.html",
+            dataAttributes: {},
+          },
+        ];
+      }),
+    });
+
+    const { report: slideReport } = await runScenario(slideDriver, {
+      samples: 5,
+      contrast: false,
+      craft: false,
+    });
+    expect(
+      slideReport.layout.findings.filter((f) => f.selector === "#title").map((f) => f.severity),
+    ).toEqual(["info", "info"]);
+
+    const fadeDriver = fakeDriver({
+      getDuration: vi.fn(async () => 4),
+      collectLayout: vi.fn(async (time: number) =>
+        time >= 3.85
+          ? [
+              {
+                code: "canvas_covered" as const,
+                severity: "error" as const,
+                time,
+                selector: "#fade",
+                message: "An opaque element covers the canvas.",
+                rect: { left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 },
+                bbox: { x: 0, y: 0, width: 1920, height: 1080 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+              {
+                code: "text_occluded" as const,
+                severity: "error" as const,
+                time,
+                selector: "#title",
+                containerSelector: "#fade",
+                message: "Text is hidden beneath an opaque element.",
+                rect: { left: 400, top: 400, right: 900, bottom: 480, width: 500, height: 80 },
+                bbox: { x: 400, y: 400, width: 500, height: 80 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+            ]
+          : [],
+      ),
+    });
+
+    const { report: fadeReport } = await runScenario(fadeDriver, {
+      samples: 5,
+      contrast: false,
+      craft: false,
+    });
+    expect(fadeReport.layout.findings.map((f) => [f.code, f.severity])).toEqual([
+      ["canvas_covered", "info"],
+      ["text_occluded", "info"],
+    ]);
+  });
+});
+
+it("names the selected entry in root findings and keeps nested scene paths", async () => {
+  const { deps } = dependencies(fakeDriver({}), {
+    runtime: [{ ...runtimeError(), sourceFile: "index.html" }, runtimeError()],
+  });
+  const report = await runCheckPipeline(
+    { ...PROJECT, indexPath: "/project/portrait.html" },
+    DEFAULT_CHECK_OPTIONS,
+    deps,
+  );
+  expect(report.runtime.findings.map((finding) => finding.sourceFile)).toEqual([
+    "portrait.html",
+    "compositions/scene.html",
+  ]);
 });

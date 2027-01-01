@@ -66,21 +66,22 @@ function syncDragPreview(res: MutationResult, reloadPreview: () => void) {
   applyPreviewSync(FAKE_IFRAME, res, dragOptions(), reloadPreview);
 }
 
-function expectSoftReloadedWith(onAsyncFailure: unknown, authoredHtml: string | undefined) {
+function expectSoftReloadedWith(
+  onAsyncFailure: unknown,
+  authoredHtml: string | undefined,
+  previousHtml?: string,
+  version?: unknown,
+) {
   expect(applySoftReload).toHaveBeenCalledWith(FAKE_IFRAME, "SCRIPT", {
     onAsyncFailure,
     currentTimeOverride: 0,
     authoredHtml,
+    previousHtml,
+    version,
   });
 }
 
 describe("applyPreviewSync", () => {
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-  });
-
   it("instantPatch + patch succeeds: skips both soft reload and full reload", () => {
     patchRuntimeTweenInPlace.mockReturnValue(true);
     const reloadPreview = vi.fn();
@@ -129,6 +130,29 @@ describe("applyPreviewSync", () => {
     ]);
     expect(applySoftReload).not.toHaveBeenCalled();
     expect(reloadPreview).not.toHaveBeenCalled();
+  });
+
+  it("renders on the last tween patch when the batch ends in a base value, which never renders", () => {
+    patchRuntimeTweenInPlace.mockReturnValue(true);
+
+    applyPreviewSync(
+      FAKE_IFRAME,
+      result(),
+      {
+        label: "Move layers",
+        softReload: true,
+        instantPatches: [
+          { selector: "#a", change: { kind: "set" as const, props: { x: 1 } } },
+          { selector: "#b", change: { kind: "global-set" as const, props: { x: 2 } } },
+        ],
+      },
+      vi.fn(),
+    );
+
+    expect(patchRuntimeTweenInPlace.mock.calls.map((call) => [call[1], call[4]])).toEqual([
+      ["#a", false],
+      ["#b", true],
+    ]);
   });
 
   it("applies both plural and singular patches when a caller supplies both", () => {
@@ -401,6 +425,18 @@ describe("applyPreviewSync", () => {
 type HookApi = ReturnType<typeof useGsapScriptCommits>;
 
 let cleanup: (() => void) | null = null;
+
+beforeEach(() => {
+  patchRuntimeTweenInPlace.mockReset();
+  applySoftReload.mockReset();
+  trackStudioEvent.mockReset();
+  readNestedFiles.mockReset().mockReturnValue(null);
+});
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.unstubAllGlobals();
+});
 
 function renderCommitHook(
   options: {
@@ -684,20 +720,9 @@ describe("runCommit — instantPatch wiring", () => {
       );
     });
 
-    expectSoftReloadedWith(deps.reloadPreview, "AFTER");
+    // The save's own revision, taken when its request went out.
+    expectSoftReloadedWith(deps.reloadPreview, "AFTER", "BEFORE", expect.any(Number));
     expect(deps.reloadPreview).not.toHaveBeenCalled();
-  });
-
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-    readNestedFiles.mockReset().mockReturnValue(null);
-  });
-  afterEach(() => {
-    cleanup?.();
-    cleanup = null;
-    vi.unstubAllGlobals();
   });
 
   it.each([
@@ -755,6 +780,40 @@ describe("runCommit — instantPatch wiring", () => {
       { label: "Add", skipReload: true },
     );
     expect(trackStudioEvent.mock.calls.filter(([event]) => event === "keyframe")).toEqual([]);
+  });
+
+  it("syncs a replay without undo data when the original text expired", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ ok: true, changed: true, after: "AFTER", scriptText: "SCRIPT" }, 200),
+      ),
+    );
+    const deps = renderCommitHook();
+    await deps.api.commitMutation(
+      selection,
+      { type: "add-with-keyframes", gestureId: "retry" },
+      { label: "Record" },
+    );
+    expect(deps.onFileContentChanged).toHaveBeenCalledWith("index.html", "AFTER");
+    expect(deps.reloadPreview).toHaveBeenCalledOnce();
+    expect(deps.recordEdit).not.toHaveBeenCalled();
+  });
+
+  it("reports a refused recording group even when another group would reload", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: "File changed" }, 412)),
+    );
+    const deps = renderCommitHook();
+    await expect(
+      deps.api.commitMutation(
+        selection,
+        { type: "add-with-keyframes", gestureId: "first" },
+        { label: "Record", skipReload: true },
+      ),
+    ).rejects.toMatchObject({ statusCode: 412 });
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a refused write with the server's reason in a toast", async () => {
@@ -879,7 +938,8 @@ describe("runCommit — instantPatch wiring", () => {
     });
 
     expect(fetch).toHaveBeenCalledTimes(1);
-    expectSoftReloadedWith(deps.reloadPreview, "AFTER");
+    // The save's own revision, taken when its request went out.
+    expectSoftReloadedWith(deps.reloadPreview, "AFTER", "BEFORE", expect.any(Number));
     expect(deps.reloadPreview).not.toHaveBeenCalled();
     expect(deps.onCacheInvalidate).toHaveBeenCalledTimes(1);
   });
@@ -894,8 +954,30 @@ describe("runCommit — instantPatch wiring", () => {
     });
 
     expect(patchRuntimeTweenInPlace).not.toHaveBeenCalled();
-    expectSoftReloadedWith(deps.reloadPreview, "AFTER");
+    // The save's own revision, taken when its request went out.
+    expectSoftReloadedWith(deps.reloadPreview, "AFTER", "BEFORE", expect.any(Number));
     expect(deps.reloadPreview).not.toHaveBeenCalled();
+  });
+
+  it("files a gsap move under the layer it moved, by identity and by the name the person saw", async () => {
+    applySoftReload.mockReturnValue("applied");
+    mockFetchResult();
+    const deps = renderCommitHook();
+
+    await act(async () => {
+      await deps.api.commitMutation(
+        { ...selection, label: "Title" },
+        { x: 10 },
+        { label: "Move layer", softReload: true },
+      );
+    });
+
+    expect(deps.recordEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        label: "Move layer",
+        targets: [{ file: "index.html", id: "a", selector: "#a", name: "Title" }],
+      }),
+    );
   });
 
   it("batch capability posts ordered mutations and finalizes the result once", async () => {

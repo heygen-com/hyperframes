@@ -1,4 +1,3 @@
-import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
 import {
@@ -7,9 +6,11 @@ import {
   type BeforeCaptureHook,
   type EngineConfig,
   type ExtractedFrames,
+  type ShownBox,
   type VideoElement,
 } from "@hyperframes/engine";
 import { resolveRenderFpsConfig } from "../fileServer.js";
+import { emptyFolderOrThrow, removeIntermediate } from "./cleanup.js";
 import { extractDeferredFrames } from "./deferredVideoFrames.js";
 import type { SegmentSlice } from "./segmentPlan.js";
 
@@ -52,6 +53,7 @@ export function createSegmentVideoFrames(input: {
   injectorOptions: Parameters<typeof createVideoFrameInjector>[1];
   abortSignal?: AbortSignal;
   sourceOf?: (video: ExtractedFrames) => string;
+  shownBoxes?: ReadonlyMap<string, ShownBox>;
   extractFrames?: FrameExtractor;
 }): SegmentVideoFrames {
   const extractFrames = input.extractFrames ?? extractDeferredFrames;
@@ -69,6 +71,7 @@ export function createSegmentVideoFrames(input: {
       cfg: input.cfg,
       signal: input.abortSignal,
       sourceOf,
+      shownBoxes: input.shownBoxes,
       onMissingFrame: (video, index) =>
         new Error(
           `[Render] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
@@ -105,7 +108,7 @@ export function createSegmentVideoFrames(input: {
           const injector = await injectorFor(frames, dir);
           await injector?.(page, time, heldVideoTime);
         } finally {
-          rmSync(dir, { recursive: true, force: true });
+          removeIntermediate(dir);
         }
       },
       { fresh: onDemandHook },
@@ -114,10 +117,9 @@ export function createSegmentVideoFrames(input: {
   return {
     async forFrames(frames, name) {
       const dir = join(input.rootDir, "segment-frames", name);
-      const release = () => rmSync(dir, { recursive: true, force: true });
+      const release = () => removeIntermediate(dir);
       try {
-        release();
-        mkdirSync(dir, { recursive: true });
+        emptyFolderOrThrow(dir);
         const table = await tableFor([...frames], dir);
         return { injector: () => createVideoFrameInjector(table, input.injectorOptions), release };
       } catch (error) {
@@ -132,7 +134,7 @@ export function createSegmentVideoFrames(input: {
 
       const release = () => {
         injector = null;
-        if (folder) rmSync(folder, { recursive: true, force: true });
+        if (folder) removeIntermediate(folder);
         folder = null;
       };
 
@@ -148,8 +150,7 @@ export function createSegmentVideoFrames(input: {
           const dir = segmentFramesDir(input.rootDir, segment.index);
           folder = dir;
           try {
-            rmSync(dir, { recursive: true, force: true });
-            mkdirSync(dir, { recursive: true });
+            emptyFolderOrThrow(dir);
             injector = await injectorFor(
               Array.from(
                 { length: segment.endFrame - segment.startFrame },

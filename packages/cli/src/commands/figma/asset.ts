@@ -13,18 +13,20 @@ import {
   findAllByFigmaNode,
   freezeBytes,
   nextId,
+  ownTypeDir,
   parseFigmaRef,
   regenerateIndex,
   sanitizeSvg,
-  typeDirPath,
   updateRecord,
   type AssetSnippet,
   type FigmaAssetFormat,
   type FigmaClient,
   type FigmaManifestRecord,
 } from "@hyperframes/core/figma";
+import { terminalText } from "@hyperframes/core";
 import { existsSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
+import { withMediaLock } from "../../media-use/lib/manifest.mjs";
 import { downloadRender } from "./download.js";
 import { withFigmaErrors } from "./cliError.js";
 
@@ -87,27 +89,48 @@ function reuseExisting(
   description: string | undefined,
   entity: string | undefined,
 ): AssetImportResult | null {
-  const existing = findAllByFigmaNode(deps.projectDir, fileKey, nodeId).find(
-    (r) =>
-      r.provenance.format === opts.format &&
-      (r.provenance.scale ?? 1) === (opts.scale ?? 1) &&
-      r.provenance.version === version &&
-      existsSync(join(deps.projectDir, r.path)),
-  );
+  const findExisting = () =>
+    findAllByFigmaNode(deps.projectDir, fileKey, nodeId).find(
+      (r) =>
+        r.provenance.format === opts.format &&
+        (r.provenance.scale ?? 1) === (opts.scale ?? 1) &&
+        r.provenance.version === version &&
+        existsSync(join(deps.projectDir, r.path)),
+    );
+  const existing = findExisting();
   if (!existing) return null;
-  let record = existing;
   if (
-    (description !== undefined && description !== existing.description) ||
-    (entity !== undefined && entity !== existing.entity)
+    (description === undefined || description === existing.description) &&
+    (entity === undefined || entity === existing.entity)
   ) {
-    record = {
-      ...existing,
+    return { record: existing, snippet: buildAssetSnippet(existing), reused: true };
+  }
+  return withMediaLock(deps.projectDir, () => {
+    const current = findExisting();
+    if (!current) return null;
+    const record = {
+      ...current,
       ...(description !== undefined && { description }),
       ...(entity !== undefined && { entity }),
     };
     updateRecord(deps.projectDir, record);
+    return { record, snippet: buildAssetSnippet(record), reused: true };
+  });
+}
+
+function freezeImage(projectDir: string, ext: FigmaAssetFormat, bytes: Uint8Array) {
+  const dir = ownTypeDir(projectDir, "image");
+  // Other importers share the lock, but a file can still arrive from outside the app.
+  for (let attempt = 1; ; attempt++) {
+    const id = nextId(projectDir, "image");
+    const dest = join(dir, `${id}.${ext}`);
+    try {
+      freezeBytes(bytes, dest);
+      return { id, path: relative(projectDir, dest).split(sep).join("/") };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 3) throw error;
+    }
   }
-  return { record, snippet: buildAssetSnippet(record), reused: true };
 }
 
 /** Freeze a rendered node's bytes and record it. Does NOT regenerate index.md
@@ -133,27 +156,25 @@ async function freezeAndRecord(
       throw new Error("figma render returned non-SVG bytes for an svg export — retry the import");
     bytes = new TextEncoder().encode(sanitizeSvg(new TextDecoder().decode(bytes)));
   }
-  const id = nextId(deps.projectDir, "image");
-  const destAbs = join(typeDirPath(deps.projectDir, "image"), `${id}.${ext}`);
-  freezeBytes(bytes, destAbs);
-  const record: FigmaManifestRecord = {
-    id,
-    type: "image",
-    path: relative(deps.projectDir, destAbs),
-    source: `figma:${fileKey}/${nodeId}`,
-    ...(description !== undefined && { description }),
-    ...(entity !== undefined && { entity }),
-    provenance: {
-      source: "figma",
-      fileKey,
-      nodeId,
-      version,
-      format: opts.format,
-      scale: opts.scale,
-    },
-  };
-  appendRecord(deps.projectDir, record);
-  return { record, snippet: buildAssetSnippet(record), reused: false };
+  return withMediaLock(deps.projectDir, () => {
+    const record: FigmaManifestRecord = {
+      ...freezeImage(deps.projectDir, ext, bytes),
+      type: "image",
+      source: `figma:${fileKey}/${nodeId}`,
+      ...(description !== undefined && { description }),
+      ...(entity !== undefined && { entity }),
+      provenance: {
+        source: "figma",
+        fileKey,
+        nodeId,
+        version,
+        format: opts.format,
+        scale: opts.scale,
+      },
+    };
+    appendRecord(deps.projectDir, record);
+    return { record, snippet: buildAssetSnippet(record), reused: false };
+  });
 }
 
 export async function runAssetImport(
@@ -260,7 +281,9 @@ function safeRegenerateIndex(projectDir: string): void {
   try {
     regenerateIndex(projectDir);
   } catch (err) {
-    console.warn(`index.md regeneration failed: ${err instanceof Error ? err.message : err}`);
+    console.warn(
+      terminalText(`index.md regeneration failed: ${err instanceof Error ? err.message : err}`),
+    );
   }
 }
 
@@ -317,8 +340,8 @@ export default defineCommand({
       );
       for (const result of results) {
         const verb = result.reused ? "reused" : "imported";
-        console.log(`${verb} ${result.record.id} → ${result.record.path}`);
-        console.log(result.snippet.html);
+        console.log(terminalText(`${verb} ${result.record.id} → ${result.record.path}`));
+        console.log(terminalText(result.snippet.html));
       }
       if (results.length > 1) {
         const rendered = results.filter((r) => !r.reused).length;

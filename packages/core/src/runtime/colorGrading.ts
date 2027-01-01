@@ -1,5 +1,13 @@
+import { createStillImageTracker, type StillImageTracker } from "./imageStillness";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
+import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
+import type {
+  RuntimeColorGradingApi,
+  RuntimeColorGradingPreviewBatch,
+  RuntimeColorGradingPreviewCandidate,
+  RuntimeColorGradingStatus,
+} from "./colorGradingApi";
 import {
   HF_COLOR_GRADING_ADJUST_KEYS,
   HF_COLOR_GRADING_ANIMATABLE_PROPERTIES,
@@ -43,9 +51,12 @@ import {
   type CubeLut3D,
   type CubeLutVec3,
 } from "../colorLuts";
-import { copyMediaVisualStyles } from "../inline-scripts/parityContract";
+import {
+  copyMediaVisualStyles,
+  MEDIA_VISUAL_STYLE_PROPERTIES,
+} from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
-import { mediaElementTime } from "./mediaClock";
+import { isWebKit, mediaElementTime, playInPage, browserReadyState } from "./mediaClock";
 import { swallow } from "./diagnostics";
 import { createRecordFilter } from "./mutationRecords";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
@@ -143,7 +154,6 @@ interface BlurProgramInfo {
   resolution: WebGLUniformLocation | null;
   direction: WebGLUniformLocation | null;
   radius: WebGLUniformLocation | null;
-  bloomPass: WebGLUniformLocation | null;
   threshold: WebGLUniformLocation | null;
 }
 
@@ -156,7 +166,9 @@ interface RenderTarget {
 }
 
 interface EffectTargets {
-  blurProgram: BlurProgramInfo;
+  blurProgram: BlurProgramInfo | null;
+  bloomThresholdProgram: BlurProgramInfo | null;
+  bloomBlurProgram: BlurProgramInfo | null;
   scratch: RenderTarget;
   blur: RenderTarget;
   bloom: RenderTarget | null;
@@ -216,6 +228,11 @@ interface ColorGradingRenderer extends EffectRenderState {
   glCanvas: HTMLCanvasElement;
 }
 
+interface LastColorGradingRender {
+  pixels: HTMLImageElement;
+  key: string;
+}
+
 interface ColorGradingEntry extends ColorGradingRenderer {
   element: ColorGradingMediaElement;
   grading: ResolvedHfColorGrading;
@@ -224,6 +241,8 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   lutLoadingSrc: string | null;
   lutError: string | null;
   drawError: string | null;
+  lastRender: LastColorGradingRender | null;
+  stillImages: StillImageTracker;
   source: EntrySource;
   animationFrame: number | null;
   videoFrameHandle: number | null;
@@ -232,12 +251,11 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   touchedParent: HTMLElement | null;
   parentInlinePosition: string | null;
   sourceHidden: boolean;
-  borderlessFrame: HTMLElement | null;
-  sourceInlineOpacity: string | null;
-  sourceInlineOpacityPriority: string;
+  hiddenFrame: HTMLElement | null;
   sourceOpacityForCanvas: string;
   sourceVisibleForCanvas: boolean;
   hasDrawn: boolean;
+  seeksAwaitingDraw: Array<() => void>;
   contextLost: boolean;
   grainSeed: number;
   destroyed: boolean;
@@ -246,53 +264,6 @@ interface ColorGradingEntry extends ColorGradingRenderer {
 interface ColorGradingPreviewRenderer extends ColorGradingRenderer {
   lut: RuntimeLutTexture | null;
 }
-
-export interface RuntimeColorGradingPreviewCandidate {
-  id: string;
-  grading: unknown;
-}
-
-export interface RuntimeColorGradingPreviewBatch {
-  width: number;
-  height: number;
-  images: Array<{ id: string; dataUrl: string | null; error?: string }>;
-}
-
-export interface RuntimeColorGradingApi {
-  refresh: () => number;
-  redraw: () => number;
-  redrawAnimated: () => number;
-  waitForActiveLuts: () => Promise<number>;
-  setGrading: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawGrading: unknown,
-  ) => boolean;
-  setCompare: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawCompare: unknown,
-  ) => boolean;
-  setSourceVisibility: (target: Element, visible: boolean) => boolean;
-  isGraded: (target: Element) => boolean;
-  getStatus: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => RuntimeColorGradingStatus;
-  renderPreviews: (
-    target: HfColorGradingTarget | string | null | undefined,
-    candidates: readonly RuntimeColorGradingPreviewCandidate[],
-    options?: { maxDimension?: number; useMediaTime?: boolean },
-  ) => Promise<RuntimeColorGradingPreviewBatch | null>;
-  startPreviewPlayback: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => (() => void) | null;
-  destroy: () => void;
-}
-
-export type RuntimeColorGradingStatus =
-  | { state: "missing"; message: string }
-  | { state: "inactive"; message: string }
-  | { state: "pending"; message: string }
-  | { state: "active"; message: string }
-  | { state: "unavailable"; message: string };
 
 type WindowWithColorGrading = Window & {
   __player?: {
@@ -323,6 +294,10 @@ type LutCacheEntry =
   | { state: "error"; message: string };
 
 const LUT_CACHE = new Map<string, LutCacheEntry>();
+
+export function resetColorGradingLutCacheForTests(): void {
+  LUT_CACHE.clear();
+}
 const COLOR_GRADING_CANVAS_ATTR = "data-hf-color-grading-canvas";
 const COLOR_GRADING_CANVAS_CLASS = "__hf_color_grading_canvas__";
 const MAX_GRADING_CANVAS_PIXELS = 1 << 24;
@@ -1084,6 +1059,7 @@ const FRAGMENT_SHADER = [
   "  direction -= vec3(lumaOf(direction));",
   "  return direction / max(max(max(abs(direction.r), abs(direction.g)), abs(direction.b)), 0.0001);",
   "}",
+  "#ifdef HF_STAGE_TONAL_WHEELS",
   "vec3 applyTonalWheels(vec3 color){",
   "  float luma = lumaOf(color);",
   "  float shadows = 1.0 - smoothstep(0.0, 0.6, luma);",
@@ -1099,6 +1075,9 @@ const FRAGMENT_SHADER = [
   "  color += u_highlightWheel.z * weights.z * 0.25;",
   "  return color;",
   "}",
+  "#else",
+  "vec3 applyTonalWheels(vec3 color){ return color; }",
+  "#endif",
   "#ifdef HF_STAGE_RGB_CURVES",
   "vec3 applyRgbCurves(vec3 color){",
   "  if (u_rgbCurvesEnabled < 0.5) return color;",
@@ -1331,7 +1310,9 @@ const FRAGMENT_SHADER = [
   "    gl_FragColor = vec4(0.0);",
   "    return;",
   "  }",
+  "#ifdef HF_STAGE_COMPARE",
   "  vec4 originalSample = sampleSource(uv);",
+  "#endif",
   "  uv = applyCrtWarp(uv);",
   "#ifdef HF_STAGE_CRT",
   "  vec2 displayEdge = smoothstep(vec2(0.0), vec2(0.006), uv) * (1.0 - smoothstep(vec2(0.994), vec2(1.0), uv));",
@@ -1340,7 +1321,9 @@ const FRAGMENT_SHADER = [
   "  vec4 sampleColor = sampleMedia(uv);",
   "  sampleColor = sampleChromaticMedia(uv, sampleColor);",
   "  sampleColor.rgb = applyDigitalGlitch(uv, sampleColor.rgb);",
+  "#ifdef HF_STAGE_COMPARE",
   "  vec3 original = originalSample.rgb;",
+  "#endif",
   "  vec3 color = mix(sampleColor.rgb, applyColorGrade(sampleColor.rgb), u_intensity);",
   "#ifdef HF_STAGE_GRAIN",
   "  float grainAmount = clamp(u_grain, 0.0, 1.0);",
@@ -1443,6 +1426,16 @@ const FRAGMENT_SHADER_STAGES: readonly FragmentShaderStage[] = [
   ["HF_STAGE_BLOOM", (grading) => grading.effects.bloom > 0],
   ["HF_STAGE_SCANLINES", (grading) => grading.effects.scanlines > 0],
   ["HF_STAGE_VIGNETTE", (grading) => grading.details.vignette > 0],
+  [
+    "HF_STAGE_TONAL_WHEELS",
+    (grading) =>
+      grading.wheels.shadows.amount !== 0 ||
+      grading.wheels.shadows.level !== 0 ||
+      grading.wheels.midtones.amount !== 0 ||
+      grading.wheels.midtones.level !== 0 ||
+      grading.wheels.highlights.amount !== 0 ||
+      grading.wheels.highlights.level !== 0,
+  ],
   ["HF_STAGE_RGB_CURVES", (grading) => advancedGradeState(grading).rgbCurvesEnabled],
   ["HF_STAGE_HUE_CURVES", (grading) => advancedGradeState(grading).hueCurvesEnabled],
   ["HF_STAGE_SECONDARIES", (grading) => advancedGradeState(grading).secondaryCount > 0],
@@ -1480,33 +1473,35 @@ const BLUR_FRAGMENT_SHADER = [
   "uniform vec2 u_resolution;",
   "uniform vec2 u_direction;",
   "uniform float u_radius;",
-  "uniform float u_bloomPass;",
   "uniform float u_threshold;",
+  "#ifdef HF_BLOOM_PASS",
+  "vec3 readBloomSource(vec2 uv){",
+  "  vec3 rgb = texture2D(u_source, clamp(uv, vec2(0.0), vec2(1.0))).rgb;",
+  "#ifdef HF_BLOOM_THRESHOLD",
+  "  if (dot(rgb, vec3(0.299, 0.587, 0.114)) <= u_threshold) return vec3(0.0);",
+  "#endif",
+  "  return rgb;",
+  "}",
+  "void main(){",
+  "  vec2 stepUv = u_direction * max(u_radius, 0.0) / max(u_resolution, vec2(1.0)) * 0.5;",
+  "  vec3 bloom = readBloomSource(v_uv) * 0.227027;",
+  "  bloom += readBloomSource(v_uv + stepUv) * 0.1945946;",
+  "  bloom += readBloomSource(v_uv - stepUv) * 0.1945946;",
+  "  bloom += readBloomSource(v_uv + stepUv * 2.0) * 0.1216216;",
+  "  bloom += readBloomSource(v_uv - stepUv * 2.0) * 0.1216216;",
+  "  bloom += readBloomSource(v_uv + stepUv * 3.0) * 0.054054;",
+  "  bloom += readBloomSource(v_uv - stepUv * 3.0) * 0.054054;",
+  "  bloom += readBloomSource(v_uv + stepUv * 4.0) * 0.016216;",
+  "  bloom += readBloomSource(v_uv - stepUv * 4.0) * 0.016216;",
+  "  gl_FragColor = vec4(bloom, 1.0);",
+  "}",
+  "#else",
   "vec4 readSource(vec2 uv){",
   "  vec4 color = texture2D(u_source, clamp(uv, vec2(0.0), vec2(1.0)));",
-  "  if (u_bloomPass > 0.5) {",
-  "    float luminance = dot(color.rgb, vec3(0.299, 0.587, 0.114));",
-  "    if (u_threshold >= 0.0 && luminance <= u_threshold) color.rgb = vec3(0.0);",
-  "    return vec4(color.rgb, 1.0);",
-  "  }",
   "  color.rgb *= color.a;",
   "  return color;",
   "}",
   "void main(){",
-  "  if (u_bloomPass > 0.5) {",
-  "    vec2 stepUv = u_direction * max(u_radius, 0.0) / max(u_resolution, vec2(1.0)) * 0.5;",
-  "    vec4 bloom = readSource(v_uv) * 0.227027;",
-  "    bloom += readSource(v_uv + stepUv) * 0.1945946;",
-  "    bloom += readSource(v_uv - stepUv) * 0.1945946;",
-  "    bloom += readSource(v_uv + stepUv * 2.0) * 0.1216216;",
-  "    bloom += readSource(v_uv - stepUv * 2.0) * 0.1216216;",
-  "    bloom += readSource(v_uv + stepUv * 3.0) * 0.054054;",
-  "    bloom += readSource(v_uv - stepUv * 3.0) * 0.054054;",
-  "    bloom += readSource(v_uv + stepUv * 4.0) * 0.016216;",
-  "    bloom += readSource(v_uv - stepUv * 4.0) * 0.016216;",
-  "    gl_FragColor = bloom;",
-  "    return;",
-  "  }",
   "  vec2 stepUv = u_direction * max(u_radius, 0.0) / max(u_resolution, vec2(1.0)) / 12.0;",
   "  vec4 color = readSource(v_uv) * 0.08077993;",
   "  color += readSource(v_uv + stepUv * 1.0) * 0.07918038;",
@@ -1536,6 +1531,7 @@ const BLUR_FRAGMENT_SHADER = [
   "  if (color.a > 0.0001) color.rgb /= color.a;",
   "  gl_FragColor = color;",
   "}",
+  "#endif",
 ].join("\n");
 
 const KUWAHARA_HORIZONTAL_FRAGMENT_SHADER = [
@@ -1711,8 +1707,9 @@ function createTexture(
 function createBlurProgramInfo(
   gl: WebGLRenderingContext,
   quad: WebGLBuffer,
+  defines = "",
 ): BlurProgramInfo | null {
-  const program = createProgram(gl, BLUR_FRAGMENT_SHADER);
+  const program = createProgram(gl, `${defines}${BLUR_FRAGMENT_SHADER}`);
   if (!program) return null;
   return {
     program,
@@ -1722,7 +1719,6 @@ function createBlurProgramInfo(
     resolution: gl.getUniformLocation(program, "u_resolution"),
     direction: gl.getUniformLocation(program, "u_direction"),
     radius: gl.getUniformLocation(program, "u_radius"),
-    bloomPass: gl.getUniformLocation(program, "u_bloomPass"),
     threshold: gl.getUniformLocation(program, "u_threshold"),
   };
 }
@@ -2141,7 +2137,9 @@ function destroyRenderTarget(gl: WebGLRenderingContext, target: RenderTarget): v
 function destroyEffectTargets(state: EffectRenderState): void {
   const targets = state.effectTargets;
   if (!targets) return;
-  state.gl.deleteProgram(targets.blurProgram.program);
+  if (targets.blurProgram) state.gl.deleteProgram(targets.blurProgram.program);
+  if (targets.bloomThresholdProgram) state.gl.deleteProgram(targets.bloomThresholdProgram.program);
+  if (targets.bloomBlurProgram) state.gl.deleteProgram(targets.bloomBlurProgram.program);
   destroyRenderTarget(state.gl, targets.scratch);
   destroyRenderTarget(state.gl, targets.blur);
   if (targets.bloom) destroyRenderTarget(state.gl, targets.bloom);
@@ -2207,60 +2205,167 @@ function adoptContext(
   entry: ColorGradingEntry,
   context: { canvas: HTMLCanvasElement; gl: WebGLRenderingContext },
 ): void {
+  entry.lastRender = null;
   entry.contextLost = !moveToContext(entry, context);
   entry.drawError = entry.contextLost ? "WebGL context rebuild failed" : null;
   if (entry.contextLost) restoreSourceElement(entry);
   else drawEntry(entry);
 }
 
-function hideFrameBorder(entry: ColorGradingEntry, frame: HTMLElement): void {
-  if (entry.borderlessFrame !== frame) restoreFrameBorder(entry);
-  entry.borderlessFrame = frame;
-  frame.style.borderStyle = "none";
+const HIDE_STYLE_ATTR = "data-hf-color-grading-hide";
+
+// A hidden source keeps its own opacity, which the canvas copies, and its hit area, so a click still picks it.
+function hideFromView(element: HTMLElement): void {
+  const doc = element.ownerDocument;
+  if (!doc.querySelector(`style[${HIDE_STYLE_ATTR}]`)) {
+    const style = doc.createElement("style");
+    style.setAttribute(HIDE_STYLE_ATTR, "");
+    style.textContent = `[${COLOR_GRADING_SOURCE_HIDDEN_ATTR}] { filter: opacity(0) !important; }`;
+    (doc.head ?? doc.documentElement).appendChild(style);
+  }
+  if (element.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR) !== "true") {
+    element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  }
 }
 
-function restoreFrameBorder(entry: ColorGradingEntry): void {
-  const frame = entry.borderlessFrame;
-  if (!frame) return;
-  entry.borderlessFrame = null;
-  frame.style.borderStyle = window.getComputedStyle(entry.element).borderStyle;
+const SAFE_NON_STYLING_CSS_RULE_NAMES = new Set([
+  "CSSFontFaceRule",
+  "CSSKeyframesRule",
+  "CSSCharsetRule",
+  "CSSNamespaceRule",
+  "CSSPropertyRule",
+  "CSSLayerStatementRule",
+]);
+
+const SAFE_GROUPING_CSS_RULE_NAMES = new Set([
+  "CSSMediaRule",
+  "CSSSupportsRule",
+  "CSSLayerBlockRule",
+]);
+
+function selectorMatchesElement(selectorText: string, element: HTMLElement): boolean {
+  try {
+    return element.matches(selectorText);
+  } catch {
+    return true;
+  }
+}
+
+function flatStyleRuleIsSafe(styleRule: CSSStyleRule, element: HTMLElement): boolean {
+  const childRules = (styleRule as CSSStyleRule & { cssRules?: CSSRuleList }).cssRules;
+  if (childRules && childRules.length > 0) return false;
+  if (styleRule.style.getPropertyValue("all") !== "") return false;
+  if (styleRule.style.getPropertyValue("filter") === "") return true;
+  return !selectorMatchesElement(styleRule.selectorText, element);
+}
+
+function ruleIsKnownFilterFree(rule: CSSRule, element: HTMLElement): boolean {
+  const ctorName = rule.constructor?.name ?? "";
+  if (SAFE_NON_STYLING_CSS_RULE_NAMES.has(ctorName)) return true;
+  if (ctorName === "CSSStyleRule" && "style" in rule && "selectorText" in rule) {
+    return flatStyleRuleIsSafe(rule as CSSStyleRule, element);
+  }
+  if (SAFE_GROUPING_CSS_RULE_NAMES.has(ctorName) && "cssRules" in rule) {
+    return ruleListIsKnownFilterFree((rule as CSSGroupingRule).cssRules, element);
+  }
+  return false;
+}
+
+function ruleListIsKnownFilterFree(rules: CSSRuleList, element: HTMLElement): boolean {
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule || !ruleIsKnownFilterFree(rule, element)) return false;
+  }
+  return true;
+}
+
+function hasDirectAuthorFilter(element: HTMLElement): boolean {
+  if (element.style.filter !== "" || element.style.getPropertyValue("all") !== "") return true;
+  if (element.hasAttribute("filter")) return true;
+  return typeof element.getAnimations === "function" && element.getAnimations().length > 0;
+}
+
+function sheetIsKnownFilterFree(
+  sheet: CSSStyleSheet,
+  hideSheet: CSSStyleSheet,
+  element: HTMLElement,
+): boolean {
+  if (sheet === hideSheet || sheet.disabled) return true;
+  try {
+    return ruleListIsKnownFilterFree(sheet.cssRules, element);
+  } catch {
+    return false;
+  }
+}
+
+function mayHaveAuthorFilter(element: HTMLElement, hideSheet: CSSStyleSheet): boolean {
+  const doc = element.ownerDocument;
+  if (hasDirectAuthorFilter(element)) return true;
+  if (element.getRootNode() !== doc || (doc.adoptedStyleSheets?.length ?? 0) > 0) return true;
+  for (let i = 0; i < doc.styleSheets.length; i += 1) {
+    const sheet = doc.styleSheets[i];
+    if (!sheet || !sheetIsKnownFilterFree(sheet, hideSheet, element)) return true;
+  }
+  return false;
+}
+
+/** The filter the page gives `element`, read with grading's hide lifted only when an author filter can apply. */
+function ownFilter(element: HTMLElement): string {
+  const sheet = element.ownerDocument.querySelector<HTMLStyleElement>(
+    `style[${HIDE_STYLE_ATTR}]`,
+  )?.sheet;
+  if (!sheet || !element.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) {
+    return window.getComputedStyle(element).filter;
+  }
+  if (!mayHaveAuthorFilter(element, sheet)) {
+    return "none";
+  }
+  sheet.disabled = true;
+  try {
+    return window.getComputedStyle(element).filter;
+  } finally {
+    sheet.disabled = false;
+  }
+}
+
+function hideFrame(entry: ColorGradingEntry, frame: HTMLElement): void {
+  if (entry.hiddenFrame !== frame) restoreFrame(entry);
+  entry.hiddenFrame = frame;
+  hideFromView(frame);
+}
+
+function restoreFrame(entry: ColorGradingEntry): void {
+  entry.hiddenFrame?.removeAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR);
+  entry.hiddenFrame = null;
 }
 
 function restoreSourceElement(entry: ColorGradingEntry): void {
-  restoreFrameBorder(entry);
+  restoreFrame(entry);
   if (!entry.sourceHidden) return;
   entry.element.removeAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR);
-  const opacity = entry.element.style.getPropertyValue("opacity");
-  const priority = entry.element.style.getPropertyPriority("opacity");
-  if (opacity === "0" && priority === "important") {
-    if (entry.sourceInlineOpacity === null) {
-      entry.element.style.removeProperty("opacity");
-    } else {
-      entry.element.style.setProperty(
-        "opacity",
-        entry.sourceInlineOpacity,
-        entry.sourceInlineOpacityPriority,
-      );
-    }
-  }
   entry.sourceHidden = false;
 }
 
 function ensureEffectTargets(state: EffectRenderState): EffectTargets | null {
   if (state.effectTargets) return state.effectTargets;
   const { gl } = state;
-  const blurProgram = createBlurProgramInfo(gl, state.program.quad);
   const scratch = createRenderTarget(gl);
   const blur = createRenderTarget(gl);
-  if (!blurProgram || !scratch || !blur) {
-    if (blurProgram) gl.deleteProgram(blurProgram.program);
+  if (!scratch || !blur) {
     if (scratch) destroyRenderTarget(gl, scratch);
     if (blur) destroyRenderTarget(gl, blur);
     state.effectError = "Framebuffer effects unavailable";
     return null;
   }
   state.effectError = null;
-  state.effectTargets = { blurProgram, scratch, blur, bloom: null };
+  state.effectTargets = {
+    blurProgram: null,
+    bloomThresholdProgram: null,
+    bloomBlurProgram: null,
+    scratch,
+    blur,
+    bloom: null,
+  };
   return state.effectTargets;
 }
 
@@ -2335,7 +2440,6 @@ function renderBlurPass(
   layout: { width: number; height: number },
   direction: { x: number; y: number },
   radius: number,
-  bloomPass = false,
   threshold = -1,
 ): void {
   gl.bindFramebuffer(gl.FRAMEBUFFER, output.framebuffer);
@@ -2347,54 +2451,73 @@ function renderBlurPass(
   gl.uniform2f(program.resolution, layout.width, layout.height);
   gl.uniform2f(program.direction, direction.x, direction.y);
   gl.uniform1f(program.radius, radius);
-  gl.uniform1f(program.bloomPass, bloomPass ? 1 : 0);
   gl.uniform1f(program.threshold, threshold);
   drawFullscreenQuad(gl, program);
 }
 
 function renderBloomTexture(
-  gl: WebGLRenderingContext,
+  state: EffectRenderState,
   targets: EffectTargets,
   input: WebGLTexture,
   output: RenderTarget,
   width: number,
   height: number,
   radius: number,
-): void {
+): boolean {
+  const { gl } = state;
+  targets.bloomThresholdProgram ??= createBlurProgramInfo(
+    gl,
+    state.program.quad,
+    "#define HF_BLOOM_PASS\n#define HF_BLOOM_THRESHOLD\n",
+  );
+  targets.bloomBlurProgram ??= createBlurProgramInfo(
+    gl,
+    state.program.quad,
+    "#define HF_BLOOM_PASS\n",
+  );
+  if (!targets.bloomThresholdProgram || !targets.bloomBlurProgram) {
+    state.effectError = "Framebuffer effects unavailable";
+    return false;
+  }
   const layout = resizeEffectTargetPair(gl, targets.scratch, output, width / 2, height / 2);
   const passRadius = radius / 2;
   renderBlurPass(
     gl,
-    targets.blurProgram,
+    targets.bloomThresholdProgram,
     input,
     targets.scratch,
     layout,
     { x: 1, y: 0 },
     passRadius,
-    true,
     0.5,
   );
   renderBlurPass(
     gl,
-    targets.blurProgram,
+    targets.bloomBlurProgram,
     targets.scratch.texture,
     output,
     layout,
     { x: 0, y: 1 },
     passRadius,
-    true,
   );
+  return true;
 }
 
 function renderGaussianTexture(
-  gl: WebGLRenderingContext,
+  state: EffectRenderState,
   targets: EffectTargets,
   input: WebGLTexture,
   output: RenderTarget,
   layout: { width: number; height: number },
   radius: number,
   iterations: number,
-): void {
+): boolean {
+  const { gl } = state;
+  targets.blurProgram ??= createBlurProgramInfo(gl, state.program.quad);
+  if (!targets.blurProgram) {
+    state.effectError = "Framebuffer effects unavailable";
+    return false;
+  }
   let source = input;
   for (let pass = 0; pass < Math.max(1, Math.floor(iterations)); pass++) {
     renderBlurPass(
@@ -2417,6 +2540,7 @@ function renderGaussianTexture(
     );
     source = output.texture;
   }
+  return true;
 }
 
 function drawFullscreenQuad(
@@ -2496,8 +2620,8 @@ function prepareBlurTexture(
     layout.width,
     layout.height,
   );
-  renderGaussianTexture(
-    state.gl,
+  return renderGaussianTexture(
+    state,
     targets,
     state.program.texture,
     targets.blur,
@@ -2505,7 +2629,6 @@ function prepareBlurTexture(
     0.75 + Math.pow(amount, 1.35) * 32,
     amount > 0.55 ? 3 : 2,
   );
-  return true;
 }
 
 function prepareBloomTexture(
@@ -2523,15 +2646,19 @@ function prepareBloomTexture(
   if (!blurReady) destroyBloomOutput(state);
   const output = blurReady ? ensureBloomOutput(state, targets) : targets.blur;
   if (!output) return null;
-  renderBloomTexture(
-    state.gl,
-    targets,
-    state.program.texture,
-    output,
-    layout.width,
-    layout.height,
-    radius,
-  );
+  if (
+    !renderBloomTexture(
+      state,
+      targets,
+      state.program.texture,
+      output,
+      layout.width,
+      layout.height,
+      radius,
+    )
+  ) {
+    return null;
+  }
   return output.texture;
 }
 
@@ -2736,7 +2863,7 @@ function readSourceSize(source: TexImageSource): { width: number; height: number
 }
 
 function isDrawableSource(source: TexImageSource): boolean {
-  if (isVideoElement(source) && source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+  if (isVideoElement(source) && browserReadyState(source) < HTMLMediaElement.HAVE_CURRENT_DATA) {
     return false;
   }
   if (isImageElement(source) && !source.complete) return false;
@@ -2924,6 +3051,30 @@ function fitToGpuLimits(width: number, height: number): { width: number; height:
   return scale < 1 ? fitted : { width: Math.round(width), height: Math.round(height) };
 }
 
+const COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES = new Set<string>([
+  "width",
+  "height",
+  "top",
+  "left",
+  "right",
+  "bottom",
+  "inset",
+  "opacity",
+  "visibility",
+  "filter",
+  "border-style",
+]);
+
+const COLOR_GRADING_COPIED_STYLE_PROPERTIES = MEDIA_VISUAL_STYLE_PROPERTIES.filter(
+  (property) => !COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES.has(property),
+);
+
+function setStyleProp(style: CSSStyleDeclaration, prop: string, value: string): void {
+  if (style.getPropertyValue(prop) !== value) {
+    style.setProperty(prop, value);
+  }
+}
+
 function updateCanvasLayout(
   entry: ColorGradingEntry,
   styleSource: HTMLElement,
@@ -2933,20 +3084,20 @@ function updateCanvasLayout(
   if (parent) ensureParentPosition(entry, parent);
 
   const computed = window.getComputedStyle(styleSource);
-  copyMediaVisualStyles(canvas.style, computed);
-  canvas.style.borderStyle = "none";
-  canvas.style.pointerEvents = "none";
-  canvas.style.position = "absolute";
-  canvas.style.inset = "auto";
-  canvas.style.left = `${element.offsetLeft}px`;
-  canvas.style.top = `${element.offsetTop}px`;
-  canvas.style.right = "auto";
-  canvas.style.bottom = "auto";
-  canvas.style.width = `${element.offsetWidth}px`;
-  canvas.style.height = `${element.offsetHeight}px`;
-  canvas.style.display = "block";
-  canvas.style.opacity = entry.sourceOpacityForCanvas;
-  canvas.style.visibility = entry.sourceVisibleForCanvas ? "visible" : "hidden";
+  copyMediaVisualStyles(canvas.style, computed, COLOR_GRADING_COPIED_STYLE_PROPERTIES);
+  setStyleProp(canvas.style, "filter", ownFilter(element));
+  setStyleProp(canvas.style, "border-style", "none");
+  setStyleProp(canvas.style, "pointer-events", "none");
+  setStyleProp(canvas.style, "position", "absolute");
+  setStyleProp(canvas.style, "left", `${element.offsetLeft}px`);
+  setStyleProp(canvas.style, "top", `${element.offsetTop}px`);
+  setStyleProp(canvas.style, "right", "auto");
+  setStyleProp(canvas.style, "bottom", "auto");
+  setStyleProp(canvas.style, "width", `${element.offsetWidth}px`);
+  setStyleProp(canvas.style, "height", `${element.offsetHeight}px`);
+  setStyleProp(canvas.style, "display", "block");
+  setStyleProp(canvas.style, "opacity", entry.sourceOpacityForCanvas);
+  setStyleProp(canvas.style, "visibility", entry.sourceVisibleForCanvas ? "visible" : "hidden");
 
   const rect = element.getBoundingClientRect();
   const cssWidth = resolvedLayoutSize(element.offsetWidth, rect.width);
@@ -3244,24 +3395,7 @@ function applyUniforms(
 }
 
 function hideSourceElement(entry: ColorGradingEntry): void {
-  if (!entry.sourceHidden) {
-    // Prefer the parse-time authored capture: by the time the first hide runs,
-    // the inline opacity is usually an animation-engine transient (a from()
-    // tween's 0 at playhead 0), and restoring THAT when grading is removed
-    // would leave the element invisible. Fall back to the live inline value
-    // for documents loaded without the capture installed.
-    // `null` = never captured; "" = captured, authored none (store as null).
-    const authored = entry.element.getAttribute(COLOR_GRADING_AUTHORED_OPACITY_ATTR);
-    if (authored !== null) {
-      entry.sourceInlineOpacity = authored === "" ? null : authored;
-      entry.sourceInlineOpacityPriority = "";
-    } else {
-      entry.sourceInlineOpacity = entry.element.style.getPropertyValue("opacity") || null;
-      entry.sourceInlineOpacityPriority = entry.element.style.getPropertyPriority("opacity");
-    }
-  }
-  entry.element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
-  entry.element.style.setProperty("opacity", "0", "important");
+  hideFromView(entry.element);
   entry.sourceHidden = true;
 }
 
@@ -3434,50 +3568,18 @@ function drawableFrame(entry: ColorGradingEntry): DrawableFrame | null {
   return size ? { source, pixels, size } : null;
 }
 
-function restoreAuthoredOpacity(entry: ColorGradingEntry): void {
-  if (entry.sourceInlineOpacity === null) {
-    entry.element.style.removeProperty("opacity");
-    return;
-  }
-  entry.element.style.setProperty(
-    "opacity",
-    entry.sourceInlineOpacity,
-    entry.sourceInlineOpacityPriority || "",
-  );
-}
-
-function isHiddenByColorGrading(entry: ColorGradingEntry): boolean {
-  const { style } = entry.element;
-  return (
-    entry.sourceHidden &&
-    style.getPropertyValue("opacity") === "0" &&
-    style.getPropertyPriority("opacity") === "important"
-  );
-}
-
 function syncSourceAppearance(
   entry: ColorGradingEntry,
   source: TexImageSource,
   injectedFrameSource: boolean,
 ): void {
-  const hiddenByColorGrading = isHiddenByColorGrading(entry);
   const sourceVisibility = entry.element.style.getPropertyValue("visibility");
-  // When color grading hid the source (opacity:0 !important), temporarily
-  // restore the authored inline opacity so getComputedStyle reflects the CSS
-  // animation's current value instead of our own hide. Without this, a CSS
-  // entrance animation (opacity: 0→1) freezes at its first-frame value for
-  // the entire render because the !important blocks all animation effects on
-  // the property (#3329). The restore–read–rehide is synchronous, so no
-  // repaint occurs between the style writes.
-  const restoresOpacity = hiddenByColorGrading && !injectedFrameSource;
-  if (restoresOpacity) restoreAuthoredOpacity(entry);
   const computed = window.getComputedStyle(
     injectedFrameSource ? (source as HTMLImageElement) : entry.element,
   );
   // Grading never writes `visibility`, so the source's computed visibility
   // always tracks the clip window and has to be re-read every frame.
   entry.sourceOpacityForCanvas = computed.opacity || "1";
-  if (restoresOpacity) entry.element.style.setProperty("opacity", "0", "important");
   entry.sourceVisibleForCanvas =
     (injectedFrameSource || sourceVisibility !== "hidden") && computed.visibility !== "hidden";
 }
@@ -3489,6 +3591,93 @@ function canonicalFrameTime(element: ColorGradingMediaElement): number {
   return isVideoElement(element) ? Math.max(0, element.currentTime) : 0;
 }
 
+function gradeUsesGrainSeed(grading: ResolvedHfColorGrading): boolean {
+  return grading.details.grain > 0 || grading.effects.filmArtifacts > 0;
+}
+
+function gradeUsesEffectTime(grading: ResolvedHfColorGrading): boolean {
+  return (
+    grading.effects.tapeDamage > 0 ||
+    grading.effects.digitalGlitch > 0 ||
+    (grading.effects.crosshatch > 0 && grading.effects.crosshatchWave > 0)
+  );
+}
+
+function lutKeyPart(
+  lut: RuntimeLutTexture | null,
+): readonly [string, number, number, number] | null {
+  return lut ? [lut.src, lut.size, lut.textureWidth, lut.textureHeight] : null;
+}
+
+function compareKeyPart(
+  compare: RuntimeColorGradingCompareState,
+): readonly [number, number, number] | false {
+  return compare.enabled ? [compare.position, compare.softness, compare.lineWidth] : false;
+}
+
+function cacheableImageSrc(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+): string | null {
+  if (entry.glCanvas === entry.canvas || !isImageElement(pixels) || drawsGated()) return null;
+  const src = pixels.currentSrc || pixels.src || "";
+  if (isRenderFrameImage(pixels)) return src;
+  return entry.stillImages.check(src) === "still" ? src : null;
+}
+
+function computeImageRenderKey(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  layout: { width: number; height: number },
+  uv: ReturnType<typeof calculateObjectFitUv>,
+  grading: ResolvedHfColorGrading,
+  lut: RuntimeLutTexture | null,
+  frameTime: number,
+  grainSeed: number,
+): string | null {
+  const src = cacheableImageSrc(entry, pixels);
+  if (src === null) return null;
+  const img = pixels as HTMLImageElement;
+  return JSON.stringify([
+    src,
+    img.naturalWidth,
+    img.naturalHeight,
+    layout.width,
+    layout.height,
+    uv.scaleX,
+    uv.scaleY,
+    uv.offsetX,
+    uv.offsetY,
+    grading,
+    lutKeyPart(lut),
+    compareKeyPart(entry.compare),
+    gradeUsesGrainSeed(grading) ? grainSeed : null,
+    gradeUsesEffectTime(grading) ? frameTime : null,
+  ]);
+}
+
+function matchesLastRender(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  renderKey: string | null,
+): boolean {
+  return (
+    renderKey !== null &&
+    entry.hasDrawn &&
+    entry.lastRender?.pixels === pixels &&
+    entry.lastRender.key === renderKey
+  );
+}
+
+function rememberLastRender(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  renderKey: string | null,
+): void {
+  entry.lastRender =
+    renderKey !== null && isImageElement(pixels) ? { pixels, key: renderKey } : null;
+}
+
 function renderGradedFrame(
   entry: ColorGradingEntry,
   pixels: DrawableFrame["pixels"],
@@ -3496,9 +3685,23 @@ function renderGradedFrame(
   uv: ReturnType<typeof calculateObjectFitUv>,
 ): void {
   const { gl, program } = entry;
-  fitSharedCanvas(entry, layout);
   const grading = readAnimatedGrading(entry);
   const lut = ensureEntryLut(entry);
+  const frameTime = canonicalFrameTime(entry.element);
+  const grainSeed = entry.grainSeed + Math.floor(frameTime * 60);
+  const renderKey = computeImageRenderKey(
+    entry,
+    pixels,
+    layout,
+    uv,
+    grading,
+    lut,
+    frameTime,
+    grainSeed,
+  );
+  if (matchesLastRender(entry, pixels, renderKey)) return;
+
+  fitSharedCanvas(entry, layout);
   // Browser media elements are top-left oriented; WebGL texture coordinates
   // are bottom-left oriented unless the upload is flipped.
   uploadSourceTexture(gl, program.texture, pixels);
@@ -3511,8 +3714,6 @@ function renderGradedFrame(
   gl.viewport(0, 0, layout.width, layout.height);
   const shader = useMainShader(gl, program, grading, entry.compare);
   bindProgramTextures(gl, program, prepared);
-  const frameTime = canonicalFrameTime(entry.element);
-  const grainSeed = entry.grainSeed + Math.floor(frameTime * 60);
   applyUniforms(
     gl,
     program,
@@ -3535,6 +3736,7 @@ function renderGradedFrame(
     throw new Error("The GPU's drawing buffer is smaller than the grading canvas");
   }
   presentEntry(entry, layout);
+  rememberLastRender(entry, pixels, renderKey);
 }
 
 function placeCanvas(
@@ -3560,6 +3762,12 @@ function placeCanvas(
   return { layout, uv };
 }
 
+function markDrawn(entry: ColorGradingEntry): void {
+  entry.hasDrawn = true;
+  entry.drawError = null;
+  releaseSeeks(entry);
+}
+
 function drawEntry(entry: ColorGradingEntry): boolean {
   if (entry.destroyed || entry.contextLost) return false;
   const frame = drawableFrame(entry);
@@ -3568,21 +3776,32 @@ function drawEntry(entry: ColorGradingEntry): boolean {
   const injectedFrameSource = isRenderFrameImage(source);
   if (injectedFrameSource) keepCanvasAboveSource(entry, source);
   syncSourceAppearance(entry, source, injectedFrameSource);
+  if (!entry.sourceVisibleForCanvas) {
+    entry.canvas.style.visibility = "hidden";
+    releaseSeeks(entry);
+    return false;
+  }
   const placed = placeCanvas(entry, source, sourceSize);
   if (!placed) return false;
   const { layout, uv } = placed;
   try {
     renderGradedFrame(entry, pixels, layout, uv);
     hideSourceElement(entry);
-    if (injectedFrameSource) hideFrameBorder(entry, source);
-    entry.hasDrawn = true;
-    entry.drawError = null;
+    if (injectedFrameSource) hideFrame(entry, source);
+    markDrawn(entry);
     return true;
   } catch (err) {
-    entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
-    swallow("runtime.colorGrading.drawEntry", err);
+    failDraw(entry, err);
     return false;
   }
+}
+
+function failDraw(entry: ColorGradingEntry, err: unknown): void {
+  entry.lastRender = null;
+  entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
+  entry.canvas.style.display = "none";
+  restoreSourceElement(entry);
+  swallow("runtime.colorGrading.drawEntry", err);
 }
 
 function previewDimensions(
@@ -3813,10 +4032,20 @@ function installEntryListeners(entry: ColorGradingEntry): void {
     drawEntry(entry);
     scheduleVideoDraw(entry);
   };
-  addListener(entry, entry.element, "load", redraw);
+  const redrawOnLoad = () => {
+    entry.lastRender = null;
+    if (isImageElement(entry.element)) {
+      const src = entry.element.currentSrc || entry.element.src || "";
+      if (src) entry.stillImages.check(src);
+    }
+    drawEntry(entry);
+  };
+  addListener(entry, entry.element, "load", redrawOnLoad);
   addListener(entry, entry.element, "loadedmetadata", redraw);
   addListener(entry, entry.element, "loadeddata", redrawOnPresentedFrame);
   addListener(entry, entry.element, "seeked", redrawOnPresentedFrame);
+  addListener(entry, entry.element, "error", () => releaseSeeks(entry));
+  addListener(entry, entry.element, "emptied", () => releaseSeeks(entry));
   addListener(entry, entry.element, "timeupdate", redraw);
   addListener(entry, window, "resize", redraw);
   if (isVideoElement(entry.element)) {
@@ -3855,9 +4084,34 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   }
 }
 
+const SEEK_DRAW_LIMIT_MS = 2_000;
+
+function nextDraw(entry: ColorGradingEntry): Promise<void> {
+  return new Promise((resolve) => {
+    const release = () => {
+      wallClearTimeout(timer);
+      const at = entry.seeksAwaitingDraw.indexOf(release);
+      if (at >= 0) entry.seeksAwaitingDraw.splice(at, 1);
+      resolve();
+    };
+    const timer = wallSetTimeout(release, SEEK_DRAW_LIMIT_MS);
+    entry.seeksAwaitingDraw.push(release);
+  });
+}
+
+const releaseSeeks = (entry: ColorGradingEntry) => {
+  for (const release of entry.seeksAwaitingDraw.splice(0)) release();
+};
+
+const canDraw = (video: HTMLVideoElement) =>
+  !video.error &&
+  browserReadyState(video) >= HTMLMediaElement.HAVE_METADATA &&
+  video.videoWidth > 0;
+
 function detachEntry(entry: ColorGradingEntry): ColorGradingRenderer | null {
   if (entry.destroyed) return null;
   entry.destroyed = true;
+  releaseSeeks(entry);
   cancelScheduledFrame(entry);
   entry.resizeObserver?.disconnect();
   for (const cleanup of entry.cleanup) cleanup();
@@ -3918,12 +4172,14 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   const trackedElements = new Set<ColorGradingMediaElement>();
   const hiddenAtRefresh = new Set<ColorGradingMediaElement>();
   const idleRenderers: ColorGradingRenderer[] = [];
+  const stillImages = createStillImageTracker();
   let observer: MutationObserver | null = null;
   let previewRenderer: ColorGradingPreviewRenderer | null = null;
   let previewQueue = Promise.resolve();
   let destroyed = false;
   let shared: { canvas: HTMLCanvasElement; gl: WebGLRenderingContext } | null = null;
   let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
+  let videoRedrawDeferred = false;
   const trackedEntries = () =>
     [...trackedElements].flatMap((element) => entries.get(element) ?? []);
 
@@ -3936,6 +4192,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       event.preventDefault();
       idleRenderers.length = 0;
       for (const entry of trackedEntries()) {
+        entry.lastRender = null;
         entry.contextLost = true;
         entry.drawError = "WebGL context lost";
         entry.canvas.style.display = "none";
@@ -3947,6 +4204,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       if (shared?.canvas !== canvas) return;
       wallClearTimeout(rebuildTimer);
       for (const entry of trackedEntries()) {
+        entry.lastRender = null;
         entry.contextLost = !replaceProgramResources(entry);
         entry.drawError = entry.contextLost ? "WebGL context restore failed" : null;
         if (entry.contextLost) restoreSourceElement(entry);
@@ -3977,7 +4235,35 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     refresh();
   };
 
+  const ownContextRenderer = (element: ColorGradingMediaElement): ColorGradingRenderer | null => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: false });
+    const program = gl && createProgramResources(gl);
+    if (!gl || !program) {
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+      return null;
+    }
+    canvas.addEventListener("webglcontextlost", () => {
+      const idle = idleRenderers.findIndex((renderer) => renderer.canvas === canvas);
+      if (idle >= 0) idleRenderers.splice(idle, 1);
+      const entry = trackedEntries().find((tracked) => tracked.canvas === canvas);
+      if (!entry) return;
+      entry.contextLost = true;
+      removeElement(entry.element);
+    });
+    return {
+      canvas: attachCanvas(canvas, element),
+      glCanvas: canvas,
+      gl,
+      program,
+      effectTargets: null,
+      kuwaharaTargets: null,
+      effectError: null,
+    };
+  };
+
   const newRenderer = (element: ColorGradingMediaElement): ColorGradingRenderer | null => {
+    if (isWebKit()) return ownContextRenderer(element);
     const context = sharedContext();
     const program = context && createProgramResources(context.gl);
     if (!context || !program) return null;
@@ -4023,6 +4309,8 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       lutLoadingSrc: null,
       lutError: null,
       drawError: null,
+      lastRender: null,
+      stillImages,
       effectTargets: null,
       kuwaharaTargets: null,
       effectError: null,
@@ -4034,12 +4322,11 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       touchedParent: null,
       parentInlinePosition: null,
       sourceHidden: false,
-      borderlessFrame: null,
-      sourceInlineOpacity: null,
-      sourceInlineOpacityPriority: "",
+      hiddenFrame: null,
       sourceOpacityForCanvas: window.getComputedStyle(element).opacity || "1",
       sourceVisibleForCanvas: window.getComputedStyle(element).visibility !== "hidden",
       hasDrawn: false,
+      seeksAwaitingDraw: [],
       contextLost: false,
       grainSeed: seedForElement(element),
       destroyed: false,
@@ -4083,7 +4370,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     const renderer = detachEntry(entry);
     if (renderer) {
       if (entry.contextLost || idleRenderers.length >= MAX_IDLE_COLOR_GRADING_RENDERERS) {
-        destroyProgramResources(renderer);
+        destroyProgramResources(renderer, renderer.glCanvas === renderer.canvas);
       } else {
         idleRenderers.push(renderer);
       }
@@ -4107,6 +4394,10 @@ export function createColorGradingRuntime(pausedMediaLease?: {
         } else {
           removeElement(node);
           hiddenAtRefresh.add(node);
+          if (isImageElement(node)) {
+            const src = node.currentSrc || node.src || "";
+            if (src) stillImages.check(src);
+          }
         }
       } else {
         removeElement(node);
@@ -4125,8 +4416,12 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     return trackedElements.size;
   };
 
-  const adoptShownMedia = (): void => {
+  const adoptShownMedia = (skipVideos = false): void => {
     for (const element of hiddenAtRefresh) {
+      if (skipVideos && isVideoElement(element)) {
+        videoRedrawDeferred = true;
+        continue;
+      }
       if (element.isConnected && !isShownForColorGrading(element)) continue;
       hiddenAtRefresh.delete(element);
       const grading = readColorGradingAttribute(element);
@@ -4136,16 +4431,34 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     }
   };
 
-  const redraw = (): number => {
+  const redraw = (options?: { skipVideos?: boolean }): number => {
     if (destroyed) return 0;
-    adoptShownMedia();
+    const skipVideos = options?.skipVideos === true;
+    if (!skipVideos) videoRedrawDeferred = false;
+    adoptShownMedia(skipVideos);
     let drawn = 0;
     for (const element of trackedElements) {
+      if (skipVideos && isVideoElement(element)) {
+        videoRedrawDeferred = true;
+        continue;
+      }
       const entry = entries.get(element);
       if (!entry) continue;
       if (drawEntry(entry)) drawn += 1;
     }
     return drawn;
+  };
+
+  const flushDeferredVideos = (): number => {
+    if (!videoRedrawDeferred) return 0;
+    return redraw();
+  };
+
+  const holdSeekUntilDrawn = (): void => {
+    const videos = trackedEntries().filter(
+      (entry) => isVideoElement(entry.element) && canDraw(entry.element),
+    );
+    if (videos.length) registerSeekCompletion(Promise.all(videos.map(nextDraw)), "video-frame");
   };
 
   const waitForActiveLuts = async (): Promise<number> => {
@@ -4290,7 +4603,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     // Borrowed before play(): the runtime stops anything running under a paused
     // clock, and the capture-phase `play` listener makes that immediate.
     pausedMediaLease?.lease(element);
-    void element.play().catch(() => undefined);
+    void playInPage(element).catch(() => undefined);
     return () => {
       pausedMediaLease?.release(element);
       element.pause();
@@ -4303,12 +4616,15 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   const destroy = (): void => {
     if (destroyed) return;
     destroyed = true;
+    videoRedrawDeferred = false;
+    stillImages.dispose();
     wallClearTimeout(rebuildTimer);
     observer?.disconnect();
     observer = null;
     for (const element of trackedElements) removeElement(element);
     hiddenAtRefresh.clear();
-    for (const renderer of idleRenderers) destroyProgramResources(renderer);
+    for (const renderer of idleRenderers)
+      destroyProgramResources(renderer, renderer.glCanvas === renderer.canvas);
     idleRenderers.length = 0;
     shared?.gl.getExtension("WEBGL_lose_context")?.loseContext();
     shared = null;
@@ -4338,7 +4654,9 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   const api: RuntimeColorGradingApi = {
     refresh,
     redraw,
+    flushDeferredVideos,
     redrawAnimated,
+    holdSeekUntilDrawn,
     waitForActiveLuts,
     setGrading,
     setCompare,
