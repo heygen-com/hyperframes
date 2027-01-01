@@ -25,7 +25,6 @@ function late(filed: HistoryEntry[], claim: Partial<LateClaim>, after: HistoryEn
     path,
     cut: undefined,
     hasCutBytes: true,
-    cutIsForgotten: false,
     seenOldestFirst: [],
     onDisk: filed.at(-1)?.files[0]?.after ?? null,
     ownWrites: undefined,
@@ -59,7 +58,7 @@ describe("takeFiled", () => {
   });
 
   it("takes nothing when the history no longer knows the version the claimer overwrote", () => {
-    const { log, claim, left } = late([entry("one", [change("A", "B")])], { cutIsForgotten: true });
+    const { log, claim, left } = late([entry("one", [change("A", "B")])], { cut: undefined });
     expect(takeFiled(log, claim)).toEqual([]);
     expect(left()).toEqual([["one", ["A > B"]]]);
   });
@@ -77,7 +76,7 @@ describe("takeFiled", () => {
     const restore = entry("restore", [{ path: "b.html", before: "1", after: "2" }], {
       restoredTo: "one",
     });
-    const { log, claim, left } = late([entry("one", [change("A", "B")])], {}, [restore]);
+    const { log, claim, left } = late([entry("one", [change("A", "B")])], { cut: "A" }, [restore]);
     expect(takeFiled(log, claim)).toEqual([change("A", "B")]);
     expect(left()).toEqual([
       ["one", []],

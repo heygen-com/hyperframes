@@ -140,7 +140,7 @@ interface ClaimOptions {
   whole?: boolean;
   /** Per path, the version (fileContentVersion) the claimer overwrote: earlier changes stay their writer's. */
   overwrote?: Readonly<Record<string, string>>;
-  /** A path with nothing uncommitted is taken out of what another's open window filed, if that was its last change. */
+  /** Also takes a late save out of what another's open window filed since `overwrote`, later writes too. */
   filedToo?: boolean;
 }
 
@@ -1856,14 +1856,14 @@ class Engine {
   ): LateClaim[] {
     const named = this.versionsNamed(overwrote);
     const windows = this.windows.filter((open) => !sameWho(open.who, who));
+    const owed = new Set(this.owed.flatMap(({ files }) => files.map((file) => file.path)));
     return [...new Set(paths.map((path) => this.logPath(path)))]
-      .filter(this.studioWouldWrite)
+      .filter((path) => this.studioWouldWrite(path) && !owed.has(path))
       .map((path) => {
         const cut = this.seen.sawAt(path, named.get(path));
         return {
           path,
           cut,
-          cutIsForgotten: !cut && !!named.get(path) && this.seen.mayHaveForgotten(path),
           hasCutBytes: cut !== undefined && this.blobs.has(cut),
           seenOldestFirst: [...(this.seen.get(path) ?? [])],
           onDisk: this.tracked.get(path)?.hash ?? null,

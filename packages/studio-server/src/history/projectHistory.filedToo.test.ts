@@ -243,3 +243,56 @@ it("files a late save that joins a claim already held under its key", async () =
   expect(await steps(history)).toEqual(expected);
   expect(await steps(await reopened(opened))).toEqual(expected);
 });
+
+const textsOf = async (history: History, path: string) =>
+  (await steps(history)).flatMap(([who, files]) => (files[path] ? [[who, files[path]]] : []));
+
+it("leaves the turn's text in its step when the history dropped the text the save started from", async () => {
+  const long = "B agent ".repeat(1_000);
+  const { history, turn } = await firstSaveClaimed({ "b.html": long }, { budgetBytes: 500 });
+  expect(await late(history, "b.html", long)).toBeNull();
+  await turn.close();
+  expect(await textsOf(history, "b.html")).not.toContainEqual(["You", "B0 > B1"]);
+});
+
+it("takes nothing when the history never saw the version the save started from", async () => {
+  const { history, turn } = await firstSaveClaimed();
+  expect(await late(history, "b.html", "never seen")).toBeNull();
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual([["Agent", "B0 > B1"]]);
+});
+
+it("takes nothing when another of your saves came between the late one and the turn's last write", async () => {
+  const { history, turn, write } = await firstSaveClaimed();
+  write("b.html", "B2");
+  await history.claim(you, "Save b.html", ["b.html"], { overwrote: over("b.html", "B1") });
+  write("b.html", "B agent");
+  write("a.html", "A2");
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A1") });
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await turn.close();
+  expect(await textsOf(history, "b.html")).toEqual([
+    ["Agent", "B0 > B1"],
+    ["You", "B1 > B2"],
+    ["Agent", "B2 > B agent"],
+  ]);
+});
+
+it("takes nothing of a file whose newer saves still wait for room on the disk", async () => {
+  const { history, historyRoot, turn, write } = await firstSaveClaimed();
+  disk.full.add(historyRoot);
+  for (const [text, overwrote] of [
+    ["B2", "B1"],
+    ["B1", "B2"],
+  ] as const) {
+    write("b.html", text);
+    const save = history.claim(you, "Save", ["b.html"], { overwrote: over("b.html", overwrote) });
+    await expect(save).rejects.toThrow("The disk is full.");
+  }
+  await late(history, "b.html", "B0").catch(() => {});
+  disk.full.clear();
+  await turn.close();
+  const changes = (await textsOf(history, "b.html")).map(([, change]) => change!.split(" > "));
+  expect(changes[0]![0]).toBe("B0");
+  for (const [i, [before]] of changes.slice(1).entries()) expect(before).toBe(changes[i]![1]);
+});

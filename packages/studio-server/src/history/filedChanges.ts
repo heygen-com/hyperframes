@@ -15,7 +15,6 @@ export interface LateClaim {
   path: string;
   cut: string | undefined;
   hasCutBytes: boolean;
-  cutIsForgotten: boolean;
   seenOldestFirst: readonly string[];
   onDisk: string | null;
   /** The server's own writes there, which an ordinary claim already cuts right. */
@@ -66,17 +65,15 @@ export function takePendingAndFiled(log: HistoryLog, claim: LateClaim): HistoryF
   if (!pending || cut === undefined || !wasSeenBefore(claim, cut, pending.before)) return [];
   if (ownWrites?.has(pending.after ?? "")) return [];
   const { parts, reachesCut } = filedParts(log, claim, pending.before);
-  // Without the cut's bytes a part cannot be split, and what its writer wrote before would go along.
-  const canCut = claim.hasCutBytes || cut === parts.at(-1)?.change.before;
-  if (!reachesCut || !canCut) return [];
+  if (!reachesCut) return [];
   const taken = takeParts(log, claim, parts, pending.after);
   if (taken.length) window?.changes.delete(path);
   return taken;
 }
 
 export function takeFiled(log: HistoryLog, claim: LateClaim): HistoryFileChange[] {
-  if (claim.cutIsForgotten) return [];
-  const { parts, reachesCut } = filedParts(log, claim, claim.onDisk);
+  const { parts, reachesCut, isBroken } = filedParts(log, claim, claim.onDisk);
+  if (!claim.cut || isBroken) return [];
   // Reached in no part: the newest began with a version seen again after the cut, so the cut lies in that one.
   return takeParts(log, claim, reachesCut ? parts : parts.slice(0, 1), claim.onDisk);
 }
@@ -85,16 +82,18 @@ export function takeFiled(log: HistoryLog, claim: LateClaim): HistoryFileChange[
 function filedParts(log: HistoryLog, claim: LateClaim, after: string | null) {
   const parts: FiledPart[] = [];
   let reachesCut = false;
+  let isBroken = false;
   for (const entry of [...log.entries].reverse()) {
-    if (reachesCut) break;
+    if (reachesCut || isBroken) break;
     if (!stepPaths(entry).includes(claim.path)) continue;
     const part = partOf(entry, claim);
-    if (part?.change.after !== after) break;
+    isBroken = part?.change.after !== after;
+    if (!part || isBroken) break;
     parts.push(part);
     after = part.change.before;
-    reachesCut = !claim.cut || claim.cut === after || wasSeenBefore(claim, after, claim.cut);
+    reachesCut = claim.cut === after || wasSeenBefore(claim, after, claim.cut ?? null);
   }
-  return { parts, reachesCut };
+  return { parts, reachesCut, isBroken };
 }
 
 function partOf(entry: HistoryEntry, { path, windows }: LateClaim): FiledPart | undefined {
@@ -111,6 +110,8 @@ function takeParts(
 ): HistoryFileChange[] {
   const first = parts.at(-1);
   if (!first) return [];
+  // Without the cut's bytes the part cannot be split, and what its writer wrote before would go along.
+  if (cut && cut !== first.change.before && !hasCutBytes) return [];
   const [kept, claimed] = splitAt(first.change, cut, hasCutBytes);
   first.kept = kept;
   if (!claimed) return [];
