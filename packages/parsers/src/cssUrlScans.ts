@@ -73,6 +73,8 @@ function urlFinders(source: string, nonSpace = /\S/g) {
   return {
     ws: finder(source, nonSpace),
     stop: finder(source, /[)"']/g),
+    dquote: finder(source, /"/g),
+    squote: finder(source, /'/g),
     close: finder(source, nonSpace),
   };
 }
@@ -83,19 +85,25 @@ function quotedArgument(
   w: number,
   f: UrlFinders,
   trimmed: boolean,
-  e = f.stop(w + 1),
+  e?: number,
 ): UrlArgument | null {
   const quote = source[w]!;
-  if (e === w + 1 || source[e] !== quote) return null;
-  if (trimmed && (isWs(source[w + 1]) || isWs(source[e - 1]))) return null;
-  const z = f.close(e + 1);
-  return source[z] === ")" ? { end: z + 1, quote, url: source.slice(w + 1, e) } : null;
+  const end = e ?? (quote === '"' ? f.dquote(w + 1) : f.squote(w + 1));
+  if (end === w + 1 || source[end] !== quote) return null;
+  if (trimmed && (isWs(source[w + 1]) || isWs(source[end - 1]))) return null;
+  const z = f.close(end + 1);
+  return source[z] === ")" ? { end: z + 1, quote, url: source.slice(w + 1, end) } : null;
 }
 
 /** `\s*(["']?)([^)"']+)\1\s*\)` from `start`. */
-function rawUrlArgument(source: string, start: number, f: UrlFinders): UrlArgument | null {
+function rawUrlArgument(
+  source: string,
+  start: number,
+  f: UrlFinders,
+  quotedEnd?: (w: number) => number,
+): UrlArgument | null {
   const w = f.ws(start);
-  if (isQuote(source[w])) return quotedArgument(source, w, f, false);
+  if (isQuote(source[w])) return quotedArgument(source, w, f, false, quotedEnd?.(w));
   if (source[w] === ")") return w > start ? { end: w + 1, quote: "", url: source[w - 1]! } : null;
   const e = f.stop(w);
   return source[e] === ")" ? { end: e + 1, quote: "", url: source.slice(w, e) } : null;
@@ -126,10 +134,10 @@ function* urlMatches(
   }
 }
 
-/** Matches of `/\burl\(\s*(["']?)([^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g`. */
+/** Matches of `/\burl\(\s*(["']?)((?<=")[^"\s](?:[^"]*[^"\s])?|(?<=')[^'\s](?:[^']*[^'\s])?|(?<!["'])[^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g`. */
 export const cssUrlMatches = (source: string) => urlMatches(source, trimmedUrlArgument);
 
-/** Matches of `/\burl\(\s*(["']?)([^)"']+)\1\s*\)/g`. */
+/** Matches of `/\burl\(\s*(["']?)((?<=")[^"]+|(?<=')[^']+|(?<!["'])[^)"']+)\1\s*\)/g`. */
 export const rawCssUrlMatches = (source: string) => urlMatches(source, rawUrlArgument);
 
 function cssStringEnd(source: string, start: number): number {
@@ -243,7 +251,7 @@ export function replaceMatches<M extends ScanMatch<Array<string | undefined>>>(
 
 function importTarget(source: string, w: number, f: UrlFinders, quoteStop: Finder) {
   if (source.startsWith("url(", w)) {
-    const arg = rawUrlArgument(source, w + 4, f);
+    const arg = rawUrlArgument(source, w + 4, f, (pos) => f.stop(pos + 1));
     return arg && { end: arg.end, groups: [arg.quote, arg.url, undefined, undefined] as const };
   }
   const quote = source[w];

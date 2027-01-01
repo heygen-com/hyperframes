@@ -5,6 +5,7 @@ import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { inProcessAnswer } from "./staticProjectServer.js";
 import { ReplayBudgetExceeded } from "./verifyHolds.js";
 import type { HeldVideos } from "./checkHeldVideos.js";
+import type { CheckAuditDriver } from "./checkTypes.js";
 
 async function advance(session: CDPSession, budget: number) {
   const paused = new Promise<void>((resolve) =>
@@ -58,13 +59,17 @@ async function waitForDraws() {
     await Reflect.apply(wait, window, [{ videoFrames: true, timeoutMs: 500 }]);
 }
 
-async function sample(
-  fresh: Page,
+interface FreshPage {
+  fresh: Page;
+  viewport: NonNullable<ReturnType<Page["viewport"]>>;
+  signal: AbortSignal;
+}
+
+async function open(
+  { fresh, viewport, signal }: FreshPage,
   url: string,
-  viewport: NonNullable<ReturnType<Page["viewport"]>>,
-  time: number,
   held: HeldVideos,
-  { signal, epoch }: { signal: AbortSignal; epoch: number },
+  epoch: number,
 ) {
   signal.throwIfAborted();
   await prepareCompositionPage(fresh, url, viewport, inProcessAnswer(url), {
@@ -75,7 +80,15 @@ async function sample(
   signal.throwIfAborted();
   await held.onLoaded(fresh);
   signal.throwIfAborted();
-  if (!(await fresh.evaluate(ready, false))) return undefined;
+  return (await fresh.evaluate(ready, false)) ? session : undefined;
+}
+
+async function shootAt(
+  { fresh, signal }: FreshPage,
+  session: CDPSession,
+  time: number,
+  held: HeldVideos,
+) {
   signal.throwIfAborted();
   await fresh.evaluate(seekInPage, time, true, true, false);
   signal.throwIfAborted();
@@ -85,18 +98,15 @@ async function sample(
   signal.throwIfAborted();
   return held.shoot(fresh, time, () => {
     signal.throwIfAborted();
-    return fresh.screenshot({ encoding: "base64", type: "png" });
+    return fresh.screenshot({ encoding: "base64", type: "png", optimizeForSpeed: true });
   });
 }
 
-export async function restoredFrame(
+async function onFreshPage<T>(
   page: Page,
-  url: string,
-  time: number,
-  held: HeldVideos,
-  budget = 5000,
-  epoch = Date.now() / 1000,
-) {
+  budget: number,
+  use: (opened: FreshPage) => Promise<T>,
+): Promise<T | undefined> {
   const viewport = page.viewport();
   if (!viewport) return undefined;
   const controller = new AbortController();
@@ -107,7 +117,7 @@ export async function restoredFrame(
     .then(async (context) => {
       if (closing) return undefined;
       const fresh = await context.newPage();
-      return sample(fresh, url, viewport, time, held, { signal: controller.signal, epoch });
+      return use({ fresh, viewport, signal: controller.signal });
     })
     .finally(close);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -127,15 +137,66 @@ export async function restoredFrame(
   }
 }
 
-export function replaySampler(page: Page, url: string, held: HeldVideos, startedAt = Date.now()) {
+export function restoredFrame(
+  page: Page,
+  url: string,
+  time: number,
+  held: HeldVideos,
+  budget = 5000,
+  epoch = Date.now() / 1000,
+) {
+  return onFreshPage(page, budget, async (opened) => {
+    const session = await open(opened, url, held, epoch);
+    return session && shootAt(opened, session, time, held);
+  });
+}
+
+export function replaySampler(
+  page: Page,
+  url: string,
+  held: HeldVideos,
+  framesDiffer: CheckAuditDriver["framesDiffer"],
+  startedAt = Date.now(),
+) {
   const epoch = startedAt / 1000;
   let remaining = 30000;
-  return async (time: number) => {
-    if (remaining <= 0) throw new ReplayBudgetExceeded();
+  let walkRemaining = 5000;
+  const timed = async <T>(work: () => Promise<T>) => {
     const start = performance.now();
-    const frame = await restoredFrame(page, url, time, held, Math.min(remaining, 5000), epoch);
-    remaining -= performance.now() - start;
-    if (remaining <= 0 && frame === undefined) throw new ReplayBudgetExceeded();
-    return frame;
+    const result = await work();
+    return { result, took: performance.now() - start };
+  };
+  return {
+    restoredFrame: async (time: number) => {
+      if (remaining <= 0) throw new ReplayBudgetExceeded();
+      const { result: frame, took } = await timed(() =>
+        restoredFrame(page, url, time, held, Math.min(remaining, 5000), epoch),
+      );
+      remaining -= took;
+      if (remaining <= 0 && frame === undefined) throw new ReplayBudgetExceeded();
+      return frame;
+    },
+    stillFrame: async (times: number[], mustChangeAt: number[]) => {
+      if (walkRemaining <= 0) return undefined;
+      const { result, took } = await timed(() =>
+        onFreshPage(page, walkRemaining, async (opened) => {
+          const session = await open(opened, url, held, epoch);
+          const first = session && (await shootAt(opened, session, times[0]!, held));
+          if (!first) return undefined;
+          const differsAt = async (time: number) => {
+            const frame = await shootAt(opened, session, time, held);
+            return frame === undefined ? undefined : framesDiffer(first, frame);
+          };
+          for (const time of times.slice(1))
+            if ((await differsAt(time)) !== false) return undefined;
+          let redraws = false;
+          for (const time of mustChangeAt) if ((redraws = (await differsAt(time)) === true)) break;
+          if (!redraws || (await differsAt(times[0]!)) !== false) return undefined;
+          return first;
+        }),
+      );
+      walkRemaining -= took;
+      return result;
+    },
   };
 }

@@ -64,4 +64,10 @@ describe("getCompatibleObjectArrayKeyframeTiming", () => {
     expect(getCompatibleObjectArrayKeyframeTiming([0.25, 0.75], 2)).toBeNull();
     expect(getCompatibleObjectArrayKeyframeTiming([0.25, 0.75], "1")).toBeNull();
   });
+
+  it("matches an outer duration the steps sum to in floating point too", () => {
+    expect(getCompatibleObjectArrayKeyframeTiming([1.1, 2.2], 3.3)?.totalDuration).toBe(3.3);
+    expect(getCompatibleObjectArrayKeyframeTiming([0.4, 0.8, 1.2], 2.4)?.totalDuration).toBe(2.4);
+    expect(getCompatibleObjectArrayKeyframeTiming([1.1, 2.2], 3.4)).toBeNull();
+  });
 });

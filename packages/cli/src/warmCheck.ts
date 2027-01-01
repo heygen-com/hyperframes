@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { registerRootExitRequester } from "./utils/commandResult.js";
+import { answerBeforeClosingBrowsers, closeManagedBrowsers } from "./browser/launch.js";
 import { executableIdentity } from "./utils/executableIdentity.js";
 import {
   Frame,
@@ -22,6 +23,7 @@ import {
 const { idleMs, command, commandArgs } = parseWarmServerArgs(process.argv.slice(2));
 const endpoint = warmCheckEndpoint(process.env, command);
 if (!endpoint) process.exit(0);
+if (command === "snapshot") answerBeforeClosingBrowsers();
 const prelaunch =
   command === "snapshot"
     ? (await import("./commands/snapshot.js")).prelaunchBrowserForSnapshot
@@ -54,7 +56,11 @@ async function serve(socket: Socket, request: WarmRequest, toolContext?: string)
     finished = true;
     server.close();
     listening = false;
-    socket.end(encodeFrame(Frame.Exit, String(code)), () => exit(code));
+    socket.end(encodeFrame(Frame.Exit, String(code)), () => {
+      void closeManagedBrowsers()
+        .catch(() => undefined)
+        .then(() => exit(code));
+    });
   };
   socket.on("close", () => {
     if (!finished) process.kill(process.pid, "SIGKILL");

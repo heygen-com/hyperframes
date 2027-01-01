@@ -40,6 +40,7 @@ import {
   getGsapScripts,
   resolveScoped,
   declarationCarriers,
+  getChildNodeIndex,
   getSiblingIndex,
 } from "./engine/model.js";
 import { extractGsapLabels } from "@hyperframes/core/gsap-parser-acorn";
@@ -928,7 +929,7 @@ class CompositionImpl implements Composition {
         overrides[key] = {
           ...value,
           siblingIndex: getSiblingIndex(el),
-          childNodeIndex: Array.from(el.parentElement.childNodes).indexOf(el),
+          childNodeIndex: getChildNodeIndex(el),
         };
       }
     }

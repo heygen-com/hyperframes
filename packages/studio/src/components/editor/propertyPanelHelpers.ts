@@ -113,7 +113,7 @@ declare global {
 
 export function sanitizeFontFilePart(value: string): string {
   return value
-    .replace(/[^\w .-]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}_ .-]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
