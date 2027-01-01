@@ -156,6 +156,20 @@ function touchInstallLock(): void {
   }
 }
 
+function claimInstallLock(): boolean {
+  if (!tryAcquireDirLock(INSTALL_LOCK_DIR)) return false;
+  ownedInstallLockToken = process.env[INSTALL_LOCK_OWNER_ENV] ?? randomUUID();
+  try {
+    writeFileSync(INSTALL_LOCK_OWNER_FILE, ownedInstallLockToken);
+  } catch (error) {
+    ownedInstallLockToken = undefined;
+    rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
+    throw error;
+  }
+  rmSync(INSTALL_RECLAIM_LOCK_DIR, { recursive: true, force: true });
+  return true;
+}
+
 // fallow-ignore-next-line complexity
 export async function withInstallLock<T>(
   fn: () => Promise<T>,
@@ -178,18 +192,7 @@ export async function withInstallLock<T>(
       await sleep(timings.pollMs);
       continue;
     }
-    if (tryAcquireDirLock(INSTALL_LOCK_DIR)) {
-      ownedInstallLockToken = process.env[INSTALL_LOCK_OWNER_ENV] ?? randomUUID();
-      try {
-        writeFileSync(INSTALL_LOCK_OWNER_FILE, ownedInstallLockToken);
-      } catch (error) {
-        ownedInstallLockToken = undefined;
-        rmSync(INSTALL_LOCK_DIR, { recursive: true, force: true });
-        throw error;
-      }
-      rmSync(INSTALL_RECLAIM_LOCK_DIR, { recursive: true, force: true });
-      break;
-    }
+    if (claimInstallLock()) break;
     const waitedMs = Date.now() - waitStart;
     if (waitedMs - lastNoticeMs >= timings.waitNoticeMs) {
       lastNoticeMs = waitedMs;
@@ -1009,7 +1012,15 @@ function removeLeftover(path: string, tolerateLocked = true): void {
 export async function sweepKilledInstalls(): Promise<void> {
   const names = existsSync(CACHE_ROOT_DIR) ? readdirSync(CACHE_ROOT_DIR) : [];
   if (!names.some(isInstallLeftover)) return;
-  await withInstallLock(async () => removeInstallLeftovers());
+  ensurePrivateCacheDir(CACHE_ROOT_DIR, CACHE_ROOT_DIR);
+  const { staleMs } = INSTALL_LOCK_TIMINGS;
+  if (isDirLockStale(INSTALL_LOCK_DIR, staleMs)) reclaimStaleInstallLock(staleMs);
+  if (existsSync(INSTALL_RECLAIM_LOCK_DIR) || !claimInstallLock()) return;
+  try {
+    removeInstallLeftovers();
+  } finally {
+    releaseOwnedBrowserInstallLock();
+  }
 }
 
 // Deletes the managed Chrome cache and interrupted-install leftovers; true when any of them existed.
