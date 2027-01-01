@@ -27,6 +27,7 @@ const executablePath = resolveExecutable();
 const RUNS_CHROMIUM =
   !!executablePath &&
   (process.platform !== "win32" || process.env.HYPERFRAMES_BROWSER_TESTS === "1");
+const VIDEO_FIXTURES = fileURLToPath(new URL("../commands/__fixtures__/", import.meta.url));
 const BROWSER_LAUNCH_TIMEOUT_MS = 120_000;
 
 // A 6 s film whose only motion is what `draw(t)` paints; `window.__hf` is the seek target check drives.
@@ -80,6 +81,11 @@ const MOVING_FILMS: [string, string][] = [
   ],
 ];
 
+function replayDriver(page: Page, url: string) {
+  const replay = replaySampler(page, url, NO_HELD_VIDEOS, createPageDriver(page).framesDiffer);
+  return createPageDriver(page, undefined, undefined, undefined, true, undefined, replay);
+}
+
 const STILL_FILM = film(
   `<h1 style="margin: 0; padding: 140px 0 0 200px; color: #fff; font: 600 48px sans-serif">Still</h1>`,
   "",
@@ -119,15 +125,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const server = await serveStaticProjectHtml(process.cwd(), html, undefined, [], false);
       try {
         await page.setViewport({ width: 160, height: 90 });
-        const driver = createPageDriver(
-          page,
-          undefined,
-          undefined,
-          undefined,
-          true,
-          undefined,
-          replaySampler(page, server.url, NO_HELD_VIDEOS),
-        );
+        const driver = replayDriver(page, server.url);
         const restore = vi.spyOn(driver, "restoredFrame");
         const findings = await verifyHolds(driver, [deadStretch(0, 4)], false);
         expect(findings.map((f) => f.code)).toEqual(reject ? ["hold_unverified"] : []);
@@ -223,17 +221,81 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const server = await serveStaticProjectHtml(process.cwd(), html, undefined, [], false);
       try {
         await page.setViewport({ width: 160, height: 90 });
-        const driver = createPageDriver(
-          page,
-          undefined,
-          undefined,
-          undefined,
-          true,
-          undefined,
-          replaySampler(page, server.url, NO_HELD_VIDEOS),
-        );
+        const driver = replayDriver(page, server.url);
         const candidate = deadStretch(start, end);
         expect(await verifyHolds(driver, [candidate], false)).toEqual(still ? [candidate] : []);
+      } finally {
+        await server.close();
+        await page.close();
+      }
+    },
+    60000,
+  );
+
+  const SVG = (color: string) =>
+    `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><rect width='160' height='90' fill='${color}'/></svg>`;
+  const BOX = `const box=(color)=>{const c=document.querySelector("canvas").getContext("2d");c.fillStyle=color;c.fillRect(0,0,160,90)};`;
+  const edges = `t < 1 || t > 6 ? "red" : "blue"`;
+  it.sequential.each([
+    ["a still stretch", "<canvas>", `box(${edges})`, true, true],
+    [
+      "a canvas that repaints itself",
+      "<canvas>",
+      `box("rgb(" + seeks++ * 60 + ",0,0)")`,
+      true,
+      false,
+    ],
+    ["a playing video", "<video muted src=silent.mp4>", `play(t / 8)`, false, false],
+    [
+      "a canvas painted once",
+      "<canvas>",
+      `if (!seeks++) box("rgb(" + t * 30 + ",0,0)")`,
+      false,
+      false,
+    ],
+    [
+      "a canvas stuck after two paints",
+      "<canvas>",
+      `if (seeks++ < 2) box("rgb(" + t * 30 + ",0,0)")`,
+      false,
+      false,
+    ],
+    [
+      "an image that arrives late",
+      "<img>",
+      `setTimeout(() => (document.images[0].src = t < 3 ? a : t < 7 ? b : a), 150)`,
+      false,
+      false,
+    ],
+  ] as const)(
+    "walks one page through %s",
+    async (_name, element, draw, still, onePage) => {
+      const html = `<!doctype html><body style="margin:0">${element}</canvas></video>
+      <script>
+        const a="${SVG("red")}", b="${SVG("blue")}";
+        let seeks=0, landed;
+        ${BOX}
+        const play=(at)=>{
+          const video=document.querySelector("video");
+          landed=new Promise((resolve)=>video.addEventListener("seeked",resolve,{once:true}));
+          video.currentTime=at;
+        };
+        window.__renderReady=true;
+        window.__hfWaitForSeekCompletion=()=>Promise.race([landed,new Promise((resolve)=>setTimeout(resolve,400))]);
+        window.__hf={seek(t){ ${draw} }};
+      </script>`;
+      const page = await browser.newPage();
+      const server = await serveStaticProjectHtml(VIDEO_FIXTURES, html, undefined, [], false);
+      try {
+        await page.setViewport({ width: 160, height: 90 });
+        const driver = replayDriver(page, server.url);
+        const restore = vi.spyOn(driver, "restoredFrame");
+        const candidate = deadStretch(1, 6);
+        const findings = await verifyHolds(driver, [candidate], false, 8);
+        expect(findings.filter(({ code }) => code === "dead_stretch")).toEqual(
+          still ? [candidate] : [],
+        );
+        expect(restore.mock.calls.length === 1).toBe(onePage);
       } finally {
         await server.close();
         await page.close();

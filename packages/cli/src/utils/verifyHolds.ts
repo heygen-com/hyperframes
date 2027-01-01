@@ -4,6 +4,8 @@ import { filmFinding } from "./craftFinding.js";
 
 export class ReplayBudgetExceeded extends Error {}
 
+const PAGES_AT_ONCE = 3;
+
 function sampleTimes(start: number, end: number) {
   const step = end - start > 12 ? 1.5 : 0.5;
   const times = [start];
@@ -31,20 +33,26 @@ async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
   return driver.framesDiffer(a, b).catch(() => undefined);
 }
 
+type Restore = NonNullable<CheckAuditDriver["restoredFrame"]>;
+
+async function* replayed(restore: Restore, times: number[]) {
+  for (let at = 0; at < times.length; at += PAGES_AT_ONCE) {
+    const batch = times.slice(at, at + PAGES_AT_ONCE);
+    const frames = await Promise.all(batch.map(restore));
+    for (const [i, time] of batch.entries())
+      yield { time, frame: frames[i] ?? (await restore(time)) };
+  }
+}
+
 // Each frame is a fresh page in its own browser context, so stopping early never changes what another one shows.
-async function sample(
-  driver: CheckAuditDriver,
-  restore: NonNullable<CheckAuditDriver["restoredFrame"]>,
-  times: number[],
-) {
+async function sample(driver: CheckAuditDriver, restore: Restore, times: number[]) {
   const cuts = new Set<number>();
   const first = await restore(times[0]!);
   const firstFrameRepeats = async () =>
     (await compare(driver, first, await restore(times[0]!))) === false;
   if (!first || !(await firstFrameRepeats())) return undefined;
   let reference: string | undefined = first;
-  for (const time of times.slice(1)) {
-    const frame = await restore(time);
+  for await (const { time, frame } of replayed(restore, times.slice(1))) {
     const changed = await compare(driver, reference, frame);
     if (changed === undefined) return undefined;
     if (changed) {
@@ -55,12 +63,32 @@ async function sample(
   return !cuts.size || (await firstFrameRepeats()) ? cuts : undefined;
 }
 
-async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<CraftFinding[]> {
+async function redrawsYetStaysStill(
+  driver: CheckAuditDriver,
+  restore: Restore,
+  times: number[],
+  duration: number,
+) {
+  const [start, end] = [times[0]!, times.at(-1)!];
+  const mustChangeAt = [start - 0.5, end + 0.5, start - 2, end + 2].filter(
+    (t) => t >= 0 && t < duration,
+  );
+  const still = await driver.stillFrame?.(times, mustChangeAt);
+  return !!still && (await compare(driver, still, await restore(end))) === false;
+}
+
+async function verify(
+  driver: CheckAuditDriver,
+  hold: CraftFinding,
+  duration: number,
+): Promise<CraftFinding[]> {
   const { time, until, floorSeconds } = hold;
   if (!driver.restoredFrame || until === undefined || floorSeconds === undefined) return [hold];
   const times = sampleTimes(time, until);
   let reason = "the page could not reproduce a frame";
   try {
+    if (await redrawsYetStaysStill(driver, driver.restoredFrame, times, duration))
+      return matchingRuns(times, new Set(), floorSeconds);
     const cuts = await sample(driver, driver.restoredFrame, times);
     if (cuts) return matchingRuns(times, cuts, floorSeconds);
   } catch (error) {
@@ -81,12 +109,13 @@ export async function verifyHolds(
   driver: CheckAuditDriver,
   findings: CraftFinding[],
   sweepReported: boolean,
+  duration = Number.POSITIVE_INFINITY,
 ) {
   if (sweepReported) return findings.filter((finding) => finding.code !== "dead_stretch");
   const result: CraftFinding[] = [];
   for (const finding of findings) {
     if (finding.code !== "dead_stretch") result.push(finding);
-    else result.push(...(await verify(driver, finding)));
+    else result.push(...(await verify(driver, finding, duration)));
   }
   return result;
 }

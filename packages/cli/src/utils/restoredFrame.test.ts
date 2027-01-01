@@ -47,7 +47,12 @@ it.each([true, false])(
         viewport: () => ({ width: 160, height: 90 }),
         browser: () => ({ createBrowserContext }),
       } as unknown as Page;
-      const restoredFrame = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+      const { restoredFrame } = replaySampler(
+        page,
+        "http://localhost/",
+        NO_HELD_VIDEOS,
+        async () => false,
+      );
       const { verifyHolds } = await import("./verifyHolds.js");
       const { deadStretch } = await import("./craftAudit.js");
       const result = verifyHolds(
@@ -79,9 +84,9 @@ it("spends at most 30 s on replays in one check", async () => {
       viewport: () => ({ width: 160, height: 90 }),
       browser: () => ({ createBrowserContext: () => new Promise<never>(() => {}) }),
     } as unknown as Page;
-    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS, async () => false);
     const until = async (calls: number) => {
-      for (let i = 0; i < calls; i++) await replay(i);
+      for (let i = 0; i < calls; i++) await replay.restoredFrame(i);
     };
     const spent = expect(until(7)).rejects.toBeInstanceOf(ReplayBudgetExceeded);
     await vi.advanceTimersByTimeAsync(30001);
@@ -102,4 +107,50 @@ it("says the replay budget ran out instead of ending the check", async () => {
   expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
     { code: "hold_unverified", message: expect.stringContaining("30 s replay budget") },
   ]);
+});
+
+it.each([
+  ["trusts a reused page that matches a fresh one", "still", "still", [6]],
+  ["replays every frame when a fresh page disagrees", "still", "moved", [6, 2.5, 2.5]],
+  ["replays every frame when the reused page proves nothing", undefined, "still", [2.5, 2.5, 3]],
+])("%s", async (_name, reused, last, firstCalls) => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const restoredFrame = vi.fn(async (time: number) => (time === 6 ? last : "still"));
+  const stillFrame = vi.fn(async () => reused);
+  const framesDiffer = async (a: string, b: string) => a !== b;
+  const driver = { restoredFrame, stillFrame, framesDiffer };
+  const hold = deadStretch(2.5, 6);
+  const findings = await verifyHolds(
+    driver as unknown as import("./checkTypes.js").CheckAuditDriver,
+    [hold],
+    false,
+    7,
+  );
+  expect(findings).toEqual(last === "still" ? [hold] : []);
+  expect(stillFrame).toHaveBeenCalledWith(expect.arrayContaining([2.5, 6]), [2, 6.5, 0.5]);
+  expect(restoredFrame.mock.calls.slice(0, 3).map(([time]) => time)).toEqual(firstCalls);
+  expect(restoredFrame.mock.calls.length > 1).toBe(firstCalls.length > 1);
+});
+
+it("takes a frame again on its own when it failed beside others", async () => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  let running = 0;
+  const restoredFrame = async () => {
+    running += 1;
+    await Promise.resolve();
+    const alone = running === 1;
+    running -= 1;
+    return alone ? "still" : undefined;
+  };
+  const driver = { restoredFrame, framesDiffer: async (a: string, b: string) => a !== b };
+  const hold = deadStretch(0, 6);
+  expect(
+    await verifyHolds(
+      driver as unknown as import("./checkTypes.js").CheckAuditDriver,
+      [hold],
+      false,
+    ),
+  ).toEqual([hold]);
 });
