@@ -638,6 +638,37 @@ describe("GSAP rules", () => {
     expect(finding?.selector).toBe(".tr-flash");
   });
 
+  it.each([
+    [
+      "the line above the rule that hides it",
+      `/* hidden until the cut */ .tr-flash { opacity: 0; }`,
+      false,
+    ],
+    ["part of the rule that hides it", `.tr-flash { /* fades in */ opacity: 0; }`, false],
+    ["the opacity itself", `.tr-flash { /* opacity: 0; */ z-index: 990; }`, true],
+    ["a brace", `/* } */ .tr-flash { opacity: 0; }`, false],
+  ])("reads a full-frame flash's CSS when a comment covers %s", async (_where, css, reported) => {
+    const html = `
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <style>
+    .tr-flash { position: fixed; inset: 0; background: #fff; }
+    ${css}
+  </style>
+  <div id="tr-flash-1" class="tr-flash"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to(".tr-flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to(".tr-flash", { opacity: 0, duration: 0.18 }, 8.00);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const codes = result.findings.map((f) => f.code);
+    expect(codes.includes("gsap_fullscreen_overlay_starts_visible")).toBe(reported);
+  });
+
   it("does NOT error when GSAP animates opacity on a clip element", async () => {
     const html = `
 <html><body>
@@ -3325,6 +3356,29 @@ describe("SVG draw-on rules", () => {
     const finding = result.findings.find((f) => f.code === "svg_drawon_css_dasharray_conflict");
     expect(finding).toBeDefined();
     expect(finding?.severity).toBe("error");
+  });
+
+  it("svg_drawon_css_dasharray_conflict: flags the trick when the CSS rule has a comment above it", async () => {
+    const html = `
+<html><body>
+  <style>
+    /* dashed guide */
+    #line { stroke: #fff; stroke-dasharray: 10 10; }
+  </style>
+  <div data-composition-id="c1" data-width="1080" data-height="1920">
+    <svg><path id="line" d="M 210 410 L 540 960"/></svg>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#line", { strokeDasharray: 641.4, strokeDashoffset: 641.4 }, 0);
+    tl.to("#line", { strokeDashoffset: 0, duration: 1.2 }, 1);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "svg_drawon_css_dasharray_conflict");
+    expect(finding).toBeDefined();
   });
 
   it("svg_drawon_css_dasharray_conflict: flags a quoted-selector write over an inline multi-component dash", async () => {
