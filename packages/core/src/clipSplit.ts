@@ -848,7 +848,6 @@ function startReferenceOf(document: Document, clip: RefResolverEl) {
   return { refId: start.refId, target: findReferenceTargetEl(document, start.refId, clip) };
 }
 
-/** Clips timed from the end of the uncut clip (`data-start="clip + 0.5"`) are timed from the half that ends there. */
 function followRightHalf(document: Document, timed: Element, copyTimed: Element): void {
   const newId = copyTimed.getAttribute("id");
   if (parseStartExpression(newId)?.kind !== "reference") return;
