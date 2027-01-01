@@ -3402,6 +3402,8 @@ export function splitIntoPropertyGroups(
   return { script: result, ids: newIds };
 }
 
+const TIMING_LOST_BY_UNROLL = ["delay", "repeat", "repeatDelay", "yoyo", "yoyoEase", "stagger"];
+
 /** Unroll replaces the whole loop, so only a loop whose body is this call alone is safe. */
 function holdsOnlyCall(body: AstNode | undefined, call: AstNode): boolean {
   if (body === call) return true;
@@ -3431,18 +3433,17 @@ export function unrollDynamicAnimations(
   const varsArg = loc.target.call.varsArg;
 
   // Read duration and ease from the original tween vars
-  const durationVal = extractLiteralValue(findPropertyNode(varsArg, "duration"), loc.parsed.scope);
+  const durationNode = findPropertyNode(varsArg, "duration");
+  const duration = extractLiteralValue(durationNode, loc.parsed.scope);
   const easeVal = extractLiteralValue(findPropertyNode(varsArg, "ease"), loc.parsed.scope);
-  const duration = typeof durationVal === "number" ? durationVal : 8;
   const ease = typeof easeVal === "string" ? easeVal : "none";
   const posArg = loc.target.call.positionArg;
-  const position = posArg ? extractLiteralValue(posArg, loc.parsed.scope) : 0;
-  const posCode =
-    typeof position === "number"
-      ? String(position)
-      : typeof position === "string"
-        ? scriptJson(position)
-        : "0";
+  const position = extractLiteralValue(posArg, loc.parsed.scope);
+  const isFixedPosition =
+    typeof position === "number" || (typeof position === "string" && !/^[<>+-]/.test(position));
+  if (!isFixedPosition || (durationNode && typeof duration !== "number")) return script;
+  if (TIMING_LOST_BY_UNROLL.some((key) => findPropertyNode(varsArg, key))) return script;
+  const durationCode = durationNode ? `duration: ${duration}, ` : "";
 
   // Find the enclosing loop (for/forEach) by walking up the AST path
   let loopNode: AstNode | null = null;
@@ -3476,7 +3477,7 @@ export function unrollDynamicAnimations(
       easeEach: el.easeEach,
     });
     calls.push(
-      `${loc.parsed.timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${scriptJson(ease)} }, ${posCode});`,
+      `${loc.parsed.timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, ${durationCode}ease: ${scriptJson(ease)} }, ${scriptJson(position)});`,
     );
   }
 
@@ -3485,6 +3486,8 @@ export function unrollDynamicAnimations(
   const call = loc.target.call.node;
   if (call.callee?.object?.type === "CallExpression") return script;
   if (loopNode) {
+    const changesPerPass = (node: AstNode | undefined) => node && !node.type.endsWith("Literal");
+    if (changesPerPass(durationNode) || changesPerPass(posArg)) return script;
     const loopBody =
       loopNode.type === "ExpressionStatement"
         ? loopNode.expression.arguments?.[0]?.body
