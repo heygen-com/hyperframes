@@ -590,6 +590,14 @@ function declinesText(el: Element): boolean {
   return isNonContentElement(el) || (lone !== null && isNonContentElement(lone));
 }
 
+export function textUndoLosesMarkup(el: Element, text: string): boolean {
+  const singleChild = resolveSingleChildTextTarget(el);
+  if (singleChild) return singleChild.children.length > 0;
+  if (isTextOrBrLeaf(el)) return false;
+  const textNodes = Array.from(el.childNodes).filter((node) => node.nodeType === 3);
+  return textNodes.length > 1 || (!text && textNodes.length === 1 && textNodes[0] !== el.lastChild);
+}
+
 /** Replace the SDK text target, keeping multi-child structure; false, writing nothing, on non-content. */
 export function setOwnText(el: Element, text: string): boolean {
   if (declinesText(el)) return false;
