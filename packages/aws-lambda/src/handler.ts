@@ -20,6 +20,7 @@ import {
   assemble,
   assertChunkCount,
   assertChunksShareCaptureMode,
+  blendedChunksOf,
   assertPrefixFitsObjectKeys,
   audioObjectUri,
   CHUNK_RECORD_VERSION,
@@ -692,9 +693,6 @@ async function handleAssemble(
 ): Promise<AssembleLambdaResult> {
   const chunkCaptureModes = event.ChunkResults?.map((chunk) => chunk.CaptureMode);
   const chunkLaunchModes = event.ChunkResults?.map((chunk) => chunk.LaunchCaptureMode);
-  assertChunksShareCaptureMode(chunkCaptureModes, event.ChunkS3Uris.length, {
-    launchModes: chunkLaunchModes,
-  });
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -707,6 +705,10 @@ async function handleAssemble(
       work,
     );
     assertChunkCount(event.ChunkS3Uris.length, manifest.chunkCount);
+    assertChunksShareCaptureMode(chunkCaptureModes, event.ChunkS3Uris.length, {
+      launchModes: chunkLaunchModes,
+      blendedChunks: blendedChunksOf(planDir),
+    });
     // Only a plan that left its audio to the audio task takes it by URI; any other v2 plan ships it.
     if (event.AudioS3Uri !== null && !stitchesSeparateAudio(planDir)) {
       const error = new Error("[handler] v2 assemble audio must be materialized from the manifest");

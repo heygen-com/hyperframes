@@ -62,6 +62,7 @@ import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { blendedChunksOf } from "./chunkLayeredCapture.js";
 import { assertChunkCount, isCaptureMode } from "./chunkObjectKeys.js";
 
 /**
@@ -156,9 +157,9 @@ export async function assemble(
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  assertAssembleMayStart(options, chunkOutputs.length);
+  options?.abortSignal?.throwIfAborted();
 
-  const plan = readAssemblePlan(planDir, chunkOutputs);
+  const plan = readAssemblePlan(planDir, chunkOutputs, options);
   const chunkPaths = chunkOutputs.flat();
   if (plan.dimensions.format === "png-sequence") {
     // ── 2a. png-sequence: merge frame directories with global re-numbering
@@ -242,30 +243,10 @@ export async function assemble(
   };
 }
 
-/** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
-export function assertAssembleMayStart(
-  options:
-    | {
-        abortSignal?: AbortSignal;
-        chunkCaptureModes?: readonly (string | null | undefined)[];
-        allowUnreportedChunkModes?: boolean;
-        chunkLaunchModes?: readonly (string | null | undefined)[];
-        logger?: ProducerLogger;
-      }
-    | undefined,
-  chunkCount: number,
-): void {
-  options?.abortSignal?.throwIfAborted();
-  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkCount, {
-    allowUnreported: options?.allowUnreportedChunkModes,
-    launchModes: options?.chunkLaunchModes,
-    log: options?.logger,
-  });
-}
-
 /**
  * Given modes, every chunk has one supported mode and all are the same; no modes are not checked.
  * Given launch modes too, the chunks that reported one launched in the same mode.
+ * `blendedChunks` capture by screenshot by design, so neither comparison counts them.
  */
 export function assertChunksShareCaptureMode(
   modes: readonly (string | null | undefined)[] | undefined,
@@ -273,15 +254,18 @@ export function assertChunksShareCaptureMode(
   {
     allowUnreported = false,
     launchModes,
+    blendedChunks,
     log = defaultLogger,
   }: {
     allowUnreported?: boolean;
     launchModes?: readonly (string | null | undefined)[];
+    blendedChunks?: ReadonlySet<number>;
     log?: Pick<ProducerLogger, "warn">;
   } = {},
 ): void {
   if (modes === undefined) return;
-  const reported = [...new Set(modes.filter((mode) => typeof mode === "string"))];
+  const compared = <T>(list: readonly T[]) => list.filter((_, chunk) => !blendedChunks?.has(chunk));
+  const reported = [...new Set(compared(modes).filter((mode) => typeof mode === "string"))];
   if (!allowUnreported) {
     const unsupported = modes.findIndex((mode) => !isCaptureMode(mode));
     if (modes.length !== chunkCount || unsupported !== -1) {
@@ -294,7 +278,10 @@ export function assertChunksShareCaptureMode(
     }
   }
   if (reported.length > 1) throw new MixedCaptureModesError(reported);
-  if (launchModes) assertReportedLaunchModesAgree(launchModes, chunkCount, log);
+  if (launchModes) {
+    const chunks = chunkCount - (blendedChunks?.size ?? 0);
+    assertReportedLaunchModesAgree(compared(launchModes), chunks, log);
+  }
 }
 
 function assertReportedLaunchModesAgree(
@@ -319,7 +306,24 @@ function assertReportedLaunchModesAgree(
   }
 }
 
-function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {
+function assertChunkFilesExist(chunkPaths: AssembleChunkPaths): void {
+  for (const [index, entry] of chunkPaths.entries()) {
+    if (typeof entry !== "string" && entry.length === 0) {
+      throw new Error(`[assemble] chunk ${index} has an empty list of parts`);
+    }
+  }
+  for (const path of chunkPaths.flat()) {
+    if (!existsSync(path)) {
+      throw new Error(`[assemble] chunk path does not exist: ${path}`);
+    }
+  }
+}
+
+function readAssemblePlan(
+  planDir: string,
+  chunkPaths: AssembleChunkPaths,
+  options: Parameters<typeof assemble>[4],
+): PlanJsonForAssemble {
   // ── 1. Validate planDir manifest matches chunkPaths shape ──────────────
   const planJsonPath = join(planDir, "plan.json");
   const chunksJsonPath = join(planDir, "meta", "chunks.json");
@@ -334,16 +338,13 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
   assertChunkCount(chunkPaths.length, chunks.length);
-  for (const [index, entry] of chunkPaths.entries()) {
-    if (typeof entry !== "string" && entry.length === 0) {
-      throw new Error(`[assemble] chunk ${index} has an empty list of parts`);
-    }
-  }
-  for (const path of chunkPaths.flat()) {
-    if (!existsSync(path)) {
-      throw new Error(`[assemble] chunk path does not exist: ${path}`);
-    }
-  }
+  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkPaths.length, {
+    allowUnreported: options?.allowUnreportedChunkModes,
+    launchModes: options?.chunkLaunchModes,
+    blendedChunks: blendedChunksOf(planDir),
+    log: options?.logger,
+  });
+  assertChunkFilesExist(chunkPaths);
 
   return plan;
 }

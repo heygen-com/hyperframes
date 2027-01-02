@@ -67,16 +67,16 @@ one for free/offline; use HeyGen when quality matters: `media-use generate` on t
 HyperFrames sign-in. Showing the user a **side-by-side** (local vs HeyGen) is the
 honest way to let them choose.
 
-| Op                      | Local (free)                                       | HeyGen (quality)                                                                                                 |
-| ----------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Background removal      | `hyperframes remove-background in.png` (u2net)     | `hyperframes media-use generate --type cutout --video in.mp4`; stills stay local                                 |
-| Upscale                 | `realesrgan-ncnn-vulkan -i in.png -o out.png -s 4` | n/a                                                                                                              |
-| Lipsync (dub)           | n/a                                                | `hyperframes media-use generate --type lipsync --video in.mp4 --audio vo.mp3`                                    |
-| A shot from a prompt    | LTX via `resolve --type video` (if installed)      | `hyperframes media-use generate --type video --prompt "…"` (heygen-video-1, 5–15 s)                              |
-| A person speaking       | n/a                                                | `hyperframes media-use generate --type avatar` (`--avatar <look id>` or `--photo`)                               |
-| Clone a voice           | n/a                                                | `node <SKILL_DIR>/audio/scripts/heygen-voice.mjs clone take.mp3 --name "…"`, then `hyperframes media-use voices` |
-| Translate               | n/a                                                | `heygen video-translate` (direct recipe: the `heygen` CLI's own login and billing)                               |
-| Clips from a long video | n/a                                                | `heygen ai-clipping` (direct recipe: the `heygen` CLI's own login and billing)                                   |
+| Op                      | Local (free)                                       | HeyGen (quality)                                                                                                                                                             |
+| ----------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Background removal      | `hyperframes remove-background in.png` (u2net)     | `hyperframes media-use generate --type cutout --video in.mp4`; stills stay local                                                                                             |
+| Upscale                 | `realesrgan-ncnn-vulkan -i in.png -o out.png -s 4` | n/a                                                                                                                                                                          |
+| Lipsync (dub)           | n/a                                                | `hyperframes media-use generate --type lipsync --video in.mp4 --audio vo.mp3`                                                                                                |
+| A shot from a prompt    | LTX via `resolve --type video` (if installed)      | `hyperframes media-use generate --type video --prompt "…"` (heygen-video-1, 5–15 s)                                                                                          |
+| A person speaking       | n/a                                                | `hyperframes media-use generate --type avatar` (`--avatar <look id>` or `--photo`)                                                                                           |
+| Clone a voice           | n/a                                                | `node <SKILL_DIR>/audio/scripts/heygen-voice.mjs clone take.mp3 --name "…"`, then `hyperframes media-use voices`; ask the person before `delete` (`audio/references/tts.md`) |
+| Translate               | n/a                                                | `heygen video-translate` (direct recipe: the `heygen` CLI's own login and billing)                                                                                           |
+| Clips from a long video | n/a                                                | `heygen ai-clipping` (direct recipe: the `heygen` CLI's own login and billing)                                                                                               |
 
 `generate` already records its output in the ledger. After any other op:
 `resolve --from out.ext --type <type>` to register the derived asset (it records

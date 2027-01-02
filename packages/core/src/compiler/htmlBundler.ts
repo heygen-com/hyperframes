@@ -32,7 +32,7 @@ import { markFlattenedInnerRoot } from "../runtime/flattenedRoot";
 export { FLATTENED_INNER_ROOT_STRIP_ATTRS } from "../runtime/flattenedRoot";
 import { parseHostVariableValues, warnUnknownEnumValues } from "../runtime/getVariables";
 import { sanitizeCssValue } from "../runtime/applyVariableBindings";
-import { cssVariableName } from "../tokenSlug";
+import { cssVariableName, savedCssVariableNames } from "../tokenSlug";
 import { isProjectIgnoredDir } from "../projectFolders";
 import { AsyncLocalStorage } from "async_hooks";
 import { readFileSync, readdirSync, existsSync, statSync } from "fs";
@@ -78,7 +78,7 @@ import {
 import { separateClashingKeyframes } from "./keyframeNames";
 import { validateHyperframeHtmlContract } from "./staticGuard";
 import { getHyperframeRuntimeScript } from "../generated/runtime-inline";
-import { readDeclaredDefaults } from "../runtime/getVariables";
+import { readDeclaredDefaults, withSavedCssNames } from "../runtime/getVariables";
 import {
   assertCompositionFileSize,
   MAX_COMPOSITION_HTML_BYTES,
@@ -1998,7 +1998,7 @@ function authoredDefinesPredicate(document: Document): (id: string) => boolean {
 /** Every `--name` written right before a `:`, including the tail of a longer word (`.a--b:hover`), in one pass. */
 function namesBeforeAColon(css: string): Set<string> {
   const names = new Set<string>();
-  const word = /[\w-]+/g;
+  const word = /[\w\u0080-\uffff-]+/g;
   const colonNext = /\s*:/y;
   for (let match = word.exec(css); match; match = word.exec(css)) {
     colonNext.lastIndex = word.lastIndex;
@@ -2047,8 +2047,23 @@ function makeVariableLayer(
       out[id] = overrides[id];
     }
     flushHostOnly(Infinity);
+    const isSet = (id: string) => overrideIndex.has(id) || (host?.at.has(id) ?? false);
+    addSavedCssNames(out, declared, isSet, authoredDefines);
     return out;
   };
+}
+
+/** Adds the saved CSS names to `out`. As for any name, the page's own CSS wins over a default but not over a set value. */
+function addSavedCssNames(
+  out: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+  isSet: (id: string) => boolean,
+  authoredDefines: (id: string) => boolean,
+): void {
+  for (const [id, name] of savedCssVariableNames(Object.keys(defaults))) {
+    if (isSet(id)) out[name] = out[id];
+    else if (!authoredDefines(name)) out[name] = defaults[id];
+  }
 }
 
 type VariableRule = { css: string; source: Element | string };
@@ -2076,6 +2091,7 @@ function hostScopedVariableRules(
     }
     const overridden = varIds.filter((id) => overrideIndex.has(id) && Object.hasOwn(vars, id));
     for (const id of idsInOrder(overridden, overrideIndex)) withOverrides[id] = overrides[id];
+    addSavedCssNames(withOverrides, vars, (id) => overrideIndex.has(id), authoredDefines);
     const rule = compositionVariablesCssBlock(
       withOverrides,
       cssAttributeSelector("data-composition-id", compId),
@@ -2160,7 +2176,7 @@ function pushSubCompVariableStyles(
   const innerRootForVars = innerRoot ?? innerDoc.querySelector("[data-composition-variables]");
   if (innerRootForVars) Object.assign(declaredForCss, readDeclaredDefaults(innerRootForVars));
   const cssVars = compositionVariablesCssBlock(
-    { ...declaredForCss, ...mergedVariables },
+    withSavedCssNames({ ...declaredForCss, ...mergedVariables }),
     runtimeScope,
   );
   if (cssVars) compStyleChunks.push({ css: cssVars, media: null, title: null });
