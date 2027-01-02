@@ -13,8 +13,14 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { isStudioPrivatePath } from "@hyperframes/core/safe-path";
-import { fileContentVersion, hashOfVersion, onFileOverwritten } from "../helpers/fileVersion.js";
-import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
+import {
+  fileContentVersion,
+  hashOfVersion,
+  onFileOverwritten,
+  type OverwriteListener,
+} from "../helpers/fileVersion.js";
+import { nearestRealPathOff } from "../helpers/projectDisk.js";
+import { isWritableInProject } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
@@ -924,10 +930,14 @@ class Engine {
   }
 
   realDir = "";
-  hearWrites(): void {
-    const realDir = realFilePath(this.dir);
+  /** Listens before the folder's lookup, which a slow disk can hold: saves heard meanwhile are taken in after it. */
+  async hearWrites(): Promise<void> {
+    const waiting: Parameters<OverwriteListener>[] = [];
+    let hear: OverwriteListener = (...save) => void waiting.push(save);
+    this.stopHearing = onFileOverwritten((...save) => hear(...save));
+    const realDir = await nearestRealPathOff(this.dir);
     this.realDir = realDir;
-    this.stopHearing = onFileOverwritten((absPath, version, bytes, sentToken) => {
+    hear = (absPath, version, bytes, sentToken) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
       const replaced = hashOfVersion(fileContentVersion(bytes));
@@ -948,7 +958,8 @@ class Engine {
         if (!this.blobs.has(replaced) && !isUncopied(path, bytes.length))
           await this.storeBytes(bytes);
       }).catch((error) => this.options.onError?.(error));
-    });
+    };
+    for (const save of waiting) hear(...save);
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -3186,7 +3197,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     await engine.queue(async () => {
       await engine.start();
       engine.throwRefused();
-      engine.hearWrites();
+      await engine.hearWrites();
     });
     const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
       onError: options.onError,

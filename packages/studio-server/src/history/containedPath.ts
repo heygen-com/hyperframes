@@ -4,7 +4,7 @@ import { basename, dirname, join, posix } from "node:path";
 import { atomicTempPath, cannotHardLink } from "@hyperframes/core/atomic-file";
 import { compareFiles, fileId, unchangedFile } from "@hyperframes/core/file-id";
 import { retryWindowsHold } from "@hyperframes/core/rename-retry";
-import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
+import { realpath, realpathOff, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
 import { ChangedMeanwhileError, inTheWay } from "./historyRefused.js";
 
@@ -46,6 +46,20 @@ export function folderWithin(root: string, path: string, make: boolean): string 
       if (made) rmdirSync(next);
       throw inTheWay(names.slice(0, depth + 1).join("/"));
     }
+    folder = real;
+  }
+  return folder;
+}
+
+/** `folderWithin` for a look only, off the event loop: null where a folder is missing or a link stands in the way. */
+export async function standingFolderWithin(root: string, path: string): Promise<string | null> {
+  if (!isRelativeProjectPath(path)) return null;
+  let folder = await realpathOff(root);
+  for (const name of path.split("/").slice(0, -1)) {
+    const next = join(folder, name);
+    if (!(await lstat(next)).isDirectory()) return null;
+    const real = await realpathOff(next);
+    if (dirname(real) !== folder) return null;
     folder = real;
   }
   return folder;
