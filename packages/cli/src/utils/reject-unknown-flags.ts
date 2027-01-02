@@ -78,18 +78,29 @@ function negatedWithValue(tok: string, negatable: Set<string>): string | null {
   return negatable.has(base) ? base : null;
 }
 
-function unknownFlagIn(tok: string, known: Set<string>, negatable: Set<string>): string | null {
-  if (!canNameFlag(tok)) return null; // positional or flag value
-  if (tok.startsWith("--")) {
-    const name = tok.slice(2).split("=")[0] ?? "";
-    if (!name || known.has(name)) return null;
-    if (name.startsWith("no-") && negatable.has(name.slice(3)) && !tok.includes("=")) return null;
-    return `--${name}`;
-  }
+// A bare `--no-<boolean>` (no `=<value>`) is a known flag: citty negates it.
+function isBareNegation(tok: string, name: string, negatable: Set<string>): boolean {
+  return name.startsWith("no-") && negatable.has(name.slice(3)) && !tok.includes("=");
+}
+
+function unknownLongFlag(tok: string, known: Set<string>, negatable: Set<string>): string | null {
+  const name = tok.slice(2).split("=")[0] ?? "";
+  if (!name || known.has(name) || isBareNegation(tok, name, negatable)) return null;
+  return `--${name}`;
+}
+
+function unknownShortFlag(tok: string, known: Set<string>): string | null {
   for (const ch of tok.slice(1).split("=")[0] ?? "") {
     if (!known.has(ch)) return `-${ch}`; // combined shorts: check each char
   }
   return null;
+}
+
+function unknownFlagIn(tok: string, known: Set<string>, negatable: Set<string>): string | null {
+  if (!canNameFlag(tok)) return null; // positional or flag value
+  return tok.startsWith("--")
+    ? unknownLongFlag(tok, known, negatable)
+    : unknownShortFlag(tok, known);
 }
 
 // Flags agents carry over from other commands or tools, and the one that means the same here.
