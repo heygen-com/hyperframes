@@ -77,7 +77,31 @@ describe("renderSpan capture modes", () => {
     expect(stitched).toBe(1);
   });
 
-  async function spanOf(results: { captureMode: string }[], encoder: object) {
+  it("compares a part whose own frames hold no transition, though its chunk blends one", async () => {
+    const { done } = await spanOf(
+      [{ captureMode: "beginframe" }, { captureMode: "screenshot" }],
+      { useLayeredHdrComposite: true, transitionFrames: [{ startFrame: 2, endFrame: 4 }] },
+      0.2,
+    );
+    await expect(done).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
+
+  it("leaves out the right part when the span starts after the first chunk", async () => {
+    const { done } = await spanOf(
+      [{ captureMode: "screenshot" }, { captureMode: "beginframe" }, { captureMode: "beginframe" }],
+      { useLayeredHdrComposite: true, transitionFrames: [{ startFrame: 18, endFrame: 20 }] },
+      0.5,
+      4,
+    );
+    await expect(done).resolves.toMatchObject({ framesEncoded: 45 });
+  });
+
+  async function spanOf(
+    results: { captureMode: string }[],
+    encoder: object,
+    startSeconds = 0,
+    chunkCount = 2,
+  ) {
     const root = mkdtempSync(join(tmpdir(), "hf-span-modes-"));
     const planned = spyOn(planModule, "plan").mockImplementation((async (
       _project: string,
@@ -85,14 +109,14 @@ describe("renderSpan capture modes", () => {
       planDir: string,
     ) => {
       mkdirSync(join(planDir, "meta"), { recursive: true });
-      const chunks = [0, 1].map((index) => ({
+      const chunks = Array.from({ length: chunkCount }, (_, index) => index).map((index) => ({
         index,
         startFrame: index * 15,
         endFrame: index * 15 + 15,
       }));
       writeFileSync(join(planDir, "meta", "chunks.json"), JSON.stringify(chunks));
       writeFileSync(join(planDir, "meta", "encoder.json"), JSON.stringify(encoder));
-      return { totalFrames: 30 };
+      return { totalFrames: chunks.length * 15 };
     }) as unknown as typeof planModule.plan);
     const queue = [...results];
     const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async () =>
@@ -102,7 +126,7 @@ describe("renderSpan capture modes", () => {
       const done = renderSpan(
         root,
         { fps: 30, width: 160, height: 90, format: "mp4" },
-        { startSeconds: 0 },
+        { startSeconds },
         join(root, "out.mp4"),
       );
       await done.catch(() => undefined);

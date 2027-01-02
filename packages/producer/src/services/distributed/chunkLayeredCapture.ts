@@ -33,9 +33,9 @@ export function blendedChunksOf(planDir: string): ReadonlySet<number> {
   const encoder = JSON.parse(readFileSync(encoderPath, "utf-8")) as LockedRenderConfig;
   const chunks = JSON.parse(readFileSync(chunksPath, "utf-8")) as ChunkSliceJson[];
   return new Set(
-    chunks
-      .filter((chunk) => chunkBlendsShaderTransitions(encoder, chunk))
-      .map(({ index }) => index),
+    chunks.flatMap((chunk, position) =>
+      chunkBlendsShaderTransitions(encoder, chunk) ? [position] : [],
+    ),
   );
 }
 

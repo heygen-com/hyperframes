@@ -29,6 +29,7 @@ const chunk = await renderChunk(planDir, chunkIndex, outputChunkPath);
 
 // Controller-side: stitch chunks into the final deliverable. Pass every chunk's `captureMode` and
 // `launchCaptureMode`, in chunk order, so assemble refuses chunks captured or launched in different modes.
+// A chunk that blends a shader transition always uses its own mode; assemble knows it from the plan.
 await assemble(planDir, chunkPaths, audioPath, outputPath, { chunkCaptureModes, chunkLaunchModes });
 ```
 
