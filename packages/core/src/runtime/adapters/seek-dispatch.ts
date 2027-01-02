@@ -36,16 +36,21 @@ let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
 const releaseOnDrop = new Set<() => void>();
 
+export function onSeekDrop(release: () => void): () => void {
+  releaseOnDrop.add(release);
+  return () => releaseOnDrop.delete(release);
+}
+
 /** `work`'s result, or "dropped" once the waits are dropped first; the release is forgotten either way. */
 async function untilDropped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | "dropped"> {
   let release = () => {};
   const dropped = new Promise<"dropped">((resolve) => (release = () => resolve("dropped")));
-  releaseOnDrop.add(release);
+  const unsubscribe = onSeekDrop(release);
   signal?.addEventListener("abort", release);
   try {
     return await Promise.race([work, dropped]);
   } finally {
-    releaseOnDrop.delete(release);
+    unsubscribe();
     signal?.removeEventListener("abort", release);
   }
 }
@@ -135,6 +140,7 @@ export function isSeekCompletionBarrierActive(): boolean {
 }
 
 type NeedsCopy = (video: HTMLVideoElement) => boolean;
+export type OffScreenCopies = boolean | "due";
 
 function pendingForTimeline(needsCopy?: NeedsCopy, offScreenServed = false) {
   return [..._pendingCompletions].filter(([, { copy, untilServed }]) =>
@@ -158,6 +164,12 @@ export function hasPendingSeekCompletion(needsCopy?: NeedsCopy): boolean {
   return pendingForTimeline(needsCopy).length > 0;
 }
 
+export function pendingSeekHolds(): Partial<Record<SeekHold, number>> {
+  const counts: Partial<Record<SeekHold, number>> = {};
+  for (const [, { hold }] of pendingForTimeline()) counts[hold] = (counts[hold] ?? 0) + 1;
+  return counts;
+}
+
 /** All of `pending` settled, null once `deadline` (epoch ms) passes first, or "dropped" once the waits are dropped. */
 async function settledBy(
   pending: Promise<SeekCompletionResult>[],
@@ -177,11 +189,11 @@ async function settledBy(
 
 /** `videoFrames: false` skips only video-frame holds. Past a caller's `timeoutMs` it throws, naming what is pending. */
 export async function waitForSeekCompletion(
-  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: boolean },
+  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: OffScreenCopies },
   needsCopy?: NeedsCopy,
 ): Promise<void> {
   const awaited = () =>
-    pendingForTimeline(needsCopy, options?.offScreenCopies === false).filter(
+    pendingForTimeline(needsCopy, (options?.offScreenCopies ?? true) !== true).filter(
       ([, { hold }]) => options?.videoFrames !== false || hold !== "video-frame",
     );
   const timeoutMs = options?.timeoutMs;

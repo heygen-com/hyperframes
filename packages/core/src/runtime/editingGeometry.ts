@@ -11,6 +11,7 @@ import {
   type EditingElementHandle,
   type EditingRect,
 } from "./editingElement";
+import { isHtmlElement } from "./domRealm";
 import { layoutOf } from "./drawnBox";
 import { elementForHandle } from "./editingHandles";
 import { composeElementTransform } from "./elementTransform";
@@ -41,6 +42,8 @@ export interface EditingElementGeometry extends EditingElementBox {
   visible: boolean;
   /** A `data-hf-group` wrapper's members' rects, up to MAX_ELEMENT_ENTRIES; null for other elements. */
   members: EditingRect[] | null;
+  /** Its `offsetLeft`/`offsetTop`. Only `geometry` sends it: released editors refuse a watched message with a new field. */
+  offset?: { left: number; top: number };
 }
 
 export const MAX_GEOMETRY_CHILDREN = 60;
@@ -281,4 +284,18 @@ export function elementGeometry(
       ? Array.from(descendants, (child) => boxOf(child, memo))
       : [];
   return { elements, children: boxes };
+}
+
+export function elementGeometryWithOffsets(
+  handles: readonly EditingElementHandle[],
+  children: EditingElementHandle | undefined,
+): ReturnType<typeof elementGeometry> {
+  const geometry = elementGeometry(handles, children);
+  const elements = geometry.elements.map((element, index) => {
+    if (!element) return null;
+    const target = elementForHandle(handles[index]!);
+    if (!isHtmlElement(target)) return element;
+    return { ...element, offset: { left: target.offsetLeft, top: target.offsetTop } };
+  });
+  return { ...geometry, elements };
 }

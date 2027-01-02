@@ -1,5 +1,5 @@
-import { useRef, useCallback, useEffect } from "react";
-import { usePlayerStore, liveTime, type TimelineElement } from "../store/playerStore";
+import { useRef, useCallback, useEffect, useLayoutEffect } from "react";
+import { canPlay, usePlayerStore, liveTime, type TimelineElement } from "../store/playerStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePlaybackKeyboard } from "./usePlaybackKeyboard";
 import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
@@ -49,6 +49,8 @@ import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
 
 export interface UseTimelinePlayerOptions {
+  /** Set false when the host supplies timeline elements and duration. Defaults to true. */
+  manifestSync?: boolean;
   /** Runs right after a reloaded preview becomes the live iframe. */
   onShadowPromoted?: () => void;
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
@@ -62,6 +64,7 @@ const publishSeek = (time: number, options?: { follow?: boolean }) =>
 
 // fallow-ignore-next-line complexity
 export function useTimelinePlayer({
+  manifestSync = true,
   onShadowPromoted,
   onPreviewReloadFailed,
   holdPreviewStill,
@@ -83,27 +86,33 @@ export function useTimelinePlayer({
   const { setIsPlaying, setCurrentTime, setDuration, requestTimelineReady, setElements } =
     usePlayerStore.getState();
 
-  // The fixture lease belongs at this shared synchronization boundary so every
-  // iframe discovery path has the same owner for deciding whether it may write.
+  // Listeners installed at mount and late media probes must see the latest ownership.
+  const syncEnabled = useRef(manifestSync);
+  useLayoutEffect(() => {
+    syncEnabled.current = manifestSync;
+  }, [manifestSync]);
+  const syncDuration = useCallback(
+    (seconds: number) => void (syncEnabled.current && setDuration(seconds)),
+    [setDuration],
+  );
   const syncTimelineElements = useCallback(
     // fallow-ignore-next-line complexity
     (elements: TimelineElement[], nextDuration?: number) => {
       if (hasTimelinePerformanceFixtureLease()) return;
       const state = usePlayerStore.getState();
-      const resolvedDuration = nextDuration ?? state.duration;
-      // applyCachedSourceDurations re-applies the cached probe duration: re-derived
-      // elements (e.g. after a clip move) can arrive without sourceDuration, which
-      // otherwise makes trimmed waveforms lose their window.
-      // Enforced CapCut zoning (overlay → main → audio): normalize track indices
-      // on every discovery. Idempotent — already-zoned input is returned as-is, so
-      // drops persist zoned indices and reloads re-zone to the same (no drift).
+      // Manifest-only previews use the same Play readiness gate as initializeAdapter.
+      const requestReady = () =>
+        state.timelineReady || requestTimelineReady(safeContentDocument(iframeRef.current));
+      if (!syncEnabled.current) return void requestReady();
+      const duration = nextDuration ?? state.duration;
+      // Restores probed lengths for trimmed waveforms; re-zoning leaves already-zoned rows in place.
       const mergedElements = normalizeToZones(
         applyCachedSourceDurations(
           mergeTimelineElementsPreservingDowngrades(
             state.elements,
             elements,
             state.duration,
-            resolvedDuration,
+            duration,
             (element) =>
               findTimelineElementInIframe(iframeRef.current, {
                 ...element,
@@ -117,24 +126,15 @@ export function useTimelinePlayer({
       if (timelineElementsChanged(state.elements, mergedElements)) {
         setElements(keepUnchangedElements(state.elements, mergedElements));
       }
-      if (
-        Number.isFinite(nextDuration) &&
-        (nextDuration ?? 0) > 0 &&
-        nextDuration !== state.duration
-      ) {
-        setDuration(nextDuration ?? 0);
+      if (Number.isFinite(duration) && duration > 0 && duration !== state.duration) {
+        setDuration(duration);
       }
-      if (!state.timelineReady) {
-        // Same gate as initializeAdapter's own readiness wait: this is the
-        // message-based fallback for compositions that report their duration
-        // via clip manifest rather than the direct adapter, and it must not
-        // enable Play any earlier than that path does.
-        requestTimelineReady(safeContentDocument(iframeRef.current));
-      }
+      requestReady();
 
       // Asynchronously enrich media elements still missing sourceDuration
       // (header-only probe, cheap), applying each resolved value to the store.
       void probeMissingSourceDurations(mergedElements, state.timelineProjectId, (durations) => {
+        if (!syncEnabled.current) return;
         usePlayerStore.setState((state) => {
           let patched: TimelineElement[] | null = null;
           state.elements.forEach((element, idx) => {
@@ -201,8 +201,9 @@ export function useTimelinePlayer({
     applyPreviewAudioFlags(iframeRef.current, audioMuted, audioVolume);
   }, []);
   const play = useCallback(() => {
-    const { timelineReady, playLocked } = usePlayerStore.getState();
-    if (!timelineReady || playLocked) return;
+    const state = usePlayerStore.getState();
+    state.setPlayWhenReady(!canPlay(state));
+    if (!canPlay(state)) return;
     stopRAFLoop();
     stopReverseLoop();
     stopScrubPreviewAudio();
@@ -213,6 +214,7 @@ export function useTimelinePlayer({
     }
     applyPlaybackRate(usePlayerStore.getState().playbackRate);
     applyPreviewAudioState();
+    liveTime.notify(adapter.getTime());
     adapter.play();
     shuttleDirectionRef.current = "forward";
     setIsPlaying(true);
@@ -243,6 +245,7 @@ export function useTimelinePlayer({
       let startedAt = performance.now();
 
       const tick = (now: number) => {
+        if (!usePlayerStore.getState().isPlaying) return;
         const elapsed = ((now - startedAt) / 1000) * speed;
         let nextTime = startTime - elapsed;
         const { inPoint, outPoint } = usePlayerStore.getState();
@@ -267,7 +270,6 @@ export function useTimelinePlayer({
         }
         adapter.seek(Math.max(0, nextTime));
         liveTime.notify(Math.max(0, nextTime));
-        setIsPlaying(true);
         reverseRafRef.current = requestAnimationFrame(tick);
       };
 
@@ -352,13 +354,12 @@ export function useTimelinePlayer({
     ],
   );
 
-  useEffect(
-    () =>
-      usePlayerStore.subscribe((state, prev) => {
-        if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
-      }),
-    [pause],
-  );
+  useEffect(() => {
+    return usePlayerStore.subscribe((state, prev) => {
+      if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
+      if (canPlay(state) && state.playWhenReady && getAdapter()?.getDuration()) play();
+    });
+  }, [pause, play, getAdapter]);
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.requestedSeekTime !== null && state.requestedSeekTime !== prev.requestedSeekTime) {
@@ -399,16 +400,16 @@ export function useTimelinePlayer({
     onIframeLoad,
     cancelPendingLoad,
   } = useTimelineSyncCallbacks({
+    shuttleDirectionRef,
     iframeRef,
     probeIntervalRef,
     pendingSeekRef,
     isRefreshingRef,
     getAdapter,
     syncTimelineElements,
-    setDuration,
+    setDuration: syncDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     attachIframeShortcutListeners,
     applyPreviewAudioState,
   });
@@ -430,10 +431,9 @@ export function useTimelinePlayer({
     pendingSeekRef,
     isRefreshingRef,
     syncTimelineElements,
-    setDuration,
+    setDuration: syncDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     attachIframeShortcutListeners,
     applyPreviewAudioState,
     onPromoted: onShadowPromoted,
@@ -475,9 +475,9 @@ export function useTimelinePlayer({
     stopReverseLoop();
     if (keepPlaying) return true;
     stopRAFLoop();
-    setIsPlaying(false);
+    usePlayerStore.setState({ isPlaying: false });
     return false;
-  }, [getAdapter, stopRAFLoop, setIsPlaying, stopReverseLoop]);
+  }, [getAdapter, stopRAFLoop, stopReverseLoop]);
   const reloadWholeFilm = useCallback(
     (url: string) => {
       // The old iframe is no longer navigated away, so stop its playback (and audio) here.
@@ -527,7 +527,8 @@ export function useTimelinePlayer({
     });
 
     const handleVisibilityChange = () => {
-      if (document.hidden && usePlayerStore.getState().isPlaying) pauseRef.current();
+      const { isPlaying, playWhenReady } = usePlayerStore.getState();
+      if (document.hidden && (isPlaying || playWhenReady)) pauseRef.current();
     };
 
     window.addEventListener("keydown", handleWindowKeyDown, true);
@@ -546,6 +547,7 @@ export function useTimelinePlayer({
       stopScrubPreviewAudio();
       releaseStaticSeekCache(staticSeekAdapterRef, staticSeekWarnedRef);
       cancelPendingLoad();
+      usePlayerStore.getState().setPlayWhenReady(false);
     };
   });
 

@@ -6,6 +6,7 @@ import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
 import { hyperframesOwnerArgs, withoutHyperframesOwner } from "@hyperframes/core/browser-marker";
+import { readToolContext } from "./utils/toolContext.js";
 import { VERSION } from "./version.js";
 
 const WARM_IDLE_MS = 5 * 60_000;
@@ -46,6 +47,7 @@ export interface WarmRequest {
   script: string;
   cwd: string;
   envDigest: string;
+  eventsPath?: string;
   proof: string;
 }
 
@@ -105,6 +107,24 @@ export function envDigest(token: string, env: Record<string, string | undefined>
     .sort()
     .map((key) => `${key}=${env[key]}`);
   return keyed(token, "env", ...entries);
+}
+
+export function matchingWarmEnvironment(
+  token: string,
+  start: NodeJS.ProcessEnv,
+  { envDigest: digest, eventsPath }: Pick<WarmRequest, "envDigest" | "eventsPath">,
+): NodeJS.ProcessEnv | undefined {
+  let env = start;
+  if (eventsPath !== undefined) {
+    const raw = start.HF_TOOL_CONTEXT;
+    if (!raw || typeof eventsPath !== "string") return undefined;
+    const previous = readToolContext(raw).events;
+    if (!previous) return undefined;
+    const next = raw.replace(JSON.stringify(previous.path), () => JSON.stringify(eventsPath));
+    if (readToolContext(next).events?.path !== eventsPath) return undefined;
+    env = { ...start, HF_TOOL_CONTEXT: next };
+  }
+  return sameProof(envDigest(token, env), digest) ? env : undefined;
 }
 
 export function warmCheckEndpoint(

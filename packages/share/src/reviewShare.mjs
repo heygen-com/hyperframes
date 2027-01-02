@@ -500,16 +500,17 @@ async function takenDownFirst(client, record) {
   return share && takenDown(share) ? shown(client, share) : null;
 }
 
-/** The project's record for a share press, written before any request. v1 passes no space: a new link goes to the
- * signed-in workspace. A recorded space is kept until the server registered or refused it, so a retry after a lost
- * reply never leaves a second project behind. A registered project keeps its space, whichever is signed in.
- * @param {ReviewClient} client @param {string} projectPath @param {string | null} spaceId */
-async function recordToShare(client, projectPath, spaceId) {
-  const record = await readRecord(projectPath);
-  if (record?.removed) throw new ReviewFailed(410, "review_project_removed");
+/** Keep the recorded workspace until registration succeeds or is refused. A lost reply may hide a new project.
+ * @param {ReviewClient} client @param {string} projectPath
+ * @param {string | null} spaceId @param {ReviewRecord | null} record */
+async function recordToShare(client, projectPath, spaceId, record) {
   if (record?.projectId) return record;
   const space = await registrationSpace(client, spaceId, record);
-  if (record && space === record.spaceId) return record;
+  if (record) {
+    if (space === record.spaceId) return record;
+    if (record.registration && record.spaceId !== null)
+      throw new ReviewFailed(409, "review_project_changed");
+  }
   const fresh = {
     studioProjectId: record?.studioProjectId ?? randomUUID(),
     spaceId: space,
@@ -542,7 +543,11 @@ async function registerOnce(client, projectPath, record, title) {
     project = await client.register(body, record.spaceId);
   } catch (error) {
     if (!(error instanceof ReviewFailed) || error.reason !== "space_forbidden") throw error;
-    await writeJsonAtomic(recordPath(projectPath), { ...record, spaceId: null });
+    await writeJsonAtomic(recordPath(projectPath), {
+      ...record,
+      spaceId: null,
+      registration: undefined,
+    });
     throw await spaceRefusal(client, record.spaceId, error);
   }
   if (project.created || (record.registration && (await unused(client, project))))
@@ -590,10 +595,10 @@ async function spaceRefusal(client, refused, error) {
 /** Share's press: the first registers the project into the space given (none: the signed-in one) and opens its link
  * to that space; a later one reads the link, turning it back on when it was off. A registered project keeps its space.
  * A host can prepare review content after registration is saved and before the link or its audience changes.
- * `confirmed` is the review the person was shown, null for a new one; a record that names another is refused unchanged.
+ * `expectedUnopenedId` pins the record during render. Only `confirmed` records consent. Null means a new review.
  * @param {{ projectPath: string, title: string, client: ReviewClient, spaceId?: string | null, audience?:
  * import("./types/share.js").AccessMode | undefined, beforeOpen?: (projectId: string) => Promise<void>,
- * confirmed?: string | null }} request */
+ * expectedUnopenedId?: string | null, confirmed?: string | null }} request */
 export const shareForReview = ({
   projectPath,
   title,
@@ -601,10 +606,13 @@ export const shareForReview = ({
   spaceId = null,
   audience,
   beforeOpen,
+  expectedUnopenedId,
   confirmed,
 }) =>
   oneAtATime(projectPath, async () => {
-    const read = assertConfirmed(await recordToShare(client, projectPath, spaceId), confirmed);
+    const prior = await readRecord(projectPath);
+    assertShareTarget(prior, expectedUnopenedId, confirmed);
+    const read = await recordToShare(client, projectPath, spaceId, prior);
     const id = read.projectId ?? (await registerOnce(client, projectPath, read, title));
     const record = read.projectId
       ? read
@@ -620,11 +628,15 @@ export const shareForReview = ({
     );
   });
 
-/** @param {ReviewRecord} record @param {string | null | undefined} confirmed */
-function assertConfirmed(record, confirmed) {
-  if (confirmed !== undefined && record.projectId !== confirmed)
+/** @param {ReviewRecord | null} record
+ * @param {string | null | undefined} expectedUnopenedId @param {string | null | undefined} confirmed */
+function assertShareTarget(record, expectedUnopenedId, confirmed) {
+  if (record?.removed) throw new ReviewFailed(410, "review_project_removed");
+  const id = record?.projectId ?? null;
+  if (expectedUnopenedId !== undefined && record?.opened)
     throw new ReviewFailed(409, "review_project_changed");
-  return record;
+  if ([expectedUnopenedId, confirmed].some((expected) => expected !== undefined && id !== expected))
+    throw new ReviewFailed(409, "review_project_changed");
 }
 
 /** Turns a link that was off back on, and opens a first share to the workspace.

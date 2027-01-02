@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Parser } from "htmlparser2";
 import { DOMParser, parseHTML } from "./linkedom.js";
 
 const READ_UNLIKE_BROWSER = /can't be read the way a browser reads them/;
@@ -10,6 +11,7 @@ const page = (body: string) => `<!DOCTYPE html><html><head></head><body>${body}<
 describe("parseHTML", () => {
   it.each([
     HIDDEN,
+    "<svg><title><![CDA<!---->TA[<b>x</b>]]></title></svg>",
     "<svg><style><!-- </style><img src=x onerror=f()> --></style></svg>",
     "<math><title><!-- </title><img src=x onerror=f()> --></title></math>",
     "<svg><style><![CDATA[ a{} ]]><!-- </style><img src=x onerror=f()> --></style></svg>",
@@ -190,6 +192,34 @@ describe("a page written back", () => {
     expect(saved(saved(once))).toBe(once);
   });
 
+  // fails without the fix: the reader left these open, so the shapes after them were read as their children.
+  it.each([
+    '<desc id="a"/><path/><circle/>',
+    "<title/><path/><circle/>",
+    "<g><foreignObject/></g><path/><circle/>",
+    "<foreignObject><div><svg/>a<math/></div></foreignObject><path/><circle/>",
+    "<foreignObject><math><mi/><mo>a</mo></math></foreignObject><path/><circle/>",
+    "<desc/></desc><path/><circle/>",
+    "<math/></math><path/><circle/>",
+    "<g></desc></g><path/><circle/>",
+  ])("reads the shapes after %s beside it, as a browser does", (inside) => {
+    const { document } = parseHTML(page(`<svg>${inside}</svg>`));
+    const names = Array.from(document.querySelector("svg")?.children ?? [], (el) => el.localName);
+    expect(names).toHaveLength(3);
+    expect(names.slice(1)).toEqual(["path", "circle"]);
+  });
+
+  it.each([
+    "<svg><foreignObject><div/>a</foreignObject></svg>",
+    "<svg/><div/>a",
+    "<svg><foreignObject><math/><div/>a</foreignObject></svg>",
+    "<svg><foreignObject><desc/>b</desc><div/>a</foreignObject></svg>",
+  ])("leaves the div in %s open, as a browser ignores its slash", (body) => {
+    const { document } = parseHTML(page(body));
+    expect(document.querySelector("div")?.textContent).toBe("a");
+    expect(document.querySelector("svg > div, math > div")).toBeNull();
+  });
+
   it("keeps the shapes after a foreignObject that lost its only child", () => {
     const { document } = parseHTML(
       page("<svg><foreignObject><style>a{}</style></foreignObject><g></g></svg>"),
@@ -207,10 +237,75 @@ describe("a page written back", () => {
     expect(document.toString()).toContain(`<p>${drawing}</p>`);
   });
 
+  it.each([
+    ["<svg><g></g></svg>", "g", "<circle/><rect/>", "<circle /><rect />"],
+    ["<math><mrow></mrow></math>", "mrow", "<mspace/><mi>a</mi>", "<mspace></mspace><mi>a</mi>"],
+    ["<svg><desc></desc></svg>", "desc", "<b/>a", "<b>a</b>"],
+    ["<svg></svg>", "svg", "<circle/><rect/>", "<circle /><rect />"],
+    ["<svg><g></g></svg>", "g", "<!DOCTYPE html><circle/><rect/>", "<circle /><rect />"],
+    ["<svg><g></g></svg>", "g", "<circle/></svg><rect/>", "<circle /><rect></rect>"],
+    ["<svg><g></g></svg>", "g", "</svg>a<circle/>", "a<circle></circle>"],
+    ["<svg><g></g></svg>", "g", "<!-- a <circle/>", "<!-- a <circle/>-->"],
+    ["<svg><g></g></svg>", "g", "<rect/><circle", "<rect />"],
+    ["<svg><g><path/></g></svg>", "g", "", ""],
+  ])("reads markup set inside %s as the page would (%s)", (body, name, html, written) => {
+    const { document } = parseHTML(page(body));
+    const element = document.querySelector(name)!;
+    element.innerHTML = html;
+    expect(element.innerHTML).toBe(written);
+  });
+
+  it("leaves htmlparser2's own XML reading as it was", () => {
+    const closed: string[] = [];
+    parseHTML(page(""));
+    const onclosetag = (name: string) => closed.push(name);
+    const parser = new Parser({ onclosetag }, { xmlMode: true, recognizeSelfClosing: false });
+    parser.end("<a><b/><c/></a>");
+    expect(closed).toEqual(["b", "c", "a"]);
+  });
+
   it("leaves an svg file read as XML as it was", () => {
     const file =
       '<svg id="&lt;a&gt; &amp;amp;"><style>.a &gt; .b{}</style><text><![CDATA[a --> b]]></text></svg>';
     const doc = new DOMParser().parseFromString(file, "image/svg+xml");
     expect(doc.documentElement.toString()).toBe(file);
+  });
+});
+
+describe("SVG titles with empty comment markers", () => {
+  it.each(["foreignObject", "desc"])("keeps the HTML title inside %s as text", (parent) => {
+    const html = page(`<svg><${parent}><title><!---->x<!----></title></${parent}></svg>`);
+    const title = parseHTML(html).document.querySelector("title")!;
+    expect(title.textContent).toBe("<!---->x<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
+  it.each(["&lt;!----&gt;", "<![CDATA[<!---->]]>"])("keeps %s as literal text", (source) => {
+    const title = parseHTML(page(`<svg><title>${source}</title></svg>`)).document.querySelector(
+      "title",
+    )!;
+    expect(title.textContent).toBe("<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
+  it.each(["Close banner", ""])("keeps the label %j and both comment nodes", (label) => {
+    const html = page(`<svg><title><!---->${label}<!----></title><path /></svg>`);
+    for (const doc of [
+      parseHTML(html).document,
+      new DOMParser().parseFromString(html, "text/html"),
+    ]) {
+      const title = doc.querySelector("title")!;
+      expect(title.textContent).toBe(label);
+      expect(title.firstChild?.nodeType).toBe(8);
+      expect(title.lastChild?.nodeType).toBe(8);
+      expect(title.childNodes.length).toBe(label ? 3 : 2);
+      expect(title.nextElementSibling?.localName).toBe("path");
+      expect(parseHTML(doc.toString()).document.querySelector("title")?.textContent).toBe(label);
+    }
+  });
+  it("still refuses a closing tag hidden beside an empty comment", () => {
+    expect(() =>
+      parseHTML(page("<svg><title><!----><!-- </title><img> --></title></svg>")),
+    ).toThrow(READ_UNLIKE_BROWSER);
   });
 });

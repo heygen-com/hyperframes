@@ -55,7 +55,8 @@ export type CaptureWarningCode =
   | "script_error_isolated"
   | "vfx_failure"
   | "live_map_detected"
-  | "hdr_effect_dropped";
+  | "hdr_effect_dropped"
+  | "hdr_colour_label_guessed";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -106,6 +107,12 @@ export interface CaptureOptions {
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
   injectsVideoFrames?: boolean;
+  largeRasterTiles?: boolean;
+  /**
+   * Draw SVG dash patterns far finer than a pixel as solid lines, on frames whose dash count would
+   * stall the browser. Absent means off; see `services/fineDashes.ts`.
+   */
+  solidFineDashes?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must

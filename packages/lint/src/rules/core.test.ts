@@ -1479,6 +1479,45 @@ describe("core rules", () => {
     });
   });
 
+  describe("timeline registration in a comment or a comparison", () => {
+    const REGISTRY_CODES = [
+      "missing_timeline_registry",
+      "timeline_id_mismatch",
+      "gsap_timeline_not_registered",
+    ];
+    const registryCodes = async (registration: string) => {
+      const result = await lintHyperframeHtml(`
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="5"><div id="a"></div></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#a", { x: 10, duration: 1 }, 0);
+    ${registration}
+  </script>
+</body></html>`);
+      return result.findings.map((f) => f.code).filter((code) => REGISTRY_CODES.includes(code));
+    };
+
+    it.each([
+      ["a commented-out old id", `// window.__timelines["old-intro"] = introTl;`],
+      ["a commented-out object literal", `/* window.__timelines = { intro: introTl }; */`],
+      ["a check for another id", `if (window.__timelines["outro"] === undefined) tl.pause();`],
+    ])("ignores %s beside the real registration", async (_name, line) => {
+      expect(await registryCodes(`window.__timelines["main"] = tl;\n    ${line}`)).toEqual([]);
+    });
+
+    it.each([
+      ["a line comment", `// window.__timelines["main"] = tl;`],
+      ["a block comment", `/* window.__timelines = { main: tl }; */`],
+      ["a comparison", `if (window.__timelines["main"] == null) console.log("none");`],
+    ])("reports an unregistered timeline when the only mention is %s", async (_name, line) => {
+      expect(await registryCodes(line)).toEqual([
+        "missing_timeline_registry",
+        "gsap_timeline_not_registered",
+      ]);
+    });
+  });
+
   describe("timeline_id_mismatch — only top-level registry keys are composition ids", () => {
     const comp = (script: string) => `
 <html><body>
@@ -1747,6 +1786,57 @@ describe("core rules", () => {
       expect(
         result.findings.find((f) => f.code === "unclosed_tag_swallowed_element"),
       ).toBeUndefined();
+    });
+  });
+
+  describe("extra_closing_tag", () => {
+    const lintExtra = async (rootContent: string, prefix = "") => {
+      const result = await lintHyperframeHtml(compositionWithBodyPrefix(prefix, rootContent));
+      return result.findings.filter((f) => f.code === "extra_closing_tag");
+    };
+
+    it("reports an extra </div> that closes the root early", async () => {
+      const timed = 'data-start="1" data-duration="1"';
+      const findings = await lintExtra(
+        `</div><div id="b" ${timed}></div><section ${timed}></section>`,
+      );
+      expect(findings).toMatchObject([{ severity: "error", elementId: "b" }]);
+      expect(findings[0]?.message).toContain("1 </div> with no opening <div>.");
+      expect(findings[0]?.message).toContain("sit outside it: #b, <section>.");
+      expect(await lintExtra("</div><div></div>")).toMatchObject([{ severity: "warning" }]);
+    });
+
+    it("only warns when the stray tag cannot have closed the root", async () => {
+      const html = compositionWithBodyPrefix("").replace(
+        "<script>",
+        '<audio data-start="0" data-duration="1"></audio></section><script>',
+      );
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toMatchObject([
+        { severity: "warning", message: "This file has 1 </section> with no opening <section>." },
+      ]);
+    });
+
+    it("only warns when a browser ignores the stray tag, as inside a <template>", async () => {
+      const inside = '<template><div></div></div></template><div data-start="0"></div>';
+      expect(await lintExtra(inside)).toMatchObject([
+        { severity: "warning", message: "This file has 1 </div> with no opening <div>." },
+      ]);
+    });
+
+    it("ignores closing tags in comments, scripts, styles, attributes and raw text", async () => {
+      const hidden = `<!-- </div> --><script>const s = "</div>";</script><style>/* </div> */</style>
+        <p title="</div>"></p><textarea></div></textarea>`;
+      expect(await lintExtra(hidden)).toEqual([]);
+    });
+
+    it("accepts balanced markup, a <template> file and nested svg", async () => {
+      const balanced = "<section><svg><g><g/></g\n></svg><p><span>A</span\n></p></section>";
+      expect(await lintExtra(balanced)).toEqual([]);
+      expect(await lintExtra("", `<template><div>${balanced}</div></template>`)).toEqual([]);
+      const file = `<template><div data-composition-id="s">${balanced}</div></template>`;
+      const { findings } = await lintHyperframeHtml(file, { isSubComposition: true });
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toEqual([]);
     });
   });
 

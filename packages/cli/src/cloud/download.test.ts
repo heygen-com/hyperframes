@@ -142,6 +142,32 @@ describe("cloud/download", () => {
     ).rejects.toThrow(/HTTP 404/);
   });
 
+  it("redacts presigned query parameters from download errors", async () => {
+    const dest = join(dir, "secret.bin");
+    const secret = "sample-sig-12345";
+    const token = "sample-token-67890";
+    const presigned = `https://example.invalid/renders/out.mp4?X-Amz-Signature=${secret}&X-Amz-Security-Token=${token}`;
+    await expect(
+      downloadToFile(presigned, dest, { fetchImpl: makeErrorFetch(403, "Forbidden") }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      return (
+        msg.includes("https://example.invalid/renders/out.mp4") &&
+        msg.includes("HTTP 403") &&
+        !msg.includes(secret) &&
+        !msg.includes(token)
+      );
+    });
+    const emptyBodyFetch: typeof fetch = (async () =>
+      new Response(null, { status: 200 })) as unknown as typeof fetch;
+    await expect(downloadToFile(presigned, dest, { fetchImpl: emptyBodyFetch })).rejects.toSatisfy(
+      (error: unknown) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        return msg.includes("empty response body") && !msg.includes(secret) && !msg.includes(token);
+      },
+    );
+  });
+
   it("rejects truncated downloads when bytes received < content-length", async () => {
     // Returns 10 bytes but declares content-length: 20.
     const dest = join(dir, "truncated.bin");

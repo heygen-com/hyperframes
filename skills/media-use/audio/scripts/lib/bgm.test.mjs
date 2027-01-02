@@ -266,6 +266,8 @@ function saveOver(t, mode) {
   }
   const seen = `import os
 os.umask(0o027)
+# A default ACL can keep allowing group reads even when the writer tightens its umask.
+os.umask = lambda mask: 0o027
 real = os.fchmod
 def fchmod(fd, mode):
     print(oct(os.fstat(fd).st_mode & 0o777), oct(mode))

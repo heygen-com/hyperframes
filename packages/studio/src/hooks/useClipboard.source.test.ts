@@ -3,12 +3,21 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installReactActEnvironment, mountReactHarness } from "./domSelectionTestHarness";
+import {
+  beginStudioManualEditGesture,
+  endStudioManualEditGesture,
+} from "../components/editor/manualEdits";
+import { usePreviewPersistence } from "./usePreviewPersistence";
+import { useEditHistoryActions } from "./useEditHistoryActions";
 import { useClipboard } from "./useClipboard";
 import { usePlayerStore, type TimelineElement } from "../player";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
-import { trackedStudioEdit } from "../utils/studioPendingEdits";
+import { flushStudioPendingEdits, trackedStudioEdit } from "../utils/studioPendingEdits";
 import { setCompositionSourceMap } from "../components/editor/domEditingDom";
+
+installReactActEnvironment();
 
 // Saved without hf-ids and with no element id: the preview stamps ids only in memory.
 const SAVED = `<!doctype html><html><body>
@@ -103,7 +112,7 @@ function mountClipboard(
   sub = SUB,
   bundle: (host: Element) => void = () => {},
   saved = SAVED,
-  view = { path: "index.html" },
+  view: { path: string; project?: string } = { path: "index.html" },
 ) {
   const files: Record<string, string> = { "index.html": saved, "compositions/sub.html": sub };
   const fail = { on: false };
@@ -111,6 +120,7 @@ function mountClipboard(
   const domSelectionRef = { current: domSelection };
   stubFiles(files, fail, delayMs);
   const iframe = mountPreview(sub, bundle, saved);
+  const showToast = vi.fn();
   const writes: string[] = [];
   const deleted: string[] = [];
   const writeProjectFile = async (_path: string, content: string) => {
@@ -119,10 +129,10 @@ function mountClipboard(
   let api: ReturnType<typeof useClipboard> | null = null;
   function Harness() {
     api = useClipboard({
-      projectId: "p",
+      projectId: view.project ?? "p",
       activeCompPath: view.path,
       domEditSelectionRef: domSelectionRef,
-      showToast: () => {},
+      showToast,
       writeProjectFile,
       recordEdit: async () => {},
       reloadPreview: () => {},
@@ -140,6 +150,7 @@ function mountClipboard(
   const clipboard = () => api as ReturnType<typeof useClipboard>;
   const rerender = () => act(() => root?.render(React.createElement(Harness)));
   return {
+    showToast,
     rerender,
     clipboard,
     writes,
@@ -328,7 +339,158 @@ describe("copy of a sub-composition clip", () => {
   });
 });
 
+function changeWhileWaiting(
+  outcome: string,
+  view: { project: string; path: string },
+  rerender: () => void,
+) {
+  if (outcome === "unmount") {
+    act(() => root?.unmount());
+    root = null;
+  }
+  if (outcome === "project" || outcome === "composition") {
+    if (outcome === "project") view.project = "other";
+    else view.path = "compositions/sub.html";
+    rerender();
+  }
+  if (outcome === "deselect") clearSelection();
+  if (outcome === "change") {
+    const other = {
+      id: "other",
+      domId: "other",
+      tag: "p",
+      start: 0,
+      duration: 1,
+      track: 1,
+      sourceFile: view.path,
+    };
+    usePlayerStore.setState({
+      elements: [TITLE, other],
+      selectedElementId: other.id,
+      selectedElementIds: new Set([other.id]),
+    });
+  }
+}
+
+function expectDuplicateResult(
+  outcome: string,
+  writes: string[],
+  showToast: ReturnType<typeof vi.fn>,
+) {
+  if (outcome === "change") {
+    expect(writes[0]?.match(/>Other<\/p>/g)).toHaveLength(2);
+    expect(writes[0]).not.toContain(">Title</h1>");
+  } else if (outcome !== "refused") expect(showToast).not.toHaveBeenCalled();
+  else expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
+}
+
 describe("copy order", () => {
+  it.each([
+    "applied",
+    "draining",
+    "refused",
+    "unmount",
+    "project",
+    "composition",
+    "deselect",
+    "change",
+    "undo again",
+    "held gesture",
+  ])("duplicates the selection left by Undo (%s)", async (outcome) => {
+    selectTitle();
+    const view = { project: "p", path: "index.html" };
+    const saved = ensureHfIds(SAVED).replace(
+      "</h1>",
+      '</h1><p id="other" data-start="0" data-duration="1" data-track-index="1">Other</p>',
+    );
+    const { clipboard, writes, files, writeProjectFile, showToast, rerender, iframe } =
+      mountClipboard(null, SUB, undefined, saved, view);
+    let answer!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let sent!: () => void;
+    const started = new Promise<void>((resolve) => {
+      sent = resolve;
+    });
+    const stepped = vi.fn();
+    let history!: ReturnType<typeof useEditHistoryActions>;
+    const reloadPreview = vi.fn();
+    function History() {
+      const { syncHistoryPreviewAfterApply, settlePendingEdits } = usePreviewPersistence({
+        previewIframeRef: { current: iframe },
+        activeCompPathRef: { current: view.path },
+        readOptionalProjectFile: async (path) => files[path]!,
+        writeProjectFile,
+        recordEdit: async () => {},
+        showToast: vi.fn(),
+        reloadPreview,
+      });
+      history = useEditHistoryActions({
+        projectId: "p",
+        writeProjectFile,
+        readProjectFile: async (path) => files[path]!,
+        readOptionalProjectFile: async (path) => files[path]!,
+        showToast: vi.fn(),
+        waitForPendingDomEditSaves: async () => {
+          if (outcome !== "draining") return;
+          sent();
+          await reply;
+          await settlePendingEdits();
+        },
+        editHistory: {
+          undo: ({ serialize }) =>
+            serialize!(["index.html"], async () => {
+              stepped();
+              sent();
+              await reply;
+              if (["refused", "unmount", "project", "composition", "deselect"].includes(outcome))
+                return { ok: false, reason: "failed" };
+              files["index.html"] = saved.replace(/<h1[\s\S]*<\/h1>/, "");
+              return {
+                ok: true,
+                label: "Undo Duplicate",
+                paths: ["index.html"],
+                files: {
+                  "index.html": { previous: saved, restored: files["index.html"] },
+                },
+              };
+            }),
+          redo: vi.fn(),
+        },
+        syncHistoryPreviewAfterApply,
+      });
+      return null;
+    }
+    const historyRoot = mountReactHarness(React.createElement(History));
+    const held = outcome === "held gesture" ? iframe.contentDocument!.querySelector("h1") : null;
+    try {
+      const undone = history.undo();
+      await started;
+      const duplicated = clipboard().handleDuplicate();
+      const writesAtExport = flushStudioPendingEdits().then(() => writes.length);
+      changeWhileWaiting(outcome, view, rerender);
+      if (held) beginStudioManualEditGesture(held, "move");
+      const again = outcome === "undo again" ? history.undo() : null;
+      answer();
+      await undone;
+      await again;
+      if (held) {
+        expect(held.isConnected).toBe(true);
+        expect(reloadPreview).not.toHaveBeenCalled();
+      }
+      expect(stepped).toHaveBeenCalledTimes(1);
+      const copies = outcome === "refused" || outcome === "change";
+      expect(await duplicated).toBe(copies);
+      expect(await writesAtExport).toBe(copies ? 1 : 0);
+      expect(writes).toHaveLength(copies ? 1 : 0);
+      expectDuplicateResult(outcome, writes, showToast);
+    } finally {
+      if (held) endStudioManualEditGesture(held);
+      act(() => historyRoot.unmount());
+    }
+  });
+
   it("waits for a DOM edit save still in flight", async () => {
     selectTitle();
     const { clipboard, writes, files } = mountClipboard();

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PageCompositorInstallOptions } from "./engineModePageComposite.js";
 import { init } from "./hyper-shader.js";
 
 // The slice of a paused GSAP timeline that init() drives: time() fires the callbacks it
@@ -115,6 +116,32 @@ describe("the loading panel", () => {
   it("is never added to a still-capture page, so snapshot and check do not see it", async () => {
     (window as { __HF_REPLAY_SKIPPED_FRAMES?: boolean }).__HF_REPLAY_SKIPPED_FRAMES = true;
     expect(await panelSeenDuringPrewarm()).toBe(false);
+  });
+});
+
+describe("the page's transition list", () => {
+  it("keeps the transitions of every part, once each", async () => {
+    stubGsap();
+    stubWebGl();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mountScenes(["a1", "a2", "b1", "b2"]);
+    const hf: { transitions?: Array<{ fromScene: string; time: number }> } = {};
+    vi.stubGlobal("__hf", hf);
+    const part = async (scenes: string[], time: number) => {
+      init({ bgColor: "#000", scenes, transitions: [{ time, duration: 0.5, shader: "glitch" }] });
+      await prewarmDone();
+    };
+
+    await part(["a1", "a2"], 1);
+    await part(["b1", "b2"], 2);
+    await part(["b1", "b2"], 3);
+    await part(["a2", "a1"], 4);
+
+    expect(hf.transitions?.map((t) => [t.fromScene, t.time])).toEqual([
+      ["a1", 1],
+      ["b1", 3],
+      ["a2", 4],
+    ]);
   });
 });
 
@@ -380,5 +407,40 @@ describe("a document without IndexedDB access", () => {
     await prewarmDone();
     expect(open).toHaveBeenCalled();
     expect(warn.mock.calls.flat()).not.toContain(denied);
+  });
+});
+
+describe("the accent color in a render", () => {
+  async function renderedAccent(accentColor: string): Promise<readonly number[] | undefined> {
+    stubGsap();
+    vi.stubGlobal("__HF_VIRTUAL_TIME__", {});
+    vi.stubGlobal("__HF_PAGE_SIDE_COMPOSITING__", true);
+    const install = vi.fn((_options: PageCompositorInstallOptions) => true);
+    vi.resetModules();
+    vi.doMock("./engineModePageComposite.js", () => ({ installPageSideCompositor: install }));
+    try {
+      const { init: initFresh } = await import("./hyper-shader.js");
+      mountScenes(["s1", "s2"]);
+      initFresh({
+        bgColor: "#000",
+        accentColor,
+        scenes: ["s1", "s2"],
+        transitions: [{ time: 2, duration: 0.8, shader: "light-leak" }],
+      });
+      return install.mock.calls[0]?.[0].accentColors.accent;
+    } finally {
+      vi.doUnmock("./engineModePageComposite.js");
+    }
+  }
+
+  it.each(["#f60", "f60", "#F60", "#f60c", "#ff6600", "#ff6600cc"])(
+    "reads %s as orange",
+    async (accentColor) => {
+      expect(await renderedAccent(accentColor)).toEqual([1, 0.4, 0]);
+    },
+  );
+
+  it.each(["red", "#f6", "#ff660"])("falls back to gray for %s", async (accentColor) => {
+    expect(await renderedAccent(accentColor)).toEqual([0.5, 0.5, 0.5]);
   });
 });

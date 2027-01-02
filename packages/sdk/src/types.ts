@@ -18,7 +18,7 @@ export interface VariableUsageReport {
   undeclaredReads: string[];
   /**
    * True when any script accesses variables opaquely (computed keys, escaping
-   * values object…) — usedIds is then a lower bound and unusedDeclarations
+   * values object…) or is a file next to the composition — usedIds is then a lower bound and unusedDeclarations
    * may be false positives.
    */
   scanIncomplete: boolean;

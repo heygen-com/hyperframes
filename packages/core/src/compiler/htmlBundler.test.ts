@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHTML } from "linkedom";
 import { parse as parseJs } from "acorn";
-import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi, onTestFinished } from "vitest";
 import {
   bundleToSingleHtml,
+  resolveSceneEntry,
   emitRootCompositionVariableStyles,
   parsesAsScript,
 } from "./htmlBundler";
@@ -333,6 +334,279 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain("direct scene");
     expect(bundled).not.toContain("wrong entry");
     expect(bundled).toContain(".direct-scene { color: rgb(1, 2, 3); }");
+  });
+
+  it("keeps a template index as the default entry when another page mounts it", async () => {
+    const dir = makeTempProject({
+      "index.html": '<template><div data-composition-id="main">Index scene</div></template>',
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="main" data-composition-src="index.html"></div>
+      </div></body></html>`,
+    });
+    const bundled = await bundleToSingleHtml(dir);
+    expect(bundled).toContain("Index scene");
+    expect(bundled).not.toContain('data-composition-id="portrait"');
+  });
+
+  it.each([
+    ["shared", "wide"],
+    ["tall", "portrait"],
+  ])("bundles the selected %s scene with its own page", async (scene, expected) => {
+    const page = (root: string, child: string) => `<!doctype html><html><body>
+      <div data-composition-id="${root}" data-width="320" data-height="180" data-duration="6">
+        <div data-composition-id="shared" data-composition-src="compositions/shared.html"></div>
+        <div data-composition-id="${child}" data-composition-src="compositions/${child}.html"></div>
+      </div></body></html>`;
+    const entryFile = `compositions/${scene}.html`;
+    const dir = makeTempProject({
+      "index.html": page("wide", "intro"),
+      "index.9x16.html": page("portrait", "tall"),
+      [entryFile]: `<template><div data-composition-id="${scene}" data-duration="6">Selected scene</div></template>`,
+    });
+    const bundled = await bundleToSingleHtml(dir, { entryFile });
+    expect(bundled).toContain(`data-composition-id="${expected}"`);
+    expect(bundled).toContain("Selected scene");
+  });
+
+  it.each(["index.html", "hyperframes.json", ".git"])(
+    "does not take a page from a nested project marked by %s",
+    (marker) => {
+      const dir = makeTempProject({
+        "index.html": "<div data-composition-id='wide'></div>",
+        ["other/" + marker]: "",
+        "other/pages/portrait.html":
+          '<div data-composition-id="other"><div data-composition-id="tall" data-composition-src="compositions/tall.html"></div></div>',
+        "compositions/tall.html":
+          '<template><div data-composition-id="tall">Outer scene</div></template>',
+      });
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      expect(resolveSceneEntry(dir, "compositions/tall.html").shell).toBeNull();
+    },
+  );
+
+  it.each(["compositions", "pages/compositions"])(
+    "uses assets next to the mounted file in %s",
+    async (folder) => {
+      const entryFile = folder + "/tall.html";
+      const dir = makeTempProject({
+        "index.html": "<div data-composition-id='wide'></div>",
+        "pages/portrait.html":
+          '<html><head><script src="theme.js"></script></head><body><div data-composition-id="portrait"><div data-composition-id="tall" data-composition-src="compositions/tall.html"></div></div></body></html>',
+        [entryFile]:
+          '<template><div data-composition-id="tall"><img id="cover" src="poster.png"><script src="theme.js"></script><script>window.classicPoster = __hyperframes.assetUrl("poster.png");</script><script type="module">window.modulePoster = __hyperframes.assetUrl("poster.png");</script></div></template>',
+        [folder + "/poster.png"]: "scene-cover",
+        [folder + "/theme.js"]: "window.loadedSceneTheme = true;",
+        "pages/theme.js": "window.loadedPageTheme = true;",
+        "poster.png": "wrong-cover",
+      });
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      const { document } = parseHTML(bundled);
+      expect
+        .soft(document.getElementById("cover")?.getAttribute("src"))
+        .toBe(inlinedAs("image/png", "scene-cover"));
+      const cover = document.getElementById("cover");
+      expect
+        .soft(cover?.closest("[data-composition-file]")?.getAttribute("data-composition-file"))
+        .toBe(entryFile);
+      for (const key of ["classicPoster", "modulePoster"]) {
+        const script = [...document.querySelectorAll("script")].find((el) =>
+          el.textContent?.includes(key),
+        );
+        expect.soft(script?.textContent?.includes(JSON.stringify(entryFile)), key).toBe(true);
+      }
+      expect.soft(bundled.includes("loadedSceneTheme")).toBe(true);
+      expect(bundled.includes("loadedPageTheme")).toBe(true);
+    },
+  );
+
+  it("tracks the missing local scene before falling back to a shared scene", async () => {
+    const dir = makeTempProject({
+      "index.html": "<div data-composition-id='wide'></div>",
+      "pages/portrait.html":
+        '<div data-composition-id="portrait"><div data-composition-id="tall" data-composition-src="compositions/tall.html"></div></div>',
+      "compositions/tall.html":
+        '<template><div data-composition-id="tall">Shared scene</div></template>',
+    });
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const reads = new Set<string>();
+    await bundleToSingleHtml(dir, {
+      entryFile: "compositions/tall.html",
+      onRead: (path) => reads.add(path),
+    });
+    expect(reads).toContain(join(dir, "pages/compositions/tall.html"));
+  });
+
+  it("keeps a nested page's own scene ahead of a shared scene with the same name", async () => {
+    const dir = makeTempProject({
+      "index.html": "<div data-composition-id='wide'></div>",
+      "pages/portrait.html":
+        '<div data-composition-id="portrait"><div data-composition-id="tall" data-composition-src="compositions/tall.html"></div></div>',
+      "compositions/tall.html":
+        '<template><div data-composition-id="tall">Shared scene</div></template>',
+      "pages/compositions/tall.html":
+        '<template><div data-composition-id="tall">Local scene</div></template>',
+    });
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    expect(resolveSceneEntry(dir, "compositions/tall.html").shell).toBeNull();
+    const bundled = await bundleToSingleHtml(dir, { entryFile: "pages/compositions/tall.html" });
+    expect(bundled).toContain('data-composition-id="portrait"');
+    expect(bundled).toContain("Local scene");
+    expect(bundled).not.toContain("Shared scene");
+  });
+
+  it.each(["compositions/tall.html", "../../compositions/tall.html"])(
+    "finds a nested page mounting %s without picking a generated or unused scene",
+    async (src) => {
+      const page = (
+        id: string,
+      ) => `<div data-composition-id="${id}" data-width="180" data-height="320">
+        <div data-composition-id="tall" data-composition-src="${src}"></div></div>`;
+      const entryFile = "compositions/tall.html";
+      const dir = makeTempProject({
+        "index.html": "<div data-composition-id='wide'></div>",
+        "compositions/draft.html": page("draft"),
+        "dist/copy.html": page("build"),
+        "node_modules/library/page.html": page("dependency"),
+        ".old/portrait.html": page("old"),
+        "pages/versions/portrait.html": page("portrait"),
+        [entryFile]:
+          '<template><div data-composition-id="tall" data-duration="2">Tall scene</div></template>',
+      });
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      expect(bundled).toContain('data-composition-id="portrait"');
+      expect(bundled).toContain("Tall scene");
+    },
+  );
+
+  it.each([
+    [
+      "inline",
+      '<div data-composition-id="earlier" data-width="640" data-height="360"></div>',
+      'data-composition-id="outer"',
+      640,
+      360,
+    ],
+    [
+      "external",
+      '<div data-composition-id="other" data-composition-src="other.html"></div>',
+      'data-composition-id="outer"',
+      500,
+      300,
+    ],
+    ["anonymous", "", 'data-width="400"', 360, 640],
+    [
+      "inherited width",
+      '<div data-composition-id="partial" data-composition-src="partial.html"></div><div data-composition-id="partial" data-composition-src="partial.html" data-width="500"></div>',
+      'data-composition-id="outer"',
+      500,
+      300,
+    ],
+    [
+      "overwritten fallback",
+      '<div data-composition-id="partial" data-composition-src="partial.html"><div data-composition-id="lost" data-width="500" data-height="300"></div></div>',
+      'data-composition-id="outer"',
+      360,
+      640,
+    ],
+  ] as const)(
+    "keeps the page viewport for a nested scene (%s)",
+    async (_, before, attrs, width, height) => {
+      const dir = makeTempProject({
+        "index.html": `<div data-composition-id="page">${before}<div ${attrs} data-composition-src="outer.html"></div></div>`,
+        "partial.html":
+          '<template><div data-composition-id="partial" data-height="300">Partial</div></template>',
+        "other.html":
+          '<template><div data-composition-id="other" data-width="500" data-height="300">Other</div></template>',
+        "outer.html": `<template><div data-composition-id="outer" data-width="360" data-height="640">
+        <div data-composition-id="inner" data-composition-src="inner.html"></div></div></template>`,
+        "inner.html":
+          '<template><div data-composition-id="inner" data-width="640" data-height="360">Inner</div></template>',
+      });
+      for (const entryFile of ["index.html", "inner.html"]) {
+        const { document } = parseHTML(await bundleToSingleHtml(dir, { entryFile }));
+        const first = document.querySelector("[data-composition-id][data-width][data-height]");
+        expect(first?.getAttribute("data-width")).toBe(String(width));
+        expect(first?.getAttribute("data-height")).toBe(String(height));
+      }
+    },
+  );
+
+  it("finds a plain page's mount without selecting from its inert templates", () => {
+    const entryFile = "compositions/live.html";
+    const template = '<template><div data-composition-id="scene"></div></template>';
+    const dir = makeTempProject({
+      "index.html": `<div data-composition-id="scene" data-composition-src="${entryFile}"></div>`,
+      [entryFile]: `${template}${template}<div data-composition-id="live"></div>`,
+    });
+    try {
+      const entry = resolveSceneEntry(dir, entryFile);
+      expect(entry.template).toBe(false);
+      expect(entry.shell).toContain(`data-composition-src="${entryFile}"`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds an indirect mount through the index before a direct mount on a sibling page", async () => {
+    const entryFile = "compositions/inner.html";
+    const dir = makeTempProject({
+      "index.html": `<html><head><script src="library.js"></script></head><body>
+        <div data-composition-id="wide" data-width="320" data-height="180" data-duration="10">
+          <div data-composition-id="outer" data-composition-src="compositions/outer.html"></div>
+        </div></body></html>`,
+      "library.js": "window.LIBRARY_FROM_WIDE = true;",
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="inner" data-composition-src="${entryFile}"></div>
+      </div></body></html>`,
+      "compositions/outer.html": `<template><div data-composition-id="outer" data-duration="8">
+        Parent only
+        <div data-composition-id="outer" data-composition-src="./compositions/outer.html"></div>
+        <div data-composition-id="inner" data-composition-src="${entryFile}" data-start="4"></div>
+      </div></template>`,
+      [entryFile]:
+        '<template><div data-composition-id="inner" data-duration="2">Only the selected scene</div></template>',
+    });
+    try {
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      const { document } = parseHTML(bundled);
+      const root = document.querySelector('[data-composition-id="wide"]');
+      expect(root?.getAttribute("data-duration")).toBe("2");
+      expect(root?.textContent).toContain("Only the selected scene");
+      expect(root?.textContent).not.toContain("Parent only");
+      expect(bundled).toContain("window.LIBRARY_FROM_WIDE = true;");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips an unreachable cycle and a helper template before trying the next page", async () => {
+    const entryFile = "compositions/inner.html";
+    const dir = makeTempProject({
+      "index.html": `<html><body><div data-composition-id="wide">
+        <div data-composition-id="loop" data-composition-src="compositions/loop.html"></div>
+      </div></body></html>`,
+      "compositions/loop.html": `<template><div data-composition-id="loop">
+        <div data-composition-id="loop" data-composition-src="./compositions/loop.html"></div>
+      </div></template>
+      <template><div data-composition-id="unused" data-composition-src="${entryFile}"></div></template>`,
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="parent" data-composition-src="compositions/parent.html"></div>
+      </div></body></html>`,
+      "compositions/parent.html": `<template><div data-composition-id="parent">
+        <div data-composition-id="inner" data-composition-src="${entryFile}"></div>
+      </div></template>`,
+      [entryFile]:
+        '<template><div data-composition-id="inner" data-duration="2">Selected</div></template>',
+    });
+    try {
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      expect(bundled).toContain('data-composition-id="portrait"');
+      expect(bundled).not.toContain('data-composition-id="wide"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each(["", "<!-- Scene author notes -->\n"])(
@@ -1062,6 +1336,30 @@ describe("bundleToSingleHtml", () => {
 
     // Scripts from template should be included
     expect(bundled).toContain('__timelines["logo-reveal"]');
+  });
+
+  it("keeps an inline template's styles and scripts that sit beside its root", async () => {
+    const style = `<style>.logo { color: gold; }</style>`;
+    const script = `<script>window.logoScriptRan = true;</script>`;
+    const bundle = (template: string) =>
+      bundleToSingleHtml(
+        makeTempProject({
+          "index.html": `<!doctype html><html><body>
+  <div data-composition-id="main"><div data-composition-id="logo"></div></div>
+  <template id="logo-template">${template}</template></body></html>`,
+        }),
+      );
+
+    const inside = await bundle(
+      `<div data-composition-id="logo"><b class="logo">Logo</b>${style}${script}</div>`,
+    );
+    const beside = await bundle(
+      `${style}<div data-composition-id="logo"><b class="logo">Logo</b></div>${script}`,
+    );
+
+    expect(inside).toContain("color: gold");
+    expect(inside).toContain("window.logoScriptRan = true");
+    expect(beside).toBe(inside);
   });
 
   it("does not inline template when host already has content", async () => {

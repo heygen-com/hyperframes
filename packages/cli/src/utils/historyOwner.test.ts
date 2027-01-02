@@ -3,7 +3,13 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PREVIEW_NONCE_HEADER, previewProof } from "@hyperframes/core/preview-proof";
+import {
+  PREVIEW_NONCE_HEADER,
+  previewProof,
+  STUDIO_KEY_HEADER,
+  studioClientKey,
+  studioLinkCodeState,
+} from "@hyperframes/core/preview-proof";
 import {
   HistoryBusyError,
   openProjectHistory,
@@ -106,11 +112,15 @@ describe("saved history", () => {
 
 async function recordingPreview(proves = true) {
   const paths: string[] = [];
+  const codes: (string | undefined)[] = [];
   const server = createHttpServer((request, response) => {
     paths.push(request.url ?? "");
     response.setHeader("content-type", "application/json");
-    if (request.url !== "/__hyperframes_config")
+    if (request.url !== "/__hyperframes_config") {
+      const code = request.headers[STUDIO_KEY_HEADER];
+      codes.push(typeof code === "string" ? code : undefined);
       return response.end(JSON.stringify({ entries: [], entry: null }));
+    }
     const { localAddress = "", localPort = 0 } = request.socket;
     const config = { projectName: "p" };
     const nonce = request.headers[PREVIEW_NONCE_HEADER];
@@ -120,7 +130,7 @@ async function recordingPreview(proves = true) {
   await new Promise<void>((listening) => server.listen(0, "127.0.0.1", () => listening()));
   onTestFinished(() => new Promise<void>((done) => server.close(() => done())));
   const port = (server.address() as AddressInfo).port;
-  return { port, paths, url: `http://127.0.0.1:${port}/api/projects/p/history` };
+  return { port, paths, codes, url: `http://127.0.0.1:${port}/api/projects/p/history` };
 }
 
 describe("a preview its history lock names", () => {
@@ -158,10 +168,17 @@ describe("a preview its history lock names", () => {
     const preview = await recordingPreview();
     const dir = await heldByThisProcess(preview.url);
 
+    const start = Date.now();
     const via = await withOwner(dir, async (owner) => (await owner.list(), owner.via));
 
     expect(via).toBe("preview");
     expect(preview.paths).toContain("/api/projects/p/history");
+    expect(preview.codes.length).toBe(2);
+    const key = studioClientKey()!;
+    for (const code of preview.codes) {
+      expect(studioLinkCodeState(code, key, start)).toBe("valid");
+      expect(studioLinkCodeState(code, key, Date.now() + 30_000)).toBe("expired");
+    }
     expect(findPreviewServerForProject).not.toHaveBeenCalled();
   });
 

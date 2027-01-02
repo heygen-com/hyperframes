@@ -40,6 +40,7 @@ import {
   toCamel,
   getOwnText,
   setOwnText,
+  getChildNodeIndex,
   getSiblingIndex,
   gsapScriptFor,
   gsapScriptWhere,
@@ -66,7 +67,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
-import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
+import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
@@ -80,6 +81,7 @@ import {
   addAnimationWithKeyframesToScript,
   updateAnimationInScript,
   removeAnimationFromScript,
+  editAnimationsInScript,
   removePropertyFromAnimation,
   addKeyframeToScript,
   removeKeyframeFromScript,
@@ -96,6 +98,7 @@ import {
   removeArcPathFromScript,
   unrollDynamicAnimations,
   unrollTarget,
+  isStandaloneTweenCall,
   clipQueryRoot,
   retimeClipTweensInScript,
   tweensLeftBehind,
@@ -119,6 +122,7 @@ import {
   DANGEROUS_URI_SCHEMES,
   DANGEROUS_DATA_URI,
 } from "@hyperframes/core/html-attr-safety";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 export interface MutationResult {
   forward: JsonPatchOp[];
@@ -830,6 +834,7 @@ function handleRemoveElement(
     const parentEl = el.parentElement;
     const parentId = parentEl ? scopedIdForElement(parentEl) : null;
     const siblingIndex = getSiblingIndex(el);
+    const childNodeIndex = getChildNodeIndex(el);
     const html = el.outerHTML;
 
     // Collect all bare hf-ids in the subtree BEFORE removal so GSAP cascade
@@ -840,12 +845,10 @@ function handleRemoveElement(
 
     const path = elementPath(id);
     result.forward.push(patchRemove(path));
-    result.inverse.push(patchAdd(path, { html, parentId, siblingIndex }));
+    result.inverse.push(patchAdd(path, { html, parentId, siblingIndex, childNodeIndex }));
 
     if (edit) {
-      for (const subtreeId of subtreeIds) {
-        edit.after = cascadeRemoveAnimations(edit.after, subtreeId);
-      }
+      edit.after = cascadeRemoveAnimations(edit.after, subtreeIds);
     }
   }
 
@@ -855,19 +858,6 @@ function handleRemoveElement(
 }
 
 // ─── addElement handler ───────────────────────────────────────────────────────
-
-/**
- * Resolve all existing hf-ids in the document into `assigned` so that
- * mintHfId cannot issue an id that already exists in the composition.
- */
-function collectDocumentHfIds(document: Document): Set<string> {
-  const assigned = new Set<string>();
-  for (const el of querySelectorAllDeep(document, "[data-hf-id]")) {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  }
-  return assigned;
-}
 
 /**
  * Stamp data-hf-id onto every un-stamped element in `root` and its
@@ -902,9 +892,9 @@ function mintFragmentIds(root: Element, assigned: Set<string>): string {
  * The dispatch path skips validateOp, so these guards are re-enforced here:
  * never insert raw <script>, never silently drop extra roots.
  */
-function parseInsertableFragment(document: Document, html: string): Element | null {
-  // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
-  const tmp = document.createElement("div");
+function parseInsertableFragment(parent: Element, html: string): Element | null {
+  // Same holder as apply-patches.ts to avoid cross-document issues.
+  const tmp = holderUnder(parent);
   tmp.innerHTML = html;
   if (queryIncludingTemplates(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
@@ -952,13 +942,13 @@ function handleAddElement(
       : resolveEditable(parsed.document, parent);
   if (!parentEl || !opensInAPage(html, parentEl)) return EMPTY;
 
-  const node = parseInsertableFragment(parsed.document, html);
+  const node = parseInsertableFragment(parentEl, html);
   if (!node) return EMPTY;
 
   // Mint ids against the LIVE doc's existing id set (the #1 landmine — a fresh
   // ensureHfIds(fragment) is blind to existing doc ids and can collide).
   // Order: mint → capture outerHTML → insert → build patch (id needed for path).
-  const assigned = collectDocumentHfIds(parsed.document);
+  const assigned = hfIdsOf(parsed.document);
   const newId = mintFragmentIds(node, assigned);
   const stampedHtml = node.outerHTML;
 
@@ -1282,15 +1272,11 @@ function handleRemoveVariableDeclaration(parsed: ParsedDocument, id: string): Mu
 
 // ─── GSAP selector helpers ───────────────────────────────────────────────────
 
-function selectorMatchesId(selector: string, id: HfId): boolean {
-  return (
-    selector === `[data-hf-id="${id}"]` ||
-    selector === `[data-hf-id='${id}']` ||
-    selector === `#${id}`
-  );
+function selectorsForId(id: HfId): string[] {
+  return [`[data-hf-id="${id}"]`, `[data-hf-id='${id}']`, `#${id}`];
 }
 
-// v1 limitation: selectorMatchesId uses bare-id matching across the whole script, so a
+// v1 limitation: selectorsForId uses bare-id matching across the whole script, so a
 // selector targeting "hf-leaf" will cascade-remove animations for both "hf-parent/hf-leaf"
 // and any other element whose scoped or bare id matches "hf-leaf". Acceptable for typical
 // single-comp use; sub-composition authors with leaf-id collisions should use
@@ -1308,19 +1294,17 @@ function collectSubtreeHfIds(el: Element): string[] {
   return ids;
 }
 
-function cascadeRemoveAnimations(script: string, id: HfId): string {
-  // Re-parse after each removal: animation ids are positional, so removing one
-  // tween renumbers the survivors — ids from a single up-front parse go stale and
-  // no-op, orphaning later tweens on the removed element. Same fix as
-  // stripGsapForId in htmlParser.ts (R3 #3); this is its SDK-side twin.
+function cascadeRemoveAnimations(script: string, ids: HfId[]): string {
+  const selectors = new Set(ids.flatMap(selectorsForId));
   let current = script;
   for (;;) {
-    const parsedGsap = parseGsapScriptAcornForWrite(current);
-    if (!parsedGsap) return current;
-    const match = parsedGsap.located.find((l) => selectorMatchesId(l.animation.targetSelector, id));
-    if (!match) return current;
-    const next = removeAnimationFromScript(current, match.id);
-    if (next === current) return current; // guard against a non-removing match
+    const located = parseGsapScriptAcornForWrite(current)?.located ?? [];
+    const remove = located
+      .filter(({ animation }) => selectors.has(animation.targetSelector))
+      .map(({ id }) => id);
+    const next = editAnimationsInScript(current, { remove });
+    // Two tweens can share an id, and an id names only the first: look again until nothing goes.
+    if (next === current) return current;
     current = next;
   }
 }
@@ -1473,7 +1457,7 @@ function scriptEdits(parsed: ParsedDocument) {
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 
 // Build the GSAP target selector for an add op. The SDK's whole element↔tween
-// attribution is data-hf-id based (selectorMatchesId, cascadeRemoveAnimations,
+// attribution is data-hf-id based (selectorsForId, cascadeRemoveAnimations,
 // buildAnimationIdMap), so ALWAYS emit the canonical [data-hf-id="…"] form.
 //
 // Resolve the target first: a normal element resolves to itself (hf-id ==
@@ -1850,6 +1834,15 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
+function unrollVerdict(call: Parameters<typeof isStandaloneTweenCall>[0], animationId: string) {
+  if (isStandaloneTweenCall(call)) return null;
+  return canErr(
+    "E_TARGET_CHAINED",
+    `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
+    "Split the chain into separate statements in the script, then unroll.",
+  );
+}
+
 function gsapAnimationMissing(
   parsed: ParsedDocument,
   animationId: string,
@@ -1858,7 +1851,8 @@ function gsapAnimationMissing(
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
   const written = parseGsapScriptAcornForWrite(slot.text);
-  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const unrolled = forUnroll && written ? unrollTarget(written, animationId) : undefined;
+  if (unrolled) return unrollVerdict(unrolled.call, animationId);
   const located = written?.located ?? [];
   if (
     located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
@@ -1946,11 +1940,12 @@ export function validateOp(
       if (!op.html || op.html.trim().length === 0)
         return canErr("E_INVALID_HTML", "html must not be empty.");
       // Parse to check for <script> and zero-element fragments.
-      // Use the same temp-div pattern as apply-patches.ts for consistency.
-      const tmp = parsed.document.createElement("div");
+      const tmp = holderUnder(parent ?? parsed.document.body);
       tmp.innerHTML = op.html;
       if (tmp.firstElementChild === null)
         return canErr("E_INVALID_HTML", "html parses to zero element nodes.");
+      if (tmp.firstElementChild.nextElementSibling !== null)
+        return canErr("E_INVALID_HTML", "html must have one root element.", "Wrap it in one.");
       if (queryIncludingTemplates(tmp, "script").length > 0)
         return canErr(
           "E_INVALID_HTML",

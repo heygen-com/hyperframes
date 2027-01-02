@@ -2,13 +2,17 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
+  rmdirSync,
+  statSync,
   readdirSync,
   readlinkSync,
   realpathSync,
   type Stats,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createStagingDir, refuseReadOnly } from "./atomicFile.js";
+import { compareFiles } from "./fileId.js";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
 
@@ -86,6 +90,96 @@ export function hyperframesCacheDir(...parts: string[]): string {
 
 export function namedCacheDir(...parts: string[]): string | undefined {
   return process.env["HYPERFRAMES_CACHE_DIR"] ? hyperframesCacheDir(...parts) : undefined;
+}
+
+function profileWorkDir(cache: string, local: string): string | undefined {
+  const work = join(cache, "work");
+  if (!isAbsolute(cache) || within(work, local)) return undefined;
+  if (within(resolvedPath(work), resolvedPath(local))) return undefined;
+  for (const dir of [dirname(cache), cache, work]) {
+    const entry = lstatIfPresent(dir);
+    if (entry && !entry.isDirectory()) return undefined;
+  }
+  return work;
+}
+
+function prepareWorkDir(work: string): void {
+  mkdirSync(work, { recursive: true });
+  const probe = createStagingDir(work, "hf-render-");
+  try {
+    rmdirSync(probe);
+  } catch {}
+}
+
+function windowsWorkRoot(temp: string, local: string, cache: string, create: boolean): string {
+  try {
+    const used = statSync(temp, { bigint: true });
+    if (compareFiles(used, statSync(join(local, "Temp"), { bigint: true })) !== "same") return temp;
+    const work = profileWorkDir(cache, local);
+    if (!work) return temp;
+    let existing = work;
+    while (!lstatIfPresent(existing) && dirname(existing) !== existing)
+      existing = dirname(existing);
+    if (statSync(existing, { bigint: true }).dev !== used.dev) return temp;
+    if (create) prepareWorkDir(work);
+    else refuseReadOnly(existing);
+    return work;
+  } catch {
+    return temp;
+  }
+}
+
+let selected: { temp: string; local: string; cache: string; root: string } | undefined;
+
+function selectRenderWorkRoot(
+  create: boolean,
+  platform: NodeJS.Platform = process.platform,
+  temp: string = tmpdir(),
+  local: string | undefined = process.env["LOCALAPPDATA"],
+): string {
+  if (platform !== "win32" || !local || !isAbsolute(local)) return temp;
+  const cache = hyperframesCacheDir();
+  if (selected?.temp === temp && selected.local === local && selected.cache === cache)
+    return selected.root;
+  const root = windowsWorkRoot(temp, local, cache, create);
+  if (create) selected = { temp, local, cache, root };
+  return root;
+}
+
+export function renderWorkRoot(platform?: NodeJS.Platform, temp?: string, local?: string): string {
+  return selectRenderWorkRoot(true, platform, temp, local);
+}
+
+export function previewRenderWorkRoot(): string {
+  return selectRenderWorkRoot(false);
+}
+
+function legacyWindowsRenderRoot(local: string): string | undefined {
+  const parent = join(local, "hyperframes");
+  const work = join(parent, "work");
+  try {
+    if (lstatIfPresent(parent)?.isDirectory() && lstatIfPresent(work)?.isDirectory()) return work;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function renderCleanupRoots(temp: string = tmpdir()): string[] {
+  const local = process.env["LOCALAPPDATA"];
+  if (process.platform !== "win32" || !local || !isAbsolute(local)) return [temp];
+  const roots = new Set([temp]);
+  const legacy = legacyWindowsRenderRoot(local);
+  if (legacy) roots.add(legacy);
+  for (const cache of new Set([hyperframesCacheDir(), userCacheRoot()])) {
+    try {
+      const work = profileWorkDir(cache, local);
+      if (work && lstatIfPresent(work)?.isDirectory()) roots.add(work);
+    } catch {
+      continue;
+    }
+  }
+  return [...roots];
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

@@ -36,6 +36,7 @@ export interface DownloadOptions {
   partBytes?: number;
   /** Replace a link at `destPath` with the download instead of writing to the file it points at. */
   replaceLink?: boolean;
+  beforeRename?: (destination: string) => undefined;
 }
 
 export interface DownloadResult {
@@ -104,7 +105,9 @@ export async function downloadToFile(
         try {
           res ??= await get(`bytes=${part.at}-${end}`);
           assertOk(res, url);
-          if (res.status !== 206) throw new Error(`Failed to download ${url}: range ignored`);
+          if (res.status !== 206) {
+            throw new Error(`Failed to download ${safeUrl(url)}: range ignored`);
+          }
           await pump(res, part);
           if (part.at > end) return;
           throw new Error(`connection closed at byte ${part.at}`);
@@ -112,7 +115,7 @@ export async function downloadToFile(
           if (signal.aborted) throw error;
           if (attempt === RETRIES) {
             throw new Error(
-              `Failed to download ${url}: bytes ${start}-${end} dropped ${RETRIES + 1} times`,
+              `Failed to download ${safeUrl(url)}: bytes ${start}-${end} dropped ${RETRIES + 1} times`,
               { cause: error },
             );
           }
@@ -156,6 +159,7 @@ export async function downloadToFile(
     if (firstError !== undefined) throw firstError;
     options.signal?.throwIfAborted();
     if (previous?.isFile()) chmodSync(stagedFile, previous.mode & 0o777);
+    options.beforeRename?.(destination);
     renameSync(stagedFile, destination);
   } catch (error) {
     const reason = options.signal?.reason;
@@ -167,12 +171,21 @@ export async function downloadToFile(
   return { path: destPath, bytes };
 }
 
+function safeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split(/[?#]/, 1)[0] ?? "";
+  }
+}
+
 function assertOk(res: Response, url: string): void {
   if (!res.ok) {
-    throw new Error(`Failed to download ${url}: HTTP ${res.status} ${res.statusText}`);
+    throw new Error(`Failed to download ${safeUrl(url)}: HTTP ${res.status} ${res.statusText}`);
   }
   if (!res.body) {
-    throw new Error(`Failed to download ${url}: empty response body`);
+    throw new Error(`Failed to download ${safeUrl(url)}: empty response body`);
   }
 }
 

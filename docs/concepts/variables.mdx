@@ -136,7 +136,9 @@ Use direct bindings for the normal cases:
 - `data-var-text` replaces the element’s own text.
 - `data-var-src` replaces an image, video, audio, or source URL.
 - Scalar variables are available as CSS custom properties such as
-  `var(--accent)`.
+  `var(--accent)`. Write titles as plain text. CSS custom properties can contain
+  CSS escapes. For the original text, use `data-var-text` or
+  `window.__hyperframes.getVariables()`.
 
 Use `window.__hyperframes.getVariables()` only when the result needs conditions,
 loops, or derived values:
@@ -177,7 +179,8 @@ npx hyperframes render \
 
 The film takes the length and the sound of the clip you pass, not the
 placeholder's. A 3 second placeholder swapped for a 5 second clip renders 5
-seconds, and that clip's sound is mixed once.
+seconds, and that clip's sound is mixed once. If you bind a `<source>` inside
+a `<video>`, the selected file plays at the volume set on the video.
 
 Limits:
 

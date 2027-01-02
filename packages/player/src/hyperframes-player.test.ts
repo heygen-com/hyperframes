@@ -3730,6 +3730,30 @@ describe("HyperframesPlayer video mode", () => {
     }
   });
 
+  it("in Safari seeks a loaded video to its own place once, so its picture never falls back", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Macintosh AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15",
+    );
+    const video = videoOf(player);
+    const seeks: number[] = [];
+    Object.defineProperty(video, "currentTime", {
+      get: () => 0,
+      set: (t: number) => seeks.push(t),
+      configurable: true,
+    });
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toHaveLength(1);
+    expect(seeks[0]).toBeGreaterThan(0);
+    expect(seeks[0]).toBeLessThan(0.001);
+
+    video.dispatchEvent(new Event("seeking"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "already sought as it loaded").toHaveLength(1);
+    video.dispatchEvent(new Event("emptied"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "loaded anew").toHaveLength(2);
+  });
+
   it("keeps the playback rate across a new src", () => {
     player.playbackRate = 2;
 
@@ -4034,6 +4058,30 @@ describe("HyperframesPlayer video mode", () => {
     );
   });
 
+  it.each([
+    ["before the start", 3, -10, 0, "0:00 / 1:00", "0%"],
+    ["past the end", 55, 10, 60, "1:00 / 1:00", "100%"],
+  ])("stops at the film's edge when a skip goes %s", (_name, from, skip, edge, time, width) => {
+    player.setAttribute("controls", "");
+    loadMetadata(videoOf(player), 60);
+    player.currentTime = from;
+
+    player.currentTime += skip;
+    player.currentTime += skip;
+
+    expect(player.currentTime).toBe(edge);
+    expect(player.shadowRoot?.querySelector(".hfp-time")?.textContent).toBe(time);
+    expect(player.shadowRoot?.querySelector<HTMLElement>(".hfp-progress")?.style.width).toBe(width);
+
+    player.currentTime -= skip;
+    expect(player.currentTime).toBe(edge - skip);
+  });
+
+  it("keeps a seek made before the duration is known", () => {
+    player.seek(3);
+    expect(player.currentTime).toBe(3);
+  });
+
   it.each([false, true])("restores current controls state with paused=%s", (paused) => {
     loadMetadata(videoOf(player), 60);
     player.playbackRate = 2;
@@ -4123,6 +4171,82 @@ describe("HyperframesPlayer composition behaviour outside video mode", () => {
     player.setAttribute("src", "other-composition.html");
 
     expect(player.paused).toBe(false);
+  });
+
+  describe("direct timeline source changes", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(() => {});
+    });
+    afterEach(() => vi.useRealTimers());
+
+    function loadTimeline(player: CompositionPlayer, time = 0, paused = true) {
+      const timeline = {
+        duration: () => 5,
+        time: vi.fn(() => time),
+        paused: () => paused,
+        seek: vi.fn(),
+        play: vi.fn(),
+        pause: vi.fn(),
+      };
+      const frame = player.iframeElement;
+      stubIframeContentDocument(frame, null);
+      Object.defineProperty(frame, "contentWindow", {
+        configurable: true,
+        value: { __timelines: { main: timeline }, postMessage: vi.fn() },
+      });
+      frame.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(200);
+      return timeline;
+    }
+
+    it("shows the replacement's paused frame at ready and plays on the first click", () => {
+      const player = createPlayer({ src: COMPOSITION, controls: "" });
+      loadTimeline(player);
+      player.currentTime = 2;
+      player.play();
+      const button = player.shadowRoot?.querySelector<HTMLButtonElement>(".hfp-play-btn");
+      const state = () => [player.paused, player.currentTime, button?.getAttribute("aria-label")];
+      const ready = vi.fn(state);
+      player.addEventListener("ready", ready);
+      player.setAttribute("src", "next.html");
+      expect(state()).toEqual([false, 2, "Pause"]);
+
+      const next = loadTimeline(player);
+      expect(ready).toHaveReturnedWith([true, 0, "Play"]);
+      expect(next.play).not.toHaveBeenCalled();
+      button?.click();
+      expect(next.play).toHaveBeenCalledOnce();
+      expect(state()).toEqual([false, 0, "Pause"]);
+    });
+
+    it("tracks an already running replacement from its own time without restarting it", () => {
+      const player = createPlayer({ src: COMPOSITION, controls: "" });
+      loadTimeline(player);
+      player.setAttribute("src", "next.html");
+
+      const next = loadTimeline(player, 1.5, false);
+      expect(player.paused).toBe(false);
+      expect(player.currentTime).toBe(1.5);
+      expect(player.shadowRoot?.querySelector(".hfp-time")?.textContent).toBe("0:01 / 0:05");
+      next.time.mockReturnValue(2);
+      vi.advanceTimersByTime(150);
+      expect(player.currentTime).toBe(2);
+      expect(next.play).not.toHaveBeenCalled();
+    });
+
+    it.each(["autoplay", "play()"])("honors %s for the replacement", (request) => {
+      const player = createPlayer({ src: COMPOSITION });
+      const first = loadTimeline(player);
+      player.setAttribute("src", "next.html");
+      if (request === "autoplay") player.setAttribute("autoplay", "");
+      else player.play();
+
+      const next = loadTimeline(player);
+      expect(next.play).toHaveBeenCalledOnce();
+      expect(first.play).not.toHaveBeenCalled();
+      expect(player.paused).toBe(false);
+    });
   });
 
   it("keeps the last clock sample when a direct timeline pauses", () => {
@@ -4889,6 +5013,37 @@ describe("HyperframesPlayer asset-ready gate", () => {
       vi.useRealTimers();
       player.remove();
     }
+  });
+
+  it("waits for a stalled opening clip only where play starts on it, as past a play range", async () => {
+    const waitAt = async (time: number, rangeEnd?: string) => {
+      const player = await createConnectedPlayer();
+      if (rangeEnd) player.setAttribute("range-end", rangeEnd);
+      const { doc, video } = createStalledVideoDoc();
+      video.setAttribute("data-start", "0");
+      video.setAttribute("data-duration", "2");
+      const defaultView = {
+        Element,
+        HTMLMediaElement,
+        __player: { getTime: () => time, getDuration: () => 10 },
+        requestAnimationFrame: (frame: FrameRequestCallback) =>
+          setTimeout(() => frame(performance.now()), 16),
+        cancelAnimationFrame: clearTimeout,
+      };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      player._waitForAssetsReady(doc);
+      return player;
+    };
+    const past = await waitAt(7, "6");
+    const within = await waitAt(5, "6");
+    const free = await waitAt(7);
+
+    await vi.waitFor(() => expect([within.assetsReady, free.assetsReady]).toEqual([true, true]), {
+      timeout: 4000,
+    });
+    expect(past.assetsReady).toBe(false);
+
+    for (const player of [past, within, free]) player.remove();
   });
 
   it("fires painted only after the raised loader has faded out, not at assetsready", async () => {

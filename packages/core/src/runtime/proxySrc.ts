@@ -67,3 +67,13 @@ export function stillStandsIn(el: Element): boolean {
   const held = heldPosters.get(el);
   return held !== undefined && performance.now() - held.since < STILL_STANDS_IN_MS;
 }
+
+const choosingItsSource = new WeakSet<Element>();
+/** Held, or just given its address: the browser reads as "no source", yet that is not a failed clip. */
+export const isChoosingItsSource = (el: Element): boolean =>
+  isHeldUntilDue(el) || (choosingItsSource.has(el) && el.hasAttribute("src"));
+const hasChosen = ({ target }: Event) => choosingItsSource.delete(target as Element);
+export function noteNewAddress(el: Element): void {
+  choosingItsSource.add(el);
+  el.addEventListener("loadstart", hasChosen, { once: true });
+}

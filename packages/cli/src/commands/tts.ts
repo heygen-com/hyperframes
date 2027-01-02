@@ -1,5 +1,6 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { failCommand, failUsage } from "../utils/commandResult.js";
+import { sameFile } from "../utils/sameFile.js";
 import { isShareTextFilePath, isTextFile } from "../utils/textFile.js";
 // fallow-ignore-file code-duplication
 import { defineCommand } from "../utils/defineCommand.js";
@@ -109,9 +110,15 @@ export default defineCommand({
       failUsage();
     }
 
+    const output = resolve(args.output ?? "speech.wav");
     let text: string;
     if (args["text-file"] !== undefined || isTextFile(input)) {
-      text = readFileSync(resolve(input), "utf-8").trim();
+      const source = resolve(input);
+      text = readFileSync(source, "utf-8").trim();
+      if (sameFile(output, source, false)) {
+        console.error(c.error("Choose a different --output file to keep the input text."));
+        failUsage();
+      }
       if (!text) {
         console.error(c.error("File is empty."));
         failCommand();
@@ -125,8 +132,6 @@ export default defineCommand({
       failCommand();
     }
 
-    // ── Resolve output path ───────────────────────────────────────────
-    const output = resolve(args.output ?? "speech.wav");
     const voice = args.voice ?? DEFAULT_VOICE;
     const speed = args.speed === undefined ? 1.0 : Number(args.speed);
 
@@ -158,18 +163,19 @@ export default defineCommand({
 
     // ── Synthesize ────────────────────────────────────────────────────
     const { synthesize } = await import("../tts/synthesize.js");
-    const spin = args.json ? null : clack.spinner();
-    spin?.start(`Generating speech with ${c.accent(terminalText(voice))} (${lang})...`);
+    const spin = args.json ? clack.lineSpinner() : clack.spinner();
+    spin.start(`Generating speech with ${c.accent(terminalText(voice))} (${lang})...`);
 
     try {
       const result = await synthesize(text, output, {
         voice,
         speed,
         lang,
-        onProgress: spin ? (msg) => spin.message(terminalText(msg)) : undefined,
+        onProgress: (msg) => spin.message(terminalText(msg)),
       });
 
       if (args.json) {
+        spin.stop();
         console.log(
           JSON.stringify({
             ok: true,
@@ -182,7 +188,7 @@ export default defineCommand({
           }),
         );
       } else {
-        spin?.stop(
+        spin.stop(
           c.success(
             `Generated ${c.accent(result.durationSeconds.toFixed(1) + "s")} of speech → ${c.accent(terminalText(result.outputPath))}`,
           ),
@@ -198,9 +204,10 @@ export default defineCommand({
     } catch (err) {
       const message = failureMessage(err);
       if (args.json) {
+        spin.stop();
         console.log(JSON.stringify(jsonFailure("runtime_error", message)));
       } else {
-        spin?.stop(c.error(`Speech synthesis failed: ${terminalLines(message)}`));
+        spin.stop(c.error(`Speech synthesis failed: ${terminalLines(message)}`));
       }
       failCommand(1, err);
     }

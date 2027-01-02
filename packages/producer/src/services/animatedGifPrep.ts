@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { decodeUrlPathVariants } from "@hyperframes/parsers/composition";
 import {
   GIF_VIDEO_ATTR,
   markAuthoredGifs,
@@ -23,16 +24,18 @@ import {
   runFfmpeg,
   renameWithRetry,
   urlInputArgs,
+  RENDER_FOLDERS,
+  shownText,
 } from "@hyperframes/engine";
 import {
   existingInAnyUnicodeForm,
   namesAnotherNetworkRoot,
 } from "@hyperframes/parsers/asset-resolution";
 import { isHttpUrl } from "../utils/urlDownloader.js";
-import { escapesAssetRoot, outsideAssetRefusal } from "../utils/paths.js";
+import { escapesAssetRoot, outsideAssetRefusal, withProjectFile } from "../utils/paths.js";
 import { encoderFailureError } from "./render/encoderInterruption.js";
 
-const PREPARED_GIF_SUBDIR = "_animated_gif";
+const PREPARED_GIF_SUBDIR = RENDER_FOLDERS.animatedGif;
 const CACHE_SCHEMA = "hfgif-v1";
 
 export interface PreparedAnimatedGif {
@@ -122,11 +125,12 @@ export function resolveLocalImageSourcePath(
   if (mapped && existsSync(mapped)) return mapped;
   if (isHttpUrl(trimmed)) return null;
 
-  const projectRelative = basePath.startsWith("/") ? basePath.slice(1) : basePath;
-  const candidates = [
-    isAbsolute(basePath) ? basePath : resolve(options.projectDir, projectRelative),
-    resolve(options.downloadDir, normalizedBase),
-  ];
+  const projectRoot = resolve(options.projectDir);
+  const candidates = decodeUrlPathVariants(basePath).flatMap((path) => [
+    { root: projectRoot, file: join(projectRoot, path) },
+    { root: options.downloadDir, file: resolve(options.downloadDir, normalizeRelPath(path)) },
+  ]);
+  if (isAbsolute(basePath)) candidates.unshift({ root: projectRoot, file: basePath });
 
   const assetRoot = options.allowOutsideFiles ? undefined : options.projectDir;
   const allowed = (candidate: string) =>
@@ -139,12 +143,11 @@ export function resolveLocalImageSourcePath(
     ((!escapesAssetRoot(candidate, assetRoot) &&
       outsideAssetRefusal(options.projectDir, candidate) !== "blocklisted") ||
       !escapesAssetRoot(candidate, options.downloadDir));
-  const asWritten = candidates.find((candidate) => allowed(candidate) && existsSync(candidate));
-  if (asWritten) return asWritten;
-  const roots = [options.projectDir, options.downloadDir];
-  for (const [at, candidate] of candidates.entries()) {
-    if (!allowed(candidate)) continue;
-    const found = existingInAnyUnicodeForm(roots[at]!, candidate);
+  const asWritten = candidates.find(({ file }) => allowed(file) && existsSync(file));
+  if (asWritten) return asWritten.file;
+  for (const { root, file } of candidates) {
+    if (!allowed(file)) continue;
+    const found = existingInAnyUnicodeForm(root, file);
     if (found && allowed(found)) return found;
   }
   return null;
@@ -308,23 +311,22 @@ async function runAnimatedGifTranscode(request: AnimatedGifTranscodeRequest): Pr
   const timeout = request.timeoutMs ?? 300_000;
   const result = await runFfmpeg(request.args, { timeout, signal: request.signal });
   if (result.success) return;
+  const said = shownText(result.stderr, request.inputPath).slice(-500);
   if (request.signal?.aborted) throw abortError();
   if (result.failureReason === "external_interruption") {
     throw encoderFailureError("Animated GIF transcode failed", {
-      error: `exit ${result.exitCode}: ${result.stderr.slice(-500)}`,
+      error: `exit ${result.exitCode}: ${said}`,
       failureReason: result.failureReason,
     });
   }
   if (result.terminationReason === "inactivity") {
     throw new Error(`Animated GIF transcode timed out after ${timeout}ms`);
   }
-  throw (
-    result.error ??
-    new Error(`Animated GIF transcode failed (${result.exitCode}): ${result.stderr.slice(-500)}`)
-  );
+  throw result.error ?? new Error(`Animated GIF transcode failed (${result.exitCode}): ${said}`);
 }
 
 async function ensurePreparedWebm(input: {
+  projectDir: string;
   sourcePath: string;
   cachePath: string;
   outputPath: string;
@@ -371,7 +373,9 @@ async function ensurePreparedWebm(input: {
       }
     } catch (error) {
       rmSync(tmpPath, { force: true });
-      throw error;
+      throw error instanceof Error
+        ? withProjectFile(error, input.projectDir, input.sourcePath)
+        : error;
     }
   }
 
@@ -478,6 +482,7 @@ export async function prepareAnimatedGifInputs(
     const outputSrc = `${outputSrcPrefix}/${filename}`;
 
     await ensurePreparedWebm({
+      projectDir: options.projectDir,
       sourcePath,
       cachePath,
       outputPath,

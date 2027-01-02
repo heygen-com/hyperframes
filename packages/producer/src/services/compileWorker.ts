@@ -1,9 +1,16 @@
 // Compiles projects on a worker thread so a long compile never blocks the parent's event loop
 // and can be stopped at its deadline. Reusable across clean compiles to avoid cold module loads.
 import { parentPort, workerData } from "node:worker_threads";
-import { onTrackedChildProcess, withSourceEtags, type SourceEtag } from "@hyperframes/engine";
+import {
+  onTrackedChildProcess,
+  ownerFilesOf,
+  withSourceEtags,
+  type SourceEtag,
+} from "@hyperframes/engine";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
+import { RenderInputs } from "./render/renderInputs.js";
 import { scratchOutputOf } from "./compileScratch.js";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRender, type CompileForRenderOptions } from "./htmlCompiler.js";
 import type { ProducerLogger } from "../logger.js";
 
@@ -38,11 +45,19 @@ const log: ProducerLogger = {
   debug: (message, meta) => post("debug", message, meta),
 };
 
+function mismatchOf(error: Error) {
+  return error instanceof AssetMediaTypeMismatchError
+    ? { mismatches: error.mismatches, files: error.files }
+    : undefined;
+}
+
 function serializeError(error: unknown): {
   name: string;
   message: string;
   stack?: string;
   props: Record<string, unknown>;
+  mismatch?: Pick<AssetMediaTypeMismatchError, "mismatches" | "files">;
+  ownerFiles: string[];
 } {
   const props: Record<string, unknown> = {};
   if (error instanceof Error) {
@@ -53,9 +68,16 @@ function serializeError(error: unknown): {
         // Not cloneable: the wire envelope reads only plain fields.
       }
     }
-    return { name: error.name, message: error.message, stack: error.stack, props };
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+      props,
+      mismatch: mismatchOf(error),
+      ownerFiles: ownerFilesOf(error),
+    };
   }
-  return { name: "Error", message: String(error), props };
+  return { name: "Error", message: String(error), props, ownerFiles: [] };
 }
 
 let activeController: AbortController | null = null;
@@ -93,9 +115,10 @@ async function runCompile(
   const controller = new AbortController();
   activeController = controller;
   try {
-    const compiled = await executeCompile(payload, controller.signal);
+    const reads = new RenderInputs();
+    const compiled = await reads.run(() => executeCompile(payload, controller.signal));
     const reusable = payload.reusable === true;
-    port.postMessage({ type: "result", compiled, reusable });
+    port.postMessage({ type: "result", compiled, reusable, inputFileIds: reads.ids });
     if (!reusable) port.unref();
   } catch (error) {
     port.postMessage({ type: "error", error: serializeError(error) });

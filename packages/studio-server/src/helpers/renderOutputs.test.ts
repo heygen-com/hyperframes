@@ -54,6 +54,41 @@ it("keeps root render outputs out of revisions while tracking source video edits
     rmSync(root, { recursive: true, force: true });
   }
 });
+it("attributes an existing unregistered output only when the render really replaced it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hf-existing-render-"));
+  const dir = join(root, "project");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "index.html"), "page");
+  const output = join(dir, "movie.mp4");
+  writeFileSync(output, "old");
+  const history = await openProjectHistory({ projectDir: dir, historyRoot: join(root, "history") });
+  try {
+    await history.checkpoint();
+    const editing = await history.beginWindow({ kind: "agent", name: "test" }, "edit");
+    writeFileSync(join(dir, "index.html"), "edited");
+    await history.checkpoint();
+    const capture = await beginArtifactCapture(dir, undefined, [], output);
+    expect(capture.revision).toBeTruthy();
+    const alternate = join(dir, "movie (2).mp4");
+    writeFileSync(alternate, "render");
+    await registerRenderOutput(dir, alternate);
+    writeFileSync(output, "source edited");
+    expect((await recordRenderSuccess(dir, alternate, "completed", capture)).revision).toBeNull();
+    await history.checkpoint();
+    await editing.close();
+    const next = await beginArtifactCapture(dir, undefined, [], output);
+    expect(next.revision).toBeTruthy();
+    writeFileSync(output, "render");
+    await registerRenderOutput(dir, output);
+    expect((await recordRenderSuccess(dir, output, "completed", next)).revision).toBe(
+      next.revision,
+    );
+  } finally {
+    await history.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("registers concurrent custom outputs and directory renders without excluding other media", async () => {
   const root = mkdtempSync(join(tmpdir(), "hf-render-registry-"));
   try {

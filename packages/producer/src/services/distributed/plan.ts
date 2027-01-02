@@ -5,7 +5,7 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { audioFailureDiagnostics, type CaptureSession } from "@hyperframes/engine";
+import { audioFailureDiagnostics, shownFile, type CaptureSession } from "@hyperframes/engine";
 /**
  * Activity A of the distributed render pipeline.
  *
@@ -70,7 +70,7 @@ import {
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
-import { refusesOutsideLink } from "../../utils/paths.js";
+import { refusesOutsideLink, withProjectFile } from "../../utils/paths.js";
 import { LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import {
   applyRenderWarningPolicy,
@@ -83,6 +83,7 @@ import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
+  toneMappedMegapixelsPerFrame,
   withChunkCaptureCost,
 } from "./chunkWeights.js";
 import { runAudioStage } from "../render/stages/audioStage.js";
@@ -126,6 +127,7 @@ import {
   type PlanVideosJson,
   readFfmpegVersion,
   readProducerVersion,
+  serializePlanVideosJson,
 } from "./shared.js";
 import type { RenderRequestOptions } from "../../renderRequest.js";
 import { writeChunkAudioSlices } from "./chunkAudio.js";
@@ -501,12 +503,21 @@ export const MAX_PARALLEL_CHUNKS_CEILING = 256;
 // 10 GB Lambda, fixed cost included; heavier compositions cost more, hence the margin and overhead.
 const ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME = 0.11;
 const ESTIMATED_CHUNK_OVERHEAD_SECONDS = 60;
+// Twice the most a 4K frame cost on 6 CPUs, since a worker may be slower.
+const ESTIMATED_TONE_MAP_SECONDS_PER_MEGAPIXEL = 0.004;
 /** Share of the worker time limit a chunk's predicted time may use. */
 const WORKER_TIMEOUT_MARGIN = 0.75;
 
-/** Seconds one frame is priced at: the per-pixel estimate, or the measured cost when it is higher. */
-function estimateFrameSeconds(megapixels: number, measuredSecondsPerFrame = 0): number {
-  return Math.max(ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME * megapixels, measuredSecondsPerFrame);
+/** Seconds one frame is priced at: the per-pixel estimate or a higher measured cost, plus its HDR conversion. */
+function estimateFrameSeconds(
+  megapixels: number,
+  measuredSecondsPerFrame = 0,
+  toneMappedMegapixels = 0,
+): number {
+  return (
+    Math.max(ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME * megapixels, measuredSecondsPerFrame) +
+    ESTIMATED_TONE_MAP_SECONDS_PER_MEGAPIXEL * toneMappedMegapixels
+  );
 }
 
 /** Predicted seconds for one chunk of `frames` frames at `megapixels` output pixels per frame. */
@@ -590,6 +601,8 @@ export function resolveMaxParallelChunks(
   log: ProducerLogger = defaultLogger,
   /** Measured capture seconds per frame; frames are priced at it when it beats the estimate. */
   measuredSecondsPerFrame?: number,
+  /** Source megapixels converted from HDR per frame, on average: more chunks, but never a refusal. */
+  toneMappedMegapixels = 0,
 ): number {
   if (config.maxParallelChunks !== undefined) return config.maxParallelChunks;
   const { workerTimeoutSeconds, workerConcurrency } = config;
@@ -598,20 +611,28 @@ export function resolveMaxParallelChunks(
     MAX_PARALLEL_CHUNKS_CEILING,
   );
   if (!chunkSizingUsesFrameCost(config)) return wave;
-  const secondsPerFrame = estimateFrameSeconds(megapixels, measuredSecondsPerFrame);
+  const secondsPerFrame = estimateFrameSeconds(
+    megapixels,
+    measuredSecondsPerFrame,
+    toneMappedMegapixels,
+  );
   const minFramesPerChunk = Math.ceil(ESTIMATED_CHUNK_OVERHEAD_SECONDS / secondsPerFrame);
   const wide = Math.max(1, Math.min(wave, Math.floor(totalFrames / minFramesPerChunk)));
   if (workerTimeoutSeconds === undefined) return wide;
 
-  const maxFramesPerChunk = framesWithinWorkerTimeout(workerTimeoutSeconds, secondsPerFrame);
-  const needed = maxFramesPerChunk < 1 ? Infinity : Math.ceil(totalFrames / maxFramesPerChunk);
-  if (needed > MAX_PARALLEL_CHUNKS_CEILING) {
+  const chunksToFit = (frameSeconds: number) => {
+    const maxFramesPerChunk = framesWithinWorkerTimeout(workerTimeoutSeconds, frameSeconds);
+    return maxFramesPerChunk < 1 ? Infinity : Math.ceil(totalFrames / maxFramesPerChunk);
+  };
+  const captureSeconds = estimateFrameSeconds(megapixels, measuredSecondsPerFrame);
+  if (chunksToFit(captureSeconds) > MAX_PARALLEL_CHUNKS_CEILING) {
     const framesAtCeiling = Math.ceil(totalFrames / MAX_PARALLEL_CHUNKS_CEILING);
     throw new ChunkExceedsWorkerTimeoutError(
       Math.ceil(estimateChunkSeconds(framesAtCeiling, megapixels, measuredSecondsPerFrame)),
       workerTimeoutSeconds,
     );
   }
+  const needed = Math.min(chunksToFit(secondsPerFrame), MAX_PARALLEL_CHUNKS_CEILING);
   if (needed > wave) {
     log.warn(
       `[plan] ${needed} chunks are needed to keep each under the ${workerTimeoutSeconds} s ` +
@@ -1313,7 +1334,8 @@ async function compilePlanComposition(
   const entryFile = config.entryFile ?? "index.html";
   const htmlPath = join(projectDir, entryFile);
   if (!existsSync(htmlPath)) {
-    throw new Error(`[plan] entry file not found: ${htmlPath}`);
+    const missing = new Error(`[plan] entry file not found: ${shownFile(htmlPath)}`);
+    throw withProjectFile(missing, projectDir, htmlPath);
   }
 
   const workDir = join(planDir, ".plan-work");
@@ -1447,6 +1469,7 @@ async function compilePlanComposition(
   // ── Probe ──
   stageStarted = Date.now();
   const probeResult = await runProbeStage({
+    urlByAbsentLocalPath,
     onMissingFile: missingFiles.note,
     recordReferenceBackground: createReferenceBackgroundRecorder((result) =>
       Object.assign(job, result),
@@ -1467,70 +1490,62 @@ async function compilePlanComposition(
     deviceScaleFactor,
     subTimelineWaitMemo: {},
   });
-  logPlanStage(log, "probe", stageStarted);
   const setupChecked = probeResult.probeSession !== null;
-  const blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+  const totalFrames = probeResult.totalFrames;
+  let blendsShaderTransitions = false;
   // Left unset when no page could be read: every chunk then blends.
   let transitionFrames: LockedRenderConfig["transitionFrames"];
-  const readTransitionFrames = async (page: CaptureSession["page"]) => {
-    try {
-      const ranges = await readTransitionRanges(
-        page,
-        fpsToNumber(job.config.fps),
-        (message, meta) => log.warn(message, meta),
+  try {
+    logPlanStage(log, "probe", stageStarted);
+    blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+    const readTransitionFrames = async (page: CaptureSession["page"]) => {
+      try {
+        const ranges = await readTransitionRanges(
+          page,
+          fpsToNumber(job.config.fps),
+          (message, meta) => log.warn(message, meta),
+        );
+        transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+      } catch (error) {
+        log.warn("[plan] shader transitions unreadable; every chunk blends", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    if (!probeResult.probeSession) {
+      stageStarted = Date.now();
+      Object.assign(
+        job,
+        await readPlanReferenceBackground({
+          onMissingFile: missingFiles.note,
+          projectDir,
+          workDir,
+          cfg,
+          log,
+          signal: abortSignal,
+          compositionVideos: composition.videos,
+          html: probeResult.compiled.html,
+          options: { width, height, fps: job.config.fps, variables: job.config.variables },
+          ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
+        }),
       );
-      transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
-    } catch (error) {
-      log.warn("[plan] shader transitions unreadable; every chunk blends", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      assertNotAborted();
+      logPlanStage(log, "reference_background", stageStarted);
     }
-  };
-  if (!probeResult.probeSession) {
-    stageStarted = Date.now();
-    Object.assign(
-      job,
-      await readPlanReferenceBackground({
-        onMissingFile: missingFiles.note,
-        projectDir,
-        workDir,
-        cfg,
-        log,
-        signal: abortSignal,
-        compositionVideos: composition.videos,
-        html: probeResult.compiled.html,
-        options: { width, height, fps: job.config.fps, variables: job.config.variables },
-        ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
-      }),
-    );
-    assertNotAborted();
-    logPlanStage(log, "reference_background", stageStarted);
-  }
-  compiled = probeResult.compiled;
-  job.strictVariablesChecked = probeResult.strictVariablesChecked;
-  job.duration = probeResult.duration;
-  job.totalFrames = probeResult.totalFrames;
-  const totalFrames = probeResult.totalFrames;
-  validateDistributedDuration({
-    duration: probeResult.duration,
-    totalFrames,
-    fps: fpsToNumber(job.config.fps),
-  });
-  if (blendsShaderTransitions && probeResult.probeSession) {
-    await readTransitionFrames(probeResult.probeSession.page);
-  }
-  if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
-  if (probeResult.probeSession) {
-    // Close inside a try/catch — leaking a Chrome process here would mask
-    // the original plan() result on cancellation paths.
-    try {
-      const { closeCaptureSession } = await import("@hyperframes/engine");
-      await closeCaptureSession(probeResult.probeSession);
-    } catch (err) {
-      log.warn("[plan] probe session close failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    compiled = probeResult.compiled;
+    job.strictVariablesChecked = probeResult.strictVariablesChecked;
+    job.duration = probeResult.duration;
+    job.totalFrames = probeResult.totalFrames;
+    validateDistributedDuration({
+      duration: probeResult.duration,
+      totalFrames,
+      fps: fpsToNumber(job.config.fps),
+    });
+    if (blendsShaderTransitions && probeResult.probeSession) {
+      await readTransitionFrames(probeResult.probeSession.page);
     }
+  } finally {
+    await closeProbeResources(probeResult, log);
   }
   declaredMedia.push(...composition.videos.map(({ src }) => src));
   return {
@@ -1565,6 +1580,23 @@ async function compilePlanComposition(
 }
 
 type PlanComposition = Awaited<ReturnType<typeof compilePlanComposition>>;
+
+async function closeProbeResources(
+  probeResult: Awaited<ReturnType<typeof runProbeStage>>,
+  log: ProducerLogger,
+): Promise<void> {
+  if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
+  if (!probeResult.probeSession) return;
+  // Close inside a try/catch — a close failure must never mask the original plan() result or error.
+  try {
+    const { closeCaptureSession } = await import("@hyperframes/engine");
+    await closeCaptureSession(probeResult.probeSession);
+  } catch (err) {
+    log.warn("[plan] probe session close failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 /** The composition's audio fitted to the video frames by the shared audio stage. */
 function mixPlanAudio(c: PlanComposition, compiledDir: string) {
@@ -1630,6 +1662,8 @@ async function extractPlanVideos(c: PlanComposition, deferRangeExtraction: boole
     urlByAbsentLocalPath: c.urlByAbsentLocalPath,
   });
   if (extractResult.failureToEnforce) throw extractResult.failureToEnforce;
+  for (const { code, message } of c.job.warnings)
+    if (code === "hdr_colour_label_guessed") c.log.warn(`[plan] ${message}`);
   if (extractResult.extractionResult) {
     // A chunk cannot fall back to decoding a source the planner held: a missing frame set
     // renders as a silent blank video, so every declared source must extract.
@@ -1787,7 +1821,7 @@ async function buildExecutionPlan(
   );
   writeFileSync(
     join(planDir, PLAN_VIDEOS_META_RELATIVE_PATH),
-    JSON.stringify(planVideosJson, null, 2),
+    serializePlanVideosJson(planVideosJson),
     "utf-8",
   );
 
@@ -1797,14 +1831,14 @@ async function buildExecutionPlan(
   const digests: PlanFileDigests = options.digests ?? new Map();
   const separateAudio = plansSeparateAudio(config, options);
   const chunksCarryAudio = !separateAudio && carriesChunkAudio(config, options);
-  const frameWeights = planFrameWeights({
+  const shown = {
     videos: planVideosJson.videos,
     extracted: planVideosJson.extracted,
     totalFrames,
     fps: config.fps,
-    width,
-    height,
-  });
+  };
+  const frameWeights = planFrameWeights({ ...shown, width, height });
+  const toneMappedMegapixels = toneMappedMegapixelsPerFrame(shown);
   stageStarted = Date.now();
   const [audioOutcome, overlapOutcome, frameCostOutcome] = await Promise.allSettled([
     separateAudio
@@ -1848,12 +1882,15 @@ async function buildExecutionPlan(
   }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
+  }
+  if (frameCostOutcome.value !== undefined || toneMappedMegapixels > 0) {
     maxParallel = resolveMaxParallelChunks(
       config,
       totalFrames,
       megapixels,
       log,
       frameCostOutcome.value,
+      toneMappedMegapixels,
     );
   }
   const { chunkCount, effectiveChunkSize } = resolveChunkPlan(
@@ -1871,7 +1908,7 @@ async function buildExecutionPlan(
     chunkSizingUsesFrameCost(config) && config.workerTimeoutSeconds !== undefined
       ? framesWithinWorkerTimeout(
           config.workerTimeoutSeconds,
-          estimateFrameSeconds(megapixels, frameCostOutcome.value),
+          estimateFrameSeconds(megapixels, frameCostOutcome.value, toneMappedMegapixels),
         )
       : undefined,
   );

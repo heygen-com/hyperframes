@@ -6,6 +6,7 @@
 export type AuthErrorCode =
   | "NOT_CONFIGURED"
   | "INVALID_STORE"
+  | "STORE_BUSY"
   | "API_ERROR"
   | "UNAUTHENTICATED"
   | "OAUTH_NOT_CONFIGURED"

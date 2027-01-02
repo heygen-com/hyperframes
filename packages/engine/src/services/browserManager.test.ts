@@ -332,19 +332,42 @@ describe("buildChromeArgs browser GPU mode", () => {
   });
 
   // HF#7111: partial raster makes a frame's pixels depend on the frames drawn before it.
-  it.each(["software", "hardware"] as const)(
-    "disables partial raster for %s screenshot capture",
-    (browserGpuMode) => {
-      expect(buildChromeArgs({ ...base, captureMode: "screenshot" }, { browserGpuMode })).toContain(
-        "--disable-partial-raster",
-      );
-    },
-  );
+  it.each([...captureModes, undefined])("repaints whole tiles for %s capture", (captureMode) => {
+    for (const browserGpuMode of ["software", "hardware"] as const) {
+      const args = buildChromeArgs({ ...base, captureMode }, { browserGpuMode });
+      expect(args.filter((arg) => arg === "--disable-partial-raster")).toHaveLength(1);
+    }
+  });
 
-  it("leaves partial raster alone under BeginFrame control", () => {
-    expect(buildChromeArgs({ ...base, captureMode: "beginframe" })).not.toContain(
-      "--disable-partial-raster",
-    );
+  describe("large raster tiles", () => {
+    const software = { browserGpuMode: "software" } as const;
+    const tiles = (options: Parameters<typeof buildChromeArgs>[0], config: object = software) =>
+      buildChromeArgs(options, config).filter((arg) => arg.startsWith("--default-tile"));
+
+    it.each([
+      [{ width: 1920, height: 1080 }, 960, 540],
+      [{ width: 1080, height: 1920 }, 540, 960],
+      [{ width: 1920, height: 1080, deviceScaleFactor: 2 }, 1920, 1080],
+      [{ width: 640, height: 360 }, 512, 512],
+    ])("are half the output's sides, never under 512 px (%o)", (size, width, height) => {
+      expect(tiles({ ...size, largeRasterTiles: true })).toEqual([
+        `--default-tile-width=${width}`,
+        `--default-tile-height=${height}`,
+      ]);
+    });
+
+    it("change nothing else, and nothing at all unless asked for", () => {
+      const asked = buildChromeArgs({ ...base, largeRasterTiles: true }, software);
+      const today = buildChromeArgs(base, software);
+      expect(asked.filter((arg) => !arg.startsWith("--default-tile"))).toEqual(today);
+      expect(buildChromeArgs({ ...base, deviceScaleFactor: 2 }, software)).toEqual(today);
+    });
+
+    it("never reach a browser that draws on a GPU", () => {
+      expect(tiles({ ...base, largeRasterTiles: true }, { browserGpuMode: "hardware" })).toEqual(
+        [],
+      );
+    });
   });
 
   it("uses Metal-backed ANGLE for hardware browser GPU mode on macOS", () => {
@@ -361,6 +384,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-gl=angle");
     expect(args).toContain("--use-angle=d3d11");
     expect(args).toContain("--enable-gpu-rasterization");
+    expect(args).toContain("--force_high_performance_gpu");
     expect(args).not.toContain("--use-angle=swiftshader");
   });
 
@@ -2234,16 +2258,18 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
     _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
 
     vi.useFakeTimers();
-    const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    const args = buildChromeArgs({ width: 640, height: 360, captureMode: "beginframe" });
+    const pending = acquireBrowser(args, BEGINFRAME_CONFIG);
     await vi.advanceTimersByTimeAsync(12000);
     const result = await pending;
 
     expect(result.captureMode).toBe("screenshot");
     expect(launch).toHaveBeenCalledTimes(3);
-    // HF#7111: this browser captures by screenshot, though its args were built for BeginFrame.
-    const fallbackArgs = launch.mock.lastCall?.[0]?.args;
-    expect(fallbackArgs).toContain("--disable-partial-raster");
-    expect(fallbackArgs).not.toContain("--enable-begin-frame-control");
+    for (const [index, [options]] of launch.mock.calls.entries()) {
+      const flags: string[] = options.args;
+      expect(flags.includes("--enable-begin-frame-control")).toBe(index < 2);
+      expect(flags.filter((flag) => flag === "--disable-partial-raster")).toHaveLength(1);
+    }
   });
 
   it("falls back to screenshot capture when Chrome refuses the BeginFrame launch", async () => {
@@ -2263,6 +2289,10 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
     expect(launch).toHaveBeenCalledTimes(2);
     expect(launch.mock.calls[0]?.[0]?.args).toContain("--enable-begin-frame-control");
     expect(launch.mock.lastCall?.[0]?.args).not.toContain("--enable-begin-frame-control");
+    for (const [options] of launch.mock.calls) {
+      expect(options.args).toContain("--disable-partial-raster");
+    }
+    expect(BEGINFRAME_ARGS).not.toContain("--disable-partial-raster");
     expect(String(warn.mock.lastCall?.[0])).toContain("BeginFrame launch failed");
   });
 

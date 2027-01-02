@@ -20,7 +20,7 @@ import {
   buildPublishFileMap,
   publishProjectArchive,
   resolvePublishCredential,
-  zipPublishFileMap,
+  zipForPublishing,
 } from "../utils/publishProject.js";
 import { bakeMediaProxies } from "../utils/publishProxyBake.js";
 import type { ResolvedCredential } from "../auth/resolver.js";
@@ -346,7 +346,7 @@ export default defineCommand({
       if (autoProxy) {
         proxyBakeManifest = await bakeMediaProxies(dir, fileMap);
       }
-      const archive = zipPublishFileMap(fileMap);
+      const archive = zipForPublishing(fileMap);
       if (outsideFiles.length > 0) {
         publishSpinner.stop("Project prepared");
         clack.log.info(terminalLines(outsideFilesNotice(outsideFiles)));
@@ -377,6 +377,12 @@ export default defineCommand({
             `  ${c.dim("Proxy note")}           ${String(proxyBakeManifest.skippedAlpha.length)} alpha source(s) kept original`,
           );
         }
+      }
+
+      if (archive.locationUnread.length > 0) {
+        console.log(
+          `  ${c.dim("Location note")}        ${String(archive.locationUnread.length)} media file(s) could not be read fully and may still carry a location`,
+        );
       }
 
       if (published.claimed) {

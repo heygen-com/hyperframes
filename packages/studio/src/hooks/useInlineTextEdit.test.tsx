@@ -247,6 +247,23 @@ describe("useInlineTextEdit", () => {
     act(() => root.unmount());
   });
 
+  it("hands over the words beside the typing with their class and id", () => {
+    const element = heading();
+    element.innerHTML = 'A <span class="hl" id="w">blue</span> <i class="w">word</i>';
+    const { controls, root, onCommit } = mount();
+
+    act(() => {
+      controls().start(element);
+    });
+    element.querySelector("i")!.textContent = "sky";
+    act(() => controls().commit());
+
+    expect(onCommit.mock.calls[0]![0].html).toBe(
+      'A <span class="hl" id="w">blue</span> <i class="w">sky</i>',
+    );
+    act(() => root.unmount());
+  });
+
   // Cancelling must leave the preview exactly as it found it: the element was
   // being mutated live, and nothing was persisted.
   it("puts the original text back on cancel, and commits nothing", () => {

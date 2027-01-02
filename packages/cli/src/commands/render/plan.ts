@@ -1,3 +1,5 @@
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -82,6 +84,7 @@ export interface RenderCommandArgs {
   "page-motion-blur"?: string;
   workers?: string;
   docker?: boolean;
+  background?: boolean;
   hdr?: boolean;
   sdr?: boolean;
   crf?: string;
@@ -526,13 +529,22 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
 
   const rendersDir = join(project.dir, "renders");
   const ext = FORMAT_EXT[format];
-  const timestamp = formatRenderOutputTimestamp(now);
+  const runName = args.output
+    ? ""
+    : `${project.name}_${formatRenderOutputTimestamp(now)}_${randomBytes(6).toString("hex")}`;
   const batchOutputTemplate = args.output
     ? args.output
-    : join(rendersDir, `${project.name}_${timestamp}_{index}${ext}`);
-  const outputPath = args.output
-    ? resolve(args.output)
-    : join(rendersDir, `${project.name}_${timestamp}${ext}`);
+    : join(rendersDir, `${runName}_{index}${ext}`);
+  const outputPath = args.output ? resolve(args.output) : join(rendersDir, `${runName}${ext}`);
+
+  if (args.output) {
+    try {
+      checkRenderOutput(outputPath, format, projectInputs(project.dir, entryFile));
+    } catch (error) {
+      errorBox("Cannot use this output", error instanceof Error ? error.message : String(error));
+      failUsage();
+    }
+  }
 
   const useDocker = args.docker ?? false;
   const useGpu = args.gpu ?? false;
@@ -542,6 +554,18 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
       "Browser GPU is local-only",
       "--browser-gpu uses the host Chrome GPU backend. Docker mode keeps browser rendering deterministic and does not expose a cross-platform Chrome GPU backend.",
       "Run without --docker, or use --gpu for Docker GPU encoding where your Docker host supports GPU passthrough.",
+    );
+    failUsage();
+  }
+
+  const readsStdin = [args.variables, args["variables-file"]].some((arg) => arg?.trim() === "-");
+  if (args.background && (useDocker || readsStdin)) {
+    errorBox(
+      "Conflicting flags",
+      useDocker
+        ? "--background cannot be combined with --docker."
+        : "--background cannot read variables from stdin.",
+      useDocker ? "Drop one of them." : "Save them to a file and pass --variables-file <file>.",
     );
     failUsage();
   }

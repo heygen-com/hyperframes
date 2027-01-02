@@ -1,9 +1,11 @@
 import { existsSync, rmSync } from "node:fs";
-import { currentSourceEtags, type SourceEtag } from "@hyperframes/engine";
+import { currentSourceEtags, withOwnerPaths, type SourceEtag } from "@hyperframes/engine";
+import { assetReads } from "@hyperframes/parsers/asset-resolution";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import {
   compileForRender,
   type CompiledComposition,
@@ -64,12 +66,22 @@ function tryQuietly(action: () => void): void {
   }
 }
 
-function endTrackedChildren(children: Map<number, string | undefined>, signal: boolean): void {
+function endTrackedChildren(children: Map<number, string | undefined>): void {
   for (const [pid, output] of children) {
-    if (signal) tryQuietly(() => process.kill(pid, "SIGKILL"));
+    tryQuietly(() => process.kill(pid, "SIGKILL"));
     if (output) tryQuietly(() => rmSync(output, { force: true }));
   }
   children.clear();
+}
+
+function trackChild(
+  children: Map<number, string | undefined>,
+  isScratch: (path: string) => boolean,
+  { type, pid, output }: WorkerMessage,
+): void {
+  if (pid === undefined) return;
+  if (type === "child") children.set(pid, output && isScratch(output) ? output : undefined);
+  else if (type === "childExit") children.delete(pid);
 }
 
 function envFingerprint(): string {
@@ -85,6 +97,7 @@ interface IdleCompileWorker {
   uses: number;
   envKey: string;
   children: Map<number, string | undefined>;
+  onChildMessage: (message: WorkerMessage) => void;
   idleTimer: ReturnType<typeof setTimeout>;
   advisoryTimer: ReturnType<typeof setTimeout> | undefined;
   onIdleMessage: (message: WorkerMessage) => void;
@@ -112,12 +125,11 @@ function detachIdleWorker(parked: IdleCompileWorker): void {
 function terminateIdleWorker(parked: IdleCompileWorker, killThread: boolean): Promise<void> {
   detachIdleWorker(parked);
   retiringWorkers.delete(parked);
-  endTrackedChildren(parked.children, true);
+  endTrackedChildren(parked.children);
   if (!killThread) return Promise.resolve();
-  return parked.thread.terminate().then(
-    () => undefined,
-    () => undefined,
-  );
+  parked.thread.on("message", parked.onChildMessage);
+  const endLateChildren = () => endTrackedChildren(parked.children);
+  return parked.thread.terminate().then(endLateChildren, endLateChildren);
 }
 
 function evictIdleWorker(entry: string, killThread: boolean): Promise<void> | undefined {
@@ -193,13 +205,13 @@ function parkIdleWorker(
     }, ADVISORY_GRACE_MS);
     parked.advisoryTimer.unref();
   };
-  const onIdleMessage = ({ type, pid, output }: WorkerMessage) => {
-    if (pid === undefined) return;
-    if (type === "child") {
-      parked.children.set(pid, output && isScratch(output) ? output : undefined);
+  const onChildMessage = (message: WorkerMessage) => trackChild(children, isScratch, message);
+  const onIdleMessage = (message: WorkerMessage) => {
+    if (message.pid === undefined) return;
+    onChildMessage(message);
+    if (message.type === "child") {
       scheduleAdvisoryEnd();
-    } else if (type === "childExit") {
-      parked.children.delete(pid);
+    } else if (message.type === "childExit") {
       if (parked.children.size === 0 && parked.advisoryTimer && !parked.retiring) {
         clearTimeout(parked.advisoryTimer);
         parked.advisoryTimer = undefined;
@@ -215,6 +227,7 @@ function parkIdleWorker(
     uses,
     envKey,
     children,
+    onChildMessage,
     idleTimer,
     advisoryTimer: undefined,
     onIdleMessage,
@@ -266,13 +279,23 @@ function resolveCompileWorkerEntry(
   return existsSync(sibling) ? sibling : undefined;
 }
 
-type SerializedError = { name: string; message: string; stack?: string; props: object };
+type SerializedError = {
+  name: string;
+  message: string;
+  stack?: string;
+  props: object;
+  mismatch?: Pick<AssetMediaTypeMismatchError, "mismatches" | "files">;
+  ownerFiles?: string[];
+};
 
-function rebuildError({ name, message, stack, props }: SerializedError): Error {
-  const error = Object.assign(new Error(message), props);
+function rebuildError(from: SerializedError): Error {
+  const { name, message, stack, props, mismatch, ownerFiles = [] } = from;
+  const error = mismatch
+    ? new AssetMediaTypeMismatchError(mismatch.mismatches, mismatch.files)
+    : Object.assign(new Error(message), props);
   error.name = name;
   if (stack) error.stack = stack;
-  return error;
+  return ownerFiles.length > 0 ? withOwnerPaths(error, ownerFiles) : error;
 }
 
 interface WorkerMessage {
@@ -281,6 +304,7 @@ interface WorkerMessage {
   message?: string;
   meta?: Record<string, unknown>;
   compiled?: CompiledComposition;
+  inputFileIds?: Set<string | null>;
   reusable?: boolean;
   error?: SerializedError;
   pid?: number;
@@ -321,6 +345,7 @@ function runCompileAttempt(
   warm: { thread: Worker; uses: number } | undefined,
 ): Promise<CompiledComposition> {
   const { log, abortSignal } = options;
+  const reads = assetReads.getStore();
   return new Promise<CompiledComposition>((resolve, reject) => {
     const thread = warm ? warm.thread : new Worker(entry, { workerData: payload });
     const uses = warm ? warm.uses : 1;
@@ -330,12 +355,12 @@ function runCompileAttempt(
         dir ? [resolvePath(dir)] : [],
       ),
     );
-    const offProcessExit = onProcessExit(() => endTrackedChildren(children, true));
+    const offProcessExit = onProcessExit(() => endTrackedChildren(children));
     let retireTimer: ReturnType<typeof setTimeout> | undefined;
     let exited = false;
     const endThread = () => {
       retireTimer = undefined;
-      endTrackedChildren(children, true);
+      endTrackedChildren(children);
       if (!exited) void thread.terminate();
     };
     let settled = false;
@@ -378,11 +403,7 @@ function runCompileAttempt(
       thread.off("exit", onExit);
       offProcessExit();
     };
-    const onChildMessage = ({ type, pid, output }: WorkerMessage) => {
-      if (pid === undefined) return;
-      if (type === "child") children.set(pid, output && isScratch(output) ? output : undefined);
-      else if (type === "childExit") children.delete(pid);
-    };
+    const onChildMessage = (message: WorkerMessage) => trackChild(children, isScratch, message);
     const onResult = (compiled: CompiledComposition, reusable: boolean | undefined) => {
       if (settle(() => resolve(compiled)) && reusable && uses < MAX_COMPILES_PER_WORKER) {
         detachRequest();
@@ -393,10 +414,14 @@ function runCompileAttempt(
         retire(ADVISORY_GRACE_MS);
       }
     };
+    const recordReads = (ids: WorkerMessage["inputFileIds"]) => {
+      if (reads && ids) for (const id of ids) reads.ids.add(id);
+    };
     const onMessage = (message: WorkerMessage) => {
       if (message.type === "log" && message.level) {
         log?.[message.level](message.message ?? "", message.meta);
       } else if (message.type === "result" && message.compiled) {
+        recordReads(message.inputFileIds);
         onResult(message.compiled, message.reusable);
       } else if (message.type === "error" && message.error) {
         settle(() => reject(rebuildError(message.error!)));
@@ -410,7 +435,7 @@ function runCompileAttempt(
       clearTimeout(retireTimer);
       retireTimer = undefined;
       offProcessExit();
-      endTrackedChildren(children, false);
+      endTrackedChildren(children);
       settle(() =>
         reject(
           warm

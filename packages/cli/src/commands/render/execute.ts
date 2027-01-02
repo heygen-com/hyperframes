@@ -1,4 +1,11 @@
 // fallow-ignore-file code-duplication
+import { jsonFlagFile } from "../../utils/jsonFlag.js";
+import {
+  checkRenderOutput,
+  checkRenderOutputs,
+  plannedOutputIndexes,
+  projectInputs,
+} from "@hyperframes/core/projects";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { CanvasResolution, OutputResolutionIssueKind } from "@hyperframes/core";
@@ -49,8 +56,8 @@ export interface RenderExecutionDependencies {
 }
 
 // Exported only through render.ts so command tests can lock the user-facing guidance.
-export function renderLintContinuationHint(strictErrors: boolean): string {
-  return strictErrors
+export function renderLintContinuationHint(lintErrors: number): string {
+  return lintErrors === 0
     ? "  Continuing render despite lint warnings. Use --strict-all to block warnings."
     : "  Continuing render despite lint issues. Use --strict to block errors.";
 }
@@ -67,6 +74,35 @@ function renderLintShouldAbort(
   );
 }
 
+function checkVariableOutputs(
+  plan: RenderPlan,
+  variables: Record<string, unknown> | undefined,
+  preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined,
+) {
+  if (preparedBatch) {
+    const { rows, batchPath, manifestPath } = preparedBatch;
+    const sources = projectInputs(
+      plan.project.dir,
+      plan.entryFile,
+      rows.map((row) => row.variables),
+    );
+    sources.push(batchPath);
+    checkRenderOutput(manifestPath, "file", sources);
+    checkRenderOutputs(
+      rows.map((row) => row.outputPath),
+      plan.format,
+      sources,
+    );
+    return;
+  }
+  const jsonArg = plan.variablesArg ?? plan.variablesFileArg;
+  if (jsonArg === undefined) return;
+  const sources = projectInputs(plan.project.dir, plan.entryFile, [variables ?? {}]);
+  const file = jsonFlagFile(jsonArg);
+  if (file) sources.push(file);
+  checkRenderOutput(plan.outputPath, plan.format, sources);
+}
+
 /** Execute a validated plan. Output and process lifecycle stay outside parsing. */
 export async function executeRenderPlan(
   plan: RenderPlan,
@@ -75,7 +111,6 @@ export async function executeRenderPlan(
 ): Promise<void> {
   assertRenderActive(cancellation);
   applyRenderEnvironment(plan);
-  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
 
   let batchModule: typeof import("../batchRender.js") | undefined;
   let preparedBatch: import("../batchRender.js").PreparedBatchRender | undefined;
@@ -98,6 +133,8 @@ export async function executeRenderPlan(
   const variables = plan.batchPath
     ? undefined
     : resolveVariablesArg(plan.variablesArg, plan.variablesFileArg);
+  checkVariableOutputs(plan, variables, preparedBatch);
+  if (!plan.batchPath) makeOutputFolder(renderOutputDirectory(plan));
   await runRenderLint(plan, lintProject, cancellation?.signal);
   assertRenderActive(cancellation);
   if (!plan.useDocker) await refuseLowDiskBeforeBrowserDownload(plan);
@@ -334,7 +371,7 @@ export async function runRenderLint(
     const message = presentRenderLintAbort(lintResult, definitiveEntryMismatch);
     throw new CliRuntimeError(message, { presented: true });
   }
-  presentRenderLintContinuation(plan);
+  presentRenderLintContinuation(plan, lintResult.totalErrors);
 }
 
 async function runRenderLintInOwnedProcess(
@@ -380,9 +417,9 @@ function presentRenderLintAbort(
   return message;
 }
 
-function presentRenderLintContinuation(plan: RenderPlan): void {
+function presentRenderLintContinuation(plan: RenderPlan, lintErrors: number): void {
   if (plan.effectiveQuiet) return;
-  console.log(c.dim(renderLintContinuationHint(plan.strictErrors)));
+  console.log(c.dim(renderLintContinuationHint(lintErrors)));
   console.log("");
 }
 
@@ -479,6 +516,10 @@ async function executeBatchRender(
   const batchQuiet = plan.quiet || plan.batchJson;
   const renderOptionsBase = batchRowRenderOptions(plan, browserPath);
   renderOptionsBase.refuseOutsideFiles ??= !outsideAssetsAllowedOnceForEveryRow(plan);
+  const reserved = plannedOutputIndexes(
+    [...preparedBatch.rows.map((row) => row.outputPath), preparedBatch.manifestPath],
+    plan.format,
+  );
   const manifest = await batchModule.runBatchRender({
     prepared: preparedBatch,
     concurrency: plan.batchConcurrency,
@@ -487,7 +528,11 @@ async function executeBatchRender(
     json: plan.batchJson,
     renderOne: (row) => {
       assertRenderActive(cancellation);
-      const options: RenderOptions = { ...renderOptionsBase, variables: row.variables };
+      const options: RenderOptions = {
+        ...renderOptionsBase,
+        variables: row.variables,
+        reservedOutputIndexes: reserved(row.outputPath),
+      };
       if (plan.useDocker) options.pageSideCompositing = plan.pageSideCompositing;
       const execute = plan.useDocker ? dependencies.renderDocker : dependencies.renderLocal;
       return execute(plan.project.dir, row.outputPath, options, cancellation);

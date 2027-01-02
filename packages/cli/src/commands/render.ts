@@ -2,7 +2,14 @@ import type { ReferenceBackgroundResult } from "@hyperframes/producer";
 import { captureArtifactRevision } from "../utils/artifactCapture.js";
 import { recordRenderSuccess, registerRenderOutput } from "@hyperframes/studio-server/history";
 import { resolveGsapVendorDir } from "../server/gsapVendor.js";
-import { failCommand, requestCliExit, scheduleCliExit } from "../utils/commandResult.js";
+import {
+  CliRuntimeError,
+  commandResultForError,
+  failCommand,
+  requestCliExit,
+  scheduleCliExit,
+  setCommandExitCode,
+} from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
@@ -10,6 +17,7 @@ import {
   createRenderPlan,
   resolveBrowserGpuForCli,
   type RenderFormat,
+  type RenderPlan,
   type RenderRange,
 } from "./render/plan.js";
 import { seedProjectAuthoringSkill } from "../utils/projectConfig.js";
@@ -43,6 +51,10 @@ export const examples: Example[] = [
     "hyperframes render --format hls --output stream/",
   ],
   ["High quality at 60fps", "hyperframes render --fps 60 --quality high --output hd.mp4"],
+  [
+    "Keep a long render running after this command exits",
+    "hyperframes render --background --output output.mp4",
+  ],
   ["Deterministic render via Docker", "hyperframes render --docker --output deterministic.mp4"],
   ["Parallel rendering with 6 workers", "hyperframes render --workers 6 --output fast.mp4"],
   ["Opt out of browser GPU render", "hyperframes render --no-browser-gpu --output cpu.mp4"],
@@ -69,10 +81,12 @@ export const examples: Example[] = [
   ],
 ];
 import { freemem, tmpdir } from "node:os";
+import { numberedOutput } from "@hyperframes/core/projects";
 import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
+import { leftOutScriptHint } from "../utils/receivedRender.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
 import {
@@ -87,6 +101,7 @@ import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
 import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
 import { sourceFailureHint } from "./render/sourceFailureHint.js";
 import { missingPathKind } from "../telemetry/missingPathKind.js";
+import { normalizeStageCode } from "../telemetry/stageCode.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
 import {
   trackRenderComplete,
@@ -159,13 +174,14 @@ import {
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
 import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { recordFailure } from "../utils/jsonError.js";
+import { jsonFailure, recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   sandboxDeniedRemediation,
   type PageMotionBlurSummary,
   type ProresProfile,
   type VideoFrameFormat,
+  ownerFilesOf,
 } from "@hyperframes/engine";
 import {
   checkOutputResolutionCompatibility,
@@ -200,7 +216,7 @@ export default defineCommand({
     output: {
       type: "string",
       alias: "o",
-      description: "Output path (default: renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>)",
+      description: "Output path (default: renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>_<id>.<ext>)",
     },
     fps: {
       type: "string",
@@ -234,7 +250,8 @@ export default defineCommand({
         "Output format: mp4, webm, mov, gif, png-sequence, hls " +
         "(MOV/WebM render with transparency; png-sequence writes RGBA frames " +
         "to a directory for AE/Nuke/Fusion ingest; gif is best at 15fps for PRs/docs; " +
-        "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding)",
+        "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding). " +
+        "For PNG sequences and HLS, choose a new folder, an empty one or an unchanged previous export.",
       default: "mp4",
     },
     "gif-loop": {
@@ -271,6 +288,13 @@ export default defineCommand({
     docker: {
       type: "boolean",
       description: "Use Docker for deterministic render",
+      default: false,
+    },
+    background: {
+      type: "boolean",
+      description:
+        "Return within a few seconds and keep the render running, or waiting its turn, after this command and the shell that started it exit. " +
+        "Prints its process id, where the output goes, its log file and the command that stops it. Not with --docker.",
       default: false,
     },
     hdr: {
@@ -510,13 +534,16 @@ export default defineCommand({
         `during long renders). Pass ${EXTRACT_CACHE_DIR_DISABLED_ALIASES.map((a) => `"${a}"`).join(" / ")} to ` +
         "disable caching entirely (frames extract into the render's workDir " +
         "and are cleaned up when the render ends). Default: " +
-        "<tmpdir>/hyperframes-extract-cache-<uid>. " +
+        "<tmpdir>/hyperframes-extract-cache-<uid>. With the usual Windows temp folder, " +
+        "the cache uses a writable folder in your profile on the same drive. " +
         "Env: HYPERFRAMES_EXTRACT_CACHE_DIR.",
     },
   },
   // Keep the transport adapter thin: each phase has one ownership boundary.
   async run({ args }) {
-    const plan = createRenderPlan(args);
+    const now = launcherStartTime() ?? new Date();
+    const plan = createRenderPlan(args, now);
+    if (args.background) return renderInBackground(plan, now, Boolean(args.output));
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -550,7 +577,84 @@ export default defineCommand({
   },
 });
 
+/** A background render names its default output after the time its launcher already reported. */
+function launcherStartTime(): Date | undefined {
+  const time = process.env.HYPERFRAMES_RENDER_STARTED_AT ?? "";
+  delete process.env.HYPERFRAMES_RENDER_STARTED_AT;
+  const launched = process.env.HYPERFRAMES_RENDER_DETACHED === "1" && /^\d{13}$/.test(time);
+  return launched ? new Date(Number(time)) : undefined;
+}
+
+/** Where to find the result: the file, or the manifest that lists a batch's files. */
+async function backgroundRenderResult(plan: RenderPlan) {
+  const { outputPath } = plan;
+  if (!plan.batchPath) return { json: { outputPath }, line: `Output: ${outputPath}` };
+  const { prepareBatchRender, exitBatchRenderInputError } = await import("./batchRender.js");
+  try {
+    const { manifestPath } = prepareBatchRender({
+      batchPath: plan.batchPath,
+      outputTemplate: plan.batchOutputTemplate,
+      indexPath: plan.renderTarget,
+      strictVariables: plan.strictVariables,
+      quiet: plan.quiet || plan.batchJson,
+      json: plan.batchJson,
+    });
+    return { json: { manifestPath }, line: `Manifest: ${manifestPath}` };
+  } catch (error) {
+    return exitBatchRenderInputError(error);
+  }
+}
+
+function backgroundArgv(plan: RenderPlan, explicitOutput: boolean) {
+  const argv = process.argv.slice(1);
+  if (!explicitOutput) {
+    const end = argv.indexOf("--");
+    const output = plan.batchPath ? plan.batchOutputTemplate : plan.outputPath;
+    argv.splice(end < 0 ? argv.length : end, 0, "--output", output);
+  }
+  return [...process.execArgv, ...argv];
+}
+
+async function renderInBackground(
+  plan: RenderPlan,
+  now: Date,
+  explicitOutput: boolean,
+): Promise<void> {
+  const { json, line } = await backgroundRenderResult(plan);
+  const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
+  try {
+    const { pid, logPath, finished } = await startBackgroundRender(
+      backgroundArgv(plan, explicitOutput),
+      plan.project.dir,
+      now,
+    );
+    if (plan.batchJson) {
+      console.log(JSON.stringify({ ok: true, background: true, pid, ...json, logPath, finished }));
+      return;
+    }
+    console.log(
+      finished
+        ? "Render finished in the background."
+        : `Rendering in the background (process ${terminalText(String(pid))}).`,
+    );
+    console.log(terminalText(line));
+    console.log(`Log: ${terminalText(logPath)}`);
+    if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
+  } catch (error) {
+    if (error instanceof CliRuntimeError && error.code === "background_render_stopped") {
+      if (plan.batchJson) console.log(JSON.stringify(jsonFailure(error.code, error.message)));
+      else console.error(terminalText(error.message));
+      recordFailure(error.message);
+      setCommandExitCode(error.result.exitCode);
+      return;
+    }
+    errorBox("The background render did not start", normalizeErrorMessage(error));
+    failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
+  }
+}
+
 export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
+  outputPath?: string;
   motionBlur?: PageMotionBlurSummary;
   durationMs?: number;
   renderTimeMs: number;
@@ -559,6 +663,7 @@ export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
 }
 
 export interface RenderOptions {
+  reservedOutputIndexes?: readonly number[];
   fps: Fps;
   quality: "draft" | "standard" | "high";
   /** Authoring workflow skill that drove this render (telemetry attribution). */
@@ -943,8 +1048,7 @@ export async function renderDocker(
   outputPath: string,
   options: RenderOptions,
 ): Promise<SingleRenderResult> {
-  await registerRenderOutputOrWarn(projectDir, outputPath);
-  const capture = await captureArtifactRevision(projectDir).catch(() => undefined);
+  const capture = await captureArtifactRevision(projectDir, outputPath).catch(() => undefined);
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
 
@@ -968,11 +1072,13 @@ export async function renderDocker(
 
   const outputDir = dirname(outputPath);
   const outputFilename = basename(outputPath);
+  const requested = outputPath;
   const dockerArgs = buildDockerRunArgs({
     imageTag,
     projectDir: resolve(projectDir),
     outputDir: resolve(outputDir),
     outputFilename,
+    reservedOutputIndexes: options.reservedOutputIndexes,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
     options: dockerRenderOptions(options),
@@ -994,6 +1100,7 @@ export async function renderDocker(
           ? ["pipe", "ignore", "pipe"]
           : ["inherit", pipedStdout ? "pipe" : "inherit", "pipe"],
       });
+      let outputLine = "";
       let partialLine = "";
       let containerDiagnosed = false;
       child.stdout?.pipe(process.stdout, { end: false });
@@ -1005,6 +1112,13 @@ export async function renderDocker(
       child.stderr?.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
         stderrTail.push(chunk.toString());
+        const lines = (outputLine + chunk.toString()).split("\n");
+        outputLine = (lines.pop() ?? "").slice(-64);
+        for (const line of lines) {
+          const copy = /^@hf-output-index (\d{1,9})$/.exec(line);
+          if (copy && Number(copy[1]) >= 2)
+            outputPath = numberedOutput(requested, options.format, Number(copy[1]));
+        }
       });
       child.on("close", (code) => {
         if (code === 0) resolvePromise();
@@ -1024,6 +1138,7 @@ export async function renderDocker(
   // so any late throw here (telemetry flush, feedback prompt) cannot flip
   // the exit code.
   if (!options.embedded) markRenderSucceeded();
+  await registerRenderOutputOrWarn(projectDir, outputPath);
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(projectDir, outputPath, "completed", capture).then(() => {}),
   );
@@ -1066,7 +1181,7 @@ export async function renderDocker(
     warnIfWebmAlphaDropped(outputPath, options.format, options.quiet),
   );
   if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
-  return { renderTimeMs: elapsed };
+  return { renderTimeMs: elapsed, ...(requested !== outputPath && { outputPath }) };
 }
 
 export async function renderLocal(
@@ -1090,8 +1205,7 @@ async function executeLocalRender(
   options: RenderOptions,
   cancellation: ReturnType<typeof createRenderCancellationScope>,
 ): Promise<SingleRenderResult> {
-  await registerRenderOutputOrWarn(projectDir, outputPath);
-  const capture = await captureArtifactRevision(projectDir).catch(() => undefined);
+  const capture = await captureArtifactRevision(projectDir, outputPath).catch(() => undefined);
   cancellation.checkAncestors();
   cancellation.signal.throwIfAborted();
   let recoveredOrphanTrees = 0;
@@ -1298,6 +1412,10 @@ async function executeLocalRender(
     }),
   );
 
+  job.reservedOutputIndexes =
+    options.reservedOutputIndexes ??
+    process.env.HYPERFRAMES_DOCKER_RESERVED_INDEXES?.split(",").map(Number);
+
   const onProgress = options.quiet
     ? undefined
     : (progressJob: Pick<RenderJob, "progress" | "stageProgress">, message: string) => {
@@ -1323,10 +1441,21 @@ async function executeLocalRender(
       startTime,
       cpu,
       false,
-      localRenderFailureHint(cancellation.signal.aborted),
+      leftOutScriptHint(projectDir, options.entryFile, ownerFilesOf(error), {
+        includeOutsideFiles: includeOutsideScripts,
+        refuseOutsideFiles: options.refuseOutsideFiles,
+      }) ?? localRenderFailureHint(cancellation.signal.aborted),
       job.failedStage,
       job,
     );
+  }
+
+  if (job.outputIndex && job.outputPath) {
+    outputPath = job.outputPath;
+    if (process.env.HYPERFRAMES_DOCKER_OUTPUT_INDEX === "1") {
+      process.stderr.write(`@hf-output-index ${terminalText(String(job.outputIndex))}\n`);
+    }
+    console.warn(c.warn(`Kept the original. Saved the render as ${terminalText(outputPath)}.`));
   }
 
   // Render resolved without throwing → producer's `artifact validated`
@@ -1335,6 +1464,7 @@ async function executeLocalRender(
   // the exit code. Field signal ts=1784169760 / ts=1784171150 / ts=1784172467
   // (win32/x64, CLI 0.7.58): valid MP4 on disk, exited 1 with no error print.
   if (!options.embedded) markRenderSucceeded();
+  await registerRenderOutputOrWarn(projectDir, outputPath);
   await runPostRenderStepAsync("recordRenderSuccess", () =>
     recordRenderSuccess(
       projectDir,
@@ -1388,6 +1518,7 @@ async function executeLocalRender(
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
   return {
     ...producer.referenceBackgroundResult(job[producer.REFERENCE_BACKGROUND_FIELD]),
+    ...(job.outputIndex && { outputPath }),
     motionBlur: job.perfSummary?.motionBlur,
     renderTimeMs: elapsed,
     durationMs,
@@ -1861,43 +1992,6 @@ function reportDeParallelRouterBreakerTrip(quiet: boolean): void {
         "future runs may retry it. Set HF_DE_PARALLEL_ROUTER=false to opt out for good.",
     ),
   );
-}
-
-/**
- * `job.currentStage`/`failedStage` are free-text progress labels
- * (`updateJobStatus`'s callers each pass their own human sentence — "Compiling
- * composition", "Extracting video frames", …), which makes an exact string
- * property unbounded in a telemetry event. This maps the known set to a
- * stable snake_case code, and slugifies anything unrecognized instead of
- * bucketing it into a single opaque "unknown" — a future stage string still
- * gets a distinct, readable code without needing this map updated first.
- */
-const KNOWN_STAGE_CODES: Readonly<Record<string, string>> = {
-  Queued: "queued",
-  "Compiling composition": "compiling_composition",
-  "Extracting video frames": "extracting_video_frames",
-  "Processing audio tracks": "processing_audio_tracks",
-  "Starting frame capture": "starting_frame_capture",
-  "Render complete": "render_complete",
-  "Render cancelled": "render_cancelled",
-  pipeline: "pipeline",
-  "Starting browsers": "starting_browsers",
-  // Was "Encoding video" before encode reported frames; keeps the same bucket.
-  "Encoding frame": "encoding_video",
-};
-
-// Live counts in a progress label ("Capturing frame 120/600 (6 workers)") would make a code per render.
-const STAGE_COUNTS = /\([^)]*\)|\d+\/\d+|\d+ of \d+/g;
-
-export function normalizeStageCode(stage: string): string {
-  const base = stage.replace(STAGE_COUNTS, "").trim();
-  const known = KNOWN_STAGE_CODES[base];
-  if (known) return known;
-  const slug = base
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return slug || "unknown";
 }
 
 /**

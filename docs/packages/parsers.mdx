@@ -24,6 +24,10 @@ npm install @hyperframes/parsers
 - Stamp deterministic `hf-id` attributes onto a document
 - Build tooling that touches the parsing layer but doesn't need core's runtime, compiler, or generators
 
+## Slideshow manifests
+
+`parseSlideshowManifest` reads JSON from a `<script type="application/hyperframes-slideshow+json">` island. Attributes such as `data-type` do not declare a slideshow manifest and are ignored.
+
 ## Package Exports
 
 | Import | Description |
@@ -129,6 +133,9 @@ that reads the helper's or loop's own variable, such as `repeat` after
 level cannot see that variable, so rewriting the call would save a script that
 throws. A value's own parameters (`stagger: (i) => i * 0.1`) and top-level
 variables don't count, so those calls still unroll.
+
+Each unrolled tween keeps its `delay`. When a `delay` is not a number the parser
+can read, the call or loop also stays as authored.
 
 High-level serialize / validate / keyframe-conversion helpers are on the main entry:
 

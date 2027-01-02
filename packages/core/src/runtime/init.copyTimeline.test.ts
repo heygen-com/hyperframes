@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 // Load the runtime during collection so its initial transform does not consume the first test’s timeout.
 import "./init";
+import { compileTimingAttrs } from "../compiler/timingCompiler";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
 afterEach(() => {
@@ -12,7 +13,10 @@ afterEach(() => {
   resetRuntimeFixtureDom();
 });
 
-async function preview(served = true) {
+const SHOT =
+  '<video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video>';
+
+async function preview(served = true, clip = SHOT) {
   resetRuntimeFixtureDom();
   const seek = await import("./adapters/seek-dispatch");
   const { initSandboxRuntimeModular } = await import("./init");
@@ -22,8 +26,7 @@ async function preview(served = true) {
     "fetch",
     vi.fn(async () => new Response("copy", { status: served ? 206 : 202 })),
   );
-  document.body.innerHTML =
-    '<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10"><video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video></div>';
+  document.body.innerHTML = `<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10">${clip}</div>`;
   const video = document.querySelector("video")!;
   video.load = vi.fn();
   video.pause = vi.fn();
@@ -39,7 +42,7 @@ async function preview(served = true) {
   Object.defineProperty(video, "readyState", { value: 1, configurable: true });
   video.dispatchEvent(new Event("loadedmetadata"));
   send.mockClear();
-  video.dataset.duration = "3";
+  if (clip === SHOT) video.dataset.duration = "3";
   video.removeAttribute("data-playback-rate");
   window.__player!.seek(0);
   const timeline = () =>
@@ -73,6 +76,77 @@ it("a refreshed preview does not wait for the copy of a clip off screen", async 
   await vi.advanceTimersByTimeAsync(100);
   expect(video.preload).toBe("none");
   expect(offScreen).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["waits", 1.5],
+  ["does not wait", 0.5],
+])("a film that plays %s for the copy of a clip that starts at 3 s, at %s s", async (name, at) => {
+  const { video } = await preview();
+  window.__player!.seek(at);
+  await vi.advanceTimersByTimeAsync(100);
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(shown).toHaveBeenCalledTimes(name === "waits" ? 0 : 1);
+  video.dispatchEvent(new Event("loadeddata"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
+async function fiveCuts() {
+  resetRuntimeFixtureDom();
+  const { initSandboxRuntimeModular } = await import("./init");
+  const { setProxyDisplayScale, swapToProxy } = await import("./mediaProxy");
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", async () => new Response("copy", { status: 206 }));
+  const cuts = [2, 2.2, 2.4, 2.6, 2.8].map(
+    (start, i) =>
+      `<video id="cut${i}" src="/cut${i}.mp4" preload="none" data-start="${start}" data-duration="0.2" data-track-index="0" muted></video>`,
+  );
+  document.body.innerHTML = `<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10">${cuts.join("")}</div>`;
+  const videos = [...document.querySelectorAll("video")];
+  for (const video of videos) {
+    video.load = vi.fn();
+    video.pause = vi.fn();
+    vi.spyOn(video, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 180));
+  }
+  window.__timelines = { main: createMockTimeline(10) };
+  vi.spyOn(window.parent, "postMessage").mockImplementation(() => {});
+  initSandboxRuntimeModular();
+  setProxyDisplayScale(1);
+  for (const video of videos)
+    swapToProxy(video, null, "light", { width: 1920, height: 1080, bitDepth: 8, bitrate: 1000000 });
+  await vi.advanceTimersByTimeAsync(500);
+  return videos;
+}
+
+it("a film that plays waits for the copies of all clips due soon, those in line to load too", async () => {
+  const videos = await fiveCuts();
+  window.__player!.seek(1.5);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(videos.filter((video) => video.preload === "none")).toHaveLength(2);
+
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  for (const video of videos) {
+    await vi.advanceTimersByTimeAsync(50);
+    expect(shown).not.toHaveBeenCalled();
+    Object.defineProperty(video, "readyState", { value: 2, configurable: true });
+    video.dispatchEvent(new Event("loadeddata"));
+  }
+  await vi.advanceTimersByTimeAsync(50);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
+it("a film that plays does not wait for the copies of clips that just ended", async () => {
+  await fiveCuts();
+  window.__player!.seek(3.5);
+  await vi.advanceTimersByTimeAsync(100);
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(shown).toHaveBeenCalledOnce();
 });
 
 it("a refreshed preview waits until the copy of a clip off screen is served", async () => {
@@ -221,3 +295,72 @@ it("posts at the first frame task after the visible copy deadline during six sec
   }
   expect(firstPost).toBe(5009);
 });
+
+it("a film that plays does not wait for the copy of a clip that left the page", async () => {
+  const { video } = await preview();
+  window.__player!.seek(1.5);
+  await vi.advanceTimersByTimeAsync(100);
+  video.remove();
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
+const BOXES = {
+  "a timed box": '<div data-start="3" data-duration="3">VIDEO</div>',
+  "a scene": '<div data-composition-id="scene" data-start="3" data-duration="3">VIDEO</div>',
+  "a box without a length": '<div data-start="3">VIDEO</div>',
+  "a box in a timed box":
+    '<div data-start="3" data-duration="3"><div data-start="0" data-duration="9">VIDEO</div></div>',
+};
+const VIDEOS = {
+  "as written": (html: string) => html,
+  "as Studio serves it": (html: string) => compileTimingAttrs(html).html,
+  "with sound, as Studio serves it": (html: string) =>
+    compileTimingAttrs(html.replace(" muted", "")).html,
+};
+
+it.each(
+  Object.entries(BOXES).flatMap(([box, html]) =>
+    Object.entries(VIDEOS).map(([video, serve]) => ({ box, html, video, serve })),
+  ),
+)("waits for the copy of a video that starts with $box due soon ($video)", async (film) => {
+  const untimed = '<video id="shot" src="/shot.mp4" preload="none" muted></video>';
+  for (const [at, waits] of [
+    [0.5, false],
+    [1.5, true],
+  ] as const) {
+    const { video } = await preview(true, film.serve(film.html.replace("VIDEO", untimed)));
+    window.__player!.seek(at);
+    await vi.advanceTimersByTimeAsync(100);
+    const shown = vi.fn();
+    void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(shown.mock.calls.length === 0, `at ${at}`).toBe(waits);
+    video.dispatchEvent(new Event("loadeddata"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown).toHaveBeenCalledOnce();
+    window.__hfRuntimeTeardown?.();
+  }
+});
+
+it.each([
+  { length: 3.2, preload: "none", waits: false },
+  { length: 9, preload: "auto", waits: true },
+])(
+  "waits for a $length s video in a box due soon only when it loads",
+  async ({ length, preload, waits }) => {
+    const { video } = await preview(
+      true,
+      `<div data-start="3" data-duration="3"><video id="shot" src="/shot.mp4" data-start="0" data-duration="${length}" preload="none" muted></video></div>`,
+    );
+    window.__player!.seek(1.5);
+    await vi.advanceTimersByTimeAsync(100);
+    const shown = vi.fn();
+    void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(video.preload).toBe(preload);
+    expect(shown).toHaveBeenCalledTimes(waits ? 0 : 1);
+  },
+);

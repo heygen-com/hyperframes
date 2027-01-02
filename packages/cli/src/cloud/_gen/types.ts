@@ -185,6 +185,7 @@ export interface CreateHyperframesRenderRequest {
   callback_id?: string | null;
   callback_url?: string | null;
   reverse_session_id?: string | null;
+  files?: Array<HyperframesRenderFile>;
 }
 
 export interface CreateHyperframesRenderResponse {
@@ -420,6 +421,22 @@ export interface FishEngineSettings {
   engine_type: "fish";
 }
 
+export interface Flux31ImageFastRequest {
+  model: "flux-3.1-image-fast";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface Flux31ImageRequest {
+  model: "flux-3.1-image";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
 export interface GptImage25Request {
   model: "gpt-image-2.5";
   prompt: string;
@@ -483,17 +500,14 @@ export interface HyperframesRenderDetail {
   failure_detail?: string | null;
 }
 
+export interface HyperframesRenderFile {
+  path: string;
+  asset: AssetId;
+}
+
 export type HyperframesRenderStatus = "queued" | "rendering" | "completed" | "failed";
 
 export type HyperframesResolution = "1080p" | "4k";
-
-export interface Ideogram46Request {
-  model: "ideogram-4.6";
-  prompt: string;
-  num_images?: number;
-  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "21:9" | null;
-  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
-}
 
 export type ImageCreateRequest =
   | GptImage25Request
@@ -504,7 +518,9 @@ export type ImageCreateRequest =
   | NanoBanana3Request
   | MinimaxH3ImageRequest
   | MinimaxH3Image4kRequest
-  | Ideogram46Request;
+  | MuseImage20Request
+  | Flux31ImageFastRequest
+  | Flux31ImageRequest;
 
 export interface ImageScene {
   type: "image";
@@ -619,7 +635,12 @@ export interface ModelVideoResponse {
   height?: number | null;
   seed?: number | null;
   timings?: ModelVideoTimings | null;
-  failure_code?: "generation_failed" | "generation_cancelled" | "usage_limit_reached" | null;
+  failure_code?:
+    | "generation_failed"
+    | "generation_cancelled"
+    | "insufficient_credit"
+    | "usage_limit_reached"
+    | null;
   failure_message?: string | null;
 }
 
@@ -631,6 +652,14 @@ export interface MultipartUploadPlan {
   multipart_upload_id: string;
   part_size_bytes: number;
   part_count: number;
+}
+
+export interface MuseImage20Request {
+  model: "muse-image-2.0";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
 }
 
 export type MusicCreateRequest = LyriaMusicRequest | Lyria4MusicRequest;
@@ -755,6 +784,8 @@ export interface StandardAPIErrorDetail {
   path?: string;
   required_credits?: number;
   available_credits?: number;
+  video_seconds?: number;
+  limit_seconds?: number;
 }
 
 export interface StarfishEngineSettings {

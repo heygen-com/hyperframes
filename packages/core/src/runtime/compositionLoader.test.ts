@@ -70,6 +70,108 @@ describe("loadCompositions external hosts", () => {
     delete (document as { fonts?: unknown }).fonts;
   });
 
+  it.each([
+    ["credits", "Credits"],
+    ["intro", "Intro"],
+  ])("loads the scene for the external host %s", async (id, text) => {
+    const host = appendExternalHost("scenes.html", id);
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><div data-composition-id="credits"><b>Credits</b></div></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe(text);
+  });
+
+  it.each([
+    [
+      '<template><div data-composition-id="intro">Intro</div></template><template><div data-composition-id="outro">Outro</div></template>',
+      "intro",
+    ],
+    [
+      '<template id="credits-template"><div data-composition-id="intro">Intro</div></template><template><div data-composition-id="other">Other</div></template>',
+      "credits-template",
+    ],
+  ])("reports unmatched templates for %s", async (html, candidate) => {
+    const host = appendExternalHost("scenes.html", "credits");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    const onDiagnostic = vi.fn();
+    await loadFixture({ onDiagnostic });
+    expect(host.textContent).toBe("");
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "external_composition_load_failed",
+        details: expect.objectContaining({ errorMessage: expect.stringContaining(candidate) }),
+      }),
+    );
+  });
+
+  it("finds the requested scene in a full document with an id on html", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<html data-composition-id="page"><body><div data-composition-id="intro">Intro</div><div data-composition-id="credits">Credits</div></body></html>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Credits");
+  });
+
+  it("mounts just the requested SVG scene beside an HTML scene", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<template><div data-composition-id="intro">Intro</div><svg data-composition-id="credits"><text>Credits</text></svg></template>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Credits");
+    expect(host.querySelector("svg text")?.textContent).toBe("Credits");
+  });
+
+  it("mounts only the matching outer scene after a nested namesake", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<template><div data-composition-id="intro"><div data-composition-id="credits">Nested</div></div><div data-composition-id=" credits ">Actual</div></template>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Actual");
+  });
+
+  it("reports conflicting scene roots without mounting the first template or body", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<body><b>Fallback</b><template id="one"><div data-composition-id="credits">One</div></template>
+      <template id="two"><div data-composition-id="credits">Two</div></template></body>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    const onDiagnostic = vi.fn();
+    await loadFixture({ onDiagnostic });
+    expect(host.textContent).toBe("");
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "external_composition_load_failed",
+        details: expect.objectContaining({
+          errorMessage: expect.stringContaining("rooted at credits"),
+        }),
+      }),
+    );
+  });
+
+  it.each(["", 'id="credits-template"'])(
+    "prefers the matching outer root over an unrelated template %s",
+    async (label) => {
+      const host = appendExternalHost("scenes.html", "credits");
+      const scenes = `<template ${label}><div data-composition-id="intro">Intro</div></template>
+      <template id="outro"><div data-composition-id="credits">Credits</div></template>`;
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+      await loadFixture();
+      expect(host.textContent).toBe("Credits");
+    },
+  );
+
+  it("keeps the named credits markup when only the intro has a scene root", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><b>Credits</b></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe("Credits");
+  });
+
   it("does nothing when no composition-src elements exist", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     await loadFixture();
@@ -490,20 +592,14 @@ describe("loadCompositions external hosts", () => {
       "a page whose id sits outside its template",
       `<div data-composition-id="x"></div><template><p>page</p><script>window.__page = 1;</script></template>`,
     ],
-  ])("mounts nothing from an .html file with no composition in it: %s", async (_, html) => {
+  ])("shows an .html file with no composition id in its content: %s", async (_, html) => {
     const host = appendExternalHost("https://example.com/page.html", "x");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
     const onDiagnostic = vi.fn();
     const { injectedScripts } = await loadFixture({ onDiagnostic });
-    expect(host.innerHTML).toBe("");
-    expect(host.hasAttribute("data-composition-file")).toBe(false);
-    expect(injectedScripts).toHaveLength(0);
-    expect(onDiagnostic).toHaveBeenCalledWith({
-      code: "external_composition_load_failed",
-      details: expect.objectContaining({
-        errorMessage: "data-composition-src names a file with no data-composition-id element",
-      }),
-    });
+    expect(host.querySelector("p")?.textContent).toBe("page");
+    expect(injectedScripts).toHaveLength(1);
+    expect(onDiagnostic).not.toHaveBeenCalled();
   });
 
   it("leaves a drawing alone, even when it carries composition attributes", async () => {
@@ -664,30 +760,45 @@ describe("loadCompositions external hosts", () => {
     expect(injectedScripts[0].textContent).toContain("console.log");
   });
 
-  it("mounts the content, then runs its scripts only once web fonts are ready", async () => {
-    const host = document.createElement("div");
-    host.setAttribute("data-composition-src", "https://example.com/comp.html");
-    document.body.appendChild(host);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        `<html><body><div data-composition-id="comp"><p>Text</p><script>void 0</script></div></body></html>`,
-        {
-          status: 200,
-        },
-      ),
-    );
-    let fontsLoaded = () => {};
-    const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
-    Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
-    const injectedScripts: HTMLScriptElement[] = [];
+  it.each([
+    ["Chrome", "Chrome/156.0.0.0 AppleWebKit/537.36", "void 0"],
+    [
+      "Safari, whose scripts wait for them",
+      "iPhone AppleWebKit/605.1.15",
+      "document.fonts.ready.then(() => {})",
+    ],
+  ])(
+    "in %s mounts the content, then runs its scripts only once web fonts are ready",
+    async (_, agent, script) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+      const host = document.createElement("div");
+      host.setAttribute("data-composition-src", "https://example.com/comp.html");
+      document.body.appendChild(host);
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          `<html><body><div data-composition-id="comp"><p>Text</p><script>${script}</script></div></body></html>`,
+          {
+            status: 200,
+          },
+        ),
+      );
+      let fontsLoaded = () => {};
+      const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
+      Object.defineProperty(document, "fonts", {
+        configurable: true,
+        value: Object.assign([], { ready }),
+      });
+      const injectedScripts: HTMLScriptElement[] = [];
 
-    const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
-    await vi.waitFor(() => expect(host.textContent).toContain("Text"));
-    expect(injectedScripts).toHaveLength(0);
-    fontsLoaded();
-    await loading;
-    expect(injectedScripts).toHaveLength(1);
-  });
+      const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
+      await vi.waitFor(() => expect(host.textContent).toContain("Text"));
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(injectedScripts).toHaveLength(0);
+      fontsLoaded();
+      await loading;
+      expect(injectedScripts).toHaveLength(1);
+    },
+  );
 
   it("scopes injected styles and document selectors to the mounted composition root", async () => {
     const otherRoot = document.createElement("div");

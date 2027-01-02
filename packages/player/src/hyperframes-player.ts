@@ -502,6 +502,12 @@ class HyperframesPlayer extends HTMLElement {
     this._play(true);
   }
 
+  private _playsFrom(time: number, range: PlayRange | null): number {
+    if (range)
+      return isOutsidePlayRange(time, range, this._duration, this._runtimeFps) ? range.start : time;
+    return this._duration > 0 && time >= this._duration ? 0 : time;
+  }
+
   // fallow-ignore-next-line complexity
   private _play(announce: boolean) {
     if (this._ready && !this._assetsReady) {
@@ -512,12 +518,11 @@ class HyperframesPlayer extends HTMLElement {
     this.posterEl?.remove();
     this.posterEl = null;
     const range = this._ready ? this._playRange() : null;
-    if (range) {
-      if (isOutsidePlayRange(this._currentTime, range, this._duration, this._runtimeFps)) {
-        this.seek(range.start);
-        this._enteringRange = true;
-      }
-    } else if (this._duration > 0 && this._currentTime >= this._duration) this.seek(0);
+    const from = this._playsFrom(this._currentTime, range);
+    if (from !== this._currentTime) {
+      this.seek(from);
+      if (range) this._enteringRange = true;
+    }
     // Must be set before _startParentTickClock so the RAF loop's `_paused`
     // check doesn't immediately self-terminate on the first callback.
     this._paused = false;
@@ -550,14 +555,18 @@ class HyperframesPlayer extends HTMLElement {
     this.controlsApi?.updatePlaying(true);
     if (!queuedForReady && announce) this._emit(new Event("play"));
     if (directTimelineStarted && this._directTimelineAdapter) {
-      this._directTimelineClock.start(
-        this._directTimelineAdapter,
-        () => this._currentTime,
-        () => this._duration,
-        () => this._paused,
-        () => this._clockStop(),
-      );
+      this._startDirectTimelineClock(this._directTimelineAdapter);
     }
+  }
+
+  private _startDirectTimelineClock(timeline: DirectTimelineAdapter): void {
+    this._directTimelineClock.start(
+      timeline,
+      () => this._currentTime,
+      () => this._duration,
+      () => this._paused,
+      () => this._clockStop(),
+    );
   }
 
   pause() {
@@ -594,13 +603,13 @@ class HyperframesPlayer extends HTMLElement {
     this._moveToTime(timeInSeconds, !this._paused && !playOn);
     this._directTimelineClock.stop();
     this._stopParentTickClock();
-    this._currentTime = timeInSeconds;
+    this._currentTime = this._withinFilm(timeInSeconds);
     if (this._media.audioOwner === "parent") {
       if (this._scrubbing) {
         // Audible scrub: play the proxy audio at the playhead so the viewer hears
         // the track as they drag. Each move re-seeks, restarting playback from the
         // new position. onScrubEnd settles back to silence via a normal seek.
-        this._media.scrubAll(timeInSeconds);
+        this._media.scrubAll(this._currentTime);
       } else {
         // Pause BEFORE seek: leaving the proxy playing turns the next
         // `mirrorTime` drift-correction tick into a perpetual seek→play→drift→seek
@@ -608,13 +617,17 @@ class HyperframesPlayer extends HTMLElement {
         // then mirrorTime yanks `currentTime` back to match it. Symmetric with
         // `pause()` below.
         this._media.pauseAll();
-        this._media.seekAll(timeInSeconds);
+        this._media.seekAll(this._currentTime);
       }
     }
     if (!playOn) this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
+  }
+
+  private _withinFilm(time: number): number {
+    return Math.max(0, this._duration > 0 ? Math.min(time, this._duration) : time);
   }
 
   setColorGrading(target: ColorGradingTarget, grading: unknown) {
@@ -1471,6 +1484,8 @@ class HyperframesPlayer extends HTMLElement {
     });
   }
   private _tryDirectTimelinePlay(): boolean {
+    // During navigation the frame can still expose the outgoing timeline. Queue play for its replacement.
+    if (this._awaitingLoad && !this._videoSource && !this._ready) return false;
     return this._withDirectTimeline((tl) => void tl.play());
   }
   private _tryDirectTimelinePause(): boolean {
@@ -1671,12 +1686,28 @@ class HyperframesPlayer extends HTMLElement {
     this._applyThenEmit(() => this._applyProbeResult(result));
   }
 
+  private _syncDirectTimeline(timeline: DirectTimelineAdapter): void {
+    this._currentTime = 0;
+    this._paused = !this._directTimelineClock.isRunning;
+    try {
+      const time = timeline.time();
+      if (Number.isFinite(time)) this._currentTime = Math.max(0, Math.min(time, this._duration));
+      if (typeof timeline.paused === "function") this._paused = timeline.paused();
+    } catch {
+      // A custom timeline can be readable for duration before it can report playback.
+    }
+    this.controlsApi?.updateTime(this._currentTime, this._duration);
+    this.controlsApi?.updatePlaying(!this._paused);
+    if (!this._paused) this._startDirectTimelineClock(timeline);
+  }
+
   private _applyProbeResult({ duration, adapter, compositionSize }: ProbeResult) {
     this._setDuration(duration);
     this._directTimelineAdapter = adapter.kind === "direct-timeline" ? adapter.timeline : null;
     if (compositionSize) this._setCompositionSize(compositionSize.width, compositionSize.height);
     this._ready = true;
-    this.controlsApi?.updateTime(0, duration);
+    if (this._directTimelineAdapter) this._syncDirectTimeline(this._directTimelineAdapter);
+    else this.controlsApi?.updateTime(0, duration);
     this._dispatchReady();
     const doc = this._getSameOriginIframeDocument();
     if (doc) this._media.setupFromIframe(doc);
@@ -1716,7 +1747,10 @@ class HyperframesPlayer extends HTMLElement {
         if (timedOut) this._warnStuckAssets(doc);
         this._settleAssetsReady(generation);
       },
-      { timeoutMs: ASSETS_READY_TIMEOUT_MS },
+      {
+        timeoutMs: ASSETS_READY_TIMEOUT_MS,
+        playsFrom: (time) => this._playsFrom(time, this._playRange()),
+      },
     );
     if (!this._assetsReady) this._startAssetsLoadingOverlayTimer(generation);
   }

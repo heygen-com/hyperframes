@@ -8,6 +8,9 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
   # The edit accuracy shard count; studio-edit-accuracy's matrix lists the same shards (its strategy cannot read env).
   EDIT_ACCURACY_SHARDS: ${{ github.event_name == 'merge_group' && 30 || 15 }}
@@ -180,6 +183,10 @@ jobs:
               - "scripts/lint-skills.ts"
               - "scripts/check-skill-mirror.mjs"
               - "scripts/check-skill-list.mjs"
+              - "scripts/check-skill-install-size.mjs"
+              # A skill file anywhere makes the skills CLI install the folder around it.
+              - "**/[Ss][Kk][Ii][Ll][Ll].[Mm][Dd]"
+              - ".claude-plugin/**"
               - "CLAUDE.md"
               - "README.md"
               - "package.json"
@@ -288,6 +295,7 @@ jobs:
               - "scripts/ci/edit-accuracy-shard.sh"
               - "scripts/ci/install-workspace-dependencies.sh"
               - ".github/actions/prepare-ffmpeg-bin/**"
+              - ".github/actions/prepare-chrome/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -319,7 +327,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/buildkit-builder
-      - name: Build BeginFrame contract image
+      - name: Build the Cloud Run image
         # A hung bun install (Dockerfile.test, run 35468046055) would
         # otherwise eat the whole job timeout instead of failing at this step.
         timeout-minutes: 10
@@ -327,11 +335,18 @@ jobs:
         with:
           context: .
           file: packages/gcp-cloud-run/Dockerfile
-          target: beginframe-contract
-          push: false
+          load: true
+          tags: gcp-cloud-run:ci
           cache-from: type=gha,scope=gcp-beginframe-contract
-          # One writer (main): ~1 GB exports per PR run evict the bun cache, and a cold bun install can stall.
+          # Only main writes the cache so PR builds don't evict the Bun cache.
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=gcp-beginframe-contract' || '' }}
+      - name: Check the Cloud Run server with production dependencies
+        run: |
+          docker run -d --network none --name renderer gcp-cloud-run:ci
+          trap 'docker logs renderer; docker rm -f renderer' EXIT
+          docker exec renderer curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8080/healthz
+          docker exec renderer test ! -e node_modules/typescript
+          docker exec renderer test ! -e /app/packages/aws-lambda/node_modules/@aws-sdk/client-ecr
 
   build:
     name: Build
@@ -427,6 +442,11 @@ jobs:
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
+      # Fetched once per run, before any shard starts; every shard takes it from this artifact.
+      - uses: ./.github/actions/prepare-chrome
+        if: matrix.preview == 'unsealed'
+        with:
+          seed: "true"
 
   # The merge queue's base, sealed: a sealed case that misses is measured on it as often as on the head.
   # Outside the queue it does nothing; a failed build leaves the sealed gate judging the head alone, as before.
@@ -565,7 +585,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     # Scope write access to this single job — the rest of `ci.yml` keeps the
     # workflow-level `pull-requests: read` default so build / lint / test
     # tokens can't post or modify PR comments. Job-level permissions override
@@ -575,7 +595,9 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 8
         with:
+          # Keep file downloads in fetch, which retries a stalled transfer.
           # Full history so `--base origin/main` can diff against the merge
           # base on stacked PRs, not just the shallow tip.
           fetch-depth: 0
@@ -601,15 +623,14 @@ jobs:
           bun run --filter @hyperframes/inspector build
       - name: Run fallow audit
         id: audit
-        # `bun install` above made `bunx fallow` resolve from node_modules, so
-        # we don't re-download fallow each run. The script disables `errexit`
+        # The script disables `errexit`
         # so the audit's non-zero exit (on findings) doesn't abort before we
         # write the exit code to the step output. The size check guards
         # against fallow crashing before producing markdown (e.g. transient
         # parse failure) — without it we'd post a blank sticky comment.
         run: |
           set +e
-          bunx fallow audit --base origin/main --fail-on-issues \
+          bash scripts/ci/fallow-audit.sh \
             --format pr-comment-github \
             > /tmp/fallow-comment.md
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
@@ -1081,6 +1102,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Verify skills-manifest.json matches skills/
         run: bun packages/cli/scripts/gen-skills-manifest.ts --check
+      - name: Verify installing every skill stays small
+        run: node scripts/check-skill-install-size.mjs
 
   # Repo-native project skills live under .claude/skills/ (Claude Code) and
   # .agents/skills/ (Codex CLI). Runs the skill validator against all three
@@ -1142,6 +1165,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
+      # As in windows-render.yml, where the PowerShell test takes about 1 s. Here, with scanning on, it took 2 to 25 s.
+      - name: Disable Windows Defender real-time monitoring
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 1
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -1696,12 +1726,12 @@ jobs:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
       # Studio and the producer both run in the engine's pinned headless shell.
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
-      - name: Run this shard, then re-run twice each case whose verdict differs from the base branch
+      - name: Run this shard, then re-run twice each case that does not pass both here and on the base branch
         run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
         env:
           EDIT_ACCURACY_BASE_CLI: ${{ github.workspace }}/packages/cli/dist-base/cli.js
@@ -1723,8 +1753,9 @@ jobs:
 
   studio-edit-accuracy-retry-plan:
     name: "Studio: edit accuracy retry plan"
-    needs: [changes, studio-edit-accuracy]
-    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.studio-edit-accuracy.result != 'success' }}
+    needs: [changes, edit-accuracy-cli, studio-edit-accuracy]
+    # Without the CLI and its Chrome no shard ran, and a re-run would fail the same way: the gate reports it instead.
+    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.edit-accuracy-cli.result == 'success' && needs.studio-edit-accuracy.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1792,7 +1823,7 @@ jobs:
         with:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
@@ -1925,87 +1956,6 @@ jobs:
             exit 1
           fi
           echo "::warning::${message}"
-
-  smoke-global-install:
-    name: "Smoke: global install"
-    needs: [changes, build]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-v2-${{ runner.os }}-
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
-        env:
-          HF_SKIP_DTS: "1"
-
-      # Pack the CLI as a tarball (simulates what `npm publish` produces)
-      - name: Pack CLI tarball
-        run: cd packages/cli && npm pack
-
-      # Install globally using --prefix to avoid sudo
-      - name: Install globally via npm
-        run: npm install -g --prefix /tmp/hf-smoke ./packages/cli/hyperframes-cli-*.tgz
-
-      # Scaffold a blank project
-      - name: Init blank project
-        run: |
-          export PATH="/tmp/hf-smoke/bin:$PATH"
-          mkdir /tmp/hf-project && cd /tmp/hf-project
-          hyperframes init test-project --example blank
-
-      # Start preview, probe the runtime endpoint, assert no esbuild errors
-      - name: Smoke-test preview server
-        run: |
-          export PATH="/tmp/hf-smoke/bin:$PATH"
-          cd /tmp/hf-project/test-project
-
-          # Start the preview server in the background; capture stderr
-          CI=true hyperframes preview --port 3099 2>/tmp/hf-stderr.log &
-          SERVER_PID=$!
-
-          # Wait for the server to be ready (up to 15 s)
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:3099/__hyperframes_config >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
-          done
-
-          # Probe the runtime JS endpoint
-          BODY=$(curl -sf http://localhost:3099/api/runtime.js | head -c 200 || true)
-          if [ -z "$BODY" ]; then
-            echo "FAIL: /api/runtime.js returned empty response"
-            kill $SERVER_PID 2>/dev/null || true
-            cat /tmp/hf-stderr.log
-            exit 1
-          fi
-
-          kill $SERVER_PID 2>/dev/null || true
-          wait $SERVER_PID 2>/dev/null || true
-
-          # Assert stderr does not contain esbuild / runtime load errors
-          if grep -qE '✘ \[ERROR\]|Failed to load runtime' /tmp/hf-stderr.log; then
-            echo "FAIL: preview emitted runtime errors:"
-            cat /tmp/hf-stderr.log
-            exit 1
-          fi
-
-          echo "PASS: global install smoke test succeeded"
 
   cli-smoke-required:
     name: "CLI smoke (required)"
@@ -2146,6 +2096,24 @@ jobs:
             --output /tmp/hf-cli-outside/renders/outside.mp4
 
           test -s /tmp/hf-cli-outside/renders/outside.mp4
+
+      # A served runtime does not prove the starter page runs: open both starters as a person would.
+      - name: Play each starter project in Chrome
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/hf-cli-global/bin:$PATH"
+          rm -rf /tmp/hf-starters
+          mkdir /tmp/hf-starters
+          cd /tmp/hf-starters
+          hyperframes init blank --non-interactive --skip-skills
+          hyperframes init video --non-interactive --skip-skills --skip-transcribe --video /tmp/hf-cli-input.mp4
+          flags=()
+          for project in blank video; do
+            [ "$project" = video ] && flags=(--video)
+            hyperframes preview "$project" --background --no-open --json > "$project.json" || { cat "$project.json"; exit 1; }
+            node "$GITHUB_WORKSPACE/scripts/ci/play-preview.mjs" "$(jq -er .result.studioUrl "$project.json")" "${flags[@]}"
+            hyperframes preview "$project" --stop
+          done
 
   filesize:
     name: File size check

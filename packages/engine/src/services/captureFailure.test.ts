@@ -5,7 +5,7 @@ import {
   isFatalCaptureFailure,
   isPageBusyOnly,
 } from "./captureFailure.js";
-import { PageScriptBusyError } from "./pageResponsiveness.js";
+import { PageCrashedError, PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
   it.each([
@@ -21,6 +21,11 @@ describe("classifyCaptureFailure", () => {
     ["drawElement worker encode timed out (frame 42)", "protocol_timeout"],
     ["Waiting failed: 30000ms exceeded", "protocol_timeout"],
     ["JavaScript heap out of memory", "memory_exhaustion"],
+    ["Protocol error (HeadlessExperimental.beginFrame): Out of memory", "memory_exhaustion"],
+    [
+      "[Parallel] Worker 0: Protocol error (HeadlessExperimental.beginFrame): Out of memory",
+      "memory_exhaustion",
+    ],
     [
       "[audioTruePeak] FFmpeg exited with code 3762504530\nffmpeg stderr (tail):\nThe paging file is too small for this operation to complete.",
       "memory_exhaustion",
@@ -161,6 +166,14 @@ describe("classifyCaptureFailure page errors", () => {
     });
     const failure = classifyCaptureFailure(original, { workerDiagnostics: [] });
     expect(failure.pageErrorLines).toEqual(["[Browser:PAGEERROR] script threw"]);
+  });
+});
+
+describe("a crashed capture page", () => {
+  it("is a transient browser failure, not a busy composition script", () => {
+    const crashed = new PageCrashedError(new Error("Page crashed!"));
+    expect(classifyCaptureFailure(crashed).kind).toBe("transient_browser");
+    expect(isPageBusyOnly(crashed)).toBe(false);
   });
 });
 

@@ -303,6 +303,7 @@ export type MotionSpecResolution =
 
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
+  planPictures?(times: readonly number[]): void;
   markSamples?(phase: "start" | "end" | "drop"): void;
   matchComponents?(components: string[], findings: ComponentFinding[]): Promise<boolean[]>;
   getDuration(): Promise<number>;
@@ -328,6 +329,7 @@ export interface CheckAuditDriver {
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
   restoredFrame?(time: number): Promise<string | undefined>;
+  stillFrame?(times: number[], mustChangeAt: number[]): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
   readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
@@ -354,9 +356,11 @@ export interface CheckAuditDriver {
     time: number,
     snapshotAnnotations?: CheckAnnotationBox[],
     skipInMotion?: boolean,
+    occludedSelectors?: string[],
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
+  collectLeadingCraftFrames?(times: number[]): Promise<CraftFrame[]>;
   collectCraftFilm?(): Promise<CraftFilm>;
   stageLook?(
     captureOnceColourIsRead: () => Promise<string>,
@@ -364,7 +368,7 @@ export interface CheckAuditDriver {
   ): Promise<StageLook>;
 }
 
-export type StageLook = "stage" | "plain" | "content";
+export type StageLook = "stage" | "plain" | "content" | "unavailable";
 
 export interface CheckScreenshot {
   time: number;
@@ -391,6 +395,7 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  overlapSamples?: number[];
   finalFrameTime?: number;
   finalFrameSettledKeys?: string[];
   transitionSamples: number[];
@@ -428,6 +433,7 @@ export interface CraftFinding extends CheckFinding {
     time: number;
     seconds: number;
     words?: number;
+    sourceFile?: string;
   }[];
 }
 
@@ -459,6 +465,7 @@ export interface CheckSection<T extends CheckFinding = CheckFinding> {
 }
 
 export interface CheckReport {
+  entryFile?: string;
   scope?: {
     range?: [number, number];
     components?: string[];
@@ -499,8 +506,12 @@ export interface CheckReport {
 }
 
 export interface CheckDependencies {
-  lintProject(projectDir: string, options?: ProjectLintOptions): Promise<ProjectLintResult>;
-  resolveMotionSpec(projectDir: string): MotionSpecResolution;
+  lintProject(
+    projectDir: string,
+    options?: ProjectLintOptions,
+    entryFile?: string,
+  ): Promise<ProjectLintResult>;
+  resolveMotionSpec(project: ProjectDir): MotionSpecResolution;
   runBrowserCheck(
     project: ProjectDir,
     options: CheckOptions,

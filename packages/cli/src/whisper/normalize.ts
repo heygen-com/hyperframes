@@ -1,10 +1,12 @@
+import { outputConflict } from "@hyperframes/core/file-id";
 import { readFileSync, readdirSync } from "node:fs";
+import { isJavaScriptType } from "@hyperframes/core/compiler";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readJsonFileText } from "../utils/jsonFlag.js";
 import { basename, extname, join, relative, sep } from "node:path";
 import { parseExpressionAt, tokenizer } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { Tokenizer, type Token } from "parse5";
+import { parseFragment, Tokenizer, type DefaultTreeAdapterMap, type Token } from "parse5";
 
 export interface Word {
   /** Stable identifier for referencing this word in overrides and compositions.
@@ -16,6 +18,11 @@ export interface Word {
   end: number;
 }
 
+export interface MissingWordIds {
+  source: string;
+  ids: Map<number, string>;
+}
+
 export interface Cue {
   text: string;
   start: number;
@@ -23,6 +30,7 @@ export interface Cue {
 }
 
 export interface WordsToCuesOptions {
+  /** Width budget per cue, in columns: a Hangul, Han or kana character takes two. Default 42. */
   maxChars?: number;
   maxGap?: number;
   /** Treat each entry as a finished cue (skip word-level grouping). Defaults to
@@ -60,7 +68,7 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
     return "words-json";
   }
   throw new Error(
-    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[].tokens), " +
+    "Unrecognized JSON transcript format. Expected whisper.cpp (transcription[]), " +
       "OpenAI API (words[]), or normalized ([{text, start, end}]).",
   );
 }
@@ -68,32 +76,6 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
 // ---------------------------------------------------------------------------
 // Parsers
 // ---------------------------------------------------------------------------
-
-/**
- * Rejoin word fragments that whisper splits across tokens:
- * - Single capital + lowercase continuation: C + aught -> Caught, G + onna -> Gonna
- * - Word ending in consonant + in': shin + in' -> shinin', hid + in' -> hidin'
- */
-function mergeFragments(words: Word[]): void {
-  for (let i = 0; i < words.length - 1; i++) {
-    const curr = words[i];
-    const next = words[i + 1];
-    if (!curr || !next) continue;
-    const isSingleLetterFragment =
-      curr.text.length === 1 &&
-      /^[A-Z]$/.test(curr.text) &&
-      !/^[IAO]$/.test(curr.text) &&
-      /^[a-z]/.test(next.text);
-    const shouldMerge =
-      isSingleLetterFragment || (/[a-z]$/.test(curr.text) && /^in'$/i.test(next.text));
-    if (shouldMerge) {
-      curr.text += next.text;
-      curr.end = next.end;
-      words.splice(i + 1, 1);
-      i--;
-    }
-  }
-}
 
 /**
  * Distribute timestamps evenly across zero-duration word clusters.
@@ -150,23 +132,55 @@ function continuesWord(previous: string, rawText: string, text: string): boolean
   );
 }
 
+/** Whether a spaced token starts the word that the next token finishes, as in ` "` + `hello`. */
+function opensNextWord(rawText: string, nextRawText: string): boolean {
+  const nextText = nextRawText.trim();
+  return (
+    rawText.startsWith(" ") &&
+    nextText !== "" &&
+    !TRAILING_PUNCTUATION.test(nextText) &&
+    continuesWord(rawText.trim(), nextRawText, nextText)
+  );
+}
+
+function isNonSpeechToken(text: string): boolean {
+  return !text || text.startsWith("[_") || text.startsWith("[BLANK");
+}
+
 function parseWhisperCpp(data: Record<string, unknown>): Word[] {
   const words: Word[] = [];
   const transcription = data.transcription as Array<{
+    text?: string;
+    offsets?: { from?: number; to?: number };
     tokens?: Array<{
       text?: string;
       offsets?: { from?: number; to?: number };
     }>;
   }>;
 
-  for (const seg of transcription ?? []) {
-    for (const token of seg.tokens ?? []) {
+  // whisper-cli --output-json gives each segment a time range but no word boundaries.
+  if (transcription.every((seg) => seg.tokens === undefined)) {
+    for (const seg of transcription) {
+      const text = seg.text?.trim() ?? "";
+      const { from, to } = seg.offsets ?? {};
+      if (isNonSpeechToken(text) || typeof from !== "number" || typeof to !== "number") continue;
+      if (from < 0 || to <= from || !Number.isFinite(to)) continue;
+      words.push({ text, start: round3(from / 1000), end: round3(to / 1000) });
+    }
+    return words;
+  }
+
+  for (const seg of transcription) {
+    const tokens = (seg.tokens ?? []).filter((t) => !isNonSpeechToken((t.text ?? "").trim()));
+    for (const [index, token] of tokens.entries()) {
       const rawText = token.text ?? "";
       const text = rawText.trim();
-      if (!text || text.startsWith("[_") || text.startsWith("[BLANK")) continue;
-
       const lastWord = words[words.length - 1];
-      if (lastWord && continuesWord(lastWord.text, rawText, text)) {
+      if (
+        lastWord &&
+        !opensNextWord(rawText, tokens[index + 1]?.text ?? "") &&
+        continuesWord(lastWord.text, rawText, text)
+      ) {
         lastWord.text += text;
         lastWord.end = round3((token.offsets?.to ?? 0) / 1000);
         continue;
@@ -180,7 +194,6 @@ function parseWhisperCpp(data: Record<string, unknown>): Word[] {
     }
   }
 
-  mergeFragments(words);
   interpolateZeroDuration(words);
 
   return words;
@@ -241,9 +254,14 @@ function stripSrtOverrides(cue: string): string {
 }
 
 function parseSrt(content: string): Word[] {
-  // SRT doesn't have word-level timestamps — parse as phrase-level entries.
-  // Each cue becomes one "word" entry (the full phrase).
-  const blocks = content.replace(/\r\n?/g, "\n").trim().split(/\n\n+/);
+  // With spaces or tabs between cues the next timestamp can leak into the text.
+  // Only split on padding before a complete time range, keeping multiline phrases intact.
+  const blocks = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(
+      /\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+(?:[,.]\d+)?(?:[ \t\n]|$))/,
+    );
   const words: Word[] = [];
 
   for (const block of blocks) {
@@ -284,7 +302,7 @@ function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
   function isTimingLine(line: string): boolean {
     const match =
-      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t].*)?$/.exec(
+      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d(?:\.\d{3})?)[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d(?:\.\d{3})?)(?:[ \t].*)?$/.exec(
         line,
       );
     if (!match || line.indexOf("-->") !== line.lastIndexOf("-->")) return false;
@@ -334,15 +352,21 @@ function parseVtt(content: string): Word[] {
 // Timestamp helpers
 // ---------------------------------------------------------------------------
 
-/** Parse SRT timestamp: 00:01:23,456 → seconds */
+// Treat the digits after the separator as a fraction. A six-digit export can
+// otherwise turn 00:00:01,125000 into 126 seconds.
+function fractionalSeconds(digits: string): number {
+  return Number("0." + digits);
+}
+
+/** Parse SRT timestamp: 00:01:23,456 or 00:01:23 → seconds */
 function parseSrtTimestamp(ts: string): number {
-  const m = ts.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  const m = ts.match(/(\d+):(\d+):(\d+)(?:[,.](\d+))?/);
   if (!m) return 0;
   return (
     parseInt(m[1]!, 10) * 3600 +
     parseInt(m[2]!, 10) * 60 +
     parseInt(m[3]!, 10) +
-    parseInt(m[4]!.padEnd(3, "0"), 10) / 1000
+    fractionalSeconds(m[4] ?? "0")
   );
 }
 
@@ -355,9 +379,7 @@ function parseVttTimestamp(ts: string): number {
   if (parts.length === 2) {
     const [min, secMs] = parts;
     const [sec, ms] = (secMs ?? "0.0").split(".");
-    return (
-      parseInt(min!, 10) * 60 + parseInt(sec!, 10) + parseInt((ms ?? "0").padEnd(3, "0"), 10) / 1000
-    );
+    return parseInt(min!, 10) * 60 + parseInt(sec!, 10) + fractionalSeconds(ms ?? "0");
   }
   return 0;
 }
@@ -415,6 +437,15 @@ function pushCue(cues: Cue[], cue: Cue | undefined): void {
 }
 
 /** Whether `word` should start a new cue rather than extend `current`. */
+const EAST_ASIAN_WIDE =
+  /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}]/u;
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += EAST_ASIAN_WIDE.test(ch) ? 2 : 1;
+  return width;
+}
+
 function breaksCue(
   current: Cue,
   word: Word,
@@ -422,9 +453,13 @@ function breaksCue(
   maxChars: number,
   maxGap: number,
 ): boolean {
-  const nextLength = current.text.length + 1 + text.length;
+  const nextLength = displayWidth(joinTokens(current.text, text));
   const gap = word.start - current.end;
-  return nextLength > maxChars || gap > maxGap;
+  const joined = joinTokens(current.text, text);
+  const separator = joined.slice(current.text.length, joined.length - text.length);
+  const joiningMakesMarkup =
+    srtCueText(joined) !== srtCueText(current.text) + separator + srtCueText(text);
+  return nextLength > maxChars || gap > maxGap || joiningMakesMarkup;
 }
 
 /** Map each entry to its own cue (used when entries are already phrase-level). */
@@ -572,28 +607,58 @@ export function parseWhisperJson(text: string): any {
   );
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A subtitle file as UTF-16LE (with its BOM) or UTF-8; other bytes are refused, not read as U+FFFD. */
+function readSubtitleText(filePath: string): string {
+  const bytes = readFileSync(filePath);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le").slice(1);
+  try {
+    return STRICT_UTF8.decode(bytes);
+  } catch {
+    throw new Error(
+      `${filePath} is not UTF-8 text. Subtitles saved by older Korean, Japanese or Chinese ` +
+        "tools are often CP949 (EUC-KR), Shift_JIS or GBK: convert it to UTF-8 under a new file " +
+        `name first, e.g. iconv -f CP949 -t UTF-8 "${filePath}" > <new-file>${extname(filePath)}`,
+    );
+  }
+}
+
 /**
  * Load and normalize a transcript file to a standard word array.
  *
  * Supports:
- * - whisper.cpp JSON (--output-json-full with --dtw)
+ * - whisper.cpp JSON (--output-json segments or --output-json-full tokens)
  * - OpenAI Whisper API response (verbose_json with word timestamps)
  * - SRT subtitle files (phrase-level, not word-level)
  * - VTT subtitle files (phrase-level, not word-level)
  * - Pre-normalized JSON array ([{text, start, end}])
  */
-export function loadTranscript(filePath: string): { words: Word[]; format: TranscriptFormat } {
+export function loadTranscript(
+  filePath: string,
+  json?: string,
+): {
+  words: Word[];
+  format: TranscriptFormat;
+  missingIds?: MissingWordIds;
+} {
   const ext = extname(filePath).toLowerCase();
-  const content = readJsonFileText(filePath);
 
   if (ext === ".srt") {
-    const words = parseSrt(content).map((w, i) => ({ ...w, id: w.id ?? `w${i}` }));
+    const words = parseSrt(readSubtitleText(filePath)).map((w, i) => ({
+      ...w,
+      id: w.id ?? `w${i}`,
+    }));
     return { words, format: "srt" };
   }
   if (ext === ".vtt") {
-    const words = parseVtt(content).map((w, i) => ({ ...w, id: w.id ?? `w${i}` }));
+    const words = parseVtt(readSubtitleText(filePath)).map((w, i) => ({
+      ...w,
+      id: w.id ?? `w${i}`,
+    }));
     return { words, format: "vtt" };
   }
+  const content = json ?? readJsonFileText(filePath);
 
   // JSON formats — parse once, detect, then extract words
   const parsed = parseWhisperJson(content);
@@ -612,15 +677,44 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
           }));
 
   const authoredIds = new Set(format === "words-json" ? words.map((word) => word.id) : []);
+  const ids = new Map<number, string>();
   let nextId = words.length;
   for (const [index, word] of words.entries()) {
     if (word.id) continue;
     let id = `w${index}`;
     while (authoredIds.has(id)) id = `w${nextId++}`;
     word.id = id;
+    if (format === "words-json") ids.set(index, id);
   }
 
+  if (ids.size) return { words, format, missingIds: { source: content, ids } };
   return { words, format };
+}
+
+/** Only splice the assigned IDs. Reserializing the list can round numbers in unrelated fields. */
+export function fillWordIds({ source, ids }: MissingWordIds): string {
+  const array = parseExpressionAt(source, 0, { ecmaVersion: "latest" });
+  if (array.type !== "ArrayExpression") throw new Error("Expected a word list.");
+  const parts: string[] = [];
+  let at = 0;
+  for (const [index, id] of ids) {
+    const word = array.elements[index];
+    if (word?.type !== "ObjectExpression") throw new Error("Expected a word.");
+    const field = word.properties
+      .slice()
+      .reverse()
+      .find((p) => p.type === "Property" && p.key.type === "Literal" && p.key.value === "id");
+    const value = field?.type === "Property" ? field.value : undefined;
+    if (value && (value.type !== "Literal" || (value.value !== "" && value.value !== null))) {
+      throw new Error("Expected a blank word ID.");
+    }
+    parts.push(
+      source.slice(at, value?.start ?? word.start + 1),
+      value ? JSON.stringify(id) : `"id":${JSON.stringify(id)},`,
+    );
+    at = value?.end ?? word.start + 1;
+  }
+  return parts.join("") + source.slice(at);
 }
 
 type CaptionArray = { keyword: "const" | "var"; name: "script" | "TRANSCRIPT" | "WORDS" };
@@ -631,10 +725,16 @@ const CAPTION_ARRAYS: CaptionArray[] = [
   { keyword: "var", name: "TRANSCRIPT" },
 ];
 
-function findCaptionArray(source: string, { keyword, name }: CaptionArray): string | undefined {
+type ScriptBlock = { source: string; offset: number; declarations: number[] };
+type Span = { start: number; end: number };
+
+function findCaptionArray(
+  { source, offset, declarations }: ScriptBlock,
+  { keyword, name }: CaptionArray,
+): Span | undefined {
   const prefix = `${keyword} ${name} = `;
-  const start = source.indexOf(`${prefix}[`);
-  if (start < 0) return undefined;
+  const start = declarations.find((pos) => source.startsWith(`${prefix}[`, pos));
+  if (start === undefined) return undefined;
 
   try {
     const array = parseExpressionAt(source, start + prefix.length, { ecmaVersion: "latest" });
@@ -642,7 +742,7 @@ function findCaptionArray(source: string, { keyword, name }: CaptionArray): stri
     if (keyword === "var" && !isTimedWordList(array)) return undefined;
     const terminator = tokenizer(source.slice(array.end), { ecmaVersion: "latest" }).getToken();
     if (terminator.type.label !== ";") return undefined;
-    return source.slice(start, array.end + terminator.end);
+    return { start: offset + array.start, end: offset + array.end };
   } catch {
     return undefined;
   }
@@ -687,12 +787,16 @@ export function captionPatchLines(
   return lines;
 }
 
-/** Some components clamp every word to `var DURATION = 8;`: a longer transcript raises it to the last word's end. */
-function coverTranscript(source: string, words: Word[]): string {
-  const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
-  return source.replace(/\bvar DURATION = (\d+(?:\.\d+)?);/, (line, seconds) =>
-    Number(seconds) < lastEnd ? `var DURATION = ${lastEnd};` : line,
-  );
+function durationEdit({ source, offset, declarations }: ScriptBlock, span: Span, words: Word[]) {
+  for (const pos of declarations) {
+    if (offset + pos >= span.start && offset + pos < span.end) continue;
+    const match = /^var DURATION = (\d+(?:\.\d+)?);/.exec(source.slice(pos));
+    if (!match?.[1]) continue;
+    const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
+    if (Number(match[1]) >= lastEnd) return;
+    const start = offset + pos + "var DURATION = ".length;
+    return { start, end: start + match[1].length, text: String(lastEnd) };
+  }
 }
 
 function skipReason(source: string): string {
@@ -704,28 +808,57 @@ function skipReason(source: string): string {
 const isCaptionComponent = (file: string, source: string) =>
   basename(file).startsWith("caption-") || source.includes('data-composition-id="caption-');
 
-type DomNode = {
-  nodeName: string;
-  textContent: string | null;
-  childNodes?: Iterable<DomNode>;
-  content?: DomNode;
-};
-
-/** The text of every script in document order, including those inside `<template>` (the parser keeps them in `.content`). */
-function scriptBlocks(html: string): string[] {
-  const blocks: string[] = [];
-  const collect = (parent: DomNode) => {
-    for (const node of parent.childNodes ?? []) {
-      if (node.nodeName === "SCRIPT") blocks.push(node.textContent ?? "");
-      else collect(node.nodeName === "TEMPLATE" && node.content ? node.content : node);
+// A commented copy can be identical to the live list. Keep offsets in the original
+// HTML so neither a backup nor a normalized line ending can move the edit.
+function scriptBlocks(html: string): ScriptBlock[] {
+  const blocks: ScriptBlock[] = [];
+  function collect(node: DefaultTreeAdapterMap["node"]) {
+    if ("tagName" in node && node.tagName === "script") {
+      const getAttribute = (name: string) => node.attrs.find((a) => a.name === name)?.value ?? null;
+      const module = getAttribute("type")?.trim().toLowerCase() === "module";
+      if (getAttribute("src") !== null || (!module && !isJavaScriptType({ getAttribute }))) return;
+      const location = node.sourceCodeLocation;
+      if (!location?.startTag || !location.endTag) return;
+      const offset = location.startTag.endOffset;
+      const source = html.slice(offset, location.endTag.startOffset);
+      if (!source.includes(" = [") && !source.includes("var DURATION = ")) return;
+      const declarations: number[] = [];
+      try {
+        for (const token of tokenizer(source, { ecmaVersion: "latest" })) {
+          if (token.type.keyword === "const" || token.type.keyword === "var") {
+            declarations.push(token.start);
+          }
+        }
+        blocks.push({ source, offset, declarations });
+      } catch {
+        // Leave an unreadable script intact and keep looking in later scripts.
+      }
+      return;
     }
-  };
-  collect(parseHTML(html).document as unknown as DomNode);
+    if ("content" in node) collect(node.content);
+    if ("childNodes" in node) for (const child of node.childNodes) collect(child);
+  }
+  collect(parseFragment(html, { sourceCodeLocationInfo: true }));
   return blocks;
 }
 
+function captionFiles(dir: string, inputPath?: string): string[] {
+  let htmlFiles: string[];
+  try {
+    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".html"))
+      .map((e) => join(e.parentPath, e.name));
+  } catch {
+    return [];
+  }
+
+  return inputPath
+    ? htmlFiles.filter((file) => !outputConflict(file, [inputPath], "file"))
+    : htmlFiles;
+}
+
 /** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
-export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
+export function patchCaptionHtml(dir: string, words: Word[], inputPath?: string): CaptionPatch {
   const result: CaptionPatch = { filled: [], skipped: [] };
   if (words.length === 0) return result;
 
@@ -740,16 +873,7 @@ export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
     ),
   );
 
-  let htmlFiles: string[];
-  try {
-    htmlFiles = readdirSync(dir, { withFileTypes: true, recursive: true })
-      .filter((e) => e.isFile() && e.name.endsWith(".html"))
-      .map((e) => join(e.parentPath, e.name));
-  } catch {
-    return result;
-  }
-
-  for (const file of htmlFiles) {
+  for (const file of captionFiles(dir, inputPath)) {
     const content = readFileSync(file, "utf-8");
     const found = firstCaptionArray(scriptBlocks(content));
     const shown = relative(dir, file).split(sep).join("/");
@@ -758,20 +882,25 @@ export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
         result.skipped.push({ file: shown, reason: skipReason(content) });
       continue;
     }
-    const { keyword, name } = found.target;
-    const json = keyword === "const" ? wordsJson : timedJson;
-    const filled = content.replace(found.match, () => `${keyword} ${name} = ${json};`);
-    replaceFileAtomically(file, keyword === "var" ? coverTranscript(filled, words) : filled);
+    const timed = found.target.keyword === "var";
+    const edits = [{ ...found.span, text: timed ? timedJson : wordsJson }];
+    const duration = timed && durationEdit(found.block, found.span, words);
+    if (duration) edits.push(duration);
+    let filled = content;
+    for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+      filled = filled.slice(0, start) + text + filled.slice(end);
+    }
+    replaceFileAtomically(file, filled);
     result.filled.push(shown);
   }
   return result;
 }
 
-function firstCaptionArray(blocks: string[]): { target: CaptionArray; match: string } | undefined {
+function firstCaptionArray(blocks: ScriptBlock[]) {
   for (const target of CAPTION_ARRAYS) {
     for (const block of blocks) {
-      const match = findCaptionArray(block, target);
-      if (match) return { target, match };
+      const span = findCaptionArray(block, target);
+      if (span) return { target, span, block };
     }
   }
   return undefined;

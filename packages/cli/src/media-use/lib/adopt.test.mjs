@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { findExistingAsset, adoptExistingAssets, scanExistingAssets } from "./adopt.mjs";
@@ -50,6 +50,38 @@ function runTests() {
     assert.ok(findExistingAsset(tmp, "gradient tech background", "image"));
     cleanup();
   });
+
+  test("matches a word in any script", () => {
+    setup();
+    drop("sfx/빗소리.mp3".normalize("NFD"));
+    drop("sfx/雨の音.mp3");
+    drop("sfx/爆炸声.mp3");
+    drop("sfx/박수.mp3");
+    drop("images/café.png");
+    const found = (intent, type) =>
+      findExistingAsset(tmp, intent, type)?.relativePath.normalize("NFC");
+    assert.equal(found("잔잔한 빗소리", "sfx"), "assets/sfx/빗소리.mp3");
+    assert.equal(found("雨の音", "sfx"), "assets/sfx/雨の音.mp3");
+    assert.equal(found("爆炸声", "sfx"), "assets/sfx/爆炸声.mp3");
+    assert.equal(found("박수 소리", "sfx"), "assets/sfx/박수.mp3");
+    assert.equal(found("Café", "image"), "assets/images/café.png");
+    assert.equal(found("천둥", "sfx"), undefined);
+    cleanup();
+  });
+
+  // Windows needs extra rights to make a link.
+  if (process.platform !== "win32") {
+    test("skips a broken link and still lists the other assets", () => {
+      setup();
+      drop("images/hero.jpg");
+      symlinkSync(join(tmp, "moved.mp4"), join(tmp, "assets", "clip.mp4"));
+      assert.deepEqual(
+        scanExistingAssets(tmp).map((asset) => asset.relativePath),
+        ["assets/images/hero.jpg"],
+      );
+      cleanup();
+    });
+  }
 
   test("a template's own pictures are not search hits", () => {
     setup();

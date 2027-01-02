@@ -706,3 +706,122 @@ test("a malformed JSON attribute on the bed stops the carve through its own mess
       assert.equal(readFileSync(join(dir, "index.html"), "utf8"), html);
     }
   }));
+
+test("a bed whose attributes are in single quotes keeps its own lane beside the carve's", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
+    writeFileSync(
+      join(dir, "index.html"),
+      `<audio id='music-bed' src='bed.wav' title='A > B' data-automation = '${JSON.stringify({ version: 1, lanes })}'></audio>\n` +
+        `<audio id='narration' src='narration.wav'></audio>\n`,
+    );
+    for (let i = 0; i < 2; i++) {
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const html = readFileSync(join(dir, "index.html"), "utf8");
+      assert.ok(html.includes("title='A > B'"), html);
+      const written = [...html.matchAll(/data-automation\s*=\s*["']([^"']*)["']/g)];
+      assert.equal(written.length, 1, html);
+      const automation = JSON.parse(written[0][1].replaceAll("&quot;", '"'));
+      assert.deepEqual(automation.lanes[0], lanes[0]);
+      assert.ok(automation.lanes.length > 1, "the carve wrote no lanes");
+    }
+  }));
+
+test("carve skips scripts, iframes, comments, and custom elements, allows self-closing svg title, and preserves $&", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const svgLine = `<svg><title/></svg>`;
+    const iframeLine = `<iframe><audio id='music-bed' src='bed.wav'></audio></iframe>`;
+    const scriptLine = `<script>const tag = "<audio id='music-bed' src='bed.wav'></audio>";</script>`;
+    const commentLine = `<!-- <audio id="music-bed" src="bed.wav"></audio> -->`;
+    const customLine = `<audio-player id="music-bed" src="bed.wav"></audio-player>`;
+    writeFileSync(
+      join(dir, "index.html"),
+      `${svgLine}\n${iframeLine}\n${scriptLine}\n${commentLine}\n${customLine}\n` +
+        `<audio id="music-bed" src="bed.wav" title="hello $&"></audio>\n` +
+        `<audio id="narration" src="narration.wav"></audio>\n`,
+    );
+    const run = runCarve(dir);
+    assert.equal(run.status, 0, run.stderr);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    const lines = html.trim().split("\n");
+    assert.equal(lines[0], svgLine);
+    assert.equal(lines[1], iframeLine);
+    assert.equal(lines[2], scriptLine);
+    assert.equal(lines[3], commentLine);
+    assert.equal(lines[4], customLine);
+    assert.ok(lines[5].includes('title="hello $&"'), lines[5]);
+    assert.ok(lines[5].includes("data-fx-carve="), lines[5]);
+    assert.equal((lines[5].match(/<audio\b/g) ?? []).length, 1, lines[5]);
+  }));
+
+test("a save while Carve is running keeps the newer composition", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    writeComposition(dir, "narration.wav");
+    const edit = `data:text/javascript,import {writeFileSync} from "node:fs";
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (text, ...args) => {
+        if (String(text).startsWith("carve ")) writeFileSync("index.html", "new edit");
+        return write(text, ...args);
+      };`;
+    const run = spawnSync(
+      process.execPath,
+      ["--import", edit, join(SCRIPTS_DIR, "carve.mjs"), "--comp", "index.html"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.doesNotMatch(run.stdout, /wrote index.html/);
+    assert.deepEqual(readdirSync(dir).sort(), ["bed.wav", "index.html", "narration.wav"]);
+  }));
+
+test("a replacement during the final Carve read survives", () =>
+  inTempDir((dir) => {
+    const comp = join(dir, "index.html");
+    writeFileSync(comp, "old");
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { saveComposition } from ${JSON.stringify(new URL("./carve.mjs", import.meta.url).href)};
+      const read = fs.readFileSync;
+      fs.readFileSync = (fd, ...args) => {
+        const result = read(fd, ...args);
+        if (typeof fd === "number") {
+          fs.writeFileSync("replacement", "new edit");
+          fs.renameSync("replacement", "index.html");
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      saveComposition("index.html", "carved", undefined, "old");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(readFileSync(comp, "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.deepEqual(readdirSync(dir), ["index.html"]);
+  }));
+
+test(
+  "a permission change while Carve writes survives",
+  { skip: process.platform === "win32" },
+  () =>
+    inTempDir((dir) => {
+      const comp = join(dir, "index.html");
+      writeFileSync(comp, "old", { mode: 0o644 });
+      assert.throws(
+        () => saveComposition(comp, "carved", () => chmodSync(comp, 0o400), "old"),
+        /changed/,
+      );
+      assert.deepEqual(modeAndText(comp), [0o400, "old"]);
+    }),
+);

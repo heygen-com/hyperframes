@@ -272,6 +272,7 @@
       <canvas
         id="cap-light"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -285,6 +286,7 @@
         "
       >
         <section
+          drawable
           class="panel light"
           id="panel-light"
           data-panel-start="0"
@@ -347,6 +349,7 @@
       <canvas
         id="cap-dark"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -360,6 +363,7 @@
         "
       >
         <section
+          drawable
           class="panel dark"
           id="panel-dark"
           data-panel-start="0"
@@ -453,9 +457,8 @@
 
       // ── Feature Detection ──────────────────────────────────────────────
       function isSupported() {
-        if (!("layoutSubtree" in document.createElement("canvas"))) return false;
         var tc = document.createElement("canvas");
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }
@@ -815,49 +818,50 @@
       );
 
       // ── Render Loop via Timeline ───────────────────────────────────────
-      tl.to(
-        { v: 0 },
-        {
-          v: 1,
-          duration: 10,
-          ease: "none",
-          onUpdate: function () {
-            var t = tl.time();
-            animState.time = t;
+      function renderFrame() {
+        var t = tl.time();
+        animState.time = t;
 
-            // Update portal shader uniforms
-            portalUniforms.portalRadius.value = animState.portalRadius;
-            portalUniforms.edgeWidth.value = animState.edgeWidth;
-            portalUniforms.chromaticStrength.value = animState.chromaticStrength;
-            portalUniforms.distortionStrength.value = animState.distortionStrength;
-            portalUniforms.time.value = t;
-            portalUniforms.energyIntensity.value = animState.energyIntensity;
+        // Update portal shader uniforms
+        portalUniforms.portalRadius.value = animState.portalRadius;
+        portalUniforms.edgeWidth.value = animState.edgeWidth;
+        portalUniforms.chromaticStrength.value = animState.chromaticStrength;
+        portalUniforms.distortionStrength.value = animState.distortionStrength;
+        portalUniforms.time.value = t;
+        portalUniforms.energyIntensity.value = animState.energyIntensity;
 
-            // Update camera Z for push-through effect
-            camera.position.z = animState.cameraZ;
+        // Update camera Z for push-through effect
+        camera.position.z = animState.cameraZ;
 
-            // Recalculate quad scale to always fill the view at current camera Z
-            var currentVFov = (camera.fov * Math.PI) / 180;
-            var currentH = 2 * Math.tan(currentVFov / 2) * camera.position.z;
-            var currentW = currentH * (W / H);
-            frontQuad.scale.set(currentW / quadW, currentH / quadH, 1);
-            darkQuad.scale.set(currentW / quadW, currentH / quadH, 1);
+        // Recalculate quad scale to always fill the view at current camera Z
+        var currentVFov = (camera.fov * Math.PI) / 180;
+        var currentH = 2 * Math.tan(currentVFov / 2) * camera.position.z;
+        var currentW = currentH * (W / H);
+        frontQuad.scale.set(currentW / quadW, currentH / quadH, 1);
+        darkQuad.scale.set(currentW / quadW, currentH / quadH, 1);
 
-            renderer.render(scene, camera);
-          },
-        },
-        0,
-      );
+        renderer.render(scene, camera);
+      }
+
+      tl.to({}, { duration: 10 }, 0);
+      tl.eventCallback("onUpdate", renderFrame);
 
       window.__timelines["portal-transition"] = tl;
 
       // ── Deferred Init ──────────────────────────────────────────────────
-      setTimeout(function () {
-        if (isSupported()) {
+      function firstPaint(canvas) {
+        return new Promise(function (resolve) {
+          canvas.addEventListener("paint", resolve, { once: true });
+          canvas.requestPaint();
+        });
+      }
+
+      if (isSupported()) {
+        Promise.all([capLight, capDark].map(firstPaint)).then(function () {
           capturePanels();
-        }
-        tl.seek(0);
-      }, 0);
+          renderFrame();
+        });
+      }
     </script>
   </body>
 </html>

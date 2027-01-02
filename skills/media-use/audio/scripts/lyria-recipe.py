@@ -22,6 +22,7 @@ import stat
 import sys
 import time
 import wave
+from functools import partial
 from pathlib import Path
 
 # Windows sizes stdio to the ANSI code page (cp1252). These scripts emit UTF-8 on
@@ -64,10 +65,9 @@ def write_wav(out_path: Path, audio: bytes) -> None:
     kept = mode_of_writable_file(out_path)
     temp = f"{out_path}.hf{secrets.token_hex(3)}.tmp"  # core's atomicTempPath shape, which Studio's project history skips
     umask = os.umask(0o077)
-    try:
-        f = open(temp, "xb")  # created exclusively: never a file someone else already put there
-    finally:
-        os.umask(umask)
+    os.umask(umask)
+    # A folder's default ACL can override the umask. Limit the mode at creation.
+    f = open(temp, "xb", opener=partial(os.open, mode=0o600))
     try:
         with f:
             with wave.open(f, "wb") as wf:
@@ -175,8 +175,8 @@ async def generate_bgm(args: argparse.Namespace) -> dict:
 
         try:
             await asyncio.wait_for(collect(), timeout=timeout)
-        except TimeoutError:
-            print(f"Timeout after {timeout:.0f}s, collected {len(buf)} bytes", file=sys.stderr)
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise RuntimeError(f"Timeout after {timeout:.0f}s, collected {len(buf)} bytes") from exc
 
     audio = bytes(buf[:target_bytes])
     write_wav(out_path, audio)

@@ -1,6 +1,7 @@
 import {
   claimedBy,
   claimUnreadable,
+  pidFileId,
   reclaim,
   reserve,
   setClaimAside,
@@ -13,7 +14,7 @@ import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { keptCreatedAt, windowsCreatedAt } from "./windowsProcessCreation.js";
+import { answerWhileAlive, ownStart, stillAnswers } from "./windowsProcessLife.js";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 
 const run = promisify(execFile);
@@ -35,6 +36,7 @@ const BOOT_SLACK_MS = 60_000;
 const CREATION_SLACK_MS = 60_000;
 const CLOCK_SET_BACK_MS = 24 * 60 * 60_000;
 const LET_GO_FIRST_MS = 500;
+const START_OF_ANSWERING_OWNER = /^(\d{13}) answers$/;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
@@ -69,7 +71,7 @@ export async function processStart(pid: number): Promise<string | null> {
       const fields = await readFile(`/proc/${pid}/stat`, "utf-8");
       return fields.slice(fields.lastIndexOf(")") + 2).split(" ")[19] ?? null;
     }
-    if (process.platform === "win32") return (await windowsCreatedAt(pid))?.toString() ?? null;
+    if (process.platform === "win32") return pid === process.pid ? ownStart : null;
     const ps = await run("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...process.env, LC_ALL: "C" },
@@ -98,9 +100,14 @@ function recordHead(pid: number): string {
 async function recordedStart(file: string, pid: number): Promise<string | null> {
   try {
     const record = `${file}.start`;
-    if ((await stat(record)).mtimeMs < (await stat(file)).mtimeMs) return null;
+    const stamp = await stat(record, { bigint: true });
+    const lock = await stat(file, { bigint: true });
     const [owner, ...start] = ((await readPlainFile(record)) ?? "").split("\n");
-    return owner === recordHead(pid) && start.length > 0 ? start.join("\n") : null;
+    if (owner !== recordHead(pid) || !start.length) return null;
+    if (process.platform === "win32" && start.length === 2) {
+      return start[1] === pidFileId(lock) ? start[0]! : null;
+    }
+    return stamp.mtimeNs < lock.mtimeNs ? null : start.join("\n");
   } catch {
     return null;
   }
@@ -115,9 +122,11 @@ export async function replaceOwnFile(path: string, content: string): Promise<voi
 async function holdsLock(file: string, pid: number): Promise<boolean> {
   if (!alive(pid)) return false;
   if (process.platform === "win32") {
-    // Read first: it is slow, and the record must be the one on disk when the answer is used.
-    const created = await keptCreatedAt(file, pid, await writtenAt(file));
-    return createdBeforeLock(file, await recordedStart(file, pid), created);
+    const recorded = await recordedStart(file, pid);
+    const answers = recorded?.match(START_OF_ANSWERING_OWNER)?.[1];
+    if (answers) return stillAnswers(pid, answers);
+    // An older version's owner, or one without a pipe: its age is unknown, and a corrected clock can fake an old lock.
+    return pid !== process.pid || createdBeforeLock(file, recorded, Number(ownStart));
   }
   const recorded = await recordedStart(file, pid);
   if (recorded !== null) {
@@ -125,14 +134,6 @@ async function holdsLock(file: string, pid: number): Promise<boolean> {
     return now === null || now === recorded;
   }
   return createdBeforeLock(file, null, null);
-}
-
-async function writtenAt(file: string): Promise<number | null> {
-  try {
-    return (await stat(file)).mtimeMs;
-  } catch {
-    return null;
-  }
 }
 
 async function createdBeforeLock(
@@ -208,15 +209,13 @@ async function evictDeadOwner(file: string, reservation: OwnerClaim): Promise<bo
   if (!(await reservation.publish(true))) {
     const holder = await ownerOf(evictor);
     if (holder === null || !(await deadHolder(evictor, holder))) return false;
-    await reservation.record(evictor + ".start");
-    await reservation.record(evictor);
+    await reservation.withdrawPid(evictor);
     return true;
   }
   if (reservation.start) await reservation.record(evictor + ".start", reservation.start);
   const pid = await ownerOf(file);
   if (pid !== null && (await deadHolder(file, pid))) {
-    await reservation.record(file + ".start");
-    await reservation.record(file);
+    await reservation.withdrawPid(file);
   }
   return true;
 }
@@ -256,7 +255,8 @@ type Request = {
 
 async function ownerRecord(file: string, urlFile: string): Promise<Owner> {
   const time = await processStart(process.pid);
-  const start = time && `${recordHead(process.pid)}\n${time}`;
+  const answers = process.platform === "win32" && (await answerWhileAlive()) ? " answers" : "";
+  const start = time && `${recordHead(process.pid)}\n${time}${answers}`;
   return { file, urlFile, start, pid: ownerOf, read: readPlainFile, live: holdsLock };
 }
 

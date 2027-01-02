@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -24,6 +24,10 @@ export function privateOutputPathIn(base, provider, ext) {
 function track(dir, ext) {
   made.add(dir);
   return join(dir, `output${ext}`);
+}
+
+export function hasPrivateOutput(path) {
+  return made.has(dirname(path)) && existsSync(path);
 }
 
 // Remove the folder privateOutputPath made for `path`, once its file is copied into the project.

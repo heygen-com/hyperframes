@@ -49,7 +49,7 @@ import {
   type FramePixels,
 } from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
-import { NO_HELD_VIDEOS, holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import { NO_HELD_VIDEOS, holdCheckVideos, type HeldVideos } from "./checkHeldVideos.js";
 import {
   isRecord,
   numberValue,
@@ -134,7 +134,7 @@ import type {
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
-import type { ProjectDir } from "./project.js";
+import { selectedEntry, type ProjectDir } from "./project.js";
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import {
   bufferLongFramesInPage,
@@ -468,9 +468,13 @@ function proxyFailedDraft(message: string): RuntimeDraft {
   return { code: "media_proxy_failed", severity: "warning", message, time: 0 };
 }
 
-async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
+async function loadCheckHtmlWithDeferredMedia(project: ProjectDir): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
+  const entryFile = selectedEntry(project);
+  const html = entryFile
+    ? await bundleWithLocalizedFonts(project.dir, undefined, { entryFile })
+    : await bundleWithLocalizedFonts(project.dir);
+  return withCapturePreviewMark(withNamedRuntime(html));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -488,10 +492,28 @@ async function heldVideosFor(
 ): Promise<HeldVideos & { copiesFirst: boolean | undefined }> {
   const held =
     resolveAutoProxy(projectDir, options.autoProxy) &&
-    (await holdUnplayableVideos(projectDir, html, getCompositionDuration, deadline?.progress));
+    (await holdCheckVideos(projectDir, html, getCompositionDuration, deadline?.progress));
   return held
     ? { ...held, copiesFirst: false }
     : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
+}
+
+async function prepareCheckPage(page: Page, deadline?: CheckDeadline): Promise<void> {
+  await page.evaluateOnNewDocument(() => {
+    Reflect.set(window, "__hfCheckVideoWait", { timedOut: false });
+  });
+  await deadline?.preparePage(page);
+}
+
+function checkPageOptions(options: CheckOptions, deadline?: CheckDeadline) {
+  return {
+    navigationTimeoutMs: options.timeout,
+    renderReadyTimeoutMs: options.timeout,
+    renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+    browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+    probeOnCapturePage: true,
+    gpuDecision: deadline?.gpuDecision ?? {},
+  };
 }
 
 export async function runBrowserCheck(
@@ -502,7 +524,7 @@ export async function runBrowserCheck(
   deadline?: CheckDeadline,
   prelaunched?: PrelaunchedBrowser,
 ): Promise<CheckBrowserResult> {
-  const html = await loadCheckHtmlWithDeferredMedia(project.dir);
+  const html = await loadCheckHtmlWithDeferredMedia(project);
   const held = await heldVideosFor(project.dir, html, options, deadline);
   deadline?.enter("copies");
   let mediaCopies: MediaCopyFacts | undefined;
@@ -533,32 +555,21 @@ export async function runBrowserCheck(
   const clock = createRuntimeClock();
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
-  const helperSession =
-    samplingBrowserCount(options) > 1
-      ? startHelperSession(html, server.url, options, deadline, project.dir, held)
-      : undefined;
-  let openedHelper: HelperSession | undefined;
-  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
-  const helpers = helperOpen?.then(
-    (helper) => [helper.driver],
-    () => [],
-  );
-
+  let helperSession: ReturnType<typeof startHelperSession> | undefined;
+  let helperOpen: Promise<HelperSession> | undefined;
   try {
     const launchSettleStart = Date.now();
+    const pageOptions = checkPageOptions(options, deadline);
     const session = await openSettledCompositionPage(html, server.url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
-      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+      ...pageOptions,
       prelaunched,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
       signal: deadline?.signal,
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: async (page) => {
@@ -569,6 +580,27 @@ export async function runBrowserCheck(
     chromeBrowser = session.browser;
     const page = session.page;
     await waitForPreferredSeekTarget(page);
+
+    // Two browsers decoding the same videos can both miss the frame deadline.
+    let openedHelper: HelperSession | undefined;
+    if (
+      samplingBrowserCount(options) > 1 &&
+      !(await page.evaluate(() => !!document.querySelector("video")))
+    ) {
+      helperSession = startHelperSession(
+        html,
+        server.url,
+        pageOptions,
+        deadline,
+        project.dir,
+        held,
+      );
+      helperOpen = helperSession.opened.then((helper) => (openedHelper = helper));
+    }
+    const helpers = helperOpen?.then(
+      (helper) => [helper.driver],
+      () => [],
+    );
 
     const rootAnchor = await resolveRootAnchor(page);
     deadline?.keepPartial(() => ({
@@ -598,15 +630,29 @@ export async function runBrowserCheck(
     drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const settled = !session.renderReadyTimedOut;
-    const driver = createPageDriver(
-      page,
-      clock,
-      sampleLog,
-      project.dir,
-      settled,
-      held,
-      replaySampler(page, server.url, held, launchSettleStart),
-    );
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled, held);
+    const finishPage = async (release: boolean) => {
+      drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
+      const readAlone = (starts: number[]) =>
+        readSceneStartsAlone(html, server.url, pageOptions, deadline, starts);
+      drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
+      helperSession?.stop();
+      const helper = await helperOpen?.catch(() => undefined);
+      const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
+      const broken = await abortedImagesStillBroken(page, merged);
+      if (release) await page.close();
+      return { merged, broken };
+    };
+    let finished: ReturnType<typeof finishPage> | undefined;
+    const replay = replaySampler(page, server.url, held, driver.framesDiffer, launchSettleStart);
+    driver.restoredFrame = async (time) => {
+      await (finished ??= finishPage(true));
+      return replay.restoredFrame(time);
+    };
+    driver.stillFrame = async (times, mustChangeAt) => {
+      await (finished ??= finishPage(true));
+      return replay.stillFrame(times, mustChangeAt);
+    };
     const result = await runGrid(
       driver,
       options,
@@ -617,16 +663,9 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
-    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
-    const readAlone = (starts: number[]) =>
-      readSceneStartsAlone(html, server.url, options, deadline, starts);
-    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
-    helperSession?.stop();
+    const { merged, broken } = await (finished ?? finishPage(false));
     for (const unread of held.unread())
-      drafts.push({ code: "video_frame_unread", severity: "warning", ...unread });
-    const helper = await helperOpen?.catch(() => undefined);
-    const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
-    const broken = await abortedImagesStillBroken(page, merged);
+      merged.push({ code: "video_frame_unread", severity: "warning", ...unread });
     const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
@@ -719,7 +758,7 @@ interface HelperSession {
 function startHelperSession(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   projectDir: string,
   held: HeldVideos,
@@ -748,7 +787,7 @@ function startHelperSession(
 async function openHelperSession(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   projectDir: string,
   owner: { signal: AbortSignal; onBrowser: (browser: Browser) => void; held: HeldVideos },
@@ -756,16 +795,13 @@ async function openHelperSession(
   const sampleLog = sampleWindow([]);
   const clock = createRuntimeClock();
   const session = await openSettledCompositionPage(html, url, {
-    navigationTimeoutMs: options.timeout,
-    renderReadyTimeoutMs: options.timeout,
-    renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
-    browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+    ...options,
     signal: owner.signal,
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
       await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-      await deadline?.preparePage(page);
+      await prepareCheckPage(page, deadline);
       await owner.held.beforeNavigate(page);
     },
     onLoaded: owner.held.onLoaded,
@@ -834,8 +870,9 @@ export async function captureFindingCrops(
     "crops",
     async (page, snapshotDir, _server, held) => {
       const written: string[] = [];
+      const seek = findingSeeker(page);
       for (const request of seeking) {
-        await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
+        if (!(await seek(request.time))) continue;
         const canvas = await page.evaluate(() => ({
           width: window.innerWidth,
           height: window.innerHeight,
@@ -844,6 +881,7 @@ export async function captureFindingCrops(
         const buffer = await held.shoot(page, request.time, () =>
           captureRegionCrop(page, region, DEFAULT_ZOOM_SCALE),
         );
+        if (held.missedAt(request.time)) continue;
         writeFileSync(join(snapshotDir, request.filename), buffer);
         written.push(join(snapshotDir, request.filename));
       }
@@ -863,7 +901,10 @@ export async function captureFindingFrames(
     ? await prepareFindingInspector(project.dir, async (bundleOptions) => {
         const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
         return withCapturePreviewMark(
-          await bundleWithLocalizedFonts(project.dir, undefined, bundleOptions),
+          await bundleWithLocalizedFonts(project.dir, undefined, {
+            ...bundleOptions,
+            entryFile: selectedEntry(project),
+          }),
         );
       })
     : undefined;
@@ -878,12 +919,14 @@ export async function captureFindingFrames(
       deadline?.signal.throwIfAborted();
       const written: string[] = [];
       const inspected: CheckFindingInspection[] = [];
+      const seek = findingSeeker(page);
       for (const request of requests) {
         deadline?.enter("frames");
-        await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
+        if (!(await seek(request.time))) continue;
         const buffer = await held.shoot(page, request.time, () =>
           page.screenshot({ type: "png", optimizeForSpeed: true }),
         );
+        if (held.missedAt(request.time)) continue;
         if (!request.unused) {
           writeFileSync(join(snapshotDir, request.filename), buffer);
           written.push(join(snapshotDir, request.filename));
@@ -902,6 +945,22 @@ export async function captureFindingFrames(
   );
 }
 
+const MISSING_FRAME_MARKER = "[hyperframes] video_frame_unread:";
+
+function findingSeeker(page: Page) {
+  let missing = false;
+  page.on("console", (message) => {
+    if (message.type() !== "warn" || !message.text().startsWith(MISSING_FRAME_MARKER)) return;
+    missing = true;
+    console.warn(terminalText(message.text()));
+  });
+  return async (time: number) => {
+    missing = false;
+    await seekCompositionTimeline(page, time, SCREENSHOT_SEEK_OPTIONS);
+    return !missing;
+  };
+}
+
 async function withFindingCapturePage<T>(
   project: ProjectDir,
   options: CheckOptions,
@@ -915,7 +974,7 @@ async function withFindingCapturePage<T>(
   ) => Promise<T>,
   pageHtml?: string,
 ): Promise<T> {
-  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project.dir));
+  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project));
   const held = await heldVideosFor(project.dir, html, options, deadline);
   const server = await serveStaticProjectHtml(
     project.dir,
@@ -930,18 +989,16 @@ async function withFindingCapturePage<T>(
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
   try {
     const session = await openSettledCompositionPage(html, server.url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
+      ...checkPageOptions(options, deadline),
       renderReadyWarningSuffix: `capturing finding ${what}`,
       signal: deadline?.signal,
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: held.onLoaded,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
     });
     chromeBrowser = session.browser;
     await waitForPreferredSeekTarget(session.page);
@@ -951,6 +1008,7 @@ async function withFindingCapturePage<T>(
     failure = { kind: "failed", error };
     throw error;
   } finally {
+    for (const { message } of held.unread()) console.warn(terminalText(message));
     await closeCheckResources([chromeBrowser], server, failure);
   }
 }
@@ -1028,6 +1086,13 @@ function runtimeInfoFindingCode(text: string): string | null {
 const READ_PIXELS_STALL =
   /^\[\.WebGL-[^\]]*\]GL Driver Message \([^)]*\): GPU stall due to ReadPixels/;
 
+function warningKind(text: string): Pick<RuntimeDraft, "code" | "severity"> {
+  if (text.startsWith(MISSING_FRAME_MARKER))
+    return { code: "video_frame_unread", severity: "warning" };
+  if (isWebGpuRuntimeFailure(text)) return { code: "webgpu_runtime_error", severity: "error" };
+  return { code: "console_warning", severity: "warning" };
+}
+
 function wireRuntimeListeners(page: Page, drafts: RuntimeDraft[], clock: RuntimeClock): void {
   followSampleTimeMarkers(page, clock.at);
   page.on("console", (message) => {
@@ -1046,10 +1111,8 @@ function wireRuntimeListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
     } else if (type === "warn") {
       if (READ_PIXELS_STALL.test(text)) return;
       const location = message.location();
-      const webGpuFailure = isWebGpuRuntimeFailure(text);
       pushRuntimeDraft(drafts, {
-        code: webGpuFailure ? "webgpu_runtime_error" : "console_warning",
-        severity: webGpuFailure ? "error" : "warning",
+        ...warningKind(text),
         message: text,
         ...clock.now(),
         url: location.url,
@@ -1320,17 +1383,15 @@ async function slowSceneStartDrafts(
 async function readSceneStartsAlone(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   starts: number[],
 ): Promise<PageSceneStarts | undefined> {
   let browser: Browser | undefined;
   try {
+    deadline?.enter("sceneStarts", "opening the film again");
     const session = await openSettledCompositionPage(html, url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
-      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+      ...options,
       signal: deadline?.signal,
       onBrowser: (launched) => {
         browser = launched;
@@ -1338,7 +1399,7 @@ async function readSceneStartsAlone(
       },
       beforeNavigate: async (page) => {
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
       },
     });
     if (session.renderReadyTimedOut) return undefined;
@@ -1346,12 +1407,14 @@ async function readSceneStartsAlone(
     await waitForPreferredSeekTarget(page);
     await page.evaluate(markSceneStartsReadyInPage);
     for (const time of starts) {
+      deadline?.enter("sceneStarts", `scene at ${Number(time.toFixed(4))}s`);
       await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
       await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
     }
     return await readPageSceneStarts(page);
   } finally {
     if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+    deadline?.enter("analysis");
   }
 }
 
@@ -1412,15 +1475,18 @@ export function createPageDriver(
   projectDir?: string,
   buildsSettled = true,
   held: HeldVideos = NO_HELD_VIDEOS,
-  restoredFrame?: CheckAuditDriver["restoredFrame"],
+  replay?: Pick<CheckAuditDriver, "restoredFrame" | "stillFrame">,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
-  return failWhenPageDies(page, {
+  let missingFrame = false;
+  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "stillFrame" | "framesDiffer">;
+  const sampling = failWhenPageDies<PageOperations>(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
       return injectAuditScripts(page, contrast);
     },
+    planPictures: (times) => held.planPictures?.(times),
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1438,11 +1504,15 @@ export function createPageDriver(
     seek: async (time, screenshotFollows) => {
       at = time;
       clock.at(time);
+      const before = sampleLog?.drafts.length ?? 0;
       await seekCompositionTimeline(
         page,
         time,
         screenshotFollows ? SCREENSHOT_SEEK_OPTIONS : AUDIT_SEEK_OPTIONS,
       );
+      missingFrame =
+        sampleLog?.drafts.slice(before).some((draft) => draft.code === "video_frame_unread") ??
+        false;
     },
     seekGeometry: async (time, { draws = false } = {}) => {
       clock.at(time);
@@ -1460,9 +1530,7 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
-    restoredFrame,
     captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
-    framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
     readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
       if (visitUnseen) {
@@ -1485,29 +1553,48 @@ export function createPageDriver(
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
     anchorMotionIssues: (issues) => anchorLayoutIssues(page, issues),
-    collectContrast: (time, annotations, skipInMotion) =>
-      collectContrast(page, time, annotations, skipInMotion, held),
+    collectContrast: async (time, annotations, skipInMotion, occludedSelectors) => {
+      if (missingFrame) return { entries: [] };
+      const result = await collectContrast(
+        page,
+        time,
+        annotations,
+        skipInMotion,
+        held,
+        occludedSelectors,
+      );
+      return held.missedAt(time) ? { entries: [] } : result;
+    },
     collectCraftFrame: (time) => collectCraftFrame(page, time),
+    collectLeadingCraftFrames: async (times) => {
+      const frames = await collectLeadingCraftFrames(page, times);
+      clock.during([times[0] ?? 0, times[frames.length - 1] ?? 0]);
+      return frames;
+    },
     collectCraftFilm: () => collectCraftFilm(page),
     stageLook: async (capture, onlyStage) => {
+      if (missingFrame) return "unavailable";
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
       if (color === null && onlyStage) return "content";
-      const pixels = framePixels(await capture());
+      const frame = await capture();
+      if (held.missedAt(at)) return "unavailable";
+      const pixels = framePixels(frame);
       if (color !== null && isOneColor(pixels, color)) return "stage";
       return hasEdges(pixels) ? "content" : "plain";
     },
   });
+  return {
+    ...sampling,
+    ...replay,
+    framesDiffer: async (first, second) => framesDiffer(first, second),
+  };
 }
 
-async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> {
-  const raw = await page.evaluate((withCover: boolean) => {
-    const sample = Reflect.get(window, "__hyperframesCraftSample");
-    return typeof sample === "function" ? Reflect.apply(sample, window, [{ withCover }]) : null;
-  }, time <= 1e-3);
+function parseCraftFrame(raw: unknown, time: number): CraftFrame {
   const record = isRecord(raw) ? raw : {};
   const parts = Reflect.get(record, "parts");
   const coveredBy = stringValue(record, "coveredBy");
@@ -1520,6 +1607,14 @@ async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> 
     ...(coveredBy ? { coveredBy } : {}),
     signature: stringValue(record, "signature") ?? "",
   };
+}
+
+async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> {
+  const raw = await page.evaluate((withCover: boolean) => {
+    const sample = Reflect.get(window, "__hyperframesCraftSample");
+    return typeof sample === "function" ? Reflect.apply(sample, window, [{ withCover }]) : null;
+  }, time <= 1e-3);
+  return parseCraftFrame(raw, time);
 }
 
 async function collectCraftFilm(page: Page): Promise<CraftFilm> {
@@ -1724,63 +1819,111 @@ function followSampleTimeMarkers(page: Page, setTime: (time: number) => void): v
   });
 }
 
+interface DenseGridConfig {
+  times: number[];
+  marker: string;
+  fallback: boolean;
+  skipDraws: boolean;
+  videoFrames: boolean;
+  timeoutMs: number;
+  runsQueuedTasks?: boolean;
+  yieldAfterMs?: number;
+}
+
+function denseGridConfig(
+  times: number[],
+  options: Pick<DenseGridConfig, "skipDraws" | "runsQueuedTasks" | "yieldAfterMs">,
+): DenseGridConfig {
+  return {
+    times,
+    marker: SAMPLE_TIME_MARKER,
+    fallback: DENSE_GEOMETRY_SEEK_OPTIONS.fallbackToBridgeAndTimelines,
+    videoFrames: DENSE_GEOMETRY_SEEK_OPTIONS.waitForVideoFrames,
+    timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS,
+    ...options,
+  };
+}
+
+// Yields to the renderer only for `runsQueuedTasks`, so other grids paint no frame for their samples.
+async function seekGridInPage<T>(
+  grid: DenseGridConfig,
+  seek: typeof seekInPage,
+  read: (time: number) => T,
+): Promise<T[]> {
+  const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
+  // A timer set from a message is never clamped to 4 ms; its 1 ms lets the page's own short timers go first.
+  const channel = grid.runsQueuedTasks ? new MessageChannel() : undefined;
+  const queuedTasks = (ports: MessageChannel) =>
+    new Promise<void>((done) => {
+      ports.port1.onmessage = () => setTimeout(() => done(), 1);
+      ports.port2.postMessage(null);
+    });
+  const samples: T[] = [];
+  const startedAt = performance.now();
+  for (const time of grid.times) {
+    console.debug(`${grid.marker}${time}`);
+    seek(time, grid.fallback, false, grid.skipDraws);
+    if (typeof waitForCompletion === "function") {
+      const spent = grid.yieldAfterMs === undefined ? performance.now() - startedAt : 0;
+      const timeoutMs = Math.max(0, grid.timeoutMs - spent);
+      await Reflect.apply(waitForCompletion, window, [
+        { videoFrames: grid.videoFrames, timeoutMs },
+      ]);
+    }
+    if (channel) await queuedTasks(channel);
+    samples.push(read(time));
+    if (performance.now() - startedAt >= (grid.yieldAfterMs ?? Infinity)) break;
+  }
+  channel?.port1.close();
+  return samples;
+}
+
 interface OverlapGridSample {
   raw: unknown[];
   anchors: CheckAnchor[];
 }
 
-// Never yields to the renderer between samples, so it paints no frame for them.
 async function overlapGridInPage(
-  grid: {
-    times: number[];
-    marker: string;
-    fallback: boolean;
-    skipDraws: boolean;
-    videoFrames: boolean;
-    timeoutMs: number;
-  },
+  grid: DenseGridConfig,
+  seekGrid: typeof seekGridInPage,
   seek: typeof seekInPage,
   anchors: typeof anchorsInPage,
 ): Promise<OverlapGridSample[]> {
   const audit = Reflect.get(window, "__hyperframesOverlapAudit");
-  const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
-  const samples: OverlapGridSample[] = [];
-  const deadline = performance.now() + grid.timeoutMs;
-  for (const time of grid.times) {
-    console.debug(`${grid.marker}${time}`);
-    seek(time, grid.fallback, false, grid.skipDraws);
-    if (typeof waitForCompletion === "function") {
-      const timeoutMs = Math.max(0, deadline - performance.now());
-      await Reflect.apply(waitForCompletion, window, [
-        { videoFrames: grid.videoFrames, timeoutMs },
-      ]);
-    }
+  const zero = { x: 0, y: 0, width: 0, height: 0 };
+  return seekGrid(grid, seek, (time) => {
     const result: unknown =
       typeof audit === "function" ? Reflect.apply(audit, window, [{ time }]) : [];
     const raw = Array.isArray(result) ? result : [];
-    const zero = { x: 0, y: 0, width: 0, height: 0 };
     const requests = raw.map((issue) => ({
       selector: String(Reflect.get(Object(issue), "selector")),
       time,
       bbox: zero,
     }));
-    samples.push({ raw, anchors: anchors(requests) });
-  }
-  return samples;
+    return { raw, anchors: anchors(requests) };
+  });
+}
+
+async function craftGridInPage(
+  grid: DenseGridConfig,
+  seekGrid: typeof seekGridInPage,
+  seek: typeof seekInPage,
+): Promise<unknown[]> {
+  const sample = Reflect.get(window, "__hyperframesCraftSample");
+  return seekGrid(grid, seek, (time) =>
+    typeof sample === "function"
+      ? Reflect.apply(sample, window, [{ withCover: time <= 1e-3 }])
+      : null,
+  );
 }
 
 async function collectOverlapGrid(page: Page, times: number[]): Promise<AnchoredLayoutIssue[][]> {
   if (times.length === 0) return [];
-  const grid = {
-    times,
-    marker: SAMPLE_TIME_MARKER,
-    fallback: DENSE_GEOMETRY_SEEK_OPTIONS.fallbackToBridgeAndTimelines,
+  const grid = denseGridConfig(times, {
     skipDraws: DENSE_GEOMETRY_SEEK_OPTIONS.skipWebglDraws,
-    videoFrames: DENSE_GEOMETRY_SEEK_OPTIONS.waitForVideoFrames,
-    timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS,
-  };
+  });
   const samples = (await page.evaluate(
-    `(${overlapGridInPage})(${JSON.stringify(grid)}, ${seekInPage}, ${anchorsInPage})`,
+    `(${overlapGridInPage})(${JSON.stringify(grid)}, ${seekGridInPage}, ${seekInPage}, ${anchorsInPage})`,
   )) as OverlapGridSample[];
   return samples.map(({ raw, anchors }) =>
     raw.flatMap((value, index) =>
@@ -1792,6 +1935,22 @@ async function collectOverlapGrid(page: Page, times: number[]): Promise<Anchored
       })),
     ),
   );
+}
+
+/** One slow jump may take almost the whole protocol timeout, so no batch starts another after this. */
+const CRAFT_YIELD_MS = 1_000;
+
+async function collectLeadingCraftFrames(page: Page, times: number[]): Promise<CraftFrame[]> {
+  if (times.length === 0) return [];
+  const grid = denseGridConfig(times, {
+    skipDraws: false,
+    runsQueuedTasks: true,
+    yieldAfterMs: CRAFT_YIELD_MS,
+  });
+  const rawSamples = (await page.evaluate(
+    `(${craftGridInPage})(${JSON.stringify(grid)}, ${seekGridInPage}, ${seekInPage})`,
+  )) as unknown[];
+  return rawSamples.map((raw, index) => parseCraftFrame(raw, times[index] ?? 0));
 }
 
 async function captureFrame(page: Page, scope?: string): Promise<string> {
@@ -2216,10 +2375,11 @@ async function collectContrast(
   snapshotAnnotations?: CheckAnnotationBox[],
   skipInMotion = false,
   held: HeldVideos = NO_HELD_VIDEOS,
+  occludedSelectors?: string[],
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
-    const raw = await prepareContrast(page, time);
+    const raw = await prepareContrast(page, time, occludedSelectors);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
     prepared = parsePreparedContrast(raw, motion, time);
     if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
@@ -2336,96 +2496,106 @@ async function injectAnnotationOverlay(page: Page, boxes: CheckAnnotationBox[]):
   }, boxes);
 }
 
-async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
+async function prepareContrast(
+  page: Page,
+  time: number,
+  occludedSelectors?: string[],
+): Promise<unknown[]> {
   // Candidate-to-element provenance must be captured while the prepare restore list is live.
   // fallow-ignore-next-line complexity
-  return page.evaluate((sampleTime: number) => {
-    const prepare = Reflect.get(window, "__contrastAuditPrepare");
-    const candidates = typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
-    if (!Array.isArray(candidates)) return [];
-    const restores = Reflect.get(window, "__contrastAuditRestores");
-    const restoreList = Array.isArray(restores) ? restores : [];
-    const escape = (value: string) =>
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(value)
-        : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
-    const nthOfType = (current: Element): string => {
-      const tag = escape(current.tagName.toLowerCase());
-      const siblings = current.parentElement
-        ? Array.from(current.parentElement.children).filter(
-            (item) => item.tagName === current.tagName,
-          )
-        : [];
-      return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag;
-    };
-    const anchoredSelector = (
-      parts: string[],
-      anchorIndex: number,
-      anchorId: string,
-      full: string,
-    ): string => {
-      if (anchorIndex < 0) return full;
-      const anchored = parts.slice(parts.length - 1 - anchorIndex);
-      anchored[0] = `#${escape(anchorId)}`;
-      const selector = anchored.join(" > ");
-      try {
-        return document.querySelectorAll(selector).length === 1 ? selector : full;
-      } catch {
-        return full;
-      }
-    };
-    const selectorFor = (element: Element | null, fallback: string): string => {
-      if (!element) return fallback;
-      if (element.id) return `#${escape(element.id)}`;
-      const parts: string[] = [];
-      let anchorIndex = -1;
-      let anchorId = "";
-      for (
-        let current: Element | null = element;
-        current && current !== document.body;
-        current = current.parentElement
-      ) {
-        if (anchorIndex < 0 && current.id) {
-          anchorIndex = parts.length;
-          anchorId = current.id;
-        }
-        parts.push(nthOfType(current));
-      }
-      const full = parts.reverse().join(" > ") || fallback;
-      return anchoredSelector(parts, anchorIndex, anchorId, full);
-    };
-    // Part of the serialized evaluate body above; cannot delegate to Node helpers.
-    // fallow-ignore-next-line complexity
-    return candidates.map((candidate, index) => {
-      const restore = restoreList[index];
-      const candidateObject = typeof candidate === "object" && candidate !== null ? candidate : {};
-      const elementValue =
-        typeof restore === "object" && restore !== null ? Reflect.get(restore, "el") : null;
-      const element = elementValue instanceof Element ? elementValue : null;
-      const fallback = Reflect.get(candidateObject, "selector");
-      const selector = selectorFor(
-        element,
-        typeof fallback === "string" ? fallback : "[data-composition-id]",
-      );
-      const dataAttributes: Record<string, string> = {};
-      for (const attribute of Array.from(element?.attributes ?? [])) {
-        if (attribute.name.startsWith("data-")) dataAttributes[attribute.name] = attribute.value;
-      }
-      const source = element
-        ?.closest("[data-composition-file]")
-        ?.getAttribute("data-composition-file");
-      return {
-        candidate: { ...candidateObject, selector },
-        anchor: {
-          selector,
-          dataAttributes,
-          sourceFile: source || "index.html",
-          bbox: Reflect.get(candidateObject, "bbox"),
-          time: sampleTime,
-        },
+  return page.evaluate(
+    (sampleTime: number, occluded: string[] | undefined) => {
+      const prepare = Reflect.get(window, "__contrastAuditPrepare");
+      const candidates =
+        typeof prepare === "function" ? Reflect.apply(prepare, window, [occluded]) : [];
+      if (!Array.isArray(candidates)) return [];
+      const restores = Reflect.get(window, "__contrastAuditRestores");
+      const restoreList = Array.isArray(restores) ? restores : [];
+      const escape = (value: string) =>
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(value)
+          : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+      const nthOfType = (current: Element): string => {
+        const tag = escape(current.tagName.toLowerCase());
+        const siblings = current.parentElement
+          ? Array.from(current.parentElement.children).filter(
+              (item) => item.tagName === current.tagName,
+            )
+          : [];
+        return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag;
       };
-    });
-  }, time);
+      const anchoredSelector = (
+        parts: string[],
+        anchorIndex: number,
+        anchorId: string,
+        full: string,
+      ): string => {
+        if (anchorIndex < 0) return full;
+        const anchored = parts.slice(parts.length - 1 - anchorIndex);
+        anchored[0] = `#${escape(anchorId)}`;
+        const selector = anchored.join(" > ");
+        try {
+          return document.querySelectorAll(selector).length === 1 ? selector : full;
+        } catch {
+          return full;
+        }
+      };
+      const selectorFor = (element: Element | null, fallback: string): string => {
+        if (!element) return fallback;
+        if (element.id) return `#${escape(element.id)}`;
+        const parts: string[] = [];
+        let anchorIndex = -1;
+        let anchorId = "";
+        for (
+          let current: Element | null = element;
+          current && current !== document.body;
+          current = current.parentElement
+        ) {
+          if (anchorIndex < 0 && current.id) {
+            anchorIndex = parts.length;
+            anchorId = current.id;
+          }
+          parts.push(nthOfType(current));
+        }
+        const full = parts.reverse().join(" > ") || fallback;
+        return anchoredSelector(parts, anchorIndex, anchorId, full);
+      };
+      // Part of the serialized evaluate body above; cannot delegate to Node helpers.
+      // fallow-ignore-next-line complexity
+      return candidates.map((candidate, index) => {
+        const restore = restoreList[index];
+        const candidateObject =
+          typeof candidate === "object" && candidate !== null ? candidate : {};
+        const elementValue =
+          typeof restore === "object" && restore !== null ? Reflect.get(restore, "el") : null;
+        const element = elementValue instanceof Element ? elementValue : null;
+        const fallback = Reflect.get(candidateObject, "selector");
+        const selector = selectorFor(
+          element,
+          typeof fallback === "string" ? fallback : "[data-composition-id]",
+        );
+        const dataAttributes: Record<string, string> = {};
+        for (const attribute of Array.from(element?.attributes ?? [])) {
+          if (attribute.name.startsWith("data-")) dataAttributes[attribute.name] = attribute.value;
+        }
+        const source = element
+          ?.closest("[data-composition-file]")
+          ?.getAttribute("data-composition-file");
+        return {
+          candidate: { ...candidateObject, selector },
+          anchor: {
+            selector,
+            dataAttributes,
+            sourceFile: source || "index.html",
+            bbox: Reflect.get(candidateObject, "bbox"),
+            time: sampleTime,
+          },
+        };
+      });
+    },
+    time,
+    occludedSelectors,
+  );
 }
 
 // The smallest whole-pixel rect holding every box contrast samples; undefined means the full frame.
@@ -2481,6 +2651,9 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
 }
 
 function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, unknown>): void {
+  if (issue.code === "content_overlap" && booleanValue(value, "captionOverlap") === true) {
+    issue.captionOverlap = true;
+  }
   assignOptionalString(issue, value, "containerSelector");
   assignOptionalString(issue, value, "text");
   assignOptionalString(issue, value, "fixHint");
@@ -2491,8 +2664,9 @@ function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, un
   const coveredFraction = numberValue(value, "coveredFraction");
   if (coveredFraction !== null) issue.coveredFraction = coveredFraction;
   const lifetime = recordField(value, "lifetime");
-  const start = lifetime ? numberValue(lifetime, "start") : null;
-  const end = lifetime ? numberValue(lifetime, "end") : null;
+  if (!lifetime) return;
+  const start = numberValue(lifetime, "start");
+  const end = numberValue(lifetime, "end");
   if (start !== null && end !== null) issue.lifetime = { start, end };
 }
 
@@ -2609,6 +2783,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "motion_frozen",
   "motion_selector_missing",
   "motion_selector_ambiguous",
+  "motion_hidden_in_window",
 ];
 
 function layoutCodeValue(value: unknown): LayoutIssueCode | null {

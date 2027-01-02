@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import {
   createFrameLookupTable,
+  type DeferredFrameRange,
   type EngineConfig,
   type ExtractedFrames,
   extractVideoFramesRange,
@@ -22,6 +23,12 @@ function contiguousRuns(sortedIndexes: readonly number[]): FrameRange[] {
   }
   return runs;
 }
+
+const frameLook = ({ format, toneMapFrom }: DeferredFrameRange) => ({
+  format,
+  toneMapHdrToSdr: toneMapFrom !== undefined,
+  toneMapFrom,
+});
 
 /** The frame indexes each deferred video shows across `frames`, by video id. */
 export function shownDeferredFrameIndexes(
@@ -87,7 +94,7 @@ export async function extractDeferredFrames(input: {
         {
           fps: input.fps,
           outputDir: input.outputRoot,
-          format: range.format,
+          ...frameLook(range),
           frameRanges: contiguousRuns(indexes),
           shownBox: input.shownBoxes?.get(video.videoId),
           ...(input.onProgress && { onProgress: input.onProgress }),
@@ -136,7 +143,7 @@ export async function extractAllDeferredFrames(
           {
             fps: input.fps,
             outputDir: dirname(video.outputDir),
-            format: range.format,
+            ...frameLook(range),
             shownBox: input.shownBoxes?.get(video.videoId),
           },
           input.signal,
