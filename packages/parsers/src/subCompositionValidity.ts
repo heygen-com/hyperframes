@@ -157,19 +157,30 @@ function countLiveScenes(document: Node | undefined, id: string): number {
   if (!isDocument(document)) return 0;
   const roots = Array.from(
     document.querySelectorAll(`${ROOT_SELECTOR}:not(html):not(body)`),
-  ).filter((root) => root.getAttribute("data-composition-id")?.trim() === id);
+  ).filter(
+    (root) => root.getAttribute("data-composition-id")?.trim() === id && !root.closest("noscript"),
+  );
   return roots.some(holdsSceneContent) ? roots.length : 0;
 }
 
-function fallbackTemplate<T>(
+function isInsideScene(template: SceneTemplateLike, id: string): boolean {
+  const root = template.parentElement?.closest(ROOT_SELECTOR);
+  return root?.getAttribute("data-composition-id")?.trim() === id;
+}
+
+function fallbackTemplate<T extends SceneTemplateLike>(
   candidates: { template: T }[],
   scenes: { template: T }[],
+  hostId: string,
+  live: number,
   named?: { template: T; roots: string[] },
 ): T | undefined {
   if (named && !named.roots.length) return named.template;
   // A single scene can have a different id at each mount.
-  if (scenes.length === 1) return scenes[0]!.template;
-  return candidates.length === 1 && !scenes.length ? candidates[0]!.template : undefined;
+  if (scenes.length === 1 && (live !== 1 || isInsideScene(scenes[0]!.template, hostId))) {
+    return scenes[0]!.template;
+  }
+  return candidates.length === 1 && !scenes.length && !live ? candidates[0]!.template : undefined;
 }
 
 export function selectMountedTemplate<T extends SceneTemplateLike>(
@@ -194,7 +205,7 @@ export function selectMountedTemplate<T extends SceneTemplateLike>(
   if (matches.length === 1) return { template: matches[0]!.template };
   const live = countLiveScenes(candidates[0]?.template.getRootNode?.(), hostId);
   if (!matches.length && named.length <= 1) {
-    const template = fallbackTemplate(candidates, scenes, named[0]);
+    const template = fallbackTemplate(candidates, scenes, hostId, live, named[0]);
     if (template || live === 1) return { template };
   }
 

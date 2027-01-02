@@ -98,17 +98,28 @@ describe("selectMountedTemplate", () => {
     ["before sibling scenes", live + siblings],
     ["after sibling scenes", siblings + live],
     ["beside two helpers", `${live}<template><i>a</i></template><template><i>b</i></template>`],
+    ["beside one helper", `${live}<template id="row"><i>x</i></template>`],
+    ["before one sibling scene", live + scene("intro")],
+    ["after one sibling scene", scene("intro") + live],
+    [
+      "beside one sibling scene in a shared wrapper",
+      `<div data-composition-id="film">${live}${scene("intro")}</div>`,
+    ],
+    ["beside a noscript copy", `${live}<noscript>${live}</noscript>${siblings}`],
   ])("mounts the body for a live scene %s", (_, body) => {
     expect(select(body)).toEqual({ template: undefined });
   });
 
   it.each([
-    ["the only scene", live + scene("intro"), "intro-template"],
-    ["the only helper", `${live}<template id="row"><i>x</i></template>`, "row"],
     [
       "a template named for the host",
       `${live}<template id="credits-template"><h1>Credits</h1></template>${siblings}`,
       "credits-template",
+    ],
+    [
+      "the only scene, authored inside the live one",
+      live.replace("</div>", `${scene("chip")}<div data-composition-id="chip"></div></div>`),
+      "chip-template",
     ],
     ["the only scene beside repeated live scenes", live + live + scene("intro"), "intro-template"],
   ])("prefers %s over a live scene", (_, body, id) => {
@@ -134,8 +145,24 @@ describe("selectMountedTemplate", () => {
     expect(select(mount + siblings).ambiguity).toContain("no scene matches credits");
   });
 
-  it("refuses repeated live scenes", () => {
-    expect(select(live + live + siblings).ambiguity).toContain("2 scenes are rooted at credits");
+  it.each([siblings, '<template id="row"><i>x</i></template>'])(
+    "refuses repeated live scenes beside %s",
+    (templates) => {
+      expect(select(live + live + templates).ambiguity).toContain("2 scenes are rooted at credits");
+    },
+  );
+
+  it("does not take a noscript root for a live scene", () => {
+    const fallback = `<noscript>${live}</noscript>`;
+    expect(select(fallback + siblings).ambiguity).toContain("no scene matches credits");
+  });
+
+  it.each([
+    ["the only scene", scene("intro"), "intro-template"],
+    ["the only helper", '<template id="row"><i>x</i></template>', "row"],
+  ])("mounts %s beside an empty slot", (_, templates, id) => {
+    const slot = '<div data-composition-id="credits"></div>';
+    expect(select(slot + templates).template?.id).toBe(id);
   });
 
   it.each(["html", "body"])("does not take an id on %s for a live scene", (tag) => {

@@ -93,29 +93,31 @@ it("renders the named scene for each host sharing a template file", () => {
   expect(credits.textContent).toBe("Credits");
 });
 
-it.each(["before", "after"])(
-  "renders only the live scene when sibling templates come %s it",
-  (position) => {
-    const document = makeHostDocument("credits");
-    const host = document.querySelector("[data-composition-src]")!;
-    const live =
-      '<style>b { color: blue }</style><div data-composition-id="credits"><b>Credits</b></div>';
-    const siblings = ["intro", "outro"]
-      .map(
-        (id) =>
-          `<template id="${id}-template"><style>b { color: red }</style><div data-composition-id="${id}">${id}</div><script>window.${id} = 1;</script></template>`,
-      )
-      .join("");
-    const body = position === "before" ? siblings + live : live + siblings;
-    const result = inlineSubCompositions(document, [host], {
-      resolveHtml: () => `<!doctype html><html><head></head><body>${body}</body></html>`,
-      parseHtml: (html) => parseHTML(html).document,
-    });
-    expect(host.textContent).toBe("Credits");
-    expect(result.styles.map(({ css }) => css)).toEqual([expect.stringContaining("blue")]);
-    expect(result.scripts).toEqual([]);
-  },
-);
+it.each([
+  ["before", ["intro", "outro"]],
+  ["after", ["intro", "outro"]],
+  ["before", ["intro"]],
+  ["after", ["intro"]],
+])("renders only the live scene when templates come %s it: %j", (position, ids) => {
+  const document = makeHostDocument("credits");
+  const host = document.querySelector("[data-composition-src]")!;
+  const live =
+    '<style>b { color: blue }</style><div data-composition-id="credits"><b>Credits</b></div>';
+  const siblings = ids
+    .map(
+      (id) =>
+        `<template id="${id}-template"><style>b { color: red }</style><div data-composition-id="${id}">${id}</div><script>window.${id} = 1;</script></template>`,
+    )
+    .join("");
+  const body = position === "before" ? siblings + live : live + siblings;
+  const result = inlineSubCompositions(document, [host], {
+    resolveHtml: () => `<!doctype html><html><head></head><body>${body}</body></html>`,
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(host.textContent).toBe("Credits");
+  expect(result.styles.map(({ css }) => css)).toEqual([expect.stringContaining("blue")]);
+  expect(result.scripts).toEqual([]);
+});
 
 describe("inlineSubCompositions – #ID selector scoping divergence", () => {
   it.each([
