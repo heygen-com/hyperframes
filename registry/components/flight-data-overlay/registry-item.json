@@ -1,0 +1,122 @@
+{
+  "$schema": "https://hyperframes.heygen.com/schema/registry-item.json",
+  "name": "flight-data-overlay",
+  "type": "hyperframes:component",
+  "title": "Flight Data Overlay",
+  "description": "Draws recorded drone flight data over footage: a height gauge whose marker follows the recorded height and a track map that draws the path flown.",
+  "tags": ["overlay", "drone", "telemetry", "data", "map", "deterministic"],
+  "files": [
+    {
+      "path": "flight-data-overlay.html",
+      "target": "compositions/components/flight-data-overlay.html",
+      "type": "hyperframes:snippet"
+    },
+    {
+      "path": "srt-to-samples.mjs",
+      "target": "compositions/components/flight-data-overlay/srt-to-samples.mjs",
+      "type": "hyperframes:asset"
+    }
+  ],
+  "variables": [
+    {
+      "id": "samples",
+      "type": "string",
+      "role": "content",
+      "label": "Flight samples",
+      "description": "Rows of seconds,height[,east,north] separated by semicolons. Seconds are source-clip time, the rest metres.",
+      "default": "0,2,0,0;1,2.6,5,0.3;2,4.1,9.9,1.3;3,6.4,14.6,2.9;4,9.3,19.1,5.1;5,12.5,23.3,7.9;6,16,27,11.2;7,19.5,30.3,14.9;8,22.7,33.1,19.1;9,25.6,35.3,23.6;10,27.9,36.9,28.3;11,29.4,37.9,33.2;12,30,38.2,38.2"
+    },
+    {
+      "id": "marks",
+      "type": "string",
+      "role": "content",
+      "label": "Marks",
+      "description": "Comma-separated seconds:label pairs, up to 6, in source-clip time.",
+      "default": "4:Mark A,8:Mark B"
+    },
+    {
+      "id": "show",
+      "type": "enum",
+      "role": "style",
+      "label": "Show",
+      "description": "Which instruments to draw.",
+      "default": "both",
+      "options": [
+        {
+          "value": "both",
+          "label": "Both"
+        },
+        {
+          "value": "height",
+          "label": "Height"
+        },
+        {
+          "value": "track",
+          "label": "Track"
+        }
+      ]
+    },
+    {
+      "id": "units",
+      "type": "enum",
+      "role": "style",
+      "label": "Units",
+      "description": "Display unit of the height value.",
+      "default": "m",
+      "options": [
+        {
+          "value": "m",
+          "label": "Metres"
+        },
+        {
+          "value": "ft",
+          "label": "Feet"
+        }
+      ]
+    },
+    {
+      "id": "sourceStart",
+      "type": "number",
+      "role": "timing",
+      "label": "Source start",
+      "description": "Source second shown at mount start. Match the video data-media-start.",
+      "default": 0,
+      "min": 0,
+      "max": 3600,
+      "step": 0.1
+    },
+    {
+      "id": "sourceRate",
+      "type": "number",
+      "role": "timing",
+      "label": "Source rate",
+      "description": "Source seconds per mount second. Match the video playback speed.",
+      "default": 1,
+      "min": 0.1,
+      "max": 10,
+      "step": 0.1
+    },
+    {
+      "id": "color",
+      "type": "enum",
+      "role": "style",
+      "label": "Color",
+      "description": "Color of the height marker and flown path.",
+      "default": "green",
+      "options": [
+        {
+          "value": "green",
+          "label": "Green"
+        },
+        {
+          "value": "blue",
+          "label": "Blue"
+        },
+        {
+          "value": "violet",
+          "label": "Violet"
+        }
+      ]
+    }
+  ]
+}

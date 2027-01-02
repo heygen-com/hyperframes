@@ -1,0 +1,427 @@
+<!doctype html>
+<!--
+  flight-data-overlay: a height gauge and a track map over drone footage.
+
+  The flight arrives as a variable string because a render seeks to arbitrary
+  times: nothing may be fetched or accumulated. Every frame is computed from
+  the sample table and the timeline time alone, so reverse and repeated seeks
+  paint the same picture.
+
+  Footage and overlay stay in step through sourceStart and sourceRate, which
+  map mount time to source-clip time. Data motion is never eased; only the
+  stage fades.
+
+  The root is transparent and has no slot: mount it above the video.
+-->
+<html
+  lang="en"
+  data-composition-id="flight-data-overlay"
+  data-composition-duration="12"
+  data-composition-variables='[
+    {"id":"samples","type":"string","role":"content","label":"Flight samples","description":"Rows of seconds,height[,east,north] separated by semicolons. Seconds are source-clip time, the rest metres.","default":"0,2,0,0;1,2.6,5,0.3;2,4.1,9.9,1.3;3,6.4,14.6,2.9;4,9.3,19.1,5.1;5,12.5,23.3,7.9;6,16,27,11.2;7,19.5,30.3,14.9;8,22.7,33.1,19.1;9,25.6,35.3,23.6;10,27.9,36.9,28.3;11,29.4,37.9,33.2;12,30,38.2,38.2"},
+    {"id":"marks","type":"string","role":"content","label":"Marks","description":"Comma-separated seconds:label pairs, up to 6, in source-clip time.","default":"4:Mark A,8:Mark B"},
+    {"id":"show","type":"enum","role":"style","label":"Show","description":"Which instruments to draw.","default":"both","options":[{"value":"both","label":"Both"},{"value":"height","label":"Height"},{"value":"track","label":"Track"}]},
+    {"id":"units","type":"enum","role":"style","label":"Units","description":"Display unit of the height value.","default":"m","options":[{"value":"m","label":"Metres"},{"value":"ft","label":"Feet"}]},
+    {"id":"sourceStart","type":"number","role":"timing","label":"Source start","description":"Source second shown at mount start. Match the video data-media-start.","default":0,"min":0,"max":3600,"step":0.1},
+    {"id":"sourceRate","type":"number","role":"timing","label":"Source rate","description":"Source seconds per mount second. Match the video playback speed.","default":1,"min":0.1,"max":10,"step":0.1},
+    {"id":"color","type":"enum","role":"style","label":"Color","description":"Color of the height marker and flown path.","default":"green","options":[{"value":"green","label":"Green"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"}]}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Flight Data Overlay</title>
+  </head>
+  <body>
+    <template>
+      <div id="root" data-composition-id="flight-data-overlay" data-duration="12" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+
+          #root {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            container-type: size;
+            isolation: isolate;
+            background: transparent;
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            pointer-events: none;
+          }
+
+          .fd-stage {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+          }
+
+          .fd-gauge {
+            position: absolute;
+            top: 23cqh;
+            right: 20cqmin;
+            width: 0;
+            height: 54cqh;
+          }
+
+          .fd-line,
+          .fd-tick,
+          .fd-marker {
+            position: absolute;
+            background: var(--fg, #f8fafc);
+            box-shadow: 0 0 0.8cqmin rgba(0, 0, 0, 0.85);
+          }
+
+          .fd-line {
+            top: 0;
+            bottom: 0;
+            left: -0.2cqmin;
+            width: 0.4cqmin;
+          }
+
+          .fd-tick {
+            left: -1.6cqmin;
+            width: 3.2cqmin;
+            height: 0.3cqmin;
+            margin-top: -0.15cqmin;
+          }
+
+          .fd-marker {
+            left: -1.1cqmin;
+            width: 2.2cqmin;
+            height: 2.2cqmin;
+            margin-top: -1.1cqmin;
+            border-radius: 50%;
+            background: var(--fd-accent);
+          }
+
+          .fd-value,
+          .fd-label {
+            position: absolute;
+            line-height: 1.2;
+            white-space: nowrap;
+            text-shadow:
+              0 0 0.9cqmin rgba(0, 0, 0, 0.9),
+              0 0.15cqmin 0.3cqmin rgba(0, 0, 0, 0.9);
+          }
+
+          .fd-value {
+            top: 50%;
+            left: 3.4cqmin;
+            transform: translateY(-50%);
+            font-size: 3.4cqmin;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+          }
+
+          .fd-label {
+            right: 2.8cqmin;
+            transform: translateY(-50%);
+            font-size: 2.6cqmin;
+            font-weight: 500;
+          }
+
+          .fd-map {
+            position: absolute;
+            left: 6cqmin;
+            bottom: 6cqmin;
+            width: 24cqmin;
+            height: 24cqmin;
+            overflow: visible;
+            filter: drop-shadow(0 0 0.6cqmin rgba(0, 0, 0, 0.85));
+          }
+
+          .fd-map polyline,
+          .fd-map circle {
+            fill: none;
+            stroke-width: 2.2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+          }
+
+          .fd-map .fd-path {
+            stroke: color-mix(in srgb, var(--fg, #f8fafc) 45%, transparent);
+          }
+
+          .fd-map .fd-flown {
+            stroke: var(--fd-accent);
+          }
+
+          .fd-map .fd-start {
+            stroke: var(--fg, #f8fafc);
+          }
+
+          .fd-map .fd-dot {
+            fill: var(--fd-accent);
+            stroke: var(--fg, #f8fafc);
+          }
+        </style>
+
+        <div class="fd-stage"></div>
+
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+        <script>
+          (function () {
+            "use strict";
+
+            var root = document.getElementById("root");
+            // Literal id: mount flattening strips data-composition-id from the
+            // live root before this timeline registers.
+            var compositionId = "flight-data-overlay";
+            var stage = root.querySelector(".fd-stage");
+
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+
+            var samplesRaw =
+              vars.samples == null
+                ? "0,2,0,0;1,2.6,5,0.3;2,4.1,9.9,1.3;3,6.4,14.6,2.9;4,9.3,19.1,5.1;5,12.5,23.3,7.9;6,16,27,11.2;7,19.5,30.3,14.9;8,22.7,33.1,19.1;9,25.6,35.3,23.6;10,27.9,36.9,28.3;11,29.4,37.9,33.2;12,30,38.2,38.2"
+                : String(vars.samples);
+            var marksRaw = vars.marks == null ? "4:Mark A,8:Mark B" : String(vars.marks);
+            var show = vars.show === "height" || vars.show === "track" ? vars.show : "both";
+            var unit = vars.units === "ft" ? "ft" : "m";
+            var perMetre = unit === "ft" ? 3.28084 : 1;
+            var sourceStart = Math.max(0, Number(vars.sourceStart) || 0);
+            var sourceRate = Math.min(10, Math.max(0.1, Number(vars.sourceRate) || 1));
+
+            // Each enum choice routes to a DIFFERENT contract token so the
+            // variable stays meaningful under a theme.
+            var accentColors = {
+              green: "var(--brand, #22c55e)",
+              blue: "var(--accent, #38bdf8)",
+              violet: "var(--accent-2, #c5a3ff)",
+            };
+            var color = Object.prototype.hasOwnProperty.call(accentColors, vars.color)
+              ? vars.color
+              : "green";
+            root.style.setProperty("--fd-accent", accentColors[color]);
+
+            var tl = gsap.timeline({ paused: true });
+            function register() {
+              tl.seek(0);
+              window.__timelines = window.__timelines || {};
+              window.__timelines[compositionId] = tl;
+            }
+
+            // Array sort is stable, so among equal seconds the later input row
+            // is last and replaces the earlier one.
+            var samples = samplesRaw
+              .split(";")
+              .map(function (row) {
+                var f = row.split(",").map(parseFloat);
+                return { s: f[0], h: f[1], e: f[2], n: f[3] };
+              })
+              .filter(function (p) {
+                return isFinite(p.s) && isFinite(p.h);
+              })
+              .sort(function (a, b) {
+                return a.s - b.s;
+              })
+              .filter(function (p, i, all) {
+                return i === all.length - 1 || all[i + 1].s !== p.s;
+              });
+
+            if (samples.length < 2) {
+              console.warn(
+                "flight-data-overlay: samples needs at least 2 valid seconds,height rows.",
+              );
+              register();
+              return;
+            }
+
+            var first = samples[0].s;
+            var last = samples[samples.length - 1].s;
+
+            // Interpolated sample at a source second, plus the index of the
+            // last row at or before it.
+            function at(s) {
+              var i = 0;
+              while (i < samples.length - 2 && samples[i + 1].s <= s) i += 1;
+              var a = samples[i];
+              var b = samples[i + 1];
+              var k = (s - a.s) / (b.s - a.s);
+              return {
+                i: i,
+                h: a.h + (b.h - a.h) * k,
+                e: a.e + (b.e - a.e) * k,
+                n: a.n + (b.n - a.n) * k,
+              };
+            }
+
+            function el(parent, className) {
+              var node = document.createElement("div");
+              node.className = className;
+              parent.appendChild(node);
+              return node;
+            }
+
+            function svg(parent, tag, attrs) {
+              var node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+              Object.keys(attrs).forEach(function (key) {
+                node.setAttribute(key, String(attrs[key]));
+              });
+              parent.appendChild(node);
+              return node;
+            }
+
+            function percent(fraction) {
+              return (fraction * 100).toFixed(3) + "%";
+            }
+
+            var painters = [];
+
+            if (show !== "track") {
+              var heights = samples.map(function (p) {
+                return p.h;
+              });
+              var min = Math.min.apply(null, heights);
+              var max = Math.max.apply(null, heights);
+              var pad = max > min ? (max - min) * 0.08 : 1;
+              // Fraction of the gauge span measured from its top.
+              var fromTop = function (h) {
+                return (max + pad - h) / (max - min + 2 * pad);
+              };
+
+              var gauge = el(stage, "fd-gauge");
+              el(gauge, "fd-line");
+
+              var marks = marksRaw
+                .split(",")
+                .map(function (pair) {
+                  var i = pair.indexOf(":");
+                  return { s: parseFloat(pair.slice(0, i)), text: pair.slice(i + 1).trim(), i: i };
+                })
+                .filter(function (m) {
+                  return m.i > 0 && m.text && m.s >= first && m.s <= last;
+                })
+                .slice(0, 6)
+                .map(function (m) {
+                  var y = fromTop(at(m.s).h);
+                  return { s: m.s, text: m.text, y: y, labelY: y };
+                })
+                .sort(function (a, b) {
+                  return a.y - b.y;
+                });
+
+              // One label line at 2.6cqmin is at most this fraction of the
+              // 54cqh span in any aspect ratio, since cqmin never exceeds cqh.
+              var GAP = 0.068;
+              marks.forEach(function (m, i) {
+                m.labelY = Math.max(m.labelY, i ? marks[i - 1].labelY + GAP : GAP / 2);
+              });
+              for (var j = marks.length - 1; j >= 0; j -= 1) {
+                var limit = j === marks.length - 1 ? 1 - GAP / 2 : marks[j + 1].labelY - GAP;
+                marks[j].labelY = Math.min(marks[j].labelY, limit);
+              }
+
+              marks.forEach(function (m) {
+                var tick = el(gauge, "fd-tick");
+                tick.style.top = percent(m.y);
+                var label = el(gauge, "fd-label");
+                label.style.top = percent(m.labelY);
+                label.textContent = m.text;
+                painters.push(function (s) {
+                  var opacity = s >= m.s - 0.001 ? "1" : "0";
+                  tick.style.opacity = opacity;
+                  label.style.opacity = opacity;
+                });
+              });
+
+              var marker = el(gauge, "fd-marker");
+              var value = el(marker, "fd-value");
+              painters.push(function (s, now) {
+                marker.style.top = percent(fromTop(now.h));
+                value.textContent = (now.h * perMetre).toFixed(1) + " " + unit;
+              });
+            }
+
+            var hasPositions = samples.every(function (p) {
+              return isFinite(p.e) && isFinite(p.n);
+            });
+            if (show !== "height" && hasPositions) {
+              var east = samples.map(function (p) {
+                return p.e;
+              });
+              var north = samples.map(function (p) {
+                return p.n;
+              });
+              var minE = Math.min.apply(null, east);
+              var maxE = Math.max.apply(null, east);
+              var minN = Math.min.apply(null, north);
+              var maxN = Math.max.apply(null, north);
+              var extent = Math.max(maxE - minE, maxN - minN);
+              if (extent >= 1) {
+                // One scale for both axes; SVG y grows downwards, north is up.
+                var xy = function (p) {
+                  var x = 50 + ((p.e - (minE + maxE) / 2) * 80) / extent;
+                  var y = 50 - ((p.n - (minN + maxN) / 2) * 80) / extent;
+                  return x.toFixed(2) + "," + y.toFixed(2);
+                };
+                var points = samples.map(xy);
+                var start = points[0].split(",");
+
+                var map = svg(stage, "svg", { class: "fd-map", viewBox: "0 0 100 100" });
+                svg(map, "polyline", { class: "fd-path", points: points.join(" ") });
+                var flown = svg(map, "polyline", { class: "fd-flown", points: "" });
+                svg(map, "circle", { class: "fd-start", cx: start[0], cy: start[1], r: 4 });
+                var dot = svg(map, "circle", { class: "fd-dot", r: 3.5 });
+                painters.push(function (s, now) {
+                  var here = xy(now);
+                  var parts = here.split(",");
+                  flown.setAttribute(
+                    "points",
+                    points
+                      .slice(0, now.i + 1)
+                      .concat(here)
+                      .join(" "),
+                  );
+                  dot.setAttribute("cx", parts[0]);
+                  dot.setAttribute("cy", parts[1]);
+                });
+              }
+            }
+
+            function paint(t) {
+              var s = Math.min(Math.max(sourceStart + t * sourceRate, first), last);
+              var now = at(s);
+              painters.forEach(function (painter) {
+                painter(s, now);
+              });
+            }
+
+            // The mount's own duration is stripped from this root by the runtime,
+            // so the driver's length comes from the data.
+            var length = Math.max(0.001, (last - sourceStart) / sourceRate);
+            var STAGE_IN = 0.45;
+
+            gsap.set(stage, { opacity: 0 });
+            tl.to(stage, { opacity: 1, duration: STAGE_IN, ease: "power2.out" }, 0);
+
+            var driver = { t: 0 };
+            tl.to(
+              driver,
+              {
+                t: length,
+                duration: length,
+                ease: "none",
+                onUpdate: function () {
+                  paint(driver.t);
+                },
+              },
+              0,
+            );
+
+            // GSAP does not call onUpdate for a seek to the current time.
+            paint(0);
+            register();
+          })();
+        </script>
+      </div>
+    </template>
+  </body>
+</html>
