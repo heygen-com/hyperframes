@@ -26,6 +26,7 @@ const getCapturePerfSummary = vi.fn(() => ({}));
 const executeParallelCapture = vi.fn();
 const captureFrameToBufferPipelined = vi.fn();
 const writeCapturedFrame = vi.fn();
+const writeCapturedFrameAsync = vi.fn();
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/engine")>();
@@ -42,6 +43,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
     executeParallelCapture: (...args: unknown[]) => executeParallelCapture(...args),
     captureFrameToBufferPipelined: (...args: unknown[]) => captureFrameToBufferPipelined(...args),
     writeCapturedFrame: (...args: unknown[]) => writeCapturedFrame(...args),
+    writeCapturedFrameAsync: (...args: unknown[]) => writeCapturedFrameAsync(...args),
     mergeWorkerFrames: async () => {},
   };
 });
@@ -645,7 +647,7 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
       },
     );
     const written: number[] = [];
-    writeCapturedFrame.mockImplementation((_s: unknown, fileIndex: number) => {
+    writeCapturedFrameAsync.mockImplementation(async (_s: unknown, fileIndex: number) => {
       written.push(fileIndex);
       writeFileSync(join(framesDir, formatCaptureFrameName(fileIndex, "jpg")), "captured-frame");
     });
@@ -683,6 +685,7 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
     } finally {
       captureFrameToBufferPipelined.mockReset();
       writeCapturedFrame.mockReset();
+      writeCapturedFrameAsync.mockReset();
       rmSync(framesDir, { recursive: true, force: true });
     }
   });

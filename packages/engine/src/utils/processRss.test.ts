@@ -104,30 +104,91 @@ describe("sampleProcessRss", () => {
     ]);
   });
 
-  it("uses one tasklist call per pid on win32", async () => {
-    const calls: string[][] = [];
+  it("queries one filtered tasklist call per unique pid in parallel on win32", async () => {
+    const started: string[][] = [];
+    const resolvers = new Map<string, () => void>();
     const exec = async (_file: string, args: readonly string[]) => {
-      calls.push([...args]);
-      return { stdout: '"chrome.exe","9","Console","1","2,048 K"\r\n' };
+      started.push([...args]);
+      const filter = args[4] ?? "";
+      await new Promise<void>((resolve) => resolvers.set(filter, resolve));
+      const pid = filter.slice("PID eq ".length);
+      const kb = pid === "9" ? "2,048 K" : "4,096 K";
+      return { stdout: `"chrome.exe","${pid}","Console","1","${kb}"\r\n` };
     };
-    const result = await sampleProcessRss([9], exec, "win32");
-    expect(calls).toEqual([["/FO", "CSV", "/NH", "/FI", "PID eq 9"]]);
-    expect(result).toEqual([{ pid: 9, rssMb: 2 }]);
+    const pending = sampleProcessRss([9, 12, 9], exec, "win32");
+    expect(started).toEqual([
+      ["/FO", "CSV", "/NH", "/FI", "PID eq 9"],
+      ["/FO", "CSV", "/NH", "/FI", "PID eq 12"],
+    ]);
+    resolvers.get("PID eq 9")?.();
+    resolvers.get("PID eq 12")?.();
+    expect(await pending).toEqual([
+      { pid: 9, rssMb: 2 },
+      { pid: 12, rssMb: 4 },
+    ]);
   });
 
-  it.each([1, 2, 3])("keeps successful Windows samples when pid %i fails", async (failedPid) => {
-    const calls: number[] = [];
+  it("shares an in-flight win32 lookup across concurrent callers for the same pid", async () => {
+    const calls: string[] = [];
+    let finishPid20: (() => void) | undefined;
+    const pid20Started = new Promise<void>((resolve) => {
+      finishPid20 = resolve;
+    });
+    let resolvePid20: ((stdout: string) => void) | undefined;
     const exec = async (_file: string, args: readonly string[]) => {
-      const pid = Number(args[4]?.slice("PID eq ".length));
-      calls.push(pid);
-      if (pid === failedPid) throw new Error("tasklist timed out");
-      return { stdout: `"chrome.exe","${pid}","Console","1","${pid * 1024} K"\r\n` };
+      const filter = args[4] ?? "";
+      calls.push(filter);
+      if (filter === "PID eq 20") {
+        finishPid20?.();
+        const stdout = await new Promise<string>((resolve) => {
+          resolvePid20 = resolve;
+        });
+        return { stdout };
+      }
+      return {
+        stdout: `"chrome.exe","${filter.slice("PID eq ".length)}","Console","1","3,072 K"\r\n`,
+      };
+    };
+    const first = sampleProcessRss([20, 21], exec, "win32");
+    await pid20Started;
+    const second = sampleProcessRss([20], exec, "win32");
+    expect(calls).toEqual(["PID eq 20", "PID eq 21"]);
+    resolvePid20?.('"chrome.exe","20","Console","1","5,120 K"\r\n');
+    expect(await first).toEqual([
+      { pid: 20, rssMb: 5 },
+      { pid: 21, rssMb: 3 },
+    ]);
+    expect(await second).toEqual([{ pid: 20, rssMb: 5 }]);
+  });
+
+  it("returns fresh readings for consecutive completed win32 samples", async () => {
+    let kb = 1024;
+    let calls = 0;
+    const exec = async (_file: string, args: readonly string[]) => {
+      calls += 1;
+      const pid = args[4]?.slice("PID eq ".length);
+      return { stdout: `"chrome.exe","${pid}","Console","1","${kb} K"\r\n` };
+    };
+    expect(await sampleProcessRss([30], exec, "win32")).toEqual([{ pid: 30, rssMb: 1 }]);
+    kb = 4096;
+    expect(await sampleProcessRss([30], exec, "win32")).toEqual([{ pid: 30, rssMb: 4 }]);
+    expect(calls).toBe(2);
+  });
+
+  it("keeps other pids' win32 samples when one fails and clears the failed entry", async () => {
+    let failPid2 = true;
+    const exec = async (_file: string, args: readonly string[]) => {
+      const pid = args[4]?.slice("PID eq ".length);
+      if (pid === "2" && failPid2) throw new Error("tasklist failed");
+      return { stdout: `"chrome.exe","${pid}","Console","1","${Number(pid) * 1024} K"\r\n` };
     };
 
-    expect(await sampleProcessRss([1, 2, 3], exec, "win32")).toEqual(
-      [1, 2, 3].filter((pid) => pid !== failedPid).map((pid) => ({ pid, rssMb: pid })),
-    );
-    expect(calls).toEqual([1, 2, 3]);
+    expect(await sampleProcessRss([1, 2, 3], exec, "win32")).toEqual([
+      { pid: 1, rssMb: 1 },
+      { pid: 3, rssMb: 3 },
+    ]);
+    failPid2 = false;
+    expect(await sampleProcessRss([2], exec, "win32")).toEqual([{ pid: 2, rssMb: 2 }]);
   });
 
   it("drops invalid pids and duplicates before calling ps", async () => {

@@ -842,6 +842,10 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+export interface VideoFrameSyncOptions {
+  finalizeSeek?: boolean;
+}
+
 export interface InjectedVideo extends HTMLVideoElement {
   __hfHostVisible?: boolean;
 }
@@ -851,6 +855,8 @@ export interface InjectVideoFramesOptions {
   activeVideoIds?: readonly string[];
   /** When set and at least one frame is injected, invokes `window.__hfReseekGpu(reseekGpuTime)` after decode. */
   reseekGpuTime?: number;
+  /** When true, awaits pending seek completion handlers and active color-grading LUTs in the same evaluate. */
+  finalizeSeek?: boolean;
 }
 
 /**
@@ -869,7 +875,12 @@ export async function injectVideoFramesBatch(
   restyleIds: readonly string[] = [],
   options?: InjectVideoFramesOptions,
 ): Promise<string[]> {
-  if (updates.length === 0 && restyleIds.length === 0 && options?.activeVideoIds === undefined) {
+  if (
+    updates.length === 0 &&
+    restyleIds.length === 0 &&
+    options?.activeVideoIds === undefined &&
+    options?.finalizeSeek !== true
+  ) {
     return [];
   }
   return withVideoFrameSources(page, updates, (resolved) =>
@@ -896,6 +907,7 @@ async function injectResolvedVideoFramesBatch(
       visualProperties: string[],
       activeVideoIds: readonly string[] | null,
       reseekGpuTime: number | null,
+      finalizeSeek: boolean,
     ) => {
       const injectedIds: string[] = [];
       const pendingDecodes: Array<Promise<void>> = [];
@@ -955,6 +967,26 @@ async function injectResolvedVideoFramesBatch(
         }
         ancestorHiddenCache.set(el, hidden);
         return hidden;
+      };
+      const setImportantStyle = (el: HTMLElement, prop: string, val: string) => {
+        if (
+          el.style.getPropertyValue(prop) === val &&
+          el.style.getPropertyPriority?.(prop) === "important"
+        ) {
+          return;
+        }
+        el.style.setProperty(prop, val, "important");
+      };
+      const hfWindow = window as Window & {
+        __hfReseekGpu?: (n: number) => void;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          colorGrading?: {
+            setSourceVisibility?: (target: Element, visible: boolean) => boolean;
+            redraw?: () => void;
+            waitForActiveLuts?: () => Promise<number>;
+          };
+        };
       };
 
       // The absolute <img> escapes an ancestor that crops the video but has no `position`.
@@ -1055,17 +1087,7 @@ async function injectResolvedVideoFramesBatch(
         return `path("M ${sides.join(" L ")} Z")`;
       };
 
-      const hf = (
-        window as Window & {
-          __hf?: {
-            colorGrading?: {
-              setSourceVisibility?: (target: Element, visible: boolean) => boolean;
-              redraw?: () => void;
-            };
-          };
-          __hfReseekGpu?: (n: number) => void;
-        }
-      ).__hf;
+      const hf = hfWindow.__hf;
 
       if (activeVideoIds !== null) {
         const active = new Set(activeVideoIds);
@@ -1077,11 +1099,19 @@ async function injectResolvedVideoFramesBatch(
           video.__hfHostVisible = !isVisualAncestorHidden(video);
           const visible =
             active.has(window.__hfMediaId?.(video) || video.id) && video.__hfHostVisible;
-          video.style.setProperty("visibility", "hidden", "important");
-          video.style.setProperty("pointer-events", "none", "important");
+          setImportantStyle(video, "visibility", "hidden");
+          setImportantStyle(video, "pointer-events", "none");
           if (hasImg) {
-            if (visible) img.style.visibility = "visible";
-            else img.style.setProperty("visibility", "hidden", "important");
+            if (visible) {
+              if (
+                img.style.visibility !== "visible" ||
+                (img.style.getPropertyPriority?.("visibility") ?? "") !== ""
+              ) {
+                img.style.visibility = "visible";
+              }
+            } else {
+              setImportantStyle(img, "visibility", "hidden");
+            }
           }
           setColorGradingVisibility?.(video, visible);
         }
@@ -1106,7 +1136,7 @@ async function injectResolvedVideoFramesBatch(
           // sub-comp host happens to land in the active layer's `show` set —
           // important stylesheet beats non-important inline, but important
           // inline beats important stylesheet.
-          if (hasImg && img) img.style.setProperty("visibility", "hidden", "important");
+          if (hasImg && img) setImportantStyle(img, "visibility", "hidden");
           continue;
         }
 
@@ -1191,7 +1221,7 @@ async function injectResolvedVideoFramesBatch(
         if (escapedCrop) img.style.clipPath = escapedCrop;
 
         // Publish after full decode so raster cannot race it with a reduced JPEG decode.
-        img.style.setProperty("visibility", "hidden", "important");
+        setImportantStyle(img, "visibility", "hidden");
         img.decoding = "sync";
         if (item.dataUri !== undefined && img.getAttribute("src") !== item.dataUri) {
           if (item.crossOrigin) img.crossOrigin = item.crossOrigin;
@@ -1214,8 +1244,8 @@ async function injectResolvedVideoFramesBatch(
         // Hide the native <video> with visibility only — never clobber inline
         // opacity, so subsequent reads (and queryElementStacking) see the real
         // GSAP-controlled value.
-        video.style.setProperty("visibility", "hidden", "important");
-        video.style.setProperty("pointer-events", "none", "important");
+        setImportantStyle(video, "visibility", "hidden");
+        setImportantStyle(video, "pointer-events", "none");
         if (!restyleOnly) injectedIds.push(item.videoId);
       }
       if (pendingDecodes.length > 0) {
@@ -1226,9 +1256,11 @@ async function injectResolvedVideoFramesBatch(
         hf?.colorGrading?.redraw?.();
       }
       if (injectedIds.length > 0 && reseekGpuTime !== null) {
-        (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(
-          reseekGpuTime,
-        );
+        hfWindow.__hfReseekGpu?.(reseekGpuTime);
+      }
+      if (finalizeSeek) {
+        await hfWindow.__hfWaitForSeekCompletion?.();
+        await hf?.colorGrading?.waitForActiveLuts?.();
       }
       try {
         if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
@@ -1241,12 +1273,17 @@ async function injectResolvedVideoFramesBatch(
     [...MEDIA_VISUAL_STYLE_PROPERTIES],
     options?.activeVideoIds ?? null,
     options?.reseekGpuTime ?? null,
+    options?.finalizeSeek ?? false,
   );
 }
 
 export async function syncVideoFrameVisibility(
   page: Page,
   activeVideoIds: string[],
+  options?: VideoFrameSyncOptions,
 ): Promise<void> {
-  await injectResolvedVideoFramesBatch(page, [], [], { activeVideoIds });
+  await injectResolvedVideoFramesBatch(page, [], [], {
+    activeVideoIds,
+    finalizeSeek: options?.finalizeSeek,
+  });
 }
