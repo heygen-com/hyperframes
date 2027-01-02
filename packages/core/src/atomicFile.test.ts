@@ -9,6 +9,7 @@ import {
   createStagingDir,
   createStagingDirAsync,
   atomicTempPath,
+  createCopyAtomically,
   createFileAtomically,
   isAtomicTempPath,
   replaceFileAtomically,
@@ -659,6 +660,46 @@ describe("createFileAtomically", () => {
 });
 
 // Only Windows holds a file a moment after its reader is done, so only there is a refused rename tried again.
+describe("createCopyAtomically", () => {
+  let dir: string;
+  beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), "atomic-copy-test-"))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("publishes a complete copy and leaves no temporary sibling", async () => {
+    writeFileSync(join(dir, "a.txt"), "a");
+    await createCopyAtomically(join(dir, "a.txt"), join(dir, "copy.txt"));
+    expect(readFileSync(join(dir, "copy.txt"), "utf-8")).toBe("a");
+    expect(fs.readdirSync(dir).sort()).toEqual(["a.txt", "copy.txt"]);
+  });
+
+  it("refuses an existing file, keeping it and removing the temporary sibling", async () => {
+    writeFileSync(join(dir, "a.txt"), "a");
+    writeFileSync(join(dir, "b.txt"), "b");
+    await expect(
+      createCopyAtomically(join(dir, "a.txt"), join(dir, "b.txt")),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readFileSync(join(dir, "b.txt"), "utf-8")).toBe("b");
+    expect(fs.readdirSync(dir).sort()).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("makes the copy of a read-only file writable", async () => {
+    writeFileSync(join(dir, "a.txt"), "a", { mode: 0o444 });
+    await createCopyAtomically(join(dir, "a.txt"), join(dir, "copy.txt"));
+    writeFileSync(join(dir, "copy.txt"), "edited");
+    expect(readFileSync(join(dir, "a.txt"), "utf-8")).toBe("a");
+  });
+
+  it("copies to a volume without hard links, still refusing a taken name", async () => {
+    const noLinks = () => Promise.reject(Object.assign(new Error("no"), { code: "ENOTSUP" }));
+    const copy = () => createCopyAtomically(join(dir, "a.txt"), join(dir, "copy.txt"), noLinks);
+    writeFileSync(join(dir, "a.txt"), "a");
+    await copy();
+    expect(readFileSync(join(dir, "copy.txt"), "utf-8")).toBe("a");
+    await expect(copy()).rejects.toMatchObject({ code: "EEXIST" });
+    expect(fs.readdirSync(dir).sort()).toEqual(["a.txt", "copy.txt"]);
+  });
+});
+
 describe("replaceFileAtomically on a busy target", () => {
   const dirs: string[] = [];
   const platform = process.platform;

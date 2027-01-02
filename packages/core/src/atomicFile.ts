@@ -236,13 +236,42 @@ export function createFileAtomically(
     try {
       operations.unlinkSync(tempPath);
     } catch (error) {
-      console.warn(
-        terminalText(
-          `[hyperframes] created ${filePath} but could not remove ${tempPath}: ${error}`,
-        ),
-      );
+      warnLeftBehind(filePath, tempPath, error);
     }
   });
+}
+
+/** Like {@link createFileAtomically}, from another file of any size: the system copies it, not this process. */
+export async function createCopyAtomically(
+  source: string,
+  filePath: string,
+  link: typeof fsp.link = fsp.link,
+): Promise<void> {
+  const { COPYFILE_EXCL, COPYFILE_FICLONE } = fs.constants;
+  const tempPath = atomicTempPath(filePath);
+  try {
+    await fsp.copyFile(source, tempPath, COPYFILE_EXCL | COPYFILE_FICLONE);
+    const { mode } = await fsp.stat(tempPath);
+    if (!(mode & 0o200)) await fsp.chmod(tempPath, mode | 0o200);
+    try {
+      await link(tempPath, filePath);
+    } catch (error) {
+      if (!cannotHardLink(error)) throw error;
+      await fsp.copyFile(tempPath, filePath, COPYFILE_EXCL);
+    }
+  } finally {
+    await fsp
+      .rm(tempPath, { force: true })
+      .catch((error) => warnLeftBehind(filePath, tempPath, error));
+  }
+}
+
+function warnLeftBehind(filePath: string, tempPath: string, error: unknown): void {
+  console.warn(
+    terminalText(
+      `[hyperframes] could not remove ${tempPath}, the temporary copy of ${filePath}: ${error}`,
+    ),
+  );
 }
 
 /** Without hard links: an exclusive write; a partial file it made (a full disk) is removed, a taken name never. */
