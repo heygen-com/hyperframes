@@ -97,6 +97,18 @@ describe("runtime entry: composition scripts after web fonts", () => {
     expect(document.querySelectorAll(`script[type="${AFTER_FONTS_SCRIPT_TYPE}"]`)).toHaveLength(0);
   });
 
+  it("tells the page an export's held videos have loaded after its DOMContentLoaded listeners ran", async () => {
+    window.__hfHeldVideosLoaded = () => (document.getElementById("log")!.textContent += "loaded ");
+    try {
+      serveFonts(Promise.resolve(), []);
+      mountDeferredScripts();
+      await parseThenLoad();
+      await vi.waitFor(() => expect(log()).toBe("a in-place b ready loaded "));
+    } finally {
+      delete window.__hfHeldVideosLoaded;
+    }
+  });
+
   it("deferred scripts read bound variable text, not the authored text", async () => {
     serveFonts(Promise.resolve(), []);
     const win = window as { __hfVariables?: unknown };

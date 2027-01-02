@@ -118,6 +118,12 @@ export function flushPausedVideoCallbacks(video: HTMLVideoElement): void {
   }
 }
 
+export function presentRenderedVideoFrame(video: HTMLVideoElement, mediaTime: number): void {
+  const { videoWidth: width, videoHeight: height } = video;
+  stagePausedVideoCallbacks(video, { mediaTime, width, height });
+  flushPausedVideoCallbacks(video);
+}
+
 export function releasePausedVideoCallbacks(video: HTMLVideoElement): void {
   const owner = registry();
   const state = owner?.states.get(video);

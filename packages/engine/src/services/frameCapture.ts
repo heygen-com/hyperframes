@@ -1625,6 +1625,7 @@ async function installMediaPageHooks(page: Page, options: CaptureOptions): Promi
       holdRenderFrameVideos,
       options.skipReadinessVideoIds,
       MEDIA_RENDER_ID_ATTR,
+      options.videoMetadataHints ?? [],
     );
   }
 }

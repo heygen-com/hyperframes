@@ -3,6 +3,7 @@ import {
   flushPausedVideoCallbacks,
   installPausedVideoCallbacks,
   observeNativeVideoFrames,
+  presentRenderedVideoFrame,
   releasePausedVideoCallbacks,
   stagePausedVideoCallbacks,
 } from "./pausedVideoCallbacks";
@@ -348,4 +349,22 @@ it("does not reveal a paused seek from timeupdate after playback had started", (
   video.dispatchEvent(new Event("timeupdate"));
   expect(recovered).toHaveBeenCalledOnce();
   stop();
+});
+
+it("fires a render's frame callbacks once for each frame put in place", () => {
+  const video = document.createElement("video");
+  const seen: Array<[number, number]> = [];
+  const again = () =>
+    video.requestVideoFrameCallback((_now, frame) => {
+      seen.push([frame.mediaTime, frame.presentedFrames]);
+      again();
+    });
+  again();
+  presentRenderedVideoFrame(video, 0.5);
+  presentRenderedVideoFrame(video, 0.6);
+  expect(seen).toEqual([
+    [0.5, 1],
+    [0.6, 2],
+  ]);
+  expect(pending.size).toBe(1);
 });

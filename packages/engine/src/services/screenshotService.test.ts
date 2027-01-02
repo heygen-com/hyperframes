@@ -833,6 +833,7 @@ describe("video-frame injection respects ancestor visibility", () => {
         };
       };
       __hfReseekGpu?: (t: number) => void;
+      __hfVideoFramePresented?: (video: unknown, mediaTime: number) => void;
       getComputedStyle: (el: Element) => CSSStyleDeclaration;
     };
     const getStyleSpy = vi.spyOn(win, "getComputedStyle");
@@ -849,6 +850,9 @@ describe("video-frame injection respects ancestor visibility", () => {
     };
     win.__hfReseekGpu = (t: number) => {
       order.push(`reseekGpu:${t}`);
+    };
+    win.__hfVideoFramePresented = (video, mediaTime) => {
+      order.push(`presented:${video === setup.video}:${mediaTime}`);
     };
     const getRectSpy = vi.spyOn(setup.video, "getBoundingClientRect");
     Object.defineProperty(setup.video, "offsetWidth", { value: 640, configurable: true });
@@ -867,6 +871,7 @@ describe("video-frame injection respects ancestor visibility", () => {
             videoId: "pip",
             dataUri:
               "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
+            mediaTime: 0.25,
           },
         ],
         [],
@@ -876,7 +881,7 @@ describe("video-frame injection respects ancestor visibility", () => {
       expect(evaluate).toHaveBeenCalledTimes(1);
       expect(getStyleSpy.mock.calls.filter(([el]) => el === setup.host)).toHaveLength(1);
       expect(getRectSpy).not.toHaveBeenCalled();
-      expect(order).toEqual(["visibility:true", "redraw", "reseekGpu:1.5"]);
+      expect(order).toEqual(["visibility:true", "redraw", "presented:true:0.25", "reseekGpu:1.5"]);
     } finally {
       getStyleSpy.mockRestore();
       teardown();

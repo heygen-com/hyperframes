@@ -5,6 +5,7 @@ import { type CDPSession, type Page } from "puppeteer-core";
 export interface VideoFrameUpdate {
   videoId: string;
   dataUri: string;
+  mediaTime?: number;
   crossOrigin?: "anonymous";
   sourceLabel?: string;
 }

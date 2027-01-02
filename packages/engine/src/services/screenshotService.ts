@@ -865,7 +865,7 @@ export interface InjectVideoFramesOptions {
  */
 export async function injectVideoFramesBatch(
   page: Page,
-  updates: Array<{ videoId: string; dataUri: string }>,
+  updates: Array<Pick<VideoFrameUpdate, "videoId" | "dataUri" | "mediaTime">>,
   restyleIds: readonly string[] = [],
   options?: InjectVideoFramesOptions,
 ): Promise<string[]> {
@@ -900,6 +900,7 @@ async function injectResolvedVideoFramesBatch(
       const injectedIds: string[] = [];
       const pendingDecodes: Array<Promise<void>> = [];
       const imagesToPublish: HTMLImageElement[] = [];
+      const newFrames: Array<{ video: HTMLVideoElement; mediaTime: number }> = [];
       const replacementLayoutProperties = new Set([
         "width",
         "height",
@@ -1216,7 +1217,10 @@ async function injectResolvedVideoFramesBatch(
         // GSAP-controlled value.
         video.style.setProperty("visibility", "hidden", "important");
         video.style.setProperty("pointer-events", "none", "important");
-        if (!restyleOnly) injectedIds.push(item.videoId);
+        if (!restyleOnly) {
+          injectedIds.push(item.videoId);
+          newFrames.push({ video, mediaTime: item.mediaTime ?? 0 });
+        }
       }
       if (pendingDecodes.length > 0) {
         await Promise.all(pendingDecodes);
@@ -1225,11 +1229,13 @@ async function injectResolvedVideoFramesBatch(
       if (imagesToPublish.length > 0) {
         hf?.colorGrading?.redraw?.();
       }
-      if (injectedIds.length > 0 && reseekGpuTime !== null) {
-        (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(
-          reseekGpuTime,
-        );
-      }
+      const runtime = window as Window & {
+        __hfReseekGpu?: (time: number) => void;
+        __hfVideoFramePresented?: (video: HTMLVideoElement, mediaTime: number) => void;
+      };
+      for (const { video, mediaTime } of newFrames)
+        runtime.__hfVideoFramePresented?.(video, mediaTime);
+      if (injectedIds.length > 0 && reseekGpuTime !== null) runtime.__hfReseekGpu?.(reseekGpuTime);
       try {
         if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
       } catch {

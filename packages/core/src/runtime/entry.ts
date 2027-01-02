@@ -104,10 +104,12 @@ function startAfterCompositionScripts(): void {
     const deferred = Array.from(document.querySelectorAll(AFTER_FONTS_SCRIPTS));
     if (deferred.length === 0) bootstrapHyperframeRuntime();
     else {
-      void runScriptsAfterFonts(deferred, bootstrapHyperframeRuntime).catch((err: unknown) => {
-        recordStartupFailure(err);
-        reportError(err);
-      });
+      void runScriptsAfterFonts(deferred, bootstrapHyperframeRuntime)
+        .then(() => window.__hfHeldVideosLoaded?.())
+        .catch((err: unknown) => {
+          recordStartupFailure(err);
+          reportError(err);
+        });
     }
   } catch (err) {
     recordStartupFailure(err);
