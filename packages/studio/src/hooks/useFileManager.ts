@@ -21,6 +21,10 @@ interface UseFileManagerOptions {
   setRefreshKey: React.Dispatch<React.SetStateAction<number>>;
 }
 
+function isAtOrInside(path: string, entry: string): boolean {
+  return path === entry || path.startsWith(`${entry}/`);
+}
+
 // ── Hook ──
 
 export function useFileManager({
@@ -302,7 +306,8 @@ export function useFileManager({
         },
       );
       if (res.ok) {
-        if (editingPathRef.current === path) setEditingFile(null);
+        const openPath = editingPathRef.current;
+        if (openPath && isAtOrInside(openPath, path)) setEditingFile(null);
         await refreshFileTree();
       } else {
         const err = await res.json().catch(() => ({ error: "unknown" }));
@@ -326,8 +331,9 @@ export function useFileManager({
         },
       );
       if (res.ok) {
-        if (editingPathRef.current === oldPath) {
-          handleFileSelect(newPath);
+        const openPath = editingPathRef.current;
+        if (openPath && isAtOrInside(openPath, oldPath)) {
+          handleFileSelect(newPath + openPath.slice(oldPath.length));
         }
         await refreshFileTree();
         setRefreshKey((k) => k + 1);
