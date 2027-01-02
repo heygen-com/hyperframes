@@ -68,10 +68,11 @@ export function remapTarget(
   paths: { blocks: string; components: string },
 ): string {
   if (item.type === "hyperframes:block") {
-    // Anchored to the default target prefix from DEFAULT_PROJECT_CONFIG.paths.blocks.
-    // Targets that don't start with "compositions/" pass through unchanged.
-    // Strip trailing slashes to prevent double-slash in output.
     const blocksDir = paths.blocks.replace(/\/+$/, "");
+    // Each ad template ships a root editing contract. A shared target would let the next add replace it.
+    if (originalTarget === "TEMPLATE.md" && item.tags?.includes("ad-template")) {
+      return `${blocksDir}/${item.name}.TEMPLATE.md`;
+    }
     return originalTarget.replace(/^compositions\//, `${blocksDir}/`);
   }
   if (item.type === "hyperframes:component") {
