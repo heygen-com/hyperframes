@@ -15,6 +15,7 @@ import {
   type GenerateType,
 } from "../../heygen/generate.js";
 import { checkLimit, creditsOf, priceOf } from "../../heygen/pricing.js";
+import { repeated } from "../../utils/repeatedFlag.js";
 
 export const examples: Example[] = [
   [
@@ -52,17 +53,6 @@ export const examples: Example[] = [
 ];
 
 const isType = (v: string): v is GenerateType => GENERATE_TYPES.some((t) => t === v);
-
-/** Every value of a flag given more than once (citty keeps only the last). */
-export function repeated(raw: string[], flag: string): string[] {
-  return raw.flatMap((a, i) =>
-    a === flag && raw[i + 1] !== undefined
-      ? [raw[i + 1]!]
-      : a.startsWith(`${flag}=`)
-        ? [a.slice(flag.length + 1)]
-        : [],
-  );
-}
 
 export default defineCommand({
   meta: {

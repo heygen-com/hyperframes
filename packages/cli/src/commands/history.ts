@@ -33,6 +33,7 @@ import { AmbiguousPreviewServerError } from "../utils/studioSelectionClient.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { jsonFailure } from "../utils/jsonError.js";
 import { pathArg, wordArg } from "../utils/shellArg.js";
+import { repeated } from "../utils/repeatedFlag.js";
 
 export const examples: Example[] = [
   [
@@ -44,6 +45,10 @@ export const examples: Example[] = [
     "hyperframes history begin --who claude --label 'Bigger title'",
   ],
   ["Undo your newest entry after a failed check", "hyperframes history undo --who claude"],
+  [
+    "Bring one scene back from an earlier entry and keep the rest",
+    "hyperframes history restore 1a2b3c4d --path compositions/score.html",
+  ],
 ];
 
 const YOU: HistoryWho = { kind: "person", name: "You" };
@@ -361,10 +366,10 @@ function refusalMessage(error: Error): string {
 }
 
 /** Refusals are the user's to fix: one line on stderr (or JSON on stdout) and exit 2, never a stack. */
-function guarded<A>(run: (args: A) => Promise<void>) {
-  return async (args: A) => {
+function guarded<A>(run: (args: A, rawArgs: string[]) => Promise<void>) {
+  return async (args: A, rawArgs: string[]) => {
     try {
-      await run(args);
+      await run(args, rawArgs);
     } catch (error) {
       if (!isRefusal(error)) throw error;
       setCommandExitCode(2);
@@ -384,13 +389,22 @@ const sub = <A>(
   name: string,
   description: string,
   args: ArgsDef,
-  run: (args: A) => Promise<void>,
+  run: (args: A, rawArgs: string[]) => Promise<void>,
 ) =>
   defineCommand({
     meta: { name, description },
     args: { ...common, ...args },
-    run: ({ args: parsed }) => guarded(run)(parsed as A),
+    run: ({ args: parsed, rawArgs }) => guarded(run)(parsed as A, rawArgs),
   });
+
+/** The files `--path` names, or undefined without the flag. A flag with no file must not restore everything. */
+function restorePaths(path: string | undefined, rawArgs: string[]): string[] | undefined {
+  if (path === undefined) return undefined;
+  const paths = repeated(rawArgs, "--path");
+  if (!path || !paths.length || paths.includes(""))
+    throw new Refusal("--path takes a file in the project, such as compositions/score.html");
+  return paths;
+}
 
 const listEntries = async (args: {
   _?: string[];
@@ -461,22 +475,32 @@ export default defineCommand({
         runUndo,
       ),
     restore: () =>
-      sub<{ ref: string; who?: string; dir?: string; json: boolean }>(
+      sub<{ ref: string; path?: string; who?: string; dir?: string; json: boolean }>(
         "restore",
         "Make the files what they were right after an entry, a time, or 'start'",
-        { ref: { type: "positional", required: true }, who: { type: "string" } },
-        (args) =>
-          withOwner("restore", args.dir, async (owner) => {
+        {
+          ref: { type: "positional", required: true },
+          path: {
+            type: "string",
+            description: "Restore only this project file and leave the rest (repeatable)",
+          },
+          who: { type: "string" },
+        },
+        async (args, rawArgs) => {
+          const paths = restorePaths(args.path, rawArgs);
+          await withOwner("restore", args.dir, async (owner) => {
             const entry = await owner.restore(
               pointOf(await owner.list(), args.ref),
               whoOf(args.who),
+              paths,
             );
             print(
               args.json,
               { entry: entry && publicEntry(entry) },
               entry ? `Restored: ${line(entry)}` : "Already there.",
             );
-          }),
+          });
+        },
       ),
     peek: () =>
       sub<{ ref: string; path?: string; dir?: string; json: boolean }>(
@@ -583,5 +607,5 @@ export default defineCommand({
           }),
       ),
   },
-  run: ({ args }) => guarded(listEntries)(args),
+  run: ({ args, rawArgs }) => guarded(listEntries)(args, rawArgs),
 });

@@ -37,6 +37,7 @@ export interface RevisionState {
   endedAt: number;
   undoes?: string;
   restoredTo?: string;
+  restoredPaths?: string[];
   files: Record<string, { before: string | null; after: string | null }>;
 }
 
@@ -358,6 +359,7 @@ function revisionState(
     endedAt: entry.endedAt,
     ...(entry.undoes && { undoes: entry.undoes }),
     ...(entry.restoredTo && { restoredTo: entry.restoredTo }),
+    ...(entry.restoredPaths && { restoredPaths: entry.restoredPaths }),
     files: Object.fromEntries(
       entry.files.map((file) => [
         file.path,

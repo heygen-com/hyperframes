@@ -1021,3 +1021,55 @@ it("refuses an empty start restore with 409 and leaves files intact", async () =
   expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("A");
   expect(readFileSync(join(projectDir, "notes.html"), "utf-8")).toBe("N");
 });
+
+describe("restore of named files", () => {
+  async function twoFiles() {
+    const demo = await demoProject();
+    const at = (name: string) => join(demo.projectDir, name);
+    const window = await demo.history.beginWindow({ kind: "agent", name: "Agent" }, "Round 1");
+    writeFileSync(at("index.html"), "B");
+    writeFileSync(at("notes.html"), "N");
+    await window.close();
+    writeFileSync(at("index.html"), "C");
+    writeFileSync(at("notes.html"), "N2");
+    const read = () => ["index.html", "notes.html"].map((name) => readFileSync(at(name), "utf-8"));
+    return { ...demo, read, point: demo.history.list()[0]!.id };
+  }
+
+  it("restores only `paths` and says it can", async () => {
+    const { call, read, point } = await twoFiles();
+    expect(await (await call("")).json()).toMatchObject({ restoresPaths: true });
+    const reply = await call("/restore", { point, paths: ["index.html"] });
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toMatchObject({ restoredTo: point, restoredPaths: ["index.html"] });
+    expect(read()).toEqual(["B", "N2"]);
+  });
+
+  it.each([[[]], ["index.html"], [["index.html", 1]], [[""]], [null]])(
+    "answers 400 to paths %j and never restores everything",
+    async (paths) => {
+      const { call, read, point } = await twoFiles();
+      expect((await call("/restore", { point, paths })).status).toBe(400);
+      expect(read()).toEqual(["C", "N2"]);
+    },
+  );
+
+  it("answers 409 with the reason when a file did not exist then", async () => {
+    const { call, read } = await twoFiles();
+    const reply = await call("/restore", { point: START, paths: ["index.html", "notes.html"] });
+    expect(reply.status).toBe(409);
+    expect((await reply.json()).error).toContain("notes.html did not exist at that point");
+    expect(read()).toEqual(["C", "N2"]);
+  });
+
+  it("reaches the app that owns the history", async () => {
+    const { projectDir, owner, desktop } = await ownedElsewhere();
+    writeFileSync(join(projectDir, "index.html"), "B");
+    writeFileSync(join(projectDir, "notes.html"), "N");
+    await owner.checkpoint();
+    const reply = await desktop("/restore", { point: START, paths: ["index.html"] });
+    expect(reply.status).toBe(200);
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("A");
+    expect(readFileSync(join(projectDir, "notes.html"), "utf-8")).toBe("N");
+  });
+});

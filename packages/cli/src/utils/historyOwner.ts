@@ -59,7 +59,8 @@ export interface Owner {
   peek(point: string): Promise<Record<string, string> | null>;
   blob(hash: string): Promise<Buffer>;
   undo(id: string, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult>;
-  restore(point: string, who: HistoryWho): Promise<HistoryEntry | null>;
+  /** With `paths`, only those files go back. */
+  restore(point: string, who: HistoryWho, paths?: string[]): Promise<HistoryEntry | null>;
   pin(id: string, pinned: boolean): Promise<void>;
   begin(
     who: HistoryWho,
@@ -326,7 +327,13 @@ function previewOwner(projectDir: string, route: (path: string) => string): Owne
     blob: async (hash) =>
       Buffer.from(await (await call(`/blob/${encodeURIComponent(hash)}`)).arrayBuffer()),
     undo: (id, who, mode) => json("/undo", { entryId: id, who, mode }),
-    restore: (point, who) => json("/restore", { point, who }),
+    restore: async (point, who, paths) => {
+      if (paths && (await json("")).restoresPaths !== true)
+        throw new Refusal(
+          "The open preview is an older version that can only restore every file. Restart it, then try again.",
+        );
+      return json("/restore", { point, who, paths });
+    },
     pin: async (id, pinned) => void (await json("/pin", { entryId: id, pinned })),
     begin: async (who, label, exclusive) => {
       const opened = await json("/window", {
@@ -454,8 +461,10 @@ async function directOwner(
         if (undone.ok) await relistWrites(projectDir, undone.entry);
         return undone;
       },
-      restore: async (point, who) => {
-        const restored = await progress.during(() => history.restore(point, who));
+      restore: async (point, who, paths) => {
+        const restored = await progress.during(() =>
+          history.restore(point, who, { ...(paths && { paths }) }),
+        );
         await relistWrites(projectDir, restored);
         return restored;
       },

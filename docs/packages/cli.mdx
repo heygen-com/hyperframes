@@ -2334,6 +2334,7 @@ npx hyperframes history --since mine --who claude    # what changed since your l
 npx hyperframes history begin --who claude --label "Bigger title"
 npx hyperframes history end
 npx hyperframes history undo --who claude            # undo your newest turn
+npx hyperframes history restore 1a2b3c4d --path compositions/score.html  # one scene from an earlier entry
 ```
 
 | Flag      | Description                                       |
@@ -2348,7 +2349,7 @@ npx hyperframes history undo --who claude            # undo your newest turn
 | ----------------------- | ------------------------------------------------------------------------------------------------------ |
 | `show <ref> [--diff]`   | One entry's files, before and after. `--diff` prints a text diff (needs `git`).                        |
 | `undo [ref]`            | Undo an entry, or with `--who <name>` and no ref, whatever is still in effect from that name's last turn (its newest entry if it never used `begin`). If nothing from that turn is still in effect, it refuses rather than undoing an older turn. |
-| `restore <ref> [--who]` | Make the files what they were right after an entry, a time, or `start`                                 |
+| `restore <ref> [--path] [--who]` | Make the files what they were right after an entry, a time, or `start`. With `--path <file>` (repeatable), only those files; every other file keeps its content. |
 | `peek <ref> [path]`     | List the files at an entry, a time, or `start` without changing anything; with a path, print that file |
 | `pin <ref> [--off]`     | Keep an entry, and what it needs, when old history is trimmed. `--off` unpins it.                      |
 | `begin --who --label`   | Start a turn: your writes until `end` become one entry under your name. Another agent's open turn is ended first, or with `--exclusive` the command refuses instead. |
@@ -2383,6 +2384,12 @@ When a file in the entry has changed since, `undo` writes nothing, exits 2 and
 lists the newer entries. Run it again with `--just-this` to put back only that
 entry's files over the newer edits, or `--back-to-before` to go back to before
 it, undoing the newer entries too.
+
+`restore --path` takes paths relative to the project folder and records one entry, which `undo`
+reverts like any other. It never deletes a file. When a named file did not exist at that point, is no
+longer kept, or is one Studio may not write, the command restores none of them, exits 2 and names the
+file. A preview from an older version cannot restore single files, so the command refuses until you
+restart it.
 
 When someone else changes one of those files while `undo` or `restore` is writing, the command stops, exits 2
 and puts back the files it had written. The file they changed keeps their version.
