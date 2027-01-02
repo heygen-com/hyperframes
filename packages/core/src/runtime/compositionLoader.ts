@@ -1,4 +1,6 @@
+import { rewriteColorGradingLutUrl } from "@hyperframes/parsers/color-grading-contract";
 import { rawCssUrlMatches, replaceMatches } from "@hyperframes/parsers/css-url-scans";
+import { rewriteSrcsetUrls } from "@hyperframes/parsers/url-path";
 import {
   selectMountedTemplate,
   isHtmlTemplate,
@@ -87,7 +89,11 @@ type PendingScript =
 
 const EXTERNAL_SCRIPT_LOAD_TIMEOUT_MS = 8000;
 const BARE_RELATIVE_PATH_RE = /^(?![a-zA-Z][a-zA-Z\d+\-.]*:)(?!\/\/)(?!\/)(?!\.\.?\/).+/;
-const PATH_ATTRS = ["src", "href"] as const;
+const PATH_ATTRS = ["src", "href", "poster", "xlink:href"] as const;
+const RUNTIME_PATH_ATTR_SELECTOR =
+  "[src], [*|href], [xlink\\:href], [poster], [srcset], [data-color-grading]";
+const RUNTIME_PATH_ATTR_FALLBACK_SELECTOR =
+  "[src], [href], [xlink\\:href], [poster], [srcset], [data-color-grading]";
 
 /**
  * Return true for URLs/prefixes that should never be rewritten — absolute
@@ -147,14 +153,51 @@ function rewriteRuntimeCssAssetUrls(cssText: string, compositionUrl: URL | null)
   });
 }
 
+function rewriteRuntimeProjectRelativePath(value: string, compositionUrl: URL | null): string {
+  const rewritten = rewriteRuntimeAssetPath(value, compositionUrl);
+  if (rewritten === value) return value;
+  try {
+    const projectRoot = new URL(".", document.baseURI).href;
+    if (rewritten.startsWith(projectRoot)) return rewritten.slice(projectRoot.length);
+  } catch {
+    return value;
+  }
+  return value;
+}
+
+function rewritePathAttrsInElement(el: Element, compositionUrl: URL): void {
+  for (const attr of PATH_ATTRS) {
+    const value = el.getAttribute(attr);
+    if (value == null) continue;
+    const rewritten = rewriteRuntimeAssetPath(value, compositionUrl);
+    if (rewritten !== value) el.setAttribute(attr, rewritten);
+  }
+  const rebaseUrl = (url: string) => rewriteRuntimeAssetPath(url, compositionUrl);
+  const srcset = el.getAttribute("srcset");
+  if (srcset) {
+    const rewritten = rewriteSrcsetUrls(srcset, rebaseUrl);
+    if (rewritten !== srcset) el.setAttribute("srcset", rewritten);
+  }
+  const grading = el.getAttribute("data-color-grading");
+  if (grading) {
+    const rewritten = rewriteColorGradingLutUrl(grading, (url) =>
+      rewriteRuntimeProjectRelativePath(url, compositionUrl),
+    );
+    if (rewritten !== grading) el.setAttribute("data-color-grading", rewritten);
+  }
+}
+
+function queryPathAttrElements(root: ParentNode): Element[] {
+  try {
+    return Array.from(root.querySelectorAll<Element>(RUNTIME_PATH_ATTR_SELECTOR));
+  } catch {
+    return Array.from(root.querySelectorAll<Element>(RUNTIME_PATH_ATTR_FALLBACK_SELECTOR));
+  }
+}
+
 function rewritePathAttrsInTree(root: ParentNode, compositionUrl: URL): void {
-  for (const el of Array.from(root.querySelectorAll<Element>("[src], [href]"))) {
-    for (const attr of PATH_ATTRS) {
-      const value = el.getAttribute(attr);
-      if (value == null) continue;
-      const rewritten = rewriteRuntimeAssetPath(value, compositionUrl);
-      if (rewritten !== value) el.setAttribute(attr, rewritten);
-    }
+  for (const el of queryPathAttrElements(root)) {
+    rewritePathAttrsInElement(el, compositionUrl);
   }
 }
 
@@ -188,6 +231,7 @@ function isInsideProject(url: URL): boolean {
  * Rewrite relative asset paths in a parsed sub-composition document so
  * that `../`-traversing paths resolve against the sub-composition's URL
  * rather than the main document's base. Touches `[src]`, `[href]`,
+ * `[poster]`, `[xlink:href]`, `[srcset]`, `[data-color-grading]`,
  * `[style]` url(...) references, and `<style>` element CSS — the same
  * surface the server-side `inlineSubCompositions` rewrites.
  *

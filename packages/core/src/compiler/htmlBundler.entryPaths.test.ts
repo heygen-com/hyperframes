@@ -2,6 +2,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { bundleToSingleHtml } from "./htmlBundler";
 
@@ -108,4 +109,58 @@ ${mounts.join("\n")}
   expect(repeatsIn(checked)).toEqual([]);
   expect(reads).toContain(join(project, "assets", "logo.png"));
   expect(repeatsIn(reads)).toEqual([]);
+});
+
+it("rebases and inlines sub-composition poster, SVG xlink:href, and data-color-grading LUT paths", async () => {
+  const project = mkdtempSync(join(dir, "subcomp-attrs-"));
+  mkdirSync(join(project, "compositions"), { recursive: true });
+  mkdirSync(join(project, "assets"), { recursive: true });
+  mkdirSync(join(project, "luts"), { recursive: true });
+  writeFileSync(join(project, "assets", "thumb.png"), "thumb-png");
+  writeFileSync(join(project, "assets", "badge.png"), "badge-png");
+  writeFileSync(
+    join(project, "luts", "warm.cube"),
+    "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+  );
+  writeFileSync(
+    join(project, "compositions", "card.html"),
+    `<!doctype html><html><body>
+<div data-composition-id="card" data-width="320" data-height="180">
+  <video poster="../assets/thumb.png" data-color-grading='{"lut":{"src":"../luts/warm.cube","intensity":0.8}}'></video>
+  <svg><image xlink:href="../assets/badge.png" width="10" height="10"/></svg>
+</div></body></html>`,
+  );
+  writeFileSync(
+    join(project, "index.html"),
+    `<!doctype html><html><body>
+<div data-composition-id="main" data-width="320" data-height="180" data-start="0" data-duration="2">
+  <div data-composition-id="card" data-composition-src="compositions/card.html" data-start="0" data-duration="2"></div>
+</div>
+<script>window.__timelines = {};</script>
+</body></html>`,
+  );
+
+  const nonInlined = await bundleToSingleHtml(project, { inlineAssets: false });
+  const nonInlinedDoc = parseHTML(nonInlined).document;
+  const nonInlinedVideo = nonInlinedDoc.querySelector("video");
+  expect(nonInlinedVideo?.getAttribute("poster")).toBe("assets/thumb.png");
+  expect(nonInlinedDoc.querySelector("image")?.getAttribute("xlink:href")).toBe("assets/badge.png");
+  expect(JSON.parse(nonInlinedVideo?.getAttribute("data-color-grading") || "{}")).toEqual({
+    lut: { src: "luts/warm.cube", intensity: 0.8 },
+  });
+  expect(nonInlined).not.toContain("../assets/");
+  expect(nonInlined).not.toContain("../luts/");
+
+  const inlined = await bundleToSingleHtml(project);
+  const inlinedDoc = parseHTML(inlined).document;
+  const inlinedVideo = inlinedDoc.querySelector("video");
+  expect(inlinedVideo?.getAttribute("poster")).toBe(
+    `data:image/png;base64,${Buffer.from("thumb-png").toString("base64")}`,
+  );
+  expect(inlinedDoc.querySelector("image")?.getAttribute("xlink:href")).toBe(
+    `data:image/png;base64,${Buffer.from("badge-png").toString("base64")}`,
+  );
+  expect(JSON.parse(inlinedVideo?.getAttribute("data-color-grading") || "{}").lut?.src).toMatch(
+    /^data:text\/plain;base64,/,
+  );
 });

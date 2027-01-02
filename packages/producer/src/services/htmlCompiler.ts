@@ -39,6 +39,7 @@ import {
   stripPreloadNone,
 } from "./htmlTagScans.js";
 import {
+  ASSET_PATH_ATTR_SELECTOR,
   COMPOSITION_SOURCE_URL,
   closeRoundedCuts,
   compileTimingAttrs,
@@ -2788,7 +2789,7 @@ function rebaseDirectEntryAssetPaths(
   const assetExists = projectAssetExists(projectDir);
   const charge = (bytes: number) => budget.chargeGenerated(entryPath, bytes);
   rewriteAssetPaths(
-    document.querySelectorAll("[src], [href], [srcset]"),
+    document.querySelectorAll(ASSET_PATH_ATTR_SELECTOR),
     entryPath,
     (el: Element, attr: string) => el.getAttribute(attr),
     (el: Element, attr: string, value: string) => el.setAttribute(attr, value),

@@ -647,3 +647,29 @@ export function validateColorGradingContract(value: unknown): ColorGradingContra
   validatePalette(grading.palette, issues);
   return issues;
 }
+
+export function rewriteColorGradingLutUrl(
+  value: string,
+  rewriteUrl: (url: string) => string,
+): string {
+  if (!value.trim().startsWith("{")) return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (!isRecord(parsed)) return value;
+
+  const lut = parsed.lut;
+  const src = typeof lut === "string" ? lut : isRecord(lut) ? lut.src : undefined;
+  if (typeof src !== "string") return value;
+  const trimmed = src.trim();
+  if (!trimmed || isColorGradingVariableRef(trimmed)) return value;
+
+  const rewritten = rewriteUrl(trimmed);
+  if (rewritten === trimmed) return value;
+  if (isRecord(lut)) lut.src = rewritten;
+  else parsed.lut = rewritten;
+  return JSON.stringify(parsed);
+}

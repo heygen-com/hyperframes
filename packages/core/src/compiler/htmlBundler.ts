@@ -46,6 +46,7 @@ import {
   decodedUrlPath,
   splitUrlSuffix,
 } from "@hyperframes/parsers/asset-paths";
+import { rewriteColorGradingLutUrl } from "@hyperframes/parsers/color-grading-contract";
 import {
   blockCommentMatches,
   cssImportMatches,
@@ -234,26 +235,9 @@ function rebaseRelativePath(urlValue: string, fromDir: string, toDir: string): s
 }
 
 function rebaseColorGradingLutPath(value: string, fromDir: string, toDir: string): string {
-  if (!value.trim().startsWith("{")) return value;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return value;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return value;
-
-  const lut = Reflect.get(parsed, "lut");
-  if (typeof lut === "string") {
-    if (!isRelativeUrl(lut)) return value;
-    Reflect.set(parsed, "lut", rebaseRelativePath(lut, fromDir, toDir));
-    return JSON.stringify(parsed);
-  }
-  if (typeof lut !== "object" || lut === null || Array.isArray(lut)) return value;
-  const lutSrc = Reflect.get(lut, "src");
-  if (typeof lutSrc !== "string" || !isRelativeUrl(lutSrc)) return value;
-  Reflect.set(lut, "src", rebaseRelativePath(lutSrc, fromDir, toDir));
-  return JSON.stringify(parsed);
+  return rewriteColorGradingLutUrl(value, (url) =>
+    isRelativeUrl(url) ? rebaseRelativePath(url, fromDir, toDir) : url,
+  );
 }
 
 function rebaseEntryAuthoredAssetPaths(

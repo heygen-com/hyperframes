@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from "vitest";
+import { normalizeHfColorGrading, serializeHfColorGrading } from "../colorGrading";
 import { loadCompositions } from "./compositionLoader";
 
 type LoaderParams = Parameters<typeof loadCompositions>[0];
@@ -2294,5 +2295,60 @@ describe("loadCompositions authored file marks", () => {
     const later = host.querySelector<HTMLTemplateElement>("template#later")?.content;
     expect(later?.querySelector("i")?.textContent).toBe("later");
     expect(later?.querySelectorAll("[data-composition-file]")).toHaveLength(0);
+  });
+
+  it("rebases poster, srcset, SVG xlink:href, and project-relative data-color-grading LUT paths when fetching a nested scene", async () => {
+    const base = document.head.querySelector("base");
+    if (base) base.href = "https://example.com/api/projects/demo/preview/";
+    const host = appendExternalHost("scenes/intro/scene.html", "scene-1");
+    const compositionHtml = `<html><body><template>
+      <div data-composition-id="scene-1">
+        <video src="../../media/clip.mp4" poster="../../media/poster.jpg" data-color-grading='{"lut":"../../luts/film.cube"}'></video>
+        <img src="../../media/hero.png" srcset="../../media/hero.png 1x, ../../media/hero@2x.png 2x" data-color-grading='{"lut":{"src":"../../luts/grade.cube","intensity":0.6}}'>
+        <img class="outside" src="../../media/hero.png" data-color-grading='{"lut":"../../../outside.cube"}'>
+        <svg><image xlink:href="../../media/logo.png" width="20" height="20"/></svg>
+      </div>
+    </template></body></html>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
+
+    await loadFixture();
+
+    const video = host.querySelector("video");
+    expect(video?.getAttribute("src")).toBe(
+      "https://example.com/api/projects/demo/preview/media/clip.mp4",
+    );
+    expect(video?.getAttribute("poster")).toBe(
+      "https://example.com/api/projects/demo/preview/media/poster.jpg",
+    );
+    const videoGrade = video?.getAttribute("data-color-grading") || "";
+    expect(JSON.parse(videoGrade)).toEqual({ lut: "luts/film.cube" });
+    const serializedVideoGrade = serializeHfColorGrading(normalizeHfColorGrading(videoGrade)!);
+    expect(serializedVideoGrade).not.toMatch(/https?:\/\//);
+    expect(JSON.parse(serializedVideoGrade).lut).toEqual({ src: "luts/film.cube", intensity: 1 });
+
+    const img = host.querySelector("img");
+    expect(img?.getAttribute("srcset")).toBe(
+      "https://example.com/api/projects/demo/preview/media/hero.png 1x, https://example.com/api/projects/demo/preview/media/hero@2x.png 2x",
+    );
+    const imgGrade = img?.getAttribute("data-color-grading") || "";
+    expect(JSON.parse(imgGrade)).toEqual({
+      lut: { src: "luts/grade.cube", intensity: 0.6 },
+    });
+    const serializedImgGrade = serializeHfColorGrading(normalizeHfColorGrading(imgGrade)!);
+    expect(serializedImgGrade).not.toMatch(/https?:\/\//);
+    expect(JSON.parse(serializedImgGrade).lut).toEqual({
+      src: "luts/grade.cube",
+      intensity: 0.6,
+    });
+
+    expect(
+      JSON.parse(host.querySelector("img.outside")?.getAttribute("data-color-grading") || "{}"),
+    ).toEqual({
+      lut: "../../../outside.cube",
+    });
+
+    expect(host.querySelector("image")?.getAttribute("xlink:href")).toBe(
+      "https://example.com/api/projects/demo/preview/media/logo.png",
+    );
   });
 });

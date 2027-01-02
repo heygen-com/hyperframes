@@ -60,3 +60,5 @@ export function decodeCssEscapes(text: string): string {
       },
     );
 }
+
+export { rewriteSrcsetUrls } from "../srcset.js";

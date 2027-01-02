@@ -4,6 +4,7 @@ import { firstHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity
 import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
 import { projectAssetExists } from "@hyperframes/parsers/asset-resolution";
 import {
+  ASSET_PATH_ATTR_SELECTOR,
   rewriteAssetPaths,
   rewriteCssAssetUrls,
   rewriteInlineStyleAssetUrls,
@@ -43,7 +44,7 @@ import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
 function rewriteRelativePaths(root: ParentNode, compPath: string, projectDir: string): void {
   const assetExists = projectAssetExists(projectDir);
   rewriteAssetPaths(
-    root.querySelectorAll("[src], [href], [srcset]"),
+    root.querySelectorAll(ASSET_PATH_ATTR_SELECTOR),
     compPath,
     (el: Element, attr: string) => el.getAttribute(attr),
     (el: Element, attr: string, value: string) => el.setAttribute(attr, value),

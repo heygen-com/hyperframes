@@ -196,6 +196,7 @@ export {
 // re-exported here — doing so would cycle core's main entry through the lint
 // package (which imports core utilities back).
 export {
+  ASSET_PATH_ATTR_SELECTOR,
   rewriteAssetPaths,
   rewriteAssetPath,
   rewriteCssAssetUrls,
