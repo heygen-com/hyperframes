@@ -5,7 +5,7 @@
   },
   "@hyperframes/cli": {
     "packed": 9700000,
-    "unpacked": 29053811
+    "unpacked": 30812459
   },
   "@hyperframes/core": {
     "packed": 2335000,
@@ -57,6 +57,6 @@
   },
   "@hyperframes/studio-server": {
     "packed": 269500,
-    "unpacked": 981000
+    "unpacked": 1040498
   }
 }
