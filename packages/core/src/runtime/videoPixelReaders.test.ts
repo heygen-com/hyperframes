@@ -1,0 +1,21 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { noteVideoPixelReader, videoPixelReaders } from "./videoPixelReaders";
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+});
+
+it("reports nothing for a page without a canvas of its own", () => {
+  document.body.innerHTML = '<video id="a"></video><canvas id="__hf_de_canvas"></canvas>';
+  noteVideoPixelReader(document.querySelector("video")!);
+  expect(videoPixelReaders()).toBeNull();
+});
+
+it("reports a page with a canvas, then the videos it reads in an export", () => {
+  vi.stubGlobal("__HF_EXPORT_RENDER_SEEK_CONFIG", {});
+  document.body.innerHTML = '<video id="a"></video><video id="b"></video><canvas></canvas>';
+  expect(videoPixelReaders()).toEqual([]);
+  noteVideoPixelReader(document.querySelector("video")!);
+  expect(videoPixelReaders()).toEqual(["a"]);
+});

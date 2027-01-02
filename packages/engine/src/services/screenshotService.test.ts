@@ -15,6 +15,7 @@ import {
   applyDomLayerMask,
   removeDomLayerMask,
   injectVideoFramesBatch,
+  placeVideoFrames,
   syncVideoFrameVisibility,
   shouldDefaultCaptureBeyondViewport,
   initTransparentBackground,
@@ -884,6 +885,37 @@ describe("video-frame injection respects ancestor visibility", () => {
       expect(order).toEqual(["visibility:true", "redraw", "presented:true:0.25", "reseekGpu:1.5"]);
     } finally {
       getStyleSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it("places a frame unseen, and a later inject shows it without loading it again", async () => {
+    const order: string[] = [];
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
+    const img = setup.document.createElement("img");
+    img.classList.add("__render_frame__");
+    Object.defineProperty(img, "decode", { value: async () => void order.push("decoded") });
+    setup.video.parentNode?.insertBefore(img, setup.video.nextSibling);
+    const win = globalThis.window;
+    win.__hfVideoFramePresented = (_video, mediaTime) => order.push(`presented:${mediaTime}`);
+    win.__hfReseekGpu = (time) => order.push(`reseekGpu:${time}`);
+    win.__hfVideoPixelReaders = () => ["pip"];
+    const onPixelReaders = vi.fn();
+    try {
+      const frame = { videoId: "pip", dataUri: "https://example.test/5", mediaTime: 0.25 };
+      expect(await placeVideoFrames(passthroughPage(), [frame])).toEqual(["pip"]);
+      expect(img.style.visibility).toBe("hidden");
+      const options = { activeVideoIds: ["pip"], reseekGpuTime: 1.5, placedIds: ["pip"] };
+      const shown = await injectVideoFramesBatch(passthroughPage(), [], [], {
+        ...options,
+        onPixelReaders,
+      });
+      expect(shown).toEqual(["pip"]);
+      expect(img.style.visibility).toBe("visible");
+      expect(img.getAttribute("src")).toBe("https://example.test/5");
+      expect(order).toEqual(["decoded", "presented:0.25", "reseekGpu:1.5"]);
+      expect(onPixelReaders).toHaveBeenCalledWith(["pip"]);
+    } finally {
       teardown();
     }
   });

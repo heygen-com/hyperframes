@@ -9,11 +9,13 @@
 
 import { type Page } from "puppeteer-core";
 import { promises as fs } from "fs";
-import { type FrameLookupTable } from "./videoFrameExtractor.js";
+import { type FrameLookupTable, type FramePayload } from "./videoFrameExtractor.js";
 import { touchCacheDir } from "./extractionCache.js";
 import {
   type InjectedVideo,
   injectVideoFramesBatch,
+  placeVideoFrames,
+  readVideoPixelReaders,
   syncVideoFrameVisibility,
 } from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
@@ -193,7 +195,12 @@ export function createVideoFrameInjector(
   );
   const bytesLimit = bytesLimitMb * 1024 * 1024;
   const frameCache = createFrameSourceCache(entryLimit, bytesLimit, config?.frameSrcResolver);
+  const frames = frameLookup;
   const lastInjectedFrameByVideo = new Map<string, number>();
+  /** The frame each video's `<img>` holds, shown or not. */
+  const placedFrameByVideo = new Map<string, number>();
+  /** The videos the page reads, null when it reads none, undefined until asked. */
+  let pixelReaders: string[] | null | undefined;
   const lastCacheTouchByDir = new Map<string, number>();
 
   /**
@@ -210,70 +217,103 @@ export function createVideoFrameInjector(
     lastCacheTouchByDir.set(cacheDir, now);
   }
 
-  // fallow-ignore-next-line complexity
-  const inject: BeforeCaptureHook = async (page: Page, time: number, heldVideoTime?: number) => {
-    for (const cacheDir of frameLookup.frameDirs()) renewCacheLease(cacheDir);
-    const activePayloads = frameLookup.getActiveFramePayloads(time);
-    if (heldVideoTime !== undefined) {
-      for (const [videoId, payload] of frameLookup.getActiveFramePayloads(heldVideoTime)) {
-        if (activePayloads.has(videoId)) activePayloads.set(videoId, payload);
-      }
+  /** The frames to show at `time`; a video also on screen at `heldVideoTime` keeps its frame for then. */
+  function payloadsAt(time: number, heldVideoTime?: number): Map<string, FramePayload> {
+    const payloads = frames.getActiveFramePayloads(time);
+    if (heldVideoTime === undefined) return payloads;
+    for (const [videoId, payload] of frames.getActiveFramePayloads(heldVideoTime)) {
+      if (payloads.has(videoId)) payloads.set(videoId, payload);
     }
+    return payloads;
+  }
 
-    type Update = { videoId: string; dataUri: string; frameIndex: number; mediaTime: number };
-    const updates: Update[] = [];
-    const restyleIds: string[] = [];
-    const activeIds = new Set<string>();
-    const isBlurSubSample = heldVideoTime !== undefined && heldVideoTime !== time;
-    if (activePayloads.size > 0) {
-      const pendingReads: Array<Promise<Update>> = [];
-      for (const [videoId, payload] of activePayloads) {
-        activeIds.add(videoId);
-        const lastFrameIndex = lastInjectedFrameByVideo.get(videoId);
-        if (lastFrameIndex === payload.frameIndex) {
-          if (!isBlurSubSample) restyleIds.push(videoId);
-          continue;
-        }
-        pendingReads.push(
-          frameCache.get(payload.framePath).then((dataUri) => ({
-            videoId,
-            dataUri,
-            frameIndex: payload.frameIndex,
-            mediaTime: payload.mediaTime,
-          })),
-        );
-      }
-      updates.push(...(await Promise.all(pendingReads)));
-    }
+  const readUpdates = (payloads: Iterable<[string, FramePayload]>) =>
+    Promise.all(
+      Array.from(payloads, async ([videoId, { framePath, frameIndex, mediaTime }]) => ({
+        frameIndex,
+        frame: { videoId, mediaTime, dataUri: await frameCache.get(framePath) },
+      })),
+    );
 
-    for (const videoId of Array.from(lastInjectedFrameByVideo.keys())) {
-      if (!activeIds.has(videoId)) {
-        lastInjectedFrameByVideo.delete(videoId);
-      }
-    }
-
-    const activeVideoIds = Array.from(activeIds);
-    if (updates.length > 0 || restyleIds.length > 0) {
-      // Only record cache entries for videos the page actually painted; hidden
-      // hosts are skipped so the first visible frame is not short-circuited.
-      const injectedIds = new Set(
-        await injectVideoFramesBatch(
-          page,
-          updates.map(({ videoId, dataUri, mediaTime }) => ({ videoId, dataUri, mediaTime })),
-          restyleIds,
-          { activeVideoIds, reseekGpuTime: time },
-        ),
-      );
-      for (const update of updates) {
-        if (injectedIds.has(update.videoId)) {
-          lastInjectedFrameByVideo.set(update.videoId, update.frameIndex);
-        }
-      }
-    } else {
-      await syncVideoFrameVisibility(page, activeVideoIds);
+  const beforeSeek: BeforeCaptureHook["beforeSeek"] = async (page, time, heldVideoTime) => {
+    const isFirstFrame = pixelReaders === undefined;
+    if (isFirstFrame) pixelReaders = await readVideoPixelReaders(page);
+    if (!pixelReaders) return;
+    // A page may read a video for the first time during this very seek, so the first frame places them all.
+    const edgeIds = isFirstFrame ? undefined : pixelReaders;
+    const due = [
+      ...payloadsAt(time, heldVideoTime),
+      ...frames.getEdgeFramePayloads(time, edgeIds),
+    ].filter((entry) => !isPlaced(entry));
+    if (due.length === 0) return;
+    const updates = await readUpdates(due);
+    const placedIds = new Set(
+      await placeVideoFrames(
+        page,
+        updates.map(({ frame }) => frame),
+      ),
+    );
+    for (const { frame, frameIndex } of updates) {
+      if (placedIds.has(frame.videoId)) placedFrameByVideo.set(frame.videoId, frameIndex);
     }
   };
-  return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
+
+  const isPlaced = ([videoId, payload]: [string, FramePayload]) =>
+    placedFrameByVideo.get(videoId) === payload.frameIndex;
+
+  /** Which videos need a new picture shown, and which keep theirs. Forgets the ones off screen. */
+  function compareWithShown(payloads: Map<string, FramePayload>) {
+    for (const videoId of Array.from(lastInjectedFrameByVideo.keys())) {
+      if (!payloads.has(videoId)) lastInjectedFrameByVideo.delete(videoId);
+    }
+    const isShown = ([videoId, payload]: [string, FramePayload]) =>
+      lastInjectedFrameByVideo.get(videoId) === payload.frameIndex;
+    const entries = [...payloads];
+    return {
+      changed: entries.filter((entry) => !isShown(entry)),
+      keptIds: entries.filter(isShown).map(([videoId]) => videoId),
+    };
+  }
+
+  const inject: BeforeCaptureHook = async (page: Page, time: number, heldVideoTime?: number) => {
+    for (const cacheDir of frames.frameDirs()) renewCacheLease(cacheDir);
+    const payloads = payloadsAt(time, heldVideoTime);
+    const activeVideoIds = Array.from(payloads.keys());
+    const { changed, keptIds } = compareWithShown(payloads);
+    const isBlurSubSample = heldVideoTime !== undefined && heldVideoTime !== time;
+    const restyleIds = isBlurSubSample ? [] : keptIds;
+    if (changed.length === 0 && restyleIds.length === 0) {
+      await syncVideoFrameVisibility(page, activeVideoIds);
+      return;
+    }
+
+    const placedIds = changed.filter(isPlaced).map(([videoId]) => videoId);
+    const updates = await readUpdates(changed.filter((entry) => !isPlaced(entry)));
+    // Only record cache entries for videos the page actually painted; hidden
+    // hosts are skipped so the first visible frame is not short-circuited.
+    const injectedIds = new Set(
+      await injectVideoFramesBatch(
+        page,
+        updates.map(({ frame }) => frame),
+        restyleIds,
+        {
+          activeVideoIds,
+          reseekGpuTime: time,
+          ...(placedIds.length > 0 && { placedIds }),
+          onPixelReaders: (ids) => (pixelReaders = ids),
+        },
+      ),
+    );
+    for (const [videoId, { frameIndex }] of changed) {
+      if (!injectedIds.has(videoId)) continue;
+      lastInjectedFrameByVideo.set(videoId, frameIndex);
+      placedFrameByVideo.set(videoId, frameIndex);
+    }
+  };
+  return Object.assign(inject, {
+    beforeSeek,
+    fresh: () => createVideoFrameInjector(frameLookup, config),
+  });
 }
 
 // ── HDR compositing utilities ─────────────────────────────────────────────────

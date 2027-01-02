@@ -138,6 +138,7 @@ import {
   patchExternalVideoTextureCompat,
 } from "./adapters/video-texture-compat";
 import { presentRenderedVideoFrame } from "./pausedVideoCallbacks";
+import { videoPixelReaders } from "./videoPixelReaders";
 import {
   forceDispatchSeekEvent,
   dropPendingSeeks,
@@ -6338,6 +6339,7 @@ export function initSandboxRuntimeModular(): void {
   patchCanvasVideoFrameCompat();
   patchExternalVideoTextureCompat();
   window.__hfVideoFramePresented = presentRenderedVideoFrame;
+  window.__hfVideoPixelReaders = videoPixelReaders;
   // Lets the engine re-render GPU compositions after it injects decoded video
   // frames, so video-textured WebGL/WebGPU scenes sample the correct frame.
   window.__hfReseekGpu = (time: number) => {

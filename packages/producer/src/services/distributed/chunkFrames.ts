@@ -67,10 +67,17 @@ export function createChunkVideoFrameInjectorFactory(
     return () => chunkFrameInjectorDependencies.createVideoFrameInjector(frameLookup, options);
   return () => {
     let hook: BeforeCaptureHook | null | undefined;
-    return async (page, time, heldVideoTime) => {
-      hook ??= chunkFrameInjectorDependencies.createVideoFrameInjector(await frameLookup, options);
-      await hook?.(page, time, heldVideoTime);
-    };
+    const ready = async () =>
+      (hook ??= chunkFrameInjectorDependencies.createVideoFrameInjector(
+        await frameLookup,
+        options,
+      ));
+    const inject: BeforeCaptureHook = async (page, time, heldVideoTime) =>
+      (await ready())?.(page, time, heldVideoTime);
+    return Object.assign(inject, {
+      beforeSeek: async (...at: Parameters<BeforeCaptureHook>) =>
+        (await ready())?.beforeSeek?.(...at),
+    });
   };
 }
 

@@ -1386,6 +1386,19 @@ describe("FrameLookupTable", () => {
     expect(table.getActiveFramePayloads(1.5).get("hero")?.mediaTime).toBeCloseTo(1);
   });
 
+  it("gives a clip's first frame before its start and its last shown frame after its end", () => {
+    const clip = { src: "clip.webm", mediaStart: 0, loop: false, hasAudio: false };
+    const table = createFrameLookupTable(
+      [{ id: "hero", start: 1, end: 2, ...clip }],
+      [fakeExtracted(60, 30)],
+      30,
+    );
+    const edge = (time: number) => table.getEdgeFramePayloads(time, ["hero"]).get("hero");
+    expect(edge(0.2)?.frameIndex).toBe(0);
+    expect(edge(1.5)).toBeUndefined();
+    expect(edge(5)?.frameIndex).toBe(29);
+  });
+
   it("holds the last frame across the tail when the source is shorter than the window", () => {
     // clip [0,5] with only 1s of source (30 @ 30fps). The authored slot is the
     // visibility contract, so the final source frame fills its remaining tail.

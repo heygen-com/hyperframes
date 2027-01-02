@@ -842,6 +842,15 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+// Set by core's runtime in the page.
+declare global {
+  interface Window {
+    __hfReseekGpu?: (time: number) => void;
+    __hfVideoFramePresented?: (video: HTMLVideoElement, mediaTime: number) => void;
+    __hfVideoPixelReaders?: () => string[] | null;
+  }
+}
+
 export interface InjectedVideo extends HTMLVideoElement {
   __hfHostVisible?: boolean;
 }
@@ -851,6 +860,50 @@ export interface InjectVideoFramesOptions {
   activeVideoIds?: readonly string[];
   /** When set and at least one frame is injected, invokes `window.__hfReseekGpu(reseekGpuTime)` after decode. */
   reseekGpuTime?: number;
+  /** Videos whose new frame `placeVideoFrames` already put in their `<img>`: show it, load nothing. */
+  placedIds?: readonly string[];
+  /** Told which videos the page reads pixels from, as `readVideoPixelReaders` returns them. */
+  onPixelReaders?: (videoIds: string[] | null) => void;
+}
+
+/** Render ids of the videos a page draws into a canvas; null when it draws none. */
+export async function readVideoPixelReaders(page: Page): Promise<string[] | null> {
+  return (await page.evaluate(() => window.__hfVideoPixelReaders?.() ?? null)) ?? null;
+}
+
+/**
+ * Loads each frame into its video's `<img>` without showing it, then fires the page's video frame
+ * callbacks. Runs before the seek, so whatever the page draws while seeking reads the new frame.
+ * Hidden videos are included: a canvas may be what shows them. Returns the videos it reached.
+ */
+export async function placeVideoFrames(
+  page: Page,
+  updates: Array<Pick<VideoFrameUpdate, "videoId" | "dataUri" | "mediaTime">>,
+): Promise<string[]> {
+  return withVideoFrameSources(page, updates, (resolved) =>
+    page.evaluate(async (items) => {
+      const placed = items.flatMap((item) => {
+        const video = (window.__hfMediaEl?.(item.videoId) ??
+          document.getElementById(item.videoId)) as HTMLVideoElement | null;
+        const sibling = video?.nextElementSibling;
+        if (!video || !sibling?.classList.contains("__render_frame__")) return [];
+        const img = sibling as HTMLImageElement;
+        img.style.setProperty("visibility", "hidden", "important");
+        img.decoding = "sync";
+        if (item.crossOrigin) img.crossOrigin = item.crossOrigin;
+        else img.removeAttribute("crossorigin");
+        img.src = item.dataUri;
+        const decoded = img.decode().catch((error: unknown) => {
+          throw new Error(`Video frame for "${item.videoId}" failed to load: ${String(error)}`);
+        });
+        return [{ item, video, decoded }];
+      });
+      await Promise.all(placed.map(({ decoded }) => decoded));
+      for (const { item, video } of placed)
+        window.__hfVideoFramePresented?.(video, item.mediaTime ?? 0);
+      return placed.map(({ item }) => item.videoId);
+    }, resolved),
+  );
 }
 
 /**
@@ -877,6 +930,12 @@ export async function injectVideoFramesBatch(
   );
 }
 
+type InjectItem = Partial<VideoFrameUpdate> & {
+  videoId: string;
+  frameId: string;
+  placed?: boolean;
+};
+
 async function injectResolvedVideoFramesBatch(
   page: Page,
   updates: VideoFrameUpdate[],
@@ -885,14 +944,15 @@ async function injectResolvedVideoFramesBatch(
 ): Promise<string[]> {
   // Build the sibling id with core's function rather than a template here,
   // so the id the readers look up has exactly one definition.
-  const items: Array<Partial<VideoFrameUpdate> & { videoId: string; frameId: string }> = [
+  const items: InjectItem[] = [
     ...updates,
+    ...(options?.placedIds ?? []).map((videoId) => ({ videoId, placed: true })),
     ...restyleIds.map((videoId) => ({ videoId })),
   ].map((item) => ({ ...item, frameId: renderFrameIdForRenderId(item.videoId) }));
-  return await page.evaluate(
+  const result = await page.evaluate(
     // fallow-ignore-next-line complexity
     async (
-      items: Array<Partial<VideoFrameUpdate> & { videoId: string; frameId: string }>,
+      items: InjectItem[],
       visualProperties: string[],
       activeVideoIds: readonly string[] | null,
       reseekGpuTime: number | null,
@@ -1064,7 +1124,6 @@ async function injectResolvedVideoFramesBatch(
               redraw?: () => void;
             };
           };
-          __hfReseekGpu?: (n: number) => void;
         }
       ).__hf;
 
@@ -1094,8 +1153,8 @@ async function injectResolvedVideoFramesBatch(
 
         let img = video.nextElementSibling as HTMLImageElement | null;
         const hasImg = img !== null && img.classList.contains("__render_frame__");
-        const restyleOnly = item.dataUri === undefined;
-        if (restyleOnly && !hasImg) continue;
+        const restyleOnly = item.dataUri === undefined && !item.placed;
+        if (item.dataUri === undefined && !hasImg) continue;
 
         if (isVisualAncestorHidden(video)) {
           // Don't paint a frame over a hidden host — if an existing replacement
@@ -1219,7 +1278,7 @@ async function injectResolvedVideoFramesBatch(
         video.style.setProperty("pointer-events", "none", "important");
         if (!restyleOnly) {
           injectedIds.push(item.videoId);
-          newFrames.push({ video, mediaTime: item.mediaTime ?? 0 });
+          if (!item.placed) newFrames.push({ video, mediaTime: item.mediaTime ?? 0 });
         }
       }
       if (pendingDecodes.length > 0) {
@@ -1229,25 +1288,24 @@ async function injectResolvedVideoFramesBatch(
       if (imagesToPublish.length > 0) {
         hf?.colorGrading?.redraw?.();
       }
-      const runtime = window as Window & {
-        __hfReseekGpu?: (time: number) => void;
-        __hfVideoFramePresented?: (video: HTMLVideoElement, mediaTime: number) => void;
-      };
       for (const { video, mediaTime } of newFrames)
-        runtime.__hfVideoFramePresented?.(video, mediaTime);
-      if (injectedIds.length > 0 && reseekGpuTime !== null) runtime.__hfReseekGpu?.(reseekGpuTime);
+        window.__hfVideoFramePresented?.(video, mediaTime);
+      if (injectedIds.length > 0 && reseekGpuTime !== null) window.__hfReseekGpu?.(reseekGpuTime);
+      const result = { injectedIds, pixelReaders: window.__hfVideoPixelReaders?.() ?? null };
       try {
         if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
       } catch {
-        return injectedIds;
+        return result;
       }
-      return injectedIds;
+      return result;
     },
     items,
     [...MEDIA_VISUAL_STYLE_PROPERTIES],
     options?.activeVideoIds ?? null,
     options?.reseekGpuTime ?? null,
   );
+  options?.onPixelReaders?.(result.pixelReaders);
+  return result.injectedIds;
 }
 
 export async function syncVideoFrameVisibility(

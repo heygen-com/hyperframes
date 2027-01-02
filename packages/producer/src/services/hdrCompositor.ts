@@ -507,6 +507,7 @@ export async function seekAndInject(
   seekKey: HdrPerfTimingKey,
   injectKey: HdrPerfTimingKey,
 ): Promise<void> {
+  await beforeCaptureHook?.beforeSeek?.(page, time);
   await timeHdrPhaseAsync(hdrPerf, seekKey, () =>
     page.evaluate((t: number) => {
       if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);

@@ -142,7 +142,11 @@ export function createSegmentVideoFrames(input: {
         hook: Object.assign(
           (page: Page, time: number, heldVideoTime?: number) =>
             (injector ?? onDemand)(page, time, heldVideoTime),
-          { fresh: onDemandHook },
+          {
+            beforeSeek: async (...at: Parameters<BeforeCaptureHook>) =>
+              injector?.beforeSeek?.(...at),
+            fresh: onDemandHook,
+          },
         ),
         release,
         async prepare(segment) {
