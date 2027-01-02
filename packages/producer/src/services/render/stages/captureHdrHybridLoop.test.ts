@@ -1,4 +1,9 @@
-import { createCaptureSession, PageScriptBusyError } from "@hyperframes/engine";
+import {
+  closeCaptureSession,
+  createCaptureSession,
+  initializeSession,
+  PageScriptBusyError,
+} from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShaderBlendRequest } from "../../shaderTransitionWorkerPool.js";
 import { compositeHdrFrame } from "../../hdrCompositor.js";
@@ -51,39 +56,43 @@ vi.mock("../../shaderTransitionWorkerPool.js", () => ({
 }));
 
 function loopInput(overrides: {
-  writeFrame?: (frame: number) => boolean;
+  writeFrame?: (frame: number, buf?: Buffer) => boolean;
   assertNotAborted?: () => void;
   firstFrame?: number;
+  workerCount?: number;
+  totalFrames?: number;
+  transitionRanges?: HybridLoopInput["transitionRanges"];
 }): HybridLoopInput {
   const first = overrides.firstFrame ?? 0;
+  const totalFrames = overrides.totalFrames ?? 16;
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   let frame = 0;
   const input = {
     job: {
       config: { fps: { num: 30, den: 1 } },
-      totalFrames: 16,
+      totalFrames,
       framesRendered: 0,
-      ...(first && { frameWindow: { startFrame: first, endFrame: first + 16 } }),
+      ...(first && { frameWindow: { startFrame: first, endFrame: first + totalFrames } }),
     },
     cfg: {},
     log,
     framesDir: "/tmp/unused",
     width: 1,
     height: 1,
-    totalFrames: 16,
+    totalFrames,
     nativeHdrIds: new Set<string>(),
     nativeHdrImageIds: new Set<string>(),
     hdrCompositeCtx: {},
     hdrPerf: undefined,
     hdrEncoder: {
-      writeFrame: async () => (overrides.writeFrame ?? (() => true))(frame++),
+      writeFrame: async (buf?: Buffer) => (overrides.writeFrame ?? (() => true))(frame++, buf),
       getExitError: () => "encoder exited",
     },
     domSession: { page: {} },
     fileServer: { url: "http://127.0.0.1:0" },
     buildCaptureOptions: () => ({}),
     createRenderVideoFrameInjector: () => undefined,
-    transitionRanges: [
+    transitionRanges: overrides.transitionRanges ?? [
       {
         time: 0,
         duration: 0.5,
@@ -98,7 +107,7 @@ function loopInput(overrides: {
     sceneElements: { a: ["a"], b: ["b"] },
     compositeTransfer: "srgb",
     hdrTargetTransfer: undefined,
-    workerCount: 2,
+    workerCount: overrides.workerCount ?? 2,
     debugDumpEnabled: false,
     debugDumpDir: null,
     assertNotAborted: overrides.assertNotAborted ?? (() => {}),
@@ -116,6 +125,12 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     blendsInFlight = 0;
     blendsInFlightAtTerminate = undefined;
     failBlend = () => false;
+    vi.mocked(createCaptureSession).mockImplementation(async () => ({ page: {} }) as never);
+    vi.mocked(initializeSession).mockImplementation(async () => {});
+    vi.mocked(closeCaptureSession).mockClear();
+    vi.mocked(captureTransitionFrameOnWorker).mockImplementation(async () => {});
+    vi.mocked(seekInjectAndQueryStacking).mockImplementation(async () => [] as never);
+    vi.mocked(compositeHdrFrame).mockImplementation(async () => {});
     process.on("unhandledRejection", onUnhandled);
   });
   afterEach(() => {
@@ -124,11 +139,13 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
 
   it("uses the second worker's busy verdict when its page closes", async () => {
     const busy = new PageScriptBusyError(5_000);
-    vi.mocked(createCaptureSession).mockResolvedValueOnce({
-      page: {},
-      pageUnresponsive: busy,
-    } as Awaited<ReturnType<typeof createCaptureSession>>);
-    vi.mocked(captureTransitionFrameOnWorker).mockRejectedValueOnce(new Error("Target closed"));
+    const second = { page: {}, pageUnresponsive: busy } as Awaited<
+      ReturnType<typeof createCaptureSession>
+    >;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(second);
+    vi.mocked(captureTransitionFrameOnWorker).mockImplementation(async (args) => {
+      if (args.session === second) throw new Error("Target closed");
+    });
     await expect(runHybridLayeredFrameLoop(loopInput({}))).rejects.toBe(busy);
   });
 
@@ -136,8 +153,8 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     const input = loopInput({});
     Object.assign(input.domSession, { pageUnresponsive: new PageScriptBusyError(5_000) });
     const other = new Error("disk is full");
-    vi.mocked(seekInjectAndQueryStacking).mockRejectedValueOnce(input.domSession.pageUnresponsive);
-    vi.mocked(captureTransitionFrameOnWorker).mockImplementationOnce(async () => {
+    vi.mocked(seekInjectAndQueryStacking).mockImplementation(async (page) => {
+      if (page === input.domSession.page) throw input.domSession.pageUnresponsive;
       await Promise.resolve();
       throw other;
     });
@@ -247,4 +264,93 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
       expect(blendsInFlightAtTerminate).toBe(0);
     },
   );
+});
+
+describe("runHybridLayeredFrameLoop parallel worker scheduling and launch", () => {
+  beforeEach(() => {
+    vi.mocked(createCaptureSession).mockImplementation(async () => ({ page: {} }) as never);
+    vi.mocked(initializeSession).mockImplementation(async () => {});
+    vi.mocked(closeCaptureSession).mockClear();
+    vi.mocked(captureTransitionFrameOnWorker).mockImplementation(async () => {});
+    vi.mocked(seekInjectAndQueryStacking).mockImplementation(async () => [] as never);
+    vi.mocked(compositeHdrFrame).mockImplementation(async () => {});
+  });
+
+  it("keeps all workers capturing concurrently instead of serializing behind the reorder buffer", async () => {
+    let activePostFirstWave = 0;
+    let peakPostFirstWave = 0;
+    const written: number[] = [];
+    vi.mocked(seekInjectAndQueryStacking).mockImplementation(async (_page, time) => {
+      const idx = Math.round(Number(time) * 30);
+      if (idx >= 4) {
+        activePostFirstWave += 1;
+        peakPostFirstWave = Math.max(peakPostFirstWave, activePostFirstWave);
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      if (idx >= 4) activePostFirstWave -= 1;
+      return [] as never;
+    });
+    vi.mocked(compositeHdrFrame).mockImplementation(async (_ctx, canvas, time) => {
+      canvas.writeUInt16LE(Math.round(Number(time) * 30), 0);
+    });
+    const input = loopInput({
+      workerCount: 4,
+      totalFrames: 16,
+      transitionRanges: [],
+      writeFrame: (_seq, buf) => {
+        written.push(buf!.readUInt16LE(0));
+        return true;
+      },
+    });
+    await runHybridLayeredFrameLoop(input);
+    expect(peakPostFirstWave).toBe(4);
+    expect(written).toEqual(Array.from({ length: 16 }, (_, i) => i));
+  });
+
+  it("launches extra worker sessions concurrently and closes every created session on init failure", async () => {
+    let activeStarts = 0;
+    let peakStarts = 0;
+    const created: Array<{ page: object }> = [];
+    vi.mocked(createCaptureSession).mockImplementation(async () => {
+      activeStarts += 1;
+      peakStarts = Math.max(peakStarts, activeStarts);
+      await new Promise((r) => setTimeout(r, 15));
+      activeStarts -= 1;
+      const session = { page: { idx: created.length } };
+      created.push(session);
+      return session as never;
+    });
+    let initCalls = 0;
+    vi.mocked(initializeSession).mockImplementation(async () => {
+      if (++initCalls === 2) throw new Error("init failed");
+    });
+
+    await expect(
+      runHybridLayeredFrameLoop(loopInput({ workerCount: 4, totalFrames: 16 })),
+    ).rejects.toThrow(/init failed/);
+
+    expect(peakStarts).toBe(3);
+    expect(created).toHaveLength(3);
+    expect(vi.mocked(closeCaptureSession)).toHaveBeenCalledTimes(3);
+  });
+
+  it("prefers an independent launch failure over a sibling worker's PageScriptBusyError", async () => {
+    const busy = new PageScriptBusyError(5_000);
+    const closed = new Error("Target closed");
+    let idx = 0;
+    vi.mocked(createCaptureSession).mockImplementation(async () => {
+      const id = ++idx;
+      return { page: { id }, ...(id === 1 ? { pageUnresponsive: busy } : {}) } as never;
+    });
+    vi.mocked(initializeSession).mockImplementation(async (session) => {
+      const id = (session.page as { id?: number }).id;
+      if (id === 1) throw new Error("timeout waiting for page");
+      if (id === 2) throw closed;
+    });
+
+    await expect(
+      runHybridLayeredFrameLoop(loopInput({ workerCount: 4, totalFrames: 16 })),
+    ).rejects.toBe(closed);
+    expect(vi.mocked(closeCaptureSession)).toHaveBeenCalledTimes(3);
+  });
 });
