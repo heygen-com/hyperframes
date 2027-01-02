@@ -361,29 +361,19 @@
         mouseY: 0.5,
         repel: 0,
         strength: 0,
-        progress: 0,
       };
 
       // ── GSAP Timeline ────────────────────────────────────────────────
       window.__timelines = window.__timelines || {};
       var tl = gsap.timeline({ paused: true });
 
-      // Driver tween
-      tl.to(
-        S,
-        {
-          progress: 1,
-          duration: 15,
-          ease: "none",
-          onUpdate: function () {
-            // Update cursor dot position
-            cursorDot.style.left = S.mouseX * W + "px";
-            cursorDot.style.top = S.mouseY * H + "px";
-            render(S.mouseX, S.mouseY, S.repel, S.strength);
-          },
-        },
-        0,
-      );
+      // Sample the cursor after every position and strength tween has updated.
+      tl.eventCallback("onUpdate", function () {
+        cursorDot.style.left = S.mouseX * W + "px";
+        cursorDot.style.top = S.mouseY * H + "px";
+        render(S.mouseX, S.mouseY, S.repel, S.strength);
+      });
+      tl.to({}, { duration: 15 }, 0);
 
       // Cursor appears
       tl.to(cursorDot, { opacity: 1, duration: 0.3 }, 0.5);

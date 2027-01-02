@@ -118,6 +118,17 @@
             will-change: transform, opacity, border-color, box-shadow;
           }
 
+          .vts-card[aria-current="true"] {
+            --vts-glow-progress: 0;
+            box-shadow: 0 calc((3.6 + 0.6 * var(--vts-glow-progress)) * 1cqh)
+              calc((8 + 2 * var(--vts-glow-progress)) * 1cqh)
+              color-mix(
+                in srgb,
+                color-mix(in srgb, var(--bg, #000000) 46%, transparent),
+                var(--vts-glow) clamp(0%, calc(var(--vts-glow-progress) * 100%), 100%)
+              );
+          }
+
           .vts-aura {
             position: absolute;
             inset: -0.2cqmin;
@@ -382,6 +393,7 @@
               return index !== heroIndex;
             });
             heroCard.setAttribute("aria-current", "true");
+            heroCard.style.setProperty("--vts-glow", palette.glow);
 
             var IN_BASE = 1.4;
             var THROW_BASE = 0.78;
@@ -444,7 +456,7 @@
                 opacity: 1,
                 scale: 1.04,
                 borderColor: palette.accent,
-                boxShadow: "0 4.2cqh 10cqh " + palette.glow,
+                "--vts-glow-progress": 1,
                 duration: SNAP,
                 ease: "back.out(1.7)",
               },

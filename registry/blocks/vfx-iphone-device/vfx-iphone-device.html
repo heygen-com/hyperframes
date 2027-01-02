@@ -808,7 +808,9 @@
       // __timelines created in onReady() after GLTF models load
       var tl = gsap.timeline({ paused: true });
 
-      tl.to(S, { p: 1, drift: 15, duration: 15, ease: "none", onUpdate: render }, 0);
+      // Render only after the camera and device tweens have reached the same time.
+      tl.eventCallback("onUpdate", render);
+      tl.to(S, { p: 1, drift: 15, duration: 15, ease: "none" }, 0);
 
       // ── Act 1 (0–3.5s): iPhone FRONT — hero close-up showing hyperframes.dev
       tl.to(S, { phRY: PI + 0.06, phRX: 0.015, duration: 1.5, ease: breatheEase }, 0.3);

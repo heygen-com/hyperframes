@@ -1433,7 +1433,9 @@
       window.__timelines = window.__timelines || {};
       window.__timelines["macos-tahoe-liquid-glass"] = tl;
 
-      tl.to(S, { p: 1, drift: 15, duration: 15, ease: "none", onUpdate: render }, 0);
+      // Render only after the camera and device tweens have reached the same time.
+      tl.eventCallback("onUpdate", render);
+      tl.to(S, { p: 1, drift: 15, duration: 15, ease: "none" }, 0);
 
       // ── macOS Tahoe: MacBook hero — zoomed close, slow pull-back ──
       // Move iPhone off screen immediately
