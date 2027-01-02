@@ -781,6 +781,17 @@ Render video. Built for agents.
     ]);
   });
 
+  it("keeps the full time span when one word ends inside the preceding word", () => {
+    const words = [
+      { text: "hold", start: 0, end: 3 },
+      { text: "on", start: 1, end: 1.5 },
+    ];
+    expect(wordsToCues(words)).toEqual([{ text: "hold on", start: 0, end: 3 }]);
+
+    words.push({ text: "now", start: 2.6, end: 3.2 });
+    expect(wordsToCues(words)).toEqual([{ text: "hold on now", start: 0, end: 3.2 }]);
+  });
+
   it("joins CJK word-level tokens without inserting spaces", () => {
     const cues = wordsToCues([
       { text: "你", start: 0, end: 0.3 },
