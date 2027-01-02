@@ -79,10 +79,7 @@ function negatedWithValue(tok: string, negatable: Set<string>): string | null {
 }
 
 // The boolean a `--<flag>=<value>` token names when the value is not `true`,
-// `false` or `1`, else null. citty coerces any string other than `false` to
-// true (`--docker=no` turns docker on), so a value may pass only when that
-// coercion matches what it says: `1` is on, as `--json=1` has always meant.
-// `0` stays rejected — citty would turn it on, the opposite of what it says.
+// `false` or `1`, else null: citty coerces any other string to true.
 function booleanWithInvalidValue(tok: string, negatable: Set<string>): string | null {
   if (!tok.startsWith("--")) return null;
   const eq = tok.indexOf("=");
@@ -319,16 +316,8 @@ export function guardSwallowedFlagValues(
   return { rawArgs: out ?? rawArgs, rewritten: out !== undefined };
 }
 
-/**
- * Both flag checks, in the order their errors should surface. The swallow
- * guard runs first: in `catalog --query --json=no` the `--json=no` token was
- * swallowed as --query's value, never a flag of its own, so "Missing value
- * for --query" is the error to show — not the boolean-value one
- * assertKnownFlags would raise for that same token. The guard only fires on
- * known flag spellings, so unknown flags (and --json on a command with no
- * JSON output) still reach assertKnownFlags unchanged. Every caller that
- * checks flags goes through here so the precedence cannot drift by site.
- */
+// Swallow guard first, so `catalog --query --json=no` reports the missing
+// value, not the boolean-value error for the swallowed token.
 export function guardFlagValuesAndAssertKnown(
   cmd: CommandDef<any>,
   path: string,
