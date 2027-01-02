@@ -1423,6 +1423,8 @@ async function captureSnapshotsFrom(
   }> = [];
   const replaced: string[] = [];
   const warnings: string[] = [];
+  const pageErrors: string[] = [];
+  const reportedPageErrors = new Set<string>();
   let unreadVideoFrames = 0;
   let completed = false;
   const numFrames = opts.frames ?? 5;
@@ -1474,6 +1476,16 @@ async function captureSnapshotsFrom(
         gpuDecision,
         prelaunched,
         beforeNavigate: async (target) => {
+          target.on("pageerror", (error) => {
+            const message = normalizeErrorMessage(error);
+            if (
+              message.includes("Unexpected token '<'") ||
+              message.includes("Unexpected token '&lt;'")
+            )
+              return;
+            if (!pageErrors.includes(message)) pageErrors.push(message);
+          });
+          await target.evaluateOnNewDocument(collectSwallowedSeekErrors);
           if (transitions === "as-render") await drawTransitionsAsRender(target);
           if (heldVideoIds.length > 0)
             await target.evaluateOnNewDocument(
@@ -1488,6 +1500,7 @@ async function captureSnapshotsFrom(
     let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
     const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
     if (needsPreview && !opened.renderReadyTimedOut) {
+      await drainSwallowedSeekErrors(opened.page, pageErrors);
       await opened.browser.close().catch(() => {});
       opened = await openPage("as-preview");
     }
@@ -1496,6 +1509,8 @@ async function captureSnapshotsFrom(
     try {
       if (renderReadyTimedOut)
         throw await renderNotReadyError(page, opts.timeout ?? RENDER_READY_TIMEOUT_MS);
+      await drainSwallowedSeekErrors(page, pageErrors);
+      warnPageErrors(pageErrors, warnings, reportedPageErrors);
       // Font verification — split into loaded / errored / unused. Only status
       // "error" is a real failure; a face still "unloaded"/"loading" after
       // document.fonts.ready + the settle wait was simply never requested by any
@@ -1806,9 +1821,11 @@ async function captureSnapshotsFrom(
       }
       completed = true;
     } finally {
+      await drainSwallowedSeekErrors(page, pageErrors);
       await closeCapturedBrowser(chromeBrowser);
     }
   } finally {
+    warnPageErrors(pageErrors, warnings, reportedPageErrors);
     try {
       if (server) await server.close();
     } finally {
@@ -1865,6 +1882,56 @@ interface CapturedSnapshots {
   review?: { plan: ReviewPlan; frames: Array<ReviewFrame & { path: string }> };
   /** Each live-captured still's visible elements, by its absolute path; only under --elements. */
   elements?: ReadonlyMap<string, SnapshotFrameElements>;
+}
+
+// Seek throws are caught by the runtime before pageerror; onSwallowed is where they surface.
+function collectSwallowedSeekErrors(): void {
+  const win = window as unknown as {
+    __hf?: { onSwallowed?: (event: { label: string; error: unknown }) => void };
+    __hfSnapshotSeekErrors?: string[];
+  };
+  win.__hf = win.__hf || {};
+  const collected: string[] = [];
+  win.__hfSnapshotSeekErrors = collected;
+  const seekLabels = new Set([
+    "runtime.init.transport.seek",
+    "runtime.init.transport.adapter",
+    "runtime.adapters.seek-dispatch.site1",
+  ]);
+  win.__hf.onSwallowed = ({ label, error }) => {
+    if (!seekLabels.has(label)) return;
+    const message = error instanceof Error ? error.message : String(error ?? "unknown error");
+    if (!collected.includes(message)) collected.push(message);
+  };
+}
+
+async function drainSwallowedSeekErrors(page: Page, pageErrors: string[]): Promise<void> {
+  // Best-effort: a page that is gone, or answers with something else, has no seek errors to add.
+  let messages: unknown;
+  try {
+    messages = await page.evaluate(
+      () =>
+        (window as unknown as { __hfSnapshotSeekErrors?: string[] }).__hfSnapshotSeekErrors ?? [],
+    );
+  } catch {
+    return;
+  }
+  if (!Array.isArray(messages)) return;
+  for (const message of messages) {
+    if (typeof message === "string" && !pageErrors.includes(message)) pageErrors.push(message);
+  }
+}
+
+function warnPageErrors(pageErrors: string[], warnings: string[], reported: Set<string>): void {
+  for (const message of pageErrors.splice(0)) {
+    if (reported.has(message)) continue;
+    reported.add(message);
+    const warning =
+      `The page threw: ${message}. Anything it builds or draws after that point ` +
+      "may be missing from these frames. Run hyperframes check for the full report.";
+    warnings.push(warning);
+    console.warn(`   ${c.warn("⚠")} ${terminalText(warning)}`);
+  }
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {

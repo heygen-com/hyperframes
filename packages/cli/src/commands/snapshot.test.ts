@@ -338,6 +338,7 @@ describe("snapshot of a single HTML file", () => {
   async function runBoard(root: string, file: string, staticPage: boolean, output?: string) {
     const evaluate = vi
       .fn()
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(staticPage)
@@ -404,6 +405,7 @@ describe("snapshot of a single HTML file", () => {
     });
     const evaluate = vi
       .fn()
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(true)
@@ -449,6 +451,7 @@ describe("snapshot --at seeks", () => {
     );
     const evaluate = vi
       .fn()
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
       .mockResolvedValueOnce(20)
       .mockResolvedValueOnce(true);
@@ -493,10 +496,11 @@ describe("snapshot video overlays and the blurred frame", () => {
     let calls = 0;
     const evaluate = vi.fn(async () => {
       calls += 1;
-      if (calls === 1) return { loaded: [], errored: [], unused: [] };
-      if (calls === 2) return 3;
-      if (calls === 3) return true;
-      if (calls === 4) {
+      if (calls === 1) return [];
+      if (calls === 2) return { loaded: [], errored: [], unused: [] };
+      if (calls === 3) return 3;
+      if (calls === 4) return true;
+      if (calls === 5) {
         log.push("read videos");
         return [];
       }
@@ -1923,9 +1927,11 @@ it("addresses colliding scene videos by the capture page's render identity", asy
   let calls = 0;
   const evaluate = vi.fn(async (fn: () => unknown) => {
     calls++;
-    if (calls === 1) return { loaded: [], errored: [], unused: [] };
-    if (calls === 2) return 20;
-    if (calls === 3) return true;
+    if (calls === 1) return [];
+    if (calls === 2) return { loaded: [], errored: [], unused: [] };
+    if (calls === 3) return 20;
+    if (calls === 4) return true;
+    if (calls > 5) return [];
     ids = (fn() as Array<{ id: string }>).map((video) => video.id);
     throw new Error("candidate witness captured");
   });
@@ -2029,6 +2035,7 @@ it.skipIf(process.platform === "win32")(
       page: {
         evaluate: vi
           .fn()
+          .mockResolvedValueOnce([])
           .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
           .mockResolvedValueOnce(2)
           .mockResolvedValueOnce(true)
