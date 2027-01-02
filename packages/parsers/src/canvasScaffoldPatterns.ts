@@ -23,7 +23,7 @@ function findDimensionPair(
   source: string,
   first: "width" | "height",
 ): [number, number, number, number] | null {
-  const dimensions = /(width|height):\s*(\d+)px/gi;
+  const dimensions = /(?<![\w-])(width|height):\s*(\d+)px/gi;
   let firstValue: { start: number; end: number } | undefined;
   let token: RegExpExecArray | null;
   while ((token = dimensions.exec(source))) {

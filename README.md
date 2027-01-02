@@ -21,7 +21,7 @@
 <p align="center">Write HTML. Render video. Built for agents.</p>
 
 <p align="center">
-  <a href="https://hyperframes.studio/agent?src=github-readme-top&utm_source=github&utm_medium=readme&utm_content=top"><img src="docs/readme/try-in-browser.svg" height="56" alt="Try it free in your browser"></a>&nbsp;&nbsp;
+  <a href="https://hyperframes.studio/?src=github-readme-top&utm_source=github&utm_medium=readme&utm_content=top"><img src="docs/readme/try-in-browser.svg" height="56" alt="Try it free in your browser"></a>&nbsp;&nbsp;
   <a href="https://hyperframes.studio/studio/download?src=github-readme-download-top&utm_source=github&utm_medium=readme&utm_content=download-top"><img src="docs/readme/download-app.svg" height="56" alt="Download for Mac, Windows and Linux"></a>
 </p>
 
@@ -45,10 +45,10 @@ Underneath, HyperFrames is a free, open-source framework (Apache 2.0) for turnin
 
 |                                        | Best for                                                                                                                                                                  | Start                                                                                                                                                                                                      |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **HyperFrames Studio in your browser** | Anyone, no code, nothing to install. Describe a video or drop in your footage, and the built-in HyperFrames agent makes and edits it. Sign in with a free HeyGen account. | [Try it free in your browser](https://hyperframes.studio/agent?src=github-readme-ways-web&utm_source=github&utm_medium=readme&utm_content=ways-web)                                                        |
+| **HyperFrames Studio in your browser** | Anyone, no code, nothing to install. Describe a video or drop in your footage, and the built-in HyperFrames agent makes and edits it. Sign in with a free HeyGen account. | [Try it free in your browser](https://hyperframes.studio/?src=github-readme-ways-web&utm_source=github&utm_medium=readme&utm_content=ways-web)                                                             |
 | **HyperFrames Studio app**             | The same editor as an app on your computer. Edit by typing or pointing, with the built-in agent or your own Claude Code or Codex.                                         | [Download for Mac, Windows or Linux](https://hyperframes.studio/studio/download?src=github-readme-ways-desktop&utm_source=github&utm_medium=readme&utm_content=ways-desktop) (free plan)                   |
 | **Your coding agent or the CLI**       | Claude Code, Codex, Cursor, Gemini CLI and other agents, or the `hyperframes` CLI by hand.                                                                                | `npx skills add heygen-com/hyperframes`                                                                                                                                                                    |
-| **Claude, ChatGPT or Grok** (beta)     | Making a video in a chat, nothing to install. ChatGPT: Business, Enterprise and Edu workspaces.                                                                           | Connect [HyperFrames by HeyGen](https://hyperframes.heygen.com/guides/mcp?utm_source=github&utm_medium=readme), listed in [Claude's connector directory](https://claude.com/connectors/hyperframes-heygen) |
+| **Claude, ChatGPT or Grok** (beta)     | Making a video in a chat, nothing to install. In ChatGPT, open [our page](https://chatgpt.com/plugins/plugin_asdk_app_6b184ad072388191a80b7163f95c0b98).                  | Connect [HyperFrames by HeyGen](https://hyperframes.heygen.com/guides/mcp?utm_source=github&utm_medium=readme), listed in [Claude's connector directory](https://claude.com/connectors/hyperframes-heygen) |
 
 [HyperFrames Studio](https://hyperframes.studio/download?src=github-readme-plans-studio&utm_source=github&utm_medium=readme&utm_content=plans-studio) has a free plan, in the browser and in the app, with the HyperFrames agent included; a new web account gets up to 20,000 credits once. [Pro](https://hyperframes.studio/pricing?utm_source=github&utm_medium=readme&utm_content=plans-pricing) ($25 a month) adds top video, image, voice and music models (HeyGen Video 1, Seedance 2.5, Lyria 3 Pro and more) and 25,000 credits a month.
 
@@ -61,6 +61,8 @@ Underneath, HyperFrames is a free, open-source framework (Apache 2.0) for turnin
 </table>
 
 Click any clip to watch it with sound.
+
+OpenAI’s Dominik Kundel wrote that the motion library given to Codex as a reference for the GPT-6.3 Astra launch video is “a handful of HyperFrames components”. The same write-up says the interface animation was written in Python and the 3D shots were made in Blender ([write-up](https://x.com/dkundel/status/2131522632688291959), 11 Dec 2026).
 
 ## What you can make
 

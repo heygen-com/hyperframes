@@ -138,6 +138,28 @@ describe("loadCompositions external hosts", () => {
     },
   );
 
+  it("plays each scene's own @keyframes when two scenes share a name", async () => {
+    for (const id of ["a", "b", "again"]) {
+      appendExternalHost(id === "b" ? "b.html" : "a.html", id);
+    }
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const to = String(input).includes("b.html") ? "5px" : "9px";
+      return new Response(`<template><style>.box { animation: move 1s; }
+        @keyframes move { to { translate: ${to}; } }</style><i class="box"></i></template>`);
+    });
+    const { injectedStyles } = await loadFixture();
+    const played = injectedStyles.map(({ textContent }) => {
+      const name = textContent?.match(/animation: (\S+) 1s/)?.[1];
+      return [name, textContent?.match(/@keyframes (\S+)/)?.[1], textContent?.match(/\dpx/)?.[0]];
+    });
+    const renamed = expect.stringMatching(/^move--/);
+    expect(played.sort()).toEqual([
+      ["move", "move", "9px"],
+      ["move", "move", "9px"],
+      [renamed, renamed, "5px"],
+    ]);
+  });
+
   it("mounts just the requested SVG scene beside an HTML scene", async () => {
     const host = appendExternalHost("scenes.html", "credits");
     const html =

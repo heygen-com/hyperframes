@@ -145,3 +145,57 @@ window.__timelines = { main: tl };`;
     });
   });
 });
+
+describe("a motion path with settings of its own", () => {
+  const script = `const tl = gsap.timeline({ paused: true });
+const end = 0.5;
+tl.to("#box", { motionPath: { path: [{ x: 0, y: 0 }, { x: 100, y: -50 }, { x: 200, y: 0 }], curviness: 1.2, start: 0.1, end, relative: true, align: "#track", alignOrigin: [0.5, 0.5] }, duration: 1 }, 0);
+window.__timelines = { main: tl };`;
+  const id = parseGsapScriptAcorn(script).animations[0]!.id;
+  const motionPathOf = (code: string) => {
+    const calls: { motionPath: unknown }[] = [];
+    const tl = { to: (_target: string, vars: { motionPath: unknown }) => calls.push(vars) };
+    new Function("gsap", "window", code)({ timeline: () => tl }, {});
+    return calls[0]!.motionPath;
+  };
+  const settings = {
+    start: 0.1,
+    end: 0.5,
+    relative: true,
+    align: "#track",
+    alignOrigin: [0.5, 0.5],
+  };
+  const start = { x: 0, y: 0 };
+  const middle = { x: 100, y: -50 };
+  const finish = { x: 200, y: 0 };
+
+  it.each([
+    [
+      "a waypoint moves",
+      updateAcorn(script, id, 1, { x: 120, y: -80 }),
+      { path: [start, { x: 120, y: -80 }, finish], curviness: 1.2 },
+    ],
+    [
+      "a waypoint is added",
+      addAcorn(script, id, 1, { x: 50, y: -20 }),
+      { path: [start, { x: 50, y: -20 }, middle, finish], curviness: 1.2 },
+    ],
+    [
+      "a waypoint is removed",
+      removeAcorn(script, id, 1),
+      { path: [start, finish], curviness: 1.2 },
+    ],
+    [
+      "a keyframe on it moves",
+      acornWriter.updateKeyframeInScript(script, id, 100, { x: 220, y: 10 }),
+      { path: [start, middle, { x: 220, y: 10 }], curviness: 1.2 },
+    ],
+  ])("keeps them when %s", (_edit, edited, path) => {
+    expect(motionPathOf(edited)).toEqual({ ...settings, ...path });
+  });
+
+  it("keeps them when one segment is curved more, which writes a cubic path", () => {
+    const edited = acornWriter.updateArcSegmentInScript(script, id, 0, { curviness: 2 });
+    expect(motionPathOf(edited)).toMatchObject({ ...settings, type: "cubic" });
+  });
+});

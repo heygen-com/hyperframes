@@ -6,7 +6,9 @@
  */
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
+import { readClipTiming, type ClipTiming } from "@hyperframes/core/composition-contract";
 import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import { linkScopeOf } from "@hyperframes/core/media-link";
 import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
@@ -151,6 +153,46 @@ export function resolveScoped(document: Document, id: string): Element | null {
   }
 
   return findByExactScopedId(document, id) ?? walkScopedFallback(document, id);
+}
+
+/** The player's lookup: an `id` in the clip's own scene, any `id`, a composition id. An hf-id comes last. */
+function resolveReferenceIdTarget(document: Document, el: Element, refId: string): Element | null {
+  const escaped = escapeHfId(refId);
+  const scope = linkScopeOf(el);
+  const idMatches = querySelectorAllDeep(document, `[id="${escaped}"]`);
+  return (
+    idMatches.find((match) => linkScopeOf(match) === scope) ??
+    idMatches[0] ??
+    querySelectorAllDeep(document, `[data-composition-id="${escaped}"]`)[0] ??
+    resolveScoped(document, refId)
+  );
+}
+
+/** Resolve clip timing in `document`, following `data-start` reference chains with cycle protection. */
+export function createClipTimingResolver(document: Document): (el: Element) => ClipTiming {
+  const timingCache = new Map<Element, ClipTiming>();
+  const visiting = new Set<Element>();
+  const resolveTiming = (el: Element): ClipTiming => {
+    const cached = timingCache.get(el);
+    if (cached) return cached;
+    if (visiting.has(el)) return readClipTiming(el);
+    visiting.add(el);
+    try {
+      const timing = readClipTiming(el, {
+        resolveReferenceEnd: (refId) => {
+          const target = resolveReferenceIdTarget(document, el, refId);
+          if (!target) return null;
+          const targetTiming = resolveTiming(target);
+          return targetTiming.end ?? targetTiming.start;
+        },
+      });
+      timingCache.set(el, timing);
+      return timing;
+    } finally {
+      visiting.delete(el);
+    }
+  };
+  return resolveTiming;
 }
 
 /**
@@ -338,22 +380,46 @@ interface StyleDeclaration {
   prop: string;
   name: string;
   value: string;
+  nameComments?: string;
 }
+
+type StyleEntry = StyleDeclaration | { raw: string };
 
 // CSS reads a declared name in any case, so `COLOR` is color and `fontSize` is not font-size.
 const declaredProp = (name: string) => (name.startsWith("--") ? name : toCamel(name.toLowerCase()));
 
-function parseStyleAttr(styleAttr: string): StyleDeclaration[] {
-  const declarations: StyleDeclaration[] = [];
+function scanStyleName(decl: string) {
+  // In "/* color: red; */ color: blue" only the second colon separates the name and value.
+  let colon = 0;
+  let start = 0;
+  let key = "";
+  const comments: string[] = [];
+  for (; colon < decl.length && decl[colon] !== ":"; colon++) {
+    const end = styleTokenEnd(decl, colon);
+    if (decl.startsWith("/*", colon)) {
+      key += decl.slice(start, colon) + " ";
+      comments.push(decl.slice(colon, end + 1));
+      start = end + 1;
+    }
+    colon = end;
+  }
+  return { colon, prop: (key + decl.slice(start, colon)).trim(), nameComments: comments.join(" ") };
+}
+
+function parseStyleAttr(styleAttr: string): StyleEntry[] {
+  const declarations: StyleEntry[] = [];
   for (const decl of splitStyleDeclarations(styleAttr)) {
-    const idx = decl.indexOf(":");
-    if (idx === -1) continue;
-    const name = decl.slice(0, idx).trim();
-    const raw = decl.slice(idx + 1).trimStart();
+    const { colon, prop, nameComments } = scanStyleName(decl);
+    if (colon >= decl.length || !prop) {
+      const raw = decl.trim();
+      if (raw) declarations.push({ raw });
+      continue;
+    }
+    const name = decl.slice(0, colon).trim();
+    const raw = decl.slice(colon + 1).trimStart();
     const trimmed = raw.trimEnd();
     const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
-    if (!name) continue;
-    declarations.push({ prop: declaredProp(name), name, value });
+    declarations.push({ prop: declaredProp(prop), name, value, nameComments });
   }
   return declarations;
 }
@@ -362,9 +428,10 @@ const isImportant = (value: string) =>
   /!\s*important\s*(?:\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/\s*)*$/i.test(value);
 
 /** The declaration that wins each property: the last one, unless an earlier one is `!important`. */
-function winningDeclarations(declarations: StyleDeclaration[]): Map<string, StyleDeclaration> {
+function winningDeclarations(declarations: StyleEntry[]): Map<string, StyleDeclaration> {
   const winners = new Map<string, StyleDeclaration>();
   for (const declaration of declarations) {
+    if ("raw" in declaration) continue;
     const current = winners.get(declaration.prop);
     if (current && isImportant(current.value) && !isImportant(declaration.value)) continue;
     winners.set(declaration.prop, declaration);
@@ -392,12 +459,14 @@ function keepsStyleSeparator(value: string): boolean {
   return parts.length === 2 && parts[0] === value;
 }
 
-function writeStyleAttr(el: Element, declarations: StyleDeclaration[]): void {
-  const entries = [...declarations];
-  const trailing = entries.findIndex(({ value }) => !keepsStyleSeparator(value));
+function writeStyleAttr(el: Element, declarations: StyleEntry[]): void {
+  const entries = declarations.map((entry) =>
+    "raw" in entry ? entry.raw : `${entry.name}: ${entry.value}`,
+  );
+  const trailing = entries.findIndex((entry) => !keepsStyleSeparator(entry));
   if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
   if (entries.length === 0) el.removeAttribute("style");
-  else el.setAttribute("style", entries.map(({ name, value }) => `${name}: ${value}`).join("; "));
+  else el.setAttribute("style", entries.join("; "));
 }
 
 /** Winning inline styles, keyed camelCase (custom props kept as-is). */
@@ -406,24 +475,51 @@ export function getElementStyles(el: Element): Record<string, string> {
   return Object.fromEntries([...winners].map(([prop, { value }]) => [prop, value]));
 }
 
-export function setElementStyles(el: Element, updates: Record<string, string | null>): void {
+/** The entries without `prop`, except `keep`. `index` is where its winning declaration stood among them. */
+function withoutProp(entries: StyleEntry[], prop: string, keep?: StyleDeclaration) {
+  const winner = winningDeclarations(entries).get(prop);
+  const kept: StyleEntry[] = [];
+  let index = -1;
+  for (const entry of entries) {
+    if ("raw" in entry || entry.prop !== prop || entry === keep) {
+      kept.push(entry);
+      continue;
+    }
+    if (entry.nameComments) kept.push({ raw: entry.nameComments });
+    if (entry === winner) index = kept.length;
+  }
+  return { kept, index };
+}
+
+/**
+ * Returns where each cleared declaration stood. Undo passes that back as `index`, since order decides
+ * between `margin` and `margin-left`; without it, a new declaration goes last.
+ */
+export function setElementStyles(
+  el: Element,
+  updates: Record<string, string | null>,
+  index = Infinity,
+): Map<string, number> {
   let declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  const clearedAt = new Map<string, number>();
   for (const [key, value] of Object.entries(updates)) {
     const prop = toCamel(key);
     if (value !== null && !isStylePropertyName(prop)) continue;
     const winner = winningDeclarations(declarations).get(prop);
-    declarations = declarations.filter((d) => d.prop !== prop || (value !== null && d === winner));
-    if (value === null) continue;
-    if (winner) winner.value = value;
-    else declarations.push({ prop, name: toKebab(key), value });
+    const rest = withoutProp(declarations, prop, value === null ? undefined : winner);
+    declarations = rest.kept;
+    if (value === null) clearedAt.set(prop, rest.index);
+    else if (winner) winner.value = value;
+    else declarations.splice(index, 0, { prop, name: toKebab(key), value });
   }
   writeStyleAttr(el, declarations);
+  return clearedAt;
 }
 
 /** Removes every inline declaration that loads a `url()`, also one another declaration overrides. */
 export function removeUrlStyles(el: Element): void {
   const declarations = parseStyleAttr(el.getAttribute("style") ?? "");
-  const kept = declarations.filter(({ value }) => !value.includes("url("));
+  const kept = declarations.filter((entry) => "raw" in entry || !entry.value.includes("url("));
   if (kept.length < declarations.length) writeStyleAttr(el, kept);
 }
 

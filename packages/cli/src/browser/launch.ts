@@ -309,7 +309,28 @@ async function descendantsToReap(pid: number | undefined) {
   return chromeDescendants(pid).catch(() => []);
 }
 
-function closeGracefully(browser: Browser): Promise<void> {
+function exitCrashesWithLoadedAudio(): boolean {
+  return process.platform === "darwin" && process.arch === "x64";
+}
+
+async function releasePages(browser: Browser): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, CLOSE_GRACE_MS / 2);
+  });
+  try {
+    const pages = await Promise.race([browser.pages(), limit]);
+    if (!pages) return;
+    await Promise.race([Promise.allSettled(pages.map((page) => page.close())), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function closeGracefully(browser: Browser): Promise<void> {
+  if (exitCrashesWithLoadedAudio()) {
+    await releasePages(browser).catch(() => undefined);
+  }
   return (gracefulClose.get(browser) ?? (() => browser.close()))();
 }
 

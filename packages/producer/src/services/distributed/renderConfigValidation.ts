@@ -336,7 +336,7 @@ const LEAF_REJECTIONS: Partial<Record<string, string>> = {
 };
 
 // fallow-ignore-next-line complexity
-function walkVariables(value: unknown, path: string, seen: WeakSet<object>): void {
+function walkVariables(value: unknown, path: string, ancestors: WeakSet<object>): void {
   const t = typeof value;
   if (value === null || t === "string" || t === "boolean") return;
   if (t === "number") {
@@ -354,17 +354,18 @@ function walkVariables(value: unknown, path: string, seen: WeakSet<object>): voi
   }
   // t === "object" from here on. Reject circular refs up front — recursing
   // through a back-edge would stack-overflow with no actionable error.
-  if (seen.has(value as object)) {
+  if (ancestors.has(value as object)) {
     throw new InvalidConfigError(
       path,
       "circular reference detected: JSON.stringify cannot serialize cycles",
     );
   }
-  seen.add(value as object);
+  ancestors.add(value as object);
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      walkVariables(value[i], `${path}[${i}]`, seen);
+      walkVariables(value[i], `${path}[${i}]`, ancestors);
     }
+    ancestors.delete(value);
     return;
   }
   // Reject non-plain objects (Date, Map, Set, class instances) up front.
@@ -376,8 +377,9 @@ function walkVariables(value: unknown, path: string, seen: WeakSet<object>): voi
     );
   }
   for (const key of Object.keys(value as Record<string, unknown>)) {
-    walkVariables((value as Record<string, unknown>)[key], `${path}.${key}`, seen);
+    walkVariables((value as Record<string, unknown>)[key], `${path}.${key}`, ancestors);
   }
+  ancestors.delete(value as object);
 }
 
 // fallow-ignore-next-line complexity

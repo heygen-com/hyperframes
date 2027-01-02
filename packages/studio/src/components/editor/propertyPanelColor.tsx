@@ -7,6 +7,7 @@ import {
   parseCssColor,
   rgbToHsv,
   toHexColor,
+  type HsvColor,
   type ParsedColor,
 } from "./colorValue";
 import { resolveFloatingPanelPosition, type FloatingPosition } from "./floatingPanel";
@@ -145,6 +146,13 @@ function ColorSlider({
 /*  ColorField                                                         */
 /* ------------------------------------------------------------------ */
 
+// Grey has no hue in RGB, so keep the picked HSV for as long as it still is the draft color.
+function resolveHsv(color: ParsedColor, picked: HsvColor | null): HsvColor {
+  const stillPicked = picked && toHexColor(hsvToRgb(picked)) === toHexColor(color);
+  return stillPicked ? picked : rgbToHsv(color);
+}
+
+// fallow-ignore-next-line complexity
 export function ColorField({
   label,
   value,
@@ -173,7 +181,8 @@ export function ColorField({
   const draftColorRef = useRef(draftColor);
   draftColorRef.current = draftColor;
   const [hexDraft, setHexDraft] = useState(() => toHexColor(colorFromCss(value)).toUpperCase());
-  const hsv = rgbToHsv(draftColor);
+  const [pickedHsv, setPickedHsv] = useState<HsvColor | null>(null);
+  const hsv = resolveHsv(draftColor, pickedHsv);
   const hueColor = formatCssColor({
     ...hsvToRgb({ hue: hsv.hue, saturation: 1, value: 1 }),
     alpha: 1,
@@ -192,9 +201,8 @@ export function ColorField({
   }, []);
   const resolveColorGestureValue = useCallback((nextValue: string) => {
     const source = nextValue.startsWith("#") ? "hex" : "picker";
-    // Only a COMPLETE hex resolves, so a half-typed one neither previews nor
-    // commits. 3 and 6 digits count as complete (the field edits RGB only): gating on
-    // 6 alone silently dropped #F00 and friends, which the old onBlur committed.
+    // Only a COMPLETE hex resolves (3 or 6 digits, the field edits RGB only), so a
+    // half-typed one neither previews nor commits.
     if (source === "hex" && !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(nextValue)) return null;
     const nextColor = parseCssColor(nextValue);
     if (!nextColor) return null;
@@ -268,8 +276,7 @@ export function ColorField({
 
   useEffect(() => {
     if (!open) return;
-    // Move focus into the picker on open and restore it on close so Escape
-    // and keyboard editing work without a pointer round-trip.
+    // Focus the picker on open and restore it on close, so Escape and typing need no pointer.
     panelRef.current?.focus();
     const restoreTarget = buttonRef.current;
     const handlePointerDown = (event: PointerEvent) => {
@@ -299,6 +306,7 @@ export function ColorField({
   };
 
   const commitHsv = (nextHsv: { hue?: number; saturation?: number; value?: number }) => {
+    setPickedHsv({ ...hsv, ...nextHsv });
     const rgb = hsvToRgb({
       hue: nextHsv.hue ?? hsv.hue,
       saturation: nextHsv.saturation ?? hsv.saturation,

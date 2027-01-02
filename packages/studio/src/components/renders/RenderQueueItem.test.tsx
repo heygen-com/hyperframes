@@ -44,3 +44,30 @@ describe("GIF render preview", () => {
     }
   });
 });
+
+describe("render file link", () => {
+  it.each(["C# tips.mp4", "What now?.mp4", "100% organic.mp4"])("points at %s", (filename) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() =>
+      root.render(
+        <RenderQueueItem
+          job={{ id: "j1", filename, status: "complete", progress: 100, createdAt: 0 }}
+          projectId="C# tips"
+          onDelete={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      ),
+    );
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+
+    act(() => host.querySelector<HTMLButtonElement>("button")?.click());
+
+    expect(open).toHaveBeenCalledWith(
+      `/api/projects/C%23%20tips/renders/file/${encodeURIComponent(filename)}`,
+      "_blank",
+    );
+    open.mockRestore();
+    act(() => root.unmount());
+  });
+});

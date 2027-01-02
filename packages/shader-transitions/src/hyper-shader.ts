@@ -177,7 +177,9 @@ const TEXTURE_PRELOAD_LOOKAHEAD_SECONDS = 1.25;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 1200;
 
 function parseHex(hex: string): [number, number, number] {
-  const h = hex.replace("#", "");
+  const digits = hex.replace("#", "");
+  const isShorthand = digits.length === 3 || digits.length === 4;
+  const h = isShorthand ? digits.replace(/./g, "$&$&") : digits;
   if (h.length < 6) return [0.5, 0.5, 0.5];
   const r = parseInt(h.slice(0, 2), 16) / 255;
   const g = parseInt(h.slice(2, 4), 16) / 255;

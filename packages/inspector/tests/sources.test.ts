@@ -93,6 +93,23 @@ describe("source records", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("locates live CSS and scripts after text that changes length when lowercased", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inspect-source-"));
+    try {
+      const html = `<title>İstanbul</title>
+<!-- <style>.old { color: red; }</style><script>old()</script> -->
+<style>.title { color: blue; }</style>
+<script>animateTitle()</script>`;
+      writeFileSync(join(dir, "index.html"), html);
+      const source = new Sources(dir);
+      expect(source.chunks.map((chunk) => chunk.text)).toEqual(["animateTitle()"]);
+      expect(source.chunks[0]?.offset).toBe(html.indexOf("animateTitle()"));
+      expect(source.cssRules.map((rule) => rule.selector)).toEqual([".title"]);
+      expect(source.cssRules[0]?.start).toBe(html.indexOf(".title"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("extracts raw-text elements with HTML-valid whitespace before the closing bracket", () => {
     const dir = mkdtempSync(join(tmpdir(), "inspect-raw-text-"));
     try {

@@ -41,6 +41,8 @@ When adding a new skill, or substantially renaming / repurposing an existing one
 4. Keep the same grouping on every surface: the core set (`/hyperframes`, `/hyperframes-cli`, `/hyperframes-registry`, `/media-use`, `/reverse-any-video`, `/style-sampling`) first, then the on-demand skills (`/figma`, `/slideshow`, `/remotion-to-hyperframes`, `/agent-wrapped`). Core membership is `isCoreSkill` in `packages/cli/src/utils/skillsManifest.ts` and the `core-skills` entry of `.claude-plugin/marketplace.json`. Community skills live under `skills/community/<name>/`: on demand, listed with the on-demand group, and left out of the plugin bundles, so the `hyperframes` entry of `.claude-plugin/marketplace.json` and `.codex-plugin/plugin.json` list the bundled skills by name.
 5. Skill count appears in the README and CLAUDE.md intro lines ("10 AI agent skills…") — update on add/remove. The `docs/guides/skills.mdx` page and the CLI templates deliberately omit a count to avoid drift; keep them count-free. `bun run check:skill-list` fails when any of these lists or counts differs from the `skills/` folder.
 
+Retired names that skill directories still list live in `skills/handover/` as short pointers to `/hyperframes` (rules: `skills/handover/README.md`). They install by name only and belong on none of the surfaces above.
+
 The skill's own `SKILL.md` frontmatter `description:` is the source of truth for the one-line "use when" blurb; copy from there into the catalog rather than paraphrasing.
 
 ## Issue and PR triage
