@@ -87,6 +87,7 @@ import {
   updateAnimationInScript,
   removeAnimationFromScript,
   editAnimationsInScript,
+  hasTimelineRelativePlacement,
   removePropertyFromAnimation,
   addKeyframeToScript,
   removeKeyframeFromScript,
@@ -857,6 +858,10 @@ function handleRemoveElement(
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   const scripts = scriptEdits(parsed);
+  const removedByScript = new Map<
+    string,
+    { edit: ScriptEdit; hfSelectors: Set<string>; domIdSelectors: Set<string> }
+  >();
 
   for (const id of ids) {
     const el = resolveRemovable(parsed.document, id, externalRefs);
@@ -867,10 +872,7 @@ function handleRemoveElement(
     const siblingIndex = getSiblingIndex(el);
     const childNodeIndex = getChildNodeIndex(el);
     const html = el.outerHTML;
-
-    // Collect all bare hf-ids in the subtree BEFORE removal so GSAP cascade
-    // removes animations targeting any sub-composition element, not just the host.
-    const subtreeIds = collectSubtreeHfIds(el);
+    const subtree = collectSubtreeSelectors(el);
 
     el.remove();
 
@@ -878,8 +880,14 @@ function handleRemoveElement(
     result.forward.push(patchRemove(path));
     result.inverse.push(patchAdd(path, { html, parentId, siblingIndex, childNodeIndex }));
 
-    if (edit) {
-      edit.after = cascadeRemoveAnimations(edit.after, subtreeIds);
+    if (edit) recordRemovedSelectors(removedByScript, edit, subtree);
+  }
+
+  for (const { edit, hfSelectors, domIdSelectors } of removedByScript.values()) {
+    dropSurvivingSelectors(parsed.document, edit.slot.path, domIdSelectors);
+    dropSurvivingSelectors(parsed.document, edit.slot.path, hfSelectors);
+    if (hfSelectors.size > 0 || domIdSelectors.size > 0) {
+      edit.after = cascadeRemoveAnimations(edit.after, hfSelectors, domIdSelectors);
     }
   }
 
@@ -1303,38 +1311,89 @@ function handleRemoveVariableDeclaration(parsed: ParsedDocument, id: string): Mu
 
 // ─── GSAP selector helpers ───────────────────────────────────────────────────
 
-function selectorsForId(id: HfId): string[] {
-  return [`[data-hf-id="${id}"]`, `[data-hf-id='${id}']`, `#${id}`];
+const SIMPLE_CSS_ID_RE = /^[^\s.#,>+~:[\]()'"\\]+$/;
+
+function attrSelectors(attr: "id" | "data-hf-id", value: string): string[] {
+  const escapedDouble = escapeHfId(value);
+  const escapedSingle = value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const selectors = [`[${attr}="${escapedDouble}"]`, `[${attr}='${escapedSingle}']`];
+  if (SIMPLE_CSS_ID_RE.test(value)) selectors.push(`#${value}`);
+  return selectors;
 }
 
-// v1 limitation: selectorsForId uses bare-id matching across the whole script, so a
-// selector targeting "hf-leaf" will cascade-remove animations for both "hf-parent/hf-leaf"
-// and any other element whose scoped or bare id matches "hf-leaf". Acceptable for typical
-// single-comp use; sub-composition authors with leaf-id collisions should use
-// fully-qualified selectors.
+function elementSelectors(el: Element): { hf: string[]; domId: string[] } {
+  const hfId = el.getAttribute("data-hf-id");
+  const domId = el.getAttribute("id");
+  return {
+    hf: hfId ? attrSelectors("data-hf-id", hfId) : [],
+    domId: domId ? attrSelectors("id", domId) : [],
+  };
+}
 
-/** Collect all bare data-hf-id values from el and all its descendants. */
-function collectSubtreeHfIds(el: Element): string[] {
-  const ids: string[] = [];
-  const own = el.getAttribute("data-hf-id");
-  if (own) ids.push(own);
-  for (const child of querySelectorAllDeep(el, "[data-hf-id]")) {
-    const id = child.getAttribute("data-hf-id");
-    if (id) ids.push(id);
+function collectSubtreeSelectors(el: Element): { hf: string[]; domId: string[] } {
+  const collected = elementSelectors(el);
+  for (const child of querySelectorAllDeep(el, "[data-hf-id], [id]")) {
+    const childSelectors = elementSelectors(child);
+    collected.hf.push(...childSelectors.hf);
+    collected.domId.push(...childSelectors.domId);
   }
-  return ids;
+  return collected;
 }
 
-function cascadeRemoveAnimations(script: string, ids: HfId[]): string {
-  const selectors = new Set(ids.flatMap(selectorsForId));
+function recordRemovedSelectors(
+  removedByScript: Map<
+    string,
+    { edit: ScriptEdit; hfSelectors: Set<string>; domIdSelectors: Set<string> }
+  >,
+  edit: ScriptEdit,
+  subtree: { hf: string[]; domId: string[] },
+): void {
+  let bucket = removedByScript.get(edit.slot.path);
+  if (!bucket) {
+    bucket = { edit, hfSelectors: new Set(), domIdSelectors: new Set() };
+    removedByScript.set(edit.slot.path, bucket);
+  }
+  for (const s of subtree.hf) bucket.hfSelectors.add(s);
+  for (const s of subtree.domId) bucket.domIdSelectors.add(s);
+}
+
+function dropSurvivingSelectors(
+  document: Document,
+  slotPath: string,
+  candidates: Set<string>,
+): void {
+  if (candidates.size === 0) return;
+  const body = (document as Document & { body?: Element | null }).body ?? null;
+  const elements = [...(body ? [body] : []), ...querySelectorAllDeep(document, "[id]")];
+  for (const el of elements) {
+    const selectors = elementSelectors(el).domId;
+    if (!selectors.some((s) => candidates.has(s))) continue;
+    if (gsapScriptFor(document, el).path !== slotPath) continue;
+    for (const s of selectors) candidates.delete(s);
+    if (candidates.size === 0) return;
+  }
+}
+
+function cascadeRemoveAnimations(
+  script: string,
+  hfSelectors: ReadonlySet<string>,
+  domIdSelectors: ReadonlySet<string>,
+): string {
   let current = script;
   for (;;) {
     const located = parseGsapScriptAcornForWrite(current)?.located ?? [];
-    const remove = located
-      .filter(({ animation }) => selectors.has(animation.targetSelector))
-      .map(({ id }) => id);
+    const hfRemove = located.filter(({ animation }) => hfSelectors.has(animation.targetSelector));
+    const remaining = located.filter(
+      ({ animation }) =>
+        !hfSelectors.has(animation.targetSelector) && !domIdSelectors.has(animation.targetSelector),
+    );
+    const domRemove =
+      domIdSelectors.size > 0 && !hasTimelineRelativePlacement(current, remaining)
+        ? located.filter(({ animation }) => domIdSelectors.has(animation.targetSelector))
+        : [];
+    const remove = [...new Set([...hfRemove, ...domRemove].map(({ id }) => id))];
+    if (remove.length === 0) return current;
     const next = editAnimationsInScript(current, { remove });
-    // Two tweens can share an id, and an id names only the first: look again until nothing goes.
     if (next === current) return current;
     current = next;
   }
@@ -1487,9 +1546,8 @@ function scriptEdits(parsed: ParsedDocument) {
 
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 
-// Build the GSAP target selector for an add op. The SDK's whole element↔tween
-// attribution is data-hf-id based (selectorsForId, cascadeRemoveAnimations,
-// buildAnimationIdMap), so ALWAYS emit the canonical [data-hf-id="…"] form.
+// Build the GSAP target selector for an add op. New SDK tweens always emit the
+// canonical [data-hf-id="…"] form.
 //
 // Resolve the target first: a normal element resolves to itself (hf-id ==
 // target). A sub-composition ROOT addressed by its composition id resolves —
