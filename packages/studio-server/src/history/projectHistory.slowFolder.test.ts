@@ -35,7 +35,7 @@ vi.mock("node:fs", async (load) => {
 
 vi.mock(import("node:fs/promises"), async (load) => {
   const real = await load();
-  return { ...real, open: vi.fn(real.open) };
+  return { ...real, open: vi.fn(real.open), writeFile: vi.fn(real.writeFile) };
 });
 const { open: realOpen } =
   await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -157,6 +157,22 @@ describe("opening a project whose folder answers slowly", () => {
     expect(history.peek(START)).toEqual({ "index.html": hashOf("first") });
   });
 
+  it("opens, and again after it, though a save's replaced text cannot be stored and the host's report throws", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    writeFileSync(join(projectDir, "index.html"), "first");
+    listing.during = () => {
+      listing.during = undefined;
+      vi.mocked(fsp.writeFile).mockRejectedValueOnce(new Error("The disk is full."));
+      save(projectDir, "index.html", "first", "saved");
+    };
+    const onError = vi.fn(() => {
+      throw new Error("the host's report");
+    });
+    await (await open(projectDir, historyRoot, { onError })).close();
+    expect(onError).toHaveBeenCalledWith(new Error("The disk is full."));
+    await open(projectDir, historyRoot);
+  });
+
   it("gives a video saved while the project opens to whoever saved it", async () => {
     const { projectDir, historyRoot, history } = await project({ "clip.mp4": "video" });
     await history.close();
@@ -170,18 +186,37 @@ describe("opening a project whose folder answers slowly", () => {
 
   it("starts a file not copied yet where the first save made while the files are listed found it", async () => {
     const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
-    const copiedLater = "a".repeat(2 * 1024 ** 2);
+    const text = (letter: string) => letter.repeat(2 * 1024 ** 2);
+    const copiedLater = text("a");
     writeFileSync(join(projectDir, "data.json"), copiedLater);
     listing.during = async () => {
       listing.during = undefined;
-      save(projectDir, "data.json", copiedLater, "saved");
-      save(projectDir, "data.json", "saved", "saved again");
+      save(projectDir, "data.json", copiedLater, text("b"));
+      save(projectDir, "data.json", text("b"), text("c"));
     };
     const history = await open(projectDir, historyRoot);
     await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]), {
       timeout: 10_000,
     });
     expect(history.peek(START)!["data.json"]).toBe(hashOf(copiedLater));
+  });
+
+  it("starts such a file there too when that save was undone and another one followed", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    const text = (letter: string) => letter.repeat(2 * 1024 ** 2);
+    const first = text("a");
+    writeFileSync(join(projectDir, "data.json"), first);
+    listing.during = () => {
+      listing.during = undefined;
+      save(projectDir, "data.json", first, text("b"));
+      save(projectDir, "data.json", text("b"), first);
+      save(projectDir, "data.json", first, text("c"));
+    };
+    const history = await open(projectDir, historyRoot);
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]), {
+      timeout: 10_000,
+    });
+    expect(history.peek(START)!["data.json"]).toBe(hashOf(first));
   });
 
   it("does so for a small file whose copy read the save", async () => {

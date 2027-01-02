@@ -37,6 +37,7 @@ const { project, reset } = createHistoryHarness();
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   logWrites.noRewrite = false;
   await reset();
 });

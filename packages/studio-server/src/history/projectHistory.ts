@@ -960,7 +960,7 @@ class Engine {
     };
     const stored = this.savesWhileOpening?.then(store) ?? this.queue(store);
     const reported = stored.catch((error) => this.options.onError?.(error));
-    if (this.savesWhileOpening) this.savesWhileOpening = reported;
+    if (this.savesWhileOpening) this.savesWhileOpening = Promise.allSettled([reported]);
   }
 
   /** While opening, files a file as it stood before the saves its read came after, which stay to be claimed. */
@@ -985,8 +985,7 @@ class Engine {
     this.closing = Promise.resolve();
     this.stopHearing?.();
     clearTimeout(this.notedTimer ?? undefined);
-    await this.savesWhileOpening;
-    await this.tail.catch(() => {});
+    await Promise.allSettled([this.savesWhileOpening, this.tail]);
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -1452,6 +1451,7 @@ class Engine {
           return "changing";
         this.adopting.delete(file.path);
         this.heardBeforeCopy.delete(file.path);
+        this.firstReplaced.delete(file.path);
         this.wentAhead.delete(file.path);
         this.oweAdoptionSave();
         if (!this.adopting.size) this.saveAdoption(true);
@@ -1522,7 +1522,8 @@ class Engine {
       new Set(),
       heard,
     );
-    return found && this.blobs.has(found) ? found : hash;
+    const start = (heard.size && this.firstReplaced.get(path)) || found;
+    return start && this.blobs.has(start) ? start : hash;
   }
 
   manifest(): Manifest {
@@ -3234,7 +3235,6 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       let stored: typeof opening.savesWhileOpening;
       while (stored !== opening.savesWhileOpening) await (stored = opening.savesWhileOpening);
       opening.savesWhileOpening = undefined;
-      opening.firstReplaced.clear();
     });
     const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, opening.now(), {
       onError: options.onError,
