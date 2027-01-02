@@ -51,7 +51,11 @@ const PARAKEET_INSTALL =
  *  working install on PATH. */
 function isRunnable(bin: string): boolean {
   try {
-    execFileSync(bin, ["--help"], { stdio: ["ignore", "ignore", "ignore"], timeout: 10000 });
+    execFileSync(bin, ["--help"], {
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 10000,
+      windowsHide: true,
+    });
     return true;
   } catch {
     return false;
