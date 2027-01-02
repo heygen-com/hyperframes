@@ -381,6 +381,8 @@ describe("checkSkills install detection", () => {
   const CASES: ReadonlyArray<[string, string]> = [
     [".claude/skills", "claude-code"],
     [".agents/skills", "agents"],
+    [".gemini/skills", "gemini-cli"],
+    [".agent/skills", "antigravity"],
     [".codex/skills", "codex"],
     [".cursor/skills", "cursor"],
     [".config/opencode/skills", "opencode"],
@@ -469,6 +471,25 @@ describe("checkSkills install detection", () => {
     const res = await checkSkills({ source, dir, cwd: project, home });
     expect(res.location).toBe(dir);
     expect(res.agent).toBe("antigravity");
+    expect(res.scope).toBe("global");
+  });
+
+  it.each([
+    [".agent/skills", "antigravity"],
+    [".pi/agent/skills", "agent"],
+    [".deepagents/agent/skills", "agent"],
+    [".tabnine/agent/skills", "agent"],
+  ] as const)("infers agent for %s (%s) when passed via --dir", async (rel, agent) => {
+    const project = join(root, "project");
+    const home = join(root, "home");
+    const dir = join(home, rel);
+    mkdirSync(project, { recursive: true });
+    installSkill(dir, "alpha");
+    const source = writeManifest(root);
+
+    const res = await checkSkills({ source, dir, cwd: project, home });
+    expect(res.location).toBe(dir);
+    expect(res.agent).toBe(agent);
     expect(res.scope).toBe("global");
   });
 
