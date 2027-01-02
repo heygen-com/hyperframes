@@ -43,16 +43,17 @@ function unreadableAudioHint(error: Error): string | null {
 function missingAudioHint(error: Error): string | null {
   const { warnings } = error as { warnings?: unknown };
   if (!Array.isArray(warnings) || warnings.length === 0) return null;
-  const missing = warnings.every((warning) => {
-    const failures: unknown = warning?.details?.audioFailures;
+  const notFound = warnings.every((warning) => {
+    // `audioFailures` is a sample of the first 16 tracks; `failureReasons` covers them all.
+    const reasons: unknown = warning?.details?.failureReasons;
     return (
-      Array.isArray(failures) &&
-      failures.length > 0 &&
-      failures.every((failure) => failure?.reason === "source_not_found")
+      Array.isArray(reasons) &&
+      reasons.length > 0 &&
+      reasons.every((reason) => reason === "source_not_found")
     );
   });
-  if (!missing) return null;
-  return "The <audio> named above has no file in the project folder. Check its `src`, and copy the file in if it is kept somewhere else.";
+  if (!notFound) return null;
+  return "The render could not find or open a file for the <audio> named above. Check its `src`, that the file is inside the project folder, and that you have permission to read it.";
 }
 
 /** The hint for a source failure, or null when the failure is not one this can explain. */
