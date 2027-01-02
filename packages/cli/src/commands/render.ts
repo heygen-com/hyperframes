@@ -85,7 +85,7 @@ import { numberedOutput } from "@hyperframes/core/projects";
 import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
-import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
+import { failOnLeftOutMedia, outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { leftOutScriptHint } from "../utils/receivedRender.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
@@ -423,6 +423,12 @@ export default defineCommand({
         "Fail render if any --variables key is undeclared or has a wrong type vs the composition's data-composition-variables. Without this flag, mismatches are warnings.",
       default: false,
     },
+    "strict-media": {
+      type: "boolean",
+      description:
+        "Fail render if it leaves out media, fonts or images referenced from outside the project folder. Without this flag, left-out files are only warned about.",
+      default: false,
+    },
     batch: {
       type: "string",
       description:
@@ -728,6 +734,7 @@ export interface RenderOptions {
   browserPath?: string;
   variables?: Record<string, unknown>;
   strictVariables?: boolean;
+  strictMedia?: boolean;
   entryFile?: string;
   exitAfterComplete?: boolean;
   embedded?: boolean;
@@ -1034,6 +1041,7 @@ export function dockerRenderOptions(options: RenderOptions): DockerRenderOptions
     debug: options.debug,
     bestEffort: options.bestEffort,
     strictVariables: options.strictVariables,
+    strictMedia: options.strictMedia,
     experimentalFastCapture: options.experimentalFastCapture,
     pageNavigationTimeoutMs: options.pageNavigationTimeoutMs,
     protocolTimeoutMs: options.protocolTimeout,
@@ -1048,6 +1056,19 @@ export async function renderDocker(
   outputPath: string,
   options: RenderOptions,
 ): Promise<SingleRenderResult> {
+  // The container only mounts the project and output folder, and its CLI skips
+  // the outside-files check. Run the host check before launching Docker so
+  // --strict-media fails on omitted files here too.
+  if (options.strictMedia === true) {
+    const leftOutMedia: string[] = [];
+    outsideAssetsAllowedOrWarn(
+      projectDir,
+      options.entryFile,
+      options.includeOutsideScripts,
+      (line) => leftOutMedia.push(line),
+    );
+    failOnLeftOutMedia(leftOutMedia, options.strictMedia);
+  }
   const capture = await captureArtifactRevision(projectDir, outputPath).catch(() => undefined);
   const startTime = Date.now();
   const cpu = startRenderCpuSampler();
@@ -1328,10 +1349,17 @@ async function executeLocalRender(
     process.env.HYPERFRAMES_GSAP_VENDOR_DIR = gsapVendorDir;
   }
   const producer = await loadProducer();
+  const leftOutMedia: string[] = [];
   const allowOutsideProjectAssets =
     options.refuseOutsideFiles === undefined
-      ? outsideAssetsAllowedOrWarn(projectDir, options.entryFile, options.includeOutsideScripts)
+      ? outsideAssetsAllowedOrWarn(
+          projectDir,
+          options.entryFile,
+          options.includeOutsideScripts,
+          (line) => leftOutMedia.push(line),
+        )
       : !options.refuseOutsideFiles;
+  failOnLeftOutMedia(leftOutMedia, options.strictMedia);
   const includeOutsideScripts = options.includeOutsideScripts === true;
   const deParallelRouterActive =
     options.manageDeParallelRouterBreaker === true

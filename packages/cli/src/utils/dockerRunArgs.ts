@@ -65,6 +65,7 @@ export interface DockerRenderOptions {
   debug?: boolean;
   bestEffort?: boolean;
   strictVariables?: boolean;
+  strictMedia?: boolean;
   variables?: Record<string, unknown>;
   entryFile?: string;
   /** Output resolution preset (e.g. "landscape-4k"). Forwarded as `--resolution`. */
@@ -199,6 +200,7 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     // explicit strict opt-in so Docker and local renders cannot drift.
     ...(options.bestEffort === false ? ["--no-best-effort"] : []),
     ...(options.strictVariables ? ["--strict-variables"] : []),
+    ...(options.strictMedia ? ["--strict-media"] : []),
     ...(options.gpu ? ["--gpu"] : []),
     ...(options.browserGpu ? [] : ["--no-browser-gpu"]),
     ...(options.hdrMode === "force-hdr" ? ["--hdr"] : []),

@@ -33,7 +33,7 @@ import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
-import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
+import { failOnLeftOutMedia, outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -248,6 +248,7 @@ export function renderOptionsFromPlan(
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     variables,
     strictVariables: plan.strictVariables,
+    strictMedia: plan.strictMedia,
     entryFile: plan.entryFile,
     outputResolution: plan.outputResolution,
     outputResolutionAspectAgnostic: plan.outputResolutionAspectAgnostic,
@@ -492,6 +493,7 @@ export function batchRowRenderOptions(
     bestEffort: plan.bestEffort,
     includeOutsideScripts: plan.includeOutsideScripts,
     strictVariables: plan.strictVariables,
+    strictMedia: plan.strictMedia,
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     exitAfterComplete: false,
     throwOnError: true,
@@ -502,7 +504,15 @@ export function batchRowRenderOptions(
 }
 
 function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
-  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
+  const leftOutMedia: string[] = [];
+  const allowed = outsideAssetsAllowedOrWarn(
+    plan.project.dir,
+    plan.entryFile,
+    plan.includeOutsideScripts,
+    (line) => leftOutMedia.push(line),
+  );
+  failOnLeftOutMedia(leftOutMedia, plan.strictMedia);
+  return allowed;
 }
 
 async function executeBatchRender(

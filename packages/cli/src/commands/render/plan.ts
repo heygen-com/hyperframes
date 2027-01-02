@@ -112,6 +112,7 @@ export interface RenderCommandArgs {
   variables?: string;
   "variables-file"?: string;
   "strict-variables"?: boolean;
+  "strict-media"?: boolean;
   batch?: string;
   "batch-concurrency"?: string;
   "batch-fail-fast"?: boolean;
@@ -193,6 +194,7 @@ export interface RenderPlan {
   variablesArg?: string;
   variablesFileArg?: string;
   strictVariables: boolean;
+  strictMedia: boolean;
   environment: Readonly<Record<string, string>>;
   /** Names of HF_-/HYPERFRAMES_-prefixed env vars present at plan time (never values), capped at 20. */
   hfEnvOverrides: readonly string[];
@@ -696,6 +698,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     variablesArg: args.variables,
     variablesFileArg: args["variables-file"],
     strictVariables: args["strict-variables"] ?? false,
+    strictMedia: args["strict-media"] ?? false,
     environment: Object.freeze(environment),
     hfEnvOverrides,
   });

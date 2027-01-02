@@ -304,6 +304,20 @@ describe("buildDockerRunArgs", () => {
     expect(off).not.toContain("--strict-variables");
   });
 
+  it("forwards --strict-media only when enabled", () => {
+    const on = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictMedia: true },
+    });
+    expect(on).toContain("--strict-media");
+
+    const off = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      options: { ...BASE, strictMedia: false },
+    });
+    expect(off).not.toContain("--strict-media");
+  });
+
   it("forwards --experimental-fast-capture only when enabled", () => {
     const on = buildDockerRunArgs({
       ...FIXED_INPUT,
