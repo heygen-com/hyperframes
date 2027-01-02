@@ -551,7 +551,7 @@ export function wordsToCues(words: Word[], opts: WordsToCuesOptions = {}): Cue[]
 
     if (current && !breaksCue(current, word, text, maxChars, maxGap)) {
       current.text = joinTokens(current.text, text);
-      current.end = word.end;
+      current.end = Math.max(current.end, word.end);
     } else {
       flush();
       current = { text, start: word.start, end: word.end };
