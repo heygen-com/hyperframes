@@ -74,6 +74,30 @@ describe("runTokensImport", () => {
     expect(sidecar.tokens[0]).toMatchObject({ name: "Primary", type: "style:FILL" });
   });
 
+  it("reads the styles of a branch link from the main file", async () => {
+    const calls: string[] = [];
+    const gated = client({
+      fileVersion: (key) => {
+        calls.push(`version ${key}`);
+        return Promise.resolve({ version: "7", lastModified: "2026-07-01" });
+      },
+      variables: (key) => {
+        calls.push(`variables ${key}`);
+        return Promise.reject(new FigmaClientError("REQUIRES_ENTERPRISE", "enterprise only", 403));
+      },
+      styles: (key) => {
+        calls.push(`styles ${key}`);
+        return Promise.resolve([{ key: "s1", name: "Primary", style_type: "FILL" }]);
+      },
+    });
+    const out = await runTokensImport(
+      "https://www.figma.com/design/MainKey123/branch/BranchKey456/Name",
+      { projectDir: dir, client: gated },
+    );
+    expect(out.styleCount).toBe(1);
+    expect(calls).toEqual(["version BranchKey456", "variables BranchKey456", "styles MainKey123"]);
+  });
+
   it("reports styleCount 0 when the file has no published styles — never a false success", async () => {
     const gatedNoStyles = client({
       variables: () =>

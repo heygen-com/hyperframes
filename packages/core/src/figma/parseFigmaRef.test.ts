@@ -20,7 +20,7 @@ describe("parseFigmaRef", () => {
   it("uses the branch key of a branch URL", () => {
     expect(
       parseFigmaRef("https://www.figma.com/design/MainKey123/branch/BranchKey456/Name?node-id=1-2"),
-    ).toEqual({ fileKey: "BranchKey456", nodeId: "1:2" });
+    ).toEqual({ fileKey: "BranchKey456", mainFileKey: "MainKey123", nodeId: "1:2" });
   });
 
   it("keeps the file key of a file named branch", () => {

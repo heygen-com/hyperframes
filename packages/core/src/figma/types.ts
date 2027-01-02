@@ -1,5 +1,8 @@
 export interface FigmaRef {
   fileKey: string;
+  /** Set only for a branch link, where `fileKey` is the branch's key. Published
+   *  styles exist only under the main file's key. */
+  mainFileKey?: string;
   nodeId?: string;
 }
 
