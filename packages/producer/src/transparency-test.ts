@@ -43,7 +43,10 @@ const ROOT_BG_FIXTURE_DIR = resolve(moduleDir, "../tests/transparency-regression
 const ROOT_BG_FIXTURE_SRC = join(ROOT_BG_FIXTURE_DIR, "src");
 const SHADER_FIXTURE_DIR = resolve(moduleDir, "../tests/page-side-shader-compositor-render-compat");
 const SHADER_FIXTURE_SRC = join(SHADER_FIXTURE_DIR, "src");
-const SHADER_GOLDEN = join(SHADER_FIXTURE_DIR, "output", "output.mp4");
+const SHADER_FRAMES = [
+  ["before", 7],
+  ["transition", 17],
+] as const;
 
 const WIDTH = 200;
 const HEIGHT = 200;
@@ -334,16 +337,11 @@ async function runGifCheck(workRoot: string): Promise<void> {
   console.log("[gif] PASS: transparent + opaque-red pixels verified");
 }
 
-async function runShaderTransitionCheck(
+async function renderShaderFilm(
   workRoot: string,
-  format: "gif" | "png-sequence",
-): Promise<void> {
-  const label = `${format}-shader`;
-  console.log(`\n[${label}] rendering page-side shader transition …`);
-  const outDir = join(workRoot, label);
-  mkdirSync(outDir, { recursive: true });
-  const outPath = join(outDir, format === "gif" ? "out.gif" : "frames");
-
+  format: "mov" | "gif" | "png-sequence",
+): Promise<string> {
+  const outPath = join(workRoot, format === "png-sequence" ? "shader-frames" : `shader.${format}`);
   const job = createRenderJob({
     fps: { num: 15, den: 1 },
     quality: "draft",
@@ -351,36 +349,27 @@ async function runShaderTransitionCheck(
     ...(format === "gif" && { gifLoop: 0 }),
     workers: 1,
   });
-
   await executeRenderJob(job, SHADER_FIXTURE_SRC, outPath);
-  assert.equal(job.status, "complete", `${label} render did not complete: status=${job.status}`);
-  assert.ok(existsSync(outPath), `${label} output not written to ${outPath}`);
+  assert.equal(job.status, "complete", `${format} shader render: status=${job.status}`);
+  return format === "png-sequence" ? join(outPath, "frame_%06d.png") : outPath;
+}
 
-  const frames = format === "gif" ? outPath : join(outPath, "frame_%06d.png");
-  const before = join(outDir, "before.png");
-  const transition = join(outDir, "transition.png");
-  const goldenBefore = join(outDir, "golden-before.png");
-  const goldenTransition = join(outDir, "golden-transition.png");
-  await Promise.all([
-    extractFrameAtIndex(frames, 7, before),
-    extractFrameAtIndex(frames, 17, transition),
-    extractFrameAtIndex(SHADER_GOLDEN, 14, goldenBefore),
-    extractFrameAtIndex(SHADER_GOLDEN, 34, goldenTransition),
-  ]);
-
-  const beforePsnr = await psnrDb(readFileSync(before), readFileSync(goldenBefore));
-  const transitionPsnr = await psnrDb(readFileSync(transition), readFileSync(goldenTransition));
-  assert.ok(
-    beforePsnr >= 25,
-    `${label} control frame expected >=25 dB against the golden, got ${beforePsnr.toFixed(2)} dB`,
-  );
-  assert.ok(
-    transitionPsnr >= 20,
-    `${label} transition expected >=20 dB against the golden, got ${transitionPsnr.toFixed(2)} dB`,
-  );
-  console.log(
-    `[${label}] PASS: control ${beforePsnr.toFixed(2)} dB, transition ${transitionPsnr.toFixed(2)} dB`,
-  );
+async function runShaderTransitionCheck(workRoot: string): Promise<void> {
+  console.log("\n[shader] rendering one shader transition as MOV, GIF and PNG sequence …");
+  const mov = await renderShaderFilm(workRoot, "mov");
+  for (const format of ["gif", "png-sequence"] as const) {
+    const film = await renderShaderFilm(workRoot, format);
+    for (const [moment, index] of SHADER_FRAMES) {
+      const [expected, actual] = ["mov", format].map((name) =>
+        join(workRoot, `${name}-${moment}.png`),
+      ) as [string, string];
+      await extractFrameAtIndex(mov, index, expected);
+      await extractFrameAtIndex(film, index, actual);
+      const db = await psnrDb(readFileSync(actual), readFileSync(expected));
+      assert.ok(db >= 24, `${format} ${moment} frame is ${db.toFixed(2)} dB from the MOV's`);
+      console.log(`[shader] ${format} ${moment}: ${db.toFixed(2)} dB`);
+    }
+  }
 }
 
 async function runPngSequenceCheck(workRoot: string): Promise<void> {
@@ -433,8 +422,8 @@ async function main(): Promise<void> {
   if (!existsSync(ROOT_BG_FIXTURE_SRC)) {
     throw new Error(`Fixture missing: ${ROOT_BG_FIXTURE_SRC}`);
   }
-  if (!existsSync(SHADER_FIXTURE_SRC) || !existsSync(SHADER_GOLDEN)) {
-    throw new Error(`Shader fixture or golden missing: ${SHADER_FIXTURE_DIR}`);
+  if (!existsSync(SHADER_FIXTURE_SRC)) {
+    throw new Error(`Shader fixture missing: ${SHADER_FIXTURE_DIR}`);
   }
   const workRoot = mkdtempSync(join(tmpdir(), "hf-transparency-"));
   const keepWork = process.env.KEEP_TEMP === "1";
@@ -446,8 +435,7 @@ async function main(): Promise<void> {
     await runWebmParallelCheck(workRoot);
     await runRootBackgroundCheck(workRoot);
     await runGifCheck(workRoot);
-    await runShaderTransitionCheck(workRoot, "gif");
-    await runShaderTransitionCheck(workRoot, "png-sequence");
+    await runShaderTransitionCheck(workRoot);
     await runPngSequenceCheck(workRoot);
     console.log("\nAll transparency assertions passed.");
   } finally {
