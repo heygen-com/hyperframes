@@ -43,8 +43,6 @@ import {
  *  - Every frame is inside a transition window (parallel workers buy
  *    nothing; sequential loop is fine).
  *  - workerCount <= 1.
- *
- * Exported so tests can pin the predicate without spinning up a render.
  */
 export function shouldUseHybridLayeredPath(args: {
   hasHdrContent: boolean;
