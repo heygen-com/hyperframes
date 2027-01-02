@@ -21,7 +21,6 @@ export async function drawTransitionsAsRender(page: Page): Promise<void> {
     target.__HF_VIRTUAL_TIME__ = {};
     target.__HF_PAGE_SIDE_COMPOSITING__ = true;
     // HyperShader wraps this to learn the time; the runtime's player does the seek itself.
-    // Keep whatever an earlier new-document script put on __hf (snapshot's onSwallowed, say).
     target.__hf = { ...target.__hf, seek: () => {} };
     target.__hfStageTransition = (due) => {
       target.__hfTransitionDue = due;
