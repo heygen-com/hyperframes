@@ -18,7 +18,7 @@ const cmd = {
   args: {
     output: { type: "string", alias: "o" },
     gifLoop: { type: "string" },
-    docker: { type: "boolean" },
+    docker: { type: "boolean", alias: "d" },
     workers: { type: "string", alias: ["w"] },
     json: { type: "boolean" },
   },
@@ -71,6 +71,49 @@ describe("assertKnownFlags", () => {
     expect(ok(["--no-docker="])).toThrow(/--no-docker does not take a value/);
     expect(ok(["--docker=false"])).not.toThrow();
     expect(ok(["--docker=true"])).not.toThrow();
+  });
+
+  // citty coerces any boolean value other than the string "false" to true, so
+  // `--docker=no` silently turns docker ON instead of being a usage error.
+  it("rejects a boolean flag value that is not exactly true or false", () => {
+    for (const raw of ["--docker=no", "--docker=off", "--docker=0", "--docker=", "--docker=yes"]) {
+      expect(ok([raw])).toThrow(/--docker only takes true or false/);
+    }
+    expect(ok(["--json=no"])).toThrow(/--json only takes true or false/);
+    expect(ok(["--docker=TRUE"])).toThrow(/--docker only takes true or false/);
+    expect(ok(["--docker=true"])).not.toThrow();
+    expect(ok(["--docker=false"])).not.toThrow();
+    expect(ok(["--docker"])).not.toThrow();
+    expect(ok(["--no-docker"])).not.toThrow();
+  });
+
+  it("hints at the bare flag and its negation for a bad boolean value", () => {
+    expect(() => assertKnownFlags(cmd, ["--docker=no"], "render")).toThrow(
+      expect.objectContaining({
+        code: "unknown_flag",
+        hint: "Use --docker on its own to turn it on, --no-docker to turn it off, or --docker=true/false.",
+      }),
+    );
+  });
+
+  it("rejects a bad boolean value on an alias and a camelCase spelling", () => {
+    expect(ok(["--d=no"])).toThrow(/--d only takes true or false/);
+    expect(ok(["--d=false"])).not.toThrow();
+    const browser = {
+      args: { openBrowser: { type: "boolean" } },
+    } as unknown as CommandDef<ArgsDef>;
+    expect(() => assertKnownFlags(browser, ["--open-browser=no"])).toThrow(
+      /--open-browser only takes true or false/,
+    );
+    expect(() => assertKnownFlags(browser, ["--openBrowser=off"])).toThrow(
+      /--openBrowser only takes true or false/,
+    );
+    expect(() => assertKnownFlags(browser, ["--open-browser=false"])).not.toThrow();
+  });
+
+  it("still accepts any value on a string flag", () => {
+    expect(ok(["--output=no"])).not.toThrow();
+    expect(ok(["--output="])).not.toThrow();
   });
 
   it("accepts global flags and stops at --", () => {
@@ -374,6 +417,25 @@ describe("guardSwallowedFlagValues end-to-end (via citty's real runCommand + the
     expect(capturedArgs).toBeUndefined();
 
     await runCommand(wrapped, { rawArgs: ["--no-open"] });
+    expect(capturedArgs).toEqual(expect.objectContaining({ open: false }));
+  });
+
+  it("rejects `--open=no`, which citty would parse as true, before run() executes", async () => {
+    let capturedArgs: Record<string, unknown> | undefined;
+    const testCommand: CommandDef<any> = {
+      meta: { name: "present" },
+      args: { open: { type: "boolean", default: true } },
+      run: ({ args }) => {
+        capturedArgs = args;
+      },
+    };
+    const wrapped = await wrapTestCommand(testCommand);
+    await expect(runCommand(wrapped, { rawArgs: ["--open=no"] })).rejects.toThrow(
+      /--open only takes true or false/,
+    );
+    expect(capturedArgs).toBeUndefined();
+
+    await runCommand(wrapped, { rawArgs: ["--open=false"] });
     expect(capturedArgs).toEqual(expect.objectContaining({ open: false }));
   });
 
