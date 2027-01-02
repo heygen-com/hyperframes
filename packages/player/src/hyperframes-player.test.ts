@@ -4188,6 +4188,7 @@ describe("HyperframesPlayer composition behaviour outside video mode", () => {
         seek: vi.fn(),
         play: vi.fn(),
         pause: vi.fn(),
+        timeScale: vi.fn(),
       };
       const frame = player.iframeElement;
       stubIframeContentDocument(frame, null);
@@ -4233,6 +4234,22 @@ describe("HyperframesPlayer composition behaviour outside video mode", () => {
       vi.advanceTimersByTime(150);
       expect(player.currentTime).toBe(2);
       expect(next.play).not.toHaveBeenCalled();
+    });
+
+    it("runs each film at the playback-rate set before it loaded", () => {
+      const player = createPlayer({ src: COMPOSITION, "playback-rate": "2" });
+      const first = loadTimeline(player);
+      player.setAttribute("src", "next.html");
+      const next = loadTimeline(player);
+
+      expect(first.timeScale).toHaveBeenCalledWith(2);
+      expect(next.timeScale).toHaveBeenCalledWith(2);
+    });
+
+    it("leaves a film's own speed alone when no playback-rate is set", () => {
+      const player = createPlayer({ src: COMPOSITION });
+
+      expect(loadTimeline(player).timeScale).not.toHaveBeenCalled();
     });
 
     it.each(["autoplay", "play()"])("honors %s for the replacement", (request) => {
