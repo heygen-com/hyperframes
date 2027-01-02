@@ -348,6 +348,7 @@ describe("add command pure helpers", () => {
     });
 
     it("leaves non-default block paths alone (no blind string replace)", () => {
+      expect(remapTarget(BLOCK_ITEM, "TEMPLATE.md", PATHS)).toBe("TEMPLATE.md");
       // A block's manifest could in future use a non-default target — make
       // sure the prefix match is anchored.
       expect(remapTarget(BLOCK_ITEM, "elsewhere/my-block.html", PATHS)).toBe(
@@ -464,6 +465,32 @@ describe("runAdd (integration, mocked registry)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(["compositions", "src/scenes/"])(
+    "keeps both editing contracts when adding two ad templates to %s",
+    async (blocks) => {
+      const dir = tmp();
+      const registry = new URL("../../../../registry/", import.meta.url);
+      vi.stubGlobal("fetch", async (input: string | URL) => {
+        const path = new URL(input).pathname.split("/").slice(2).join("/");
+        return new Response(readFileSync(new URL(path, registry), "utf8"));
+      });
+      try {
+        writeRegistryConfig(dir, { ...DEFAULT_TEST_PATHS, blocks });
+        const names = ["ai-answer-rank", "ai-chat-reveal"];
+        for (const name of names) await runAdd({ name, projectDir: dir, skipClipboard: true });
+
+        for (const name of names) {
+          expect(readFileSync(join(dir, blocks, `${name}.TEMPLATE.md`), "utf8")).toBe(
+            readFileSync(new URL(`blocks/${name}/TEMPLATE.md`, registry), "utf8"),
+          );
+        }
+        expect(existsSync(join(dir, "TEMPLATE.md"))).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("returns a warning for deprecated registry items while still installing", async () => {
     const dir = tmp();

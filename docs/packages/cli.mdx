@@ -341,6 +341,11 @@ you a clear error pointing at `init --example`.
 pull from and where files land. If it is missing but the directory has an
 `index.html`, a default one is written on first use.
 
+For blocks tagged `ad-template`, `add` saves each block's editing instructions
+as `<block-name>.TEMPLATE.md` in the configured blocks folder. For example,
+`npx hyperframes add ai-answer-rank` writes `compositions/ai-answer-rank.TEMPLATE.md`
+by default. An existing `TEMPLATE.md` at the project root stays in place.
+
 When an item declares `registryDependencies`, `add` installs its dependencies
 first, resolving them transitively. Before installing any item files, it checks
 `minCliVersion` on every resolved item and reports upgrade guidance for an

@@ -1343,7 +1343,7 @@
       tl.to(S, { iosN1: 1, duration: 0.72, ease: "none" }, 0.85);
       tl.to(S, { iosN2: 1, duration: 0.74, ease: "none" }, 1.7);
       tl.to(S, { iosN3: 1, duration: 0.76, ease: "none" }, 2.55);
-      tl.to({}, { duration: 15, ease: "none", onUpdate: render }, 0);
+      tl.eventCallback("onUpdate", render);
     </script>
   </body>
 </html>

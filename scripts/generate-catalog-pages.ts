@@ -124,8 +124,7 @@ interface CatalogEntry {
   tags: string[];
   /** Relative href within the docs site. */
   href: string;
-  /** Preview poster image path (relative to docs root). */
-  preview?: string;
+  preview: string;
 }
 
 // ── Discovery ──────────────────────────────────────────────────────────────
@@ -621,13 +620,14 @@ export function variablePreviewWrapper(src: string): string[] {
   ];
 }
 
-function catalogPreviewFor(kind: ItemKind, manifest: RegistryItem): string | undefined {
-  // The manifest is the source of truth. Thirteen items declare a preview with
-  // a video and no poster, and that omission is deliberate — no .png was ever
-  // produced for them.
-  if (manifest.preview) return manifest.preview.poster;
-  const dir = typeDir(kind);
-  return `${catalogImageBase}/${dir}/${manifest.name}.png`;
+export function catalogIndexPoster(
+  kind: ItemKind,
+  manifest: Pick<RegistryItem, "name" | "preview">,
+): string {
+  // The gallery publishes card JPEGs even for items with no full-size PNG.
+  return (
+    manifest.preview?.poster ?? `${catalogImageBase}-card/${typeDir(kind)}/${manifest.name}.jpg`
+  );
 }
 
 function yamlString(value: string): string {
@@ -923,7 +923,8 @@ export function stageProps(kind: ItemKind, manifest: RegistryItem): string[] {
 
 function recordedProps(kind: ItemKind, manifest: RegistryItem): string[] {
   const previewPath = `${catalogImageBase}/${typeDir(kind)}/${manifest.name}`;
-  const posterUrl = catalogPreviewFor(kind, manifest);
+  // A video-only manifest deliberately omits the full-size poster.
+  const posterUrl = manifest.preview ? manifest.preview.poster : `${previewPath}.png`;
   return [`  video="${previewPath}.mp4"`, ...(posterUrl ? [`  poster="${posterUrl}"`] : [])];
 }
 
@@ -1254,7 +1255,7 @@ function main(): void {
       description: manifest.description,
       tags: manifest.tags ?? [],
       href: `/catalog/${dir}/${manifest.name}`,
-      preview: catalogPreviewFor(kind, manifest),
+      preview: catalogIndexPoster(kind, manifest),
     });
   }
 

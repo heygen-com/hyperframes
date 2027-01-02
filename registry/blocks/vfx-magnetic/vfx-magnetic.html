@@ -171,7 +171,7 @@
         content="drawable"
         width="1920"
         height="1080"
-        style="position: absolute; top: 0; left: 0; z-index: -1; pointer-events: none"
+        style="position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none"
       >
         <div drawable class="page-content" id="content" style="width: 1920px; height: 1080px">
           <div class="page-inner">
@@ -361,29 +361,19 @@
         mouseY: 0.5,
         repel: 0,
         strength: 0,
-        progress: 0,
       };
 
       // ── GSAP Timeline ────────────────────────────────────────────────
       window.__timelines = window.__timelines || {};
       var tl = gsap.timeline({ paused: true });
 
-      // Driver tween
-      tl.to(
-        S,
-        {
-          progress: 1,
-          duration: 15,
-          ease: "none",
-          onUpdate: function () {
-            // Update cursor dot position
-            cursorDot.style.left = S.mouseX * W + "px";
-            cursorDot.style.top = S.mouseY * H + "px";
-            render(S.mouseX, S.mouseY, S.repel, S.strength);
-          },
-        },
-        0,
-      );
+      // Sample the cursor after every position and strength tween has updated.
+      tl.eventCallback("onUpdate", function () {
+        cursorDot.style.left = S.mouseX * W + "px";
+        cursorDot.style.top = S.mouseY * H + "px";
+        render(S.mouseX, S.mouseY, S.repel, S.strength);
+      });
+      tl.to({}, { duration: 15 }, 0);
 
       // Cursor appears
       tl.to(cursorDot, { opacity: 1, duration: 0.3 }, 0.5);
@@ -429,7 +419,8 @@
           ctx.drawElementImage(content, 0, 0, W, H);
           gl.bindTexture(gl.TEXTURE_2D, tex);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-          requestAnimationFrame(function () {
+          // Keep the first WebGL draw outside the paint handler to avoid a Chromium 147 crash.
+          scheduler.postTask(function () {
             render(S.mouseX, S.mouseY, S.repel, S.strength);
           });
         };

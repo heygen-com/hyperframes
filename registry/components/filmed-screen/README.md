@@ -22,11 +22,13 @@ Paste `filmed-screen.html` into the composition that owns the scene and put the 
 <canvas
   class="hf-filmed-screen"
   layoutsubtree
+  content="drawable"
   width="1920"
   height="1080"
   style="position:absolute;left:0;top:0;width:1920px;height:1080px"
 >
   <div
+    drawable
     class="hf-filmed-screen-scene"
     style="position:absolute;left:0;top:0;width:1920px;height:1080px"
   >
@@ -123,6 +125,8 @@ A `<canvas>` without `layoutsubtree` (p5, three.js, a 2D canvas) is sampled dire
 - **Keep the `<canvas layoutsubtree>` in the HTML.** The renderer picks screenshot capture for
   compositions that declare one. Created from script, it is never seen, the frame handshake is
   skipped and frames come out blank.
+- **Chrome 157+ requires `content="drawable"` on the canvas and `drawable` on its first child.**
+  Keep `layoutsubtree` for older Chrome versions and for the lens to identify DOM sources.
 - **`.hf-filmed-screen-scene` needs a pixel size.** `inset: 0` inside a layoutsubtree canvas
   measures 0×0 and captures nothing.
 - **Renders use screenshot capture on one worker**, so they are slower than drawElement capture.
