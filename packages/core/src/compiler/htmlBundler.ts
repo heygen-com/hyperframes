@@ -75,6 +75,7 @@ import {
   scopedModulePrelude,
   wrapScopedCompositionScript,
 } from "./compositionScoping";
+import { separateClashingKeyframes } from "./keyframeNames";
 import { validateHyperframeHtmlContract } from "./staticGuard";
 import { getHyperframeRuntimeScript } from "../generated/runtime-inline";
 import { readDeclaredDefaults } from "../runtime/getVariables";
@@ -1537,6 +1538,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const candidateInlineHosts = trackedCompositionHosts.filter(
     (host) => !host.hasAttribute("data-composition-src"),
   );
+  const templateStyles: CompositionStyle[][] = [];
   for (const templateEl of [...document.querySelectorAll("template[id]")]) {
     if (!isHtmlTemplate(templateEl)) continue;
     const templateId = templateEl.getAttribute("id") || "";
@@ -1587,6 +1589,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
         compStyleChunks,
       );
 
+      const firstStyle = compStyleChunks.length;
       if (innerRoot) {
         // Hoist styles into the collected style chunks
         for (const styleEl of plan.styleSources) {
@@ -1660,6 +1663,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
         host.innerHTML = innerDoc.body.innerHTML || "";
       }
+      templateStyles.push(compStyleChunks.slice(firstStyle));
       for (const el of plan.inertScriptsOutsideRoot)
         host.insertAdjacentHTML("beforeend", el.outerHTML);
     }
@@ -1667,6 +1671,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     // Remove the template element from the document
     templateEl.remove();
   }
+  const templateSheets = templateStyles.map((styles) => styles.map(({ css }) => css));
+  separateClashingKeyframes(templateSheets).forEach((rewrite, index) => {
+    if (rewrite) for (const style of templateStyles[index]!) style.css = rewrite(style.css);
+  });
 
   // A file named by several regular (or nomodule) tags runs once, as a composition's scripts do: a copy per tag grew
   // the page past memory. Data blocks each keep their text; every copy is charged to the page's budget.
