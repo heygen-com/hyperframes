@@ -56,6 +56,8 @@ function readFirstFramePixel(mediaPath: string, x: number, y: number): Rgb {
       mediaPath,
       "-frames:v",
       "1",
+      "-vf",
+      "scale=flags=neighbor+accurate_rnd,format=gbrp",
       "-f",
       "rawvideo",
       "-pix_fmt",
@@ -472,7 +474,10 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
           "-",
         ]).stdout,
       ];
-      const expected = pixelAt(fixture, `scale=in_color_matrix=${matrix}:in_range=tv,`);
+      const expected = pixelAt(
+        fixture,
+        `scale=in_color_matrix=${matrix}:in_range=tv:flags=neighbor+accurate_rnd,format=gbrp,`,
+      );
       const shown = pixelAt(result.framePaths.get(0)!, "");
       expect([expected.length, shown.length]).toEqual([3, 3]);
       const worst = Math.max(...shown.map((v, i) => Math.abs(v - expected[i]!)));
@@ -837,5 +842,199 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     expect(readdirSync(first.outputDir).filter((f) => f.endsWith(".jpg"))).toHaveLength(
       first.totalFrames,
     );
+  }, 60_000);
+
+  function buildBt709Patches(withAlpha = false) {
+    const steps = [0, 32, 64, 128, 192, 255];
+    const cols = 18;
+    const rows = 12;
+    const size = 16;
+    const width = cols * size;
+    const height = rows * size;
+    const planes = [
+      Buffer.alloc(width * height),
+      Buffer.alloc((width * height) / 4),
+      Buffer.alloc((width * height) / 4),
+      ...(withAlpha ? [Buffer.alloc(width * height)] : []),
+    ];
+    const expected: Array<{ rgb: Rgb; alpha: number }> = [];
+    const alphaSteps = [0, 128, 255];
+    let i = 0;
+    for (const r of steps) {
+      for (const g of steps) {
+        for (const b of steps) {
+          const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const yuv = [
+            Math.round(16 + (y * 219) / 255),
+            Math.round(128 + (((b - y) / 1.8556) * 224) / 255),
+            Math.round(128 + (((r - y) / 1.5748) * 224) / 255),
+          ];
+          const alpha = alphaSteps[i % alphaSteps.length]!;
+          const writePlane = (plane: Buffer, value: number, patchSize: number, stride: number) => {
+            const x0 = (i % cols) * patchSize;
+            const y0 = Math.floor(i / cols) * patchSize;
+            for (let row = y0; row < y0 + patchSize; row++) {
+              plane.fill(value, row * stride + x0, row * stride + x0 + patchSize);
+            }
+          };
+          writePlane(planes[0]!, yuv[0]!, size, width);
+          writePlane(planes[1]!, yuv[1]!, size / 2, width / 2);
+          writePlane(planes[2]!, yuv[2]!, size / 2, width / 2);
+          if (withAlpha) writePlane(planes[3]!, alpha, size, width);
+          const Y = ((yuv[0]! - 16) * 255) / 219;
+          const U = ((yuv[1]! - 128) * 255) / 224;
+          const V = ((yuv[2]! - 128) * 255) / 224;
+          const clamp = (c: number) => Math.min(255, Math.max(0, c));
+          expected.push({
+            rgb: [
+              clamp(Y + 1.5748 * V),
+              clamp(Y - 0.18732 * U - 0.46812 * V),
+              clamp(Y + 1.8556 * U),
+            ],
+            alpha: withAlpha ? alpha : 255,
+          });
+          i++;
+        }
+      }
+    }
+    return { cols, size, width, height, raw: Buffer.concat(planes), expected };
+  }
+
+  function patchChannelErrors(
+    framePath: string,
+    patches: ReturnType<typeof buildBt709Patches>,
+    checkAlpha: boolean,
+  ) {
+    const { width, data } = decodePng(readFileSync(framePath));
+    const misrounded: string[] = [];
+    const alphaMismatches: string[] = [];
+    for (const [i, want] of patches.expected.entries()) {
+      const x = (i % patches.cols) * patches.size + patches.size / 2;
+      const y = Math.floor(i / patches.cols) * patches.size + patches.size / 2;
+      const offset = (y * width + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        const err = data[offset + k]! - want.rgb[k]!;
+        if (Math.abs(err) > 0.51) misrounded.push(`p${i}c${k}:${err.toFixed(2)}`);
+      }
+      if (checkAlpha && data[offset + 3] !== want.alpha) {
+        alphaMismatches.push(`p${i}:${data[offset + 3]}!=${want.alpha}`);
+      }
+    }
+    return { misrounded, alphaMismatches };
+  }
+
+  it("extracts 216-patch BT.709 limited-range SDR png frames within 0.5 levels of exact RGB", async () => {
+    const patches = buildBt709Patches(false);
+    const clip = join(FIXTURE_DIR, "bt709-216-patches.mp4");
+    const tags = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+    const synth = spawnSync(
+      "ffmpeg",
+      [
+        ...["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p"],
+        ...["-s", `${patches.width}x${patches.height}`, "-r", "30", "-i", "-"],
+        ...["-vf", tags, "-c:v", "libx264", "-qp", "0", clip],
+      ],
+      { input: patches.raw },
+    );
+    expect(synth.status, synth.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "bt709-216-png", 0, 1 / 30, {
+      fps: 30,
+      outputDir: join(FIXTURE_DIR, "out-bt709-216-png"),
+      format: "png",
+    });
+
+    const frame = result.framePaths.get(0)!;
+    const chunks = pngChunkTypes(frame);
+    expect(chunks).toContain("sRGB");
+    expect(chunks).not.toContain("cICP");
+    expect(patchChannelErrors(frame, patches, false)).toEqual({
+      misrounded: [],
+      alphaMismatches: [],
+    });
+  }, 60_000);
+
+  it("keeps BT.709 RGB within 0.5 levels and exact alpha for transparent yuva420p SDR png frames", async () => {
+    const patches = buildBt709Patches(true);
+    const clip = join(FIXTURE_DIR, "bt709-216-alpha.webm");
+    const tags = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+    const synth = spawnSync(
+      "ffmpeg",
+      [
+        ...["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuva420p"],
+        ...["-s", `${patches.width}x${patches.height}`, "-r", "30", "-i", "-"],
+        ...["-vf", tags, "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-lossless", "1", clip],
+      ],
+      { input: patches.raw },
+    );
+    expect(synth.status, synth.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "yuva-216-png", 0, 1 / 30, {
+      fps: 30,
+      outputDir: join(FIXTURE_DIR, "out-yuva-216-png"),
+      format: "png",
+    });
+
+    const frame = result.framePaths.get(0)!;
+    const chunks = pngChunkTypes(frame);
+    expect(chunks).toContain("sRGB");
+    expect(chunks).not.toContain("cICP");
+    expect(patchChannelErrors(frame, patches, true)).toEqual({
+      misrounded: [],
+      alphaMismatches: [],
+    });
+  }, 60_000);
+
+  it("preserves exact RGB and alpha for already-rgba SDR sources extracted as png", async () => {
+    const width = 48;
+    const height = 16;
+    const alphas = [0, 128, 255];
+    const raw = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const offset = (y * width + x) * 4;
+        raw[offset] = 200;
+        raw[offset + 1] = 60;
+        raw[offset + 2] = 40;
+        raw[offset + 3] = alphas[Math.floor(x / 16)]!;
+      }
+    }
+    const clip = join(FIXTURE_DIR, "rgba-alpha.mov");
+    const synth = spawnSync(
+      "ffmpeg",
+      [
+        ...["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"],
+        ...["-s", `${width}x${height}`, "-r", "1", "-i", "-"],
+        ...["-c:v", "png", "-pix_fmt", "rgba", clip],
+      ],
+      { input: raw },
+    );
+    expect(synth.status, synth.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "rgba-mov-png", 0, 1, {
+      fps: 1,
+      outputDir: join(FIXTURE_DIR, "out-rgba-mov-png"),
+      format: "png",
+    });
+
+    const frame = result.framePaths.get(0)!;
+    const chunks = pngChunkTypes(frame);
+    expect(chunks).toContain("sRGB");
+    expect(chunks).not.toContain("cICP");
+    const decoded = decodePng(readFileSync(frame));
+    const sample = (x: number) => {
+      const offset = (8 * decoded.width + x) * 4;
+      return [
+        decoded.data[offset],
+        decoded.data[offset + 1],
+        decoded.data[offset + 2],
+        decoded.data[offset + 3],
+      ];
+    };
+    expect([sample(8), sample(24), sample(40)]).toEqual([
+      [200, 60, 40, 0],
+      [200, 60, 40, 128],
+      [200, 60, 40, 255],
+    ]);
   }, 60_000);
 });
