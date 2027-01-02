@@ -562,57 +562,9 @@ const DOM_LAYER_MASK_PREV_VISIBILITY_ATTR = "data-hf-dom-layer-mask-prev-visibil
 const DOM_LAYER_MASK_PREV_PRIORITY_ATTR = "data-hf-dom-layer-mask-prev-priority";
 
 /**
- * Mask the DOM so a single layer screenshot captures ONLY the layer's pixels.
- *
- * The HDR layered compositor walks z-ordered layers and blits each one over a
- * shared canvas. DOM layers are full-page screenshots — a naive screenshot
- * captures every painted pixel on the page, which means root background +
- * static overlays + sibling-scene content all overwrite previously composited
- * HDR content beneath. The mask narrows each screenshot to the elements that
- * actually belong to this layer.
- *
- * Strategy:
- *
- * 1. Inject a stylesheet that hides every body descendant
- *    (`body * { visibility: hidden !important }`) and re-shows the layer's
- *    elements (and their descendants, injected `__render_frame_*` siblings,
- *    and media color-grading canvases) via `visibility: visible !important`. CSS `visibility: visible`
- *    on a descendant overrides an ancestor's `visibility: hidden`, so deep
- *    layer elements remain visible even though intermediate parents are
- *    hidden by the mass-hide rule.
- * 2. Inline-hide each `extraHideId` (and its render-frame/color-grading siblings) with
- *    `visibility: hidden !important`, while first recording its previous
- *    inline visibility. Inline `!important` beats stylesheet `!important`,
- *    so this overrides the show rule for elements that fall under a show
- *    selector but should NOT paint — typically other-layer elements that are
- *    descendants of a container layer (for example HDR videos and other-layer
- *    SDR videos are descendants of `#root` when we capture the root DOM layer).
- * 3. Inline-hide timed descendants of shown elements that were hidden before
- *    the mask was installed. This covers idless child clips and same-layer
- *    descendants that the `extraHideIds` id list cannot represent.
- *
- * Only `visibility` is set on extraHideIds — never `opacity`. CSS opacity is
- * multiplicative through the descendant chain and a descendant cannot escape
- * an ancestor's `opacity: 0`. If `#root` is in `extraHideIds` and we set
- * `opacity: 0` on it, every descendant — including `#vid-5-b` and its
- * `__render_frame_vid-5-b__` IMG — becomes invisible even with
- * `visibility: visible !important`. `visibility` does NOT have this problem:
- * a descendant with `visibility: visible` overrides an ancestor's
- * `visibility: hidden`.
- *
- * Layout is preserved (visibility doesn't trigger reflow), so border-radius
- * clipping, overflow:hidden, and absolute positioning continue to apply to
- * the visible layer elements. Opacity is also preserved — an ancestor at
- * `opacity: 0` (e.g. an inactive scene during a transition) still
- * propagates to its descendants, which is the desired behavior during
- * cross-scene blends.
- *
- * With `paintAncestors`, the elements around the shown ones paint their own boxes too, so a scene
- * captured alone keeps the background it lies on.
- *
- * Idempotent across calls: an existing mask stylesheet is removed before a
- * new one is installed, so consecutive `applyDomLayerMask` invocations leave
- * exactly one stylesheet attached.
+ * Mask the page so a screenshot holds one layer: `showIds`, minus the `extraHideIds` inside them.
+ * It hides by `visibility`, never `opacity`: no descendant escapes an ancestor's opacity 0.
+ * `paintAncestors` also shows the boxes around the shown elements, so a scene keeps its background.
  */
 export async function applyDomLayerMask(
   page: Page,
