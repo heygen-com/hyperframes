@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/strikethrough-replace.html"
   title="Strikethrough Replace"
   variables={[{"id":"origin","type":"enum","role":"motion","label":"Origin","description":"Edge the strike grows out of as the timeline runs its scale from 0 to 1.","default":"left","options":[{"value":"left","label":"Left"},{"value":"center","label":"Center"},{"value":"right","label":"Right"}]},{"id":"thickness","type":"enum","role":"style","label":"Thickness","description":"Height of the strike line, from a hairline rule to a heavy bar.","default":"standard","options":[{"value":"thin","label":"Thin"},{"value":"standard","label":"Standard"},{"value":"thick","label":"Thick"}]},{"id":"tint","type":"enum","role":"style","label":"Tint","description":"Strike colour. Blue and violet ride --accent and --accent-2.","default":"red","options":[{"value":"red","label":"Red"},{"value":"amber","label":"Amber"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"}]},{"id":"tone","type":"enum","role":"style","label":"Tone","description":"Colour of both words: ink for light frames, paper for dark ones.","default":"ink","options":[{"value":"ink","label":"Ink"},{"value":"paper","label":"Paper"}]}]}
-  meta={{"category":"Typography & Text","badge":"Stable","codeLines":113}}
+  meta={{"category":"Typography & Text","badge":"Stable","codeLines":115}}
   attribution={{"path":"registry/components/strikethrough-replace","tags":["motion-primitive","typography"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/strikethrough-replace/strikethrough-replace.html"
@@ -55,8 +55,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
     - tone (ink | paper, default ink): colour of both words. ink is near-black
       for light frames, paper near-white for dark ones.
 
-  On every default the result is identical to the original: a 6px red line
-  wipes left to right across near-black text, then the replacement fades up.
+  On every default a 6px red line wipes left to right across near-black text,
+  then the replacement fades up. The strike sits in the first word's grid
+  column, so it is as wide as that word whatever the two words are.
 -->
 
 <div
@@ -88,8 +89,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   }
   .hf-catalog-strikethrough-replace i {
     position: absolute;
+    grid-column: 1 / 2;
     left: 0;
-    width: 48%;
+    width: 100%;
     height: var(--hf-strike-thickness, 6px);
     border-radius: 999px;
     background: var(--hf-strike-color, #ef4444);

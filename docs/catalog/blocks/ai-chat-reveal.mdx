@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/ai-chat-reveal.html"
   title="AI Chat Reveal"
   variables={[{"id":"botName","type":"string","role":"content","label":"Assistant name","description":"Name of the assistant answering in this mock chat. It belongs to the host product, never to the brand this video promotes.","portrays":["host_identity"],"default":"Assistant"},{"id":"userMessage","type":"string","role":"content","label":"User message","description":"The question typed on the keyboard and sent. Around 40 characters keeps the measured pacing.","default":"How do I turn my HTML into real video?"},{"id":"answer1","type":"string","role":"content","label":"Answer paragraph 1","description":"First streamed paragraph. It names the brand this video promotes and says what that brand does.","default":"You do not need an editor. HyperFrames renders the HTML you already write into deterministic, pixel-perfect video."},{"id":"answer2","type":"string","role":"content","label":"Answer paragraph 2","description":"Short second beat.","default":"It is markup, not magic."},{"id":"answer3","type":"string","role":"content","label":"Answer paragraph 3","description":"Lead-in to the list.","default":"What you get out of the box:"},{"id":"bullet1","type":"string","role":"content","label":"Bullet 1","description":"First list item.","default":"A catalog of motion primitives you install and own"},{"id":"bullet2","type":"string","role":"content","label":"Bullet 2","description":"Second list item.","default":"GSAP timelines that seek to any frame"},{"id":"bullet3","type":"string","role":"content","label":"Bullet 3","description":"Third list item.","default":"4K renders from a single CLI command"},{"id":"ecHeadline","type":"string","role":"content","label":"End-card headline","description":"Closing card headline. A | breaks the line.","default":"It's not magic.|It's HTML."},{"id":"ecSub","type":"string","role":"content","label":"End-card subline","description":"Positioning sentence of the brand this video promotes, on the closing card.","portrays":["subject_tagline"],"default":"Open-source video rendering — write HTML, ship pixel-perfect video."},{"id":"ecCta","type":"string","role":"content","label":"End-card CTA","description":"Closing-card button label, which names the brand this video promotes. Use the real name of that brand.","portrays":["subject_name"],"default":"Try HyperFrames"},{"id":"ecFooter","type":"string","role":"content","label":"End-card footer","description":"Domain of the brand this video promotes, letter-spaced at the very bottom. Use the real domain.","portrays":["subject_domain"],"default":"HYPERFRAMES.HEYGEN.COM"},{"id":"brandLogo","type":"image","role":"content","label":"Brand logo","description":"Transparent mark of the brand this video promotes, in the closing-card header.","portrays":["subject_logo"],"default":"assets/hyperframes-logo-white.svg"}]}
-  meta={{"duration":19.3333,"width":1080,"height":1920,"category":"Showcases","badge":"Stable","codeLines":1018}}
+  meta={{"duration":19.3333,"width":1080,"height":1920,"category":"Showcases","badge":"Stable","codeLines":1027}}
   attribution={{"author":"Miao Yang","path":"registry/blocks/ai-chat-reveal","tags":["showcase","mock-ui","ai","chat","vertical","ad-template"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/blocks/ai-chat-reveal/ai-chat-reveal.html"
@@ -803,6 +803,14 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           if (!t) return fallback;
           return t.length > max ? t.slice(0, max) : t;
         }
+        function graphemes(value) {
+          return Array.from(
+            new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value),
+            function (part) {
+              return part.segment;
+            },
+          );
+        }
 
         var botName = text(vars.botName, "Assistant", 24);
         var userMessage = text(vars.userMessage, "How do I turn my HTML into real video?", 60);
@@ -978,9 +986,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         tl.set("#acr-btn-send-grey", { autoAlpha: 0 }, TYPE_START);
         tl.set("#acr-btn-send-black", { autoAlpha: 1 }, TYPE_START);
         var t = TYPE_START;
-        for (var n = 2; n <= userMessage.length; n += 1) {
-          tl.set("#acr-ctext", { textContent: userMessage.slice(0, n) }, t);
-          t += KEY_GAPS[(n - 2) % KEY_GAPS.length];
+        var typed = graphemes(userMessage);
+        for (var n = Math.min(2, typed.length); n <= typed.length; n += 1) {
+          tl.set("#acr-ctext", { textContent: typed.slice(0, n).join("") }, t);
+          t += KEY_GAPS[Math.max(0, n - 2) % KEY_GAPS.length];
         }
         var typeEnd = t;
         /* caret blinks on a steady half-second while typing */

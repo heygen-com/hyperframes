@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/chat-thread.html"
   title="Chat Thread"
   variables={[{"id":"contact","type":"string","role":"content","label":"Contact","description":"Name in the thread header; the avatar shows its first letter.","default":"Rachel"},{"id":"unread","type":"number","role":"content","label":"Unread badge","description":"Count in the back-button badge. 0 hides it.","default":12,"min":0,"max":99,"step":1},{"id":"messages","type":"string","role":"content","label":"Messages","description":"Pipe-separated thread. Each entry picks its type by prefix: recv: or sent: for a text bubble, emoji: for a large emoji row, img for a media placeholder, card:Title~domain for a link card. Example: recv:hey|sent:look 👀|card:HyperFrames~hyperframes.heygen.com|emoji:🤯🤯🤯","default":"recv:what r u using for the launch video??|sent:wait look 👀|card:HyperFrames — Write HTML, render pixel-perfect video~hyperframes.heygen.com|recv:OMG IT'S HTML|emoji:🤯🤯🤯|sent:renders in 4K. no editor"},{"id":"beat","type":"number","role":"timing","label":"Beat","description":"Seconds between message arrivals.","default":1.7,"min":0.8,"max":3,"step":0.1},{"id":"dots","type":"enum","role":"timing","label":"Typing dots","description":"Show the three-dot indicator before received messages.","default":"on","options":[{"value":"on","label":"On"},{"value":"off","label":"Off"}]},{"id":"receipt","type":"enum","role":"content","label":"Delivered receipt","description":"Show Delivered under the last sent bubble, as iMessage does.","default":"on","options":[{"value":"on","label":"On"},{"value":"off","label":"Off"}]}]}
-  meta={{"category":"Motion Scenes","badge":"Stable","codeLines":663}}
+  meta={{"category":"Motion Scenes","badge":"Stable","codeLines":666}}
   attribution={{"author":"Miao Yang","path":"registry/components/chat-thread","tags":["motion-primitive","chat","mock-ui","conversation","vertical"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/chat-thread/chat-thread.html"
@@ -490,7 +490,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
               return Math.min(max, Math.max(min, n));
             }
             var contact = text(vars.contact, "Rachel", 16);
-            document.getElementById("cht-avatar").textContent = contact.charAt(0).toUpperCase();
+            var initial = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+              .segment(contact)
+              .containing(0).segment;
+            document.getElementById("cht-avatar").textContent = initial.toUpperCase();
             var namePill = document.getElementById("cht-name");
             namePill.innerHTML = "";
             namePill.appendChild(document.createTextNode(contact));
