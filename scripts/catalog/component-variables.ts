@@ -164,7 +164,9 @@ function inlineBlocks(snippetHtml: string, pattern: RegExp): string[] {
 }
 
 /** Layer a component snippet's variable machinery onto its demo. */
-export function layerVariablesOntoDemo(demoHtml: string, snippetHtml: string): LayerResult {
+export function layerVariablesOntoDemo(demoHtml: string, snippet: string): LayerResult {
+  // Usage notes can mention an opening <style> or <script> before the actual block.
+  const snippetHtml = snippet.replace(/<!--[\s\S]*?-->/g, "");
   const reason = refuseReason(demoHtml, snippetHtml);
   if (reason) return { applied: false, html: demoHtml, reason };
 

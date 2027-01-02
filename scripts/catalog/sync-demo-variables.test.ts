@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
 
 import { syncDemoVariables } from "./sync-demo-variables.ts";
@@ -25,6 +28,27 @@ describe("component demos carry their snippet's variables", () => {
       `these demos no longer carry their snippet's variables, so their catalog ` +
         `page would render a dead panel. Run: npx tsx scripts/catalog/sync-demo-variables.ts`,
     ).toEqual([]);
+  });
+
+  it("keeps whole words in the Bottom Up Letters demo when its timeline starts", () => {
+    const file = new URL("../../registry/components/bottom-up-letters/demo.html", import.meta.url);
+    const win = new Window({ settings: { disableJavaScriptEvaluation: true } });
+    try {
+      const { document } = win;
+      document.body.innerHTML = readFileSync(file, "utf8");
+      const context = {
+        document,
+        window: { __hyperframes: { getVariables: () => ({ unit: "word" }) } },
+        gsap: { timeline: () => ({ to() {}, fromTo() {} }) },
+      };
+      for (const script of document.querySelectorAll("script:not([src])")) {
+        runInNewContext(script.textContent, context);
+      }
+      const spans = document.querySelectorAll(".hf-bottom-up-letters-char");
+      expect(Array.from(spans, (span) => span.textContent)).toEqual(["Build", "with", "motion"]);
+    } finally {
+      win.close();
+    }
   });
 
   it("actually inspects the catalog rather than passing on an empty set", () => {

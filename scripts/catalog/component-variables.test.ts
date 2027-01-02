@@ -70,6 +70,12 @@ describe("layerVariablesOntoDemo", () => {
     expect(result).toHaveProperty("reason", "demo already declares its variables");
   });
 
+  it("ignores style and script tags in a snippet's usage notes", () => {
+    const documented = `<!-- Read the <style> and <script> elements below. -->
+${snippet}`;
+    expect(layerVariablesOntoDemo(demo, documented)).toEqual(layerVariablesOntoDemo(demo, snippet));
+  });
+
   it("does not copy a src script, which would re-run a shared library", () => {
     const withSrc = snippet.replace(
       "<style>",
