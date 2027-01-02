@@ -47,6 +47,7 @@ const INPUT_SITES: Record<string, Site[]> = {
   "engine/src/services/streamingEncoder.ts": [
     own("the pipe the render writes"),
     own("the pipe the render writes"),
+    own("the pipe the render writes"),
   ],
   "engine/src/services/videoFrameExtractor.ts": [
     carried("...decodeArgs", EXTRACTOR_ARGS),
