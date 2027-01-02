@@ -287,6 +287,28 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("gives zero-length words in an OpenAI response the gap around them", () => {
+    const path = tmpFile(
+      "openai-zero-length.json",
+      JSON.stringify({
+        words: [
+          { word: "Hello", start: 0, end: 0.5 },
+          { word: "", start: 0.7, end: 0.7 },
+          { word: "to", start: 1, end: 1 },
+          { word: "the", start: 1, end: 1 },
+          { word: "world", start: 1.5, end: 2 },
+        ],
+      }),
+    );
+    const { words } = loadTranscript(path);
+    expect(words.map(({ text, start, end }) => [text, start, end])).toEqual([
+      ["Hello", 0, 0.5],
+      ["to", 0.5, 1],
+      ["the", 1, 1.5],
+      ["world", 1.5, 2],
+    ]);
+  });
+
   it("keeps neighbouring captions apart when joining them would read as markup", () => {
     const words = [
       { id: "w0", text: "index<length", start: 1, end: 3 },
