@@ -6509,11 +6509,6 @@ async function executeRenderPipeline(input: {
               useStreamingEncode: capturePlan.kind === "sdr_streaming",
               forceScreenshot: capturePlan.forceScreenshot,
             });
-            observability.checkpoint("capture_strategy", "disk_headroom_degraded", {
-              plan: capturePlan.kind,
-              workerCount: capturePlan.workerCount,
-            });
-            observability.clearFailure("capture_disk");
             const degradeFrameStart = Date.now();
             const streamingRes = await invokeStreaming();
             if (!streamingRes.success) {
@@ -6523,6 +6518,14 @@ async function executeRenderPipeline(input: {
               );
             }
             applyStreamingCaptureResult(streamingRes, Date.now() - degradeFrameStart);
+            // Recovery is recorded only now that the streaming retry has
+            // succeeded: had it failed to start (or thrown), the disk
+            // attempt's failure would still brand the render.
+            observability.checkpoint("capture_strategy", "disk_headroom_degraded", {
+              plan: capturePlan.kind,
+              workerCount: capturePlan.workerCount,
+            });
+            observability.clearFailure("capture_disk");
             // captureRes stays undefined: the disk tail below (consume the
             // disk result and encode from frames) is skipped — the streaming
             // encoder already encoded.
