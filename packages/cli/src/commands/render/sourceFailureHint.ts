@@ -44,7 +44,6 @@ function missingAudioHint(error: Error): string | null {
   const { warnings } = error as { warnings?: unknown };
   if (!Array.isArray(warnings) || warnings.length === 0) return null;
   const notFound = warnings.every((warning) => {
-    // `audioFailures` is a sample of the first 16 tracks; `failureReasons` covers them all.
     const reasons: unknown = warning?.details?.failureReasons;
     return (
       Array.isArray(reasons) &&
