@@ -37,6 +37,7 @@ import { parseMutable } from "./engine/model.js";
 import type { ParsedDocument } from "./engine/model.js";
 import { applyOp, validateOp, type MutationResult } from "./engine/mutate.js";
 import {
+  createClipTimingResolver,
   getGsapScripts,
   resolveScoped,
   declarationCarriers,
@@ -52,7 +53,6 @@ import {
   parseHTMLContent,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler/html-document";
-import { readClipTiming, type ClipTiming } from "@hyperframes/core/composition-contract";
 import {
   readDeclaredDefaults,
   validateVariables,
@@ -475,31 +475,9 @@ class CompositionImpl implements Composition {
       this._gsapLabelCache = scripts.length ? { scripts: [...scripts], labels: allLabels } : null;
     }
 
-    // refId resolves as a bare hf-id (top level first), unlike the runtime's
-    // composition-scoped `id` lookup. The shared contract owns parsing, canonical
-    // duration preference, clamping, and legacy data-end; this adapter only supplies lookup.
-    const timingCache = new Map<Element, ClipTiming>();
-    const visiting = new Set<Element>();
-    const resolveTiming = (el: Element): ClipTiming => {
-      const cached = timingCache.get(el);
-      if (cached) return cached;
-      if (visiting.has(el)) return readClipTiming(el);
-      visiting.add(el);
-      try {
-        const timing = readClipTiming(el, {
-          resolveReferenceEnd: (refId) => {
-            const target = resolveScoped(this.parsed.document, refId);
-            if (!target) return null;
-            const targetTiming = resolveTiming(target);
-            return targetTiming.end ?? targetTiming.start;
-          },
-        });
-        timingCache.set(el, timing);
-        return timing;
-      } finally {
-        visiting.delete(el);
-      }
-    };
+    // The shared contract owns parsing, canonical duration preference, clamping, and legacy
+    // data-end; this adapter only supplies the lookup of a referenced clip.
+    const resolveTiming = createClipTimingResolver(this.parsed.document);
 
     const result: Record<HfId, ElementTimingSnapshot> = {};
     const elements = this.getElements();

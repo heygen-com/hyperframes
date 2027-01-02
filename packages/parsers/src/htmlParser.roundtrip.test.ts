@@ -48,6 +48,19 @@ describe("T1 — parse→serialize round-trip (DOM/timing)", () => {
     }
   });
 
+  it("keeps the source in-point separate from the timeline start when regenerating media", () => {
+    const parsed = parseHtml(`
+      <video src="v.mp4" data-start="1" data-duration="2" data-playback-start="4.5"></video>
+      <audio src="a.mp3" data-start="3" data-duration="2" data-playback-start="6" data-media-start="9"></audio>
+    `);
+    const expected = [
+      { type: "video", startTime: 1, mediaStartTime: 4.5 },
+      { type: "audio", startTime: 3, mediaStartTime: 6 },
+    ];
+    expect(parsed.elements).toMatchObject(expected);
+    expect(parseHtml(serialize(parsed)).elements).toMatchObject(expected);
+  });
+
   it("preserves element types through one round-trip", () => {
     const html = `
       <html><body><div id="stage">

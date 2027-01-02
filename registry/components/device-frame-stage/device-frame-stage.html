@@ -306,15 +306,10 @@
           var screen = root.querySelector(".device-screen");
           var viewport = root.querySelector(".screen-viewport");
 
-          var declared = {};
-          try {
-            JSON.parse(html.getAttribute("data-composition-variables") || "[]").forEach(
-              function (variable) {
-                declared[variable.id] = variable.default;
-              },
-            );
-          } catch (error) {}
-          var vars = Object.assign({}, declared, window.__hfVariables || {});
+          var vars =
+            window.__hyperframes && window.__hyperframes.getVariables
+              ? window.__hyperframes.getVariables()
+              : {};
 
           var device = vars.device === "tablet" ? "tablet" : "phone";
           var cutout = vars.cutout === "island" || vars.cutout === "notch" ? vars.cutout : "none";
