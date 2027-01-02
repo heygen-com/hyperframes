@@ -40,7 +40,11 @@ type Opened = Awaited<ReturnType<typeof project>>;
 type Turn = Awaited<ReturnType<Opened["history"]["beginWindow"]>>;
 
 /** What can happen in an order: Studio saves whose claims come late, drops, two agents, and writes nobody claims. */
-function writers({ history, projectDir, read, write }: Opened, pick: (count: number) => number) {
+function writers(
+  { history, projectDir, read, write }: Opened,
+  pick: (count: number) => number,
+  filedToo: boolean,
+) {
   const trace: string[] = [];
   const claims: (() => Promise<unknown>)[] = [];
   const turns: Turn[] = [];
@@ -78,7 +82,8 @@ function writers({ history, projectDir, read, write }: Opened, pick: (count: num
   };
   const save = async () => {
     const path = page();
-    const options = { ...serve(path, "studio"), ...(drop && pick(2) && { coalesceKey: drop }) };
+    const key = drop && pick(2) && { coalesceKey: drop };
+    const options = { ...serve(path, "studio"), ...key, filedToo };
     claims.push(() => {
       trace.push(`claim ${path}`);
       return history.claim(you, "Save", [path], options);
@@ -110,10 +115,10 @@ function writers({ history, projectDir, read, write }: Opened, pick: (count: num
   return { trace, settle, act: () => acts[pick(acts.length)]!() };
 }
 
-async function inOrder(seed: number, diskFills: boolean) {
+async function inOrder(seed: number, diskFills: boolean, filedToo: boolean) {
   const pick = randomFrom(seed);
   const opened = await project(START, { quietMs: 60_000, undoScope: "everyone" });
-  const { trace, act, settle } = writers(opened, pick);
+  const { trace, act, settle } = writers(opened, pick, filedToo);
   for (let i = 0; i < 14; i++) {
     const full = diskFills && pick(4) === 0;
     if (!full) await act();
@@ -130,8 +135,8 @@ async function inOrder(seed: number, diskFills: boolean) {
 }
 
 /** Each step follows the last, the last is what is on disk, and every undo leads back to the start. */
-async function holds(seed: number, diskFills: boolean) {
-  const { history, read, order } = await inOrder(seed, diskFills);
+async function holds(seed: number, diskFills: boolean, filedToo: boolean) {
+  const { history, read, order } = await inOrder(seed, diskFills, filedToo);
   const last = new Map<string, string | null>();
   for (const { path, before, after } of history.list().flatMap(({ files }) => files)) {
     if (last.has(path)) expect(before, `${path}, ${order}`).toBe(last.get(path));
@@ -146,15 +151,21 @@ async function holds(seed: number, diskFills: boolean) {
 }
 
 it.each([
-  [1, false],
-  [9, false],
-  [17, false],
-  [1, true],
-  [9, true],
-  [17, true],
+  [1, false, false],
+  [9, false, false],
+  [17, false, false],
+  [1, true, false],
+  [9, true, false],
+  [17, true, false],
+  [1, false, true],
+  [9, false, true],
+  [1, true, true],
+  [9, true, true],
 ])(
-  "late claims in any order hold, seeds from %d, the disk full at times: %s",
-  async (from, diskFills) => {
-    await Promise.all(Array.from({ length: 8 }, (_, more) => holds(from + more, diskFills)));
+  "late claims in any order hold, seeds from %d, the disk full at times: %s, taking filed changes too: %s",
+  async (from, diskFills, filedToo) => {
+    await Promise.all(
+      Array.from({ length: 8 }, (_, more) => holds(from + more, diskFills, filedToo)),
+    );
   },
 );
