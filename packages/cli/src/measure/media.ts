@@ -1,7 +1,18 @@
 // Decode with ffmpeg into raw arrays, so measuring and comparing need nothing but node and ffmpeg.
 // Ported from the Studio's viral-clone media.mjs and tool.mjs.
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -401,9 +412,53 @@ export function videoClip(
   };
 }
 
+type ClipOptions = Omit<ReadOptions, "start" | "seconds">;
+
 /** A clip's frames of one ROI as raw RGB (or grey) bytes. */
-export function readClip(clip: Clip, opts: Omit<ReadOptions, "start" | "seconds"> = {}): Frames {
-  const { roi, width = 0, gray = false, fps = 0, limit } = opts;
+export function readClip(clip: Clip, opts: ClipOptions = {}): Frames {
+  const { filters, w, h } = sized(clip, opts);
+  return decode(clip.input, filters, w, h, opts.gray, opts.limit);
+}
+
+export interface FrameFile {
+  count: number;
+  w: number;
+  h: number;
+  /** Frame `i`, in `into` when given. */
+  read(i: number, into?: Uint8Array): Uint8Array;
+}
+
+/** Like {@link readClip}, for a clip of any length: `use` reads the frames it needs, and the file is then removed. */
+export function withClipFrames<T>(clip: Clip, opts: ClipOptions, use: (film: FrameFile) => T): T {
+  const { filters, w, h } = sized(clip, opts);
+  const size = w * h * (opts.gray ? 1 : 3);
+  const work = mkdtempSync(join(tmpdir(), "hf-measure-clip-"));
+  let fd: number | undefined;
+  try {
+    const file = (fd = openSync(join(work, "frames.raw"), "w+"));
+    // Off Windows an open file can lose its name, so a run that is killed leaves nothing behind.
+    if (process.platform !== "win32") rmSync(work, { recursive: true, force: true });
+    execFileSync(
+      ffmpegBin(),
+      [...FFMPEG_QUIET, ...rawFrames(clip.input, filters, opts.gray, opts.limit)],
+      { windowsHide: true, stdio: ["ignore", file, "pipe"] },
+    );
+    const read = (i: number, into: Uint8Array = new Uint8Array(size)) => {
+      for (let got = 0; got < size; ) {
+        const n = readSync(file, into, got, size - got, i * size + got);
+        if (!n) throw new Error(`frame ${i} is cut short`);
+        got += n;
+      }
+      return into;
+    };
+    return use({ count: Math.floor(fstatSync(file).size / size), w, h, read });
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function sized(clip: Clip, { roi, width = 0, gray = false, fps = 0 }: ClipOptions) {
   const filters = [...clip.filters];
   if (fps) filters.push(`fps=${fps}`);
   let [w, h] = [clip.width, clip.height];
@@ -419,7 +474,7 @@ export function readClip(clip: Clip, opts: Omit<ReadOptions, "start" | "seconds"
     filters.push(`scale=${width}:${outH}`);
     [w, h] = [width, outH];
   }
-  return decode(clip.input, filters, w, h, gray, limit);
+  return { filters, w, h };
 }
 
 type PickOptions = Omit<ReadOptions, "start" | "seconds" | "fps" | "limit">;
@@ -577,6 +632,17 @@ export function readFrames(path: string, opts: ReadOptions = {}): Frames {
   return readClip(videoClip(path, opts.start, opts.seconds), opts);
 }
 
+const rawFrames = (input: string[], filters: string[], gray = false, limit?: number): string[] => [
+  ...input,
+  "-an",
+  "-vf",
+  [...filters, `format=${gray ? "gray" : "rgb24"}`].join(","),
+  ...(limit ? ["-frames:v", String(limit)] : []),
+  "-f",
+  "rawvideo",
+  "-",
+];
+
 /** Every frame (or the first `limit`) ffmpeg's `input` arguments yield after `filters`, which must end at `w`x`h`. */
 export function decode(
   input: string[],
@@ -586,16 +652,7 @@ export function decode(
   gray = false,
   limit?: number,
 ): Frames {
-  const raw = runFfmpeg([
-    ...input,
-    "-an",
-    "-vf",
-    [...filters, `format=${gray ? "gray" : "rgb24"}`].join(","),
-    ...(limit ? ["-frames:v", String(limit)] : []),
-    "-f",
-    "rawvideo",
-    "-",
-  ]);
+  const raw = runFfmpeg(rawFrames(input, filters, gray, limit));
   const size = w * h * (gray ? 1 : 3);
   const frames: Uint8Array[] = [];
   for (let i = 0; i + size <= raw.length; i += size) frames.push(raw.subarray(i, i + size));

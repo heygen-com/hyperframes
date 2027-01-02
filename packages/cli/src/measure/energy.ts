@@ -1,13 +1,30 @@
 // Body and camera motion where the pixels differ (a regenerated shot, another person, another room), ported from
 // the Studio's motion-energy.mjs. Both clips share one 12 fps grid, as mixed 24/30 fps skews per-frame differences.
-import { meanAbsDiff, pearson, ratioOf, readClip, round, type Clip, type Roi } from "./media.js";
+import {
+  meanAbsDiff,
+  pearson,
+  ratioOf,
+  round,
+  withClipFrames,
+  type Clip,
+  type Roi,
+} from "./media.js";
 
 const ENERGY_RATE = 12;
 const STILL_SHOT_GREY_LEVELS = 0.1;
 
 export function energyCurve(clip: Clip, roi?: Roi): number[] {
-  const { frames } = readClip(clip, { fps: ENERGY_RATE, width: 270, gray: true, roi });
-  return frames.slice(1).map((f, i) => meanAbsDiff(f, frames[i]!));
+  const opts = { fps: ENERGY_RATE, width: 270, gray: true, roi };
+  return withClipFrames(clip, opts, (film) => {
+    const curve: number[] = [];
+    let [before, now] = [new Uint8Array(film.w * film.h), new Uint8Array(film.w * film.h)];
+    for (let i = 0; i < film.count; i++) {
+      film.read(i, now);
+      if (i) curve.push(meanAbsDiff(now, before));
+      [before, now] = [now, before];
+    }
+    return curve;
+  });
 }
 
 export interface EnergyComparison {

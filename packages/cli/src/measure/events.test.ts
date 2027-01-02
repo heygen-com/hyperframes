@@ -50,6 +50,11 @@ describe.skipIf(noTools)("detectEvents", () => {
     expect(of("cut").map((e) => e.frame)).toEqual([50]);
     expect(of("hold").length).toBeGreaterThan(0);
 
+    // The strip's pictures are kept, each under its own frame's index.
+    const all = readFrames(video, { roi: [0, 0, 320, 180], width: 160 }).frames;
+    expect([...found.rgb.keys()]).toEqual(expect.arrayContaining([12, 29, 30, 49, 50]));
+    for (const [i, frame] of found.rgb) expect(Buffer.from(frame).equals(all[i]!)).toBe(true);
+
     const windows = lookWindows(found.events, info.fps);
     expect(windows.map((w) => w.what[0]!.split(" ")[0])).toEqual(["appear", "flash", "cut"]);
     expect(windows[1]!.onset_frames).toEqual([30]);
