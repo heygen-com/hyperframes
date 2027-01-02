@@ -27,6 +27,7 @@ import {
 } from "../compiler/compositionScoping";
 import { parseImportMap } from "../compiler/importMaps";
 import { hasSameLink } from "../compiler/scriptRuns";
+import { separateClashingKeyframes } from "../compiler/keyframeNames";
 import {
   namespaceCollidingSvgIds,
   sceneClipRoots,
@@ -902,6 +903,14 @@ export async function loadCompositions(params: LoadCompositionsParams): Promise<
     new Set(external.map(({ host }) => host)),
   );
   const initial = [...external, ...inline];
+  const sheets = initial.map(({ styles }) => styles.map(({ authored }) => authored));
+  separateClashingKeyframes(sheets).forEach((rewrite, index) => {
+    if (!rewrite) return;
+    for (const style of initial[index]!.styles) {
+      style.authored = style.applied = rewrite(style.authored);
+      style.element.textContent = style.applied;
+    }
+  });
   namespaceMountedSvgIds([...initial, rootScope], finalizedIds);
   await Promise.all(external.map((composition) => composition.runScripts()));
 

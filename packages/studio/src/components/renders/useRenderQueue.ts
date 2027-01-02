@@ -323,7 +323,7 @@ export function useRenderQueue(
       activeJobRef.current = jobId;
 
       // Track progress via SSE
-      const es = new EventSource(`/api/render/${jobId}/progress`);
+      const es = new EventSource(`/api/render/${encodeURIComponent(jobId)}/progress`);
       eventSourceRef.current = es;
 
       es.addEventListener("progress", (event) => {
@@ -386,7 +386,9 @@ export function useRenderQueue(
         ),
       );
       try {
-        const res = await studioApiFetch(`/api/render/${jobId}/cancel`, { method: "POST" });
+        const res = await studioApiFetch(`/api/render/${encodeURIComponent(jobId)}/cancel`, {
+          method: "POST",
+        });
         if (!res.ok && res.status !== 404) {
           setActionError("Couldn't cancel on the server. The render may still be running.");
           return;
@@ -413,7 +415,9 @@ export function useRenderQueue(
       setActionError(null);
       closeActiveEventSource(jobId);
       try {
-        const res = await studioApiFetch(`/api/render/${jobId}`, { method: "DELETE" });
+        const res = await studioApiFetch(`/api/render/${encodeURIComponent(jobId)}`, {
+          method: "DELETE",
+        });
         if (!res.ok) {
           setActionError("Couldn't delete the render. It's still on disk.");
           return;

@@ -24,6 +24,7 @@ import {
   mkdirWithinProject,
   resolveWithinProject,
 } from "../helpers/safePath.js";
+import { requestSubPath } from "../helpers/requestSubPath.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { parseEncoderOptions, type EncoderOptionsBody } from "../helpers/encoderOptions.js";
@@ -409,7 +410,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
   api.get("/projects/:id/renders/file/*", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    const filename = c.req.path.split("/renders/file/")[1];
+    const filename = requestSubPath(c.req.url, "projects/:id/renders/file");
     if (!filename) return c.json({ error: "missing filename" }, 400);
     const rendersDir = adapter.rendersDir(project);
     // Containment guard: the filename is attacker-controlled wildcard input, so

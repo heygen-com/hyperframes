@@ -40,12 +40,30 @@ function unreadableAudioHint(error: Error): string | null {
   return `Cannot read audio from ${terminalText(audio.path)}. If it plays elsewhere, check the file extension and rename it to match the format (for example, .mp3). Otherwise, replace it.`;
 }
 
+function missingAudioHint(error: Error): string | null {
+  const { warnings } = error as { warnings?: unknown };
+  if (!Array.isArray(warnings) || warnings.length === 0) return null;
+  const notFound = warnings.every((warning) => {
+    const reasons: unknown = warning?.details?.failureReasons;
+    return (
+      Array.isArray(reasons) &&
+      reasons.length > 0 &&
+      reasons.every((reason) => reason === "source_not_found")
+    );
+  });
+  if (!notFound) return null;
+  return "The render could not find or open a file for the <audio> named above. Check its `src`, that the file is inside the project folder, and that you have permission to read it.";
+}
+
 /** The hint for a source failure, or null when the failure is not one this can explain. */
 export function sourceFailureHint(error: unknown): string | null {
   let seen: unknown = error;
   for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
     const fileHint =
-      textPayloadHint(seen) ?? unreadableVideoHint(seen) ?? unreadableAudioHint(seen);
+      textPayloadHint(seen) ??
+      unreadableVideoHint(seen) ??
+      unreadableAudioHint(seen) ??
+      missingAudioHint(seen);
     if (fileHint !== null) return fileHint;
     const { code, failures } = seen as { code?: unknown; failures?: unknown };
     if (code === "VIDEO_SOURCE_UNRENDERABLE" && Array.isArray(failures)) {

@@ -86,6 +86,8 @@ function scopeSelector(
   return `${scopeOnce(authored).trim()}, ${scopeOnce(wrapperAlone).trim()}`;
 }
 
+const DOCUMENT_BOXES = /^(?:(?:html|:root)(?:\s*>\s*|\s+))?(?:html|body|:root)(?=[\s>]|$)/i;
+
 function scopeSelectorOnce(
   selector: string,
   scope: string,
@@ -103,18 +105,12 @@ function scopeSelectorOnce(
   const trimmed = selectorWithoutRootTiming.trim();
   if (!trimmed) return selector;
   if (trimmed === "*") return selector;
-  if (/^(html|body|:root)$/i.test(trimmed)) {
+  const documentBoxes = scopeRootSelectors ? DOCUMENT_BOXES.exec(trimmed)?.[0] : undefined;
+  if (documentBoxes === trimmed || /^(html|body|:root)$/i.test(trimmed)) {
     // A mounted/inlined sub-comp's document-level selectors must not style the
     // PARENT (a sub-comp `body { width/height/overflow }` would clobber the host
     // <body> and clip the preview/render). Remap to the comp's own box. A
     // top-level compile (scopeRootSelectors falsy) legitimately owns the document.
-    //
-    // Coverage is intentionally BARE-only: compound forms (`body.dark`,
-    // `body[data-theme]`, `body:hover`, `html body`, `:root .x`) fall through to
-    // general scoping below. That is byte-identical to pre-fix behavior — those
-    // selectors never matched the parent <body> (it has no data-composition-id),
-    // so there was no clobber to fix. The bare forms are the ones that actually
-    // caused the parent-body clobber, which is what this remap targets.
     return scopeRootSelectors ? compositionBoxSelector(scope) : selector;
   }
   // Authored-root patterns must follow the renamed instance, not require a nested root.
@@ -142,16 +138,22 @@ function scopeSelectorOnce(
     selectorWithoutRootTiming.length - selectorWithoutRootTiming.trimStart().length,
   );
   const trailing = selectorWithoutRootTiming.slice(selectorWithoutRootTiming.trimEnd().length);
+  // The scene's box stands in for the page's, with a `:not()` that weighs as much as the name it replaces.
+  const box = (documentBoxes?.match(/html|body|:root/gi) ?? []).reduce(
+    (text, name) => `${text}:not(${name})`,
+    scope,
+  );
+  const inScene = trimmed.slice(documentBoxes?.length ?? 0).trimStart();
   if (compoundAuthoredRoot) {
     const authoredRootAttr = authoredRootId
       ? `[${AUTHORED_ROOT_ID_ATTR}="${escapeCssAttributeValue(authoredRootId)}"]`
       : null;
-    if (authoredRootAttr && trimmed.startsWith(authoredRootAttr)) {
-      const rest = trimmed.slice(authoredRootAttr.length);
-      return `${leading}${scope}${authoredRootAttr}${rest}${trailing}`;
+    const fromRoot = documentBoxes ? inScene.replace(/^>\s*/, "") : inScene;
+    if (authoredRootAttr && fromRoot.startsWith(authoredRootAttr)) {
+      return `${leading}${box}${fromRoot}${trailing}`;
     }
   }
-  return `${leading}${scope} ${trimmed}${trailing}`;
+  return `${leading}${box} ${inScene}${trailing}`;
 }
 
 function normalizeCompositionRootSelector(
@@ -631,6 +633,18 @@ function buildScopedRuntimeInstallerExpression(): string {
     }
     return __hfTimelineRegistryProxy;
   };
+  var __hfKeepMountedTimelines = function(next, current) {
+    var own = next[__hfCompId];
+    if (__hfCompId !== __hfTimelineCompId && own !== undefined && own !== current[__hfCompId]) {
+      delete next[__hfCompId];
+      next[__hfTimelineCompId] = own;
+    }
+    Object.keys(current).forEach(function(id) {
+      if (next[id] === undefined) next[id] = current[id];
+    });
+    if (own !== undefined && next[__hfCompId] === undefined) next[__hfCompId] = own;
+    return next;
+  };
   var __hfBaseHyperframes = window.__hyperframes;
   var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfScopedWindow = typeof Proxy === "function"
@@ -646,7 +660,7 @@ function buildScopedRuntimeInstallerExpression(): string {
         set: function(target, prop, value) {
           if (prop === "__timelines") {
             if (value === __hfTimelineRegistryProxy) return true;
-            target.__timelines = value || {};
+            target.__timelines = __hfKeepMountedTimelines(value || {}, target.__timelines || {});
             __hfTimelineRegistryProxy = null;
             return true;
           }
