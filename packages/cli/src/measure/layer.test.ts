@@ -125,4 +125,14 @@ describe("hiddenCopy", () => {
     expect(() => readFileSync(join(copy, "renders", "big.mp4"))).toThrow();
     expect(readFileSync(join(src, "index.html"), "utf8")).not.toContain("<style>");
   });
+
+  // Node 22's native directory copy kills the process on Windows for such a path, without an error.
+  it("copies the folders of a project whose path has non-ASCII characters", () => {
+    const src = join(mkdtempSync(join(tmpdir(), "layer-src-")), "Проект");
+    mkdirSync(join(src, "assets"), { recursive: true });
+    writeFileSync(join(src, "index.html"), "<html><head></head><body></body></html>");
+    writeFileSync(join(src, "assets", "logo.svg"), "<svg/>");
+    const copy = hiddenCopy(src, ".cap");
+    expect(readFileSync(join(copy, "assets", "logo.svg"), "utf8")).toBe("<svg/>");
+  });
 });
