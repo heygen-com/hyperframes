@@ -656,6 +656,7 @@ class Engine {
   overwritten = new Map<string, Map<string, string>>();
   stopHearing: (() => void) | undefined;
   savesWhileOpening: Promise<unknown> | undefined = Promise.resolve();
+  firstReplaced = new Map<string, string>();
   writeToken: string | undefined;
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
@@ -953,6 +954,7 @@ class Engine {
   }
 
   keepReplaced(path: string, hash: string, bytes: string | Uint8Array): void {
+    if (this.savesWhileOpening && !this.firstReplaced.has(path)) this.firstReplaced.set(path, hash);
     const store = async () => {
       if (!this.blobs.has(hash) && !isUncopied(path, bytes.length)) await this.storeBytes(bytes);
     };
@@ -961,16 +963,30 @@ class Engine {
     if (this.savesWhileOpening) this.savesWhileOpening = reported;
   }
 
-  /** While opening, files a file read at `hash` as it stood before its saves, which stay to be claimed. */
-  async trackBeforeSaves(path: string, hash: string): Promise<string> {
-    if (!this.savesWhileOpening) return hash;
-    const replaced = this.overwrittenBy({ path, before: null, after: hash }, undefined, new Set());
+  /** While opening, files a file as it stood before the saves its read came after, which stay to be claimed. */
+  async trackBeforeSaves(
+    path: string,
+    read: Exclude<Copied, string>,
+    known?: string | null,
+  ): Promise<string> {
+    const replaced = this.firstReplaced.get(path);
+    if (!this.savesWhileOpening || !replaced) return read.hash;
+    if (!read.heardAtRead?.size && !this.overwritten.get(path)?.has(read.hash)) return read.hash;
     await this.savesWhileOpening;
-    if (!replaced || !this.blobs.has(replaced)) return hash;
+    if (replaced !== known && !this.blobs.has(replaced)) return read.hash;
     this.tracked.set(path, { hash: replaced, stat: "" });
     this.namedSinceLastSweep.add(path);
     this.sweepIn(0);
     return replaced;
+  }
+
+  async abandon(): Promise<void> {
+    this.closed = true;
+    this.closing = Promise.resolve();
+    this.stopHearing?.();
+    clearTimeout(this.notedTimer ?? undefined);
+    await this.savesWhileOpening;
+    await this.tail.catch(() => {});
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -1050,7 +1066,7 @@ class Engine {
         late.set(file.path, copies[i]!.work);
       } else if (result.value !== "gone") {
         this.tracked.set(file.path, { hash: result.value.hash, stat: this.statKey(file, sweptAt) });
-        await this.trackBeforeSaves(file.path, result.value.hash);
+        await this.trackBeforeSaves(file.path, result.value);
         this.heardBeforeCopy.delete(file.path);
         result.value.release?.();
       }
@@ -1758,7 +1774,7 @@ class Engine {
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { read, settled } = copied;
     this.trackRead(path, copied.hash, stat, read, settled);
-    const hash = await this.trackBeforeSaves(path, copied.hash);
+    const hash = await this.trackBeforeSaves(path, copied, known.hash);
     this.forgetWritesBefore(path, copied.hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
     else this.predatesWindow.delete(path);
@@ -3192,7 +3208,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   const stopReporting = () => {
     report = undefined;
   };
-  let stopHearing: (() => void) | undefined;
+  let engine: Engine | undefined;
   const release = await takeHistoryOwnership(
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
@@ -3209,28 +3225,29 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       resolve(options.projectDir),
       join(options.historyRoot, projectId),
     );
-    const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
-    stopHearing = () => engine.stopHearing?.();
-    await engine.queue(async () => {
-      engine.hearWrites();
-      await engine.start();
-      engine.throwRefused();
-      let stored: typeof engine.savesWhileOpening;
-      while (stored !== engine.savesWhileOpening) await (stored = engine.savesWhileOpening);
-      engine.savesWhileOpening = undefined;
+    const opening = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
+    engine = opening;
+    await opening.queue(async () => {
+      opening.hearWrites();
+      await opening.start();
+      opening.throwRefused();
+      let stored: typeof opening.savesWhileOpening;
+      while (stored !== opening.savesWhileOpening) await (stored = opening.savesWhileOpening);
+      opening.savesWhileOpening = undefined;
+      opening.firstReplaced.clear();
     });
-    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
+    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, opening.now(), {
       onError: options.onError,
       budgetMs: options.pruneGoneProjectsBudgetMs,
     });
-    const api = engine.api();
+    const api = opening.api();
     return {
       ...api,
       close: () => api.close().finally(stopReporting).finally(endPrune).finally(release),
     };
   } catch (error) {
     stopReporting();
-    stopHearing?.();
+    await engine?.abandon();
     await release();
     throw error;
   }

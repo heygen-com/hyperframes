@@ -125,6 +125,49 @@ describe("opening a project whose folder answers slowly", () => {
     expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("first");
   });
 
+  it.each(["opened for the first time", "opened again"])(
+    "keeps what another program wrote through a save, its undo and a second save while a project is %s",
+    async (when) => {
+      const { projectDir, historyRoot, history } = await project({ "index.html": "first" });
+      await history.close();
+      const root = when === "opened again" ? historyRoot : tempDir("hf-slow-root-");
+      listing.during = () => {
+        listing.during = undefined;
+        writeFileSync(join(projectDir, "index.html"), "another program");
+        save(projectDir, "index.html", "another program", "saved");
+        save(projectDir, "index.html", "saved", "another program");
+        save(projectDir, "index.html", "another program", "saved again");
+      };
+      const opened = await open(projectDir, root);
+      const step = await opened.claim(you, "Edit", ["index.html"]);
+      expect(await opened.undo(step!.id, { who: you })).toMatchObject({ ok: true });
+      expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("another program");
+    },
+  );
+
+  it("keeps the first text where another program writes over a save while the project is copied", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    writeFileSync(join(projectDir, "index.html"), "first");
+    listing.during = () => {
+      listing.during = undefined;
+      save(projectDir, "index.html", "first", "saved");
+      writeFileSync(join(projectDir, "index.html"), "another program");
+    };
+    const history = await open(projectDir, historyRoot);
+    expect(history.peek(START)).toEqual({ "index.html": hashOf("first") });
+  });
+
+  it("gives a video saved while the project opens to whoever saved it", async () => {
+    const { projectDir, historyRoot, history } = await project({ "clip.mp4": "video" });
+    await history.close();
+    listing.during = () => {
+      listing.during = undefined;
+      save(projectDir, "clip.mp4", "video", "another video");
+    };
+    const reopened = await open(projectDir, historyRoot);
+    expect(await reopened.claim(you, "Replace", ["clip.mp4"])).not.toBeNull();
+  });
+
   it("starts a file not copied yet where the first save made while the files are listed found it", async () => {
     const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
     const copiedLater = "a".repeat(2 * 1024 ** 2);
@@ -133,9 +176,6 @@ describe("opening a project whose folder answers slowly", () => {
       listing.during = undefined;
       save(projectDir, "data.json", copiedLater, "saved");
       save(projectDir, "data.json", "saved", "saved again");
-      // Time enough for a copy that does not wait to read the saved bytes.
-      for (let reads = 0; reads < 100; reads += 1)
-        await fsp.readFile(join(projectDir, "data.json"));
     };
     const history = await open(projectDir, historyRoot);
     await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]), {

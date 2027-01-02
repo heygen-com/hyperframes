@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   createWriteToken,
@@ -515,6 +515,32 @@ describe("claim, whole: what stays true around it", () => {
     logWrites.full.delete(historyRoot);
     expect(hearing).toHaveBeenCalledOnce();
     expect(listening.size).toBe(0);
+  });
+
+  it("an open the full disk refused writes nothing once the next one owns the history", async () => {
+    const { history, historyRoot, projectDir, write } = await project({ "a.html": "A" });
+    await history.close();
+    write("a.html", "another program");
+    logWrites.full.add(historyRoot);
+    const { onFileOverwritten } = fileVersion;
+    vi.spyOn(fileVersion, "onFileOverwritten").mockImplementationOnce((listener) => {
+      const stop = onFileOverwritten(listener);
+      write("a.html", "saved");
+      fileVersion.recordFileWriteReceipt(join(projectDir, "a.html"), {
+        path: "a.html",
+        overwrote: "another program",
+        version: fileVersion.fileContentVersion("saved"),
+        writeToken: fileVersion.createWriteToken("tab"),
+      });
+      return stop;
+    });
+    await expect(openProjectHistory({ projectDir, historyRoot })).rejects.toThrow();
+    logWrites.full.delete(historyRoot);
+    const next = await openProjectHistory({ projectDir, historyRoot });
+    await next.checkpoint();
+    await next.close();
+    const log = readFileSync(join(historyRoot, next.projectId, "log.jsonl"), "utf-8");
+    expect(log.match(/"type":"entry"/g)).toHaveLength(1);
   });
 
   it("edits a full disk refused keep their versions through a clean-up, and go back", async () => {
