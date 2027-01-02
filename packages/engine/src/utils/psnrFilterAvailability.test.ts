@@ -84,7 +84,7 @@ afterEach(() => {
   vi.doUnmock("node:child_process");
 });
 
-describe("isPsnrFilterAvailable", () => {
+describe("isFfmpegFilterAvailable", () => {
   it("returns true when `ffmpeg -filters` output lists the psnr filter", async () => {
     const { execFile } = createExecFileSpy({
       kind: "ok",
@@ -97,8 +97,8 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
-    await expect(isPsnrFilterAvailable()).resolves.toBe(true);
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(true);
   });
 
   it("returns false when `ffmpeg -filters` output omits the psnr filter", async () => {
@@ -112,8 +112,8 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
-    await expect(isPsnrFilterAvailable()).resolves.toBe(false);
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(false);
   });
 
   it("answers any filter name from one shared `ffmpeg -filters` probe", async () => {
@@ -127,11 +127,10 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isFfmpegFilterAvailable, isPsnrFilterAvailable } =
-      await import("./psnrFilterAvailability.js");
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
     await expect(isFfmpegFilterAvailable("zscale")).resolves.toBe(true);
     await expect(isFfmpegFilterAvailable("libplacebo")).resolves.toBe(false);
-    await expect(isPsnrFilterAvailable()).resolves.toBe(true);
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(true);
     expect(calls).toHaveLength(1);
   });
 
@@ -139,8 +138,8 @@ describe("isPsnrFilterAvailable", () => {
     const { execFile } = createExecFileSpy({ kind: "enoent" });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
-    await expect(isPsnrFilterAvailable()).resolves.toBe(false);
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(false);
   });
 
   it("returns false on a non-zero exit from `ffmpeg -filters`", async () => {
@@ -151,8 +150,8 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
-    await expect(isPsnrFilterAvailable()).resolves.toBe(false);
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(false);
   });
 
   it("memoizes the probe across calls and re-probes after resetPsnrFilterAvailabilityCache", async () => {
@@ -162,16 +161,16 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable, resetPsnrFilterAvailabilityCache } =
+    const { isFfmpegFilterAvailable, resetPsnrFilterAvailabilityCache } =
       await import("./psnrFilterAvailability.js");
 
-    await isPsnrFilterAvailable();
-    await isPsnrFilterAvailable();
-    await isPsnrFilterAvailable();
+    await isFfmpegFilterAvailable("psnr");
+    await isFfmpegFilterAvailable("psnr");
+    await isFfmpegFilterAvailable("psnr");
     expect(calls.length).toBe(1);
 
     resetPsnrFilterAvailabilityCache();
-    await isPsnrFilterAvailable();
+    await isFfmpegFilterAvailable("psnr");
     expect(calls.length).toBe(2);
   });
 
@@ -185,8 +184,8 @@ describe("isPsnrFilterAvailable", () => {
     });
     vi.doMock("node:child_process", () => ({ execFile }));
 
-    const { isPsnrFilterAvailable } = await import("./psnrFilterAvailability.js");
-    await expect(isPsnrFilterAvailable()).resolves.toBe(false);
+    const { isFfmpegFilterAvailable } = await import("./psnrFilterAvailability.js");
+    await expect(isFfmpegFilterAvailable("psnr")).resolves.toBe(false);
   });
 });
 

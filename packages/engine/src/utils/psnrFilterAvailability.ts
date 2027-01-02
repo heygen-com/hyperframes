@@ -4,17 +4,8 @@ import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 /**
- * Preflight for the ffmpeg `psnr` filter used by drawElement self-verify
- * (see `psnr.ts`). Some host ffmpeg builds ship without `libpostproc` and
- * silently omit the filter — every downstream `psnrDb()` call then throws
- * mid-render and the disk-sample verifier swallows it (fail-open safety net).
- * A cached one-shot probe surfaces the shape once, at bootstrap, so the
- * capture-session router can force-fallback to the reliable screenshot path
- * instead of arming a drawElement render whose safety net cannot run.
- *
- * Cache lifetime is the current process: an operator's ffmpeg install does
- * not change across renders within the same CLI invocation, and re-probing
- * per session would burn ~50-100ms of subprocess spawn per capture worker.
+ * Which filters and hardware decoders the resident ffmpeg lists. Memoized for the process: an
+ * install does not change within one CLI run, and each probe costs a subprocess (~50-100ms).
  */
 const cachedLists = new Map<string, Promise<string | null>>();
 
@@ -26,19 +17,6 @@ function listed(flag: "-filters" | "-hwaccels"): Promise<string | null> {
 
 const listsWord = (stdout: string | null, name: string) =>
   stdout !== null && new RegExp(`(^|\\s)${name}(\\s|$)`, "m").test(stdout);
-
-/**
- * Returns true when the resident ffmpeg exposes the `psnr` filter. False on
- * any probe failure — missing binary (ENOENT), non-zero exit, timeout,
- * unparseable output — because in every case the drawElement self-verify
- * path cannot function. Never rejects.
- *
- * Result is memoized per process; call {@link resetPsnrFilterAvailabilityCache}
- * from tests that need to re-probe.
- */
-export function isPsnrFilterAvailable(): Promise<boolean> {
-  return isFfmpegFilterAvailable("psnr");
-}
 
 // `-filters` and `-hwaccels` list one name per line; a whole-word match ignores longer names
 // and banner prose that mentions it.

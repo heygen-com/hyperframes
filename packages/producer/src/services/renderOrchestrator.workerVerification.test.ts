@@ -8,7 +8,7 @@ import {
   initializeSession,
   closeCaptureSession,
 } from "../../../engine/src/services/frameCapture.js";
-import { psnrDb } from "../../../engine/src/utils/psnr.js";
+import { comparePictures } from "../../../engine/src/utils/psnr.js";
 import { measureCaptureFrameBytes } from "./render/stages/captureStage.js";
 import { executeDiskCaptureWithAdaptiveRetry } from "./renderOrchestrator.js";
 
@@ -32,7 +32,7 @@ vi.mock("../../../engine/src/services/frameCapture.js", async (original) => ({
 }));
 vi.mock("../../../engine/src/utils/psnr.js", async (original) => ({
   ...(await original<typeof import("../../../engine/src/utils/psnr.js")>()),
-  psnrDb: vi.fn(),
+  comparePictures: vi.fn(),
 }));
 
 function capturePool(
@@ -74,9 +74,9 @@ it.each([
     let attempt = 0;
     const checked: string[] = [];
     const discarded: string[] = [];
-    vi.mocked(psnrDb).mockImplementation(async (bytes) => {
+    vi.mocked(comparePictures).mockImplementation(async (bytes) => {
       checked.push(bytes.toString());
-      return Infinity;
+      return { db: Infinity, worstAreaDb: Infinity };
     });
     vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
       if (attempt <= failThrough && frameIndex % 2 === landed) {
@@ -123,7 +123,7 @@ it.each(["drawelement", "screenshot"] as const)(
     const framesDir = join(workDir, "frames");
     let attempt = 0;
     const retries = new Map<string, number[]>();
-    vi.mocked(psnrDb).mockResolvedValue(Infinity);
+    vi.mocked(comparePictures).mockResolvedValue({ db: Infinity, worstAreaDb: Infinity });
     vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
       if (attempt === 1 && frameIndex % 10 === 5)
         throw new Error("Runtime.callFunctionOn timed out");
@@ -168,7 +168,7 @@ it.each(["drawelement", "screenshot"] as const)(
 it("releases rejected worker files before the screenshot retry samples disk usage", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "hf-worker-rejected-"));
   const framesDir = join(workDir, "frames");
-  vi.mocked(psnrDb).mockResolvedValue(1);
+  vi.mocked(comparePictures).mockResolvedValue({ db: 1, worstAreaDb: Infinity });
   vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
     const path = join(session.outputDir, `frame_${String(frameIndex).padStart(6, "0")}.jpg`);
     session.deVerifyFrames?.set(frameIndex, Buffer.from("truth"));
@@ -212,11 +212,12 @@ it.each(["memory", "timeout", "browser"])(
     const firstCheck = new Promise<void>((resolve) => (checking = resolve));
     let resume!: () => void;
     const stopped = new Promise<void>((resolve) => (resume = resolve));
-    vi.mocked(psnrDb).mockImplementation(async (bytes) => {
+    vi.mocked(comparePictures).mockImplementation(async (bytes) => {
       checked.push(bytes.toString());
       checking();
       await stopped;
-      return bytes.toString() === "damaged-frame" ? 1 : Infinity;
+      const db = bytes.toString() === "damaged-frame" ? 1 : Infinity;
+      return { db, worstAreaDb: Infinity };
     });
     vi.mocked(captureFrame).mockImplementation(async (session, frameIndex, time) => {
       const first = !captured.includes(frameIndex);
@@ -267,7 +268,7 @@ it.each([2, 1])("limits retries for two separated gaps to a pool of %i", async (
   let finished = 0;
   let release!: () => void;
   const verified = new Promise<void>((resolve) => (release = resolve));
-  vi.mocked(psnrDb).mockResolvedValue(Infinity);
+  vi.mocked(comparePictures).mockResolvedValue({ db: Infinity, worstAreaDb: Infinity });
   vi.mocked(initializeSession).mockImplementation(async (session) => {
     if (batch > 1)
       Object.assign(session, {

@@ -2,17 +2,18 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { psnrDb } from "../utils/psnr.js";
+import { comparePictures } from "../utils/psnr.js";
 import { isDrawElementVerificationError, type CaptureSession } from "./frameCapture.js";
 import { verifyDiskDrawElementSamples, type WorkerTask } from "./parallelCoordinator.js";
 
 vi.mock("../utils/psnr.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/psnr.js")>()),
-  psnrDb: vi.fn(),
+  comparePictures: vi.fn(),
 }));
 
-const psnr = vi.mocked(psnrDb);
+const psnr = vi.mocked(comparePictures);
 const FLOOR_DB = 32;
+const whole = (db: number) => ({ db, worstAreaDb: Infinity });
 
 describe("verifyDiskDrawElementSamples", () => {
   let outputDir: string;
@@ -50,7 +51,7 @@ describe("verifyDiskDrawElementSamples", () => {
   it("fails the worker on a sample below the floor, naming the frame and its score", async () => {
     writeFrame(2);
     writeFrame(4);
-    psnr.mockResolvedValueOnce(50).mockResolvedValueOnce(FLOOR_DB - 0.1);
+    psnr.mockResolvedValueOnce(whole(50)).mockResolvedValueOnce(whole(FLOOR_DB - 0.1));
 
     const error = await verifyDiskDrawElementSamples(sessionWith([2, 4]), taskWith(), false).catch(
       (e: unknown) => e,
@@ -65,9 +66,27 @@ describe("verifyDiskDrawElementSamples", () => {
     });
   });
 
+  it("fails on one damaged small area in a frame that is good overall", async () => {
+    writeFrame(2);
+    psnr.mockResolvedValue({ db: 45, worstAreaDb: 14.9 });
+    const error = await verifyDiskDrawElementSamples(sessionWith([2]), taskWith(), false).catch(
+      (e: unknown) => e,
+    );
+    expect(isDrawElementVerificationError(error)).toBe(true);
+    expect(error).toMatchObject({ frameIndex: 2, failedDb: 14.9, verifyThresholdDb: 15 });
+  });
+
+  it("does not ship redrawn 3D that nothing could check", async () => {
+    const session = { ...sessionWith([]), deRedraws3d: true } as CaptureSession;
+    const error = await verifyDiskDrawElementSamples(session, taskWith(), false).catch(
+      (e: unknown) => e,
+    );
+    expect(isDrawElementVerificationError(error)).toBe(true);
+  });
+
   it("passes a sample exactly on the floor", async () => {
     writeFrame(2);
-    psnr.mockResolvedValue(FLOOR_DB);
+    psnr.mockResolvedValue(whole(FLOOR_DB));
     await expect(
       verifyDiskDrawElementSamples(sessionWith([2]), taskWith(), false),
     ).resolves.toBeUndefined();
@@ -77,7 +96,7 @@ describe("verifyDiskDrawElementSamples", () => {
   it("compares each captured file against its own ground truth", async () => {
     const two = writeFrame(2);
     const four = writeFrame(4);
-    psnr.mockResolvedValue(50);
+    psnr.mockResolvedValue(whole(50));
     await verifyDiskDrawElementSamples(sessionWith([4, 2]), taskWith(), false);
     expect(psnr.mock.calls).toEqual([
       [two, truthFor(2)],
@@ -87,7 +106,7 @@ describe("verifyDiskDrawElementSamples", () => {
 
   it("finds a chunk's frames through the output offset", async () => {
     const onDisk = writeFrame(2);
-    psnr.mockResolvedValue(50);
+    psnr.mockResolvedValue(whole(50));
     await verifyDiskDrawElementSamples(
       sessionWith([12]),
       taskWith({ startFrame: 10, endFrame: 20, outputFrameOffset: 10 }),
@@ -98,14 +117,14 @@ describe("verifyDiskDrawElementSamples", () => {
 
   it("reads png frames from a png capture", async () => {
     const onDisk = writeFrame(2, "png");
-    psnr.mockResolvedValue(50);
+    psnr.mockResolvedValue(whole(50));
     await verifyDiskDrawElementSamples(sessionWith([2], { format: "png" }), taskWith(), false);
     expect(psnr.mock.calls).toEqual([[onDisk, truthFor(2)]]);
   });
 
   it("checks only the samples this worker captured", async () => {
     const mine = writeFrame(4);
-    psnr.mockResolvedValue(50);
+    psnr.mockResolvedValue(whole(50));
     await verifyDiskDrawElementSamples(
       sessionWith([1, 3, 4, 12]),
       taskWith({ startFrame: 0, endFrame: 10, frameStride: 2 }),
@@ -125,7 +144,7 @@ describe("verifyDiskDrawElementSamples", () => {
 
   it("skips a sample whose file cannot be read, and still checks the next", async () => {
     writeFrame(4);
-    psnr.mockResolvedValue(FLOOR_DB - 1);
+    psnr.mockResolvedValue(whole(FLOOR_DB - 1));
     const error = await verifyDiskDrawElementSamples(sessionWith([2, 4]), taskWith(), false).catch(
       (e: unknown) => e,
     );
@@ -135,7 +154,9 @@ describe("verifyDiskDrawElementSamples", () => {
   it("skips a sample the compare could not score, and still checks the next", async () => {
     writeFrame(2);
     writeFrame(4);
-    psnr.mockRejectedValueOnce(new Error("could not parse psnr")).mockResolvedValue(FLOOR_DB - 1);
+    psnr
+      .mockRejectedValueOnce(new Error("could not parse psnr"))
+      .mockResolvedValue(whole(FLOOR_DB - 1));
     const error = await verifyDiskDrawElementSamples(sessionWith([2, 4]), taskWith(), false).catch(
       (e: unknown) => e,
     );

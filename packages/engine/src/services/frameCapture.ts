@@ -142,7 +142,12 @@ import {
   MAX_RISK_FRAME_FRACTION,
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
-import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
+import {
+  canComparePictures,
+  comparePictures,
+  DE_VERIFY_MIN_AREA_DB,
+  type PictureDifference,
+} from "../utils/psnr.js";
 import { redactUrlQueriesDeep } from "../utils/urlInput.js";
 import { pageText, urlsIn, withoutFileNamesDeep } from "../utils/withoutFileNames.js";
 import {
@@ -415,6 +420,8 @@ export interface CaptureSession {
    * DrawElementVerificationError and the orchestrator re-renders via the
    * screenshot path. */
   deVerifyFrames?: Map<number, Buffer>;
+  /** This film's 3D is redrawn, so its pictures must be checked. */
+  deRedraws3d?: boolean;
   /** Low-cardinality init-gate reason when drawElement routed to baseline (telemetry). */
   deGateReason?: string;
   /**
@@ -430,6 +437,8 @@ export interface CaptureSession {
   deFallbackTrigger?: string;
   /** Wall-clock ms spent capturing self-verification ground truth at init (telemetry). */
   deVerifyInitMs?: number;
+  /** Time spent so far on second references. */
+  deVerifyRetakeMs?: number;
   /** Count of paint-record/canvas failures requiring fresh screenshot capture (telemetry). */
   deNcprFallbacks?: number;
   /**
@@ -501,6 +510,16 @@ export class DrawElementVerificationError extends Error {
     this.failedDb = details.failedDb;
     this.verifyThresholdDb = details.verifyThresholdDb;
   }
+}
+
+export function assertThreeDRedrawVerifiable(session: CaptureSession): void {
+  if (!session.deRedraws3d || (session.deVerifyFrames?.size ?? 0) > 0) return;
+  const chosen = session.config?.captureOverrides;
+  if (chosen?.forceDrawElement === true || Number(chosen?.verifySamples ?? 1) === 0) return;
+  throw new DrawElementVerificationError(
+    "drawElement self-verify has no picture to check this film's redrawn 3D against",
+    { kind: "psnr" },
+  );
 }
 
 export function isDrawElementVerificationError(err: unknown): boolean {
@@ -1247,24 +1266,21 @@ async function initDrawElementOrTransparentBackground(
       await routeToFallback();
       return;
     }
-    // ffmpeg-psnr preflight: the disk-sample self-verify path
-    // (parallelCoordinator's psnrForDiskSample → psnrDb) shells to
-    // `ffmpeg -lavfi psnr`. When the resident ffmpeg is missing or was built
-    // without libpostproc, every per-sample compare throws and
-    // psnrForDiskSample swallows the error — the safety net silently fails
-    // open. Force-fallback to the reliable capture path so the safety net
-    // for drawElement isn't the one thing standing between a compositor bug
-    // and a shipped video. Skipped under HF_FORCE_DRAWELEMENT (matches the
-    // policy of every other gate below).
-    if (!forceDE && !(await isPsnrFilterAvailable())) {
+    // ffmpeg preflight: self-verify compares frames with ffmpeg (comparePictures).
+    // When the resident ffmpeg is missing or lacks a part of that command, the
+    // streaming route skips every sample and ships the film unchecked, and the
+    // parallel route can fail the render. Use the baseline capture instead.
+    // Skipped under HF_FORCE_DRAWELEMENT (matches the policy of every other
+    // gate below).
+    if (!forceDE && !(await canComparePictures())) {
       session.deGateReason = "ffmpeg_no_psnr_filter";
       session.deFallbackTrigger = "ffmpeg_no_psnr_filter";
       console.warn(
         `[engine] fast capture falls back to ${session.launchCaptureMode} capture: ` +
-          "host ffmpeg is missing or was built without the `psnr` filter " +
-          "(libpostproc), so drawElement self-verification cannot run. Install " +
-          "an ffmpeg build that includes libpostproc (or set HYPERFRAMES_FFMPEG_PATH " +
-          "to one) to re-enable fast capture.",
+          "host ffmpeg is missing or cannot compare two pictures (it needs the psnr, " +
+          "split, hstack and format filters and the ppm encoder), so drawElement " +
+          "self-verification cannot run. Install a full ffmpeg build (or set " +
+          "HYPERFRAMES_FFMPEG_PATH to one) to re-enable fast capture.",
       );
       await routeToFallback();
       return;
@@ -1433,6 +1449,7 @@ async function initDrawElementOrTransparentBackground(
         await routeToFallback();
         return;
       }
+      session.deRedraws3d = threeD.groups > 0;
       if (threeD.groups > 0) {
         logInitPhase(
           `3D projection active: ${threeD.groups} context(s), ${threeD.quads} quad(s), ` +
@@ -7068,6 +7085,8 @@ export function computeDeVerifySampleFractions(k: number): number[] {
   return [...Array.from({ length: k - 1 }, (_, i) => (i + 1) / k), 0.95];
 }
 
+const DE_VERIFY_3D_SAMPLES = 8;
+
 /** Seeks the page the truth is read from; callbacks run unless suppressed (suppressed, a count-up's text is stale). */
 export async function seekDeVerifyTruth(
   page: Page,
@@ -7096,7 +7115,9 @@ export async function captureDeVerificationFrames(
   // Explicit HF_DE_VERIFY wins; otherwise the session's own sample count
   // (raised by the parallel coordinator for multi-worker DE), then default 4.
   const kRaw = Number(
-    session.config?.captureOverrides?.verifySamples ?? session.options.deVerifySamples ?? "4",
+    session.config?.captureOverrides?.verifySamples ??
+      (session.deRedraws3d ? DE_VERIFY_3D_SAMPLES : session.options.deVerifySamples) ??
+      "4",
   );
   const k = Number.isFinite(kRaw) ? Math.max(0, Math.min(8, Math.floor(kRaw))) : 4;
   if (k === 0 || session.config?.captureOverrides?.forceDrawElement === true) return;
@@ -7150,6 +7171,7 @@ export async function captureDeVerificationFrames(
           return null;
         });
   const isolated = disposable !== null;
+  if (session.deRedraws3d && !isolated) return;
   const truthPage = disposable ?? page;
   const injectFrames = isolated
     ? (truthInjector ?? session.onBeforeCapture)
@@ -7190,6 +7212,55 @@ export async function captureDeVerificationFrames(
   logInitPhase(
     `drawElement self-verify armed: ${frames.size} ground-truth frame(s) @ [${[...frames.keys()].join(", ")}] of ${totalFrames}`,
   );
+}
+
+/** Longest one reference, and all of a film's together, may step; past it the first one stands. */
+const DE_VERIFY_RETAKE_MS = 10_000;
+export const DE_VERIFY_RETAKES_TOTAL_MS = 20_000;
+
+/** The reference at `idx` from a page stepped through every frame, as a render is. */
+async function retakeDeVerifyTruth(session: CaptureSession, idx: number): Promise<Buffer | null> {
+  const injectFrames = session.onBeforeCapture?.fresh?.() ?? null;
+  if (session.onBeforeCapture && !injectFrames) return null;
+  const started = Date.now();
+  const spent = session.deVerifyRetakeMs ?? 0;
+  const until = started + Math.min(DE_VERIFY_RETAKE_MS, DE_VERIFY_RETAKES_TOTAL_MS - spent);
+  if (until <= started) return null;
+  const fps = fpsToNumber(session.options.fps);
+  const page = await createStaticVerificationPage(session);
+  try {
+    for (let i = 0; i <= idx; i++) {
+      if (Date.now() > until) return null;
+      await seekDeVerifyTruth(page, quantizeTimeToFrame(i / fps, fps), false);
+      if (i === 0) await pageScreenshotCapture(page, session.options);
+    }
+    await injectFrames?.(page, quantizeTimeToFrame(idx / fps, fps));
+    await pageScreenshotCapture(page, session.options);
+    return await pageScreenshotCapture(page, session.options);
+  } finally {
+    session.deVerifyRetakeMs = spent + Date.now() - started;
+    await page.close().catch(() => {});
+  }
+}
+
+/**
+ * How far a captured frame is from its reference. The references are taken by jumping between
+ * samples, which gives overlapping tweens other start values than a render has, so a frame that
+ * looks damaged is compared once more with a reference stepped to frame by frame.
+ */
+export async function compareWithDeVerifyTruth(
+  session: CaptureSession,
+  idx: number,
+  frame: Buffer,
+  truth: Buffer,
+  verifyMinDb: number,
+): Promise<PictureDifference> {
+  const first = await comparePictures(frame, truth);
+  if (first.db >= verifyMinDb && first.worstAreaDb >= DE_VERIFY_MIN_AREA_DB) return first;
+  const retaken = await retakeDeVerifyTruth(session, idx).catch(() => null);
+  if (!retaken) return first;
+  session.deVerifyFrames?.set(idx, retaken);
+  return comparePictures(frame, retaken);
 }
 
 function medianOf(samples: number[]): number {

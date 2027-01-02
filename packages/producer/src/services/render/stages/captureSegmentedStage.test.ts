@@ -148,9 +148,16 @@ mock.module("@hyperframes/engine", () => ({
       throw new Error("prepare reuse failed: ENOSPC");
     }
   },
-  psnrDb: async (frame: Buffer, truth: Buffer) => {
+  DE_VERIFY_MIN_AREA_DB: 15,
+  assertThreeDRedrawVerifiable: () => {},
+  compareWithDeVerifyTruth: async (
+    _session: unknown,
+    _frameIndex: number,
+    frame: Buffer,
+    truth: Buffer,
+  ) => {
     psnrCalls.push({ frame, truth });
-    return samplePsnr(frame);
+    return { db: samplePsnr(frame), worstAreaDb: Infinity };
   },
   recaptureDrawElementFrameForVerify: async () => Buffer.from("frame"),
   resolveDeVerifyMinDb: () => 32,

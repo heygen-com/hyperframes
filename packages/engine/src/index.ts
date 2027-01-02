@@ -165,6 +165,8 @@ export {
   captureFramesBatchPipelined,
   clearStaticDedupAnchor,
   DrawElementVerificationError,
+  assertThreeDRedrawVerifiable,
+  compareWithDeVerifyTruth,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
   type DrawElementVerificationDetails,
@@ -580,7 +582,12 @@ export { retrySpawnWhileLocked } from "./utils/spawnLockRetry.js";
 
 // drawElement self-verify comparison — shared by the streaming drain
 // (producer) and the parallel disk-path verify (parallelCoordinator).
-export { psnrDb, resolveDeVerifyMinDb } from "./utils/psnr.js";
+export {
+  DE_VERIFY_MIN_AREA_DB,
+  psnrDb,
+  resolveDeVerifyMinDb,
+  type PictureDifference,
+} from "./utils/psnr.js";
 
 export {
   decodePng,

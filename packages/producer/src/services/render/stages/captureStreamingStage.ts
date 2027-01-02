@@ -69,7 +69,9 @@ import {
   executeParallelCapture,
   getCapturePerfSummary,
   retainCapturePerf,
-  psnrDb,
+  assertThreeDRedrawVerifiable,
+  compareWithDeVerifyTruth,
+  DE_VERIFY_MIN_AREA_DB,
   resolveDeVerifyMinDb,
   recaptureDrawElementFrameForVerify,
   completeDeferredDrawElementInit,
@@ -480,7 +482,7 @@ export type CaptureStreamingStageResult =
       success: false;
     };
 
-// psnrDb moved to @hyperframes/engine (utils/psnr.ts) so the parallel
+// comparePictures lives in @hyperframes/engine (utils/psnr.ts) so the parallel
 // disk-path verify (parallelCoordinator) and this drain guard share one
 // comparison implementation.
 
@@ -611,11 +613,13 @@ export async function verifyDrawElementSample(
   },
 ): Promise<void> {
   const { log, stats, verifyMinDb } = ctx;
+  assertThreeDRedrawVerifiable(session);
   const truth = session.deVerifyFrames?.get(idx);
   if (!truth) return;
   let db: number;
+  let worstAreaDb: number;
   try {
-    db = await psnrDb(buf, truth);
+    ({ db, worstAreaDb } = await compareWithDeVerifyTruth(session, idx, buf, truth, verifyMinDb));
   } catch (err) {
     // Infrastructure failure (ffmpeg spawn/parse/tmpdir), not evidence of
     // damage — skip this sample rather than failing or falling back.
@@ -625,18 +629,24 @@ export async function verifyDrawElementSample(
     });
     return;
   }
-  if (db < verifyMinDb) {
+  const wholeFailed = db < verifyMinDb;
+  if (wholeFailed || worstAreaDb < DE_VERIFY_MIN_AREA_DB) {
+    const failedDb = wholeFailed ? db : worstAreaDb;
+    const verifyThresholdDb = wholeFailed ? verifyMinDb : DE_VERIFY_MIN_AREA_DB;
     // Keep the mismatched pair for diagnosis (tmpdir; OS-reaped).
     const dumpDir = await mkdtemp(join(tmpdir(), "hf-de-verify-fail-")).catch(() => null);
     if (dumpDir) {
       await Promise.all([
         writeFile(join(dumpDir, `frame-${idx}-de.jpg`), buf),
-        writeFile(join(dumpDir, `frame-${idx}-truth.jpg`), truth),
+        writeFile(
+          join(dumpDir, `frame-${idx}-truth.jpg`),
+          session.deVerifyFrames?.get(idx) ?? truth,
+        ),
       ]).catch(() => {});
     }
     throw new DrawElementVerificationError(
-      `drawElement self-verify failed at frame ${idx}: ${db.toFixed(1)}dB < ${verifyMinDb}dB vs pre-injection screenshot${dumpDir ? ` (pair: ${dumpDir})` : ""}`,
-      { kind: "psnr", frameIndex: idx, failedDb: db, verifyThresholdDb: verifyMinDb },
+      `drawElement self-verify failed at frame ${idx}: ${wholeFailed ? "" : "one area at "}${failedDb.toFixed(1)}dB < ${verifyThresholdDb}dB vs pre-injection screenshot${dumpDir ? ` (pair: ${dumpDir})` : ""}`,
+      { kind: "psnr", frameIndex: idx, failedDb, verifyThresholdDb },
     );
   }
   if (stats) {
@@ -646,6 +656,7 @@ export async function verifyDrawElementSample(
   log.info("[Render] drawElement self-verify passed", {
     frame: idx,
     psnrDb: db === Infinity ? "inf" : Number(db.toFixed(1)),
+    worstAreaDb: worstAreaDb === Infinity ? "inf" : Number(worstAreaDb.toFixed(1)),
   });
 }
 
