@@ -2,7 +2,17 @@
 // or grid cells: cuts, flashes (frames that return to the picture before), appears and disappears, holds (0.3 s or
 // more) and other motion, by frame. The map adds the sound's onsets and beats and groups windows worth a close look.
 import { findCuts } from "./cuts.js";
-import { encodePng, grey, readClip, round, videoClip, type Roi, type VideoInfo } from "./media.js";
+import {
+  encodePng,
+  grey,
+  round,
+  videoClip,
+  withClipFrames,
+  type Clip,
+  type FrameFile,
+  type Roi,
+  type VideoInfo,
+} from "./media.js";
 
 // The width motion-rhythm reads motion at, so its still threshold carries over.
 const EVENT_W = 160;
@@ -216,8 +226,8 @@ export interface Detected {
   fps: number;
   frames: number;
   events: ScreenEvent[];
-  /** Working-size RGB frames and the events a strip should show, for drawing. */
-  rgb: Uint8Array[];
+  /** The events a strip should show and, by index, the working-size RGB frames it draws them from. */
+  rgb: Map<number, Uint8Array>;
   w: number;
   h: number;
   shown: Shown[];
@@ -225,19 +235,30 @@ export interface Detected {
 
 /** Every cut, flash, step, change and hold of a window of a video. */
 export function detectEvents(opts: DetectOptions): Detected {
-  const { info, start, end, roi, grid } = opts;
+  const { info, start, end, roi } = opts;
+  const clip = videoClip(info.path, start, end - start, info);
+  return withClipFrames(clip, { roi, width: EVENT_W }, (film) => eventsIn(film, clip, opts));
+}
+
+// fallow-ignore-next-line complexity
+function eventsIn(film: FrameFile, clip: Clip, opts: DetectOptions): Detected {
+  const { info, start, roi, grid } = opts;
+  const { w, h } = film;
   const thr = opts.thr ?? 5;
   const fps = info.fps;
   const whole: Roi = [0, 0, info.width, info.height];
   const sameAsWhole = roi.every((v, i) => v === whole[i]);
-  const clip = videoClip(info.path, start, end - start, info);
-  const { frames: rgb, w, h } = readClip(clip, { roi, width: EVENT_W });
-  const g = rgb.map(grey);
-  const wholeG = sameAsWhole ? g : readClip(clip, { width: EVENT_W, gray: true }).frames;
+  const one = new Uint8Array(w * h * 3);
+  const g = Array.from({ length: film.count }, (_, i) => grey(film.read(i, one)));
+  const wholeG = sameAsWhole
+    ? g
+    : withClipFrames(clip, { width: EVENT_W, gray: true }, (all) =>
+        Array.from({ length: all.count }, (_, i) => all.read(i)),
+      );
   const wholeH = wholeG[0] ? wholeG[0].length / EVENT_W : h;
   const f0 = Math.ceil(start * fps - 1e-6);
   const at = (i: number) => ({ frame: f0 + i, t: round((f0 + i) / fps, 3) });
-  if (g.length < 3) return { fps, frames: g.length, events: [], rgb, w, h, shown: [] };
+  if (g.length < 3) return { fps, frames: g.length, events: [], rgb: new Map(), w, h, shown: [] };
 
   // Cuts are read on the whole frame: the grid's own cells, or with an ROI a 4x4 grid of the whole frame.
   const cutCells = cells(grid?.cols ?? CUT_GRID, grid?.rows ?? CUT_GRID, EVENT_W, wholeH);
@@ -341,6 +362,7 @@ export function detectEvents(opts: DetectOptions): Detected {
     .sort(order);
   const plain = ({ before: _b, after: _a, rect: _r, ...e }: Shown): ScreenEvent => e;
   const events = [...cutEvents, ...flashEvents, ...stepEvents, ...moveEvents].map(plain);
+  const rgb = new Map(shown.flatMap((e) => [e.before, e.after]).map((f) => [f, film.read(f)]));
   return { fps, frames: g.length, events: [...events, ...held].sort(order), rgb, w, h, shown };
 }
 
@@ -356,7 +378,7 @@ export function drawStrip(d: Detected): Buffer {
     [e.before, e.after].forEach((f, side) => {
       const x0 = ox + side * (w + 2);
       for (let y = 0; y < h; y++)
-        px.set(rgb[f]!.subarray(y * w * 3, (y + 1) * w * 3), ((oy + y) * cw + x0) * 3);
+        px.set(rgb.get(f)!.subarray(y * w * 3, (y + 1) * w * 3), ((oy + y) * cw + x0) * 3);
       if (!e.rect) return;
       const [rx0, ry0, rx1, ry1] = e.rect;
       for (let y = ry0!; y < ry1!; y++)

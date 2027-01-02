@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selectFirstFrameAfterEach } from "../commands/snapshot.js";
@@ -17,10 +17,12 @@ import {
   sumOf,
   unreadableFix,
   videoClip,
+  withClipFrames,
   writeImage,
   readPicked,
   runsOf,
   readBySeeking,
+  type Roi,
 } from "./media.js";
 
 const terms = (n: number) => Array.from({ length: n }, (_, i) => `eq(n\\,${i * 2})`);
@@ -228,6 +230,28 @@ describe.skipIf(!ffmpeg)("an odd box", () => {
       expect(box).toHaveLength(10);
       expect(meanAbsDiff(box[9]!, there)).toBe(0);
     }
+  });
+
+  it("reads the same frames from a temporary file, in any order, and removes it", () => {
+    const left = () => readdirSync(tmpdir()).filter((name) => name.startsWith("hf-measure-clip-"));
+    const before = left();
+    const clip = videoClip(path);
+    for (const opts of [{ gray: true }, { roi: [3, 5, 31, 17] as Roi, fps: 5 }]) {
+      const { frames, w, h } = readClip(clip, opts);
+      withClipFrames(clip, opts, (film) => {
+        expect([film.count, film.w, film.h]).toEqual([frames.length, w, h]);
+        const into = new Uint8Array(frames[0]!.length);
+        for (const i of [frames.length - 1, 0, 2])
+          expect(meanAbsDiff(film.read(i, into), frames[i]!)).toBe(0);
+        expect(() => film.read(film.count)).toThrow("cut short");
+      });
+    }
+    expect(() =>
+      withClipFrames(clip, {}, () => {
+        throw new Error("stop");
+      }),
+    ).toThrow("stop");
+    expect(left()).toEqual(before);
   });
 });
 
