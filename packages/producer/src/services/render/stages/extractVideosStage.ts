@@ -612,6 +612,7 @@ export async function runExtractVideosStage(
     }
     let framesPlanned = 0;
     let framesDone = 0;
+    const sceneEnds = sceneEndsOfUnboundedClips(composition.videos);
     extractionResult = await extractAllVideoFrames(
       composition.videos,
       projectDir,
@@ -646,6 +647,7 @@ export async function runExtractVideosStage(
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
     logShortenedVideoDurations(extractionResult, log);
+    logClipsStoppedByTheirSource(sceneEnds, composition.duration, log);
     warnOfGuessedColours(extractionResult, job);
 
     await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
@@ -698,6 +700,25 @@ function warnOfGuessedColours(
       stage: "capture-readiness",
     });
   }
+}
+
+type EndedClip = Pick<CompositionMetadata["videos"][number], "end" | "endsWithSource">;
+
+/** Extraction moves `end`, so the scene's close is kept from before it. */
+export function sceneEndsOfUnboundedClips(videos: readonly EndedClip[]): Map<EndedClip, number> {
+  return new Map(videos.filter((v) => v.endsWithSource).map((v) => [v, v.end]));
+}
+
+/** Count only: a clip with no written end that stops before its scene does. */
+export function logClipsStoppedByTheirSource(
+  sceneEnds: ReadonlyMap<EndedClip, number>,
+  filmEnd: number,
+  log?: ProducerLogger,
+): void {
+  const count = [...sceneEnds].filter(
+    ([video, sceneEnd]) => video.end < Math.min(sceneEnd, filmEnd) - 1e-6,
+  ).length;
+  if (count > 0) log?.info("Clips stopped with their source before their scene ended", { count });
 }
 
 /**

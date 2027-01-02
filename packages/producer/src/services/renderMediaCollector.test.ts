@@ -41,6 +41,23 @@ describe("collectRenderMedia host windows", () => {
     expect(audios.find((a) => a.id === "body-sound")).toMatchObject({ start: 2, end: 4 });
   });
 
+  it("marks only an unlooped clip with no written end, so the scene's close is not taken as its length", () => {
+    const clip = (id: string, attrs: string) =>
+      `<video ${MEDIA_RENDER_ID_ATTR}="${id}" id="${id}" src="${id}.mp4" data-start="0" ${attrs}></video>`;
+    const { videos } = collectRenderMedia(
+      `<div data-composition-file="scene.html" data-composition-id="scene" data-start="1" data-duration="3">` +
+        clip("open", "") +
+        clip("looped", "loop") +
+        clip("bounded", 'data-duration="9"') +
+        `</div>`,
+    );
+    expect(videos.map(({ id, end, endsWithSource }) => [id, end, endsWithSource])).toEqual([
+      ["open", 4, true],
+      ["looped", 4, undefined],
+      ["bounded", 4, undefined],
+    ]);
+  });
+
   it("prefers data-duration over a conflicting data-end, like the runtime", () => {
     // data-start 2 + data-duration 2 closes the host at 4 even though data-end
     // says 6; the runtime hides descendants at start + duration.

@@ -13,9 +13,11 @@ import {
   appendAutoDetectedVideoAudio,
   assertVideoExtractionSucceeded,
   buildHdrProbeStageError,
+  logClipsStoppedByTheirSource,
   logShortenedVideoDurations,
   resolveVideoExtractionPolicy,
   safeVideoExtractionSourceLogMetadata,
+  sceneEndsOfUnboundedClips,
   VideoExtractionStageError,
 } from "./extractVideosStage.js";
 import { EncoderInterruptedError } from "../encoderInterruption.js";
@@ -149,6 +151,34 @@ describe("logShortenedVideoDurations", () => {
         },
       ],
     ]);
+  });
+});
+
+describe("logClipsStoppedByTheirSource", () => {
+  const linesFor = (videos: VideoElement[], stopAt: number[], filmEnd: number) => {
+    const sceneEnds = sceneEndsOfUnboundedClips(videos);
+    videos.forEach((video, i) => (video.end = stopAt[i] ?? video.end));
+    const lines: unknown[] = [];
+    const ignore = () => {};
+    const info = (...line: unknown[]) => lines.push(line);
+    logClipsStoppedByTheirSource(sceneEnds, filmEnd, {
+      error: ignore,
+      warn: ignore,
+      debug: ignore,
+      info,
+    });
+    return lines;
+  };
+
+  it("logs how many clips stopped before their scene, and nothing that names them", () => {
+    const open = () => makeVideo({ endsWithSource: true });
+    expect(linesFor([open(), open(), open(), makeVideo()], [2, 3, 5, 2], 10)).toEqual([
+      ["Clips stopped with their source before their scene ended", { count: 2 }],
+    ]);
+  });
+
+  it("logs nothing when only the film's end cut the clip", () => {
+    expect(linesFor([makeVideo({ endsWithSource: true })], [4], 4)).toEqual([]);
   });
 });
 
