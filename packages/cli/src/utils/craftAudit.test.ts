@@ -183,15 +183,18 @@ describe("line_unread", () => {
       expect(findings[0]?.seconds).toBeCloseTo(0.78, 1);
     });
 
-    it("spends a bounded number of seeks", async () => {
-      const shown = [...lines(90, 1.06), closing];
+    it("stops at exactly 192 seeks, even partway through a line", async () => {
+      // The first line needs fewer seeks than the others, so the limit falls inside a later line.
+      const [first, ...rest] = lines(90, 1.06);
+      const shown = [{ ...first!, to: first!.from + 1.25 }, ...rest, closing];
       let seeks = 0;
-      await detectLineUnread(film(DURATION, shown, 0.86), DURATION, CANVAS, async (time) => {
+      const probe = async (time: number) => {
         seeks += 1;
         return frameAt(time, shown);
-      });
-      expect(seeks).toBeGreaterThan(150);
-      expect(seeks).toBeLessThan(200);
+      };
+      const frames = film(DURATION, shown, 0.86);
+      expect(await detectLineUnread(frames, DURATION, CANVAS, probe)).toEqual([]);
+      expect(seeks).toBe(192);
     });
 
     it("still warns on a late line that is short however its samples are read", async () => {

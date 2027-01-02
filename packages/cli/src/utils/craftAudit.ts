@@ -433,26 +433,29 @@ function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
 async function refineWindow(
   candidate: LineCandidate,
   blocksAt: NonNullable<ReturnType<typeof lineProbe>>,
-): Promise<LineWindow> {
+  seeksLeft: () => boolean,
+): Promise<{ window: LineWindow; finished: boolean }> {
   const visibleAt = async (time: number) => {
     const blocks = await blocksAt(time);
     return [...candidate.track.blockKeys].some((key) => blocks.has(key));
+  };
+  const halve = async (shown: number, hidden: number): Promise<[number, number]> => {
+    const mid = (shown + hidden) / 2;
+    return (await visibleAt(mid)) ? [mid, hidden] : [shown, mid];
   };
   const window = { ...candidate.window };
   for (let step = 0; step < T.refineSteps; step += 1) {
     if (window.endIn - window.startIn >= candidate.floor) break;
     if (window.startIn > window.startOut) {
-      const mid = (window.startOut + window.startIn) / 2;
-      if (await visibleAt(mid)) window.startIn = mid;
-      else window.startOut = mid;
+      if (!seeksLeft()) return { window, finished: false };
+      [window.startIn, window.startOut] = await halve(window.startIn, window.startOut);
     }
     if (window.endOut > window.endIn) {
-      const mid = (window.endIn + window.endOut) / 2;
-      if (await visibleAt(mid)) window.endIn = mid;
-      else window.endOut = mid;
+      if (!seeksLeft()) return { window, finished: false };
+      [window.endIn, window.endOut] = await halve(window.endIn, window.endOut);
     }
   }
-  return window;
+  return { window, finished: true };
 }
 
 /** Re-measures lines until the seeks run out; after that a line's longest hold is what its samples allow. */
@@ -463,14 +466,13 @@ function lineMeasurer(probe: CraftProbe | undefined, canvas: Canvas) {
     return probe!(time);
   };
   const blocksAt = lineProbe(probe && counted, canvas);
+  const seeksLeft = () => seeks < T.maxRefineSeeks;
   return async (candidate: LineCandidate) => {
-    if (blocksAt && seeks < T.maxRefineSeeks) {
-      const window = await refineWindow(candidate, blocksAt);
-      const held = windowSeconds(window);
-      return { window, held, longestHeld: held };
-    }
-    const { window } = candidate;
-    return { window, held: windowSeconds(window), longestHeld: window.endOut - window.startOut };
+    const { window, finished } = blocksAt
+      ? await refineWindow(candidate, blocksAt, seeksLeft)
+      : { window: candidate.window, finished: false };
+    const held = windowSeconds(window);
+    return { window, held, longestHeld: finished ? held : window.endOut - window.startOut };
   };
 }
 
