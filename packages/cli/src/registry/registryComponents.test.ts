@@ -1,7 +1,9 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { lintHyperframeHtml } from "@hyperframes/lint";
+import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
 
 const componentsDir = resolve(
@@ -77,5 +79,33 @@ describe("registry components", () => {
     }
 
     expect(invalidMedia).toEqual([]);
+  });
+
+  it("draws the device a composition asks for when it mounts device-frame-stage", () => {
+    const window = new Window({
+      settings: { disableJavaScriptEvaluation: true, disableJavaScriptFileLoading: true },
+    });
+    const html = readFileSync(
+      join(componentsDir, "device-frame-stage", "device-frame-stage.html"),
+      "utf8",
+    );
+    // A mount clones only the template, so the page holds none of the file's own <html>.
+    window.document.body.innerHTML = html.match(/<template>\n([\s\S]*)<\/template>/)?.[1] ?? "";
+    const mounted = { device: "tablet", cutout: "island", body: "silver" };
+    Object.assign(window, { __hyperframes: { getVariables: () => mounted } });
+    const script = window.document.querySelector("script")?.textContent ?? "";
+    const tl = { to: () => tl, call: () => tl, seek: () => tl, duration: () => 0 };
+    runInNewContext(script, {
+      window,
+      document: window.document,
+      gsap: { timeline: () => tl },
+    });
+
+    const frame = window.document.querySelector(".device-frame");
+    expect(["kind", "cutout", "body"].map((name) => frame?.getAttribute(`data-${name}`))).toEqual([
+      "tablet",
+      "island",
+      "silver",
+    ]);
   });
 });

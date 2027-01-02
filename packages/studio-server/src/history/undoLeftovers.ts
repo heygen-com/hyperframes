@@ -2,7 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { hashFile, type BlobStore } from "./blobStore.js";
-import { asideName, folderWithin, restoreAside } from "./containedPath.js";
+import { asideName, restoreAside, standingFolderWithin } from "./containedPath.js";
 import type { HistoryLog } from "./historyLog.js";
 import { statOf, type Tracked } from "./trackedFiles.js";
 
@@ -80,20 +80,12 @@ function hashesByPath({ log }: LeftHost): Map<string, Set<string>> {
   return known;
 }
 
-function folderUnlessReplaced(history: LeftHost, path: string): string | null {
-  try {
-    return folderWithin(history.dir, path, false) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 async function leftBeside(
   history: LeftHost,
   path: string,
   known: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<Left[]> {
-  const folder = folderUnlessReplaced(history, path);
+  const folder = await standingFolderWithin(history.dir, path).catch(() => null);
   if (!folder) return [];
   const names = (await readdir(folder)).filter(isAtomicTempPath);
   return names.flatMap((name) => {

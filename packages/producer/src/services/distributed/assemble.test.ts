@@ -42,13 +42,14 @@ import {
 } from "@hyperframes/engine";
 import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
-import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
+import { recomputePlanHashFromPlanDir, type ChunkSliceJson } from "../render/stages/freezePlan.js";
 import {
   assemble,
   assertChunksShareCaptureMode,
   cfrEncodeArgs,
   cfrRateControlArgs,
 } from "./assemble.js";
+import { createPlanV2FromExecutionPlan } from "./planV2.js";
 import { assembleV2 } from "./planV2Execution.js";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
@@ -418,21 +419,81 @@ describe("assemble()", () => {
     ).rejects.toThrow("render cancelled");
   });
 
-  it("refuses mixed chunk modes through the v2 entry point before it reads the plan", async () => {
+  it.each([
+    ["captured", { chunkCaptureModes: ["beginframe", "beginframe", "screenshot"] }],
+    [
+      "launched",
+      {
+        chunkCaptureModes: ["drawelement", "drawelement", "drawelement"],
+        chunkLaunchModes: ["beginframe", "beginframe", "screenshot"],
+      },
+    ],
+  ])("refuses chunks %s in different modes through the v2 entry point", async (_label, options) => {
+    const planDir = blendingPlanDir([]);
+    mkdirSync(join(planDir, "compiled"));
+    writeFileSync(join(planDir, "compiled", "index.html"), "<html></html>");
+    const planJson = JSON.parse(readFileSync(join(planDir, "plan.json"), "utf-8"));
+    Object.assign(planJson, { chunkCount: 3, ffmpegVersion: "6.0", producerVersion: "test" });
+    planJson.fontSnapshotSha = "font-snapshot-test";
+    writeFileSync(join(planDir, "plan.json"), JSON.stringify(planJson));
+    planJson.planHash = recomputePlanHashFromPlanDir(planDir);
+    writeFileSync(join(planDir, "plan.json"), JSON.stringify(planJson));
+    const root = mkdtempSync(join(runRoot, "v2-"));
+    createPlanV2FromExecutionPlan(planDir, join(root, "v2"));
     await expect(
-      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["beginframe", "screenshot"],
-      }),
+      assembleV2(join(root, "v2"), ["a.mp4", "b.mp4", "c.mp4"], join(root, "never.mp4"), options),
     ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
   });
 
-  it("refuses chunks launched in different modes through the v2 entry point before it reads the plan", async () => {
-    await expect(
-      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["drawelement", "drawelement"],
-        chunkLaunchModes: ["beginframe", "screenshot"],
+  const threeChunks = [0, 1, 2].map((index) => ({
+    index,
+    startFrame: index * 5,
+    endFrame: index * 5 + 5,
+  }));
+  // The transition runs over frames 6 to 8, inside chunk 1.
+  const blendingPlanDir = (transitionFrames = [{ startFrame: 6, endFrame: 8 }]) => {
+    const planDir = buildPlanDir("mp4", threeChunks, 15, false);
+    writeFileSync(
+      join(planDir, "meta", "encoder.json"),
+      JSON.stringify({
+        encoder: "libx264-software",
+        useLayeredHdrComposite: true,
+        transitionFrames,
       }),
-    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+    );
+    return planDir;
+  };
+
+  it("refuses a chunk whose worker captured a shader transition without blending it", () => {
+    const options = { blendedChunks: new Set([1]) };
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", "beginframe", "beginframe"], 3, options),
+    ).toThrow("chunk 1 holds a shader transition but was captured without it (beginframe)");
+  });
+
+  it.skipIf(NO_FFMPEG)(
+    "joins a chunk that blends a shader transition with chunks captured in another mode",
+    async () => {
+      const planDir = blendingPlanDir();
+      const paths = threeChunks.map(({ index }) => join(planDir, `chunk-${index}.mp4`));
+      for (const path of paths) makeMp4Chunk(path, 5);
+      const modes = ["beginframe", "screenshot", "beginframe"];
+      const result = await assemble(planDir, paths, null, join(planDir, "out.mp4"), {
+        chunkCaptureModes: modes,
+        chunkLaunchModes: modes,
+      });
+      expect(result.framesEncoded).toBe(15);
+    },
+    TIMEOUT_MS,
+  );
+
+  it("still refuses two chunks without a transition that ran in different modes", async () => {
+    const planDir = blendingPlanDir();
+    await expect(
+      assemble(planDir, ["a.mp4", "b.mp4", "c.mp4"], null, join(planDir, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot", "screenshot"],
+      }),
+    ).rejects.toThrow(MixedCaptureModesError);
   });
 
   it("reports a cancel that came first, not the chunks' mixed modes", async () => {
@@ -452,25 +513,25 @@ describe("assemble()", () => {
     ).rejects.toThrow("render cancelled");
   });
 
-  it("refuses a mode list shorter than its chunks before it reads anything", async () => {
+  it("refuses a mode list shorter than its chunks before it reads a chunk", async () => {
     await expect(
       assemble(
-        join(runRoot, "no-plan-here"),
-        ["a.mp4", "b.mp4"],
+        buildPlanDir("mp4", threeChunks, 15, false),
+        ["a.mp4", "b.mp4", "c.mp4"],
         null,
         join(runRoot, "never.mp4"),
         {
           chunkCaptureModes: ["beginframe"],
         },
       ),
-    ).rejects.toThrow(/1 mode\(s\) for 2 chunks/);
+    ).rejects.toThrow(/1 mode\(s\) for 3 chunks/);
   });
 
-  it("refuses chunks captured in different modes before it reads anything", async () => {
-    const missingPlanDir = join(runRoot, "no-plan-here");
+  it("refuses chunks captured in different modes before it reads a chunk", async () => {
+    const planDir = buildPlanDir("mp4", threeChunks, 15, false);
     await expect(
-      assemble(missingPlanDir, ["a.mp4", "b.mp4"], null, join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["beginframe", "screenshot"],
+      assemble(planDir, ["a.mp4", "b.mp4", "c.mp4"], null, join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "beginframe", "screenshot"],
       }),
     ).rejects.toThrow(MixedCaptureModesError);
   });

@@ -91,7 +91,7 @@ function authoredDefinesPredicate(document: Document): (id: string) => boolean {
 
 function namesBeforeAColon(css: string): Set<string> {
   const names = new Set<string>();
-  const word = /[\w-]+/g;
+  const word = /[\w\u0080-\uffff-]+/g;
   const colonNext = /\s*:/y;
   for (let match = word.exec(css); match; match = word.exec(css)) {
     colonNext.lastIndex = word.lastIndex;
@@ -306,5 +306,55 @@ describe("composition variable layering", () => {
       5000,
     );
     expect(document.querySelectorAll("[data-hf-var-scope]").length).toBe(2000);
+  });
+});
+
+describe("variables named in another script", () => {
+  it("defines each one, and leaves out the one the page's own CSS sets", () => {
+    const declared = [
+      { id: "브랜드/제목", type: "color", label: "제목", default: "#111111" },
+      { id: "브랜드/배경", type: "color", label: "배경", default: "#222222" },
+      { id: "브랜드/강조", type: "color", label: "강조", default: "#333333" },
+    ];
+    const { document } = parseHTML(
+      "<!doctype html><html><head><style>:root { --브랜드-강조: red; }</style></head><body></body></html>",
+    );
+    document.documentElement.setAttribute("data-composition-variables", JSON.stringify(declared));
+    emitRootCompositionVariableStyles(document);
+    const css = document.querySelector("style[data-hf-composition-variables]")?.textContent;
+    expect(css).toContain("--브랜드-제목: #111111;");
+    expect(css).toContain("--브랜드-배경: #222222;");
+    expect(css).not.toContain("--브랜드-강조");
+  });
+
+  const compile = (ids: string[], pageCss = "", overrides: Record<string, unknown> = {}) => {
+    const declared = ids.map((id, i) => ({ id, type: "color", label: id, default: `#${i}11111` }));
+    const { document } = parseHTML(
+      `<!doctype html><html><head><style>${pageCss}</style></head><body><div id="root"></div></body></html>`,
+    );
+    document
+      .getElementById("root")!
+      .setAttribute("data-composition-variables", JSON.stringify(declared));
+    emitRootCompositionVariableStyles(document, { scene: { [ids[0]!]: "#abcdef" } }, overrides);
+    return document.querySelector("style[data-hf-composition-variables]")?.textContent;
+  };
+
+  it("keeps the old name that a saved var(--figma-primary, …) reads, with the changed value", () => {
+    const id = "figma:브랜드/primary";
+    const css = compile([id]);
+    expect(css).toContain("--figma-primary: #011111;");
+    expect(css).toContain("--figma-primary: #abcdef;");
+    expect(
+      compile([id], "", { [id]: "#00ff99" })?.match(/--figma-primary: #00ff99;/g),
+    ).toHaveLength(2);
+  });
+
+  it("leaves the old name out when variables share it or the page's own CSS sets it", () => {
+    expect(compile(["브랜드/primary", "강조/primary"])).not.toMatch(/--primary: #[01]11111/);
+    expect(compile(["브랜드/primary"], ":root { --primary: red; }")).not.toContain("--primary: #");
+    const set = compile(["브랜드/primary"], ":root { --primary: red; }", {
+      "브랜드/primary": "#00ff99",
+    });
+    expect(set).toContain("--primary: #00ff99;");
   });
 });

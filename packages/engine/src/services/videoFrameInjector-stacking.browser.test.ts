@@ -149,6 +149,27 @@ describe.skipIf(!hasBrowser)("queryElementStacking in Chrome", () => {
     }
   });
 
+  it("places an HDR video centred with a percentage translate inside a scaled wrapper", async () => {
+    const probe = await browser.newPage();
+    try {
+      await probe.setContent(`
+        <body style="margin:0">
+          <div style="width:320px;height:180px;transform:scale(1.5)">
+            <video id="hdr" data-start="0" style="position:absolute;left:160px;top:90px;width:200px;height:40px;translate:-50% -50%"></video>
+          </div>
+        </body>`);
+      const [hdr] = await queryElementStacking(probe, new Set(["hdr"]));
+      const corner = await probe.evaluate((matrix) => {
+        const point = new DOMMatrix(matrix).transformPoint(new DOMPoint(0, 0));
+        return { x: point.x, y: point.y };
+      }, hdr?.transform ?? "none");
+      expect(corner.x).toBeCloseTo(hdr?.x ?? NaN, 0);
+      expect(corner.y).toBeCloseTo(hdr?.y ?? NaN, 0);
+    } finally {
+      await probe.close();
+    }
+  });
+
   it.each([
     ["a visible replacement inside an ordinary hidden wrapper", "", "visibility:hidden", true],
     [

@@ -645,14 +645,47 @@ function buildScopedRuntimeInstallerExpression(): string {
     if (own !== undefined && next[__hfCompId] === undefined) next[__hfCompId] = own;
     return next;
   };
+  var __hfSplitTextTarget = function(target) {
+    if (typeof target === "string") {
+      var toArray = __hfBaseGsap && __hfBaseGsap.utils && __hfBaseGsap.utils.toArray;
+      if (!toArray) return __hfQueryAll(target);
+      return Array.prototype.filter.call(toArray(__hfNormalizeSelector(target)), __hfContains);
+    }
+    if (!Array.isArray(target) || !target.some(function(item) { return typeof item === "string"; })) return target;
+    return target.reduce(function(all, item) { return all.concat(__hfSplitTextTarget(item)); }, []);
+  };
+  var __hfSplitText = null;
+  var __hfScopedSplitText = null;
+  var __hfScopeSplitText = function(base) {
+    if (typeof base !== "function" || typeof Proxy !== "function") return base;
+    if (base === __hfSplitText) return __hfScopedSplitText;
+    __hfSplitText = base;
+    __hfScopedSplitText = new Proxy(base, {
+      construct: function(target, args, newTarget) {
+        var scoped = [__hfSplitTextTarget(args[0])].concat(args.slice(1));
+        return Reflect.construct(target, scoped, newTarget === __hfScopedSplitText ? target : newTarget);
+      },
+      get: function(target, prop) {
+        if (prop === "create") {
+          return function(elements, config) {
+            return target.create(__hfSplitTextTarget(elements), config);
+          };
+        }
+        return Reflect.get(target, prop, target);
+      },
+    });
+    return __hfScopedSplitText;
+  };
   var __hfBaseHyperframes = window.__hyperframes;
   var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfScopedWindow = typeof Proxy === "function"
     ? new Proxy(window, {
         get: function(target, prop) {
           if (prop === "__timelines") return __hfGetTimelineRegistry();
+          if (prop === "gsap" && target.gsap === __hfBaseGsap) return __hfScopedGsap;
           if (prop === "__hyperframes") return __hfScopedHyperframes;
           var value = Reflect.get(target, prop, target);
+          if (prop === "SplitText") return __hfScopeSplitText(value);
           return typeof value === "function" && value.prototype === undefined
             ? value.bind(target)
             : value;
@@ -664,6 +697,7 @@ function buildScopedRuntimeInstallerExpression(): string {
             __hfTimelineRegistryProxy = null;
             return true;
           }
+          if (prop === "gsap" && value === __hfScopedGsap) value = __hfBaseGsap;
           return Reflect.set(target, prop, value, target);
         },
       })
@@ -703,6 +737,10 @@ function buildScopedRuntimeInstallerExpression(): string {
     } catch {}
     return timeline;
   };
+  var __hfGsapTargetMethods = [
+    "to", "from", "fromTo", "set", "quickTo", "quickSetter",
+    "getProperty", "getTweensOf", "killTweensOf", "isTweening",
+  ];
   var __hfScopedGsap = !__hfBaseGsap || typeof Proxy !== "function"
     ? __hfBaseGsap
     : new Proxy(__hfBaseGsap, {
@@ -712,11 +750,20 @@ function buildScopedRuntimeInstallerExpression(): string {
               return __hfScopeTimeline(target.timeline.apply(target, arguments));
             };
           }
-          if (prop === "to" || prop === "from" || prop === "fromTo" || prop === "set") {
+          if (__hfGsapTargetMethods.indexOf(prop) !== -1 && typeof target[prop] === "function") {
             return function(firstArg) {
               var args = Array.prototype.slice.call(arguments);
               args[0] = __hfResolveGsapTarget(firstArg);
+              if (prop === "getProperty" && typeof firstArg === "string") args[0] = args[0][0];
               return target[prop].apply(target, args);
+            };
+          }
+          if (prop === "registerPlugin") {
+            return function() {
+              var plugins = Array.prototype.map.call(arguments, function(plugin) {
+                return plugin && plugin === __hfScopedSplitText ? __hfSplitText : plugin;
+              });
+              return target.registerPlugin.apply(target, plugins);
             };
           }
           if (prop === "utils" && target.utils && typeof Proxy === "function") {
@@ -818,6 +865,14 @@ ${wrapScopedCompositionScript("", timelineCompositionId, undefined, undefined, t
 `;
 }
 
+/** A bare `SplitText` reads the page's global, so a script naming it gets a local. One that sets or
+ * loads it keeps the global, which a local would hide. */
+function bindScopedSplitText(source: string): string {
+  const keepsGlobal = /createElement\(\s*["'`]script|\bSplitText\s*(?:\|\||\?\?)?=(?!=)/;
+  if (!/\bSplitText\b/.test(source) || keepsGlobal.test(source)) return source;
+  return `var SplitText = window.SplitText; (function() {\n${source}\n}).call(this);`;
+}
+
 export function wrapScopedCompositionScript(
   source: string,
   compositionId: string,
@@ -835,6 +890,9 @@ export function wrapScopedCompositionScript(
   const scopeSelectorLiteral = jsonScriptLiteral(scopeSelectorOverride ?? null);
   const compositionSrcLiteral = jsonScriptLiteral(compositionSrc?.trim() || null);
   const escapedSource = source.replace(/<\/(script)/gi, "<\\/$1");
+  const authored = bindScopedSplitText(
+    `${AUTHORED_SOURCE_BEGIN}\n${escapedSource}\n${AUTHORED_SOURCE_END}`,
+  );
   const ensureRunner = options?.sharedRuntime
     ? ""
     : `  if (!window.__hfRunScopedComposition) { window.__hfRunScopedComposition = ${buildScopedRuntimeInstallerExpression()}; }\n`;
@@ -843,9 +901,7 @@ ${ensureRunner}  var __hfCompId = ${compositionIdLiteral};
   var __hfTimelineCompId = ${timelineCompositionIdLiteral};
   var __hfCompositionSrc = ${compositionSrcLiteral};
   window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, ${errorLabelLiteral}, ${scopeSelectorLiteral}, ${authoredRootIdLiteral}, __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
-${AUTHORED_SOURCE_BEGIN}
-${escapedSource}
-${AUTHORED_SOURCE_END}
+${authored}
   }));
 })();`;
 }

@@ -1034,6 +1034,12 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      # Without numpy the tests of the audio scripts skip themselves and the job stays green.
+      - name: Install numpy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet --only-binary=:all: numpy==2.3.5
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - name: Verify standalone skill imports
         run: bun test scripts/check-skill-import-boundaries.test.mjs
       - name: Discover and run skills tests

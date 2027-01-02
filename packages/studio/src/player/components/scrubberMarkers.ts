@@ -1,3 +1,4 @@
+import { capitalizeWords } from "@hyperframes/core/capitalize-words";
 import type { TimelineElement } from "../store/timelineElement";
 
 export interface ScrubberMarker {
@@ -20,7 +21,7 @@ function humanizeLabel(raw: string): string {
     .replace(/[-_]+/g, " ")
     .trim();
   if (!cleaned) return "Scene";
-  return cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
+  return capitalizeWords(cleaned);
 }
 
 /**

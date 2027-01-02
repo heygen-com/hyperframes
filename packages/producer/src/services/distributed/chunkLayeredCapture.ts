@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { BeforeCaptureHook, CaptureOptions, EngineConfig } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import type { FileServerHandle } from "../fileServer.js";
@@ -9,7 +11,7 @@ import {
   runCaptureHdrStage,
   type CaptureHdrStageResult,
 } from "../render/stages/captureHdrStage.js";
-import type { LockedRenderConfig } from "../render/stages/freezePlan.js";
+import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { RenderObservabilityRecorder, observeRenderStage } from "../render/observability.js";
 import type { ChunkFrameRange } from "./renderChunk.js";
 
@@ -22,6 +24,19 @@ export function chunkBlendsShaderTransitions(
   if (!encoder.transitionFrames) return true;
   const frames = range.endFrame - range.startFrame;
   return partitionTransitionFrames(encoder.transitionFrames, frames, range.startFrame).size > 0;
+}
+
+export function blendedChunksOf(planDir: string): ReadonlySet<number> {
+  const encoderPath = join(planDir, "meta", "encoder.json");
+  const chunksPath = join(planDir, "meta", "chunks.json");
+  if (!existsSync(encoderPath) || !existsSync(chunksPath)) return new Set();
+  const encoder = JSON.parse(readFileSync(encoderPath, "utf-8")) as LockedRenderConfig;
+  const chunks = JSON.parse(readFileSync(chunksPath, "utf-8")) as ChunkSliceJson[];
+  return new Set(
+    chunks.flatMap((chunk, position) =>
+      chunkBlendsShaderTransitions(encoder, chunk) ? [position] : [],
+    ),
+  );
 }
 
 /** Capture and encode the chunk's frames on single-pass's layered path, into the chunk's locked GOP. */

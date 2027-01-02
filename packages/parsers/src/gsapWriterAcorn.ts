@@ -2949,6 +2949,16 @@ const LINEAR_RUN = new Set(["none", "linear"]);
 const PLACED_BY_TIMELINE =
   /\.(?:add|addLabel|addPause|call|repeat|yoyo|duration|timeScale)\s*\(|\b(?:repeat|yoyo)\s*:/;
 
+const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
+  !a.global && (a.implicitPosition || typeof a.position !== "number");
+
+export function hasTimelineRelativePlacement(
+  script: string,
+  located: readonly { animation: GsapAnimation }[],
+): boolean {
+  return PLACED_BY_TIMELINE.test(script) || located.some(placedAfter);
+}
+
 /** A percentage keyframe list whose timing is known and whose run is linear, so a trim keeps its render. */
 function linearPercentageKeys(animation: GsapAnimation) {
   const data = animation.keyframes;
@@ -2988,10 +2998,7 @@ function trailingSpanTrim(animation: GsapAnimation) {
 export function trimTrailingKeyframeSpans(previous: string, script: string): string {
   if (script === previous) return script;
   const located = parseGsapScriptAcornForWrite(script)?.located ?? [];
-  // A shorter tween moves what is placed after its end ("+=", ">", no position, add/call/addLabel).
-  const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
-    !a.global && (a.implicitPosition || typeof a.position !== "number");
-  if (PLACED_BY_TIMELINE.test(script) || located.some(placedAfter)) return script;
+  if (hasTimelineRelativePlacement(script, located)) return script;
   const trims = located.flatMap((entry) => {
     const trim = trailingSpanTrim(entry.animation);
     return trim ? [{ entry, trim }] : [];
