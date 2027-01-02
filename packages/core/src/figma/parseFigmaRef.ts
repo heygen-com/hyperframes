@@ -1,6 +1,6 @@
 import type { FigmaRef } from "./types";
 
-const FILE_KEY_RE = /\/(?:design|file|proto)\/([A-Za-z0-9]+)/;
+const FILE_KEY_RE = /\/(?:design|file|proto)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?/;
 
 function normalizeNodeId(raw: string): string {
   return raw.replaceAll("-", ":");
@@ -20,13 +20,16 @@ export function parseFigmaRef(input: string): FigmaRef {
   }
 
   const keyMatch = trimmed.match(FILE_KEY_RE);
-  const fileKey = keyMatch?.[1];
-  if (fileKey === undefined) throw new Error(`parseFigmaRef: no fileKey in "${input}"`);
+  const mainFileKey = keyMatch?.[1];
+  if (mainFileKey === undefined) throw new Error(`parseFigmaRef: no fileKey in "${input}"`);
+  const branchKey = keyMatch?.[2];
+  const file: FigmaRef =
+    branchKey === undefined ? { fileKey: mainFileKey } : { fileKey: branchKey, mainFileKey };
 
   const q = trimmed.indexOf("?");
   if (q !== -1) {
-    const raw = new URLSearchParams(trimmed.slice(q + 1)).get("node-id");
-    if (raw !== null && raw.length > 0) return { fileKey, nodeId: normalizeNodeId(raw) };
+    const raw = new URLSearchParams(trimmed.slice(q + 1).replace(/#.*/, "")).get("node-id");
+    if (raw !== null && raw.length > 0) return { ...file, nodeId: normalizeNodeId(raw) };
   }
-  return { fileKey };
+  return file;
 }

@@ -41,7 +41,7 @@ export async function runTokensImport(
   refInput: string,
   deps: TokensImportDeps,
 ): Promise<TokensImportResult> {
-  const { fileKey } = parseFigmaRef(refInput);
+  const { fileKey, mainFileKey } = parseFigmaRef(refInput);
   const { version } = await deps.client.fileVersion(fileKey);
   const sidecarPath = join(deps.projectDir, "figma-tokens.json");
 
@@ -61,7 +61,8 @@ export async function runTokensImport(
   }
 
   // Styles fallback: metadata only — values resolve at component-import time.
-  const styles = await deps.client.styles(fileKey);
+  const publishedStylesFileKey = mainFileKey ?? fileKey;
+  const styles = await deps.client.styles(publishedStylesFileKey);
   const sidecar: FigmaTokensSidecar = {
     source: { fileKey, version },
     tokens: styles.map((s) => ({

@@ -1,5 +1,6 @@
 export interface FigmaRef {
   fileKey: string;
+  mainFileKey?: string;
   nodeId?: string;
 }
 

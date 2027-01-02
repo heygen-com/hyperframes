@@ -17,6 +17,25 @@ describe("parseFigmaRef", () => {
     expect(ref.nodeId).toBeUndefined();
   });
 
+  it("uses the branch key of a branch URL", () => {
+    expect(
+      parseFigmaRef("https://www.figma.com/design/MainKey123/branch/BranchKey456/Name?node-id=1-2"),
+    ).toEqual({ fileKey: "BranchKey456", mainFileKey: "MainKey123", nodeId: "1:2" });
+  });
+
+  it("keeps the file key of a file named branch", () => {
+    expect(parseFigmaRef("https://www.figma.com/design/MainKey123/branch?node-id=1-2")).toEqual({
+      fileKey: "MainKey123",
+      nodeId: "1:2",
+    });
+  });
+
+  it("leaves the comment id of a comment link out of the node id", () => {
+    expect(
+      parseFigmaRef("https://www.figma.com/design/ABC123/Name?node-id=7-4524#1967128705"),
+    ).toEqual({ fileKey: "ABC123", nodeId: "7:4524" });
+  });
+
   it("accepts fileKey:nodeId shorthand", () => {
     expect(parseFigmaRef("ABC123:1-2")).toEqual({ fileKey: "ABC123", nodeId: "1:2" });
   });
