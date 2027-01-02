@@ -241,6 +241,7 @@ export {
   cdpSessionCache,
   probeBeginFrameLiveness,
   initTransparentBackground,
+  initLayeredBackground,
   capturesAlpha,
   captureAlphaPng,
   applyDomLayerMask,

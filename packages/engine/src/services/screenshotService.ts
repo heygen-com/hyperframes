@@ -479,10 +479,7 @@ export async function initTransparentBackground(
     hideElementIds = [],
   }: { clearCompositionRoot?: boolean; hideElementIds?: readonly string[] } = {},
 ): Promise<void> {
-  const client = await getCdpSession(page);
-  await client.send("Emulation.setDefaultBackgroundColorOverride", {
-    color: { r: 0, g: 0, b: 0, a: 0 },
-  });
+  await setDefaultBackground(page, 0);
   await page.evaluate(
     (styleId: string, clearCompositionRoot: boolean, hideIds: string[]) => {
       const selector = clearCompositionRoot ? "html,body,[data-composition-id]" : "html,body";
@@ -503,14 +500,27 @@ export async function initTransparentBackground(
   );
 }
 
-/** The layered compositor's view of the page (backgrounds cleared) over opaque black. */
-export async function initLayeredOpaqueBackground(page: Page): Promise<void> {
-  await initTransparentBackground(page, { clearCompositionRoot: true });
+async function setDefaultBackground(page: Page, a: 0 | 1): Promise<void> {
   const client = await getCdpSession(page);
   await client.send("Emulation.setDefaultBackgroundColorOverride", {
-    color: { r: 0, g: 0, b: 0, a: 1 },
+    color: { r: 0, g: 0, b: 0, a },
   });
 }
+
+/**
+ * The layered compositor's view of the page. HDR pixels lie under the page's layers, so only an HDR film
+ * gives up its composition roots' backgrounds; an alpha export gives up html/body, as everywhere.
+ */
+export async function initLayeredBackground(
+  page: Page,
+  { hdr, keepsAlpha }: { hdr: boolean; keepsAlpha: boolean },
+): Promise<void> {
+  if (hdr || keepsAlpha) await initTransparentBackground(page, { clearCompositionRoot: hdr });
+  else await setDefaultBackground(page, 0);
+}
+
+/** An opaque SDR frame as the layered compositor draws it: the page over black. */
+export const initLayeredOpaqueBackground = (page: Page) => setDefaultBackground(page, 1);
 
 /**
  * Capture a transparent-background PNG screenshot without setting the
@@ -597,6 +607,9 @@ const DOM_LAYER_MASK_PREV_PRIORITY_ATTR = "data-hf-dom-layer-mask-prev-priority"
  * propagates to its descendants, which is the desired behavior during
  * cross-scene blends.
  *
+ * With `paintAncestors`, the elements around the shown ones paint their own boxes too, so a scene
+ * captured alone keeps the background it lies on.
+ *
  * Idempotent across calls: an existing mask stylesheet is removed before a
  * new one is installed, so consecutive `applyDomLayerMask` invocations leave
  * exactly one stylesheet attached.
@@ -605,12 +618,14 @@ export async function applyDomLayerMask(
   page: Page,
   showIds: string[],
   extraHideIds: string[],
+  paintAncestors = false,
 ): Promise<void> {
   await page.evaluate(
     // fallow-ignore-next-line complexity
     (args: {
       show: string[];
       hide: string[];
+      paintAncestors: boolean;
       renderIdAttr: string;
       renderFramePrefix: string;
       renderFrameSuffix: string;
@@ -646,7 +661,7 @@ export async function applyDomLayerMask(
       };
       restoreMaskedElements();
 
-      const rememberAndHideElement = (el: HTMLElement) => {
+      const rememberAndSetVisibility = (el: HTMLElement, visibility: "hidden" | "visible") => {
         if (el.getAttribute(args.hiddenAttr) !== "1") {
           const prevVisibility = el.style.getPropertyValue("visibility");
           const prevPriority =
@@ -665,7 +680,15 @@ export async function applyDomLayerMask(
           }
           el.setAttribute(args.hiddenAttr, "1");
         }
-        el.style.setProperty("visibility", "hidden", "important");
+        el.style.setProperty("visibility", visibility, "important");
+      };
+      const rememberAndHideElement = (el: HTMLElement) => rememberAndSetVisibility(el, "hidden");
+
+      const paintedAncestors = new Set<HTMLElement>();
+      const addPaintedAncestors = (shown: Element) => {
+        for (let el = shown.parentElement; el && el !== document.body; el = el.parentElement) {
+          if (window.getComputedStyle(el).visibility !== "hidden") paintedAncestors.add(el);
+        }
       };
 
       const hiddenTimedDescendants: HTMLElement[] = [];
@@ -682,6 +705,7 @@ export async function applyDomLayerMask(
       for (const id of args.show) {
         const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
         if (el) rememberHiddenTimedDescendants(el);
+        if (el && args.paintAncestors) addPaintedAncestors(el);
         // Address the element by its render id when it has one. `#id` must not
         // be used as an extra fallback here: an id is duplicated exactly when
         // two compositions share it, so `#id` would also unhide the other
@@ -717,7 +741,7 @@ export async function applyDomLayerMask(
 
       for (const id of args.hide) {
         const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
-        if (el instanceof HTMLElement) {
+        if (el instanceof HTMLElement && !paintedAncestors.has(el)) {
           rememberAndHideElement(el);
         }
         const img = document.getElementById(renderFrameId(id));
@@ -729,10 +753,12 @@ export async function applyDomLayerMask(
           rememberAndHideElement(colorGradingCanvas);
         }
       }
+      for (const el of paintedAncestors) rememberAndSetVisibility(el, "visible");
     },
     {
       show: showIds,
       hide: extraHideIds,
+      paintAncestors,
       renderIdAttr: MEDIA_RENDER_ID_ATTR,
       renderFramePrefix: RENDER_FRAME_ID_PREFIX,
       renderFrameSuffix: RENDER_FRAME_ID_SUFFIX,

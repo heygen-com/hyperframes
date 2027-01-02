@@ -30,7 +30,7 @@ import {
   createCaptureSession,
   createFrameReorderBuffer,
   crossfade,
-  initTransparentBackground,
+  initLayeredBackground,
   initializeSession,
   isPageBusyOnly,
   sessionFailure,
@@ -134,7 +134,10 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       workerSessions.push(s);
       try {
         await initializeSession(s);
-        await initTransparentBackground(s.page, { clearCompositionRoot: true });
+        await initLayeredBackground(s.page, {
+          hdr: !hdrCompositeCtx.keepsBackground,
+          keepsAlpha: alphaRgba !== undefined,
+        });
       } catch (error) {
         throw sessionFailure(s, error);
       }

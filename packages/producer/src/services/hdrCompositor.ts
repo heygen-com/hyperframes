@@ -652,6 +652,8 @@ export interface HdrCompositeContext {
   height: number;
   fps: number;
   compositeTransfer: CompositeTransfer;
+  /** False for HDR films: their pixels lie under the page's layers, whose backgrounds would cover them. */
+  keepsBackground: boolean;
   nativeHdrImageIds: Set<string>;
   hdrImageBuffers: Map<string, HdrImageBuffer>;
   hdrImageTransferCache: HdrImageTransferCache;
@@ -710,7 +712,7 @@ async function captureMaskedPng(
   let png: Buffer;
   try {
     await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
-      applyDomLayerMask(page, showIds, hideIds),
+      applyDomLayerMask(page, showIds, hideIds, ctx.keepsBackground),
     );
     png = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
       captureAlphaPng(page, width, height, domSession.options?.onScreenshotRetry),

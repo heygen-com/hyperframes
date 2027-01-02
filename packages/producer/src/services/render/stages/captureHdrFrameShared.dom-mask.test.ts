@@ -73,6 +73,7 @@ function makeContext(): HdrCompositeContext {
     height: 1,
     fps: 30,
     compositeTransfer: "srgb",
+    keepsBackground: true,
     nativeHdrImageIds: new Set(),
     hdrImageBuffers: new Map(),
     hdrImageTransferCache: new Map(),
@@ -126,6 +127,7 @@ describe("captureSceneIntoBuffer", () => {
       page,
       ["visible-overlay", "hidden-sdr-video"],
       ["outside-scene"],
+      true,
     );
   });
 });
