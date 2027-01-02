@@ -78,6 +78,18 @@ function negatedWithValue(tok: string, negatable: Set<string>): string | null {
   return negatable.has(base) ? base : null;
 }
 
+// The boolean a `--<flag>=<value>` token names when the value is not `true`,
+// `false` or `1`, else null: citty coerces any other string to true.
+function booleanWithInvalidValue(tok: string, negatable: Set<string>): string | null {
+  if (!tok.startsWith("--")) return null;
+  const eq = tok.indexOf("=");
+  if (eq === -1) return null;
+  const name = tok.slice(2, eq);
+  if (!negatable.has(name)) return null;
+  const value = tok.slice(eq + 1);
+  return value === "true" || value === "false" || value === "1" ? null : name;
+}
+
 // A bare `--no-<boolean>` (no `=<value>`) is a known flag: citty negates it.
 function isBareNegation(tok: string, name: string, negatable: Set<string>): boolean {
   return name.startsWith("no-") && negatable.has(name.slice(3)) && !tok.includes("=");
@@ -135,6 +147,27 @@ function unknownFlagError(flag: string, visible: string[], path: string): CliUsa
   return new CliUsageError(`Unknown flag: ${flag}`, { hint, code: "unknown_flag" });
 }
 
+function throwIfNegatedWithValue(tok: string, negatable: Set<string>): void {
+  const negated = negatedWithValue(tok, negatable);
+  if (!negated) return;
+  throw new CliUsageError(`--no-${negated} does not take a value`, {
+    code: "unknown_flag",
+    hint:
+      negated.length > 1
+        ? `Use --no-${negated} on its own to turn it off, or --${negated}=true/false/1.`
+        : `Use --no-${negated} on its own, without a value.`,
+  });
+}
+
+function throwIfInvalidBooleanValue(tok: string, negatable: Set<string>): void {
+  const name = booleanWithInvalidValue(tok, negatable);
+  if (!name) return;
+  throw new CliUsageError(`--${name} only takes true, false or 1`, {
+    code: "unknown_flag",
+    hint: `Use --${name} on its own to turn it on, --no-${name} to turn it off, or --${name}=true/false/1.`,
+  });
+}
+
 /**
  * Throw on the first flag in `rawArgs` not declared by `cmd` (its args + aliases
  * + the global set). Only dash-prefixed tokens are inspected, so positionals and
@@ -151,16 +184,8 @@ export function assertKnownFlags(cmd: CommandDef<ArgsDef>, rawArgs: string[], pa
   const negatable = negatableFlags(args);
   for (const tok of rawArgs) {
     if (tok === "--") break;
-    const negated = negatedWithValue(tok, negatable);
-    if (negated) {
-      throw new CliUsageError(`--no-${negated} does not take a value`, {
-        code: "unknown_flag",
-        hint:
-          negated.length > 1
-            ? `Use --no-${negated} on its own to turn it off, or --${negated}=true/false.`
-            : `Use --no-${negated} on its own, without a value.`,
-      });
-    }
+    throwIfNegatedWithValue(tok, negatable);
+    throwIfInvalidBooleanValue(tok, negatable);
     const bad = unknownFlagIn(tok, known, negatable);
     if (bad) throw unknownFlagError(bad, visibleLongFlags(args), path);
   }
@@ -289,4 +314,16 @@ export function guardSwallowedFlagValues(
     out[i] = `${tok}=`;
   }
   return { rawArgs: out ?? rawArgs, rewritten: out !== undefined };
+}
+
+// Swallow guard first, so `catalog --query --json=no` reports the missing
+// value, not the boolean-value error for the swallowed token.
+export function guardFlagValuesAndAssertKnown(
+  cmd: CommandDef<any>,
+  path: string,
+  rawArgs: string[],
+): SwallowGuardResult {
+  const guarded = guardSwallowedFlagValues(cmd, path, rawArgs);
+  assertKnownFlags(cmd, guarded.rawArgs, path);
+  return guarded;
 }

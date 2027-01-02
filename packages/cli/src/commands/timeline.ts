@@ -7,7 +7,7 @@ import { resolveProject } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { FIELDS_READ_BY_VERB, type MutationVerb } from "../timeline/verbFields.js";
 import { resolveExtraPositionals } from "../utils/reject-extra-positionals.js";
-import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
+import { guardFlagValuesAndAssertKnown } from "../utils/reject-unknown-flags.js";
 
 export const examples: Example[] = [
   ["Show every track and clip of the project in the current directory", "hyperframes timeline"],
@@ -131,7 +131,7 @@ export default defineCommand({
   setup({ args, rawArgs, cmd }) {
     const first = args._[0];
     if (!first || isTimelineSubcommand(first, rawArgs)) return;
-    assertKnownFlags({ args: cmd.args }, rawArgs);
+    guardFlagValuesAndAssertKnown({ args: cmd.args }, "timeline", rawArgs);
     const separator = rawArgs.indexOf("--");
     const directoryIndex = rawArgs.indexOf(first);
     if (separator < 0 || directoryIndex < separator) rawArgs.splice(directoryIndex, 0, "--");
