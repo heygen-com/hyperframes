@@ -4,7 +4,7 @@
 // transform, re-pointed at this repo's own docs.json.
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   getCatalogTab,
   readCatalogGalleryData,
@@ -44,5 +44,7 @@ export function buildNav(docs) {
   console.log(`Rebuilt Catalog nav: ${groups.length} groups, ${data.items.length} items.`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+// realpath first so a symlinked invocation (and fileURLToPath for spaces)
+// still matches the resolved module URL (#8981).
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1]))
   buildNav(resolveDocsRoot(process.argv[2]).docs);
