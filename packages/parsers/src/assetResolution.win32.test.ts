@@ -163,6 +163,41 @@ describe("projectAssetExists under Windows rules", () => {
   });
 });
 
+describe("rewriteAssetPath with an escaped backslash under Windows rules", () => {
+  // fails without the fix: `%5C` was decoded after the backslash pass, so `..\..\` reached the
+  // probe and Windows' join walked out of the project, telling the page whether the file exists.
+  it.each([
+    "..%5C..%5CUsers%5Cme%5C.ssh%5Cid_rsa",
+    "x%5C..%5C..%5C..%5Csecret.txt",
+    "..%5c..%5cWindows%5cwin.ini",
+    "C:%5CUsers%5Cme%5Cnotes.txt",
+  ])("never probes a backslash `..` for %s, and leaves it as written", (url) => {
+    present.clear();
+    present.add("C:\\Users\\me\\.ssh\\id_rsa");
+    present.add("C:\\secret.txt");
+    present.add("C:\\Windows\\win.ini");
+    present.add("C:\\Users\\me\\notes.txt");
+    touched.length = 0;
+    const probed: string[] = [];
+    const onDisk = projectAssetExists(PROJECT);
+    const exists = (path: string) => {
+      probed.push(path);
+      return onDisk(path);
+    };
+    expect(rewriteAssetPath("scenes/a/b/scene.html", url, exists)).toBe(url);
+    expect(probed.filter((path) => /(^|\\)\.\.(\\|$)/.test(path))).toEqual([]);
+    expect(touched.filter((path) => !insideProject(path))).toEqual([]);
+  });
+
+  it("still rebases a genuine sibling", () => {
+    present.clear();
+    present.add("C:\\project\\scenes\\img.png");
+    expect(rewriteAssetPath("scenes/scene.html", "img.png", projectAssetExists(PROJECT))).toBe(
+      "scenes/img.png",
+    );
+  });
+});
+
 describe("localAbsoluteAssetFile under Windows rules", () => {
   it.each([
     ["C:\\media\\clip.mp4", "C:\\media\\clip.mp4"],
