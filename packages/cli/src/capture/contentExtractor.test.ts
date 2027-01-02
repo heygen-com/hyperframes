@@ -660,7 +660,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     expect(clientOptions[0]).toMatchObject({
       vertexai: true,
       project: "prefab-kit-000000",
-      location: "us-central1",
+      location: "global",
       googleAuthOptions: { credentials: JSON.parse(SERVICE_ACCOUNT) },
     });
     expect(clientOptions[0]).not.toHaveProperty("apiKey");
@@ -833,8 +833,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
 
     expect(generateContentMock).toHaveBeenCalledTimes(1);
     expect(thinkingConfig).toEqual({ thinkingBudget: 0 });
-    // Vertex publishes a different model set than the Gemini API, so the default differs.
-    expect(model).toBe("gemini-2.5-flash");
+    expect(model).toBe("gemini-3.1-flash-lite");
   });
 
   it("skips captioning when the service account is unparseable, without echoing it", async () => {
@@ -931,7 +930,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     expect(clientOptions[0]).toMatchObject({
       vertexai: true,
       project: "prefab-kit-000000",
-      location: "us-central1",
+      location: "global",
     });
     const auth = (clientOptions[0] as { googleAuthOptions: Record<string, unknown> })
       .googleAuthOptions;
