@@ -57,6 +57,64 @@ describe("Recast Razor timing", () => {
     expectSkipped('tl.fromTo("#hero", { x: 0 }, { x: 20, duration: 4 }, getStart());');
   });
 
+  it.each([
+    '["#a", "#b"].forEach((s, i) => tl.from(s, { opacity: 0 }, 5 + i * 0.2));',
+    'const start = 5 + i * 0.2; tl.to("#caption", { x: 10 }, start);',
+    'const t = { at: 5 }; tl.set("#caption", { x: 10 }, t.at);',
+    'tl.addLabel("outro", 5 + i * 0.2);',
+    'let start = 5; start += 0.5; tl.to("#caption", { x: 10 }, start);',
+    'const starts = [5, 6]; tl.set("#caption", { x: 10 }, starts[1]);',
+    'let t = 5; const next = t + 1; t = next + 1; tl.set("#caption", { x: 10 }, t);',
+    "tl.call(done, [], end - 1);",
+  ])("keeps the authored absolute position of a follower: %s", (line) => {
+    const script = [timeline, spanning, line].join("\n");
+    const result = splitAnimationsInScript(script, options);
+    expect(result.skippedSelectors).toEqual([]);
+    for (const statement of line.split("; ")) expect(result.script).toContain(statement);
+    expect(parseGsapScript(result.script).animations).toContainEqual(
+      expect.objectContaining({ targetSelector: "#right", method: "fromTo", resolvedStart: 2 }),
+    );
+  });
+
+  it.each([
+    'const at = ">"; tl.set("#caption", { x: 10 }, at);',
+    'const t = { at: "<" }; tl.set("#caption", { x: 10 }, t.at);',
+    'tl.from("#caption", { x: 10 }, "intro+=" + i * 0.2);',
+    'tl.from("#caption", { x: 10 }, `>${i * 0.2}`);',
+    'let start = ">"; start += 0.5; tl.set("#caption", { x: 10 }, start);',
+    'const starts = [5, ">"]; tl.set("#caption", { x: 10 }, starts[1]);',
+    'let t = 5; const next = t + 1; t = next + ">"; tl.set("#caption", { x: 10 }, t);',
+    'tl.addLabel("outro", offset + 1);',
+    'let start = 5; start = ">"; tl.set("#caption", { x: 10 }, start);',
+    'const t = { at: 5 }; t.at = "<"; tl.set("#caption", { x: 10 }, t.at);',
+    'const t = { at: 5, ...other }; tl.set("#caption", { x: 10 }, t.at);',
+  ])("keeps a follower that can depend on the timeline: %s", (line) => {
+    expectSkipped(spanning, line);
+  });
+
+  it("keeps a helper's numeric offsets but protects a relative call to the same helper", () => {
+    const helper =
+      'function fade(at) { at = at || 5; tl.to("#caption", { opacity: 1 }, at + 0.2); }';
+    const script = [timeline, spanning, helper, "fade(5);", "fade(6);"].join("\n");
+    const result = splitAnimationsInScript(script, options);
+    expect(result.skippedSelectors).toEqual([]);
+    expect(result.script).toContain(helper);
+    expectSkipped(helper, spanning, "fade(5);", 'fade(">");');
+  });
+
+  it("checks each start in a table of follower times", () => {
+    const each = 'times.forEach(t => tl.set("#caption", { x: 10 }, t.at));';
+    const script = [timeline, "const times = [{ at: 5 }, { at: 6 }];", spanning, each].join("\n");
+    const result = splitAnimationsInScript(script, options);
+    expect(result.skippedSelectors).toEqual([]);
+    expect(result.script).toContain(each);
+    expectSkipped('const times = [{ at: 5 }, { at: ">" }];', spanning, each);
+  });
+
+  it("still needs the exact start of the tween being cut", () => {
+    expectSkipped('tl.to("#hero", { x: 120, duration: 4 }, 5 + i * 0.2);');
+  });
+
   it("leaves an earlier implicit start alone when a hold at the cut would advance it", () => {
     expectSkipped(
       'tl.to("#caption", { opacity: 1, duration: 1 });',

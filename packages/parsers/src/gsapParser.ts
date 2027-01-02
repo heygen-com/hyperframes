@@ -1474,8 +1474,11 @@ function findStatementPath(path: AstPath): AstPath | null {
   return null;
 }
 
-function insertAfterAnchor(parsed: ParsedGsapAst, newStatement: AstNode): void {
-  const lastCall = parsed.located[parsed.located.length - 1]?.call;
+function insertAfterAnchor(
+  parsed: ParsedGsapAst,
+  newStatement: AstNode,
+  lastCall = parsed.located[parsed.located.length - 1]?.call,
+): void {
   const lastPath = lastCall ? findStatementPath(lastCall.path) : null;
   const timeline = findTimelineDeclarationPath(parsed.ast, parsed.timelineVar);
   const beforeTimeline = !!timeline && !!lastPath && lastPath.node.start < timeline.node.start;
@@ -1916,7 +1919,133 @@ const timelinePositionIndex = new Map([
   ["call", 2],
 ]);
 
-function hasDependentEntry(parsed: ParsedGsapAst): boolean {
+function bindingOf(node: AstNode, path: AstPath): AstPath | undefined {
+  if (node?.type !== "Identifier") return undefined;
+  const bindings = path.scope.lookup(node.name)?.getBindings()[node.name];
+  return bindings?.length === 1 ? bindings[0] : undefined;
+}
+
+type PositionSource = { value: AstNode | undefined; path: AstPath };
+
+// A helper can be called with both a number and a label. Check every call
+// against the parameter it binds, without running the composition.
+function collectPositionSources(ast: AstNode) {
+  const sources = new Map<AstNode, PositionSource[]>();
+  const writes = new Map<AstNode, PositionSource[]>();
+  function add(param: AstNode, value: AstNode | undefined, path: AstPath, map = sources) {
+    const entries = map.get(param) ?? [];
+    entries.push({ value, path });
+    map.set(param, entries);
+  }
+  recast.types.visit(ast, {
+    visitVariableDeclarator(path: AstPath) {
+      add(path.node.id, path.node.init, path);
+      this.traverse(path);
+    },
+    visitAssignmentExpression(path: AstPath) {
+      const { left, right } = path.node;
+      const member = left.type === "MemberExpression";
+      const binding = bindingOf(member ? left.object : left, path);
+      if (binding) {
+        // Reconsider writes as well as initializers, including x = x || 0.
+        const fallback = right.type === "LogicalExpression" && right.left.name === left.name;
+        const value = fallback ? right.right : right;
+        add(binding.node, member ? undefined : value, path, writes);
+      }
+      this.traverse(path);
+    },
+    visitCallExpression(path: AstPath) {
+      const { callee, arguments: args } = path.node;
+      const binding = bindingOf(callee, path);
+      const fn = binding?.parent.node;
+      if (fn?.type === "FunctionDeclaration" && fn.id === binding?.node) {
+        fn.params.forEach((param: AstNode, i: number) => add(param, args[i], path));
+      } else if (ITERATION_METHODS.has(callee.property?.name) && args[0]?.params?.length) {
+        const items = bindingOf(callee.object, path)?.parent.node.init ?? callee.object;
+        if (items.type === "ArrayExpression") {
+          for (const item of items.elements) add(args[0].params[0], item, path);
+        }
+      }
+      this.traverse(path);
+    },
+  });
+  return { sources, writes };
+}
+
+// A follower at 5 + i * 0.2 stays put after a cut, but ">" + i * 0.2 moves.
+// Only the selected tween needs a concrete time.
+function numericPositionChecker(ast: AstNode) {
+  const { sources, writes } = collectPositionSources(ast);
+  const pending = new Set<PositionSource>();
+  const checked = new Map<AstNode, boolean>();
+
+  function numeric(node: AstNode | undefined, path: AstPath): boolean {
+    if (!node) return false;
+    if (checked.has(node)) return checked.get(node)!;
+    // A cyclic binding cannot prove that a position is absolute.
+    checked.set(node, false);
+    const result = check(node, path);
+    checked.set(node, result);
+    return result;
+  }
+
+  function check(node: AstNode, path: AstPath): boolean {
+    switch (node.type) {
+      case "NumericLiteral":
+      case "Literal":
+        return typeof node.value === "number";
+      case "UnaryExpression":
+        return node.operator === "+" || node.operator === "-";
+      case "BinaryExpression":
+        if (node.operator === "+") return numeric(node.left, path) && numeric(node.right, path);
+        return ["-", "*", "/", "%", "**"].includes(node.operator);
+      case "ConditionalExpression":
+        return numeric(node.consequent, path) && numeric(node.alternate, path);
+      case "Identifier":
+      case "MemberExpression": {
+        const ref = node.type === "Identifier" ? node : node.object;
+        const binding = bindingOf(ref, path);
+        if (!binding) return false;
+        for (const write of writes.get(binding.node) ?? []) pending.add(write);
+        const values = sources.get(binding.node);
+        if (!values) return false;
+        return values.every(({ value, path }) => {
+          if (node === ref) return numeric(value, path);
+          if (value?.type === "ArrayExpression" && node.computed) {
+            const index = node.property.value;
+            return Number.isInteger(index) && numeric(value.elements[index], path);
+          }
+          const key = staticMemberKey(node);
+          if (value?.type !== "ObjectExpression" || key === null) return false;
+          // A spread or computed key may override an earlier numeric field.
+          if (value.properties.some((p: AstNode) => !isObjectProperty(p) || p.computed))
+            return false;
+          const fields = value.properties.filter((p: AstNode) => propKeyName(p) === key);
+          return fields.length === 1 && numeric(fields[0].value, path);
+        });
+      }
+      default:
+        return false;
+    }
+  }
+
+  return (node: AstNode | undefined, path: AstPath) => {
+    checked.clear();
+    pending.clear();
+    if (!numeric(node, path)) return false;
+    // Validate assignments after initializers so running offsets such as
+    // t = t + 1 do not look like circular initializers.
+    for (const { value, path } of pending) {
+      if (!numeric(value, path)) return false;
+    }
+    return true;
+  };
+}
+
+function hasDependentEntry(
+  parsed: ParsedGsapAst,
+  hasNumericPosition: ReturnType<typeof numericPositionChecker>,
+): boolean {
   const ref = parsed.detection.ref ?? { kind: "identifier", name: "tl" };
   let dependent = false;
   recast.types.visit(parsed.ast, {
@@ -1926,7 +2055,7 @@ function hasDependentEntry(parsed: ParsedGsapAst): boolean {
       if (
         index !== undefined &&
         isTimelineRootedCall(node, ref) &&
-        typeof resolveNode(node.arguments[index], parsed.scope) !== "number"
+        !hasNumericPosition(node.arguments[index], path)
       ) {
         dependent = true;
         this.abort();
@@ -1941,19 +2070,24 @@ function hasDependentEntry(parsed: ParsedGsapAst): boolean {
 // GSAP uses the most recent child, which can end before the parser's cursor.
 function splitDependsOnTiming(parsed: ParsedGsapAst, selector: string, splitTime: number): boolean {
   let changesClock = false;
-  let dependentFollower = false;
+  const followers: TweenCallInfo[] = [];
   for (const { call, animation } of parsed.located) {
-    const position = call.global ? 0 : resolveNode(call.positionArg, parsed.scope);
     if (animation.targetSelector === selector) {
+      const position = call.global ? 0 : resolveNode(call.positionArg, parsed.scope);
       // A missing or unresolved position looks just like zero in the model.
       if (typeof position !== "number") return true;
       if (position < splitTime || (position === splitTime && !animation.duration))
         changesClock = true;
-    } else if (typeof position !== "number") {
-      dependentFollower = true;
+    } else if (!call.global) {
+      followers.push(call);
     }
   }
-  return changesClock && (dependentFollower || hasDependentEntry(parsed));
+  if (!changesClock) return false;
+  const hasNumericPosition = numericPositionChecker(parsed.ast);
+  return (
+    followers.some((call) => !hasNumericPosition(call.positionArg, call.path)) ||
+    hasDependentEntry(parsed, hasNumericPosition)
+  );
 }
 
 // fallow-ignore-next-line complexity
@@ -2075,24 +2209,24 @@ export function splitAnimationsInScript(
       midProps[k] = fromVal + (v - fromVal) * progress;
     }
 
-    const firstHalfDuration = opts.splitTime - pos;
-    result = updateAnimationInScript(result, anim.id, {
-      duration: firstHalfDuration,
-      properties: midProps,
-    });
-
-    const secondHalfDuration = animEnd - opts.splitTime;
-    const addResult = addAnimationToScript(result, {
+    // Anchor the new half beside the original. The last tween in source
+    // order might be inside a helper that runs more than once.
+    const current = result === script ? parsed : parseGsapAst(result);
+    const target = current.located.find((entry) => entry.id === anim.id);
+    if (!target || target.animation.hasUnresolvedKeyframes) continue;
+    applyUpdatesToCall(target.call, { duration: opts.splitTime - pos, properties: midProps });
+    const secondHalf = buildTweenStatementCode(current.timelineVar, {
       targetSelector: newSelector,
       method: "fromTo",
       position: newElementStart,
-      duration: secondHalfDuration,
+      duration: animEnd - opts.splitTime,
       properties: { ...anim.properties },
       fromProperties: { ...midProps },
       ease: anim.ease,
       extras: anim.extras,
     });
-    result = addResult.script;
+    insertAfterAnchor(current, parseScript(secondHalf).program.body[0], target.call);
+    result = recast.print(current.ast).code;
 
     for (const [k, v] of Object.entries(midProps)) {
       inheritedProps[k] = v;
