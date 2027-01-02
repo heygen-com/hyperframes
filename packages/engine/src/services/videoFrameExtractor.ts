@@ -3567,6 +3567,13 @@ export function analyzeClipMediaFit(params: {
   return { shortfallSeconds, toleranceSeconds };
 }
 
+export interface FramePayload {
+  framePath: string;
+  frameIndex: number;
+  /** Where the frame is in the video's own file, in seconds. */
+  mediaTime: number;
+}
+
 export class FrameLookupTable {
   private videos: Map<
     string,
@@ -3680,30 +3687,50 @@ export class FrameLookupTable {
     this.lastTime = globalTime;
   }
 
-  getActiveFramePayloads(
-    globalTime: number,
-  ): Map<string, { framePath: string; frameIndex: number; mediaTime: number }> {
-    const frames = new Map<string, { framePath: string; frameIndex: number; mediaTime: number }>();
+  getActiveFramePayloads(globalTime: number): Map<string, FramePayload> {
+    const frames = new Map<string, FramePayload>();
     this.refreshActiveSet(globalTime);
     for (const videoId of this.activeVideoIds) {
-      const video = this.videos.get(videoId);
-      if (!video) continue;
-      const frameIndex = getFrameIndexAtTime(
-        video.extracted,
-        globalTime,
-        video.start,
-        video.loop,
-        video.mediaStart,
-        true,
-        video.playbackRate,
-      );
-      if (frameIndex == null) continue;
-      const framePath = video.extracted.framePaths.get(frameIndex);
-      if (!framePath) continue;
-      const mediaTime = video.mediaStart + frameIndex / video.extracted.fps;
-      frames.set(videoId, { framePath, frameIndex, mediaTime });
+      const payload = this.payloadAt(videoId, globalTime);
+      if (payload) frames.set(videoId, payload);
     }
     return frames;
+  }
+
+  /** What a page reading these clips outside their time gets: the first frame before, the last after. */
+  getEdgeFramePayloads(
+    globalTime: number,
+    videoIds: Iterable<string> = this.videos.keys(),
+  ): Map<string, FramePayload> {
+    const frames = new Map<string, FramePayload>();
+    for (const videoId of videoIds) {
+      const video = this.videos.get(videoId);
+      if (!video) continue;
+      const { start, end } = video.clipWindow;
+      if (isInClipWindow(globalTime, start, end)) continue;
+      const lastShown = Math.max(start, end - 1 / (this.fps ?? video.extracted.fps));
+      const payload = this.payloadAt(videoId, globalTime < start ? start : lastShown);
+      if (payload) frames.set(videoId, payload);
+    }
+    return frames;
+  }
+
+  private payloadAt(videoId: string, globalTime: number): FramePayload | null {
+    const video = this.videos.get(videoId);
+    if (!video) return null;
+    const frameIndex = getFrameIndexAtTime(
+      video.extracted,
+      globalTime,
+      video.start,
+      video.loop,
+      video.mediaStart,
+      true,
+      video.playbackRate,
+    );
+    const framePath = frameIndex == null ? undefined : video.extracted.framePaths.get(frameIndex);
+    if (frameIndex == null || !framePath) return null;
+    const mediaTime = video.mediaStart + frameIndex / video.extracted.fps;
+    return { framePath, frameIndex, mediaTime };
   }
 
   getActiveFrames(globalTime: number): Map<string, string> {

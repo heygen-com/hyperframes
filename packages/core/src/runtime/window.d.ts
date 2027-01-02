@@ -104,6 +104,8 @@ declare global {
     __hfVideoFramePresented?: (video: HTMLVideoElement, mediaTime: number) => void;
     /** Set by the engine: sends the load events of the videos an export holds, once the page's scripts have run. */
     __hfHeldVideosLoaded?: () => void;
+    /** Render ids of the videos the page reads in an export; null when it has no canvas and reads none. */
+    __hfVideoPixelReaders?: () => string[] | null;
     /** Capture-only timeline measurement, before playback adjusts the media volume. */
     __hfSeekAudioProbe?: (seconds: number) => void;
     /**

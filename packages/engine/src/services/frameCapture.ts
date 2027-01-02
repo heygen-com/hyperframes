@@ -191,6 +191,8 @@ export type BeforeCaptureHook = ((
   time: number,
   heldVideoTime?: number,
 ) => Promise<void>) & {
+  /** Called before the seek, so what a page draws while seeking can use this frame's video pictures. */
+  beforeSeek?: (page: Page, time: number, heldVideoTime?: number) => Promise<void>;
   /** A hook with state of its own, for a second page; absent when the hook cannot be copied. */
   fresh?: () => BeforeCaptureHook | null;
 };
@@ -4409,6 +4411,16 @@ async function seekPageTimeline(
   );
 }
 
+async function placeFramesBeforeSeek(
+  session: CaptureSession,
+  time: number,
+  heldVideoTime?: number,
+): Promise<void> {
+  if (!session.onBeforeCapture?.beforeSeek) return;
+  session.captureStep = "injecting video frames";
+  await session.onBeforeCapture.beforeSeek(session.page, time, heldVideoTime);
+}
+
 async function prepareFrameForCapture(
   session: CaptureSession,
   frameIndex: number,
@@ -4433,6 +4445,8 @@ async function prepareFrameForCapture(
     seekOptions?.subFrameDivisions,
   );
 
+  const placeStart = Date.now();
+  await placeFramesBeforeSeek(session, quantizedTime, heldVideoTime);
   const seekStart = Date.now();
   const hasLateImages = Boolean(session.lateImages?.size);
   let hasPendingComposite: boolean;
@@ -4478,7 +4492,7 @@ async function prepareFrameForCapture(
     session.captureStep = "waiting for page seek handlers and LUTs";
     await waitForPendingSeekCompletion(page);
   }
-  const beforeCaptureMs = Date.now() - beforeCaptureStart;
+  const beforeCaptureMs = Date.now() - beforeCaptureStart + (seekStart - placeStart);
 
   // Page-side compositing three-phase protocol:
   //  1. prepare — clone scenes (now containing injected video <img>s)
@@ -6301,6 +6315,7 @@ async function captureAccumulatedFrame(
   const frameTime = quantizeSeekTime(absFrameIndex / fps, fps);
 
   const eventfulSeekStart = Date.now();
+  await placeFramesBeforeSeek(session, frameTime, frameTime);
   session.captureStep = "seeking the timeline";
   await seekPageTimeline(session.page, frameTime, undefined);
   await waitForShownLateImages(session, frameIndex);
@@ -7173,6 +7188,7 @@ export async function captureDeVerificationFrames(
       if (skip(idx)) continue;
       if (frames.has(idx)) continue;
       const t = quantizeTimeToFrame(idx / fps, fps);
+      await injectFrames?.beforeSeek?.(truthPage, t);
       await seekTo(t);
       // Video frame injection (same hook the real capture paths run) — without
       // it, <video> elements screenshot black and every video comp would

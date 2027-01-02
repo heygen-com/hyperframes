@@ -10,13 +10,26 @@ import { COMPLETE_SENTINEL } from "./extractionCache.js";
 // The cache-hygiene block exercises createVideoFrameInjector against stubbed
 // page-side primitives so we can assert on Node-side state (cache poisoning)
 // without standing up a real browser.
-const { injectVideoFramesBatchMock, syncVideoFrameVisibilityMock } = vi.hoisted(() => ({
+const {
+  injectVideoFramesBatchMock,
+  placeVideoFramesMock,
+  readVideoPixelReadersMock,
+  syncVideoFrameVisibilityMock,
+} = vi.hoisted(() => ({
+  placeVideoFramesMock: vi.fn(async (_page: Page, updates: Array<{ videoId: string }>) =>
+    updates.map((u) => u.videoId),
+  ),
+  readVideoPixelReadersMock: vi.fn<(page: Page) => Promise<string[] | null>>(async () => null),
   injectVideoFramesBatchMock: vi.fn<
     (
       page: Page,
       updates: Array<{ videoId: string; dataUri: string }>,
       restyleIds?: readonly string[],
-      options?: { activeVideoIds?: readonly string[]; reseekGpuTime?: number },
+      options?: {
+        activeVideoIds?: readonly string[];
+        reseekGpuTime?: number;
+        onPixelReaders?: (ids: string[] | null) => void;
+      },
     ) => Promise<string[]>
   >(async (_page, updates) => updates.map((u) => u.videoId)),
   syncVideoFrameVisibilityMock: vi.fn<(page: Page, ids: string[]) => Promise<void>>(
@@ -26,6 +39,8 @@ const { injectVideoFramesBatchMock, syncVideoFrameVisibilityMock } = vi.hoisted(
 
 vi.mock("./screenshotService.js", () => ({
   injectVideoFramesBatch: injectVideoFramesBatchMock,
+  placeVideoFrames: placeVideoFramesMock,
+  readVideoPixelReaders: readVideoPixelReadersMock,
   syncVideoFrameVisibility: syncVideoFrameVisibilityMock,
 }));
 
@@ -240,7 +255,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       fakePage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
-      { activeVideoIds: ["pip"], reseekGpuTime: 0 },
+      { activeVideoIds: ["pip"], reseekGpuTime: 0, onPixelReaders: expect.any(Function) },
     );
 
     // Second call: same frameIndex, but the previous call did not really
@@ -252,7 +267,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       fakePage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
-      { activeVideoIds: ["pip"], reseekGpuTime: 0 },
+      { activeVideoIds: ["pip"], reseekGpuTime: 0, onPixelReaders: expect.any(Function) },
     );
   });
 
@@ -279,6 +294,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
     expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(fakePage, [], ["pip"], {
       activeVideoIds: ["pip"],
       reseekGpuTime: 0,
+      onPixelReaders: expect.any(Function),
     });
   });
 
@@ -315,7 +331,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       truthPage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
-      { activeVideoIds: ["pip"], reseekGpuTime: 0 },
+      { activeVideoIds: ["pip"], reseekGpuTime: 0, onPixelReaders: expect.any(Function) },
     );
 
     await hook!(renderPage, 0);
@@ -324,6 +340,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
     expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(renderPage, [], ["pip"], {
       activeVideoIds: ["pip"],
       reseekGpuTime: 0,
+      onPixelReaders: expect.any(Function),
     });
   });
 
@@ -363,7 +380,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       page,
       [{ videoId: "facet", dataUri: "data:image/png;base64,fake-/f" }],
       [],
-      { activeVideoIds: ["facet"], reseekGpuTime: 1.5 },
+      { activeVideoIds: ["facet"], reseekGpuTime: 1.5, onPixelReaders: expect.any(Function) },
     );
   });
 
@@ -416,7 +433,7 @@ describe("createVideoFrameInjector holds video frames for motion blur (#5144)", 
       page,
       [{ videoId: "b", dataUri: inlineResolver("/b/15") }],
       [],
-      { activeVideoIds: ["b"], reseekGpuTime: 1.42 },
+      { activeVideoIds: ["b"], reseekGpuTime: 1.42, onPixelReaders: expect.any(Function) },
     );
   });
 
@@ -430,7 +447,7 @@ describe("createVideoFrameInjector holds video frames for motion blur (#5144)", 
       page,
       [{ videoId: "a", dataUri: inlineResolver("/a/9") }],
       [],
-      { activeVideoIds: ["a"], reseekGpuTime: 0.98 },
+      { activeVideoIds: ["a"], reseekGpuTime: 0.98, onPixelReaders: expect.any(Function) },
     );
   });
 });
@@ -527,5 +544,81 @@ describe("createVideoFrameInjector extraction-cache lease renewal", () => {
     const hook = makeHook("/no/such/cache/dir/frame_00001.jpg");
 
     await expect(hook(fakePage, 0)).resolves.toBeUndefined();
+  });
+});
+
+describe("createVideoFrameInjector puts frames in place before the seek", () => {
+  const page = {} as Page;
+  const frame = (videoId: string, frameIndex: number) =>
+    [
+      videoId,
+      { framePath: `/${videoId}/${frameIndex}`, frameIndex, mediaTime: frameIndex },
+    ] as const;
+  const sent = (videoId: string, frameIndex: number) => ({
+    videoId,
+    mediaTime: frameIndex,
+    dataUri: inlineResolver(`/${videoId}/${frameIndex}`),
+  });
+  // "now" plays all along; "later" has not started, so a page that reads it gets its first frame.
+  const table = {
+    frameDirs: () => [],
+    getActiveFramePayloads: (time: number) => new Map([frame("now", Math.floor(time * 10))]),
+    getEdgeFramePayloads: (_time: number, ids = ["later"]) =>
+      new Map(ids.map((id) => frame(id, 0))),
+  } as unknown as FrameLookupTable;
+  const makeHook = () => createVideoFrameInjector(table, { frameSrcResolver: inlineResolver })!;
+
+  beforeEach(() => {
+    injectVideoFramesBatchMock.mockReset();
+    injectVideoFramesBatchMock.mockImplementation(async (_page, _updates, _restyle, options) => [
+      ...(options?.activeVideoIds ?? []),
+    ]);
+    placeVideoFramesMock.mockClear();
+    readVideoPixelReadersMock.mockReset();
+  });
+
+  it("loads each new frame once, before the seek, and only shows it after", async () => {
+    readVideoPixelReadersMock.mockResolvedValue(["later"]);
+    const hook = makeHook();
+    await hook.beforeSeek!(page, 0.5);
+    expect(placeVideoFramesMock).toHaveBeenCalledWith(page, [sent("now", 5), sent("later", 0)]);
+    await hook(page, 0.5);
+    const [, updates, restyled, options] = injectVideoFramesBatchMock.mock.calls[0]!;
+    expect([updates, restyled, options]).toMatchObject([[], [], { placedIds: ["now"] }]);
+    await hook.beforeSeek!(page, 0.55);
+    expect(placeVideoFramesMock).toHaveBeenCalledOnce();
+  });
+
+  it("places every video on the first frame, as the page may first read one during that seek", async () => {
+    readVideoPixelReadersMock.mockResolvedValue([]);
+    const hook = makeHook();
+    await hook.beforeSeek!(page, 0.5);
+    await hook.beforeSeek!(page, 0.6);
+    expect(placeVideoFramesMock.mock.calls.map(([, updates]) => updates)).toEqual([
+      [sent("now", 5), sent("later", 0)],
+      [sent("now", 6)],
+    ]);
+  });
+
+  it("asks an ordinary page once and then leaves its frames to the inject", async () => {
+    readVideoPixelReadersMock.mockResolvedValue(null);
+    const hook = makeHook();
+    for (const time of [0.1, 0.2, 0.3]) {
+      await hook.beforeSeek!(page, time);
+      await hook(page, time);
+    }
+    expect(readVideoPixelReadersMock).toHaveBeenCalledOnce();
+    expect(placeVideoFramesMock).not.toHaveBeenCalled();
+    expect(injectVideoFramesBatchMock.mock.calls[2]?.[1]).toEqual([sent("now", 3)]);
+  });
+
+  it("starts placing frames once an inject reports a page that reads videos", async () => {
+    readVideoPixelReadersMock.mockResolvedValue(null);
+    const hook = makeHook();
+    await hook.beforeSeek!(page, 0.1);
+    await hook(page, 0.1);
+    injectVideoFramesBatchMock.mock.calls[0]?.[3]?.onPixelReaders?.([]);
+    await hook.beforeSeek!(page, 0.2);
+    expect(placeVideoFramesMock).toHaveBeenCalledWith(page, [sent("now", 2)]);
   });
 });

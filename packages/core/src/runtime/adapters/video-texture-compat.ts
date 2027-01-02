@@ -14,6 +14,7 @@
  */
 
 import { findInjectedRenderFrame } from "../renderFrameSibling.js";
+import { noteVideoPixelReader } from "../videoPixelReaders";
 import { isImageElement, isVideoElement } from "../domRealm";
 import { getPausedExternalVideoFrame, getPausedVideoFrame } from "../pausedVideoFrames";
 
@@ -30,6 +31,7 @@ import { getPausedExternalVideoFrame, getPausedVideoFrame } from "../pausedVideo
 function resolveRenderFrameImage(
   video: HTMLVideoElement,
 ): HTMLImageElement | HTMLCanvasElement | null {
+  noteVideoPixelReader(video);
   const sibling = video.nextElementSibling;
   if (
     isImageElement(sibling) &&

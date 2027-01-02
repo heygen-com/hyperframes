@@ -1,3 +1,5 @@
+import { noteVideoPixelReader } from "./videoPixelReaders";
+
 type Frame = Pick<VideoFrameCallbackMetadata, "mediaTime" | "width" | "height">;
 type Pending = { callback: VideoFrameRequestCallback; native: number | null };
 type State = {
@@ -66,6 +68,7 @@ export function installPausedVideoCallbacks(): void {
     cancel: proto.cancelVideoFrameCallback,
   };
   const patched: TrackedRequest = function (this: HTMLVideoElement, callback) {
+    noteVideoPixelReader(this);
     const state = stateFor(owner, this);
     const pending: Pending = { callback, native: null };
     const id = requestNative(owner, this, state, pending, () => id);

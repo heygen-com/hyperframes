@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { videoPixelReaders } from "./videoPixelReaders";
 import {
   flushPausedVideoCallbacks,
   installPausedVideoCallbacks,
@@ -383,4 +384,7 @@ it("leaves the runtime's own callbacks to the browser in an export, not in a pre
   expect(drawn).toHaveBeenCalledOnce();
   frameCallbacksHiddenFromPage(video).cancelVideoFrameCallback(handle);
   expect(pending.size).toBe(0);
+  document.body.append(video);
+  expect(videoPixelReaders()).toBeNull();
+  video.remove();
 });
