@@ -25,6 +25,7 @@ import { Window } from "happy-dom";
 import type { RegistryItem } from "../packages/core/src/registry/types.ts";
 import { prepareSrcForElement } from "../packages/player/src/shader-options.ts";
 import {
+  catalogIndexPoster,
   generateItemMdx,
   groupForItem,
   mdxStringAttribute,
@@ -393,6 +394,38 @@ describe("stageProps recorded-clip guard", () => {
   it("offers the recorded fallback only when the manifest has a clip", () => {
     assert.ok(stageProps("block", frost).includes("  webgpu"));
     assert.deepEqual(stageProps("block", { ...frost, preview: undefined }), []);
+  });
+});
+
+describe("catalog index posters", () => {
+  it("uses the gallery card for an item without preview metadata", () => {
+    assert.equal(
+      catalogIndexPoster("block", { name: "ai-answer-rank" }),
+      "https://static.heygen.ai/hyperframes-oss/docs/images/catalog-card/blocks/ai-answer-rank.jpg",
+    );
+  });
+
+  it("uses a component card in the index without adding it to a video-only stage", () => {
+    const item: RegistryItem = {
+      name: "video-only",
+      title: "Video only",
+      type: "hyperframes:component",
+      description: "Recorded preview without a full-size poster.",
+      files: [],
+      preview: { video: "https://example.com/preview.mp4" },
+    };
+    assert.equal(
+      catalogIndexPoster("component", item),
+      "https://static.heygen.ai/hyperframes-oss/docs/images/catalog-card/components/video-only.jpg",
+    );
+    const stage = stageProps("component", item).join("\n");
+    assert.match(stage, /^  video=/m);
+    assert.doesNotMatch(stage, /^  poster=/m);
+  });
+
+  it("keeps an explicit poster even when it lives outside the catalog", () => {
+    const poster = "https://example.com/promoted/poster.jpg";
+    assert.equal(catalogIndexPoster("block", { name: "promoted", preview: { poster } }), poster);
   });
 });
 
