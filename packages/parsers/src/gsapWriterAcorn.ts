@@ -3147,13 +3147,15 @@ function loopBodyStatements(loopNode: Node): Node[] | null {
   return (body.body ?? []).filter((s: Node) => s?.type === "ExpressionStatement");
 }
 
-/** The loop's index identifier name (`for (let i …)`), used for per-iteration substitution. */
+const addsOne = (update: Node): boolean =>
+  update?.operator === "++" || (update?.operator === "+=" && update.right.value === 1);
+
+/** The name in `for (let i = 0; …; i++)`, used for per-iteration substitution. */
 function loopIndexVarName(loopNode: Node): string | null {
-  if (loopNode?.type === "ForStatement") {
-    const decl = loopNode.init?.declarations?.[0];
-    return typeof decl?.id?.name === "string" ? decl.id.name : null;
-  }
-  return null;
+  if (loopNode?.type !== "ForStatement" || !addsOne(loopNode.update)) return null;
+  const counter = loopNode.init?.declarations?.[0];
+  const stepped = loopNode.update.argument ?? loopNode.update.left;
+  return counter?.init?.value === 0 && counter.id.name === stepped.name ? stepped.name : null;
 }
 
 /**
@@ -3192,46 +3194,163 @@ function substituteLoopIndex(stmt: Node, indexVar: string, idx: number, script: 
   return out;
 }
 
-function buildUnrollReplacement(
-  timelineVar: string,
-  animation: GsapAnimation,
-  elements: Array<{
-    selector: string;
-    keyframes: Array<{ percentage: number; properties: Record<string, number | string> }>;
-    easeEach?: string;
-  }>,
-): string {
-  const duration = typeof animation.duration === "number" ? animation.duration : 8;
-  const ease = typeof animation.ease === "string" ? animation.ease : "none";
-  const pos = animation.position ?? 0;
-  const posCode = typeof pos === "number" ? String(pos) : scriptJson(pos);
-  const calls = elements.map((el) => {
-    const sorted = [...el.keyframes].sort((a, b) => a.percentage - b.percentage);
-    const kfCode = buildKeyframeObjectCode(sorted, el.easeEach);
-    return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
-  });
-  return calls.join("\n  ");
-}
-
 export type UnrollElement = {
   selector: string;
   keyframes: Array<{ percentage: number; properties: Record<string, number | string> }>;
   easeEach?: string;
 };
 
-/** Build one element's unrolled `tl.to(...)` call from the target animation. */
+const UNROLLED_TIMING: readonly string[] = [
+  "duration",
+  "ease",
+  "delay",
+  "repeat",
+  "repeatDelay",
+  "yoyo",
+  "yoyoEase",
+];
+
+type TimingVars = Partial<Record<string, string>>;
+
+/** What the call for one element writes after its keyframes. */
+interface UnrollTiming {
+  vars: TimingVars;
+  position?: string;
+}
+
+/** The timing for the element at `idx`. */
+type UnrollTimingOf = (idx: number) => UnrollTiming;
+
 function buildUnrollCallForElement(
   timelineVar: string,
-  animation: GsapAnimation,
   el: UnrollElement,
+  { vars, position }: UnrollTiming,
 ): string {
-  const duration = typeof animation.duration === "number" ? animation.duration : 8;
-  const ease = typeof animation.ease === "string" ? animation.ease : "none";
-  const pos = animation.position ?? 0;
-  const posCode = typeof pos === "number" ? String(pos) : scriptJson(pos);
   const sorted = [...el.keyframes].sort((a, b) => a.percentage - b.percentage);
-  const kfCode = buildKeyframeObjectCode(sorted, el.easeEach);
-  return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
+  const entries = UNROLLED_TIMING.filter((key) => vars[key]).map((key) => `${key}: ${vars[key]}`);
+  const keyframes = `keyframes: ${buildKeyframeObjectCode(sorted, el.easeEach)}`;
+  const args = [scriptJson(el.selector), `{ ${[keyframes, ...entries].join(", ")} }`];
+  if (position !== undefined) args.push(position);
+  return `${timelineVar}.to(${args.join(", ")});`;
+}
+
+/** The timing values the tween was written with, or null when its vars can hold one we cannot see. */
+function writtenTiming(call: TweenCallInfo): Map<string, Node> | null {
+  const props: Node[] | undefined = call.varsArg?.properties;
+  if (!props || props.some((p) => p.type !== "Property" || (p.computed && !p.key.value))) {
+    return null;
+  }
+  const timed = props.filter((p) => UNROLLED_TIMING.includes(String(propKeyName(p))));
+  return new Map(timed.map((p) => [String(propKeyName(p)), p.value]));
+}
+
+const timingVars = (written: Map<string, Node>, sourceOf: (node: Node) => string): TimingVars => ({
+  ease: '"none"',
+  ...Object.fromEntries([...written].map(([key, node]) => [key, sourceOf(node)])),
+});
+
+/** The name that counts a loop's passes 0, 1, 2, or null. */
+function passIndexName(loopNode: Node): string | null {
+  if (!isForEachStatement(loopNode)) return loopIndexVarName(loopNode);
+  return loopNode.expression.arguments?.[0]?.params?.[1]?.name ?? null;
+}
+
+/** Names that exist, or change, only while the loop runs. */
+function loopOnlyNames(loopNode: Node, target: Node): Set<string> {
+  const names = new Set<string>();
+  const addNames = (pattern: Node) =>
+    acornWalk.full(pattern, (n: Node) => {
+      if (n.type === "Identifier") names.add(n.name);
+    });
+  const callback = isForEachStatement(loopNode) ? loopNode.expression.arguments?.[0] : null;
+  for (const param of callback?.params ?? []) addNames(param);
+  const { init, test, update, left } = loopNode;
+  if (left) addNames(left);
+  for (const part of [init, test, update, target].filter(Boolean)) {
+    acornWalk.simple(part, {
+      VariableDeclarator: (n: Node) => addNames(n.id),
+      AssignmentExpression: (n: Node) => addNames(n.left),
+      UpdateExpression: (n: Node) => addNames(n.argument),
+    });
+  }
+  return names;
+}
+
+function readsAny(node: Node, names: ReadonlySet<string>): boolean {
+  let reads = false;
+  acornWalk.full(node, (n: Node) => {
+    if (n.type === "Identifier" && names.has(n.name)) reads = true;
+  });
+  return reads;
+}
+
+/** Each pass's own timing, or null when it needs more of the loop than its pass number. */
+function loopTiming(
+  call: TweenCallInfo,
+  animation: GsapAnimation,
+  loopNode: Node,
+  script: string,
+): UnrollTimingOf | null {
+  const written = writtenTiming(call);
+  if (!written || evenStagger(call, animation) !== 0) return null;
+  const indexVar = passIndexName(loopNode);
+  const loopOnly = loopOnlyNames(loopNode, call.node);
+  if (indexVar) loopOnly.delete(indexVar);
+  const position: Node | undefined = call.positionArg;
+  const values = [...written.values(), ...(position ? [position] : [])];
+  if (values.some((n) => readsAny(n, loopOnly))) return null;
+  if (indexVar && values.some((n) => hasUnsafeLoopIndexUse(n, indexVar))) return null;
+  const sourceAt = (node: Node, idx: number) =>
+    indexVar
+      ? substituteLoopIndex(node, indexVar, idx, script)
+      : script.slice(node.start, node.end);
+  return (idx) => ({
+    vars: timingVars(written, (node) => sourceAt(node, idx)),
+    position: position && sourceAt(position, idx),
+  });
+}
+
+function staggerSeconds(animation: GsapAnimation): number | null {
+  const stagger = animation.inspectionTiming?.stagger;
+  return stagger && "each" in stagger ? stagger.each : null;
+}
+
+/** Seconds between two targets of one tween, or null when they do not start one even step apart. */
+function evenStagger(call: TweenCallInfo, animation: GsapAnimation): number | null {
+  const node = findPropertyNode(call.varsArg, "stagger")?.value;
+  if (!node) return 0;
+  const each = node.type === "ObjectExpression" ? null : staggerSeconds(animation);
+  if (!each) return each;
+  return each > 0 && !findPropertyNode(call.varsArg, "repeat") ? each : null;
+}
+
+const isRelativePosition = (position: string): boolean => /^[<>+-]/.test(position);
+
+/** "<" is where the element before started, its delay included. */
+function afterPrevious({ delay: _delay, ...vars }: TimingVars, each: number): UnrollTiming {
+  return { vars, position: scriptJson(each > 0 ? `<${each}` : "<") };
+}
+
+/** Timing for one tween split by element: they start together, or a stagger apart. */
+function selectorTiming(
+  call: TweenCallInfo,
+  animation: GsapAnimation,
+  script: string,
+): UnrollTimingOf | null {
+  const written = writtenTiming(call);
+  const each = evenStagger(call, animation);
+  if (!written || each === null) return null;
+  const sourceOf = (node: Node) => script.slice(node.start, node.end);
+  const vars = timingVars(written, sourceOf);
+  if (!call.positionArg) return (idx) => (idx === 0 ? { vars } : afterPrevious(vars, each));
+  const start = animation.position;
+  if (typeof start === "number") {
+    return (idx) => ({ vars, position: String(Math.round((start + idx * each) * 1000) / 1000) });
+  }
+  if (start.startsWith("__raw:")) return null;
+  const first = { vars, position: sourceOf(call.positionArg) };
+  const together = each === 0 && !isRelativePosition(start);
+  return (idx) => (idx === 0 || together ? first : afterPrevious(vars, each));
 }
 
 export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
@@ -3315,7 +3434,7 @@ function emitUnrolledLines(
   targetStmt: Node,
   elements: UnrollElement[],
   timelineVar: string,
-  animation: GsapAnimation,
+  timingOf: UnrollTimingOf,
   indexVar: string,
   script: string,
 ): string {
@@ -3326,7 +3445,7 @@ function emitUnrolledLines(
     for (const stmt of stmts) {
       lines.push(
         stmt === targetStmt
-          ? buildUnrollCallForElement(timelineVar, animation, el)
+          ? buildUnrollCallForElement(timelineVar, el, timingOf(idx))
           : substituteLoopIndex(stmt, indexVar, idx, script),
       );
     }
@@ -3349,7 +3468,7 @@ function emitUnrolledLines(
 function buildLoopUnrollPreserving(
   script: string,
   timelineVar: string,
-  animation: GsapAnimation,
+  timingOf: UnrollTimingOf,
   elements: UnrollElement[],
   loopNode: Node,
   targetStmt: Node,
@@ -3360,7 +3479,7 @@ function buildLoopUnrollPreserving(
   const strategy = unrollSiblingStrategy(loopNode, targetStmt, stmts, indexVar);
   if (strategy === "blanket") return null;
   if (strategy === "refuse" || !indexVar) return REFUSE_UNROLL;
-  return emitUnrolledLines(stmts, targetStmt, elements, timelineVar, animation, indexVar, script);
+  return emitUnrolledLines(stmts, targetStmt, elements, timelineVar, timingOf, indexVar, script);
 }
 
 /**
@@ -3382,33 +3501,31 @@ export function unrollDynamicAnimations(
   const target = unrollTarget(parsed, animationId);
   if (!target || !isStandaloneTweenCall(target.call)) return script;
 
-  const ms = new MagicString(script);
-  const loopNode = findEnclosingLoopNode(target.call.ancestors);
-  if (loopNode) {
-    const targetStmt = findEnclosingExpressionStatement(target.call.ancestors);
-    const preserving = targetStmt
-      ? buildLoopUnrollPreserving(
-          script,
-          parsed.timelineVar,
-          target.animation,
-          elements,
-          loopNode,
-          targetStmt,
-        )
+  const { call, animation } = target;
+  const loopNode = findEnclosingLoopNode(call.ancestors);
+  const targetStmt = findEnclosingExpressionStatement(call.ancestors);
+  const replaced = loopNode ?? targetStmt;
+  const timingOf = loopNode
+    ? loopTiming(call, animation, loopNode, script)
+    : selectorTiming(call, animation, script);
+  if (!replaced || !timingOf) return script;
+
+  const { timelineVar } = parsed;
+  const preserving =
+    loopNode && targetStmt
+      ? buildLoopUnrollPreserving(script, timelineVar, timingOf, elements, loopNode, targetStmt)
       : null;
-    // Siblings exist but can't be safely reproduced — leave the loop untouched
-    // rather than drop or corrupt them. The op no-ops (before === after).
-    if (preserving === REFUSE_UNROLL) return script;
-    // Fall back to the simple whole-body replacement when the body isn't a plain
-    // block of statements we can preserve.
-    const replacement =
-      preserving ?? buildUnrollReplacement(parsed.timelineVar, target.animation, elements);
-    ms.overwrite(loopNode.start as number, loopNode.end as number, replacement);
-  } else {
-    const stmt = findEnclosingExpressionStatement(target.call.ancestors);
-    if (!stmt) return script;
-    const replacement = buildUnrollReplacement(parsed.timelineVar, target.animation, elements);
-    ms.overwrite(stmt.start as number, stmt.end as number, replacement);
-  }
+  // Siblings exist but can't be safely reproduced — leave the loop untouched
+  // rather than drop or corrupt them. The op no-ops (before === after).
+  if (preserving === REFUSE_UNROLL) return script;
+  // Fall back to the simple whole-body replacement when the body isn't a plain
+  // block of statements we can preserve.
+  const replacement =
+    preserving ??
+    elements
+      .map((el, idx) => buildUnrollCallForElement(timelineVar, el, timingOf(idx)))
+      .join("\n  ");
+  const ms = new MagicString(script);
+  ms.overwrite(replaced.start as number, replaced.end as number, replacement);
   return ms.toString();
 }

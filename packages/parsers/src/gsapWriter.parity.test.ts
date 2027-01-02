@@ -884,6 +884,25 @@ for (let i = 0; i < items.length; i++) {
     expect(unrollRecast(script, id, UNROLL_ELEMENTS)).toBe(script);
   });
 
+  it.each([
+    ["a delay", `tl.to(".dot", { x: 1, duration: 1, delay: 0.5 }, 1);`],
+    ["a stagger", `tl.to(".dot", { x: 1, duration: 1, stagger: 0.1 }, 1);`],
+    ["no position", `tl.to(".dot", { x: 1, duration: 1 });`],
+    ["a relative position", `tl.to(".dot", { x: 1, duration: 1 }, "+=1");`],
+    [
+      "a position that changes per pass",
+      `for (let i = 0; i < 2; i++) { tl.to(items[i], { x: 1, duration: 1 }, 1 + i * 0.5); }`,
+    ],
+    [
+      "a duration that changes per pass",
+      `for (let i = 0; i < 2; i++) { tl.to(items[i], { x: 1, duration: 1 + i }, 1); }`,
+    ],
+  ])("leaves a tween with %s as written", (_name, code) => {
+    const script = `const tl = gsap.timeline({ paused: true });\nconst items = ["#hero", "#sub"];\n${code}`;
+    const { id } = parseGsapScript(script).animations[0]!;
+    expect(unrollRecast(script, id, UNROLL_ELEMENTS)).toBe(script);
+  });
+
   it("leaves a loop tween with a sibling chained to it as written", () => {
     const script = `const tl = gsap.timeline({ paused: true });
 const items = ["#hero", "#sub"];
