@@ -8,6 +8,7 @@ import {
   removeElementsFromHtml,
   splitElementInHtml,
   relinkSplitHalvesInHtml,
+  trimElementInHtml,
   unwrapElementsFromHtml,
   wrapElementsInHtml,
 } from "./sourceMutation.js";
@@ -792,5 +793,37 @@ window.__timelines = { root: tl };</script>`),
       null,
     );
     expect(html).toContain('"#t-split .w"');
+  });
+});
+
+describe("trimElementInHtml", () => {
+  it("removes stale data-end without altering data-layer or track assignment", () => {
+    const source = `<html><body><div data-composition-id="root"><video id="clip" src="a.mp4" data-start="0" data-end="10" data-layer="2"></video></div></body></html>`;
+    const result = trimElementInHtml(
+      source,
+      { id: "clip" },
+      { start: 0 },
+      { start: 2, duration: 4 },
+    );
+
+    expect(result.refusal).toBeUndefined();
+    const el = parseHTML(result.html).document.getElementById("clip");
+    expect(el?.getAttribute("data-start")).toBe("2");
+    expect(el?.getAttribute("data-duration")).toBe("4");
+    expect(el?.getAttribute("data-media-start")).toBe("2");
+    expect(el?.getAttribute("data-end")).toBeNull();
+    expect(el?.getAttribute("data-layer")).toBe("2");
+    expect(el?.getAttribute("data-track-index")).toBeNull();
+  });
+
+  it("removes stale data-end when trimming an audio clip past its old end", () => {
+    const source = `<html><body><div data-composition-id="root"><audio id="vo" src="vo.wav" data-start="0" data-end="5"></audio></div></body></html>`;
+    const result = trimElementInHtml(source, { id: "vo" }, { start: 0 }, { start: 5, duration: 4 });
+
+    expect(result.refusal).toBeUndefined();
+    const el = parseHTML(result.html).document.getElementById("vo");
+    expect(el?.getAttribute("data-start")).toBe("5");
+    expect(el?.getAttribute("data-duration")).toBe("4");
+    expect(el?.getAttribute("data-end")).toBeNull();
   });
 });

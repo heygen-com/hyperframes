@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import { isClipVisibleAt } from "@hyperframes/core";
+import { parseAudioElements, parseVideoElements } from "@hyperframes/engine";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { beforeAll, describe, expect, it } from "vitest";
 import { layLive } from "../auto/layout.js";
@@ -684,6 +685,53 @@ describe.concurrent("timeline edit command", () => {
       ]);
       expect(visibleAt(html, 19 / 30, ["a", "b"])).toEqual(["a"]);
       expect(visibleAt(html, 20 / 30, ["a", "b"])).toEqual(["b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes stale data-end on video and audio clips so parsed timing matches the trim", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><video id="clip" src="a.mp4" data-start="0" data-end="10" data-track-index="0" muted></video><audio id="vo" src="vo.wav" data-start="0" data-end="5" data-track-index="1"></audio></div>`,
+      );
+      const vidRes = await run(dir, "trim", "#clip", "--start", "2", "--end", "6");
+      expect(vidRes.status, vidRes.stderr).toBe(0);
+      const audRes = await run(dir, "trim", "#vo", "--start", "5", "--duration", "4");
+      expect(audRes.status, audRes.stderr).toBe(0);
+
+      const html = readFileSync(file, "utf8");
+      expect(html).not.toContain("data-end=");
+      const videos = parseVideoElements(html);
+      expect(videos).toHaveLength(1);
+      expect(videos[0]).toMatchObject({ start: 2, end: 6 });
+      const audios = parseAudioElements(html);
+      expect(audios).toHaveLength(1);
+      expect(audios[0]).toMatchObject({ start: 5, end: 9 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps data-layer and track assignment untouched when trimming a data-end clip", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><div id="clip" data-start="0" data-end="10" data-layer="2"></div><div id="n" data-start="0" data-duration="3" data-track-index="2"></div></div>`,
+      );
+      const first = await run(dir, "trim", "#clip", "--start", "2", "--end", "6");
+      expect(first.status, first.stderr).toBe(0);
+      const second = await run(dir, "trim", "#clip", "--end", "5");
+      expect(second.status, second.stderr).toBe(0);
+      const el = parseHTML(readFileSync(file, "utf8")).document.getElementById("clip");
+      expect(el?.getAttribute("data-end")).toBeNull();
+      expect(el?.getAttribute("data-layer")).toBe("2");
+      expect(el?.getAttribute("data-track-index")).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
