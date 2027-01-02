@@ -15,7 +15,7 @@ export interface RefResolverDoc {
   querySelector(selector: string): RefResolverEl | null;
 }
 
-function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
+export function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
   return (
     (el.getAttribute("data-composition-id") !== null ? el.parentElement : el)?.closest?.(
       "[data-composition-id]",
@@ -25,7 +25,7 @@ function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
 
 // By `id` in the clip's own composition, then document-wide by `id`, then `data-composition-id`.
 // The reference grammar allows only `[A-Za-z0-9_.:-]`, so no CSS.escape.
-function findReferenceTargetEl(
+export function findReferenceTargetEl(
   doc: RefResolverDoc,
   refId: string,
   from: RefResolverEl,

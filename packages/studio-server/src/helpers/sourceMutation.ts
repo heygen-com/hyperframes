@@ -21,6 +21,7 @@ import {
   holdContentAtStartTrim,
   nextUniqueId,
   planSplit,
+  settleClipsTimedFrom,
   type SplitRefusal as CoreSplitRefusal,
 } from "@hyperframes/core/clip-split";
 
@@ -256,6 +257,7 @@ export function removeElementsFromDocument(
   const removed: Element[] = [];
   for (const element of found) {
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
+    settleClipsTimedFrom(document, [element, ...elementsIn(element)]);
     removed.push(element);
     for (const inside of elementsIn(element)) removed.push(inside);
     removeElementWithGsapCascade(document, element);
