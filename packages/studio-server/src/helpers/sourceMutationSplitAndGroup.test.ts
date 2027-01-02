@@ -788,6 +788,74 @@ describe("clips timed from a clip that is cut or removed", () => {
     const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
     expect(startOf(removeElementFromHtml(page(media, clip("b", "a")), { id: "a" }), "b")).toBe("a");
   });
+
+  it.each([
+    ["a", "b", "a + 2"],
+    ["a + 0.25", "b - 0.5", "a + 1.75"],
+    ["a - 0.5", "b + 0.25", "a + 1.75"],
+    ["a + 0.5", "b - 2.5", "a"],
+    ["a - 2", "b - 2.5", "a - 2.5"],
+  ])("retargets %s and %s across a removed clip to %s", (before, after, expected) => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const source = page(media, clip("b", before), clip("c", after));
+    expect(startOf(removeElementFromHtml(source, { id: "b" }), "c")).toBe(expected);
+  });
+
+  it.each([
+    ["a", 'data-duration="2"', "a + 3.5"],
+    ["a + 2", 'data-duration="0.125"', "a + 3.625"],
+  ])("retargets timing through several removed clips starting at %s", (start, attrs, expected) => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const source = page(media, clip("b", start, attrs), clip("c", "b - 0.5"), clip("d", "c"));
+    expect(startOf(removeElementsFromHtml(source, [{ id: "b" }, { id: "c" }]), "d")).toBe(expected);
+    expect(startOf(removeElementsFromHtml(source, [{ id: "c" }, { id: "b" }]), "d")).toBe(expected);
+  });
+
+  it("retargets through clips removed with their parent", () => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const group = `<div id="group">${clip("b", "a")}${clip("c", "b + 0.5")}</div>`;
+    const source = page(media, group, clip("d", "c - 0.25"));
+    expect(startOf(removeElementFromHtml(source, { id: "group" }), "d")).toBe("a + 4.25");
+  });
+
+  it("leaves the reference when combining offsets could move a clip clamped to zero", () => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const source = page(media, clip("b", "a - 1.5"), clip("c", "b"));
+    expect(startOf(removeElementFromHtml(source, { id: "b" }), "c")).toBe("b");
+  });
+
+  it("leaves a follower's legacy timing fields when retargeting its start", () => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const source = page(media, clip("b", "a"), clip("c", "b", 'data-end="8" data-layer="4"'));
+    const { document } = parseHTML(removeElementFromHtml(source, { id: "b" }));
+    const follower = document.getElementById("c");
+    expect(follower?.getAttribute("data-start")).toBe("a + 2");
+    expect(follower?.getAttribute("data-end")).toBe("8");
+    expect(follower?.getAttribute("data-layer")).toBe("4");
+  });
+
+  it("leaves the reference when the removed clip's duration depends on its start", () => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const source = page(media, clip("b", "a", 'data-end="5"'), clip("c", "b"));
+    expect(startOf(removeElementFromHtml(source, { id: "b" }), "c")).toBe("b");
+  });
+
+  it.each(["missing", "a * 2", "c"])(
+    "does not retarget through an anchor starting at %s",
+    (start) => {
+      const media = `<video id="a" src="a.mp4" data-start="${start}"></video>`;
+      const source = page(media, clip("b", "a"), clip("c", "b"));
+      expect(startOf(removeElementFromHtml(source, { id: "b" }), "c")).toBe("b");
+    },
+  );
+
+  it("does not switch to a different anchor with the same id in another composition", () => {
+    const media = `<video id="a" src="a.mp4" data-start="1"></video>`;
+    const other = `<div data-composition-id="other" data-start="5" data-duration="4">${clip("a", "0")}${clip("inner", "b")}</div>`;
+    const source = page(media, clip("b", "a"), clip("outer", "b"), other);
+    const html = removeElementFromHtml(source, { id: "b" });
+    expect([startOf(html, "outer"), startOf(html, "inner")]).toEqual(["a + 2", "b"]);
+  });
 });
 
 describe("splitElementInHtml — a cut the file's own timing does not allow", () => {

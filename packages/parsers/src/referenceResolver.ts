@@ -15,7 +15,7 @@ export interface RefResolverDoc {
   querySelector(selector: string): RefResolverEl | null;
 }
 
-function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
+export function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
   return (
     (el.getAttribute("data-composition-id") !== null ? el.parentElement : el)?.closest?.(
       "[data-composition-id]",

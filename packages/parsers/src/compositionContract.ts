@@ -378,7 +378,7 @@ function serializeStartNumber(start: number): string {
   return String(start);
 }
 
-function serializeStartReference(start: ReferenceExpression): string {
+export function serializeStartReference(start: ReferenceExpression): string {
   if (start.kind === "absolute") return serializeStartNumber(start.value);
   if (!start.refId || !Number.isFinite(start.offset)) {
     throw new ClipTimingWriteError(

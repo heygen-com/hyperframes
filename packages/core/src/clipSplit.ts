@@ -4,6 +4,7 @@ import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import {
+  compositionScopeOf,
   findReferenceTargetEl,
   resolveReferencedDuration,
   resolveReferencedStart,
@@ -47,8 +48,10 @@ import {
   selectorIdTokens,
 } from "./compiler/selectorIdTokens";
 import {
+  parseNumeric,
   parseStartExpression,
   readClipTiming,
+  serializeStartReference,
   SPLIT_BOUNDARY_EPSILON_S,
   writeClipTiming,
   type ReferenceExpression,
@@ -845,7 +848,7 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
 function startReferenceOf(document: Document, clip: RefResolverEl) {
   const start = parseStartExpression(clip.getAttribute("data-start"));
   if (start?.kind !== "reference") return null;
-  return { refId: start.refId, target: findReferenceTargetEl(document, start.refId, clip) };
+  return { ...start, target: findReferenceTargetEl(document, start.refId, clip) };
 }
 
 function followRightHalf(document: Document, timed: Element, copyTimed: Element): void {
@@ -875,15 +878,76 @@ function endIsWritten(
   return !reference || (!!reference.target && endIsWritten(document, reference.target, seen));
 }
 
-/** Call before `leaving` go: a clip timed from one of them would start at 0 without it, so it gets its start in seconds. */
+function hasValidStartChain(document: Document, clip: RefResolverEl): boolean {
+  const scope = compositionScopeOf(clip);
+  const seen = new Set<RefResolverEl>();
+  for (let node: RefResolverEl | null = clip; node && !seen.has(node); ) {
+    if (compositionScopeOf(node) !== scope) return false;
+    seen.add(node);
+    const raw = node.getAttribute("data-start");
+    const start = parseStartExpression(raw);
+    if (!start) return !raw?.trim();
+    if (start.kind === "absolute") return start.value >= 0;
+    node = findReferenceTargetEl(document, start.refId, node);
+  }
+  return false;
+}
+
+function writtenDuration(clip: RefResolverEl): number {
+  return Math.max(0, parseNumeric(clip.getAttribute("data-duration")) ?? 0);
+}
+
+function canCombineOffsets(
+  document: Document,
+  upstream: RefResolverEl,
+  upstreamOffset: number,
+  afterTargetStart: number,
+): boolean {
+  // Dropping the intermediate clamp is safe if it cannot engage or the final clamp absorbs it.
+  if (afterTargetStart <= 0 || upstreamOffset >= 0) return true;
+  const startBound = resolveReferencedStart(document, upstream, new Map(), new Set());
+  return startBound + writtenDuration(upstream) + upstreamOffset >= 0;
+}
+
+function retargetStart(
+  document: Document,
+  clip: Element,
+  reference: NonNullable<ReturnType<typeof startReferenceOf>>,
+  leaving: ReadonlySet<RefResolverEl>,
+): string | null {
+  if (!hasValidStartChain(document, clip)) return null;
+  let { target, refId, offset } = reference;
+  while (target && leaving.has(target)) {
+    const duration = writtenDuration(target);
+    const upstream = startReferenceOf(document, target);
+    if (duration === 0 || !upstream?.target) return null;
+
+    const afterTargetStart = duration + offset;
+    if (!canCombineOffsets(document, upstream.target, upstream.offset, afterTargetStart))
+      return null;
+    offset = upstream.offset + afterTargetStart;
+    ({ target, refId } = upstream);
+  }
+
+  const roundedOffset = roundMs(offset);
+  return Number.isFinite(roundedOffset)
+    ? serializeStartReference({ kind: "reference", refId, offset: roundedOffset })
+    : null;
+}
+
+/** Preserve followers' timing before their targets are removed. */
 export function settleClipsTimedFrom(document: Document, leaving: Iterable<Element>): void {
   const targets = new Set<RefResolverEl>(leaving);
+  const updates: Array<[Element, string]> = [];
   walkCompositionDescendants(document, (clip) => {
-    const target = startReferenceOf(document, clip)?.target;
-    if (!target || !targets.has(target) || !endIsWritten(document, target)) return;
-    const start = resolveReferencedStart(document, clip, new Map(), new Set());
-    clip.setAttribute("data-start", String(roundMs(start)));
+    const reference = startReferenceOf(document, clip);
+    if (!reference?.target || !targets.has(reference.target) || targets.has(clip)) return;
+    const start = endIsWritten(document, reference.target)
+      ? String(roundMs(resolveReferencedStart(document, clip, new Map(), new Set())))
+      : retargetStart(document, clip, reference, targets);
+    if (start !== null) updates.push([clip, start]);
   });
+  for (const [clip, start] of updates) clip.setAttribute("data-start", start);
 }
 
 function hfIdNames(pairs: Array<[Element, Element]>): Map<string, string> {

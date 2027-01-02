@@ -97,8 +97,14 @@ References resolve only inside the same composition. The referenced clip must
 have a known duration, and reference chains cannot contain a cycle.
 
 Splitting the referenced clip points the reference at the half that ends there,
-so the later clip stays in place. Deleting a referenced clip with a
-`data-duration` writes the later clip's start in seconds.
+so the later clip stays in place. Deleting a referenced clip writes the later
+clip's start in seconds when the timing is known. If a two-second clip named
+`intro` follows a video named `video` whose duration comes from its media file,
+deleting `intro` changes `data-start="intro"` to `data-start="video + 2"`.
+
+If the deleted clip's duration is unknown, or clamping its start at zero
+could change the timing in a way a single reference can't express, the old
+reference may remain and the later clip may start at zero.
 
 ## Media and nested compositions
 
