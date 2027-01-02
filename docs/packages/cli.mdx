@@ -1871,6 +1871,12 @@ overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ances
 keeps from painting does not count. Neither does a copy of the same text stacked on
 itself, such as an outline or shadow layer drawn under the fill.
 
+`text_word_split` (warning) reports Korean text where a line break lands inside
+a word: between two Hangul syllables, or between a Hangul particle and the Latin
+word or number it is attached to (`HyperFrames|로`). Chrome's default
+`word-break: normal` allows those breaks; set `word-break: keep-all` on the text
+or a parent so Korean lines break only at spaces.
+
 #### Mark intentional layout choices
 
 When the audit is wrong because the layout is deliberate, say so in the HTML and
