@@ -8,6 +8,7 @@
  * silent-drop regressions like the one that lost `--hdr` historically.
  */
 import { fpsToFfmpegArg, type Fps } from "@hyperframes/core";
+import { canaryEnvVar } from "@hyperframes/core/canary-registry";
 
 export interface DockerRunArgsInput {
   imageTag: string;
@@ -31,6 +32,7 @@ export interface DockerRunArgsInput {
   platform?: string;
   /** Environment read for the render-network settings forwarded into the container. Defaults to `process.env`. */
   hostEnv?: Readonly<Record<string, string | undefined>>;
+  soundCopy?: boolean;
   options: DockerRenderOptions;
 }
 
@@ -117,6 +119,7 @@ const FORWARDED_ENGINE_ENV = [
   "PRODUCER_NON_PUBLIC_CIDRS",
   "PRODUCER_VP9_DEADLINE",
   "PRODUCER_VP9_CPU_USED",
+  "HF_SOUND_COPY_TIMEOUT_MS",
 ];
 
 function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
@@ -124,6 +127,19 @@ function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>
     const value = env[name];
     return value?.trim() ? ["-e", `${name}=${value}`] : [];
   });
+}
+
+/** A container is a new install and would pick a half by itself, so it always gets the host's choice, also none. */
+function soundCopyEnvArgs(
+  choice: boolean | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const none = choice === undefined && !env.HF_SOUND_COPY_TIMEOUT_MS?.trim();
+  return [
+    "-e",
+    `${canaryEnvVar("sound-copy")}=${choice ? "on" : "off"}`,
+    ...(none ? ["-e", "HF_SOUND_COPY_TIMEOUT_MS=0"] : []),
+  ];
 }
 
 // Pure argv builder — the cognitive count tracks the number of optional CLI
@@ -142,6 +158,7 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     "--platform",
     platform,
     "--shm-size=2g",
+    ...soundCopyEnvArgs(input.soundCopy, input.hostEnv ?? process.env),
     // GPU encoding requires host GPU passthrough.
     ...(options.gpu ? ["--gpus", "all"] : []),
     "-v",

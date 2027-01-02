@@ -116,6 +116,7 @@ export interface RenderObservabilityTelemetryPayload {
   /** Non-DE parallel-streaming router outcome ("screenshot" | "beginframe" —
    * routed; "eligible_off" — would route but the kill switch is off). */
   captureParallelStream?: string;
+  captureSoundCopy?: string;
   /** Chrome memory from the engine sampler (Phase −1, long-form render plan). */
   captureChromeBrowserRssPeakMb?: number;
   captureChromeRendererRssPeakMb?: number;
@@ -201,6 +202,7 @@ function renderObservabilityEventProperties(props: RenderObservabilityTelemetryP
     de_fallback_frame_index: props.captureDeFallbackFrameIndex,
     de_fallback_threshold_db: props.captureDeFallbackThresholdDb,
     capture_parallel_stream: props.captureParallelStream,
+    sound_copy: props.captureSoundCopy,
     chrome_browser_rss_peak_mb: props.captureChromeBrowserRssPeakMb,
     chrome_renderer_rss_peak_mb: props.captureChromeRendererRssPeakMb,
     chrome_rss_last_mb: props.captureChromeRssLastMb,

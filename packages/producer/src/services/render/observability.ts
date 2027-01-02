@@ -11,6 +11,7 @@ import { failureAfterStall } from "./captureStageError.js";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { MissingFrame } from "./missingFrame.js";
+import type { SoundCopyWord } from "./soundCopies.js";
 
 export type RenderObservationStatus = "start" | "end" | "error" | "checkpoint";
 export type RenderObservationValue = string | number | boolean | null;
@@ -190,6 +191,7 @@ export interface RenderCaptureObservability extends StaticCompositionCounts {
    * matches what actually streamed.
    */
   captureParallelStream?: "screenshot" | "beginframe" | "eligible_off";
+  soundCopy?: SoundCopyWord;
   protocolTimeoutMs?: number;
   pageNavigationTimeoutMs?: number;
   playerReadyTimeoutMs?: number;

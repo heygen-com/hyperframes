@@ -75,6 +75,7 @@ const INPUT_SITES: Record<string, Site[]> = {
     own("the mix the render wrote"),
   ],
   "producer/src/services/render/audioTruePeak.ts": [own("the audio the render wrote")],
+  "producer/src/services/render/soundCopies.ts": [SHARED],
   "producer/src/services/render/stages/captureHdrResources.ts": [SHARED, SHARED, SHARED],
   "producer/src/services/render/stages/gifEncodeArgs.ts": [
     own("captured frames"),

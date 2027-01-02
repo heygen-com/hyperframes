@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { withOwnerPaths } from "@hyperframes/engine";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
+import { __resetCanaryCacheForTests } from "../telemetry/canary.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
 import { addOwnProject } from "../utils/ownProjects.js";
 
@@ -129,7 +130,7 @@ vi.mock("../utils/producer.js", () => ({
     renderConfigFromRequest: vi.fn(
       (
         request: { options: Record<string, unknown> },
-        runtime: { logger?: unknown; allowOutsideProjectAssets?: boolean },
+        runtime: { logger?: unknown; allowOutsideProjectAssets?: boolean; soundCopy?: boolean },
       ) => {
         const { engineConfig, ...options } = request.options;
         return {
@@ -137,6 +138,7 @@ vi.mock("../utils/producer.js", () => ({
           producerConfig: engineConfig,
           logger: runtime.logger,
           allowOutsideProjectAssets: runtime.allowOutsideProjectAssets,
+          soundCopy: runtime.soundCopy,
         };
       },
     ),
@@ -1519,6 +1521,30 @@ describe("renderLocal browser GPU config", () => {
     });
 
     expect(producerState.createdJobs[0]?.variables).toEqual({ title: "Hello", count: 3 });
+  });
+
+  it.each([
+    ["on", true],
+    ["off", false],
+    ["", undefined],
+  ])("hands an opted-out install's job only a forced choice: '%s'", async (half, soundCopy) => {
+    vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "1");
+    vi.stubEnv("HF_CANARY_SOUND_COPY", half);
+    __resetCanaryCacheForTests();
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      __resetCanaryCacheForTests();
+    });
+    await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+      fps: { num: 30, den: 1 },
+      quality: "standard",
+      format: "mp4",
+      gpu: false,
+      browserGpuMode: "software",
+      hdrMode: "auto",
+      quiet: true,
+    });
+    expect(producerState.createdJobs[0]?.soundCopy).toBe(soundCopy);
   });
 
   it("forwards format: png-sequence through to createRenderJob", async () => {

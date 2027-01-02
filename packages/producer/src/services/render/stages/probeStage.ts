@@ -116,6 +116,7 @@ export interface ProbeStageInput {
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
   onSetupPassed?: CaptureOptions["onSetupPassed"];
   onMissingFile?: FileServerOptions["onMissingFile"];
+  soundCopies?: FileServerOptions["soundCopies"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -655,6 +656,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
         onMissingFile: input.onMissingFile,
+        soundCopies: input.soundCopies,
       });
       assertNotAborted();
 

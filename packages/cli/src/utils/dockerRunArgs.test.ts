@@ -50,6 +50,10 @@ describe("buildDockerRunArgs", () => {
         "--platform",
         "linux/amd64",
         "--shm-size=2g",
+        "-e",
+        "HF_CANARY_SOUND_COPY=off",
+        "-e",
+        "HF_SOUND_COPY_TIMEOUT_MS=0",
         "-v",
         "/abs/proj:/project:ro",
         "-v",
@@ -108,6 +112,24 @@ describe("buildDockerRunArgs", () => {
     expect(beforeImage).toContain("PRODUCER_VP9_CPU_USED=6");
   });
 
+  it("gives the container the host's half of the sound copy rollout and its own time limit", () => {
+    const envOf = (soundCopy?: boolean, hostEnv = {}) =>
+      buildDockerRunArgs({ ...FIXED_INPUT, hostEnv, soundCopy, options: BASE }).filter((arg) =>
+        arg.includes("SOUND_COPY"),
+      );
+    expect(envOf(true)).toEqual(["HF_CANARY_SOUND_COPY=on"]);
+    expect(envOf(false, { HF_SOUND_COPY_TIMEOUT_MS: "0" })).toEqual([
+      "HF_SOUND_COPY_TIMEOUT_MS=0",
+      "HF_CANARY_SOUND_COPY=off",
+    ]);
+    const none = ["HF_CANARY_SOUND_COPY=off", "HF_SOUND_COPY_TIMEOUT_MS=0"];
+    expect(envOf(undefined)).toEqual(none);
+    expect(envOf(undefined, { HF_SOUND_COPY_TIMEOUT_MS: "3000" })).toEqual([
+      "HF_SOUND_COPY_TIMEOUT_MS=3000",
+      "HF_CANARY_SOUND_COPY=off",
+    ]);
+  });
+
   it("tells the container its output reaches a terminal only when the host's stdout is one", () => {
     const flags = (hostStdoutIsTty?: boolean) =>
       buildDockerRunArgs({ ...FIXED_INPUT, hostStdoutIsTty, options: BASE }).slice(0, 4);
@@ -151,6 +173,10 @@ describe("buildDockerRunArgs", () => {
         "--platform",
         "linux/amd64",
         "--shm-size=2g",
+        "-e",
+        "HF_CANARY_SOUND_COPY=off",
+        "-e",
+        "HF_SOUND_COPY_TIMEOUT_MS=0",
         "--gpus",
         "all",
         "-v",

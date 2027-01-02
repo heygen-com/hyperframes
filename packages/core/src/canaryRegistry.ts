@@ -80,6 +80,14 @@ export const CANARIES: readonly CanaryDefinition[] = [
     owner: "vance",
     sunsetAfter: "2026-09-15",
   },
+  {
+    name: "sound-copy",
+    percentage: 50,
+    description:
+      "The render page plays a video file's sound from a copy without the picture. Compare sound_copy and render time.",
+    owner: "james",
+    sunsetAfter: "2027-03-31",
+  },
 ] as const;
 
 export function findCanary(name: string): CanaryDefinition | undefined {

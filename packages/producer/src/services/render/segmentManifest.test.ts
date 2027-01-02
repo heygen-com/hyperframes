@@ -192,6 +192,7 @@ describe("computeSegmentPlanHash", () => {
       HF_DE_PARALLEL_STALL_MS: "a time limit",
       PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS: "a time limit",
       HYPERFRAMES_COMPILE_TIMEOUT_MS: "a time limit",
+      HF_SOUND_COPY_TIMEOUT_MS: "a time limit; past it the page plays the original's sound",
       HF_DE_BATCH: "how many drawElement frames go in one batch",
       HF_DE_PARALLEL_STREAM:
         "how drawElement frames spread across workers; segments and chunks record their mode",

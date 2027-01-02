@@ -316,6 +316,7 @@ import {
   resolveVideoCoverageThreshold,
   type VideoFrameCoverageReport,
 } from "./render/videoFrameCoverage.js";
+import { makeSoundCopies } from "./render/soundCopies.js";
 import { runCompileStage } from "./render/stages/compileStage.js";
 import { probeHoldFitsCapture, runProbeStage } from "./render/stages/probeStage.js";
 import { validateRenderDuration } from "./render/planValidation.js";
@@ -532,6 +533,11 @@ export interface RenderConfig {
   entryFile?: string;
   allowOutsideProjectAssets?: CompileForRenderOptions["allowOutsideProjectAssets"];
   includeOutsideScripts?: CompileForRenderOptions["includeOutsideScripts"];
+  /**
+   * The page plays a video file's sound from a copy without the picture. `false` makes no copy but reports whether one
+   * would have been made. Absent does neither. `HF_SOUND_COPY_TIMEOUT_MS` wins over it.
+   */
+  soundCopy?: boolean;
   /** Full producer config. When provided, env vars are not read. */
   producerConfig?: EngineConfig;
   /** Custom logger. Defaults to console-based defaultLogger. */
@@ -3949,6 +3955,18 @@ async function executeRenderPipeline(input: {
       executionSignal,
     );
     if (executionSignal.aborted) assertNotAborted();
+    const soundCopyStart = Date.now();
+    const { copies: soundCopies, word: soundCopy } = await makeSoundCopies({
+      audios: input.audioOnly ? [] : composition.audios,
+      on: job.config.soundCopy,
+      projectDir,
+      workDir,
+      signal: executionSignal,
+      log,
+    });
+    updateCaptureObservability({ soundCopy });
+    assertNotAborted();
+    if (soundCopies.size > 0) perfStages.soundCopyMs = Date.now() - soundCopyStart;
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3974,6 +3992,7 @@ async function executeRenderPipeline(input: {
           staticDedupMemo,
           recordReferenceBackground,
           onSetupPassed,
+          soundCopies,
           onProgress,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
@@ -4382,6 +4401,7 @@ async function executeRenderPipeline(input: {
           fileNamesInErrors: cfg.fileNamesInErrors,
           allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
           includeOutsideScripts: job.config.includeOutsideScripts,
+          soundCopies,
         });
         assertNotAborted();
         observability.stageEnd("file_server", fileServerStart);
