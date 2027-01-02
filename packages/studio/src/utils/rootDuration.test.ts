@@ -116,6 +116,16 @@ describe("patchRootCompositionDuration", () => {
     ).toBe(`<div data-composition-id='main' data-duration='8'></div>`);
   });
 
+  it("leaves a root tag written inside a comment alone", () => {
+    const comment = `<!-- Mount with <div data-composition-id="main" data-duration="4"> -->`;
+    expect(
+      patchRootCompositionDuration(
+        `${comment}\n<div data-composition-id="main" data-duration="4"></div>`,
+        "8",
+      ),
+    ).toBe(`${comment}\n<div data-composition-id="main" data-duration="8"></div>`);
+  });
+
   it("is a no-op when the root has no data-duration attribute", () => {
     const source = `<div data-composition-id="main"></div>`;
     expect(patchRootCompositionDuration(source, "8")).toBe(source);
