@@ -27,6 +27,7 @@ import {
 import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
+  createClipTimingResolver,
   resolveScoped,
   scopedIdForElement,
   escapeHfId,
@@ -69,7 +70,11 @@ import {
 import { upsertCssRule } from "./cssWriter.js";
 import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
-import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
+import {
+  readClipTiming,
+  writeClipTiming,
+  type ClipTiming,
+} from "@hyperframes/core/composition-contract";
 import {
   extractGsapLabels,
   locateTween,
@@ -331,19 +336,42 @@ function applySetTiming(
   const timing = { start: op.start, duration: op.duration, trackIndex: op.trackIndex };
   if (op.linked === false) {
     const unlink = idsToUnlink(parsed.document, ids);
-    const own = handleSetTiming(parsed, ids, timing);
+    const own = handleSetTiming(parsed, ids, timing, clipTimingsNow(parsed, ids));
     return concatResults(own, handleSetAttribute(parsed, unlink, MEDIA_LINK_ATTR, null));
   }
   const plan = planLinkedTiming(parsed, ids, timing);
   if (plan.refusal) throw new Error(plan.refusal);
-  let result = handleSetTiming(parsed, ids, timing);
+  const timingBefore = clipTimingsNow(parsed, [...ids, ...plan.partners.map(({ id }) => id)]);
+  let result = handleSetTiming(parsed, ids, timing, timingBefore);
   for (const partner of plan.partners) {
-    result = concatResults(result, handleSetTiming(parsed, [partner.id], partner.timing));
+    const step = handleSetTiming(parsed, [partner.id], partner.timing, timingBefore);
+    result = concatResults(result, step);
   }
   return result;
 }
 
+/** Read before the first write: a clip that starts at another's end reads a new time once that one has moved. */
+function clipTimingsNow(parsed: ParsedDocument, ids: HfId[]): Map<Element, ClipTiming> {
+  const resolveTiming = createClipTimingResolver(parsed.document);
+  const clips = ids.flatMap((id) => resolveEditable(parsed.document, id) ?? []);
+  return new Map(clips.map((el) => [el, resolveTiming(el)]));
+}
+
 type PartnerEdit = { id: HfId; timing: { start?: number; duration?: number } };
+
+function partnerTimingRefusal(
+  el: Element,
+  partnerEdit: { start?: number; duration?: number },
+): string | null {
+  const tag = el.tagName.toLowerCase();
+  if (partnerEdit.start !== undefined && partnerEdit.start < 0) {
+    return `Linked ${tag} would start before 0. Unlink or move the ${tag} first.`;
+  }
+  if (partnerEdit.duration !== undefined && partnerEdit.duration <= 0) {
+    return `Linked ${tag} would start after the new end. Unlink or trim the ${tag} first.`;
+  }
+  return null;
+}
 
 function planLinkedTiming(
   parsed: ParsedDocument,
@@ -353,20 +381,16 @@ function planLinkedTiming(
   if (timing.start === undefined && timing.duration === undefined) {
     return { partners: [], refusal: null };
   }
-  const grabbedFor = grabbedBaselines(parsed, ids);
+  const resolveTiming = createClipTimingResolver(parsed.document);
+  const grabbedFor = grabbedBaselines(parsed, ids, resolveTiming);
   const partners: PartnerEdit[] = [];
   for (const id of linkedPartnerIds(parsed.document, ids)) {
     const el = resolveScoped(parsed.document, id);
     const grabbed = el ? grabbedFor(el) : undefined;
     if (!el || !grabbed) continue;
-    const partnerEdit = partnerTiming(grabbed, readClipTiming(el), timing);
-    if (partnerEdit.duration !== undefined && partnerEdit.duration <= 0) {
-      const tag = el.tagName.toLowerCase();
-      return {
-        partners: [],
-        refusal: `Linked ${tag} would start after the new end. Unlink or trim the ${tag} first.`,
-      };
-    }
+    const partnerEdit = partnerTiming(grabbed, resolveTiming(el), timing);
+    const refusal = partnerTimingRefusal(el, partnerEdit);
+    if (refusal) return { partners: [], refusal };
     partners.push({ id, timing: partnerEdit });
   }
   return { partners, refusal: null };
@@ -377,6 +401,7 @@ type ClipWindow = { start: number | null; duration: number | null };
 function grabbedBaselines(
   parsed: ParsedDocument,
   ids: HfId[],
+  resolveTiming: (el: Element) => ClipWindow,
 ): (partner: Element) => ClipWindow | undefined {
   const byScope = new Map<Element | null, Map<string, ClipWindow>>();
   for (const id of ids) {
@@ -384,7 +409,7 @@ function grabbedBaselines(
     const link = el?.getAttribute(MEDIA_LINK_ATTR);
     if (!el || !link) continue;
     const byLink = byScope.get(linkScopeOf(el)) ?? new Map<string, ClipWindow>();
-    byLink.set(link, readClipTiming(el));
+    byLink.set(link, resolveTiming(el));
     byScope.set(linkScopeOf(el), byLink);
   }
   return (partner) => {
@@ -393,6 +418,7 @@ function grabbedBaselines(
   };
 }
 const ALIGN_EPSILON_S = 1e-3;
+const ZERO_SNAP_EPSILON_S = 1e-9;
 
 /**
  * A partner follows the edit without resyncing: a start change shifts it by the
@@ -406,7 +432,10 @@ function partnerTiming(
 ): { start?: number; duration?: number } {
   const timing: { start?: number; duration?: number } = {};
   const [gStart, pStart] = [grabbed.start ?? 0, partner.start ?? 0];
-  if (edit.start !== undefined) timing.start = pStart + (edit.start - gStart);
+  if (edit.start !== undefined) {
+    const shifted = pStart + (edit.start - gStart);
+    timing.start = Math.abs(shifted) <= ZERO_SNAP_EPSILON_S ? 0 : shifted;
+  }
   const duration = partnerDuration(grabbed, partner, edit, timing.start ?? pStart);
   if (duration !== undefined) timing.duration = duration;
   return timing;
@@ -650,13 +679,14 @@ const tweenRoot = (parsed: ParsedDocument, { slot }: ScriptEdit) =>
 /** The animations a move would leave at their old time, moved in the steps `applySetTiming` takes. */
 function leftBehindBy(parsed: ParsedDocument, steps: PartnerEdit[][]): string[] {
   const scripts = scriptEdits(parsed);
+  const resolveTiming = createClipTimingResolver(parsed.document);
   const all = new Map<ScriptEdit, ClipTweenRetime[]>();
   for (const step of steps) {
     const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
     for (const { id, timing } of step) {
       const el = resolveEditable(parsed.document, id);
       const edit = el && scripts.of(el);
-      const retime = edit && clipRetime(clipSelectors(el, id), readClipTiming(el), timing);
+      const retime = edit && clipRetime(clipSelectors(el, id), resolveTiming(el), timing);
       if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
     }
     for (const [edit, list] of retimes) {
@@ -687,6 +717,7 @@ function handleSetTiming(
   parsed: ParsedDocument,
   ids: HfId[],
   timing: { start?: number; duration?: number; trackIndex?: number },
+  timingBefore: Map<Element, ClipTiming>,
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
 
@@ -705,7 +736,7 @@ function handleSetTiming(
       trackIndex: el.getAttribute("data-track-index"),
       layer: el.getAttribute("data-layer"),
     };
-    const oldTiming = readClipTiming(el);
+    const oldTiming = timingBefore.get(el) ?? readClipTiming(el);
 
     writeClipTiming(el, timing);
     const afterAttributes = {

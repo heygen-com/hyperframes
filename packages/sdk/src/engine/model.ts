@@ -6,7 +6,9 @@
  */
 
 import { isFullHtmlDocument, parseHTMLContent } from "@hyperframes/core/compiler/html-document";
+import { readClipTiming, type ClipTiming } from "@hyperframes/core/composition-contract";
 import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import { linkScopeOf } from "@hyperframes/core/media-link";
 import { gsapScriptPath } from "./patches.js";
 import { findVariableDeclaration } from "./variableModel.js";
 import {
@@ -151,6 +153,46 @@ export function resolveScoped(document: Document, id: string): Element | null {
   }
 
   return findByExactScopedId(document, id) ?? walkScopedFallback(document, id);
+}
+
+/** The player's lookup: an `id` in the clip's own scene, any `id`, a composition id. An hf-id comes last. */
+function resolveReferenceIdTarget(document: Document, el: Element, refId: string): Element | null {
+  const escaped = escapeHfId(refId);
+  const scope = linkScopeOf(el);
+  const idMatches = querySelectorAllDeep(document, `[id="${escaped}"]`);
+  return (
+    idMatches.find((match) => linkScopeOf(match) === scope) ??
+    idMatches[0] ??
+    querySelectorAllDeep(document, `[data-composition-id="${escaped}"]`)[0] ??
+    resolveScoped(document, refId)
+  );
+}
+
+/** Resolve clip timing in `document`, following `data-start` reference chains with cycle protection. */
+export function createClipTimingResolver(document: Document): (el: Element) => ClipTiming {
+  const timingCache = new Map<Element, ClipTiming>();
+  const visiting = new Set<Element>();
+  const resolveTiming = (el: Element): ClipTiming => {
+    const cached = timingCache.get(el);
+    if (cached) return cached;
+    if (visiting.has(el)) return readClipTiming(el);
+    visiting.add(el);
+    try {
+      const timing = readClipTiming(el, {
+        resolveReferenceEnd: (refId) => {
+          const target = resolveReferenceIdTarget(document, el, refId);
+          if (!target) return null;
+          const targetTiming = resolveTiming(target);
+          return targetTiming.end ?? targetTiming.start;
+        },
+      });
+      timingCache.set(el, timing);
+      return timing;
+    } finally {
+      visiting.delete(el);
+    }
+  };
+  return resolveTiming;
 }
 
 /**
