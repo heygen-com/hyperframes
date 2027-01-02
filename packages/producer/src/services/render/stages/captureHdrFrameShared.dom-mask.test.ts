@@ -110,7 +110,7 @@ describe("captureSceneIntoBuffer", () => {
     await captureSceneIntoBuffer({
       session: { page, onBeforeCapture: null } as never,
       sceneBuf: Buffer.alloc(6),
-      otherSceneIds: [],
+      otherSceneId: "outro",
       sceneIds: new Set(["visible-overlay", "hidden-inner", "hidden-sdr-video"]),
       stackingInfo: [
         makeEl("visible-overlay"),

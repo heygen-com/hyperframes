@@ -119,7 +119,7 @@ export function layeredScenes(
     sceneBuf,
     sceneAlpha,
     sceneIds: new Set(sceneElements[sceneId] ?? []),
-    otherSceneIds: Object.keys(sceneElements).filter((id) => id !== sceneId),
+    otherSceneId: sceneId === transition.fromScene ? transition.toScene : transition.fromScene,
   });
   return [
     scene(transition.fromScene, buffers.bufferA, buffers.alpha?.sceneA),
@@ -262,7 +262,7 @@ export interface CaptureSceneArgs {
   sceneBuf: Buffer;
   sceneAlpha?: AlphaPlane;
   sceneIds: Set<string>;
-  otherSceneIds: string[];
+  otherSceneId: string;
   stackingInfo: ElementStackingInfo[];
   time: number;
   hdrCompositeCtx: HdrCompositeContext;

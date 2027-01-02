@@ -761,7 +761,7 @@ export async function drawPage(
   canvas: Buffer,
   time: number,
   alpha?: AlphaPlane,
-  scene?: { sceneId: string; otherSceneIds: readonly string[] },
+  scene?: { sceneId: string; otherSceneId: string },
 ): Promise<void> {
   const { domSession, width, height, hdrPerf } = ctx;
   if (hdrPerf) hdrPerf.domLayerCaptures += 1;
@@ -776,7 +776,7 @@ export async function drawPage(
   const png = await captureMaskedPng(
     ctx,
     {
-      apply: async (page) => scene && applySceneMask(page, scene.sceneId, scene.otherSceneIds),
+      apply: async (page) => scene && applySceneMask(page, scene.sceneId, scene.otherSceneId),
       remove: async (page) => scene && removeSceneMask(page),
     },
     hdrPerf,

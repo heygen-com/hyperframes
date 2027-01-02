@@ -31,6 +31,13 @@ const PAGES: Record<string, string> = {
   "a child that cannot leave its earlier wrapper": `<div style="position:absolute;inset:0;z-index:0"><div style="${abs}z-index:9"></div></div>${scene()}`,
   "a later backdrop outside the scenes' wrapper": `<div style="height:40px">${scene("z-index:5")}</div><div style="${abs}z-index:2"></div>`,
   "a later overlay over the wrapper that holds a raised scene": `<div style="position:relative;z-index:1;height:40px">${scene("z-index:5")}</div><div style="${abs}z-index:2"></div>`,
+  "a raised child inside will-change": `<div style="position:absolute;inset:0;will-change:transform"><div style="${abs}z-index:9"></div></div>${scene()}`,
+  "a raised child inside contain": `<div style="height:40px;contain:paint"><div style="${abs}z-index:9"></div></div>${scene()}`,
+  "a raised child inside a mask": `<div style="position:absolute;inset:0;mask:linear-gradient(#000,#000)"><div style="${abs}z-index:9"></div></div>${scene()}`,
+  "an overlay after a wrapper that isolates raised scenes": `<div style="height:40px;will-change:transform">${scene("z-index:5")}</div><div style="${abs}"></div>`,
+  "a backdrop drawn by ::before": `<style>#r::before{content:"";${abs}}</style>${scene()}`,
+  "an overlay drawn by ::after": `<style>#r::after{content:"";${abs}}</style>${scene()}`,
+  "another scene that no transition names": `<section id="c" class="scene" style="${abs}"></section>${scene()}`,
   "an earlier overlay raised by grid": `<div style="display:grid;height:40px"><div style="grid-area:1/1;margin-left:40px;width:60px;background:#00f;z-index:2"></div>${scene()}</div>`,
 };
 
@@ -56,7 +63,7 @@ describe.skipIf(!hasBrowser)("applySceneMask", () => {
 
   const open = (html: string) =>
     page.setContent(
-      `<body style="margin:0"><div style="position:relative;height:40px">${html}</div></body>`,
+      `<body style="margin:0"><div id="r" style="position:relative;height:40px">${html}</div></body>`,
     );
 
   it.each(Object.entries(PAGES))("sorts %s as the page paints it", async (_name, html) => {
@@ -65,7 +72,7 @@ describe.skipIf(!hasBrowser)("applySceneMask", () => {
     expect(before.beside).toBe(BLUE);
     const markerIsUnder = before.onScene === RED;
 
-    await applySceneMask(page, "a", ["b"]);
+    await applySceneMask(page, "a", "b");
     const masked = await pixels(page);
     expect(masked.onScene).toBe(RED);
     expect(masked.beside === BLUE).toBe(markerIsUnder);
@@ -76,20 +83,26 @@ describe.skipIf(!hasBrowser)("applySceneMask", () => {
 
   it("hides the other scenes and leaves what an empty scene lies on", async () => {
     await open(`<div style="${abs}"></div>${scene("visibility:hidden").replace("opacity:0", "")}`);
-    await applySceneMask(page, "a", ["b"]);
+    await applySceneMask(page, "a", "b");
     expect(await pixels(page)).toEqual({ onScene: BLUE, beside: BLUE });
   });
 
   it("hides a scene that lies under this one, and keeps the backdrop under both", async () => {
     await open(`<div style="${abs}"></div>${scene()}`);
-    await applySceneMask(page, "b", ["a"]);
+    await applySceneMask(page, "b", "a");
     expect(await pixels(page)).toEqual({ onScene: BLUE, beside: BLUE });
+  });
+
+  it("keeps every element that carries the scene's id", async () => {
+    await open(`<div><b id="a"></b></div>${scene()}`);
+    await applySceneMask(page, "a", "b");
+    expect((await pixels(page)).onScene).toBe(RED);
   });
 
   it("keeps the other scene's elements hidden even if they set their own visibility", async () => {
     const shown = `<i style="position:absolute;inset:0;background:#0f0;visibility:visible"></i></section>`;
     await open(scene().replace(/opacity:0"><\/section>$/, `">${shown}`));
-    await applySceneMask(page, "a", ["b"]);
+    await applySceneMask(page, "a", "b");
     expect((await pixels(page)).onScene).toBe(RED);
   });
 });
