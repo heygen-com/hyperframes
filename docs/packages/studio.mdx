@@ -56,7 +56,8 @@ app draws its own timeline or captions over a HyperFrames preview.
   caption types and defaults, and `projectTranscript(words, windows)`. `projectTranscript` moves
   words timed in a source's own seconds to where that source plays in the composition. Each
   window gives a composition `start`, a `duration`, a `mediaStart`, and a playback `rate`. Words
-  that no window plays are dropped.
+  that no window plays are dropped. `generateCaptionHtml` fades each group in and out over
+  0.2 seconds per fade, shortening both fades to half the group duration for groups under 0.4 seconds.
 
 Peer dependencies are React 19, React DOM 19, and Zustand 4 or 5.
 
