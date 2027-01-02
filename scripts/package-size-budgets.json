@@ -8,7 +8,7 @@
     "unpacked": 30850000
   },
   "@hyperframes/core": {
-    "packed": 2335000,
+    "packed": 2454000,
     "unpacked": 6139715
   },
   "@hyperframes/engine": {
@@ -20,23 +20,23 @@
     "unpacked": 181497
   },
   "@hyperframes/inspector": {
-    "packed": 857000,
+    "packed": 914000,
     "unpacked": 3120000
   },
   "@hyperframes/lint": {
-    "packed": 253676,
-    "unpacked": 970199
+    "packed": 269000,
+    "unpacked": 1029000
   },
   "@hyperframes/parsers": {
-    "packed": 278576,
-    "unpacked": 1152532
+    "packed": 297000,
+    "unpacked": 1237000
   },
   "@hyperframes/player": {
     "packed": 607687,
-    "unpacked": 1818227
+    "unpacked": 1916000
   },
   "@hyperframes/producer": {
-    "packed": 863168,
+    "packed": 917000,
     "unpacked": 2961411
   },
   "@hyperframes/sdk": {
@@ -49,7 +49,7 @@
   },
   "@hyperframes/share": {
     "packed": 189037,
-    "unpacked": 682580
+    "unpacked": 727000
   },
   "@hyperframes/studio": {
     "packed": 3262196,
