@@ -247,6 +247,53 @@ describe("inlineComputedTimelines — helpers", () => {
     expect(tweens.length).toBeLessThanOrEqual(8);
   });
 
+  it("expands a helper written without braces at each call", () => {
+    const { tweens } = run(`const tl=gsap.timeline();
+      const pop = (sel, t) => tl.to(sel, {}, t);
+      pop("#a", 1);
+      pop("#b", 2);`);
+    expect(kinds(tweens)).toEqual(["helper", "helper"]);
+    expect(tweens.map((t) => t.pos.value)).toEqual([1, 2]);
+  });
+
+  it("expands a helper without braces that calls another", () => {
+    const { tweens } = run(`const tl=gsap.timeline();
+      const fade = (sel, t) => tl.to(sel, {}, t);
+      const leave = (sel, t) => fade(sel, t);
+      leave("#a", 5);`);
+    expect(tweens.map((t) => t.pos.value)).toEqual([5]);
+  });
+
+  it.each([
+    [
+      "without braces",
+      `const pop = (el, t) => tl.to(el, {}, t); els.forEach((el, i) => pop(el, i));`,
+    ],
+    [
+      "with braces",
+      `function pop(el, t) { tl.to(el, {}, t); } els.forEach((el, i) => { pop(el, i); });`,
+    ],
+  ])("keeps a helper %s when no call to it expands", (_name, code) => {
+    const { tweens } = run(`const tl=gsap.timeline(); ${code}`);
+    expect(kinds(tweens)).toEqual([undefined]);
+  });
+
+  it("keeps the helpers an unexpanded call reaches through another", () => {
+    const { tweens } = run(`const tl=gsap.timeline();
+      function fade(el, t) { tl.to(el, {}, t); }
+      function leave(el, t) { fade(el, t); tl.set(el, {}, t); }
+      els.forEach((el, i) => { leave(el, i); });`);
+    expect(kinds(tweens)).toEqual([undefined, undefined]);
+  });
+
+  it("does not count a helper's tweens again when only some of its calls expand", () => {
+    const { tweens } = run(`const tl=gsap.timeline();
+      function build() { tl.to("#x", {}, 1); }
+      build();
+      document.fonts.ready.then(() => { build(); });`);
+    expect(kinds(tweens)).toEqual(["helper"]);
+  });
+
   it("leaves a non-timeline helper untouched", () => {
     const { ast, tweens } = run(`function bez(t){ return t * 2; }
       const tl=gsap.timeline();
@@ -273,6 +320,24 @@ describe("inlineComputedTimelines — loops", () => {
       [{t:1},{t:2}].forEach((d) => { tl.to("#x", {}, d.t); });`);
     expect(tweens).toHaveLength(2);
     expect(kinds(tweens)).toEqual(["loop", "loop"]);
+  });
+});
+
+describe("inlineComputedTimelines — loops without braces", () => {
+  const POP = `const tl=gsap.timeline(); function pop(t) { tl.to("#x", {}, t); }`;
+
+  it.each([
+    ["for", `for (let i = 0; i < 3; i++) pop(i);`, [0, 1, 2]],
+    ["for-of", `for (const t of [4, 5]) pop(t);`, [4, 5]],
+    ["forEach", `[4, 5].forEach((t) => pop(t));`, [4, 5]],
+    [
+      "a loop in a loop",
+      `for (const t of [4, 5]) for (let i = 0; i < 2; i++) pop(t);`,
+      [4, 4, 5, 5],
+    ],
+  ])("expands the helper that %s calls", (_name, loop, positions) => {
+    const { tweens } = run(`${POP} ${loop}`);
+    expect(tweens.map((t) => t.pos.value)).toEqual(positions);
   });
 });
 

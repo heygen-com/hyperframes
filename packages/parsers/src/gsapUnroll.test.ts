@@ -134,6 +134,41 @@ pop("#a", 1);`;
     expect(unrollComputedTimeline(script)).toBe(script);
   });
 
+  it.each([
+    [
+      "a helper",
+      `const pop = (sel, at) => tl.to(sel, { x: 10, duration: 1 }, at);
+pop("#a", 1);
+pop("#b", 2);`,
+    ],
+    ["a for-of loop", `for (const sel of ["#a", "#b"]) tl.to(sel, { x: 10, duration: 1 }, 1);`],
+    [
+      "a forEach callback",
+      `["#a", "#b"].forEach((sel, i) => tl.to(sel, { x: 10, duration: 1 }, i));`,
+    ],
+  ])("unrolls %s written without braces", (_name, code) => {
+    const script = `const tl = gsap.timeline();\n${code}`;
+    const out = unrollComputedTimeline(script);
+    expect(out).toContain('tl.to("#a"');
+    expect(out).toContain('tl.to("#b"');
+    expect(out).not.toContain("=>");
+    expect(out).not.toContain("for (");
+    expect(sig(parseGsapScriptAcorn(out).animations)).toBe(
+      sig(parseGsapScriptAcorn(script).animations),
+    );
+  });
+
+  it("keeps a helper without braces that a call the parser did not expand still reaches", () => {
+    const script = `const tl = gsap.timeline();
+const pop = (sel, at) => tl.to(sel, { x: 10, duration: 1 }, at);
+pop("#a", 1);
+document.querySelectorAll(".row").forEach((row, i) => pop(row, i));`;
+    const out = unrollComputedTimeline(script);
+    expect(out).toContain('tl.to("#a"');
+    expect(out).toContain("const pop =");
+    expect(out).toContain("pop(row, i)");
+  });
+
   it("keeps a helper that a call the parser did not expand still reaches", () => {
     const script = `const tl = gsap.timeline();
 function fade(sel, at) { tl.to(sel, { opacity: 1, duration: 1 }, at); }

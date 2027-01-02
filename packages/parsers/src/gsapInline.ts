@@ -173,6 +173,7 @@ type LiteralResolver = (node: Node) => number | string | boolean | undefined;
 
 interface ExpandCtx {
   helpers: Map<string, Node>;
+  inlined: Set<string>;
   timelineVar: string;
   resolve: LiteralResolver;
   depth: number;
@@ -332,9 +333,9 @@ function supportedParams(fn: Node): SupportedParam[] | null {
   return params;
 }
 
-/** Identifier/default params + block body (shape we can inline). Timeline content checked separately. */
+/** Timeline content is checked separately. */
 function isShapeEligible(fn: Node): boolean {
-  return isFunctionNode(fn) && fn.body?.type === "BlockStatement" && supportedParams(fn) !== null;
+  return isFunctionNode(fn) && supportedParams(fn) !== null;
 }
 
 /** True if the subtree calls any function named in `names`. */
@@ -368,7 +369,7 @@ function helperFromStatement(stmt: Node): [string, Node] | null {
   return null;
 }
 
-/** Top-level functions whose shape we can inline (Identifier params + block body). */
+/** Top-level functions whose shape we can inline (Identifier params). */
 function gatherHelperCandidates(program: Node): Map<string, Node> {
   const candidates = new Map<string, Node>();
   for (const stmt of program.body ?? []) {
@@ -446,8 +447,9 @@ function resolveHelperBindings(
 }
 
 function statementHelperCall(node: Node, names: ReadonlySet<string>): Node | undefined {
-  if (node.type !== "ExpressionStatement") return undefined;
-  const expression = node.expression;
+  let expression: Node;
+  if (node.type === "ExpressionStatement") expression = node.expression;
+  else if (node.type === "ArrowFunctionExpression") expression = node.body;
   if (expression?.type !== "CallExpression" || expression.callee?.type !== "Identifier") {
     return undefined;
   }
@@ -492,6 +494,21 @@ function collectInlinableHelpers(program: Node, timelineVar: string): Map<string
   return safelyDroppable(program, candidates);
 }
 
+/** Dropping these would hide their tweens: still called from `stmts`, expanded at no call site. */
+function unexpandedHelpers(stmts: Node[], ctx: ExpandCtx): Map<string, Node> {
+  const found = new Map<string, Node>();
+  const visit = (node: Node): void =>
+    walkNodes(node, (n) => {
+      const name = n.type === "CallExpression" ? n.callee?.name : undefined;
+      const fn = ctx.helpers.get(name);
+      if (!fn || ctx.inlined.has(name) || found.has(name)) return;
+      found.set(name, fn);
+      visit(fn.body);
+    });
+  stmts.forEach(visit);
+  return found;
+}
+
 function isHelperDecl(stmt: Node, helpers: Map<string, Node>): boolean {
   if (stmt.type === "FunctionDeclaration") return !!stmt.id && helpers.get(stmt.id.name) === stmt;
   if (stmt.type === "VariableDeclaration" && stmt.declarations?.length === 1) {
@@ -501,9 +518,12 @@ function isHelperDecl(stmt: Node, helpers: Map<string, Node>): boolean {
   return false;
 }
 
-function bodyStatements(node: Node): Node[] {
-  if (node?.type === "BlockStatement") return node.body ?? [];
-  return node ? [{ type: "ExpressionStatement", expression: node }] : [];
+export function bodyStatements(body: Node): Node[] {
+  if (!body) return [];
+  if (body.type === "BlockStatement") return body.body ?? [];
+  return body.type.endsWith("Statement")
+    ? [body]
+    : [{ type: "ExpressionStatement", expression: body }];
 }
 
 /** Tag this body's direct timeline tweens with provenance + a monotonic expansion-order stamp. */
@@ -592,13 +612,14 @@ function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
   if (!params) return null;
   const bindings = resolveHelperBindings(call, params, ctx);
   if (!bindings) return null;
+  ctx.inlined.add(call.callee.name);
   const prov: GsapProvenance = {
     kind: "helper",
     fn: call.callee.name,
     callSite: ++ctx.site.n,
     sourceRange: rangeOf(call),
   };
-  const body = expandBody(fn.body.body, bindings, prov, ctx);
+  const body = expandBody(bodyStatements(fn.body), bindings, prov, ctx);
   return readsArguments(fn) ? [...body, erased(call.arguments)] : body;
 }
 
@@ -827,6 +848,7 @@ export function inlineComputedTimelines(
   if (helpers.size === 0 && !hasTopLevelExpandableLoop(stmts)) return;
   const ctx: ExpandCtx = {
     helpers,
+    inlined: new Set(),
     timelineVar,
     resolve,
     depth: 0,
@@ -836,14 +858,17 @@ export function inlineComputedTimelines(
     rootEnd: 0,
     budget,
   };
-  const body =
-    helpers.size === 0 ? stmts : stmts.filter((stmt: Node) => !isHelperDecl(stmt, helpers));
   try {
-    ast.body = body.flatMap((stmt: Node) => {
+    const expanded = stmts.map((stmt: Node) => {
+      if (isHelperDecl(stmt, helpers)) return [];
       ctx.rootStart = stmt.start;
       ctx.rootEnd = stmt.end;
       return expandStatements([stmt], ctx);
     });
+    const kept = unexpandedHelpers(expanded.flat(), ctx);
+    ast.body = stmts.flatMap((stmt: Node, i: number) =>
+      isHelperDecl(stmt, kept) ? [stmt] : expanded[i],
+    );
   } catch (error) {
     if (!(error instanceof ExpansionBudgetExceeded)) throw error;
   }

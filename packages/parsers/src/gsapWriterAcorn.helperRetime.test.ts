@@ -40,6 +40,16 @@ explode("#replay", 18.7, 0.34);`,
     expect(changed).toEqual([true]);
   });
 
+  it("moves the exit when the helper is an arrow without braces", () => {
+    const { script } = retime(
+      `const leave = (sel, t) => tl.to(sel, { opacity: 0, duration: 0.3 }, t);
+leave("#terminal", 16);
+leave("#replay", 18);`,
+      move("#terminal", 2),
+    );
+    expect(script).toContain('leave("#terminal", 18);\nleave("#replay", 18);');
+  });
+
   it("moves every tween the call's time reaches, offsets inside the helper included", () => {
     const { script } = retime(
       `function enter(sel, t) {
