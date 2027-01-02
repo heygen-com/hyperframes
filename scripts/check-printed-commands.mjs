@@ -42,6 +42,7 @@ export const SAFE = {
   "packages/producer/src/services/render/captureCost.ts": ["sizing.heapBasedWorkers"],
   "packages/producer/scripts/validate-fast-video.ts": ["a", "b"],
   "packages/parsers/src/outputResolutionCompatibility.ts": ["suggestedResolution"],
+  "packages/lint/src/projectNarration.ts": ["line.id"],
   "packages/cli/src/utils/workspaceBuildCheck.ts": ["pkg"],
   "packages/cli/src/utils/studioSelectionClient.ts": ["ports[0]"],
   "packages/cli/src/commands/lambda/warm.ts": ["result.status"],

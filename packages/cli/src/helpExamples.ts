@@ -77,6 +77,7 @@ export const EXAMPLE_LOADERS: Record<string, ExamplesLoader> = {
   "media-use voices": () => import("./commands/media-use/voices.js").then((m) => m.examples),
   memory: () => import("./commands/memory.js").then((m) => m.examples),
   models: () => import("./commands/models.js").then((m) => m.examples),
+  narration: () => import("./commands/narration.js").then((m) => m.examples),
   "normalize-audio": () => import("./commands/normalize-audio.js").then((m) => m.examples),
   open: () => import("./commands/open.js").then((m) => m.examples),
   play: () => import("./commands/play.js").then((m) => m.examples),
