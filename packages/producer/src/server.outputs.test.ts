@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +81,21 @@ describe("producer outputs: download tokens", () => {
     await vi.waitFor(() => expect(existsSync(outputPath)).toBe(false));
     expect((await download(app, outputUrl)).status).toBe(404);
   });
+
+  it.each([
+    { format: undefined, extension: ".mp4", contentType: "video/mp4" },
+    { format: "mp4", extension: ".mp4", contentType: "video/mp4" },
+    { format: "webm", extension: ".webm", contentType: "video/webm" },
+    { format: "mov", extension: ".mov", contentType: "video/quicktime" },
+  ])(
+    "names and serves a render asked for as $format as $extension",
+    async ({ format, extension, contentType }) => {
+      const { app } = setup();
+      const { outputPath, outputUrl } = await render(app, { format });
+      expect(extname(outputPath)).toBe(extension);
+      expect((await download(app, outputUrl)).headers.get("content-type")).toBe(contentType);
+    },
+  );
 
   it("registers the film actually published and leaves the input private", async () => {
     const { app, rendersDir } = setup();

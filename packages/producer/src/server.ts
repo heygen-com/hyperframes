@@ -35,7 +35,7 @@ import {
   createReadStream,
 } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { basename, resolve, dirname, join } from "node:path";
+import { basename, resolve, dirname, extname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { parseArgs } from "node:util";
 import { isIP } from "node:net";
@@ -422,7 +422,10 @@ function resolvePreparedRenderOutput(
   const serverNamed = input.outputPath == null;
   const outputCandidate =
     input.outputPath ??
-    join(rendersDir, `${basename(resolve(input.projectDir))}-${crypto.randomUUID()}.mp4`);
+    join(
+      rendersDir,
+      `${basename(resolve(input.projectDir))}-${crypto.randomUUID()}.${input.format ?? "mp4"}`,
+    );
   const absoluteOutputPath = resolveOutputPath(input.projectDir, outputCandidate, rendersDir, log);
   const outputDir = dirname(absoluteOutputPath);
   if (confineOutput) {
@@ -692,6 +695,11 @@ function resolveOutputPath(
 // ---------------------------------------------------------------------------
 // Output artifact management
 // ---------------------------------------------------------------------------
+const OUTPUT_CONTENT_TYPES = new Map([
+  [".webm", "video/webm"],
+  [".mov", "video/quicktime"],
+]);
+
 interface OutputArtifact {
   path: string;
   identity: string | undefined;
@@ -1240,7 +1248,8 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
     if (artifact.serverNamed) body.once("end", () => store.forget(token));
     return new Response(responseBody(body), {
       headers: {
-        "content-type": "video/mp4",
+        "content-type":
+          OUTPUT_CONTENT_TYPES.get(extname(artifact.path).toLowerCase()) ?? "video/mp4",
         "content-length": String(size),
         "cache-control": "no-store",
       },
