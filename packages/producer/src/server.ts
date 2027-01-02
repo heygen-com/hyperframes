@@ -936,6 +936,23 @@ export interface RenderHandlers {
   queue: (c: Context) => Response;
 }
 
+const DEFAULT_MAX_CONCURRENT_RENDERS = 2;
+
+/** The semaphore ceiling: `NaN` or `0` would leave every render queued forever. */
+function resolveMaxConcurrentRenders(options: HandlerOptions, log: ProducerLogger): number {
+  const fromCaller = options.maxConcurrentRenders ?? null;
+  const typed = process.env.PRODUCER_MAX_CONCURRENT_RENDERS || DEFAULT_MAX_CONCURRENT_RENDERS;
+  const [setting, given, limit] =
+    fromCaller === null
+      ? ["PRODUCER_MAX_CONCURRENT_RENDERS", typed, Number(typed)]
+      : ["maxConcurrentRenders", fromCaller, fromCaller];
+  if (Number.isInteger(limit) && limit >= 1) return limit;
+  log.warn(
+    `[server] ${setting}="${given}" is not a positive integer; using ${DEFAULT_MAX_CONCURRENT_RENDERS}`,
+  );
+  return DEFAULT_MAX_CONCURRENT_RENDERS;
+}
+
 /**
  * Create route handler functions for the producer server.
  *
@@ -954,8 +971,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
   const artifactTtlMs =
     options.artifactTtlMs ?? Number(process.env.PRODUCER_OUTPUT_ARTIFACT_TTL_MS || 15 * 60 * 1000);
   const store = createArtifactStore(artifactTtlMs, log);
-  const maxConcurrentRenders =
-    options.maxConcurrentRenders ?? Number(process.env.PRODUCER_MAX_CONCURRENT_RENDERS || 2);
+  const maxConcurrentRenders = resolveMaxConcurrentRenders(options, log);
   const renderSemaphore = new Semaphore(maxConcurrentRenders);
   const startTime = Date.now();
 
@@ -1053,9 +1069,10 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ),
       );
 
-      const fileSize = outputFileSize(absoluteOutputPath);
+      const publishedPath = job.outputPath ?? absoluteOutputPath;
+      const fileSize = outputFileSize(publishedPath);
       const durationMs = Date.now() - t0;
-      const outputToken = store.register(absoluteOutputPath, serverNamed);
+      const outputToken = store.register(publishedPath, serverNamed);
       const outputUrl = `${outputUrlPrefix}/${outputToken}`;
       log.info("render completed", {
         requestId,
@@ -1067,7 +1084,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
       return c.json({
         success: true,
         requestId,
-        outputPath: absoluteOutputPath,
+        outputPath: publishedPath,
         outputToken,
         outputUrl,
         fileSize,
@@ -1164,15 +1181,16 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ).finally(release);
         clearInterval(keepalive);
 
-        const fileSize = outputFileSize(absoluteOutputPath);
-        const outputToken = store.register(absoluteOutputPath, serverNamed);
+        const publishedPath = job.outputPath ?? absoluteOutputPath;
+        const fileSize = outputFileSize(publishedPath);
+        const outputToken = store.register(publishedPath, serverNamed);
         const outputUrl = `${outputUrlPrefix}/${outputToken}`;
         log.info("render-stream completed", { requestId, fileSize, perf: job.perfSummary ?? null });
         await stream.writeSSE({
           data: JSON.stringify({
             type: "complete",
             requestId,
-            outputPath: absoluteOutputPath,
+            outputPath: publishedPath,
             outputToken,
             outputUrl,
             fileSize,

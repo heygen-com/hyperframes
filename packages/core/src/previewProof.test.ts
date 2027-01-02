@@ -25,6 +25,7 @@ import {
   STUDIO_LINK_LIFETIME_MS,
   studioClientKey,
   studioKeyHeaders,
+  studioRequestHeaders,
   studioLinkCode,
   studioLinkCodeState,
   withStudioKey,
@@ -115,12 +116,24 @@ describe("studio key", () => {
   const token = "e".repeat(64);
 
   it("is the same for one user's token and different for another's", () => {
-    expect(studioClientKey(token)).toMatch(/^[0-9a-f]{64}$/);
-    expect(studioClientKey(token)).toBe(studioClientKey(token));
-    expect(studioClientKey("f".repeat(64))).not.toBe(studioClientKey(token));
+    const key = studioClientKey(token)!;
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(studioClientKey(token)).toBe(key);
+    const other = studioClientKey("f".repeat(64))!;
+    expect(other).not.toBe(key);
     expect(studioClientKey(null)).toBeNull();
     expect(studioKeyHeaders(null)).toEqual({});
     expect(studioKeyHeaders("k")).toEqual({ [STUDIO_KEY_HEADER]: "k" });
+
+    expect(studioRequestHeaders(null)).toEqual({});
+    const now = Date.UTC(2026, 11, 16, 12);
+    const code = studioRequestHeaders(key, now)[STUDIO_KEY_HEADER];
+    expect(studioLinkCodeState(code, other, now)).toBe("invalid");
+    expect(studioLinkCodeState(code, key, now)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + 29_999)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + 30_000)).toBe("expired");
+    const next = studioRequestHeaders(key, now + 30_000)[STUDIO_KEY_HEADER];
+    expect(studioLinkCodeState(next, key, now + 30_000)).toBe("valid");
   });
 
   it("goes into a link before its fragment", () => {

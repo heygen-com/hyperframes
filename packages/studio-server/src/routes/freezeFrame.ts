@@ -2,6 +2,11 @@ import { execFile } from "node:child_process";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Hono } from "hono";
+import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
+import {
+  fileInAnyUnicodeFormOff,
+  isRemoteOrInlineUrl,
+} from "@hyperframes/parsers/asset-resolution";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import type { StudioApiAdapter } from "../types.js";
 import {
@@ -135,6 +140,39 @@ async function extractThenPublishWhole(
   }
 }
 
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+function localMediaRelativePath(
+  projectDir: string,
+  fileDir: string,
+  rawSrc: string,
+): string | null {
+  const trimmed = rawSrc.trim();
+  if (!trimmed || isRemoteOrInlineUrl(trimmed) || URI_SCHEME_RE.test(trimmed)) return null;
+  const decoded = decodedUrlPath(trimmed);
+  if (!decoded || decoded.includes("\0")) return null;
+  const normalized = decoded.startsWith("/")
+    ? relative(projectDir, join(projectDir, decoded.replace(/^\/+/, "")))
+    : relative(projectDir, join(fileDir, decoded));
+  return normalized && normalized !== "." ? normalized : null;
+}
+
+async function resolveFreezeMediaPath(
+  projectDir: string,
+  fileDir: string,
+  rawSrc: string,
+): Promise<string | null> {
+  const candidateRel = localMediaRelativePath(projectDir, fileDir, rawSrc);
+  const pinned = candidateRel ? pinWithinProject(projectDir, candidateRel) : null;
+  if (!pinned || !relative(projectDir, pinned)) return null;
+  const unicodeMatched = await fileInAnyUnicodeFormOff(projectDir, pinned);
+  const finalPath =
+    unicodeMatched === pinned
+      ? pinned
+      : pinWithinProject(projectDir, relative(projectDir, unicodeMatched));
+  return finalPath && relative(projectDir, finalPath) ? finalPath : null;
+}
+
 async function extractStill(
   projectDir: string,
   absPath: string,
@@ -143,7 +181,7 @@ async function extractStill(
   tools: { extract: FrameExtractor; stillToken: () => string },
 ): Promise<{ imageSrc: string; stillPath: string; imagePath: string } | Failure> {
   const fileDir = dirname(absPath);
-  const mediaPath = pinWithinProject(projectDir, relative(projectDir, join(fileDir, source.src)));
+  const mediaPath = await resolveFreezeMediaPath(projectDir, fileDir, source.src);
   if (!mediaPath) return { error: `forbidden media path: ${source.src}`, status: 403 };
   const freezeDir = join(projectDir, ...FREEZE_DIR);
   const fileName = freezeStillFileName(source.id, playhead, tools.stillToken());

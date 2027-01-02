@@ -1,3 +1,4 @@
+import { markTemplatePickIndices } from "./markTemplatePickIndices";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
@@ -39,6 +40,7 @@ import {
   scopedModulePrelude,
   wrapScopedCompositionScript,
 } from "./compositionScoping";
+import { separateClashingKeyframes } from "./keyframeNames";
 import {
   namespaceCollidingSvgIds,
   sceneClipRoots,
@@ -257,11 +259,7 @@ export interface InlineSubCompositionsOptions {
     { authoredCompositionId: string | null; runtimeCompositionId: string | null }
   >;
 
-  /**
-   * When true, rewrite `url(...)` references in inline `style` attributes
-   * on sub-composition elements. The bundler enables this; the producer
-   * can skip it.
-   */
+  /** Rewrite inline style URLs on the mounted scene and its descendants. */
   rewriteInlineStyles?: boolean;
 
   /**
@@ -466,7 +464,9 @@ export function inlineSubCompositions(
   const moduleScripts: string[] = [];
   const externalLinks: ExternalLink[] = [];
   const variablesByComp: Record<string, Record<string, unknown>> = {};
-  const svgIdScopes: Array<SvgIdScope & { src: string; styleStart: number; styleEnd: number }> = [];
+  const svgIdScopes: Array<
+    SvgIdScope & { src: string; sheets: string[]; styleStart: number; styleEnd: number }
+  > = [];
   // A file mounted many times reads the same; only its scope, ids and variables differ per mount.
   // Each file is parsed once and only read; a mount edits its own copy.
   const parsed = new Map<string, Document>();
@@ -537,6 +537,7 @@ export function inlineSubCompositions(
 
     chargeElements?.(src, elementCount(compHtml));
     const compDoc = parseCopy(compHtml);
+    if (tagScenes) markTemplatePickIndices(compDoc);
 
     const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc, compId);
     if (!contentHtml.trim()) {
@@ -624,16 +625,19 @@ export function inlineSubCompositions(
     const resolveSubAssetPath = (raw: string | null): string =>
       rewriteAssetPath(filePath, (raw || "").trim(), assetExists, chargeRebase);
 
-    // Scope one sub-composition <style> body. scopeRootSelectors keeps the
-    // sub-comp's html/body/:root rules from clobbering the host document (they
-    // are remapped to the composition box); see compositionScoping.
-    const scopeSubStyle = (raw: string): string => {
+    const rebaseSubStyle = (raw: string): string => {
       const sheetKey = JSON.stringify([src, raw]);
       let css = sheetsWithAssetUrls.get(sheetKey);
       if (css === undefined) {
         css = rewriteCssAssetUrls(raw, filePath, assetExists, chargeRebase);
         sheetsWithAssetUrls.set(sheetKey, css);
       }
+      return css;
+    };
+    // Scope one sub-composition <style> body. scopeRootSelectors keeps the
+    // sub-comp's html/body/:root rules from clobbering the host document (they
+    // are remapped to the composition box); see compositionScoping.
+    const scopeSubStyle = (css: string): string => {
       if (!scopeCompId) {
         chargeEmitted?.(src, css.length);
         return css;
@@ -668,9 +672,12 @@ export function inlineSubCompositions(
     // carries its backgrounds, positioning and fonts, and a <head> library tag
     // (GSAP from a CDN) has to run before the content scripts calling into it.
     const styleStart = styles.length;
+    const sheets: string[] = [];
     for (const styleEl of plan.styleSources) {
       if (cssStyleMergeKey(styleEl) === undefined) continue;
-      styles.push(compositionStyle(styleEl, scopeSubStyle(styleEl.textContent || "")));
+      const sheet = rebaseSubStyle(styleEl.textContent || "");
+      sheets.push(sheet);
+      styles.push(compositionStyle(styleEl, scopeSubStyle(sheet)));
       if (scene) styleScenes.push(scene);
       styleEl.remove();
     }
@@ -777,7 +784,7 @@ export function inlineSubCompositions(
 
     if (rewriteInlineStyles) {
       const styledEls = innerRoot
-        ? innerRoot.querySelectorAll("[style]")
+        ? [innerRoot, ...innerRoot.querySelectorAll("[style]")]
         : contentDoc.querySelectorAll("[style]");
       rewriteInlineStyleAssetUrls(
         styledEls,
@@ -864,10 +871,21 @@ export function inlineSubCompositions(
       root: hostEl,
       namespace: runtimeCompId || scopeCompId,
       exclude: nested.hosts.map((nestedHost) => nestedHost.host),
+      sheets,
       styleStart,
       styleEnd,
     });
   }
+
+  separateClashingKeyframes(svgIdScopes.map(({ sheets }) => sheets)).forEach((rewrite, index) => {
+    if (!rewrite) return;
+    const { src, styleStart, styleEnd } = svgIdScopes[index]!;
+    for (const style of styles.slice(styleStart, styleEnd)) {
+      const css = rewrite(style.css);
+      chargeEmitted?.(src, css.length - style.css.length);
+      style.css = css;
+    }
+  });
 
   // SVG ids (`<clipPath id="clip">`, `<symbol id="shape">`, `<filter
   // id="fx">`, …) are namespaced only once EVERY instance is in the document:

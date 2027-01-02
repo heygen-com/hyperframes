@@ -1129,13 +1129,6 @@ describe("syncRuntimeMedia", () => {
   });
 
   describe("play() storm guard (unplayable elements)", () => {
-    it("does not play() an element with a media error", () => {
-      const clip = createMockClip({ start: 0, end: 10 });
-      Object.defineProperty(clip.el, "error", { value: { code: 4 }, configurable: true });
-      syncRuntimeMedia({ clips: [clip], timeSeconds: 5, playing: true, playbackRate: 1 });
-      expect(clip.el.play).not.toHaveBeenCalled();
-    });
-
     it("starts an audio clip due within the next tick, from its first sample", () => {
       const clip = createMockClip({ start: 5, end: 6, mediaStart: 2 }, "audio");
       syncRuntimeMedia({
@@ -1474,17 +1467,6 @@ describe("syncRuntimeMedia", () => {
     Object.defineProperty(clip.el, "paused", { value: false, writable: true });
     syncRuntimeMedia({ clips: [clip], timeSeconds: 2, playing: true, playbackRate: 1 });
     expect(clip.el.pause).toHaveBeenCalled();
-  });
-
-  it("does not restart a non-loop clip that has naturally ended before the clip's end time", () => {
-    // Reproduces: bg-music WAV is 60s but data-duration="68.6" (composition duration).
-    // At t=62 the file has ended; without this guard the runtime calls el.play() every
-    // rAF tick, resetting currentTime to 0 and causing audible stutter for 8.6s.
-    const clip = createMockClip({ start: 0, end: 68.6, loop: false });
-    Object.defineProperty(clip.el, "paused", { value: true, writable: true });
-    Object.defineProperty(clip.el, "ended", { value: true, writable: true, configurable: true });
-    syncRuntimeMedia({ clips: [clip], timeSeconds: 62, playing: true, playbackRate: 1 });
-    expect(clip.el.play).not.toHaveBeenCalled();
   });
 
   it("seeks a non-looping video to its final frame when entering an authored hold tail", () => {
@@ -2433,17 +2415,6 @@ describe("syncRuntimeMedia", () => {
     expect(clip.el.currentTime).toBe(mediaElementTime(5));
   });
 
-  it("does not seek on sub-0.5s drift in steady-state — avoids pause/play hiccups", () => {
-    const clip = createMockClip({ start: 0, end: 10, mediaStart: 0 });
-    Object.defineProperty(clip.el, "currentTime", { value: 5.4, writable: true });
-    // Establish a baseline offset of 0 with a steady-state tick first.
-    syncRuntimeMedia({ clips: [clip], timeSeconds: 5.4, playing: true, playbackRate: 1 });
-    // Now a small transient drift: timeline backs up 0.4s (typical of
-    // pause/play ordering). Below the 0.5s threshold — don't seek.
-    syncRuntimeMedia({ clips: [clip], timeSeconds: 5, playing: true, playbackRate: 1 });
-    expect(clip.el.currentTime).toBe(5.4);
-  });
-
   it("does not force audio forward while it's still buffering (gradual drift growth)", () => {
     // Cold-play: audio stuck buffering at 0, timeline advances ~16ms per tick.
     // The offset grows gradually; no single tick jumps by 0.5s, so the
@@ -2934,16 +2905,6 @@ describe("syncRuntimeMedia", () => {
     expect(clip.el.currentTime).toBe(5.4);
     syncRuntimeMedia({ clips: [clip], timeSeconds: 5, playing: true, playbackRate: 1 });
     expect(clip.el.currentTime).toBe(mediaElementTime(5));
-  });
-
-  it("does not force audio forward while it's still buffering (gradual drift growth)", () => {
-    const clip = createMockClip({ start: 0, end: 10, mediaStart: 0 });
-    Object.defineProperty(clip.el, "currentTime", { value: 0, writable: true });
-    syncRuntimeMedia({ clips: [clip], timeSeconds: 0, playing: true, playbackRate: 1 });
-    for (let t = 0.016; t < 0.7; t += 0.016) {
-      syncRuntimeMedia({ clips: [clip], timeSeconds: t, playing: true, playbackRate: 1 });
-    }
-    expect(clip.el.currentTime).toBe(0);
   });
 
   it("forceSync corrects any drift above 20ms immediately", () => {

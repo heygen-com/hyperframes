@@ -1,7 +1,7 @@
 // `auto run`: the steps one after another in one process, the model calls made through the Auto service, every change to
 // the timeline told as it happens. The steps are the same functions the offline commands run.
 import { readFile } from "node:fs/promises";
-import { type Asker, AskError, asked } from "./ask.js";
+import { type Asker, asked, unlessFatal } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
 import {
   afterPick,
@@ -64,6 +64,7 @@ export interface RunOptions {
   layoutCheck?: boolean;
   /** Cut-outs asked of the server that started the run, not made here. */
   mailbox?: Mailbox;
+  beforePlan?: () => Promise<void>;
 }
 
 const NOT_WRITTEN = "its page could not be edited";
@@ -107,10 +108,6 @@ async function runSteps(
     told = text;
   };
   const layers = async () => tellLayers(layersOf(await layHere(work)));
-  // A failure the person must act on (no credits, no login) stops the run; any other leaves the one effect out.
-  const unlessFatal = (err: unknown) => {
-    if (err instanceof AskError) throw err;
-  };
   const write = async (name: string, given: Json) => {
     await work.write(name, given);
     return work.file(name);
@@ -137,7 +134,8 @@ async function runSteps(
   work.words().catch(() => undefined);
   emit({ type: "step", step: "read", message: "Listening to what you say" });
   const { asks } = await (async () => {
-    const read = await readStep(work, options.note ?? "", pick);
+    const read = await readStep(work, options.note ?? "", pick, !!options.beforePlan);
+    await options.beforePlan?.();
     emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
     const begun = await work.timed("write plan", async () =>
       asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given, last) =>

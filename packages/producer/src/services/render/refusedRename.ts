@@ -56,7 +56,7 @@ async function copyOut(
   let file: string | null = null;
   try {
     file = fileId(await target.stat({ bigint: true }));
-    const note: CopyNote = { name: basename(to), file };
+    const note: CopyNote = { name: basename(to), drawn: basename(from), file };
     writeFileSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), JSON.stringify(note));
     await appendAll(from, target, ops, signal);
     const [drawn, copied] = [await stat(toWin32LongPath(from)), await target.stat()];
@@ -100,6 +100,7 @@ async function appendAll(
 /** What a copy leaves in its transaction directory: the name it goes to and, where the disk has one, its file id. */
 interface CopyNote {
   name: string;
+  drawn?: string;
   file: string | null;
 }
 
@@ -160,5 +161,9 @@ export function removeHalfFilmOf(directory: string): void {
   const note = readNote(directory);
   if (!note) return;
   const name = basename(note.name);
-  removeHalfFilm(join(dirname(directory), name), note.file, join(directory, name));
+  removeHalfFilm(
+    join(dirname(directory), name),
+    note.file,
+    join(directory, basename(note.drawn ?? name)),
+  );
 }

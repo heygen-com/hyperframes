@@ -20,7 +20,7 @@ type BridgeDeps = {
   onPlay: (playSeq?: number) => void;
   onPause: () => void;
   onStopMedia: () => void;
-  onSeek: (timeSeconds: number, seekMode: "drag" | "commit") => void;
+  onSeek: (timeSeconds: number, seekMode: "drag" | "commit", keepPlaying: boolean) => void;
   onTick: () => void;
   onSetMuted: (muted: boolean) => void;
   onSetVolume: (volume: number) => void;
@@ -189,7 +189,11 @@ const CONTROL_HANDLERS = new Map<string, ControlHandler>(
     seek: (data, deps) => {
       const timeSeconds = resolveSeekTimeSeconds(data, deps);
       if (timeSeconds !== null)
-        deps.onSeek(timeSeconds, data.seekMode === "drag" ? "drag" : "commit");
+        deps.onSeek(
+          timeSeconds,
+          data.seekMode === "drag" ? "drag" : "commit",
+          data.keepPlaying === true,
+        );
     },
     tick: (_d, deps) => deps.onTick(),
     "set-muted": (data, deps) => deps.onSetMuted(data.muted === true),

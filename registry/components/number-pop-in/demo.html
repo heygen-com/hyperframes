@@ -102,6 +102,12 @@
 
           var value = text(vars.value, "5.7");
           if (value === "") value = "5.7";
+          var characters = Array.from(
+            new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value),
+            function (part) {
+              return part.segment;
+            },
+          );
           var unit = text(vars.unit, "k");
           var lift = Object.prototype.hasOwnProperty.call(lifts, vars.lift)
             ? vars.lift
@@ -116,9 +122,9 @@
             root.style.setProperty("--hf-number-unit-color", tones[tone].unit);
 
             var next = [];
-            for (var c = 0; c < value.length; c += 1) {
+            for (var c = 0; c < characters.length; c += 1) {
               var span = document.createElement("span");
-              span.textContent = value.charAt(c);
+              span.textContent = characters[c];
               next.push(span);
             }
             if (unit !== "") {

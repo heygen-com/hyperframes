@@ -275,6 +275,7 @@
             var dwell = Number.isFinite(rawDwell) ? rawDwell : 0.6;
             dwell = Math.max(0.2, Math.min(2, dwell));
 
+            var segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
             var labelsSource =
               vars.labels == null ? "Capture,Edit,Render,Share" : String(vars.labels);
             var parsedLabels = labelsSource.split(",").map(function (label) {
@@ -299,7 +300,10 @@
               screen.innerHTML =
                 '<div class="ps-tool"><span class="ps-glyph"></span></div>' +
                 '<div class="ps-stack"><span class="ps-line"></span><span class="ps-line"></span><span class="ps-line"></span></div>';
-              screen.querySelector(".ps-glyph").textContent = label.charAt(0).toUpperCase();
+              screen.querySelector(".ps-glyph").textContent = segmenter
+                .segment(label)
+                .containing(0)
+                .segment.toUpperCase();
 
               var title = document.createElement("div");
               title.className = "ps-label";

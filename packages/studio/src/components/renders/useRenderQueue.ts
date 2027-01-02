@@ -34,12 +34,8 @@ export interface StartRenderOptions {
   resolution?: ResolutionPreset | "auto";
   gpu?: boolean;
   gifLoop?: number;
-  /**
-   * Render a specific composition file. Omit it to render the composition the
-   * user currently has open — only the sidebar's per-composition Render button
-   * names one, because it renders a card the user is not looking at.
-   */
-  composition?: string;
+  /** A path selects that file. Null selects the root. Omission uses the active composition. */
+  composition?: string | null;
   /**
    * Composition-variable overrides ({variableId: value}), forwarded to the
    * render route and injected as window.__hfVariables — the same channel
@@ -205,7 +201,9 @@ export function useRenderQueue(
       // exporting a file the user is not looking at. The header's Export
       // passed no options at all, so every render it started went to
       // index.html no matter which composition was selected (#3549).
-      const composition = opts.composition ?? activeCompPathRef.current ?? undefined;
+      const composition =
+        (opts.composition === undefined ? activeCompPathRef.current : opts.composition) ??
+        undefined;
 
       trackStudioRenderStart({
         fps,
@@ -325,7 +323,7 @@ export function useRenderQueue(
       activeJobRef.current = jobId;
 
       // Track progress via SSE
-      const es = new EventSource(`/api/render/${jobId}/progress`);
+      const es = new EventSource(`/api/render/${encodeURIComponent(jobId)}/progress`);
       eventSourceRef.current = es;
 
       es.addEventListener("progress", (event) => {
@@ -388,7 +386,9 @@ export function useRenderQueue(
         ),
       );
       try {
-        const res = await studioApiFetch(`/api/render/${jobId}/cancel`, { method: "POST" });
+        const res = await studioApiFetch(`/api/render/${encodeURIComponent(jobId)}/cancel`, {
+          method: "POST",
+        });
         if (!res.ok && res.status !== 404) {
           setActionError("Couldn't cancel on the server. The render may still be running.");
           return;
@@ -415,7 +415,9 @@ export function useRenderQueue(
       setActionError(null);
       closeActiveEventSource(jobId);
       try {
-        const res = await studioApiFetch(`/api/render/${jobId}`, { method: "DELETE" });
+        const res = await studioApiFetch(`/api/render/${encodeURIComponent(jobId)}`, {
+          method: "DELETE",
+        });
         if (!res.ok) {
           setActionError("Couldn't delete the render. It's still on disk.");
           return;

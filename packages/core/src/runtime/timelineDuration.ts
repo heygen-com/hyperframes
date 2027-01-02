@@ -22,7 +22,8 @@ export function readTimelineDurationSeconds(
     if (typeof timeline?.duration !== "function") return null;
     const held: unknown = timeline.getChildren?.(false, false, true);
     const children = Array.isArray(held) ? (held as ChildTimeline[]) : [];
-    const seconds = Math.max(Number(timeline.duration()), ...children.map(pausedChildEnd));
+    let seconds = Number(timeline.duration());
+    for (const child of children) seconds = Math.max(seconds, pausedChildEnd(child));
     return Number.isFinite(seconds) ? seconds : null;
   } catch (err) {
     swallow("runtime.timelineDuration", err);

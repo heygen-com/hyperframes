@@ -83,12 +83,7 @@ test("tsc-build.mjs emits JS without declarations when HF_SKIP_DTS=1 and emits b
 
 test("runtime-only CI build jobs set HF_SKIP_DTS=1 while Build keeps full declarations", () => {
   const ci = readFileSync(join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-  for (const jobId of [
-    "edit-accuracy-cli",
-    "edit-accuracy-cli-base",
-    "smoke-global-install",
-    "cli-smoke-required",
-  ]) {
+  for (const jobId of ["edit-accuracy-cli", "edit-accuracy-cli-base", "cli-smoke-required"]) {
     const block = getJobBlock(ci, jobId);
     assert.match(block, /HF_SKIP_DTS:\s*"1"/, `${jobId} must set HF_SKIP_DTS: "1"`);
   }

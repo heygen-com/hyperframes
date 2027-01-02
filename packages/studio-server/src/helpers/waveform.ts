@@ -20,7 +20,7 @@ import { endOnAbort, readWhileOpen } from "./servedFiles.js";
 
 const SAMPLE_RATE = 4000;
 const PEAK_COUNT = 4000;
-const WAVEFORM_CACHE_VERSION = "v2";
+const WAVEFORM_CACHE_VERSION = "v3";
 export const WAVEFORM_CACHE_LIMITS = { entries: 500, bytes: 256 * 1024 * 1024 };
 const WAVEFORM_CACHE_WRITE_TIMEOUT_MS = 3_000;
 const MAX_CONCURRENT_CACHE_WRITES = 2;
@@ -169,8 +169,6 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
         audioPath,
         "-map",
         `0:a:${track.stream}`,
-        "-af",
-        "atrim=start_sample=1152",
         "-f",
         "f32le",
         "-ac",

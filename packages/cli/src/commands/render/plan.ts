@@ -1,3 +1,5 @@
+import { checkRenderOutput, projectInputs } from "@hyperframes/core/projects";
+import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -529,13 +531,22 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
 
   const rendersDir = join(project.dir, "renders");
   const ext = FORMAT_EXT[format];
-  const timestamp = formatRenderOutputTimestamp(now);
+  const runName = args.output
+    ? ""
+    : `${project.name}_${formatRenderOutputTimestamp(now)}_${randomBytes(6).toString("hex")}`;
   const batchOutputTemplate = args.output
     ? args.output
-    : join(rendersDir, `${project.name}_${timestamp}_{index}${ext}`);
-  const outputPath = args.output
-    ? resolve(args.output)
-    : join(rendersDir, `${project.name}_${timestamp}${ext}`);
+    : join(rendersDir, `${runName}_{index}${ext}`);
+  const outputPath = args.output ? resolve(args.output) : join(rendersDir, `${runName}${ext}`);
+
+  if (args.output) {
+    try {
+      checkRenderOutput(outputPath, format, projectInputs(project.dir, entryFile));
+    } catch (error) {
+      errorBox("Cannot use this output", error instanceof Error ? error.message : String(error));
+      failUsage();
+    }
+  }
 
   const useDocker = args.docker ?? false;
   const useGpu = args.gpu ?? false;

@@ -41,7 +41,7 @@ export const TIMELINE_REGISTRY_INIT_PATTERN =
 export const TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN =
   /window\.__timelines\s*=\s*\{\s*(?:["'][^"']+["']|[A-Za-z_$][\w$]*)\s*:/i;
 export const TIMELINE_REGISTRY_ASSIGN_PATTERN =
-  /window\.__timelines(?:\[[^\]]+\]|\.[A-Za-z_$][\w$]*)\s*=/i;
+  /window\.__timelines(?:\[[^\]]+\]|\.[A-Za-z_$][\w$]*)\s*=(?!=)/i;
 // The bracket branch accepts either a quoted string key (`["root"]`) or a
 // computed key (`[spec.id]`, `[id]`) — a bare-identifier-only bracket branch
 // missed `window.__timelines[spec.id] = tl`, a pattern the shipped
@@ -53,7 +53,7 @@ export const WINDOW_TIMELINE_ASSIGN_PATTERN =
   /window\.__timelines(?:\[\s*(?:["']([^"']+)["']|[A-Za-z_$][\w$.]*)\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*=\s*([A-Za-z_$][\w$]*)/i;
 
 const TIMELINE_REGISTRY_KEY_PATTERN =
-  /window\.__timelines(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*(?:\?\?|\|\||&&)?=/g;
+  /window\.__timelines(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*(?:\?\?|\|\||&&)?=(?!=)/g;
 
 // The `window.__timelines = { ... }` object-literal body (group 1), captured so its
 // `key: value` entries can be scanned for registered keys.
@@ -231,6 +231,19 @@ export function hasUnquotedLessThan(attrs: string): boolean {
 
 export function readAttr(tagSource: string, attr: string): string | null {
   return readAttributeValue(tagSource, attr, false) || null;
+}
+
+export type Stage = { width: number; height: number };
+
+export function pixels(value: string): number | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)px\s*$/i.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function stageOf(rootTag: OpenTag | null): Stage | undefined {
+  const width = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-width") ?? "", 10);
+  const height = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-height") ?? "", 10);
+  return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
 const tagAttributes = new WeakMap<OpenTag, Map<string, string>>();
@@ -661,6 +674,19 @@ function isLibraryBanner(comment: Comment): boolean {
     (/@license\b/.test(value) && /\bThree\.js Authors\b/.test(value)) ||
     (src !== undefined && /(?:^|\/)gsap(?:@[^/]+)?\/dist\/[^/]+\.js$/.test(src))
   );
+}
+
+const LIBRARY_FILE_NAME = /^([a-z\d]+)(?:[-.](?:core|module|webgpu|\d+))*\.m?js$/i;
+const GREENSOCK_TITLE = /\/\*!\s*\*\s*([A-Z]\w+):?\s+\d/g;
+
+/** A linked file that is GSAP or Three.js itself. A bundle with author code keeps the banner, not the file name. */
+export function isLibraryBuild(fileName: string, source: string): boolean {
+  const name = LIBRARY_FILE_NAME.exec(fileName)?.[1];
+  if (!name) return false;
+  if (name === "three") return source.includes("Three.js Authors");
+  if (!source.includes("GreenSock")) return false;
+  const title = name === "gsap" ? "GSAP" : name;
+  return [...source.matchAll(GREENSOCK_TITLE)].some((banner) => banner[1] === title);
 }
 
 /** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */

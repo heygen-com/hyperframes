@@ -4,6 +4,7 @@ import { launchWithPageNetwork } from "../browser/pageNetwork.js";
 import { failCommand, setCommandExitCode } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
+import { parseSnapshotAt } from "./snapshotSampling.js";
 import { c } from "../ui/colors.js";
 import { resolveProject } from "../utils/project.js";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
@@ -429,12 +430,7 @@ function resolveMotionSpec(specPath: string, json: boolean): MotionSpec {
 }
 
 export function parseAt(value: unknown): number[] | undefined {
-  if (!value) return undefined;
-  const times = String(value)
-    .split(",")
-    .map((entry) => parseFloat(entry.trim()))
-    .filter((time) => Number.isFinite(time) && time >= 0);
-  return times.length > 0 ? times : undefined;
+  return value === undefined ? undefined : parseSnapshotAt(String(value));
 }
 
 export function createInspectCommand(commandName: "inspect" | "layout") {

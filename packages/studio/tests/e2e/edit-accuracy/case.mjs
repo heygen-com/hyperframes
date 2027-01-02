@@ -46,6 +46,7 @@ const up = (port, key) =>
     () => false,
   );
 const liveServers = new Set();
+const hasExited = (child) => child.exitCode !== null || child.signalCode !== null;
 /** Signals the server's process group; a group that already exited is not an error. */
 function signalGroup(child, signal) {
   // Windows has no process groups, so taskkill /T ends the server and its children.
@@ -97,8 +98,10 @@ export async function startServer(cli, dir, port, log, home) {
   child.stdout.on("data", (d) => log.push(String(d)));
   child.stderr.on("data", (d) => log.push(String(d)));
   for (const deadline = Date.now() + 60_000; Date.now() < deadline; await sleep(50)) {
-    if (child.exitCode !== null)
-      throw new Error(`studio exited ${child.exitCode}: ${log.join("").slice(-500)}`);
+    if (hasExited(child))
+      throw new Error(
+        `studio exited ${child.exitCode ?? child.signalCode}: ${log.join("").slice(-500)}`,
+      );
     const announced = Number(announcedPort(log));
     const key = announcedKey(log);
     if (announced && (await up(announced, key))) return { child, port: announced, key };
@@ -108,10 +111,14 @@ export async function startServer(cli, dir, port, log, home) {
 }
 
 export async function stopServer(child) {
-  if (child.exitCode !== null) return;
+  if (hasExited(child)) return;
   const exited = new Promise((r) => child.once("exit", r));
   signalGroup(child, "SIGTERM");
-  if (await Promise.race([exited.then(() => true), sleep(5000)])) return;
+  const timeout = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    exited.then(() => clearTimeout(timer));
+  });
+  if (await Promise.race([exited.then(() => true), timeout])) return;
   signalGroup(child, "SIGKILL");
   await exited;
 }
@@ -328,11 +335,11 @@ export const backgroundRequest = (request) =>
 
 /**
  * The Studio page's network, for the stillness check: requests in flight, a counter bumped by any request or
- * server event, and when the server last announced each project file. Studio's save requests, its reads of
+ * server event, and the file times covered by the page load or a server event. Studio's save requests, its reads of
  * the files and the preview's loads all show here; a server `file-change` event can start another reload.
  */
 async function watchNetwork(page) {
-  const net = { inflight: new Set(), activity: 0, announced: new Map(), since: Date.now() };
+  const net = { inflight: new Set(), activity: 0, known: new Map() };
   const done = (request) => {
     net.inflight.delete(request);
     net.activity++;
@@ -346,17 +353,21 @@ async function watchNetwork(page) {
   const cdp = await page.createCDPSession();
   cdp.on("Network.eventSourceMessageReceived", ({ eventName, data }) => {
     net.activity++;
-    if (eventName === "file-change") net.announced.set(JSON.parse(data).path, Date.now());
+    if (eventName === "file-change") net.known.set(JSON.parse(data).path, Date.now());
   });
   await cdp.send("Network.enable");
   return net;
 }
 
-/** A file written after the server last announced it: its `file-change` event, and what Studio does on it, is still to come. */
+// A save just before reload can miss both pages' event streams. The new page reads those
+// files on load. Record their times before navigation so a write during it still needs an event.
+export function loadProjectPage({ page, dir, files, net }, url) {
+  for (const file of files) net.known.set(file, statSync(join(dir, file)).mtimeMs);
+  return url === undefined ? page.reload() : page.goto(url);
+}
+
 const unannounced = ({ dir, files, net }) =>
-  files.some(
-    (f) => statSync(join(dir, f)).mtimeMs > Math.max(net.since, net.announced.get(f) ?? 0),
-  );
+  files.some((f) => statSync(join(dir, f)).mtimeMs > (net.known.get(f) ?? 0));
 
 /**
  * Whether the page is waiting on the network. A request whose frame is gone never finishes, so it is dropped,
@@ -1212,7 +1223,7 @@ export async function inStudio(
     if (process.env.HF_SLOW_HISTORY)
       await page.evaluateOnNewDocument(slowHistory, Number(process.env.HF_SLOW_HISTORY));
     await page.evaluateOnNewDocument(frameSamplerScript);
-    await page.goto(url);
+    await loadProjectPage(ctx, url);
     let pre = await openStudio(ctx);
     await disableSnap(page);
     const zoom = await setZoom(ctx, spec.zoom, pre.map.toScreen(centre(pre.visible)));
@@ -1298,7 +1309,7 @@ async function measureCase(
   // A late write must not land under the reload.
   await waitForFiles(ctx, { timeout: 15_000 });
 
-  await page.reload();
+  await loadProjectPage(ctx);
   const reloaded = await openStudio(ctx);
   await shoot("reloaded");
   // From the saved file: the other keyframes keep their values, and no animated property gets plain CSS.

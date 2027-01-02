@@ -7,6 +7,7 @@ import {
   outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
+import { recordInlineTemplate } from "./pickerSourceIndex";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
@@ -26,6 +27,7 @@ import {
 } from "../compiler/compositionScoping";
 import { parseImportMap } from "../compiler/importMaps";
 import { hasSameLink } from "../compiler/scriptRuns";
+import { separateClashingKeyframes } from "../compiler/keyframeNames";
 import {
   namespaceCollidingSvgIds,
   sceneClipRoots,
@@ -734,7 +736,8 @@ async function mountInlineTemplateCompositions(
     const hostIdentity = hostIdentityByElement.get(host);
     const compId = hostIdentity?.authoredCompositionId;
     if (!compId) continue;
-    const sourceNode = mountTemplateContent(document, compId)!;
+    const template = inlineMountTemplate(document, compId)!;
+    const sourceNode = templateContent(template)!;
 
     resetCompositionHost(host);
     const composition = await mountCompositionContent({
@@ -751,6 +754,7 @@ async function mountInlineTemplateCompositions(
       parseDimensionPx: params.parseDimensionPx,
       onDiagnostic: params.onDiagnostic,
     });
+    recordInlineTemplate(host, template);
     mounted.push(composition);
   }
   return mounted;
@@ -899,6 +903,14 @@ export async function loadCompositions(params: LoadCompositionsParams): Promise<
     new Set(external.map(({ host }) => host)),
   );
   const initial = [...external, ...inline];
+  const sheets = initial.map(({ styles }) => styles.map(({ authored }) => authored));
+  separateClashingKeyframes(sheets).forEach((rewrite, index) => {
+    if (!rewrite) return;
+    for (const style of initial[index]!.styles) {
+      style.authored = style.applied = rewrite(style.authored);
+      style.element.textContent = style.applied;
+    }
+  });
   namespaceMountedSvgIds([...initial, rootScope], finalizedIds);
   await Promise.all(external.map((composition) => composition.runScripts()));
 

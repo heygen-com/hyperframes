@@ -160,7 +160,7 @@ function isRawOpen(found: TagMarkup): boolean {
 type Step = { at: number; depth: number; done: boolean };
 
 function rawStep(html: string, found: TagMarkup, depth: number): Step | null {
-  const rawEnd = rawElementEnd(html.toLowerCase(), found.name, found.bracket);
+  const rawEnd = rawElementEnd(html, found.name, found.bracket);
   if (rawEnd < 0) return null;
   return { at: rawEnd, depth, done: false };
 }
@@ -203,7 +203,7 @@ function skipsTag(found: TagMarkup): boolean {
 }
 
 function textAfterRaw(inner: string, found: TagMarkup): string {
-  const rawEnd = rawElementEnd(inner.toLowerCase(), found.name, found.bracket);
+  const rawEnd = rawElementEnd(inner, found.name, found.bracket);
   return textNodes(inner.slice(rawEnd < 0 ? inner.length : rawEnd));
 }
 
@@ -256,24 +256,12 @@ function tagMarkup(html: string, start: number): Markup | null {
   };
 }
 
-function rawElementEnd(lower: string, tag: string, openBracket: number): number {
-  const marker = `</${tag}`;
-  const at = nextRawClose(lower, marker, openBracket + 1);
-  if (at < 0) return -1;
-  const bracket = lower.indexOf(">", at + marker.length);
+function rawElementEnd(html: string, tag: string, openBracket: number): number {
+  const close = new RegExp(`</${tag}(?=[\\s/>])`, "gi");
+  close.lastIndex = openBracket + 1;
+  if (!close.test(html)) return -1;
+  const bracket = html.indexOf(">", close.lastIndex);
   return bracket < 0 ? -1 : bracket + 1;
-}
-
-function nextRawClose(lower: string, marker: string, from: number): number {
-  const at = lower.indexOf(marker, from);
-  if (at < 0) return -1;
-  const next = lower[at + marker.length];
-  if (closesRawText(next)) return at;
-  return nextRawClose(lower, marker, at + marker.length);
-}
-
-function closesRawText(next: string | undefined): boolean {
-  return next !== undefined && /[\s/>]/.test(next);
 }
 
 function closingBracket(html: string, from: number): number {

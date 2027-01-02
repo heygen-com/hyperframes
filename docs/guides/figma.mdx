@@ -6,12 +6,16 @@ description: "Turn Figma frames into an animated MP4: storyboard frames rebuilt 
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
 
-To turn Figma designs into an animated video, give your AI agent the Figma frames with the HyperFrames
-`/figma` skill. Storyboard frames come back as scenes in motion, Figma Motion timelines as editable GSAP, and
-components as editable HTML; then you preview the video and render the MP4 on your computer.
+To turn Figma designs into an animated video, use HyperFrames, the free, open-source framework that turns HTML into
+video. You don't have to animate anything in Figma first: an AI agent reads your frames and rebuilds them, so
+storyboard frames come back as scenes in motion, Figma Motion timelines as editable GSAP, and components as editable
+HTML. Then you preview the video and render the MP4 on your computer.
 
-You choose which parts of the design survive into the project: assets, brand values, editable components, motion,
-or storyboard states. HyperFrames stores the result locally so the render does not depend on Figma.
+There are two ways to run it. In the [HyperFrames Studio app](/studio-app), paste the Figma link into the chat: the
+`/figma` skill is built in. Or give the link to your own agent with the HyperFrames `/figma` skill. Either way, you
+connect Figma once (see [One-time setup](#one-time-setup)) and choose which parts of the design survive into the
+project: assets, brand values, editable components, motion, or storyboard states. HyperFrames stores the result
+locally so the render does not depend on Figma.
 
 <DocsVideo
   title="A Figma frame beside the same design imported as working HTML"
@@ -147,7 +151,7 @@ Import tokens **before** components. That's what lets an imported component's co
 hyperframes figma component 'https://www.figma.com/design/KEY/Title?node-id=10-20'
 ```
 
-The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. A name with letters that folder names can't hold, such as Korean or Japanese, gets the node ID added (`node-10-20`). Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path. A layer with a visible photo fill imports as one image, including any tint over the photo. Its colors and children are part of that image.
+The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. A name with letters that folder names can't hold, such as Korean or Japanese, gets the node ID added (`node-10-20`). Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path. A layer with a visible photo fill imports as one image, including any tint over the photo. Its colors and children are part of that image. Solid borders keep their width, position, dashes and sides without moving the layer's children.
 
 Colors bound to a Figma variable resolve against your imported tokens:
 

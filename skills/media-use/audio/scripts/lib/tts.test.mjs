@@ -203,6 +203,17 @@ test("synthesizeOne(kokoro) forwards a non-default speed to the CLI", async () =
   assert.deepEqual(argv.slice(-4), ["--lang", "es", "--speed", "0.8"]);
 });
 
+test("synthesizeOne(kokoro) sends French and Portuguese under the codes the CLI accepts", async () => {
+  for (const [lang, sent] of [
+    ["fr", "fr-fr"],
+    ["pt", "pt-br"],
+    ["fr-fr", "fr-fr"],
+    ["ja", "ja"],
+  ]) {
+    assert.deepEqual((await kokoroArgv({ lang })).slice(-2), ["--lang", sent]);
+  }
+});
+
 test("synthesizeOne(kokoro) leaves --speed off at the default", async () => {
   assert.ok(!(await kokoroArgv({})).includes("--speed"));
 });

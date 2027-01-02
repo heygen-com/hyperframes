@@ -25,6 +25,22 @@ describe("special-use network list", () => {
     "leaves %s reachable: it carries a public IPv4 address (DNS64 answers look like this)",
     (ip) => expect(isBlockedNetworkHost(ip)).toBe(false),
   );
+  it.each([
+    "::127.0.0.1",
+    "::7f00:1",
+    "::ffff:0:127.0.0.1",
+    "::ffff:0:a9fe:a9fe",
+    "100::1",
+    "2001::7f00:1",
+    "2002:7f00:0001::",
+    "2002:a9fe:a9fe::1",
+  ])("blocks deprecated, transitional, or discard IPv6 address %s", (ip) =>
+    expect(isBlockedNetworkHost(ip)).toBe(true),
+  );
+  it.each(["2606:4700:4700::1111", "2001:4860:4860::8888"])(
+    "leaves global unicast IPv6 %s reachable",
+    (ip) => expect(isBlockedNetworkHost(ip)).toBe(false),
+  );
 });
 
 describe("IPv4 host class", () => {

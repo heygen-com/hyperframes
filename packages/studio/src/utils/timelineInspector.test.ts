@@ -95,6 +95,14 @@ describe("isMusicTrack", () => {
     expect(isMusicTrack(el({ domId: "soundtrack", timelineRole: undefined }))).toBe(true);
   });
 
+  it.each(["music_2", "upbeat_music", "bgm_loop", "Music-2"])("matches the id %s", (domId) => {
+    expect(isMusicTrack(el({ domId, timelineRole: undefined }))).toBe(true);
+  });
+
+  it.each(["musical_intro", "bgmusic", "remusic"])("does not match the id %s", (domId) => {
+    expect(isMusicTrack(el({ domId, timelineRole: undefined }))).toBe(false);
+  });
+
   it("is false for generic ids with no role", () => {
     expect(isMusicTrack(el({ domId: "my_audio_file", timelineRole: undefined }))).toBe(false);
     expect(isMusicTrack(el({ domId: "drop_1", timelineRole: undefined }))).toBe(false);

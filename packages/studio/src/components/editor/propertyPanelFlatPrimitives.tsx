@@ -304,18 +304,14 @@ export function FlatSlider({
   disabled?: boolean;
   centerTick?: boolean;
   onReset?: () => void;
-  onCommit: (nextValue: number) => void;
+  /** A synchronous false refuses the draft and restores the current value. */
+  onCommit: (nextValue: number) => boolean | void | Promise<void>;
   /** Typed readout: return false to refuse the text, keep the field open, and mark it invalid. */
   onCommitText?: (text: string) => boolean | void;
 }) {
   const track = useTrackDesignInput();
-  // `draft` gives the knob instant, drag-local visual feedback. `onCommit` is
-  // throttled (not debounced) to at most once per 40ms: a real drag fires
-  // pointermove faster than that, and a pure debounce (reset the timer on
-  // every move) never commits until the pointer pauses or lifts — which kills
-  // live preview updates during a continuous drag. Throttling still fires on
-  // the leading edge and on a trailing timer, so the preview keeps updating
-  // while dragging, with an immediate flush on release for the final value.
+  // Keep the knob instant. A leading commit plus a trailing timer keeps preview
+  // updates flowing during a drag, then release flushes the final value.
   const [draft, setDraft] = useState(value);
   const delayedCommit = useDelayedStudioEdit("commit");
   const lastCommitAtRef = useRef(0);
@@ -385,7 +381,12 @@ export function FlatSlider({
       if (nextDraft === lastCommittedRef.current) return undefined;
       parentUpdateRef.current = null;
       lastCommittedRef.current = nextDraft;
-      return onCommitRef.current(nextDraft);
+      const result = onCommitRef.current(nextDraft);
+      if (result === false) {
+        lastCommittedRef.current = latestValueRef.current;
+        setDraft(latestValueRef.current);
+      }
+      return result;
     });
   };
   const scheduleCommit = (nextDraft: number) => {
@@ -463,7 +464,7 @@ export function FlatSlider({
           // (e.g. a very fast click), the onPointerUp handler can still be
           // bound to the pre-drag render, making `draft` stale.
           const stepped = stepFromClientX(e.clientX, e.currentTarget.getBoundingClientRect());
-          commitDraft(stepped);
+          if (commitDraft(stepped) === false) return;
           const released = releasedSliderValue(stepped, parentUpdateRef.current, min, max);
           lastCommittedRef.current = released;
           setDraft(released);
@@ -509,7 +510,7 @@ export function FlatSlider({
           if (next === null) return;
           e.preventDefault();
           setDraft(next);
-          commitDraft(next);
+          if (commitDraft(next) === false) return;
           if (next !== draft) track("slider", label);
         }}
         onContextMenu={(e) => {

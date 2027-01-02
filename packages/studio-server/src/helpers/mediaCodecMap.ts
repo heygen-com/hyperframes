@@ -257,20 +257,30 @@ function codecFactsFor(
   };
 }
 
-/** A file ffprobe ran on and could not read: asked again only after UNREADABLE_RETRY_MS. */
+/** A file still unreadable after one retry backs off across all preview sizes. */
 const UNREADABLE = Symbol("unreadable");
 const UNREADABLE_RETRY_MS = 60_000;
 
-/** `undefined` when ffprobe itself is missing: no answer about the file, so nothing to cache. */
+async function probeWithRetry(filePath: string, file: ProbeFile, runner?: FfprobeRunner) {
+  const metadata = await probeMediaMetadata(filePath, runner);
+  if (
+    metadata.probeError !== "ffprobe failed" &&
+    metadata.probeError !== "ffprobe returned invalid json"
+  )
+    return metadata;
+  const current = await fileStateAsync(filePath);
+  if (current?.version !== file.version || current.target !== file.target) return undefined;
+  return probeMediaMetadata(filePath, runner);
+}
+
+/** A missing tool or a file replaced before the retry leaves no answer to cache. */
 async function probeCodecFacts(
   filePath: string,
+  file: ProbeFile,
   runner?: FfprobeRunner,
-  bytes?: number,
 ): Promise<AssetCodecFacts | null | typeof UNREADABLE | undefined> {
-  const metadata = runner
-    ? await probeMediaMetadata(filePath, runner)
-    : await probeMediaMetadata(filePath);
-  if (metadata.probeError === "ffprobe unavailable") return undefined;
+  const metadata = await probeWithRetry(filePath, file, runner);
+  if (!metadata || metadata.probeError === "ffprobe unavailable") return undefined;
   if (metadata.probeError) return UNREADABLE;
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
@@ -281,7 +291,8 @@ async function probeCodecFacts(
     : undefined;
   const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, bytes);
+  const source =
+    metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, file.bytes);
   return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
 }
 
@@ -289,12 +300,12 @@ async function probeCodecFacts(
 function withSoundAndSize(
   source: PreviewSourceFacts,
   hasAudio: boolean | undefined,
-  bytes: number | undefined,
+  bytes: number,
 ): PreviewSourceFacts {
   return {
     ...source,
     ...(hasAudio !== undefined && { hasAudio }),
-    ...(bytes !== undefined && { bytes }),
+    bytes,
   };
 }
 
@@ -333,6 +344,8 @@ export function createMediaCodecProbeCache(): MediaCodecProbeCache {
 // Shared by every route and scan in this process that does not pass its own cache.
 const defaultProbeCache: MediaCodecProbeCache = new Map();
 const MAX_PROBE_CACHE_ENTRIES = 512;
+type PendingProbes = Map<string, Promise<AssetCodecFacts | null>>;
+const pendingProbes = new WeakMap<MediaCodecProbeCache, PendingProbes>();
 
 function rememberProbeResult(
   cache: MediaCodecProbeCache,
@@ -348,9 +361,9 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
-async function fileStateAsync(
-  path: string,
-): Promise<{ target: string; version: string; bytes: number } | null> {
+type ProbeFile = { target: string; version: string; bytes: number };
+
+async function fileStateAsync(path: string): Promise<ProbeFile | null> {
   try {
     const [target, info] = await Promise.all([realpathOff(path), stat(path, { bigint: true })]);
     return { target, version: sourceVersion(info), bytes: Number(info.size) };
@@ -381,7 +394,32 @@ export async function probeAssetCodec(
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
-  const probed = await probeCodecFacts(filePath, runner, now.bytes);
+  // A scan and several preview sizes can all arrive before the first probe finishes.
+  let pending = pendingProbes.get(cache);
+  if (!pending) {
+    pending = new Map();
+    pendingProbes.set(cache, pending);
+  }
+  const key = JSON.stringify([filePath, now.target, now.version, Boolean(checked)]);
+  const active = pending.get(key);
+  if (active) return active;
+  const result = probeAndCache(filePath, now, runner, cache, checked);
+  pending.set(key, result);
+  try {
+    return await result;
+  } finally {
+    pending.delete(key);
+  }
+}
+
+async function probeAndCache(
+  filePath: string,
+  now: ProbeFile,
+  runner: FfprobeRunner | undefined,
+  cache: MediaCodecProbeCache,
+  checked?: BigIntStats,
+): Promise<AssetCodecFacts | null> {
+  const probed = await probeCodecFacts(filePath, now, runner);
   if (probed === undefined) return null;
   const facts = probed === UNREADABLE ? null : probed;
   if ((await fileStateAsync(filePath))?.version !== now.version) return checked ? null : facts;

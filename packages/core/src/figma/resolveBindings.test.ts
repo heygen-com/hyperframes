@@ -53,6 +53,25 @@ describe("resolveBindings", () => {
     expect(out.resolved[0]?.compositionVariableId).toBe("figma:button/bg");
   });
 
+  it("links a layer to the variable it is bound to when an alias of it is indexed first", () => {
+    const doc = node({
+      boundVariables: { fills: [{ type: "VARIABLE_ALIAS", id: "VariableID:1:1" }] },
+    });
+    const out = resolveBindings(doc, [...INDEX].reverse());
+    expect(out.resolved[0]?.compositionVariableId).toBe("figma:Blue/500");
+  });
+
+  it("falls back to the alias chain when the bound variable has no record of its own", () => {
+    const doc = node({
+      boundVariables: { fills: [{ type: "VARIABLE_ALIAS", id: "VariableID:1:1" }] },
+    });
+    const out = resolveBindings(
+      doc,
+      INDEX.filter((record) => record.figmaId !== "VariableID:1:1"),
+    );
+    expect(out.resolved[0]?.compositionVariableId).toBe("figma:button/bg");
+  });
+
   it("partitions unknown ids as unresolved — exact-ID only, no value matching", () => {
     const doc = node({
       boundVariables: { fills: [{ type: "VARIABLE_ALIAS", id: "VariableID:99:1" }] },

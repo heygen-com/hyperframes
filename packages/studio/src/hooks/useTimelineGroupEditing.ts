@@ -12,17 +12,15 @@ import {
 import {
   applyTimelineMoveAttributes,
   applyTimelineResizeAttributes,
-  extendRootDurationIfNeeded,
   formatTimelineAttributeNumber,
   persistTimelineBatchEdit,
   type PersistTimelineBatchChange,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
 import {
-  captureDurationRollback,
+  applyPreviewTimingDuration,
   patchIframeDomTiming,
   patchIframeTrim,
-  syncPreviewContentDuration,
 } from "./previewTimingPatch";
 import {
   finishGroupTimingGsapFallback,
@@ -277,20 +275,12 @@ export function useTimelineGroupEditing({
       // Track-only: the renderer never reads data-track-index, so there is nothing to GSAP-shift or sync.
       const trackOnly = changes.every((change) => change.start === change.element.start);
 
-      const maxEnd = Math.max(...changes.map((change) => change.start + change.element.duration));
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
       const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
-      // needsExtension gates the SDK path (setTiming can't grow the root duration),
-      // so read the store BEFORE the readout sync below optimistically updates it.
-      // Track-only batches leave every clip end unchanged, so both this and the
-      // readout sync below are provable no-ops there — kept unconditional so the
-      // duration machinery stays on one code path.
-      const needsExtension = extendRootDurationIfNeeded(maxEnd);
-      // Optimistic duration readout: content-driven (grow AND shrink), read from
-      // the just-patched live DOM. See syncPreviewContentDuration.
-      syncPreviewContentDuration(previewIframeRef.current);
+      const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+        previewIframeRef.current,
+        activeCompPath,
+        changes,
+      );
       const step = {
         ...timingGestureStep("timeline-group-move", options),
         editIds,
@@ -406,17 +396,12 @@ export function useTimelineGroupEditing({
         patchIframeTrim(previewIframeRef.current, change.element, change, activeCompPath),
       );
 
-      const maxEnd = Math.max(...changes.map((change) => change.start + change.duration));
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
       const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
-      // needsExtension gates the SDK path (setTiming can't grow the root duration),
-      // so read the store BEFORE the readout sync below optimistically updates it.
-      const needsExtension = extendRootDurationIfNeeded(maxEnd);
-      // Optimistic duration readout: content-driven (grow AND shrink), read from
-      // the just-patched live DOM. See syncPreviewContentDuration.
-      syncPreviewContentDuration(previewIframeRef.current);
+      const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+        previewIframeRef.current,
+        activeCompPath,
+        changes,
+      );
       const step = {
         ...timingGestureStep("timeline-group-resize", options),
         editIds,

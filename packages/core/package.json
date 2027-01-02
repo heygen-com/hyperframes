@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.79",
+  "version": "0.10.87",
   "description": "",
   "repository": {
     "type": "git",
@@ -278,6 +278,12 @@
       "node": "./dist/gsapCdn.js",
       "import": "./src/gsapCdn.ts",
       "types": "./src/gsapCdn.ts"
+    },
+    "./capitalize-words": {
+      "bun": "./src/utils/capitalizeWords.ts",
+      "node": "./dist/utils/capitalizeWords.js",
+      "import": "./src/utils/capitalizeWords.ts",
+      "types": "./src/utils/capitalizeWords.ts"
     },
     "./parse-url": {
       "bun": "./src/utils/parseUrl.ts",
@@ -1054,6 +1060,11 @@
         "import": "./dist/gsapCdn.js",
         "types": "./dist/gsapCdn.d.ts",
         "default": "./dist/gsapCdn.js"
+      },
+      "./capitalize-words": {
+        "import": "./dist/utils/capitalizeWords.js",
+        "types": "./dist/utils/capitalizeWords.d.ts",
+        "default": "./dist/utils/capitalizeWords.js"
       },
       "./parse-url": {
         "import": "./dist/utils/parseUrl.js",

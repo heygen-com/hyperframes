@@ -4,11 +4,13 @@ import { Plus, X } from "../../icons/SystemIcons";
 import {
   buildDefaultGradientModel,
   insertGradientStop,
+  hasGradient,
   parseGradient,
   serializeGradient,
   type GradientModel,
 } from "./gradientValue";
 import { ReverseGradientIcon } from "../icons/ReverseGradientIcon";
+import { cssValueCanLoad } from "../../utils/cssLoads";
 import { IMAGE_EXT } from "../../utils/mediaTypes";
 import type { DomEditSelection } from "./domEditing";
 import { FIELD, LABEL, RESPONSIVE_GRID } from "./propertyPanelHelpers";
@@ -235,6 +237,26 @@ export function ImageFillField({
 /*  GradientField                                                      */
 /* ------------------------------------------------------------------ */
 
+const gradientToBorderEdge = (backgroundImage: string) => ({
+  backgroundImage,
+  backgroundOrigin: "border-box",
+});
+
+function ReadOnlyGradient({ value }: { value: string }) {
+  return (
+    <div className={`${FIELD} p-3`}>
+      {cssValueCanLoad(value) ? (
+        <p className="text-[11px] text-neutral-400">Edit this gradient in the Code tab.</p>
+      ) : (
+        <div
+          className="h-11 rounded-lg border border-neutral-700"
+          style={gradientToBorderEdge(value)}
+        />
+      )}
+    </div>
+  );
+}
+
 export function GradientField({
   value,
   fallbackColor,
@@ -248,7 +270,9 @@ export function GradientField({
 }) {
   const track = useTrackDesignInput();
   const previewRef = useRef<HTMLDivElement | null>(null);
-  const parsed = parseGradient(value) ?? buildDefaultGradientModel(fallbackColor);
+  const editable = parseGradient(value);
+  if (!editable && hasGradient(value)) return <ReadOnlyGradient value={value} />;
+  const parsed = editable ?? buildDefaultGradientModel(fallbackColor);
 
   const commit = (next: GradientModel) => onCommit(serializeGradient(next));
   const patch = (partial: Partial<GradientModel>) => commit({ ...parsed, ...partial });
@@ -278,15 +302,13 @@ export function GradientField({
     commit({ ...parsed, stops: parsed.stops.filter((_, i) => i !== index) });
   };
 
-  const previewStyle = { backgroundImage: serializeGradient(parsed) };
-
   return (
     <div className="space-y-4">
       <div className={`${FIELD} space-y-3 p-3`}>
         <div
           ref={previewRef}
           className="relative h-11 overflow-hidden rounded-lg border border-neutral-700"
-          style={previewStyle}
+          style={gradientToBorderEdge(serializeGradient(parsed))}
           onClick={(event) => {
             if (disabled) return;
             const rect = previewRef.current?.getBoundingClientRect();
