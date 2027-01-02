@@ -386,3 +386,6 @@ export { collectStudioLookScene } from "./webmcp/tools/lookTools";
 export type { StudioLookSnapshot } from "./webmcp/tools/lookTools";
 export type { ModelContextTool } from "./webmcp/types";
 export type { ToolResult } from "./webmcp/toolResult";
+
+// Telemetry
+export { setStudioTelemetry } from "./telemetry/config";
